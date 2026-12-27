@@ -561,7 +561,10 @@ fn put_session(scid: &str, template: &str, name: &str, req: &Request, body: &Jso
             lobby_update = Some(next);
         }
 
-        let _ = lan.update(&id, lobby_update.as_ref(), &[my_member_attr], &[]);
+        if let Err(e) = lan.update(&id, lobby_update.as_ref(), &[my_member_attr], &[]) {
+            log!("xboxlive mpsd: lan.update failed for {id}: {e:?}");
+            return HttpResponse::empty(500);
+        }
         let updated = lan.lobby(&id).unwrap_or(lobby);
         return respond_session(200, &id, &updated);
     }
@@ -986,11 +989,9 @@ mod token_tests {
 
     #[test]
     fn canonical_u64_rejects_leading_zeros_and_non_digits() {
-        assert_eq!(super::is_canonical_u64("0"), Some(0));
-        assert_eq!(
-            super::is_canonical_u64("2533274790395904"),
-            Some(2533274790395904)
-        );
+        for (s, v) in [("0", 0), ("2533274790395904", 2533274790395904)] {
+            assert_eq!(super::is_canonical_u64(s), Some(v));
+        }
         for bad in ["", "00", "0123", "+42", " 42", "42a"] {
             assert_eq!(super::is_canonical_u64(bad), None, "{bad:?}");
         }

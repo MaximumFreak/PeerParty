@@ -252,6 +252,11 @@ ffi_fn! {
         let mut st = lock_sdk(&core.state, "discord.lobby");
         let new_owner_peer = txn.owner_id.and_then(|uid| peer_of_user(&mut st, uid));
         let res = if let Some(local) = st.lobbies.get_mut(&lobby_id) {
+            let prev_type = local.r#type;
+            let prev_capacity = local.capacity;
+            let prev_locked = local.locked;
+            let prev_owner = local.owner_id;
+            let prev_metadata = local.metadata.clone();
             if let Some(t) = txn.lobby_type {
                 local.r#type = t;
             }
@@ -293,10 +298,25 @@ ffi_fn! {
                         Permission::InviteOnly
                     };
                     cur.attrs = attrs;
-                    let _ = lan.update(&lan_id, Some(&cur), &[], &[]);
+                    if let Err(e) = lan.update(&lan_id, Some(&cur), &[], &[]) {
+                        log!("discord: lobby_update lan.update failed for {lan_id}: {e:?}");
+                        let mut st = lock_sdk(&core.state, "discord.lobby");
+                        if let Some(local) = st.lobbies.get_mut(&lobby_id) {
+                            local.r#type = prev_type;
+                            local.capacity = prev_capacity;
+                            local.locked = prev_locked;
+                            local.owner_id = prev_owner;
+                            local.metadata = prev_metadata;
+                        }
+                        st.push_cb(move || {
+                            invoke_result(callback, data, DISCORD_RESULT_INTERNAL_ERROR)
+                        });
+                        return;
+                    }
                 }
             }
-            lock_sdk(&core.state, "discord.lobby").push_cb(move || invoke_result(callback, data, DISCORD_RESULT_OK));
+            lock_sdk(&core.state, "discord.lobby")
+                .push_cb(move || invoke_result(callback, data, DISCORD_RESULT_OK));
             return;
         } else {
             DISCORD_RESULT_NOT_FOUND

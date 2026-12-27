@@ -362,6 +362,8 @@ pub fn update_session(
     if rec.host_pid != pid {
         return None;
     }
+    let prev_name = rec.name.clone();
+    let prev_attrs = rec.attrs.clone();
     if let Some(n) = name
         && !n.is_empty()
     {
@@ -377,7 +379,15 @@ pub fn update_session(
 
     if let (Some(lan), Some(lid)) = (crate::net::lan_if_started(), updated.lobby_id.as_deref()) {
         let edited = lobby_from_session(&updated, lan.me());
-        let _ = lan.update(lid, Some(&edited), &[], &[]);
+        if let Err(e) = lan.update(lid, Some(&edited), &[], &[]) {
+            crate::log!("ubisoft quazal: update_session lan.update failed for {lid}: {e:?}");
+            let mut s = store().lock();
+            if let Some(rec) = s.sessions.get_mut(&session_id) {
+                rec.name = prev_name;
+                rec.attrs = prev_attrs;
+            }
+            return None;
+        }
     }
     Some(updated)
 }

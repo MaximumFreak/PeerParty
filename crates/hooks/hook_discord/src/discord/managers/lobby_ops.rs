@@ -173,6 +173,7 @@ ffi_fn! {
         let res = if user_id != my_user_id() {
             DISCORD_RESULT_INVALID_PERMISSIONS
         } else if let Some(local) = st.lobbies.get_mut(&lobby_id) {
+            let prev_member_meta = local.member_metadata.get(&user_id).cloned();
             let entry = local.member_metadata.entry(user_id).or_default();
             let mut net_ops: BTreeMap<String, Option<String>> = BTreeMap::new();
             for op in txn.meta_ops {
@@ -201,10 +202,26 @@ ffi_fn! {
             }
             let lan_id = local.lan_id.clone();
             drop(st);
-            if let Some(lan) = lan() {
-                let _ = lan.update(&lan_id, None, &set_attrs, &del_keys);
+            if let Some(lan) = lan()
+                && let Err(e) = lan.update(&lan_id, None, &set_attrs, &del_keys)
+            {
+                log!("discord: lobby_update_member lan.update failed for {lan_id}: {e:?}");
+                let mut st = lock_sdk(&core.state, "discord.lobby");
+                if let Some(local) = st.lobbies.get_mut(&lobby_id) {
+                    match prev_member_meta {
+                        Some(prev) => {
+                            local.member_metadata.insert(user_id, prev);
+                        }
+                        None => {
+                            local.member_metadata.remove(&user_id);
+                        }
+                    }
+                }
+                st.push_cb(move || invoke_result(callback, data, DISCORD_RESULT_INTERNAL_ERROR));
+                return;
             }
-            lock_sdk(&core.state, "discord.lobby").push_cb(move || invoke_result(callback, data, DISCORD_RESULT_OK));
+            lock_sdk(&core.state, "discord.lobby")
+                .push_cb(move || invoke_result(callback, data, DISCORD_RESULT_OK));
             return;
         } else {
             DISCORD_RESULT_NOT_FOUND
