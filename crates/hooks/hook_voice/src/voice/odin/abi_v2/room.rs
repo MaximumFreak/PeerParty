@@ -314,6 +314,8 @@ crate::sys::ffi::ffi_fn! {
                 });
             }
             let vr = r.voice_room.clone();
+            // Keep socket handles alive until `odin_room_free` so the host cannot hit UAF on
+            // handles received before close; `r.closed` stops further inbound socket creation.
             for sk in s.sockets.values_mut() {
                 if sk.room_id == id {
                     sk.send_closed = true;
