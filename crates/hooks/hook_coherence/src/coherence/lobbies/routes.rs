@@ -12,6 +12,56 @@ use super::{
     ws,
 };
 
+#[derive(Clone, Copy)]
+struct TotalF64(f64);
+
+impl TotalF64 {
+    fn new(v: f64) -> Self {
+        Self(if v == 0.0 { 0.0 } else { v })
+    }
+}
+
+impl PartialEq for TotalF64 {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for TotalF64 {}
+
+impl PartialOrd for TotalF64 {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TotalF64 {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+fn sort_lobbies_by_field(matched: &mut [LobbyRec], sort_key: &str, desc: bool) {
+    if matched.len() < 2 {
+        return;
+    }
+    if desc {
+        matched.sort_by_cached_key(|l| {
+            std::cmp::Reverse(
+                resolve_lobby_field(l, sort_key)
+                    .and_then(|v| v.as_f64())
+                    .map(TotalF64::new),
+            )
+        });
+    } else {
+        matched.sort_by_cached_key(|l| {
+            resolve_lobby_field(l, sort_key)
+                .and_then(|v| v.as_f64())
+                .map(TotalF64::new)
+        });
+    }
+}
+
 fn handle_search_or_stats(is_stats: bool, parsed: &Json) -> (u16, String) {
     let filter = parsed.get("filter");
     let limit = parsed.get("limit").as_u64().unwrap_or(50).clamp(1, 100) as usize;
@@ -25,12 +75,7 @@ fn handle_search_or_stats(is_stats: bool, parsed: &Json) -> (u16, String) {
             .get("sort")
             .get_str("order")
             .is_some_and(|o| o.eq_ignore_ascii_case("desc"));
-        matched.sort_by(|a, b| {
-            let va = resolve_lobby_field(a, sort_key).and_then(|v| v.as_f64());
-            let vb = resolve_lobby_field(b, sort_key).and_then(|v| v.as_f64());
-            let ord = va.partial_cmp(&vb).unwrap_or(std::cmp::Ordering::Equal);
-            if desc { ord.reverse() } else { ord }
-        });
+        sort_lobbies_by_field(&mut matched, sort_key, desc);
     }
 
     if is_stats {
@@ -506,5 +551,113 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
             404,
             error_json("ERR_LOBBY_NOT_FOUND", "lobby route not found"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lobby_with_score(id: &str, score: Option<Json>) -> LobbyRec {
+        let attributes = match score {
+            Some(val) => vec![CloudAttr {
+                key: "score".to_string(),
+                val,
+                is_public: Some(true),
+                idx: None,
+                aggr: None,
+            }],
+            None => Vec::new(),
+        };
+        LobbyRec {
+            id: id.to_string(),
+            name: String::new(),
+            region: String::new(),
+            tag: String::new(),
+            max_players: 4,
+            closed: false,
+            unlisted: false,
+            is_private: false,
+            secret: String::new(),
+            invite_permissions: String::new(),
+            join_code: String::new(),
+            hide_from_presence: false,
+            max_reservations_per_req: 0,
+            max_reservation_timeout_secs: 0,
+            owner_id: String::new(),
+            sim_slug: String::new(),
+            room: None,
+            players: Vec::new(),
+            attributes,
+            reservations: Vec::new(),
+            created_at: 0,
+            lan_lobby_id: None,
+        }
+    }
+
+    fn sort_lobbies_ref(matched: &mut [LobbyRec], sort_key: &str, desc: bool) {
+        matched.sort_by(|a, b| {
+            let va = resolve_lobby_field(a, sort_key).and_then(|v| v.as_f64());
+            let vb = resolve_lobby_field(b, sort_key).and_then(|v| v.as_f64());
+            let ord = va.partial_cmp(&vb).unwrap_or(std::cmp::Ordering::Equal);
+            if desc { ord.reverse() } else { ord }
+        });
+    }
+
+    fn ids(lobbies: &[LobbyRec]) -> Vec<&str> {
+        lobbies.iter().map(|l| l.id.as_str()).collect()
+    }
+
+    #[test]
+    fn sort_lobbies_by_field_matches_reference_asc_desc_ties_and_missing() {
+        let base = vec![
+            lobby_with_score("ten", Some(Json::int(10))),
+            lobby_with_score("miss-a", None),
+            lobby_with_score("two-a", Some(Json::Num(2.0))),
+            lobby_with_score("neg", Some(Json::Num(-3.5))),
+            lobby_with_score("two-b", Some(Json::int(2))),
+            lobby_with_score("miss-b", None),
+            lobby_with_score("non-num", Some(Json::str("abc"))),
+        ];
+
+        for desc in [false, true] {
+            let mut got = base.clone();
+            let mut want = base.clone();
+            sort_lobbies_by_field(&mut got, "score", desc);
+            sort_lobbies_ref(&mut want, "score", desc);
+            assert_eq!(ids(&got), ids(&want), "desc={desc}");
+        }
+
+        // Ascending: missing/non-numeric (stable) -> -3.5 -> 2.0 (stable) -> 10.
+        let mut asc = base.clone();
+        sort_lobbies_by_field(&mut asc, "score", false);
+        assert_eq!(
+            ids(&asc),
+            vec![
+                "miss-a", "miss-b", "non-num", "neg", "two-a", "two-b", "ten"
+            ]
+        );
+
+        // Descending: 10 -> 2.0 (stable) -> -3.5 -> missing/non-numeric (stable).
+        let mut dsc = base;
+        sort_lobbies_by_field(&mut dsc, "score", true);
+        assert_eq!(
+            ids(&dsc),
+            vec![
+                "ten", "two-a", "two-b", "neg", "miss-a", "miss-b", "non-num"
+            ]
+        );
+    }
+
+    #[test]
+    fn sort_lobbies_by_field_handles_neg_zero_and_pos_zero_as_equal() {
+        let mut lobbies = vec![
+            lobby_with_score("pos", Some(Json::Num(0.0))),
+            lobby_with_score("neg", Some(Json::Num(-0.0))),
+        ];
+        sort_lobbies_by_field(&mut lobbies, "score", false);
+        assert_eq!(ids(&lobbies), vec!["pos", "neg"]);
+        sort_lobbies_by_field(&mut lobbies, "score", true);
+        assert_eq!(ids(&lobbies), vec!["pos", "neg"]);
     }
 }
