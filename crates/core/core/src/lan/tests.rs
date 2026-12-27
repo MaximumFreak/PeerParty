@@ -899,7 +899,9 @@ fn gap_overflow_drains_unlocked_messages_immediately() {
             socket: "gap:overflow".into(),
             channel: 0,
             reliable: true,
-            data: vec![n as u8; MOVE_HOLD_BYTES / 2 + 1],
+            // Each payload is MOVE_HOLD_BYTES / 2 so two fit within INBOX_MAX_BYTES
+            // while their combined weight() exceeds MOVE_HOLD_BYTES.
+            data: vec![n as u8; MOVE_HOLD_BYTES / 2],
         }),
     };
 
@@ -916,10 +918,20 @@ fn gap_overflow_drains_unlocked_messages_immediately() {
     // inside accept_ordered_msg; receive() must drain p.gap immediately.
     host.inner.receive(&conn, big(base + 3), true, None);
     {
-        let s = host.inner.state.lock();
+        let mut s = host.inner.state.lock();
         let p = s.peers.get(&peer).expect("peer");
         assert_eq!(p.link.recv(), base + 3);
         assert!(p.gap.is_empty(), "gap entries left stranded after overflow");
         assert_eq!(p.gap_bytes, 0, "gap_bytes not cleared after overflow");
+        let mut got = Vec::new();
+        while let Some(pkt) = s.inbox.take(Some(0), |sock| sock == "gap:overflow") {
+            assert_eq!(pkt.data.len(), MOVE_HOLD_BYTES / 2);
+            got.push(pkt.data[0]);
+        }
+        assert_eq!(
+            got,
+            vec![(base + 2) as u8, (base + 3) as u8],
+            "drained payloads missing or out of order"
+        );
     }
 }
