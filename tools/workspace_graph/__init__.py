@@ -40,6 +40,7 @@ from .ci_plan import (
     compute_miri_plan,
     compute_sanitizer_plan,
     normalize_path,
+    sanitizer_cov_app_pkgs,
 )
 from .cli import fetch_pr_files, main, write_github_outputs
 from .graph import (
@@ -113,5 +114,6 @@ __all__ = [
     "member_name",
     "normalize_path",
     "render_architecture_map",
+    "sanitizer_cov_app_pkgs",
     "write_github_outputs",
 ]

@@ -8,7 +8,9 @@ Low-level primitives shared across hooks, app crates, and the LAN engine (`peerp
 - `crates/core/base/src/com.rs` & `crates/core/base/src/com/`: RAII `ComPtr<T>` / `ComRef<'a, T>` wrappers and D3D11/DXGI/DirectComposition helpers (`d3d11`, `dxgi.rs`, `dcomp.rs`).
 - `crates/core/base/src/redact.rs` & `crates/core/base/src/redact/`: peer IP and personal path/PII redaction (`log_pii.rs`, `patterns.rs`).
 - `crates/core/base/src/own.rs`: registry of PeerParty's own listening TCP/UDP ports so the typed-IP forwarder skips them.
-- `crates/core/base/src/hash.rs`, `crates/core/base/src/hex.rs`, `crates/core/base/src/lib.rs`: FNV-1a hashing, hex codecs, OS CSPRNG (`random`/`random_array`), HMAC-SHA256 (`mac16`/`mac16_ok`), `loopback_only`, `wide_str`.
+- `crates/core/base/src/md5.rs` & `crates/core/base/src/sha1.rs`: zero-allocation MD5 / HMAC-MD5 (RFC 1321 / RFC 2104) and SHA-1 (FIPS 180-4).
+- `crates/core/base/src/peer_id.rs`: `PeerId` identifier type re-exported at the crate root.
+- `crates/core/base/src/hash.rs`, `crates/core/base/src/hex.rs`, `crates/core/base/src/lib.rs`: FNV-1a hashing, hex codecs (`hex`/`unhex`), OS CSPRNG (`random`/`random_array`), HMAC-SHA256 (`hmac_sha256`/`mac16`/`mac16_ok`), `loopback_only`, `wide_str`.
 
 ## Invariants
 - **Strict docs & unsafe policy:** `#![deny(missing_docs, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]` applies to the whole crate.

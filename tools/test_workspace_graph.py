@@ -976,6 +976,25 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertTrue(plan_full["sanitizer_hook_rt"])
         self.assertTrue(plan_full["coverage"])
 
+        self.assertEqual(
+            wg.sanitizer_cov_app_pkgs(self.graph),
+            [
+                "peerparty_companion",
+                "peerparty_display",
+                "peerparty_gfx",
+                "peerparty_input",
+                "peerparty_layout",
+                "peerparty_overlay",
+                "peerparty_perf",
+                "peerparty_rt",
+                "peerparty_scan",
+                "peerparty_shell_ui",
+                "peerparty_steamos",
+                "peerparty_sys",
+                "peerparty_ui_kit",
+            ],
+        )
+
         plan_wg = wg.compute_sanitizer_plan(
             self.graph,
             event_name="pull_request",

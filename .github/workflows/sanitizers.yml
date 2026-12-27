@@ -299,11 +299,17 @@ jobs:
           mkdir -p coverage
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked \
             -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core
-          cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
-            -p peerparty_companion -p peerparty_display -p peerparty_gfx -p peerparty_input \
-            -p peerparty_layout -p peerparty_overlay -p peerparty_perf -p peerparty_rt \
-            -p peerparty_scan -p peerparty_shell_ui -p peerparty_steamos -p peerparty_sys \
-            -p peerparty_ui_kit
+          APP_COV_PKGS="$(python3 - << 'EOF'
+          import sys
+          sys.path.insert(0, "tools")
+          from workspace_graph import load_workspace, sanitizer_cov_app_pkgs
+          print(" ".join(f"-p {pkg}" for pkg in sanitizer_cov_app_pkgs(load_workspace())))
+          EOF
+          )"
+          if [ -n "$APP_COV_PKGS" ]; then
+            # shellcheck disable=SC2086
+            cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $APP_COV_PKGS
+          fi
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
             -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
           HOOK_PKGS="$(python3 - << 'EOF'
