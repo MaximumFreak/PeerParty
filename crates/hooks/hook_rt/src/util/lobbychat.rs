@@ -82,9 +82,12 @@ impl Inbox {
         max_len: usize,
         member: impl Fn(u64, PeerId) -> bool,
     ) -> Vec<Msg> {
-        let mut take = Vec::new();
+        if self.held.is_empty() && fresh.is_empty() {
+            return Vec::new();
+        }
+        let mut take = Vec::with_capacity(fresh.len());
         let mut keep: VecDeque<(Instant, Msg)> = VecDeque::new();
-        let mut held_keys: HashSet<(u64, PeerId)> = HashSet::new();
+        let mut held_keys: Option<HashSet<(u64, PeerId)>> = None;
         let earlier = std::mem::take(&mut self.held);
         let all = earlier
             .into_iter()
@@ -94,14 +97,14 @@ impl Inbox {
                 continue;
             }
             let key = (m.0, m.1);
-            let behind = held_keys.contains(&key);
+            let behind = held_keys.as_ref().is_some_and(|keys| keys.contains(&key));
             if !behind && member(m.0, m.1) {
                 take.push(m);
             } else if now.duration_since(at) < HOLD_FOR {
                 if keep.len() >= MAX_HELD {
                     keep.pop_front();
                 }
-                held_keys.insert(key);
+                held_keys.get_or_insert_default().insert(key);
                 keep.push_back((at, m));
             }
         }
@@ -191,5 +194,46 @@ mod tests {
         assert!(inbox.sort(flood, t0, 64, |_, _| false).is_empty());
         assert_eq!(inbox.held.len(), MAX_HELD);
         assert_eq!(inbox.held.back().unwrap().1.0, 999, "the newest are kept");
+    }
+
+    #[test]
+    fn sort_handles_empty_fresh_and_prevents_overtaking_held() {
+        let mut inbox = Inbox::default();
+        let t0 = Instant::now();
+        assert!(inbox.sort(vec![], t0, 64, |_, _| true).is_empty());
+
+        let one = inbox.sort(vec![(1, p(1), b"ok".to_vec())], t0, 64, |_, _| true);
+        assert_eq!(one, vec![(1, p(1), b"ok".to_vec())]);
+        assert!(inbox.held.is_empty());
+
+        // First message from p(2) is held; a second from p(2) in the same batch must not
+        // overtake it even if member() flips true mid-sort, while p(3) still delivers.
+        let calls = std::cell::Cell::new(0u32);
+        let got = inbox.sort(
+            vec![
+                (1, p(2), b"first".to_vec()),
+                (1, p(2), b"second".to_vec()),
+                (1, p(3), b"other".to_vec()),
+            ],
+            t0,
+            64,
+            |_, who| {
+                if who == p(3) {
+                    return true;
+                }
+                let n = calls.get();
+                calls.set(n + 1);
+                n > 0
+            },
+        );
+        assert_eq!(got, vec![(1, p(3), b"other".to_vec())]);
+        assert_eq!(inbox.held.len(), 2);
+
+        let released = inbox.sort(vec![], t0 + Duration::from_millis(50), 64, |_, _| true);
+        assert_eq!(
+            released,
+            vec![(1, p(2), b"first".to_vec()), (1, p(2), b"second".to_vec())]
+        );
+        assert!(inbox.held.is_empty());
     }
 }
