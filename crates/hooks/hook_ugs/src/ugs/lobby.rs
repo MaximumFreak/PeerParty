@@ -647,23 +647,27 @@ fn all_lobbies() -> Vec<Lobby> {
 
 // ---- queries ----
 
-fn field_value(view: &Json, field: &str) -> Option<Json> {
+fn field_value_ref<'a>(view: &'a Json, field: &str) -> Option<&'a Json> {
     match field {
-        "MaxPlayers" => Some(view.get("maxPlayers").clone()),
-        "AvailableSlots" => Some(view.get("availableSlots").clone()),
-        "Name" => Some(view.get("name").clone()),
-        "Created" => Some(view.get("created").clone()),
-        "LastUpdated" => Some(view.get("lastUpdated").clone()),
-        "IsLocked" => Some(view.get("isLocked").clone()),
-        "HasPassword" => Some(view.get("hasPassword").clone()),
-        "ID" => Some(view.get("id").clone()),
+        "MaxPlayers" => Some(view.get("maxPlayers")),
+        "AvailableSlots" => Some(view.get("availableSlots")),
+        "Name" => Some(view.get("name")),
+        "Created" => Some(view.get("created")),
+        "LastUpdated" => Some(view.get("lastUpdated")),
+        "IsLocked" => Some(view.get("isLocked")),
+        "HasPassword" => Some(view.get("hasPassword")),
+        "ID" => Some(view.get("id")),
         f => pairs(view.get("data"))
             .iter()
             .find(|(_, e)| {
                 e.get("index").as_str() == Some(f) && e.get("visibility").as_str() == Some("public")
             })
-            .map(|(_, e)| e.get("value").clone()),
+            .map(|(_, e)| e.get("value")),
     }
+}
+
+fn field_value(view: &Json, field: &str) -> Option<Json> {
+    field_value_ref(view, field).cloned()
 }
 
 fn numeric(field: &str) -> bool {
