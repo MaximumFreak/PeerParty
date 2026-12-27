@@ -610,6 +610,8 @@ mod tests {
             "/v1/foo/../order/submit",
             "/v1\\store\\items",
             "/v1/api/billing%3ffoo=bar",
+            "/v1/api/billing%3f/foo/../../safe",
+            "/v1/order%23/../safe",
         ] {
             assert!(is_refused_http_path(path), "expected refusal for {path}");
         }
