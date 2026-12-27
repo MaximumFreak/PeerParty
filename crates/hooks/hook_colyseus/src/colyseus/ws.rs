@@ -138,18 +138,6 @@ pub fn ensure_pump() {
     });
 }
 
-fn parse_query_param(raw_path: &str, key: &str) -> Option<String> {
-    let (_, q) = raw_path.split_once('?')?;
-    for part in q.split('&') {
-        if let Some((k, v)) = part.split_once('=')
-            && k.eq_ignore_ascii_case(key)
-        {
-            return Some(protocol::percent_decode(v));
-        }
-    }
-    None
-}
-
 fn parse_room_id(raw_path: &str) -> Option<String> {
     let clean = raw_path.split('?').next().unwrap_or(raw_path);
     let parts: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
@@ -207,8 +195,12 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, leftover: Vec
         return;
     }
 
-    let req_session_id = parse_query_param(&req.path, "sessionId").unwrap_or_default();
-    let token = parse_query_param(&req.path, "reconnectionToken");
+    let (_, query_pairs) = crate::util::http::split_path_query(&req.path);
+    let req_session_id = crate::util::http::query_one_ignore_case(&query_pairs, "sessionId")
+        .unwrap_or_default()
+        .to_string();
+    let token = crate::util::http::query_one_ignore_case(&query_pairs, "reconnectionToken")
+        .map(str::to_string);
 
     if !write_upgrade_response(&mut stream, req) {
         return;
@@ -354,22 +346,6 @@ mod tests {
             ],
             body: Vec::new(),
         }
-    }
-
-    #[test]
-    fn handshake_response_echoes_sec_websocket_protocol() {
-        let mut req = ws_request("/local/proto_room");
-        req.headers
-            .push(("Sec-WebSocket-Protocol".into(), "binary, json".into()));
-        let resp = ws::handshake_response(&req, true).expect("handshake");
-        assert!(resp.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
-        assert!(resp.contains("Sec-WebSocket-Protocol: binary\r\n"));
-        assert!(resp.ends_with("\r\n\r\n"));
-
-        req.headers.pop();
-        let resp_no_proto = ws::handshake_response(&req, true).expect("handshake");
-        assert!(!resp_no_proto.contains("Sec-WebSocket-Protocol"));
-        assert!(resp_no_proto.ends_with("\r\n\r\n"));
     }
 
     #[test]

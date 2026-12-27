@@ -311,13 +311,6 @@ mod tests {
     }
 
     #[test]
-    fn broadcast_with_no_sockets_is_a_noop() {
-        let payload = "x".repeat(4096);
-        broadcast_to_sockets(&[], &payload);
-        broadcast_to_sockets(&[], "");
-    }
-
-    #[test]
     fn broadcast_delivers_large_bursts_to_max_sockets_via_shared_arc() {
         let mut senders = Vec::with_capacity(MAX_SOCKETS);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);

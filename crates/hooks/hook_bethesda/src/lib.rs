@@ -106,9 +106,9 @@ fn handle_auxiliary(clean_path: &str) -> Option<(u16, Json)> {
 }
 
 fn dispatch(method: &str, path: &str, req: &Request, body: &Json) -> (u16, Json) {
-    let normalized = auth::normalize_path(path);
+    let (normalized, has_nul) = auth::normalize_path(path);
     let clean = auth::strip_beam_prefix(&normalized);
-    if auth::is_refused_clean_path(clean) {
+    if has_nul || auth::is_refused_clean_path(clean) {
         return auth::commerce_unavailable();
     }
 

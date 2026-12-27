@@ -208,25 +208,6 @@ fn strictly_refuses_commerce_entitlement_and_wallet_endpoints() {
 
 #[test]
 fn refuses_commerce_paths_on_ws_upgrade_and_oversized_ping() {
-    struct MemIo {
-        input: Cursor<Vec<u8>>,
-        output: Vec<u8>,
-    }
-    impl std::io::Read for MemIo {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.input.read(buf)
-        }
-    }
-    impl std::io::Write for MemIo {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.output.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     let refused_ws = make_req(
         "GET",
         "prod-notification-websocket.bethesda.net",
@@ -239,9 +220,9 @@ fn refuses_commerce_paths_on_ws_upgrade_and_oversized_ping() {
         ],
         "",
     );
-    let mut io = MemIo {
-        input: Cursor::new(Vec::new()),
-        output: Vec::new(),
+    let mut io = crate::util::ws::DuplexMock {
+        read_buf: Cursor::new(Vec::new()),
+        written: Vec::new(),
     };
     ws::serve_stream(
         &mut io,
@@ -249,7 +230,7 @@ fn refuses_commerce_paths_on_ws_upgrade_and_oversized_ping() {
         Vec::new(),
         |_, _: Option<Duration>| {},
     );
-    let out = String::from_utf8_lossy(&io.output);
+    let out = String::from_utf8_lossy(&io.written);
     assert!(
         out.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
         "expected 503 on refused WS upgrade, got: {out}"
@@ -267,19 +248,19 @@ fn refuses_commerce_paths_on_ws_upgrade_and_oversized_ping() {
         ],
         "",
     );
-    let mut io2 = MemIo {
-        input: Cursor::new(Vec::new()),
-        output: Vec::new(),
+    let mut io2 = crate::util::ws::DuplexMock {
+        read_buf: Cursor::new(Vec::new()),
+        written: Vec::new(),
     };
     let big_ping = frame(OP_PING, &[b'x'; 126]);
     ws::serve_stream(&mut io2, &ok_ws, big_ping, |_, _: Option<Duration>| {});
     let hs_end = io2
-        .output
+        .written
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .expect("handshake end")
         + 4;
-    let (_, op, _, _) = parse_frame(&io2.output[hs_end..]).expect("close frame");
+    let (_, op, _, _) = parse_frame(&io2.written[hs_end..]).expect("close frame");
     assert_eq!(op, OP_CLOSE);
 }
 
@@ -298,8 +279,7 @@ fn detects_ws_upgrade_and_responds_with_rfc6455_pong_and_close() {
         "",
     );
     assert!(ws::is_ws_request(&ws_req));
-    let hs = ws::handshake_response(&ws_req).expect("101 response");
-    let hs_text = String::from_utf8_lossy(&hs);
+    let hs_text = crate::util::ws::handshake_response(&ws_req, true).expect("101 response");
     assert!(hs_text.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
     assert!(hs_text.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"));
 

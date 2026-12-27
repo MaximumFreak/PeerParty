@@ -2,7 +2,7 @@
 //! and `RatingApi` stubs.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use peerparty_core::sync::traced::Mutex;
@@ -52,9 +52,7 @@ fn store_path() -> Option<PathBuf> {
     super::config::store_dir().map(|d| d.join("abstract_data.json"))
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    crate::util::encoding::base64_decode(input)
-}
+use crate::util::encoding::base64_decode as decode_base64;
 
 fn ensure_loaded(st: &mut Store) {
     if st.loaded {
@@ -127,10 +125,7 @@ fn serialize_records(records: &HashMap<(String, String), ContainerRecord>) -> St
     Json::obj(vec![("records", Json::Arr(items))]).to_string()
 }
 
-/// Writes `payload` to `path` via [`crate::util::local_store::write_atomic`].
-fn write_atomic(path: &Path, payload: &[u8]) -> std::io::Result<()> {
-    crate::util::local_store::write_atomic(path, payload)
-}
+use crate::util::local_store::write_atomic;
 
 fn persist_snapshot(rev: u64, payload: &str) {
     let Some(path) = store_path() else {

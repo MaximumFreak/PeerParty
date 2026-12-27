@@ -34,16 +34,20 @@ pub use wire::{
 const SEARCH_TIMEOUT: Duration = Duration::from_millis(600);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn set_attr(lobby: &mut Lobby, key: &str, val: String) {
-    if let Some(existing) = lobby.attrs.iter_mut().find(|a| a.key == key) {
+fn set_attr_in(attrs: &mut Vec<Attr>, key: &str, val: String) {
+    if let Some(existing) = attrs.iter_mut().find(|a| a.key == key) {
         existing.value = Value::Str(val);
     } else {
-        lobby.attrs.push(Attr {
+        attrs.push(Attr {
             key: key.to_string(),
             value: Value::Str(val),
             public: true,
         });
     }
+}
+
+fn set_attr(lobby: &mut Lobby, key: &str, val: String) {
+    set_attr_in(&mut lobby.attrs, key, val);
 }
 
 fn search_lobbies(lan: &Lan, ns: &str) -> Vec<Lobby> {
@@ -360,17 +364,7 @@ fn handle_party_leave() -> Vec<u8> {
     correlation_response(&corr)
 }
 
-fn set_member_attr(attrs: &mut Vec<Attr>, key: &str, val: String) {
-    if let Some(existing) = attrs.iter_mut().find(|a| a.key == key) {
-        existing.value = Value::Str(val);
-    } else {
-        attrs.push(Attr {
-            key: key.to_string(),
-            value: Value::Str(val),
-            public: true,
-        });
-    }
-}
+use self::set_attr_in as set_member_attr;
 
 /// Parses a Hydra party/session settings submessage (`1: bool flag; 2: int32 max_members`)
 /// from field 2 of `PartySetSettingsRequest` / `MatchmakeSessionSetSettingsRequest`.

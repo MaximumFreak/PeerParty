@@ -1,4 +1,4 @@
-use peerparty_core::{Event, JoinResult, Lan, MemberStatus, PeerId, Value};
+use peerparty_core::{Event, JoinResult, Lan, MemberStatus, PeerId};
 
 use crate::util::encoding::base64;
 use crate::util::time::now_iso;
@@ -51,18 +51,7 @@ pub(super) fn peer_presence(lan: &Lan, peer: PeerId) -> Json {
     peer_presence_with_name(lan, peer, &my_name)
 }
 
-pub(super) fn lobby_attr_str<'a>(lobby: &'a Lobby, key: &str) -> Option<&'a str> {
-    lobby.attrs.iter().find_map(|a| {
-        if a.key == key {
-            match &a.value {
-                Value::Str(s) => Some(s.as_str()),
-                _ => None,
-            }
-        } else {
-            None
-        }
-    })
-}
+pub(super) use crate::util::baas::attr_str as lobby_attr_str;
 
 pub(super) fn lobby_to_match_json(lan: &Lan, lobby: &Lobby, my_sid: &str) -> Json {
     let label = lobby_attr_str(lobby, "label").unwrap_or("");

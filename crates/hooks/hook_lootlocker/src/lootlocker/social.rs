@@ -29,7 +29,7 @@ fn state() -> &'static Mutex<SocialState> {
 }
 
 fn clamp_id(s: &str) -> String {
-    s.trim().chars().take(MAX_ID_LEN).collect()
+    crate::util::baas::clamp_trimmed_chars(s, MAX_ID_LEN)
 }
 
 /// Handles `/game/v1/player/friends*` and `/game/player/friends*`.

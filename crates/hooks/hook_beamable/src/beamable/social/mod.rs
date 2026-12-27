@@ -111,7 +111,7 @@ impl PartyRec {
     }
 }
 
-fn format_i64_stack(n: i64, buf: &mut [u8; 20]) -> &str {
+pub(super) fn format_i64_stack(n: i64, buf: &mut [u8; 20]) -> &str {
     let mut u = n.unsigned_abs();
     let mut pos = buf.len();
     loop {

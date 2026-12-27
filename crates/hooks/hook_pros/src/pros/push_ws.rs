@@ -220,16 +220,20 @@ pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
     searches().register(search_id)
 }
 
+fn note_joined(set: &mut HashSet<String>, id: &str) {
+    if set.len() >= MAX_TRACKED_LOBBIES
+        && !set.contains(id)
+        && let Some(first) = set.iter().next().cloned()
+    {
+        set.remove(&first);
+    }
+    set.insert(id.to_string());
+}
+
 /// Records a joined PROS game session ID (bounded to `MAX_TRACKED_LOBBIES`).
 pub fn note_joined_session(id: &str) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-    if st.joined_sessions.len() >= MAX_TRACKED_LOBBIES
-        && !st.joined_sessions.contains(id)
-        && let Some(first) = st.joined_sessions.iter().next().cloned()
-    {
-        st.joined_sessions.remove(&first);
-    }
-    st.joined_sessions.insert(id.to_string());
+    note_joined(&mut st.joined_sessions, id);
 }
 
 /// Removes a left PROS game session ID from the tracked set.
@@ -251,13 +255,7 @@ pub fn joined_sessions() -> Vec<String> {
 /// Records a joined PROS party ID (bounded to `MAX_TRACKED_LOBBIES`).
 pub fn note_joined_party(id: &str) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-    if st.joined_parties.len() >= MAX_TRACKED_LOBBIES
-        && !st.joined_parties.contains(id)
-        && let Some(first) = st.joined_parties.iter().next().cloned()
-    {
-        st.joined_parties.remove(&first);
-    }
-    st.joined_parties.insert(id.to_string());
+    note_joined(&mut st.joined_parties, id);
 }
 
 /// Removes a left PROS party ID from the tracked set.
@@ -669,13 +667,6 @@ mod tests {
             signaling_target_user_id(&raw).as_deref(),
             Some("0123456789abcdef0123456789abcdef")
         );
-    }
-
-    #[test]
-    fn broadcast_push_with_no_sockets_is_a_noop() {
-        let body = vec![0xabu8; 4096];
-        broadcast_to_sockets(&[], PUSH_MSG_SIGNALING, Some(&body));
-        broadcast_to_sockets(&[], PUSH_MSG_SERVER_PONG, None);
     }
 
     #[test]

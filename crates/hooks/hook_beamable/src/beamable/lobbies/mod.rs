@@ -290,24 +290,7 @@ struct LobbyState {
     matches: HashMap<String, MatchRec>,
 }
 
-fn format_i64_tag(n: i64, buf: &mut [u8; 20]) -> &str {
-    if n == 0 {
-        return "0";
-    }
-    let neg = n < 0;
-    let mut val = n.unsigned_abs();
-    let mut i = buf.len();
-    while val > 0 && i > 0 {
-        i -= 1;
-        buf[i] = b'0' + (val % 10) as u8;
-        val /= 10;
-    }
-    if neg && i > 0 {
-        i -= 1;
-        buf[i] = b'-';
-    }
-    std::str::from_utf8(&buf[i..]).unwrap_or("")
-}
+use super::social::format_i64_stack as format_i64_tag;
 
 fn state() -> &'static Mutex<LobbyState> {
     static STATE: OnceLock<Mutex<LobbyState>> = OnceLock::new();

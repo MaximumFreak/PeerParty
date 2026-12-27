@@ -4,7 +4,7 @@
 mod common;
 
 use libfuzzer_sys::fuzz_target;
-use peerparty_hook_bethesda::{handle, sdk_config, ws};
+use peerparty_hook_bethesda::{handle, sdk_config};
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(s) = std::str::from_utf8(data) {
@@ -15,7 +15,7 @@ fuzz_target!(|data: &[u8]| {
         let mut req = common::http_request(s, "GET", "api.bethesda.net");
         req.headers
             .push(("Sec-WebSocket-Key".to_string(), s.to_string()));
-        let _ = ws::handshake_response(&req);
+        let _ = peerparty_hook_rt::util::ws::handshake_response(&req, true);
         let _ = handle(&req);
     }
 });

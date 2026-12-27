@@ -206,47 +206,11 @@ pub fn local_identity() -> (PeerId, String, String, String) {
     (peer, id, name, disc)
 }
 
-/// Percent-decodes a URL path up to 3 passes to defeat double-encoded path obfuscation.
-fn percent_decode_path(raw: &str) -> String {
-    let mut current = raw.to_string();
-    for _ in 0..3 {
-        let decoded = crate::util::http::percent_decode(&current);
-        if decoded == current {
-            break;
-        }
-        current = decoded;
-    }
-    current
-}
-
-/// Normalizes an HTTP path for security checks: strips query/fragment, decodes `%xx`,
-/// replaces backslashes, collapses repeated slashes, and resolves `.` / `..`.
-fn normalize_path_for_check(path: &str) -> String {
-    let no_q = path.split(['?', '#']).next().unwrap_or(path);
-    let decoded = percent_decode_path(no_q)
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    let mut segs: Vec<&str> = Vec::new();
-    for seg in decoded.split('/') {
-        match seg {
-            "" | "." => continue,
-            ".." => {
-                segs.pop();
-            }
-            other => segs.push(other),
-        }
-    }
-    if segs.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", segs.join("/"))
-    }
-}
-
 /// Whether an HTTP path targets a refused order/payment/store/entitlement endpoint (`LEGAL.md`).
 pub fn is_refused_http_path(path: &str) -> bool {
-    let norm = normalize_path_for_check(path);
-    if REFUSED_HTTP_PREFIXES.iter().any(|p| norm.starts_with(p)) {
+    let (norm, has_nul) = crate::util::http::normalize_refusal_path(path);
+    let norm = norm.split(['?', '#']).next().unwrap_or(&norm);
+    if has_nul || REFUSED_HTTP_PREFIXES.iter().any(|p| norm.starts_with(p)) {
         return true;
     }
     norm.split('/')
@@ -645,6 +609,7 @@ mod tests {
             "/v1/%2570%2561%2579%256d%2565%256e%2574/confirm",
             "/v1/foo/../order/submit",
             "/v1\\store\\items",
+            "/v1/api/billing%3ffoo=bar",
         ] {
             assert!(is_refused_http_path(path), "expected refusal for {path}");
         }

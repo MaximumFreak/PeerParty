@@ -529,6 +529,22 @@ pub fn poll_persistence(handle: usize) -> Option<(i32, usize, bool)> {
     Some((msg.client_id, msg.data.len(), msg.reliable))
 }
 
+fn take_staged_if_fits(
+    handle: usize,
+    cap: usize,
+    buf_non_null: bool,
+    slot: impl FnOnce(&mut ClientHandle) -> &mut Option<IncomingMsg>,
+) -> Option<Vec<u8>> {
+    let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
+    let c = reg.clients.get_mut(&handle)?;
+    let staged = slot(c);
+    let msg = staged.as_ref()?;
+    if msg.data.len() > cap || (!msg.data.is_empty() && !buf_non_null) {
+        return None;
+    }
+    staged.take().map(|m| m.data)
+}
+
 /// Takes the staged persistence message bytes for `ClientReceiveIncomingPersistenceMessageData`
 /// only when they fit in `cap` (and `buf_non_null` is true whenever the payload is non-empty).
 pub fn take_persistence_data_if_fits(
@@ -536,13 +552,7 @@ pub fn take_persistence_data_if_fits(
     cap: usize,
     buf_non_null: bool,
 ) -> Option<Vec<u8>> {
-    let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
-    let c = reg.clients.get_mut(&handle)?;
-    let msg = c.staged_persistence.as_ref()?;
-    if msg.data.len() > cap || (!msg.data.is_empty() && !buf_non_null) {
-        return None;
-    }
-    c.staged_persistence.take().map(|m| m.data)
+    take_staged_if_fits(handle, cap, buf_non_null, |c| &mut c.staged_persistence)
 }
 
 #[cfg(test)]
@@ -588,13 +598,7 @@ pub fn poll_rpc(handle: usize) -> Option<(i32, usize, bool)> {
 /// Takes the staged RPC message bytes for `ClientReceiveIncomingRPCMessageData`
 /// only when they fit in `cap` (and `buf_non_null` is true whenever the payload is non-empty).
 pub fn take_rpc_data_if_fits(handle: usize, cap: usize, buf_non_null: bool) -> Option<Vec<u8>> {
-    let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
-    let c = reg.clients.get_mut(&handle)?;
-    let msg = c.staged_rpc.as_ref()?;
-    if msg.data.len() > cap || (!msg.data.is_empty() && !buf_non_null) {
-        return None;
-    }
-    c.staged_rpc.take().map(|m| m.data)
+    take_staged_if_fits(handle, cap, buf_non_null, |c| &mut c.staged_rpc)
 }
 
 #[cfg(test)]

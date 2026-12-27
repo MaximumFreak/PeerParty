@@ -318,12 +318,6 @@ mod tests {
     }
 
     #[test]
-    fn broadcast_notification_with_no_sockets_is_a_noop() {
-        broadcast_to_sockets(&[], "TestNotif", Json::str("x".repeat(4096)));
-        broadcast_to_sockets(&[], "TestNotif", Json::obj(Vec::new()));
-    }
-
-    #[test]
     fn broadcast_notification_shares_arc_across_max_sockets_and_skips_dropped() {
         let mut sockets = HashMap::with_capacity(MAX_SOCKETS);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
