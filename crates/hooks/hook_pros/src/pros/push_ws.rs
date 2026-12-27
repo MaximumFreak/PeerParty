@@ -134,6 +134,7 @@ pub fn encode_push_config(heartbeat_secs: i64) -> Vec<u8> {
     w.into_bytes()
 }
 
+#[cfg(test)]
 fn broadcast_to_sockets(txs: &[SyncSender<Out>], msg_type: i32, payload: Option<&[u8]>) {
     if txs.is_empty() {
         return;
@@ -154,11 +155,24 @@ fn broadcast_to_sockets(txs: &[SyncSender<Out>], msg_type: i32, payload: Option<
 /// Broadcasts a two-part Hydra Push server notification (`header` frame followed by
 /// optional `payload` frame) to all connected Push WebSocket clients.
 pub fn broadcast_push(msg_type: i32, payload: Option<&[u8]>) {
-    let txs: Vec<SyncSender<Out>> = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-        st.sockets.values().cloned().collect()
-    };
-    broadcast_to_sockets(&txs, msg_type, payload);
+    if lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
+        .sockets
+        .is_empty()
+    {
+        return;
+    }
+    let (uid, _) = local_identity();
+    let token = encode_push_token(1, &uid);
+    let header: Arc<[u8]> = Arc::from(encode_push_header(&token, msg_type, 1));
+    let body: Option<Arc<[u8]>> = payload.map(Arc::from);
+    let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+    for tx in st.sockets.values() {
+        let msg = match &body {
+            Some(body) => Out::Batch(vec![Arc::clone(&header), Arc::clone(body)]),
+            None => Out::Single(Arc::clone(&header)),
+        };
+        let _ = tx.try_send(msg);
+    }
 }
 
 /// RAII guard for a pending `Event::JoinDone` waiter; removes the waiter on drop.
