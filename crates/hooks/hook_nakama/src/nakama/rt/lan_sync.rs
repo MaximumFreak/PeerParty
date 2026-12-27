@@ -489,7 +489,8 @@ pub(super) fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
             LockLevel::SdkState,
             "nakama.rt.delayed_leaves",
         );
-        dl.extend(delayed);
+        let room = super::MAX_DELAYED_LEAVES.saturating_sub(dl.len());
+        dl.extend(delayed.into_iter().take(room));
     }
 }
 

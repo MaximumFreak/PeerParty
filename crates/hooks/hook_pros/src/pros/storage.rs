@@ -62,13 +62,8 @@ fn ensure_loaded(st: &mut Store) {
     let Some(path) = store_path() else {
         return;
     };
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return;
-    };
-    if meta.len() > MAX_STORE_FILE_BYTES {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = crate::util::local_store::read_to_string_bounded(&path, MAX_STORE_FILE_BYTES)
+    else {
         return;
     };
     let Some(root) = Json::parse(&text) else {

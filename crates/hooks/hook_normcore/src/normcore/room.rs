@@ -416,9 +416,18 @@ fn connect_to_room_in(
         let is_owner = rec.lan_id.as_deref().is_some_and(|id| lan.is_owner(id));
         if !is_owner {
             if let Some(target) = rec.lan_lobby.as_ref() {
-                let _ = lan.join(target);
-            } else if let Some(lan_id) = rec.lan_id.as_deref() {
-                let _ = lan.join_by_id(ROOM_NS, lan_id);
+                if let Err(e) = lan.join(target) {
+                    crate::log!("normcore: lan.join failed for '{}': {e:?}", rec.room_name);
+                    return Err(("QuickmatchRoomNotFound", "Failed to join room lobby."));
+                }
+            } else if let Some(lan_id) = rec.lan_id.as_deref()
+                && let Err(e) = lan.join_by_id(ROOM_NS, lan_id)
+            {
+                crate::log!(
+                    "normcore: lan.join_by_id failed for '{}': {e:?}",
+                    rec.room_name
+                );
+                return Err(("QuickmatchRoomNotFound", "Failed to join room lobby."));
             }
         }
     }

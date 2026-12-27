@@ -2,7 +2,6 @@
 //! storage, SDK configuration, and strict commerce/store refusals (`LEGAL.md`).
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -11,7 +10,7 @@ use peerparty_core::sync::traced::Mutex;
 use crate::config::HookConfig;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::random_text;
-use crate::util::json::Json;
+use crate::util::json::{Json, push_json_str};
 pub(super) use crate::util::time::unix_u64 as now_u64;
 
 use super::config::{
@@ -133,13 +132,9 @@ fn ensure_loaded(st: &mut StoreState) {
     }
     st.loaded = true;
     let path = slot_file_path();
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return;
-    };
-    if meta.len() > MAX_PERSIST_BYTES as u64 {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) =
+        crate::util::local_store::read_to_string_bounded(&path, MAX_PERSIST_BYTES as u64)
+    else {
         return;
     };
     let Some(root) = Json::parse(&text) else {
@@ -183,24 +178,6 @@ impl ValidatedJson {
         let trimmed = raw.trim();
         Json::parse(trimmed).map(|_| Self(trimmed.to_string()))
     }
-}
-
-fn push_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 fn serialize_map_into(out: &mut String, map: &BTreeMap<String, ValidatedJson>) {
@@ -805,7 +782,11 @@ mod tests {
 
         let fast = serialize_store(&st);
         let ast = serialize_store_ast_baseline(&st);
-        assert_eq!(fast, ast);
+        // `hook_rt::util::json::push_json_str` uses RFC 8259 `\b`/`\f` escapes while `Json::to_string` emits `\u0008`/`\u000c`.
+        assert_eq!(
+            fast,
+            ast.replace(r"\u0008", r"\b").replace(r"\u000c", r"\f")
+        );
         let parsed = Json::parse(&fast);
         assert!(parsed.is_some());
         if let Some(root) = parsed {

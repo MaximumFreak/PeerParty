@@ -860,6 +860,10 @@ pub fn handle_matches(method: &str, path: &str, _body: &Json) -> (u16, Json) {
                         .map(str::to_string)
                         .unwrap_or_else(|| account_id_of(l.owner));
                     let _ = lan.join(&l);
+                    {
+                        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
+                        mark_match_notified(&mut st, mid);
+                    }
                     broadcast_match_launch(mid, mkey, &host, port, criteria, &owner);
                     return (
                         200,

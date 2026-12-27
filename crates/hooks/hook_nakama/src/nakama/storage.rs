@@ -82,14 +82,8 @@ fn object_path(root: &Path, collection: &str, key: &str) -> Option<PathBuf> {
 }
 
 fn read_record(path: &Path) -> Option<StoredRecord> {
-    use std::io::Read;
     let limit = (MAX_VALUE_BYTES + 4096) as u64;
-    let f = std::fs::File::open(path).ok()?;
-    let mut buf = Vec::new();
-    f.take(limit + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > limit {
-        return None;
-    }
+    let buf = local_store::read_bounded(path, limit).ok()?;
     let text = std::str::from_utf8(&buf).ok()?;
     let j = Json::parse(text)?;
     StoredRecord::from_json(&j)

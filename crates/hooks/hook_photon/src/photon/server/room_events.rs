@@ -239,7 +239,9 @@ impl Server {
             let mut lines = Vec::new();
             let unique = || {
                 let mut id = [0u8; 8];
-                id.copy_from_slice(&random_bytes(8));
+                let bytes = random_bytes(id.len());
+                let n = bytes.len().min(id.len());
+                id[..n].copy_from_slice(&bytes[..n]);
                 id[7] |= 1;
                 id
             };

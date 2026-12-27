@@ -109,6 +109,9 @@ impl BitReader<'_> {
         let mut v = 0u32;
         for i in 0..5 {
             let b = self.u8()?;
+            if i == 4 && b > 0x0f {
+                return None;
+            }
             v |= u32::from(b & 0x7f) << (7 * i);
             if b & 0x80 == 0 {
                 return Some(v);

@@ -197,7 +197,9 @@ impl Server {
         }
         // Lost reliable messages go first again, in their order.
         for m in again.into_iter().rev() {
-            c.out.push_front(m);
+            if c.out.len() < OUT_MAX {
+                c.out.push_front(m);
+            }
         }
     }
 

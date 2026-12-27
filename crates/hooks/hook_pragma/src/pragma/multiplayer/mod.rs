@@ -326,33 +326,31 @@ struct MpState {
     matchmaking_id: Option<String>,
 }
 
-fn bounded_fifo_insert<V>(
-    map: &mut HashMap<String, V>,
-    order: &mut VecDeque<String>,
-    max_len: usize,
-    key: String,
-    value: V,
-) {
-    crate::util::baas::bounded_fifo_insert(map, order, key, value, max_len, false);
-}
-
 impl MpState {
     fn insert_party(&mut self, party: PartyRec) {
         let key = party.party_id.clone();
         self.current_party_id = Some(key.clone());
-        bounded_fifo_insert(
+        crate::util::baas::bounded_fifo_insert(
             &mut self.parties,
             &mut self.party_order,
-            MAX_PARTIES,
             key,
             party,
+            MAX_PARTIES,
+            false,
         );
     }
 
     fn insert_game(&mut self, game: GameInstanceRec) {
         let key = game.game_instance_id.clone();
         self.current_game_id = Some(key.clone());
-        bounded_fifo_insert(&mut self.games, &mut self.game_order, MAX_GAMES, key, game);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.games,
+            &mut self.game_order,
+            key,
+            game,
+            MAX_GAMES,
+            false,
+        );
     }
 }
 
@@ -520,12 +518,15 @@ pub fn on_lan_lobby_updated(lobby: &Lobby) {
     if let Some(party) = PartyRec::from_lan_lobby(lobby) {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
         let is_current = st.current_party_id.as_deref() == Some(party.party_id.as_str());
-        if st.parties.len() < MAX_PARTIES || st.parties.contains_key(&party.party_id) {
-            if !st.parties.contains_key(&party.party_id) {
-                st.party_order.push_back(party.party_id.clone());
-            }
-            st.parties.insert(party.party_id.clone(), party.clone());
-        }
+        let st_ref = &mut *st;
+        crate::util::baas::bounded_fifo_insert(
+            &mut st_ref.parties,
+            &mut st_ref.party_order,
+            party.party_id.clone(),
+            party.clone(),
+            MAX_PARTIES,
+            false,
+        );
         drop(st);
         if is_current {
             broadcast_party_update(&party);
@@ -533,12 +534,15 @@ pub fn on_lan_lobby_updated(lobby: &Lobby) {
     } else if let Some(game) = GameInstanceRec::from_lan_lobby(lobby) {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
         let is_current = st.current_game_id.as_deref() == Some(game.game_instance_id.as_str());
-        if st.games.len() < MAX_GAMES || st.games.contains_key(&game.game_instance_id) {
-            if !st.games.contains_key(&game.game_instance_id) {
-                st.game_order.push_back(game.game_instance_id.clone());
-            }
-            st.games.insert(game.game_instance_id.clone(), game.clone());
-        }
+        let st_ref = &mut *st;
+        crate::util::baas::bounded_fifo_insert(
+            &mut st_ref.games,
+            &mut st_ref.game_order,
+            game.game_instance_id.clone(),
+            game.clone(),
+            MAX_GAMES,
+            false,
+        );
         drop(st);
         if is_current {
             ws::broadcast_notification(
