@@ -87,13 +87,9 @@ impl Plugin {
         if self.protocol_version.is_empty() {
             self.protocol_version = ver_str.clone();
         }
-        let req_count = req_players.clamp(1, MAX_SLOTS as i32);
-        let slots = if let Some(existing) = self.peers.get(&sender) {
-            existing.slots.clone()
-        } else if self.next_slot.saturating_add(req_count) > MAX_SLOTS as i32 {
+        if req_players <= 0 || req_players > MAX_SLOTS as i32 {
             log.push(format!(
-                "photon quantum: rejecting actor {sender} join (requested {req_count} slots, next_slot={}, max={MAX_SLOTS})",
-                self.next_slot
+                "photon quantum: rejecting actor {sender} join (invalid req_players={req_players}, max={MAX_SLOTS})"
             ));
             out.push(OutEvent {
                 to: sender,
@@ -102,11 +98,36 @@ impl Plugin {
                 payload: encode_joined(false, &[]),
             });
             return true;
+        }
+        let req_count = req_players as usize;
+        let slots = if let Some(existing) = self.peers.get(&sender) {
+            existing.slots.clone()
         } else {
-            let mut assigned = Vec::with_capacity(req_count as usize);
-            for _ in 0..req_count {
-                assigned.push(self.next_slot);
-                self.next_slot = self.next_slot.saturating_add(1);
+            let mut used = [false; MAX_SLOTS];
+            for peer in self.peers.values() {
+                for &s in &peer.slots {
+                    if (0..MAX_SLOTS as i32).contains(&s) {
+                        used[s as usize] = true;
+                    }
+                }
+            }
+            let assigned: Vec<i32> = (0..MAX_SLOTS)
+                .filter(|&i| !used[i])
+                .take(req_count)
+                .map(|i| i as i32)
+                .collect();
+            if assigned.len() < req_count {
+                log.push(format!(
+                    "photon quantum: rejecting actor {sender} join (requested {req_count} slots, only {} free of {MAX_SLOTS})",
+                    assigned.len()
+                ));
+                out.push(OutEvent {
+                    to: sender,
+                    code: PROTOCOL_EVENT,
+                    reliable: true,
+                    payload: encode_joined(false, &[]),
+                });
+                return true;
             }
             self.peers.insert(
                 sender,
@@ -391,9 +412,19 @@ impl Plugin {
             rpc.extend_from_slice(&player_slot.to_le_bytes());
             rpc.extend_from_slice(&raw_data);
             let queue = self.v3_pending_rpcs.entry(player_idx as i32).or_default();
-            if queue.len() < MAX_PENDING_RPCS_PER_SLOT {
-                queue.push_back((rpc, false));
+            if queue.len() >= MAX_PENDING_RPCS_PER_SLOT {
+                log.push(format!(
+                    "photon quantum v3: rejecting AddPlayer from actor {sender} slot={player_slot} (RPC queue full)"
+                ));
+                out.push(OutEvent {
+                    to: sender,
+                    code: PROTOCOL_EVENT,
+                    reliable: true,
+                    payload: encode_add_player_failed(player_slot, "Server busy"),
+                });
+                return true;
             }
+            queue.push_back((rpc, false));
             log.push(format!(
                 "photon quantum v3: AddPlayer from actor {sender} slot={player_slot} -> player_idx={player_idx} ({} bytes)",
                 raw_data.len()

@@ -260,7 +260,7 @@ impl QuazalEndpoint {
                 }
             }
             self.peer_order.push_back(addr);
-            self.peers.insert(addr, PeerState::new());
+            return self.peers.entry(addr).or_insert_with(PeerState::new);
         }
         self.peers.entry(addr).or_insert_with(PeerState::new)
     }

@@ -21,7 +21,7 @@ use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::Duration;
 
 use crate::https::server::Request;
@@ -43,6 +43,8 @@ const MPSD_CONNECTIONS_URI: &str = "https://sessiondirectory.xboxlive.com/connec
 
 /// Maximum WebSocket message size accepted on an RTA socket.
 const MESSAGE_MAX: usize = 1 << 20;
+/// Maximum queued outbound RTA messages per socket before dropping.
+const OUT_QUEUE_CAP: usize = 128;
 
 pub(crate) enum Out {
     Text(String),
@@ -52,7 +54,7 @@ struct SubEntry {
     conn: u64,
     sub_id: u64,
     connection_id: Option<String>,
-    tx: Sender<Out>,
+    tx: SyncSender<Out>,
 }
 
 /// Per-instance RTA WebSocket subscription registry.
@@ -75,7 +77,7 @@ impl RtaState {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub(crate) fn subscribe(&self, conn: u64, resource: &str, tx: &Sender<Out>) -> (u64, Json) {
+    pub(crate) fn subscribe(&self, conn: u64, resource: &str, tx: &SyncSender<Out>) -> (u64, Json) {
         let sub_id = self.next_sub.fetch_add(1, Ordering::Relaxed);
         let normalized = resource.trim().trim_end_matches('/').to_ascii_lowercase();
         let (connection_id, initial) = if normalized == MPSD_CONNECTIONS_URI {
@@ -139,7 +141,7 @@ impl RtaState {
                     tap.clone(),
                 ])
                 .to_string();
-                if entry.tx.send(Out::Text(msg)).is_ok() {
+                if entry.tx.try_send(Out::Text(msg)).is_ok() {
                     sent += 1;
                 }
             }
@@ -183,7 +185,7 @@ pub(crate) fn handle_message(
     rta: &RtaState,
     text: &str,
     conn: u64,
-    tx: &Sender<Out>,
+    tx: &SyncSender<Out>,
 ) -> Option<String> {
     let msg = Json::parse(text)?;
     let arr = msg.as_arr();
@@ -257,7 +259,7 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
     let rta = &super::state().rta;
     let conn = rta.next_conn();
     log!("xboxlive rta: socket {conn} open");
-    let (tx, rx): (Sender<Out>, Receiver<Out>) = mpsc::channel();
+    let (tx, rx): (SyncSender<Out>, Receiver<Out>) = mpsc::sync_channel(OUT_QUEUE_CAP);
     serve_frames(
         &mut tls,
         pending,
@@ -285,7 +287,7 @@ mod tests {
     #[test]
     fn subscribe_mpsd_returns_connection_id_and_receives_shoulder_taps() {
         let rta = RtaState::new();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(OUT_QUEUE_CAP);
 
         let reply = handle_message(
             &rta,
@@ -331,7 +333,7 @@ mod tests {
     #[test]
     fn non_mpsd_subscriptions_succeed_without_receiving_shoulder_taps() {
         let rta = RtaState::new();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(OUT_QUEUE_CAP);
         let reply = handle_message(
             &rta,
             r#"[1, 1, "https://userpresence.xboxlive.com/users/xuid(123)/devices"]"#,

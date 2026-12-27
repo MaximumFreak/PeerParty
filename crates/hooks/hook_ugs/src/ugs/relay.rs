@@ -53,7 +53,7 @@
 //! Unity's relay protocol; no code was taken.
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -88,6 +88,7 @@ const CH_ANSWER: u8 = 2;
 /// and an end to what datagrams from made-up addresses can have the relay keep.
 const MAX_BOUND: usize = 1024;
 const MAX_TLS: usize = 256;
+const MAX_SEEN_NONCES: usize = 128;
 
 pub const BIND: u8 = 0;
 pub const BIND_RECEIVED: u8 = 1;
@@ -150,7 +151,7 @@ pub fn bind_hmac(key: &[u8], bind: &[u8]) -> Option<[u8; 32]> {
 }
 
 fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    dtls::ct_eq(a, b)
 }
 
 fn id_at(pkt: &[u8], at: usize) -> Option<AllocId> {
@@ -177,9 +178,9 @@ pub struct Server {
     /// Every allocation this relay made: its key, and when (a joiner's that is never
     /// bound goes after `UNBOUND_KEY_LIFE`).
     keys: HashMap<AllocId, (Vec<u8>, Instant)>,
-    /// Where each bound allocation is, when it last spoke, and the nonce of the Bind
-    /// that put it there.
-    bound: HashMap<AllocId, (SocketAddr, Instant, std::collections::HashSet<u16>)>,
+    /// Where each bound allocation is, when it last spoke, and the recent Bind nonces
+    /// that put it there (bounded FIFO so attackers cannot grow it unboundedly).
+    bound: HashMap<AllocId, (SocketAddr, Instant, (HashSet<u16>, VecDeque<u16>))>,
     /// Host allocations made on this copy, and their connection limits.
     hosts: HashMap<AllocId, u16>,
     /// Joiner -> host, once connected.
@@ -410,7 +411,7 @@ impl Server {
                 }
                 match self.bound.get(&id) {
                     // Someone else's, still there, and this Bind's nonce was already seen.
-                    Some((at, seen, seen_nonces))
+                    Some((at, seen, (seen_nonces, _)))
                         if *at != from
                             && now.duration_since(*seen) < REBIND_AFTER
                             && seen_nonces.contains(&nonce) =>
@@ -431,10 +432,18 @@ impl Server {
                 let entry = self
                     .bound
                     .entry(id)
-                    .or_insert_with(|| (from, now, std::collections::HashSet::new()));
+                    .or_insert_with(|| (from, now, (HashSet::new(), VecDeque::new())));
                 entry.0 = from;
                 entry.1 = now;
-                entry.2.insert(nonce);
+                let (nonces, order) = &mut entry.2;
+                if nonces.insert(nonce) {
+                    order.push_back(nonce);
+                    while order.len() > MAX_SEEN_NONCES {
+                        if let Some(old) = order.pop_front() {
+                            nonces.remove(&old);
+                        }
+                    }
+                }
                 vec![(from, header(BIND_RECEIVED).to_vec())]
             }
             PING => {
