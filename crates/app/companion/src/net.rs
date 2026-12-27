@@ -24,6 +24,12 @@ pub fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
         && !is_peerparty_vlan(ip)
 }
 
+fn prefer_private_after_first(out: &mut [Ipv4Addr]) {
+    if out.len() > 1 {
+        out[1..].sort_by_key(|ip| !ip.is_private());
+    }
+}
+
 /// Discovers candidate local IPv4 addresses ordered by preference (default-route LAN IP first,
 /// followed by other RFC1918 / USB-C tether adapters, falling back to `127.0.0.1` if offline).
 pub fn discover_lan_ipv4s() -> Vec<Ipv4Addr> {
@@ -39,13 +45,7 @@ pub fn discover_lan_ipv4s() -> Vec<Ipv4Addr> {
         }
     }
     // Prefer RFC1918 private LAN addresses ahead of public/CGNAT ones when no default route won.
-    if out.len() > 1 {
-        let first = out[0];
-        let mut rest = out.split_off(1);
-        rest.sort_by_key(|ip| if ip.is_private() { 0u8 } else { 1u8 });
-        out = vec![first];
-        out.extend(rest);
-    }
+    prefer_private_after_first(&mut out);
     if out.is_empty() {
         out.push(Ipv4Addr::LOCALHOST);
     }
@@ -202,5 +202,21 @@ mod tests {
     fn discover_always_returns_at_least_one_ip() {
         let ips = discover_lan_ipv4s();
         assert!(!ips.is_empty());
+    }
+
+    #[test]
+    fn prefers_private_ips_after_primary() {
+        let mut empty = Vec::new();
+        prefer_private_after_first(&mut empty);
+        assert!(empty.is_empty());
+
+        let primary = Ipv4Addr::new(100, 64, 0, 1);
+        let pub_a = Ipv4Addr::new(198, 51, 100, 1);
+        let priv_a = Ipv4Addr::new(192, 168, 1, 10);
+        let pub_b = Ipv4Addr::new(203, 0, 113, 2);
+        let priv_b = Ipv4Addr::new(10, 0, 0, 5);
+        let mut ips = vec![primary, pub_a, priv_a, pub_b, priv_b];
+        prefer_private_after_first(&mut ips);
+        assert_eq!(ips, vec![primary, priv_a, priv_b, pub_a, pub_b]);
     }
 }

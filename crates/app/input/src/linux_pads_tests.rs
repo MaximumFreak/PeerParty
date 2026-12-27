@@ -194,6 +194,9 @@ fn axes_follow_their_ranges() {
     assert!(event_node_num("/dev/input/event2") < event_node_num("/dev/input/event10"));
     assert_eq!(event_node_num("/dev/input/js0"), None);
     assert!(is_virtual_xbox_pad(0x06, "Microsoft X-Box 360 pad 0"));
+    assert!(is_virtual_xbox_pad(0x06, "mIcRoSoFt x-BoX"));
+    assert!(is_virtual_xbox_pad(0x06, "Café Microsoft X-Box pad"));
+    assert!(!is_virtual_xbox_pad(0x06, "short"));
     assert!(!is_virtual_xbox_pad(0x03, "Microsoft X-Box 360 pad 0"));
     assert!(!is_virtual_xbox_pad(
         0x06,
