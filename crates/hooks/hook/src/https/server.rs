@@ -36,7 +36,7 @@ pub(crate) fn serve(conn: TcpStream) {
             upgrade(stream, req, pending);
             None
         } else {
-            Some(stream)
+            Some((stream, pending))
         }
     });
 }
@@ -51,7 +51,7 @@ pub(crate) fn serve_plain(conn: TcpStream) {
             upgrade(stream, req, pending);
             None
         } else {
-            Some(stream)
+            Some((stream, pending))
         }
     });
 }
@@ -59,7 +59,7 @@ pub(crate) fn serve_plain(conn: TcpStream) {
 fn serve_loop<S: Read + Write>(
     mut stream: S,
     scheme: &str,
-    on_upgrade: impl Fn(&'static super::HttpsService, S, &Request, Vec<u8>) -> Option<S>,
+    on_upgrade: impl Fn(&'static super::HttpsService, S, &Request, Vec<u8>) -> Option<(S, Vec<u8>)>,
 ) {
     let mut pending = Vec::new();
     loop {
@@ -84,9 +84,9 @@ fn serve_loop<S: Read + Write>(
         {
             match on_upgrade(service, stream, &req, pending) {
                 None => return,
-                Some(returned) => {
+                Some((returned, kept_pending)) => {
                     stream = returned;
-                    pending = Vec::new();
+                    pending = kept_pending;
                 }
             }
         }
