@@ -63,8 +63,9 @@ fn run_ws_loop<S: Read + Write>(
     let mut tmp = [0u8; 4096];
 
     loop {
-        while let Some((_fin, op, payload, consumed)) = parse_frame(&buf) {
-            buf.drain(..consumed);
+        let mut cursor = 0;
+        while let Some((_fin, op, payload, consumed)) = parse_frame(&buf[cursor..]) {
+            cursor += consumed;
             match op {
                 OP_CLOSE => {
                     let _ = stream.write_all(&frame(OP_CLOSE, &[]));
@@ -82,6 +83,11 @@ fn run_ws_loop<S: Read + Write>(
                 OP_PONG => {}
                 _ => {}
             }
+        }
+        if cursor == buf.len() {
+            buf.clear();
+        } else if cursor > 0 {
+            buf.drain(..cursor);
         }
 
         if last_ping.elapsed() >= KEEPALIVE_INTERVAL {

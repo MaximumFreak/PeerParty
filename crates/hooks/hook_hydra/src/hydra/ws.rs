@@ -226,8 +226,9 @@ fn run_ws_loop<S: Read + Write>(
             last_ping = Instant::now();
         }
 
-        while let Some((fin, op, payload, consumed)) = parse_frame(&buf) {
-            buf.drain(..consumed);
+        let mut cursor = 0;
+        while let Some((fin, op, payload, consumed)) = parse_frame(&buf[cursor..]) {
+            cursor += consumed;
             match op {
                 OP_CLOSE => {
                     send_close(&mut stream, None);
@@ -296,6 +297,11 @@ fn run_ws_loop<S: Read + Write>(
                     return;
                 }
             }
+        }
+        if cursor == buf.len() {
+            buf.clear();
+        } else if cursor > 0 {
+            buf.drain(..cursor);
         }
 
         match stream.read(&mut tmp) {

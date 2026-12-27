@@ -258,8 +258,16 @@ fn read_request<S: Read + Write>(
         }
         pending.extend_from_slice(&chunk[..n]);
     }
-    req.body = pending.drain(..len).collect();
+    req.body = take_prefix(pending, len);
     Ok(Some(req))
+}
+
+fn take_prefix(pending: &mut Vec<u8>, len: usize) -> Vec<u8> {
+    if len == pending.len() {
+        std::mem::take(pending)
+    } else {
+        pending.drain(..len).collect()
+    }
 }
 
 /// A chunked request body (RFC 9112 section 7.1; util/http.rs decodes it).
@@ -647,5 +655,20 @@ mod tests {
         );
         drop(client);
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn take_prefix_handles_exact_and_partial_lengths() {
+        let mut partial = b"abcdef".to_vec();
+        assert_eq!(take_prefix(&mut partial, 3), b"abc");
+        assert_eq!(partial, b"def");
+
+        let mut exact = b"xyz".to_vec();
+        assert_eq!(take_prefix(&mut exact, 3), b"xyz");
+        assert!(exact.is_empty());
+
+        let mut empty = Vec::new();
+        assert!(take_prefix(&mut empty, 0).is_empty());
+        assert!(empty.is_empty());
     }
 }
