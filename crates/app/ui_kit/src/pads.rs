@@ -181,7 +181,7 @@ impl PadThread {
         let devs_shared = devices.clone();
         let devs_gen = devices_gen.clone();
         let devs_count = device_count.clone();
-        let _ = std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("pads".into())
             .spawn(move || {
                 let mut pads = pad::Pads::new();
@@ -262,7 +262,10 @@ impl PadThread {
                     }
                     std::thread::sleep(Duration::from_millis(16));
                 }
-            });
+            })
+        {
+            eprintln!("peerparty: pads thread failed to spawn: {e}");
+        }
         PadThread {
             rx,
             front,

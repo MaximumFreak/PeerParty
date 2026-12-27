@@ -39,6 +39,7 @@ from _win32_capture import (  # noqa: E402
     RECT,
     WNDCLASSEXW,
     WNDPROC,
+    bind_probe_window_api,
     close_and_wait_session,
     interpreter,
     open_k32_session_api,
@@ -89,45 +90,7 @@ def run_window_input_probe():
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetModuleHandleW.restype = ctypes.c_void_p
-    kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
-
-    user32.DefWindowProcW.restype = ctypes.c_ssize_t
-    user32.DefWindowProcW.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_uint32,
-        ctypes.c_size_t,
-        ctypes.c_ssize_t,
-    ]
-    user32.RegisterClassExW.restype = ctypes.c_uint16
-    user32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
-    user32.CreateWindowExW.restype = ctypes.c_void_p
-    user32.CreateWindowExW.argtypes = [
-        ctypes.c_uint32,
-        ctypes.c_wchar_p,
-        ctypes.c_wchar_p,
-        ctypes.c_uint32,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-    ]
-    user32.DestroyWindow.restype = ctypes.c_int
-    user32.DestroyWindow.argtypes = [ctypes.c_void_p]
-    user32.PeekMessageW.restype = ctypes.c_int
-    user32.PeekMessageW.argtypes = [
-        ctypes.POINTER(MSG),
-        ctypes.c_void_p,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-    ]
-    user32.TranslateMessage.argtypes = [ctypes.POINTER(MSG)]
-    user32.DispatchMessageW.argtypes = [ctypes.POINTER(MSG)]
+    bind_probe_window_api(user32, kernel32)
     user32.SendMessageW.restype = ctypes.c_ssize_t
     user32.SendMessageW.argtypes = [
         ctypes.c_void_p,

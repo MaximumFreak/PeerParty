@@ -179,14 +179,7 @@ pub fn reset_focus_scroll(ctx: &egui::Context) {
     });
 }
 
-/// Ensures a newly focused control is scrolled comfortably into view while navigating
-/// by controller or keyboard, even when `egui`'s directional `end_pass()` focus move
-/// does not report `r.gained_focus()` or the control starts outside the visible viewport.
-pub fn scroll_focused_into_view(ui: &Ui, r: &Response) {
-    nav::register(ui, r);
-    if !focused(r) {
-        return;
-    }
+fn scroll_focused_inner(ui: &Ui, r: &Response) {
     let key = egui::Id::unique(LAST_SCROLLED_FOCUS_KEY);
     let last = ui
         .ctx()
@@ -199,6 +192,17 @@ pub fn scroll_focused_into_view(ui: &Ui, r: &Response) {
             .max(18.0_f32.min(slack * 0.5));
         ui.scroll_to_rect(r.rect.expand2(vec2(18.0, pad_y)), None);
     }
+}
+
+/// Ensures a newly focused control is scrolled comfortably into view while navigating
+/// by controller or keyboard, even when `egui`'s directional `end_pass()` focus move
+/// does not report `r.gained_focus()` or the control starts outside the visible viewport.
+pub fn scroll_focused_into_view(ui: &Ui, r: &Response) {
+    nav::register(ui, r);
+    if !focused(r) {
+        return;
+    }
+    scroll_focused_inner(ui, r);
 }
 
 /// The ring for a focused control. Automatically registers the control in spatial
@@ -216,18 +220,7 @@ pub fn ring_only(ui: &Ui, r: &Response, radius: f32) {
             fx::focus_ring(ui.painter(), r.rect, radius);
             return;
         }
-        let key = egui::Id::unique(LAST_SCROLLED_FOCUS_KEY);
-        let last = ui
-            .ctx()
-            .data(|d| d.get_temp::<Option<egui::Id>>(key).flatten());
-        if last != Some(r.id) || r.gained_focus() {
-            ui.ctx().data_mut(|d| d.insert_temp(key, Some(r.id)));
-            let slack = (ui.clip_rect().height() - r.rect.height()).max(0.0);
-            let pad_y = (slack * 0.35)
-                .clamp(0.0, 56.0)
-                .max(18.0_f32.min(slack * 0.5));
-            ui.scroll_to_rect(r.rect.expand2(vec2(18.0, pad_y)), None);
-        }
+        scroll_focused_inner(ui, r);
         fx::focus_ring(ui.painter(), r.rect, radius);
     }
 }

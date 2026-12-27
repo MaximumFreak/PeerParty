@@ -206,6 +206,7 @@ impl Overlay {
         let painter = ctx.painter;
         let inner = ctx.inner;
         let tabs_y = inner.top() + if ctx.narrow { 50.0 } else { 58.0 };
+        let has_net_problems = tabs.contains(&Page::Network) && !self.problems().is_empty();
         type TabMeta<'a> = (&'a str, Option<(String, Color32)>, f32);
         let tab_metas: Vec<TabMeta<'_>> = tabs
             .iter()
@@ -215,9 +216,7 @@ impl Overlay {
                     Page::Players if !self.state.pending.is_empty() => {
                         Some((self.state.pending.len().to_string(), GOOD))
                     }
-                    Page::Network if !self.problems().is_empty() => {
-                        Some(("!".to_string(), theme::WARN))
-                    }
+                    Page::Network if has_net_problems => Some(("!".to_string(), theme::WARN)),
                     _ => None,
                 };
                 let tw = painter

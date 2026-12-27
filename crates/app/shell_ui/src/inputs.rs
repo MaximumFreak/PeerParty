@@ -511,11 +511,7 @@ impl ShellUi {
                         device: item.dev.clone(),
                     });
                     self.spawn_drop_ripple(i, None);
-                    let msg = if moved {
-                        t!("shell.inputs_toast_moved", dev = item.label, n = i + 1)
-                    } else {
-                        t!("shell.inputs_toast_assigned", dev = item.label, n = i + 1)
-                    };
+                    let msg = crate::shell_impl::assign_toast_msg(item.label, i, moved);
                     self.show_toast(msg, pcol);
                 }
             }

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Sense, Stroke, pos2, vec2};
 
 use super::{fx, widgets};
-use peerparty_input::input_hub::{KbmDeviceInfo, KbmKind};
+use peerparty_input::input_hub::KbmDeviceInfo;
 use peerparty_input::pad::DeviceInfo;
 use peerparty_layout::PLAYER_COLORS;
 use peerparty_rt::launch_types::{InstanceInputs, SplitScreen};
@@ -22,6 +22,8 @@ use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2};
 
+#[cfg(test)]
+use peerparty_input::input_hub::KbmKind;
 #[cfg(test)]
 use peerparty_input::stage::{
     StageDevice, assign_device_to_instance, multi_mouse_in, unassign_device_from_instance,
@@ -362,12 +364,7 @@ fn draw_modal_header_and_presets(
         {
             *profiles = apply_preset_split_kbm(count, kbm);
             for dev in kbm {
-                let prefix = if dev.kind == KbmKind::Keyboard {
-                    "kb"
-                } else {
-                    "mouse"
-                };
-                o.remember_input_name(&format!("{prefix}:{:016x}", dev.key), &dev.label);
+                o.remember_input_name(&dev.token, &dev.label);
             }
             *changed = true;
         }

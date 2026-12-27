@@ -330,56 +330,7 @@ impl App {
                             // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.
                             ui.set_max_width((ui.available_width() - 26.0).min(1040.0));
                             widgets::page_title(ui, t!("together.title"), t!("together.sub"));
-                            let has_online = self
-                                .backend
-                                .parse_room_code(self.settings.prefs.room.trim())
-                                .is_some()
-                                || self.settings.prefs.public;
-                            ui.push_id("together-inet-warn", |ui| {
-                                if has_online && !self.settings.prefs.internet {
-                                    let warn_out = egui::Frame::new()
-                                        .fill(theme::WARN.gamma_multiply(0.14))
-                                        .stroke(egui::Stroke::new(
-                                            1.0,
-                                            theme::WARN.gamma_multiply(0.55),
-                                        ))
-                                        .corner_radius(egui::CornerRadius::same(12))
-                                        .inner_margin(egui::Margin::symmetric(14, 10))
-                                        .show(ui, |ui| {
-                                            widgets::action_row(
-                                                ui,
-                                                |ui| {
-                                                    if widgets::button(
-                                                        ui,
-                                                        Some(Icon::Wifi),
-                                                        t!("common.on"),
-                                                        Kind::Primary,
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        self.settings.prefs.internet = true;
-                                                    }
-                                                },
-                                                |ui| {
-                                                    widgets::note(
-                                                        ui,
-                                                        Icon::Warning,
-                                                        theme::WARN,
-                                                        t!("together.internet_sub"),
-                                                    );
-                                                },
-                                            );
-                                        });
-                                    let wr = warn_out.response.rect;
-                                    peerparty_ui_kit::fx::paint_top_hairline(
-                                        ui.painter(),
-                                        wr,
-                                        12.0,
-                                        20,
-                                    );
-                                    ui.add_space(12.0);
-                                }
-                            });
+                            self.inet_warn_card(ui, 12.0);
                             ui.push_id("together-name", |ui| self.name_card(ui));
                             ui.add_space(14.0);
                             let two = ui.available_width() > 880.0;
@@ -454,6 +405,26 @@ impl App {
         }
         let before = self.settings.prefs.clone();
         let incoming_focus = self.together.focus_target;
+        self.inet_warn_card(ui, 10.0);
+        ui.push_id("together-room", |ui| self.room_card(ui));
+        ui.add_space(10.0);
+        ui.push_id("together-public", |ui| self.public_card(ui));
+        ui.add_space(10.0);
+        ui.push_id("together-invites", |ui| self.invites_card(ui));
+        ui.push_id("together-internet", |ui| self.internet_card(ui));
+        ui.add_space(10.0);
+        ui.push_id("together-name", |ui| self.name_card(ui));
+        ui.add_space(10.0);
+        ui.push_id("together-home", |ui| self.home_card(ui));
+        if incoming_focus.is_some() && self.together.focus_target == incoming_focus {
+            self.together.focus_target = None;
+        }
+        if self.settings.prefs != before {
+            self.save_settings();
+        }
+    }
+
+    fn inet_warn_card(&mut self, ui: &mut egui::Ui, after_space: f32) {
         let has_online = self
             .backend
             .parse_room_code(self.settings.prefs.room.trim())
@@ -493,25 +464,9 @@ impl App {
                     });
                 let wr = warn_out.response.rect;
                 peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), wr, 12.0, 20);
-                ui.add_space(10.0);
+                ui.add_space(after_space);
             }
         });
-        ui.push_id("together-room", |ui| self.room_card(ui));
-        ui.add_space(10.0);
-        ui.push_id("together-public", |ui| self.public_card(ui));
-        ui.add_space(10.0);
-        ui.push_id("together-invites", |ui| self.invites_card(ui));
-        ui.push_id("together-internet", |ui| self.internet_card(ui));
-        ui.add_space(10.0);
-        ui.push_id("together-name", |ui| self.name_card(ui));
-        ui.add_space(10.0);
-        ui.push_id("together-home", |ui| self.home_card(ui));
-        if incoming_focus.is_some() && self.together.focus_target == incoming_focus {
-            self.together.focus_target = None;
-        }
-        if self.settings.prefs != before {
-            self.save_settings();
-        }
     }
 
     fn name_card(&mut self, ui: &mut egui::Ui) {

@@ -4,9 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, Rect, Sense, vec2};
+use eframe::egui::{self, Color32};
 
-use super::widgets::join_row;
+use super::widgets::{icon_badge, join_row};
 use crate::backend::{GameEntry as Game, GameSource as Source, SteamIdLook};
 use crate::desktop::{Action, App, SteamIdState, View, together};
 use peerparty_rt::store::{self, GameOptions};
@@ -223,24 +223,13 @@ fn who_can_join_compact(
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(r, 8.0, theme::GOOD.gamma_multiply(0.14));
-            let hi = Rect::from_min_size(
-                r.min + vec2(7.0, 1.0),
-                vec2((r.width() - 14.0).max(0.0), 1.0),
-            );
-            p.rect_filled(hi, 0.5, Color32::from_white_alpha(24));
-            p.rect_stroke(
-                r,
-                8.0,
-                egui::Stroke::new(1.0, theme::GOOD.gamma_multiply(0.28)),
-                egui::StrokeKind::Inside,
-            );
-            Icon::People.paint(
-                p,
-                r.center(),
-                14.0,
+            icon_badge(
+                ui,
+                Icon::People,
+                theme::GOOD,
+                0.14,
+                0.28,
+                24,
                 theme::mix(theme::GOOD, Color32::WHITE, 0.25),
             );
             ui.vertical(|ui| {
@@ -306,21 +295,7 @@ pub(super) fn official_card(ui: &mut egui::Ui) {
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(r, 8.0, ACCENT.gamma_multiply(0.16));
-            let hi = Rect::from_min_size(
-                r.min + vec2(7.0, 1.0),
-                vec2((r.width() - 14.0).max(0.0), 1.0),
-            );
-            p.rect_filled(hi, 0.5, Color32::from_white_alpha(28));
-            p.rect_stroke(
-                r,
-                8.0,
-                egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.32)),
-                egui::StrokeKind::Inside,
-            );
-            Icon::Globe.paint(p, r.center(), 14.0, ACCENT_HI);
+            icon_badge(ui, Icon::Globe, ACCENT, 0.16, 0.32, 28, ACCENT_HI);
             ui.vertical(|ui| {
                 ui.add_space(-1.0);
                 ui.label(

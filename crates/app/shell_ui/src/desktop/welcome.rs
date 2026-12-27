@@ -391,14 +391,7 @@ impl App {
             }
         };
         if let Some(apply) = done {
-            if apply {
-                if let Some(room) = w.apply(&mut self.settings.prefs, &*self.backend) {
-                    self.together.left_room(room);
-                }
-                peerparty_rt::i18n::set(&self.settings.prefs.language);
-            }
-            self.settings.onboarded = true;
-            self.save_settings();
+            self.finish_onboarding(w, apply);
             return;
         }
         let (step_ease, step_slide) = if theme::effects() {
@@ -507,17 +500,21 @@ impl App {
                 ctx.request_repaint();
                 self.modals.welcome = Some(w);
             } else {
-                if apply {
-                    if let Some(room) = w.apply(&mut self.settings.prefs, &*self.backend) {
-                        self.together.left_room(room);
-                    }
-                    peerparty_rt::i18n::set(&self.settings.prefs.language);
-                }
-                self.settings.onboarded = true;
-                self.save_settings();
+                self.finish_onboarding(w, apply);
             }
         } else {
             self.modals.welcome = Some(w);
         }
+    }
+
+    fn finish_onboarding(&mut self, w: Welcome, apply: bool) {
+        if apply {
+            if let Some(room) = w.apply(&mut self.settings.prefs, &*self.backend) {
+                self.together.left_room(room);
+            }
+            peerparty_rt::i18n::set(&self.settings.prefs.language);
+        }
+        self.settings.onboarded = true;
+        self.save_settings();
     }
 }

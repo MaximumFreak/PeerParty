@@ -238,26 +238,7 @@ impl ShellUi {
     ) {
         // Controller pane-targeting mode: D-pad moves the glowing target halo between
         // dimmed live panes, South (A) assigns + ripples, West (X) unassigns if owned.
-        let total_players = view
-            .session
-            .total_players
-            .max(view.session.player_count)
-            .max(1);
-        let mut cur_pane = self
-            .inputs_tab
-            .pad_target_pane
-            .unwrap_or(0)
-            .min(total_players - 1);
-        if !self.inputs_tab.pane_rects.is_empty()
-            && !self
-                .inputs_tab
-                .pane_rects
-                .iter()
-                .any(|(i, _)| *i == cur_pane)
-        {
-            cur_pane = self.inputs_tab.pane_rects[0].0;
-            self.inputs_tab.pad_target_pane = Some(cur_pane);
-        }
+        let (cur_pane, total_players) = self.clamped_target_pane(view);
         if nav_fire & nav::DIR_MASK != 0 {
             let next = step_target_pane(
                 cur_pane,

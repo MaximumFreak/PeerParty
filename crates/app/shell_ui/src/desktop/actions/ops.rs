@@ -146,11 +146,7 @@ impl App {
             return;
         };
         let o = self.settings.options(key);
-        let safe: String = g
-            .name
-            .chars()
-            .filter(|c| !r#"\/:*?"<>|"#.contains(*c))
-            .collect();
+        let safe = sanitize_bat_stem(&g.name);
         let split = o.uses_split_screen() && g.source != GameSource::Xbox;
         let file = if split {
             format!(
@@ -199,5 +195,63 @@ impl App {
                 false,
             ),
         }
+    }
+}
+
+fn sanitize_bat_stem(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !r#"\/:*?"<>|"#.contains(*c))
+        .collect();
+    let trimmed = cleaned.trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        return "game".to_string();
+    }
+    let base = trimmed.split('.').next().unwrap_or(trimmed);
+    let reserved = matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if reserved {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_bat_stem;
+
+    #[test]
+    fn sanitize_bat_stem_handles_controls_trailing_and_reserved() {
+        assert_eq!(sanitize_bat_stem("My:Game\t1... "), "MyGame1");
+        assert_eq!(sanitize_bat_stem("con"), "_con");
+        assert_eq!(sanitize_bat_stem("NUL.txt"), "_NUL.txt");
+        assert_eq!(sanitize_bat_stem("com1.bat"), "_com1.bat");
+        assert_eq!(sanitize_bat_stem("LPT9"), "_LPT9");
+        assert_eq!(sanitize_bat_stem("CONSOLE"), "CONSOLE");
+        assert_eq!(sanitize_bat_stem("... \0\n"), "game");
     }
 }

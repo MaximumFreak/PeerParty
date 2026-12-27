@@ -216,11 +216,15 @@ impl Overlay {
             Pos2::new(p.min.x - 30.0, p.min.y - 30.0),
             Pos2::new(p.max.x + 30.0, p.max.y + 38.0),
         );
+        let min_x = (r.min.x * ppp).max(0.0);
+        let min_y = (r.min.y * ppp).max(0.0);
+        let max_x = (r.max.x * ppp).max(0.0);
+        let max_y = (r.max.y * ppp).max(0.0);
         Some([
-            (r.min.x * ppp).max(0.0) as u32,
-            (r.min.y * ppp).max(0.0) as u32,
-            (r.width() * ppp) as u32,
-            (r.height() * ppp) as u32,
+            min_x as u32,
+            min_y as u32,
+            (max_x - min_x).max(0.0) as u32,
+            (max_y - min_y).max(0.0) as u32,
         ])
     }
 
@@ -319,5 +323,23 @@ pub(crate) fn telemetry_text(fps: Option<f32>, frame_ms: Option<f32>) -> Option<
         (Some(f), None) => Some(format!("{:.0} FPS", f.max(0.0))),
         (None, Some(ms)) => Some(format!("{:.1} ms", ms.max(0.0))),
         (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_px_clamps_origin_before_size() {
+        let mut o = Overlay::new("Sample".into());
+        assert_eq!(o.panel_px(1.5), None);
+        o.panel = Some(Rect::from_min_max(
+            Pos2::new(10.0, 5.0),
+            Pos2::new(110.0, 65.0),
+        ));
+        // Padded rect is (-20, -25) to (140, 103); clamped origin is (0, 0).
+        assert_eq!(o.panel_px(1.0), Some([0, 0, 140, 103]));
+        assert_eq!(o.panel_px(2.0), Some([0, 0, 280, 206]));
     }
 }
