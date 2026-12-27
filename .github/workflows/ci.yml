@@ -137,7 +137,7 @@ jobs:
           fi
 
       - name: Restore pinned Linux Rust toolchain (rustfmt + clippy)
-        id: rustfmt_cache
+        id: rustup_cache
         if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -167,7 +167,7 @@ jobs:
           fi
 
       - name: Save pinned Linux Rust toolchain (rustfmt + clippy)
-        if: github.ref == 'refs/heads/main' && (needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true') && steps.rustfmt_cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true') && steps.rustup_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

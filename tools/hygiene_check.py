@@ -345,7 +345,7 @@ def check_repo(
             record(
                 "doc-links",
                 "Broken relative links or heading anchors in Markdown docs",
-                check_doc_links(root),
+                check_doc_links(root, members),
                 "Fix or remove broken relative link or #heading anchor in Markdown documentation",
             )
             record(

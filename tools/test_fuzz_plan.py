@@ -127,6 +127,27 @@ class FuzzPlanTests(unittest.TestCase):
             expected_deps = {f"dep:{pkg}" for s in sources for pkg in pat.findall(s)}
             self.assertEqual(set(features[name]), expected_deps, name)
 
+    def test_discover_follows_path_module_refs(self) -> None:
+        import dataclasses
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            targets_dir = root / "fuzz" / "fuzz_targets"
+            targets_dir.mkdir(parents=True)
+            (targets_dir / "helper_mod.rs").write_text(
+                "pub fn check() { let _ = peerparty_hook_photon::VERSION; }\n",
+                encoding="utf-8",
+            )
+            (targets_dir / "sample.rs").write_text(
+                '#[path = "helper_mod.rs"]\nmod helper_mod;\n',
+                encoding="utf-8",
+            )
+            fake_graph = dataclasses.replace(self.graph, root=root)
+            closures = fp.discover_fuzz_target_closures(fake_graph)
+            self.assertIn("sample", closures)
+            self.assertIn("crates/hooks/hook_photon", closures["sample"])
+
 
 if __name__ == "__main__":
     unittest.main()
