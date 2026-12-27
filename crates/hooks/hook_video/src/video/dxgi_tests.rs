@@ -526,3 +526,41 @@ fn nonblocking_evict_queues_and_drains_when_states_contended() {
     assert!(!crate::sys::lock(&STATE.states).any(|s| s.swap == swap_c));
     assert_eq!(color_space(swap_c, 24), COLOR_SPACE_SRGB);
 }
+
+#[test]
+fn nonblocking_evict_drains_color_space_when_only_color_spaces_contended() {
+    use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, COLOR_SPACE_SRGB};
+    let _turn = capture::tests::scoped_capture_test();
+    let swap_d = 0x7100_4440usize;
+    note_color_space(swap_d, COLOR_SPACE_HDR10);
+    {
+        let mut evicted = Vec::new();
+        let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
+        st.insert(
+            swap_d,
+            State {
+                swap: swap_d,
+                epoch: 104,
+                window: 0,
+                kind: Kind::Other,
+                drawer: None,
+                capture11: D3d11Capture::default(),
+                capture12: D3d12Frames::default(),
+                _device: HeldDevice::Other,
+            },
+            &mut evicted,
+        );
+    }
+    {
+        let _cs_guard = lock_ordered(
+            &STATE.color_spaces,
+            LockLevel::Video,
+            "video.dxgi.color_spaces",
+        );
+        // State is removed immediately, while color-space cleanup is deferred to pending_evicts.
+        evict_swap_nonblocking(swap_d, 104);
+        assert!(!crate::sys::lock(&STATE.states).any(|s| s.swap == swap_d));
+    }
+    drain_pending_evicts();
+    assert_eq!(color_space(swap_d, 24), COLOR_SPACE_SRGB);
+}
