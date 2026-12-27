@@ -179,9 +179,11 @@ pub fn handle(req: &Request) -> HttpResponse {
         );
     }
 
-    let is_grpc_ct = req
-        .header("content-type")
-        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/grpc"));
+    let is_grpc_ct = req.header("content-type").is_some_and(|ct| {
+        ct.as_bytes()
+            .get(..16)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"application/grpc"))
+    });
     let payload = match pb::grpc_unframe(&req.body) {
         Some(p) => p,
         None if is_grpc_ct || req.body.len() > pb::MAX_GRPC_PAYLOAD => {
@@ -325,5 +327,35 @@ mod tests {
         let ro = handle(&oversized);
         assert_eq!(ro.status, 413);
         assert_eq!(ro.header("grpc-status"), Some("8"));
+    }
+
+    #[test]
+    fn grpc_content_type_prefix_handles_mixed_case_short_and_utf8() {
+        for (ct, want_grpc) in [
+            ("application/grpc", true),
+            ("Application/GRPC+proto", true),
+            ("APPLICATION/GRPCé", true),
+            ("application/grp", false),
+            ("", false),
+            ("ééééééééé", false),
+            ("text/plain", false),
+        ] {
+            let mut r = make_req(
+                "/Hydra.Api.Authorization.AuthorizationApi/SignInSteam",
+                vec![0, 0, 0, 0, 10, 1, 2],
+            );
+            r.headers.push(("Content-Type".to_string(), ct.to_string()));
+            let resp = handle(&r);
+            if want_grpc {
+                assert_eq!(resp.status, 400, "expected gRPC reject for {ct:?}");
+                assert_eq!(resp.header("grpc-status"), Some("3"));
+            } else {
+                assert_ne!(
+                    resp.header("grpc-status"),
+                    Some("3"),
+                    "unexpected gRPC content-type match for {ct:?}"
+                );
+            }
+        }
     }
 }

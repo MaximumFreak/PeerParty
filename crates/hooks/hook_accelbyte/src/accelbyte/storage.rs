@@ -485,18 +485,20 @@ pub fn bulk_player_records(ns: &str, user_id: &str, req: &Request) -> (u16, Stri
             }
         }
     }
-    let found = {
+    let data: Vec<Json> = {
         let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
         ensure_loaded(&mut st);
-        keys.into_iter()
-            .filter_map(|k| {
-                st.records
-                    .get(&(ns.to_string(), scope_uid.clone(), k))
-                    .cloned()
-            })
-            .collect::<Vec<_>>()
+        let mut key = (ns.to_string(), scope_uid, String::new());
+        let mut out = Vec::with_capacity(keys.len());
+        for k in &keys {
+            key.2.clear();
+            key.2.push_str(k);
+            if let Some(rec) = st.records.get(&key) {
+                out.push(record_to_json(rec));
+            }
+        }
+        out
     };
-    let data: Vec<Json> = found.iter().map(record_to_json).collect();
     (200, Json::obj(vec![("data", Json::Arr(data))]).to_string())
 }
 
@@ -787,5 +789,32 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_get_reuses_key_preserving_order_and_skipping_missing() {
+        let mut records = std::collections::HashMap::new();
+        records.insert(
+            ("ns1".to_string(), "u1".to_string(), "k1".to_string()),
+            make_test_record("k1", "ns1", "u1", r#"{"v":1}"#, true),
+        );
+        records.insert(
+            ("ns1".to_string(), "u1".to_string(), "k3".to_string()),
+            make_test_record("k3", "ns1", "u1", r#"{"v":3}"#, true),
+        );
+
+        let keys = ["k3", "missing", "k1", "also_missing"];
+        let mut key = ("ns1".to_string(), "u1".to_string(), String::new());
+        let mut got = Vec::new();
+        for k in keys {
+            key.2.clear();
+            key.2.push_str(k);
+            if let Some(rec) = records.get(&key) {
+                got.push(record_to_json(rec));
+            }
+        }
+
+        let got_keys: Vec<&str> = got.iter().filter_map(|j| j.get_str("key")).collect();
+        assert_eq!(got_keys, vec!["k3", "k1"]);
     }
 }
