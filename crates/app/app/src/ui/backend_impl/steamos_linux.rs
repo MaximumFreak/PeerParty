@@ -119,10 +119,6 @@ pub(super) fn linux_connected_drm_displays() -> Vec<peerparty_rt::display::Monit
     }
 }
 
-pub(super) fn linux_audio_sinks() -> Vec<(String, String)> {
-    Vec::new()
-}
-
 pub(super) fn linux_can_handoff_to_plasma() -> bool {
     #[cfg(unix)]
     {

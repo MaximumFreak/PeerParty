@@ -34,7 +34,7 @@ use std::sync::atomic::Ordering;
 use peerparty_protocol::saves::{self as layout, CompiledRoots, Roots, Zone};
 
 use super::copy::{copy_fresh, write_whole};
-use super::state::{Busy, STATE, lock_sdk};
+use super::state::{Busy, lock_copy, lock_sdk};
 use crate::log;
 
 mod state;
@@ -490,7 +490,7 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                 mine(st);
                 return to();
             }
-            let _copying = crate::sys::lock(&STATE.copying);
+            let _copying = lock_copy(&key);
             let own_now = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(&key);
             let deleted_now =
                 VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(&key);

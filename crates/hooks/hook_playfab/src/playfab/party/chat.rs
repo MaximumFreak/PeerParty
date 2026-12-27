@@ -112,7 +112,7 @@ pub(super) struct Chat {
     capture: Option<usize>,
     render: Option<usize>,
     /// Strings handed to the game that a later Set* replaced; kept until cleanup.
-    retired: Vec<CString>,
+    retired: VecDeque<CString>,
     // Remote chat controls only:
     voice: Option<usize>,
     talking: bool,
@@ -141,7 +141,7 @@ impl Chat {
             voice_options: 0,
             capture: None,
             render: None,
-            retired: Vec::new(),
+            retired: VecDeque::new(),
             voice: None,
             talking: false,
         }

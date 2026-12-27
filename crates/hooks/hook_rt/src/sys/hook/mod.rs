@@ -658,18 +658,18 @@ fn mov_gpr(c: &mut Vec<u8>, opcode: u8, reg: u8, disp: u32) {
     c.extend_from_slice(&disp.to_le_bytes());
 }
 
-unsafe extern "C" fn on_enter(
-    name: *const u8,
-    a1: usize,
-    a2: usize,
-    a3: usize,
-    a4: usize,
-    a5: usize,
-    a6: usize,
-    a7: usize,
-) {
-    let args = [a1, a2, a3, a4, a5, a6, a7];
-    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn on_enter(
+        name: *const u8,
+        a1: usize,
+        a2: usize,
+        a3: usize,
+        a4: usize,
+        a5: usize,
+        a6: usize,
+        a7: usize,
+    ) {
+        let args = [a1, a2, a3, a4, a5, a6, a7];
         if name.is_null() {
             return;
         }
@@ -685,7 +685,8 @@ unsafe extern "C" fn on_enter(
         } else {
             String::new()
         };
-        log::throttled_key(("sys call", &*text, extra.as_str()), 4, |n| {
+        let key = throttle_key_detail(&text, args, &extra);
+        log::throttled_key(("sys call", &*text, key), 4, |n| {
             if extra.is_empty() {
                 log!("call {text} n={n}");
             } else {
@@ -704,7 +705,19 @@ unsafe extern "C" fn on_enter(
                 ),
             );
         }
-    }));
+    }
+}
+
+/// Throttle key fragment excluding raw object/call-result pointer addresses so unique
+/// pointers do not churn or reset active throttle shards.
+fn throttle_key_detail(name: &str, a: [usize; 7], extra: &str) -> String {
+    match name {
+        "SteamAPI_RegisterCallback" => format!("id={}", a[1] as u32),
+        "SteamAPI_UnregisterCallback"
+        | "SteamAPI_RegisterCallResult"
+        | "SteamAPI_UnregisterCallResult" => String::new(),
+        _ => extra.to_string(),
+    }
 }
 
 fn wants_detail(name: &str) -> bool {

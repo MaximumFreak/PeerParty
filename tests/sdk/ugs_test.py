@@ -113,7 +113,7 @@ class Wire:
         """Messages in one frame (Centrifuge batches them one JSON per line)."""
         try:
             op, data = self._frame(max(timeout, 0.05))
-        except (socket.timeout, TimeoutError, ssl.SSLError):
+        except (TimeoutError, ssl.SSLError):
             return []
         if op != 1:
             return []
@@ -159,7 +159,7 @@ def udp_wait(sock, kind, secs=10):
         sock.settimeout(max(0.05, end - time.time()))
         try:
             pkt, _ = sock.recvfrom(2048)
-        except (socket.timeout, TimeoutError, ConnectionResetError):
+        except (TimeoutError, ConnectionResetError):
             continue
         if pkt[:3] == SIG + b"\0" and pkt[3] == kind:
             return pkt

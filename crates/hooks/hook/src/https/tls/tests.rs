@@ -350,6 +350,19 @@ fn cert_cache_refreshes_and_keeps_prior_certs_trusted() {
         Some(101)
     );
     assert!(cache.previous.len() <= MAX_DYNAMIC_CERTS);
+
+    // Filling `previous` past MAX_DYNAMIC_CERTS evicts the oldest entry FIFO.
+    let mut prev_cache = CertCache::new();
+    for i in 0..(MAX_DYNAMIC_CERTS + 1) {
+        prev_cache.push_previous(fake_cert((100 + i) as u8, 303));
+    }
+    assert_eq!(prev_cache.previous.len(), MAX_DYNAMIC_CERTS);
+    assert_eq!(prev_cache.match_encoded(&[100u8; 8]), None);
+    assert_eq!(prev_cache.match_encoded(&[101u8; 8]), Some(303));
+    assert_eq!(
+        prev_cache.match_encoded(&[(100 + MAX_DYNAMIC_CERTS) as u8; 8]),
+        Some(303)
+    );
 }
 
 #[test]

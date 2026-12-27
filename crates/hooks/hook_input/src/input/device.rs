@@ -299,7 +299,7 @@ impl WinexinputHandles {
     }
 }
 
-type RawDeviceCache = Mutex<Vec<(isize, Option<Hid>, Option<Option<u8>>)>>;
+type RawDeviceCache = Mutex<VecDeque<(isize, Option<Hid>, Option<Option<u8>>)>>;
 type DevicePathCache = Mutex<VecDeque<(Vec<u16>, Option<Hid>, Option<bool>)>>;
 
 /// Consolidated process-global state for HID/Raw Input device identification, standby
@@ -317,13 +317,13 @@ struct DeviceState {
     /// The game opens HID game controllers itself (any player's, refused or not).
     game_opens_pads: AtomicBool,
     /// HID devices the game opened through `CreateFile`: `(handle, is_xinput_path, inst_key)`.
-    opened: Mutex<Vec<(usize, bool, u64)>>,
+    opened: Mutex<std::collections::VecDeque<(usize, bool, u64)>>,
     opened_any: AtomicBool,
     /// Handles opened via Wine's private `GUID_DEVINTERFACE_WINEXINPUT` interface or
     /// `wine_xinput_hid_update` worker thread (exempt from HID read/write blocking).
     winexinput_handles: WinexinputHandles,
     /// Pre-hook handles placed against `CM_Get_Device_Interface_ListW`.
-    sides: Mutex<Vec<Placed>>,
+    sides: Mutex<VecDeque<Placed>>,
     /// Lock-free Raw Input `hDevice` -> `kbm_device_key` cache.
     kbm_cache: KbmDeviceCache,
 }
@@ -333,14 +333,14 @@ impl DeviceState {
         Self {
             hid_fns: OnceLock::new(),
             thread_desc_fns: OnceLock::new(),
-            raw: Mutex::new("input.device.raw", Vec::new()),
+            raw: Mutex::new("input.device.raw", VecDeque::new()),
             paths: Mutex::new("input.device.paths", VecDeque::new()),
             standby_anchor: Mutex::new("input.device.standby_anchor", None),
             game_opens_pads: AtomicBool::new(false),
-            opened: Mutex::new("input.device.opened", Vec::new()),
+            opened: Mutex::new("input.device.opened", std::collections::VecDeque::new()),
             opened_any: AtomicBool::new(false),
             winexinput_handles: WinexinputHandles::new(),
-            sides: Mutex::new("input.device.sides", Vec::new()),
+            sides: Mutex::new("input.device.sides", VecDeque::new()),
             kbm_cache: KbmDeviceCache::new(),
         }
     }
@@ -777,9 +777,9 @@ pub(super) fn of_raw(dev: isize) -> Option<Hid> {
     }
     let mut known = super::lock_state(&STATE.raw, "device::raw");
     if known.len() >= 64 {
-        known.remove(0);
+        known.pop_front();
     }
-    known.push((dev, d, ig));
+    known.push_back((dev, d, ig));
     d
 }
 

@@ -34,7 +34,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: bench-smoke-linux-v1
+          shared-key: bench-linux-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Restore Criterion baselines
@@ -44,6 +44,25 @@ jobs:
           key: criterion-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
           restore-keys: |
             criterion-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Snapshot previous Criterion baseline
+        run: |
+          python3 - << 'EOF'
+          import pathlib, shutil
+
+          root = pathlib.Path("target/criterion")
+          snap = pathlib.Path("/tmp/criterion-prev")
+          if snap.exists():
+              shutil.rmtree(snap)
+          if root.is_dir():
+              for est_path in sorted(root.rglob("main/estimates.json")):
+                  rel = est_path.relative_to(root)
+                  if rel.parts[0] == "report":
+                      continue
+                  dst = snap / rel
+                  dst.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(est_path, dst)
+          EOF
 
       - name: Compile all criterion benchmarks
         env:
@@ -79,6 +98,7 @@ jobs:
           import json, os, pathlib
 
           root = pathlib.Path("target/criterion")
+          snap = pathlib.Path("/tmp/criterion-prev")
           def fmt_ns(ns: float) -> str:
               if ns >= 1_000_000_000:
                   return f"{ns / 1_000_000_000:.2f} s"
@@ -95,16 +115,25 @@ jobs:
                   if bench_name == "report":
                       continue
                   data = json.loads(est_path.read_text(encoding="utf-8"))
-                  mean = data.get("mean", {}).get("point_estimate")
-                  median = data.get("median", {}).get("point_estimate")
-                  std_dev = data.get("std_dev", {}).get("point_estimate")
+                  mean = (data.get("mean") or {}).get("point_estimate")
+                  median = (data.get("median") or {}).get("point_estimate")
+                  std_dev = (data.get("std_dev") or {}).get("point_estimate")
                   if mean is None:
                       continue
+                  delta = "new"
+                  prev_path = snap / est_path.relative_to(root)
+                  if prev_path.is_file():
+                      prev_data = json.loads(prev_path.read_text(encoding="utf-8"))
+                      prev_mean = (prev_data.get("mean") or {}).get("point_estimate")
+                      if prev_mean is not None and prev_mean > 0:
+                          pct = (mean - prev_mean) / prev_mean * 100.0
+                          delta = f"{pct:+.1f}%"
                   rows.append((
                       bench_name,
                       fmt_ns(mean),
                       fmt_ns(median) if median is not None else "-",
                       fmt_ns(std_dev) if std_dev is not None else "-",
+                      delta,
                   ))
 
           lines = [
@@ -114,10 +143,10 @@ jobs:
               "",
           ]
           if rows:
-              lines.append("| Benchmark | Mean | Median | Std Dev |")
-              lines.append("| --- | ---: | ---: | ---: |")
-              for name, mean, median, std_dev in rows:
-                  lines.append(f"| `{name}` | {mean} | {median} | {std_dev} |")
+              lines.append("| Benchmark | Mean | Median | Std Dev | Delta vs Previous |")
+              lines.append("| --- | ---: | ---: | ---: | ---: |")
+              for name, mean, median, std_dev, delta in rows:
+                  lines.append(f"| `{name}` | {mean} | {median} | {std_dev} | {delta} |")
           else:
               lines.append("_No Criterion estimates found under `target/criterion/**/main/estimates.json`._")
 

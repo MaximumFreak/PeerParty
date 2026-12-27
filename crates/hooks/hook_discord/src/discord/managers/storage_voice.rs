@@ -810,9 +810,7 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
-        lock_sdk(&core.state, "discord.voice")
-            .voice_local_mute
-            .insert(user_id, mute);
+        lock_sdk(&core.state, "discord.voice").set_voice_local_mute(user_id, mute);
         DISCORD_RESULT_OK
     }
 }
@@ -851,9 +849,7 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
-        lock_sdk(&core.state, "discord.voice")
-            .voice_local_volume
-            .insert(user_id, volume.min(200));
+        lock_sdk(&core.state, "discord.voice").set_voice_local_volume(user_id, volume.min(200));
         DISCORD_RESULT_OK
     }
 }

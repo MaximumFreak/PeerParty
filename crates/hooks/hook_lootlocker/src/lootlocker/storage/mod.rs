@@ -36,7 +36,7 @@ const MAX_STORE_FILE_BYTES: usize = 4 * 1024 * 1024;
 /// Default points per progression step.
 const PROGRESSION_STEP_SIZE: u64 = 100;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct KvEntry {
     value: String,
     is_public: bool,
@@ -78,6 +78,7 @@ struct ProgressionEntry {
 #[derive(Default)]
 struct StoreState {
     loaded_for: Option<String>,
+    rev: u64,
     kv: HashMap<String, KvEntry>,
     next_file_id: u64,
     files: BTreeMap<u64, PlayerFileEntry>,
@@ -88,6 +89,11 @@ struct StoreState {
 fn state() -> &'static Mutex<StoreState> {
     static STATE: OnceLock<Mutex<StoreState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("lootlocker.storage", StoreState::default()))
+}
+
+fn persist_lock() -> &'static Mutex<HashMap<String, u64>> {
+    static LOCK: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new("lootlocker.storage.persist", HashMap::new()))
 }
 
 fn store_path_in(dir: &Path, player_ulid: &str) -> PathBuf {
@@ -288,11 +294,21 @@ fn load_from_dir(st: &mut StoreState, dir: &Path, player_ulid: &str) {
     }
 }
 
-fn persist_doc_opt(player_ulid: &str, doc: &str) -> Result<(), u16> {
+fn persist_doc_rev(player_ulid: &str, rev: u64, doc: &str) -> Result<(), u16> {
     let Some(dir) = config::store_dir() else {
         return Ok(());
     };
-    persist_doc(&dir, player_ulid, doc)
+    let mut revs = lock_ordered(
+        persist_lock(),
+        LockLevel::SdkState,
+        "lootlocker.storage.persist",
+    );
+    if revs.get(player_ulid).copied().unwrap_or(0) >= rev {
+        return Ok(());
+    }
+    persist_doc(&dir, player_ulid, doc)?;
+    revs.insert(player_ulid.to_string(), rev);
+    Ok(())
 }
 
 fn serialize_store(st: &StoreState) -> String {
@@ -386,6 +402,7 @@ fn persist_doc(dir: &Path, player_ulid: &str, doc: &str) -> Result<(), u16> {
     Ok(())
 }
 
+#[cfg(test)]
 fn persist_to_dir(st: &StoreState, dir: &Path, player_ulid: &str) -> Result<(), u16> {
     let doc = serialize_store(st);
     persist_doc(dir, player_ulid, &doc)
@@ -407,12 +424,11 @@ fn kv_payload_json(st: &StoreState, filter_key: Option<&str>) -> String {
             items.push(kv_entry_json(k, entry));
         }
     } else {
-        let mut keys: Vec<&String> = st.kv.keys().collect();
-        keys.sort_unstable();
-        for k in keys {
-            if let Some(entry) = st.kv.get(k) {
-                items.push(kv_entry_json(k, entry));
-            }
+        let mut entries: Vec<(&str, &KvEntry)> =
+            st.kv.iter().map(|(k, e)| (k.as_str(), e)).collect();
+        entries.sort_unstable_by_key(|(k, _)| *k);
+        for (k, entry) in entries {
+            items.push(kv_entry_json(k, entry));
         }
     }
     Json::obj(vec![
@@ -422,11 +438,25 @@ fn kv_payload_json(st: &StoreState, filter_key: Option<&str>) -> String {
     .to_string()
 }
 
+type KvUndo = Vec<(String, Option<KvEntry>)>;
+
+fn rollback_kv(st: &mut StoreState, undo: KvUndo) {
+    for (k, prev) in undo.into_iter().rev() {
+        match prev {
+            Some(old) => {
+                st.kv.insert(k, old);
+            }
+            None => {
+                st.kv.remove(&k);
+            }
+        }
+    }
+}
+
 fn apply_kv_batch(
     st: &mut StoreState,
     entries: &[&Json],
-    persist_dir: Option<(&Path, &str)>,
-) -> Result<(), (u16, String)> {
+) -> Result<(u64, String, KvUndo), (u16, String)> {
     let mut staged: Vec<(String, KvEntry)> = Vec::with_capacity(entries.len());
     let mut new_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
     for item in entries {
@@ -459,46 +489,18 @@ fn apply_kv_batch(
 
     // Apply temporarily so `serialize_store` checks the exact post-write document size;
     // roll back completely if the serialized store exceeds `MAX_STORE_FILE_BYTES`.
-    let mut undo: Vec<(String, Option<KvEntry>)> = Vec::with_capacity(staged.len());
+    let mut undo: KvUndo = Vec::with_capacity(staged.len());
     for (k, entry) in staged {
         let prev = st.kv.insert(k.clone(), entry);
         undo.push((k, prev));
     }
     let doc = serialize_store(st);
     if doc.len() > MAX_STORE_FILE_BYTES {
-        for (k, prev) in undo.into_iter().rev() {
-            match prev {
-                Some(old) => {
-                    st.kv.insert(k, old);
-                }
-                None => {
-                    st.kv.remove(&k);
-                }
-            }
-        }
+        rollback_kv(st, undo);
         return Err((413, error_json("storage store exceeds maximum size")));
     }
-    if let Some((dir, player_ulid)) = persist_dir
-        && let Err(code) = persist_doc(dir, player_ulid, &doc)
-    {
-        for (k, prev) in undo.into_iter().rev() {
-            match prev {
-                Some(old) => {
-                    st.kv.insert(k, old);
-                }
-                None => {
-                    st.kv.remove(&k);
-                }
-            }
-        }
-        let msg = if code == 413 {
-            "storage store exceeds maximum size"
-        } else {
-            "failed to persist storage"
-        };
-        return Err((code, error_json(msg)));
-    }
-    Ok(())
+    st.rev = st.rev.saturating_add(1);
+    Ok((st.rev, doc, undo))
 }
 
 /// Handles `GET`/`POST`/`DELETE` `/game/v1/player/storage` (and `/game/player/storage`).
@@ -524,28 +526,42 @@ pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, 
                 Vec::new()
             };
 
-            let dir = config::store_dir();
-            if let Err(err) = apply_kv_batch(
-                &mut st,
-                &entries,
-                dir.as_deref().map(|d| (d, me.player_ulid.as_str())),
-            ) {
-                return err;
+            let (rev, doc, undo) = match apply_kv_batch(&mut st, &entries) {
+                Ok(applied) => applied,
+                Err(err) => return err,
+            };
+            let resp = kv_payload_json(&st, None);
+            drop(st);
+            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
+                    rollback_kv(&mut st, undo);
+                }
+                let msg = if code == 413 {
+                    "storage store exceeds maximum size"
+                } else {
+                    "failed to persist storage"
+                };
+                return (code, error_json(msg));
             }
-            (200, kv_payload_json(&st, None))
+            (200, resp)
         }
         "DELETE" => {
             let Some(key) = query_param(raw_path, "key") else {
                 return (400, error_json("missing key query parameter"));
             };
             let prev = st.kv.remove(&key);
+            st.rev = st.rev.saturating_add(1);
+            let rev = st.rev;
             let doc = serialize_store(&st);
             let resp = kv_payload_json(&st, None);
             drop(st);
-            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
                 if let Some(old) = prev {
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                    st.kv.insert(key, old);
+                    if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
+                        st.kv.insert(key, old);
+                    }
                 }
                 return (code, error_json("failed to persist player storage"));
             }
@@ -572,6 +588,48 @@ fn file_entry_json(f: &PlayerFileEntry) -> Json {
         ),
         ("content_base64", Json::str(&f.content_b64)),
     ])
+}
+
+fn persist_file_change(
+    player_ulid: &str,
+    rev: u64,
+    doc: &str,
+    file_id: u64,
+    write_blob: Option<&[u8]>,
+    prev_b64: Option<&str>,
+    delete_blob: bool,
+) -> Result<(), u16> {
+    let Some(dir) = config::store_dir() else {
+        return Ok(());
+    };
+    let mut revs = lock_ordered(
+        persist_lock(),
+        LockLevel::SdkState,
+        "lootlocker.storage.persist",
+    );
+    if revs.get(player_ulid).copied().unwrap_or(0) >= rev {
+        return Ok(());
+    }
+    if let Some(bytes) = write_blob
+        && write_file_blob(&dir, player_ulid, file_id, bytes).is_err()
+    {
+        return Err(500);
+    }
+    if let Err(code) = persist_doc(&dir, player_ulid, doc) {
+        if write_blob.is_some() {
+            if let Some(old_bytes) = prev_b64.and_then(crate::util::encoding::base64_decode) {
+                let _ = write_file_blob(&dir, player_ulid, file_id, &old_bytes);
+            } else if prev_b64.is_none() {
+                remove_file_blob(&dir, player_ulid, file_id);
+            }
+        }
+        return Err(code);
+    }
+    if delete_blob {
+        remove_file_blob(&dir, player_ulid, file_id);
+    }
+    revs.insert(player_ulid.to_string(), rev);
+    Ok(())
 }
 
 /// Handles `/game/player/files*` and `/game/v1/player/files*`.
@@ -640,16 +698,29 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             };
             let out = file_entry_json(&entry).to_string();
             st.files.insert(id, entry);
-            if let Some(dir) = config::store_dir() {
-                if write_file_blob(&dir, &me.player_ulid, id, body_bytes).is_err() {
+            st.rev = st.rev.saturating_add(1);
+            let rev = st.rev;
+            let doc = serialize_store(&st);
+            drop(st);
+            if let Err(code) = persist_file_change(
+                &me.player_ulid,
+                rev,
+                &doc,
+                id,
+                Some(body_bytes),
+                None,
+                false,
+            ) {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
                     st.files.remove(&id);
-                    return (500, error_json("failed to write player file"));
                 }
-                if let Err(code) = persist_to_dir(&st, &dir, &me.player_ulid) {
-                    st.files.remove(&id);
-                    remove_file_blob(&dir, &me.player_ulid, id);
-                    return (code, error_json("failed to persist player files"));
-                }
+                let msg = if code == 413 {
+                    "storage store exceeds maximum size"
+                } else {
+                    "failed to persist player files"
+                };
+                return (code, error_json(msg));
             }
             (200, out)
         }
@@ -671,19 +742,33 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
                 existing.revision_id = format!("rev-{id}-{}", existing.revision);
                 file_entry_json(existing).to_string()
             };
-            if let Some(dir) = config::store_dir() {
-                if write_file_blob(&dir, &me.player_ulid, id, body_bytes).is_err() {
-                    if let Some(old) = prev {
-                        st.files.insert(id, old);
-                    }
-                    return (500, error_json("failed to write player file"));
+            st.rev = st.rev.saturating_add(1);
+            let rev = st.rev;
+            let doc = serialize_store(&st);
+            drop(st);
+            let prev_b64 = prev.as_ref().map(|p| p.content_b64.as_str());
+            if let Err(code) = persist_file_change(
+                &me.player_ulid,
+                rev,
+                &doc,
+                id,
+                Some(body_bytes),
+                prev_b64,
+                false,
+            ) {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                if st.rev == rev
+                    && st.loaded_for.as_deref() == Some(&me.player_ulid)
+                    && let Some(old) = prev
+                {
+                    st.files.insert(id, old);
                 }
-                if let Err(code) = persist_to_dir(&st, &dir, &me.player_ulid) {
-                    if let Some(old) = prev {
-                        st.files.insert(id, old);
-                    }
-                    return (code, error_json("failed to persist player files"));
-                }
+                let msg = if code == 413 {
+                    "storage store exceeds maximum size"
+                } else {
+                    "failed to persist player files"
+                };
+                return (code, error_json(msg));
             }
             (200, out)
         }
@@ -691,14 +776,20 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             let Ok(id) = rest.trim_start_matches('/').parse::<u64>() else {
                 return (400, error_json("invalid file id"));
             };
-            if let Some(old) = st.files.remove(&id)
-                && let Some(dir) = config::store_dir()
-            {
-                if let Err(code) = persist_to_dir(&st, &dir, &me.player_ulid) {
-                    st.files.insert(id, old);
+            if let Some(old) = st.files.remove(&id) {
+                st.rev = st.rev.saturating_add(1);
+                let rev = st.rev;
+                let doc = serialize_store(&st);
+                drop(st);
+                if let Err(code) =
+                    persist_file_change(&me.player_ulid, rev, &doc, id, None, None, true)
+                {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                    if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
+                        st.files.insert(id, old);
+                    }
                     return (code, error_json("failed to persist player files"));
                 }
-                remove_file_blob(&dir, &me.player_ulid, id);
             }
             (204, String::new())
         }

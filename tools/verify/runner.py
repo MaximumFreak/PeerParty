@@ -140,7 +140,7 @@ def run_steps(
                     ]
                     batch_outcomes = [f.result() for f in futures]
                 failed_in_batch = False
-                for s, (entry, captured_out) in zip(batch, batch_outcomes):
+                for s, (entry, captured_out) in zip(batch, batch_outcomes, strict=True):
                     step_results.append(entry)
                     ok = bool(entry["ok"])
                     if not as_json:

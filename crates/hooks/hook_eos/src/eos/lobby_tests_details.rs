@@ -396,8 +396,10 @@ fn drop_join_cancels_delivering_join_during_latency_window() {
             token,
             (id.clone(), true, vec![(on_done as *const () as usize, 7)]),
         );
-        h.held
-            .insert(id.clone(), vec![Event::LobbyUpdated { lobby: id.clone() }]);
+        h.held.insert(
+            id.clone(),
+            std::collections::VecDeque::from([Event::LobbyUpdated { lobby: id.clone() }]),
+        );
         token
     };
 

@@ -314,3 +314,63 @@ fn notify_peer_presence_updates_existing_and_caps_new_entries() {
         }
     }
 }
+
+#[test]
+fn lobbies_stats_returns_counts_with_sort_key_present() {
+    let id1 = "lob-stats-test-1".to_string();
+    let id2 = "lob-stats-test-2".to_string();
+    let make = |id: &str, name: &str, players: usize| LobbyRec {
+        id: id.to_string(),
+        name: name.to_string(),
+        region: "stats-r".into(),
+        tag: "stats-t".into(),
+        max_players: 4,
+        closed: false,
+        unlisted: false,
+        is_private: false,
+        secret: String::new(),
+        invite_permissions: "owner".into(),
+        join_code: "ST0001".into(),
+        hide_from_presence: false,
+        max_reservations_per_req: 0,
+        max_reservation_timeout_secs: 30,
+        owner_id: "p1".into(),
+        sim_slug: String::new(),
+        room: None,
+        players: (0..players)
+            .map(|i| LobbyPlayerRec {
+                player_id: format!("{id}-p{i}"),
+                username: "u".into(),
+                display_name: "u".into(),
+                avatar_url: String::new(),
+                attributes: Vec::new(),
+            })
+            .collect(),
+        attributes: Vec::new(),
+        reservations: Vec::new(),
+        created_at: 0,
+        lan_lobby_id: None,
+    };
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+        st.lobbies.insert(id1.clone(), make(&id1, "z-lobby", 2));
+        st.lobbies.insert(id2.clone(), make(&id2, "a-lobby", 3));
+    }
+    let body = r#"{"filter":{"type":"and","children":[{"type":"equals","key":"region","val":"stats-r"}]},"sort":{"key":"name","order":"desc"}}"#;
+    let (code, resp) = handle_lobbies("POST", "/lobbies/stats", body);
+    assert_eq!(code, 200);
+    let parsed = Json::parse(&resp);
+    assert_eq!(
+        parsed.as_ref().and_then(|j| j.get("lobbies").as_u64()),
+        Some(2)
+    );
+    assert_eq!(
+        parsed.as_ref().and_then(|j| j.get("players").as_u64()),
+        Some(5)
+    );
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+        st.lobbies.remove(&id1);
+        st.lobbies.remove(&id2);
+    }
+}

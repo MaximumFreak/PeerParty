@@ -12,8 +12,8 @@ use super::lan_sync::{
 };
 use super::{
     CHAT_SOCK, JoinKind, MATCH_NS, MATCH_SOCK, MAX_PENDING_JOINS, MAX_PER_SOCKET,
-    MAX_RELAY_PAYLOAD, MM_NS, MatchmakerTicket, PARTY_NS, PARTY_SOCK, PendingJoin, peer_from_uuid,
-    peer_uuid, register_search, state,
+    MAX_RELAY_PAYLOAD, MAX_WAITERS_PER_LOBBY, MM_NS, MatchmakerTicket, PARTY_NS, PARTY_SOCK,
+    PendingJoin, peer_from_uuid, peer_uuid, register_search, state,
 };
 
 /// Parses a protojson `int64` field, which clients may send as either a string or number.
@@ -165,6 +165,9 @@ fn handle_match_envelope(
                 },
             };
             if let Some(v) = joins.get_mut(match_id) {
+                if v.len() >= MAX_WAITERS_PER_LOBBY {
+                    return Some(Some(error_reply(cid, 0, "too many pending joins")));
+                }
                 v.push(make_join());
                 return Some(None);
             }
@@ -334,6 +337,9 @@ fn handle_party_envelope(
                 kind: JoinKind::Party,
             };
             if let Some(v) = joins.get_mut(party_id) {
+                if v.len() >= MAX_WAITERS_PER_LOBBY {
+                    return Some(Some(error_reply(cid, 0, "too many pending joins")));
+                }
                 v.push(make_join());
                 return Some(None);
             }

@@ -114,11 +114,16 @@ pub fn handle_leaderboards(
                 ("metadata", Json::str(&metadata)),
             ])
             .to_string();
+            st.rev = st.rev.saturating_add(1);
+            let rev = st.rev;
             let doc = serialize_store(&st);
             drop(st);
-            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                if let Some(b) = st.leaderboards.get_mut(&board_key) {
+                if st.rev == rev
+                    && st.loaded_for.as_deref() == Some(&me.player_ulid)
+                    && let Some(b) = st.leaderboards.get_mut(&board_key)
+                {
                     match prev {
                         Some(old) => {
                             b.insert(member_id, old);
@@ -236,12 +241,16 @@ fn progression_json(p: &ProgressionEntry) -> Json {
     ])
 }
 
-fn progressions_list_json(st: &StoreState) -> (u16, String) {
-    let mut keys: Vec<&String> = st.progressions.keys().collect();
-    keys.sort_unstable();
-    let items: Vec<Json> = keys
+pub(super) fn progressions_list_json(st: &StoreState) -> (u16, String) {
+    let mut entries: Vec<(&str, &ProgressionEntry)> = st
+        .progressions
+        .iter()
+        .map(|(k, p)| (k.as_str(), p))
+        .collect();
+    entries.sort_unstable_by_key(|(k, _)| *k);
+    let items: Vec<Json> = entries
         .into_iter()
-        .filter_map(|k| st.progressions.get(k).map(progression_json))
+        .map(|(_, p)| progression_json(p))
         .collect();
     let total = items.len() as i64;
     (
@@ -306,16 +315,20 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
                 st.progressions.insert(key.clone(), entry);
                 out
             };
+            st.rev = st.rev.saturating_add(1);
+            let rev = st.rev;
             let doc = serialize_store(&st);
             drop(st);
-            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                match prev {
-                    Some(old) => {
-                        st.progressions.insert(key, old);
-                    }
-                    None => {
-                        st.progressions.remove(&key);
+                if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
+                    match prev {
+                        Some(old) => {
+                            st.progressions.insert(key, old);
+                        }
+                        None => {
+                            st.progressions.remove(&key);
+                        }
                     }
                 }
                 return (code, error_json("failed to persist progression"));
@@ -336,12 +349,16 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
                 .saturating_sub(amount)
                 .max(entry.previous_threshold);
             let out = progression_json(entry).to_string();
+            st.rev = st.rev.saturating_add(1);
+            let rev = st.rev;
             let doc = serialize_store(&st);
             drop(st);
-            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
                 if let Some(old) = prev {
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                    st.progressions.insert(key, old);
+                    if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
+                        st.progressions.insert(key, old);
+                    }
                 }
                 return (code, error_json("failed to persist progression"));
             }
@@ -350,12 +367,16 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
         ("DELETE", Some(raw_key), None, None) => {
             let key = clamp_key(raw_key);
             let prev = st.progressions.remove(&key);
+            st.rev = st.rev.saturating_add(1);
+            let rev = st.rev;
             let doc = serialize_store(&st);
             drop(st);
-            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
                 if let Some(old) = prev {
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                    st.progressions.insert(key, old);
+                    if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
+                        st.progressions.insert(key, old);
+                    }
                 }
                 return (code, error_json("failed to persist progression"));
             }

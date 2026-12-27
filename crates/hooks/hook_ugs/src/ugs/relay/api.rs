@@ -221,12 +221,19 @@ fn allocate(body: &Json) -> Reply {
     let id: AllocId = random_array();
     let key = new_key();
     let data = connection_data(&id, true, max);
-    super::super::lock_sdk(&r.server, "ugs.relay.server").add_host(
+    if !super::super::lock_sdk(&r.server, "ugs.relay.server").add_host(
         id,
         max,
         key.clone(),
         Instant::now(),
-    );
+    ) {
+        return err(
+            503,
+            15010,
+            "No Suitable Relay",
+            "relay allocation limit reached",
+        );
+    }
     let region = body.get("region").as_str().unwrap_or("lan").to_string();
     super::super::lock_sdk(&super::super::state().relay.allocs, "ugs.relay.allocs").insert(
         guid(&id),

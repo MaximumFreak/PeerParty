@@ -108,50 +108,87 @@ impl Lan {
                 );
                 return SendResult::Dropped;
             }
-            let key = (peer, socket.to_string());
-            match s.chans.get(&key).map(|c| c.state) {
+            match s.chans.get_mut(by(&(peer, socket))) {
+                Some(chan) => {
+                    if chan.state == ChanState::Pending {
+                        // Receiver already pre-accepted locally before the sender's first packet.
+                        let key = (peer, socket.to_string());
+                        s.open_local_chan(&key);
+                        if let Some(chan) = s.chans.get_mut(&key) {
+                            chan.traffic.note_sent(data.len());
+                        }
+                        s.deliver_local(&key, channel, data.to_vec(), reliable);
+                        return SendResult::Sent;
+                    }
+                    if chan.state != ChanState::Open {
+                        if !allow_delayed
+                            || !chan.hold(
+                                channel,
+                                reliable,
+                                data,
+                                DELAYED_MAX_PACKETS,
+                                DELAYED_MAX_BYTES,
+                            )
+                        {
+                            let why = if allow_delayed {
+                                "not sent: the channel isn't open yet and its hold buffer is full"
+                            } else {
+                                "not sent: the channel isn't open yet"
+                            };
+                            drop(s);
+                            self.inner.note_drop(peer, socket, why);
+                            return SendResult::Dropped;
+                        }
+                        chan.traffic.note_sent(data.len());
+                        return SendResult::Held;
+                    }
+                    let socket_arc = Arc::clone(&chan.socket);
+                    chan.traffic.note_sent(data.len());
+                    chan.traffic.note_got_at(data.len(), Instant::now());
+                    s.inbox.push(Packet {
+                        peer,
+                        socket: socket_arc,
+                        channel,
+                        data: data.to_vec(),
+                        ordered: reliable,
+                    });
+                    return SendResult::Sent;
+                }
                 None => {
                     if !auto_accept {
                         return SendResult::NoChannel;
                     }
-                    s.insert_chan(key.clone(), Chan::new(ChanState::Requested, socket));
-                    s.events.push_back(Event::ChanRequest {
-                        peer,
-                        socket: socket.to_string(),
-                    });
-                }
-                // Receiver already pre-accepted locally before the sender's first packet.
-                Some(ChanState::Pending) => s.open_local_chan(&key),
-                Some(ChanState::Requested | ChanState::Open) => {}
-            }
-            let Some(chan) = s.chans.get_mut(&key) else {
-                return SendResult::Dropped;
-            };
-            if chan.state != ChanState::Open {
-                if !allow_delayed
-                    || !chan.hold(
+                    let key = (peer, socket.to_string());
+                    let mut chan = Chan::new(ChanState::Requested, socket);
+                    let why = if !allow_delayed {
+                        Some("not sent: the channel isn't open yet")
+                    } else if !chan.hold(
                         channel,
                         reliable,
                         data,
                         DELAYED_MAX_PACKETS,
                         DELAYED_MAX_BYTES,
-                    )
-                {
-                    let why = if allow_delayed {
-                        "not sent: the channel isn't open yet and its hold buffer is full"
+                    ) {
+                        Some("not sent: the channel isn't open yet and its hold buffer is full")
                     } else {
-                        "not sent: the channel isn't open yet"
+                        None
                     };
-                    drop(s);
-                    self.inner.note_drop(peer, socket, why);
-                    return SendResult::Dropped;
+                    if why.is_none() {
+                        chan.traffic.note_sent(data.len());
+                    }
+                    s.insert_chan(key, chan);
+                    s.events.push_back(Event::ChanRequest {
+                        peer,
+                        socket: socket.to_string(),
+                    });
+                    if let Some(why) = why {
+                        drop(s);
+                        self.inner.note_drop(peer, socket, why);
+                        return SendResult::Dropped;
+                    }
+                    return SendResult::Held;
                 }
-                chan.traffic.note_sent(data.len());
-                return SendResult::Held;
             }
-            chan.traffic.note_sent(data.len());
-            s.deliver_local(&key, channel, data.to_vec(), reliable);
-            return SendResult::Sent;
         }
         if voice_socket(socket)
             && !self.public_voice()
@@ -176,47 +213,68 @@ impl Lan {
             self.inner.note_drop(peer, socket, &format!("not sent: {} bytes in one message, more than the {max} a message to this player can carry", data.len()));
             return SendResult::Dropped;
         }
-        if !s.chans.contains_key(by(&(peer, socket))) {
-            if !auto_accept {
-                return SendResult::NoChannel;
+        match s.chans.get_mut(by(&(peer, socket))) {
+            Some(chan) => {
+                if chan.state != ChanState::Open {
+                    let why = if !allow_delayed {
+                        Some("not sent: the channel isn't open yet")
+                    } else if !chan.hold(
+                        channel,
+                        reliable,
+                        data,
+                        DELAYED_MAX_PACKETS,
+                        DELAYED_MAX_BYTES,
+                    ) {
+                        Some("not sent: the channel isn't open yet and its hold buffer is full")
+                    } else {
+                        None
+                    };
+                    if let Some(why) = why {
+                        drop(s);
+                        self.inner.note_drop(peer, socket, why);
+                        return SendResult::Dropped;
+                    }
+                    chan.traffic.note_sent(data.len());
+                    return SendResult::Held;
+                }
+                chan.traffic.note_sent(data.len());
             }
-            s.insert_chan(
-                (peer, socket.to_string()),
-                Chan::new(ChanState::Pending, socket),
-            );
-            s.send_to(
-                peer,
-                &Msg::ChanRequest {
-                    socket: socket.into(),
-                },
-            );
-        }
-        let Some(chan) = s.chans.get_mut(by(&(peer, socket))) else {
-            return SendResult::Dropped;
-        };
-        if chan.state != ChanState::Open {
-            let why = if !allow_delayed {
-                Some("not sent: the channel isn't open yet")
-            } else if !chan.hold(
-                channel,
-                reliable,
-                data,
-                DELAYED_MAX_PACKETS,
-                DELAYED_MAX_BYTES,
-            ) {
-                Some("not sent: the channel isn't open yet and its hold buffer is full")
-            } else {
-                None
-            };
-            if let Some(why) = why {
-                drop(s);
-                self.inner.note_drop(peer, socket, why);
-                return SendResult::Dropped;
+            None => {
+                if !auto_accept {
+                    return SendResult::NoChannel;
+                }
+                let mut chan = Chan::new(ChanState::Pending, socket);
+                let why = if !allow_delayed {
+                    Some("not sent: the channel isn't open yet")
+                } else if !chan.hold(
+                    channel,
+                    reliable,
+                    data,
+                    DELAYED_MAX_PACKETS,
+                    DELAYED_MAX_BYTES,
+                ) {
+                    Some("not sent: the channel isn't open yet and its hold buffer is full")
+                } else {
+                    None
+                };
+                if why.is_none() {
+                    chan.traffic.note_sent(data.len());
+                }
+                s.insert_chan((peer, socket.to_string()), chan);
+                s.send_to(
+                    peer,
+                    &Msg::ChanRequest {
+                        socket: socket.into(),
+                    },
+                );
+                if let Some(why) = why {
+                    drop(s);
+                    self.inner.note_drop(peer, socket, why);
+                    return SendResult::Dropped;
+                }
+                return SendResult::Held;
             }
-            chan.traffic.note_sent(data.len());
-            return SendResult::Held;
         }
-        chan.traffic.note_sent(data.len());
         if reliable {
             if let Some(frame) = pre_encoded.take() {
                 s.send_chan_data(peer, frame);

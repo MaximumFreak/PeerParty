@@ -199,10 +199,13 @@ ffi_fn! {
                     None => del_keys.push(k),
                 }
             }
+            let lan_id = local.lan_id.clone();
+            drop(st);
             if let Some(lan) = lan() {
-                let _ = lan.update(&local.lan_id, None, &set_attrs, &del_keys);
+                let _ = lan.update(&lan_id, None, &set_attrs, &del_keys);
             }
-            DISCORD_RESULT_OK
+            lock_sdk(&core.state, "discord.lobby").push_cb(move || invoke_result(callback, data, DISCORD_RESULT_OK));
+            return;
         } else {
             DISCORD_RESULT_NOT_FOUND
         };
@@ -249,32 +252,19 @@ ffi_fn! {
         let event_data = st.event_data;
         let me = my_user_id();
 
-        if let Some(lan) = lan() {
-            let mut framed = Vec::with_capacity(8 + payload.len());
-            framed.extend_from_slice(&lobby_id.to_le_bytes());
-            framed.extend_from_slice(&payload);
-            for uid in members {
-                if uid != me
-                    && let Some(peer) = peer_of_user(&mut st, uid)
-                {
-                    lan.send(
-                        peer,
-                        SOCK_LOBBY_CHAT,
-                        0,
-                        &framed,
-                        peerparty_core::SendOpts::RELIABLE,
-                    );
-                }
-            }
-        }
-
+        let targets: Vec<peerparty_core::PeerId> = members
+            .into_iter()
+            .filter(|&uid| uid != me)
+            .filter_map(|uid| peer_of_user(&mut st, uid))
+            .collect();
         // Echo to self as Discord Game SDK does for lobby messages.
+        let echo = payload.clone();
         st.push_cb(move || {
             invoke_result(callback, cb_data, DISCORD_RESULT_OK);
             if let Some(on_msg) =
                 State::resolve_events(events_cached, events_ptr).and_then(|e| e.on_lobby_message)
             {
-                let mut buf = payload;
+                let mut buf = echo;
                 // SAFETY: `buf` lives for the duration of the callback call.
                 unsafe {
                     on_msg(
@@ -287,6 +277,24 @@ ffi_fn! {
                 }
             }
         });
+        drop(st);
+
+        if let Some(lan) = lan()
+            && !targets.is_empty()
+        {
+            let mut framed = Vec::with_capacity(8 + payload.len());
+            framed.extend_from_slice(&lobby_id.to_le_bytes());
+            framed.extend_from_slice(&payload);
+            for peer in targets {
+                lan.send(
+                    peer,
+                    SOCK_LOBBY_CHAT,
+                    0,
+                    &framed,
+                    peerparty_core::SendOpts::RELIABLE,
+                );
+            }
+        }
     }
 }
 
@@ -332,7 +340,6 @@ ffi_fn! {
             });
             return;
         };
-        let mut st = lock_sdk(&core.state, "discord.lobby");
         if let Some(lan) = lan() {
             // Always over-fetch before local filtering (which also drops locked/non-public lobbies)
             // and sorting, then truncate to `q.limit` in `Event::SearchDone`.
@@ -344,7 +351,7 @@ ffi_fn! {
                 filters: Vec::new(),
                 max_results,
             });
-            st.insert_pending_search(
+            lock_sdk(&core.state, "discord.lobby").insert_pending_search(
                 sid,
                 PendingSearch {
                     filters: q.filters,
@@ -355,6 +362,7 @@ ffi_fn! {
                 },
             );
         } else {
+            let mut st = lock_sdk(&core.state, "discord.lobby");
             // Local/offline fallback (unit tests without LAN): filter known lobbies in memory.
             let mut matched: Vec<LocalLobby> = st
                 .lobbies
@@ -527,17 +535,20 @@ ffi_fn! {
         else {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         };
-        let mut st = lock_sdk(&core.state, "discord.lobby");
-        if !st.lobbies.contains_key(&lobby_id)
-            || !st.lobby_network_connected.contains(&lobby_id)
-        {
-            return DISCORD_RESULT_NOT_FOUND;
-        }
-        let Some(reliable) = st.lobby_channels.get(&(lobby_id, channel_id)).copied() else {
-            return DISCORD_RESULT_NOT_FOUND;
-        };
-        let Some(peer) = peer_of_user(&mut st, user_id) else {
-            return DISCORD_RESULT_NOT_FOUND;
+        let (reliable, peer) = {
+            let mut st = lock_sdk(&core.state, "discord.lobby");
+            if !st.lobbies.contains_key(&lobby_id)
+                || !st.lobby_network_connected.contains(&lobby_id)
+            {
+                return DISCORD_RESULT_NOT_FOUND;
+            }
+            let Some(reliable) = st.lobby_channels.get(&(lobby_id, channel_id)).copied() else {
+                return DISCORD_RESULT_NOT_FOUND;
+            };
+            let Some(peer) = peer_of_user(&mut st, user_id) else {
+                return DISCORD_RESULT_NOT_FOUND;
+            };
+            (reliable, peer)
         };
         if let Some(lan) = lan() {
             let mut framed = Vec::with_capacity(8 + payload.len());

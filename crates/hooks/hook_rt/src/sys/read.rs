@@ -135,7 +135,10 @@ pub const ADDRINFOEX_NEXT: usize = AI_ADDR + 4 * PTR;
 pub fn addrinfos(head: *const u8, next_offset: usize) -> String {
     let mut out = Vec::new();
     let mut cur = head;
-    while !cur.is_null() && out.len() < 4 {
+    for _ in 0..32 {
+        if cur.is_null() || out.len() >= 4 {
+            break;
+        }
         let Some(end) = region_end(cur as usize) else {
             break;
         };

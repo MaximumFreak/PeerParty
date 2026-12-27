@@ -218,7 +218,7 @@ impl Server {
                             == Some(true)
                     {
                         let app = self.conns[&id].app.clone().unwrap_or_default();
-                        let stats = self.lobby_stats(&app, |_| true);
+                        let stats = self.lobby_stats(&app, |_, _| true);
                         self.send(
                             id,
                             &Msg::Event(EventMsg {
@@ -571,7 +571,7 @@ impl Server {
         if role == Role::Master
             && param(&req.params, key::LOBBY_STATS).and_then(Value::as_bool) == Some(true)
         {
-            let stats = self.lobby_stats(&app, |_| true);
+            let stats = self.lobby_stats(&app, |_, _| true);
             self.send(
                 id,
                 &Msg::Event(EventMsg {

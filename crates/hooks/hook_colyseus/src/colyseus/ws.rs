@@ -127,6 +127,9 @@ pub fn ensure_pump() {
                     }
                     if let Some(lan) = crate::net::lan_if_started() {
                         while let Some(pkt) = lan.receive_where(None, |s| s == ROOM_SOCK) {
+                            if !lan.peers().iter().any(|(p, _)| *p == pkt.peer) {
+                                continue;
+                            }
                             if let Some((room_id, frame)) = protocol::decode_lan_relay(&pkt.data)
                                 && frame.len() <= MAX_WS_FRAME
                             {

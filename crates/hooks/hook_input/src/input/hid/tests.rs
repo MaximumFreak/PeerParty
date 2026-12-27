@@ -116,26 +116,46 @@ fn hidden_preserves_standby_pending_reads_and_devices_changed_clears_flags() {
     {
         let mut p = STATE.pending.lock();
         p.clear();
-        p.push((0x1111, 0xAAAA, 0x2000, false));
-        p.push((0x2222, 0xBBBB, 0x3000, true));
+        p.push_back((0x1111, 0xAAAA, 0x2000, false));
+        p.push_back((0x2222, 0xBBBB, 0x3000, true));
         STATE.pending_any.store(true, Ordering::Release);
     }
     hidden();
     assert!(STATE.pending_any.load(Ordering::Acquire));
     {
         let mut p = STATE.pending.lock();
-        assert_eq!(*p, vec![(0x2222, 0xBBBB, 0x3000, true)]);
+        assert!(p.iter().copied().eq([(0x2222, 0xBBBB, 0x3000, true)]));
         p.clear();
         STATE.pending_any.store(false, Ordering::Release);
     }
 
     STATE.gone.lock().push(0xCCCC);
     STATE.gone_any.store(true, Ordering::Release);
-    STATE.known.lock().push((0xCCCC, None));
+    STATE.known.lock().push_back((0xCCCC, None));
     STATE.known_any.store(true, Ordering::Release);
     devices_changed();
     assert!(!STATE.gone_any.load(Ordering::Acquire));
     assert!(!STATE.known_any.load(Ordering::Acquire));
+}
+
+#[test]
+fn pending_vecdeque_evicts_oldest_and_swap_removes_back() {
+    let _turn = crate::overlay::test_turn();
+    let mut p = STATE.pending.lock();
+    p.clear();
+    for i in 0..65usize {
+        if p.len() >= 64 {
+            p.pop_front();
+        }
+        p.push_back((i, i + 100, i + 200, false));
+    }
+    assert_eq!(p.len(), 64);
+    assert_eq!(p.front().copied(), Some((1, 101, 201, false)));
+    assert_eq!(p.back().copied(), Some((64, 164, 264, false)));
+    assert_eq!(p.swap_remove_back(0), Some((1, 101, 201, false)));
+    assert_eq!(p.front().copied(), Some((64, 164, 264, false)));
+    p.clear();
+    STATE.pending_any.store(false, Ordering::Release);
 }
 
 /// Lock-free handle cache hits, misses, bucket eviction preferring `NonHid` over `Hid`,

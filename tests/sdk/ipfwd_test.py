@@ -46,7 +46,7 @@ if ROLE == "A":
     for i in range(7):
         try:
             data, sender = s.recvfrom(2048)
-        except socket.timeout:
+        except TimeoutError:
             check(f"datagram {i} arrived", False, "timed out")
             finish()
         check(f"datagram {i} came from B's stand-in", is_stand_in(sender[0]), f"{sender} {data!r}")

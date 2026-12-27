@@ -28,11 +28,10 @@ const MAX_CHAT_PUMP: usize = 64;
 
 pub(super) fn push_history(x: &mut Ext, room: u64, m: (u64, u64, u32, String)) {
     let hist = x.history.entry(room).or_default();
-    if hist.len() >= MAX_CHAT_HISTORY {
-        let drop_n = hist.len() - MAX_CHAT_HISTORY + 1;
-        hist.drain(..drop_n);
+    while hist.len() >= MAX_CHAT_HISTORY {
+        hist.pop_front();
     }
-    hist.push(m);
+    hist.push_back(m);
 }
 
 pub(super) fn longest(v: &[(u64, u64, u32, String)]) -> u32 {
@@ -75,12 +74,24 @@ vtable_group! {
         }
         "RequestChatRoomMessages" fn chat_messages(_this: usize, room: u64, limit: u32, before: u64, listener: usize) {
             ours();
-            let msgs = {
+            let msgs: Vec<_> = {
                 let x = crate::galaxy::lock_sdk(&X, "galaxy.ext.x");
-                let all = x.history.get(&room).cloned().unwrap_or_default();
-                let upto = if before == 0 { all.len() } else { all.iter().position(|m| m.0 == before).unwrap_or(all.len()) };
-                let from = upto.saturating_sub(if limit == 0 { upto } else { limit as usize });
-                all[from..upto].to_vec()
+                match x.history.get(&room) {
+                    Some(all) => {
+                        let upto = if before == 0 {
+                            all.len()
+                        } else {
+                            all.iter().position(|m| m.0 == before).unwrap_or(all.len())
+                        };
+                        let from = upto.saturating_sub(if limit == 0 {
+                            upto
+                        } else {
+                            limit as usize
+                        });
+                        all.iter().skip(from).take(upto - from).cloned().collect()
+                    }
+                    None => Vec::new(),
+                }
             };
             let (count, long) = (msgs.len() as u32, longest(&msgs));
             notify(CHAT_ROOM_MESSAGES_RETRIEVE, listener, move |l| {

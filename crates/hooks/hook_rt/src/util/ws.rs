@@ -222,8 +222,9 @@ pub fn serve_frames<S, Out, W, M>(
             break;
         }
 
-        while let Some((fin, opcode, payload, consumed)) = parse_frame(&read_buf) {
-            read_buf.drain(..consumed);
+        let mut cursor = 0;
+        while let Some((fin, opcode, payload, consumed)) = parse_frame(&read_buf[cursor..]) {
+            cursor += consumed;
             match opcode {
                 OP_CLOSE => {
                     send_close(stream, None);
@@ -266,6 +267,11 @@ pub fn serve_frames<S, Out, W, M>(
                     return;
                 }
             }
+        }
+        if cursor == read_buf.len() {
+            read_buf.clear();
+        } else if cursor > 0 {
+            read_buf.drain(..cursor);
         }
 
         if !drain_outgoing(stream, rx, &mut write_out) {

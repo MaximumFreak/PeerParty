@@ -318,12 +318,13 @@ fn find(st: &State, id: &str) -> Option<usize> {
 
 /// Puts the match at `i` last (the most recently changed) and keeps only the newest ones.
 fn keep(st: &mut State, i: usize) -> usize {
-    let m = st.matches.remove(i);
-    st.matches.push(m);
-    while st.matches.len() > MAX_MATCHES {
-        st.matches.remove(0);
+    if let Some(m) = st.matches.remove(i) {
+        st.matches.push_back(m);
     }
-    st.matches.len() - 1
+    while st.matches.len() > MAX_MATCHES {
+        st.matches.pop_front();
+    }
+    st.matches.len().saturating_sub(1)
 }
 
 /// Merges a player's fields given in `body` into `player` (an object).
@@ -439,7 +440,7 @@ pub fn patch_match(st: &mut State, id: &str, body: &Json, size: usize) -> Reply 
             keep(st, i);
         }
         None => {
-            st.matches.push(m);
+            st.matches.push_back(m);
             let last = st.matches.len() - 1;
             keep(st, last);
         }

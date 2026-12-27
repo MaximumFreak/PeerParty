@@ -77,9 +77,10 @@ pub(super) fn device_of(h: usize) -> Option<device::Hid> {
             let hid = known[i].1;
             // Most recently used last: the one dropped when full is the longest unread.
             let last = known.len() - 1;
-            if i != last {
-                let e = known.remove(i);
-                known.push(e);
+            if i != last
+                && let Some(e) = known.remove(i)
+            {
+                known.push_back(e);
             }
             return hid;
         }
@@ -103,9 +104,9 @@ pub(super) fn device_of(h: usize) -> Option<device::Hid> {
     {
         let mut known = lock_state(&STATE.known, "input.hid.known");
         if known.len() >= KNOWN_MAX {
-            known.remove(0);
+            known.pop_front();
         }
-        known.push((h, d));
+        known.push_back((h, d));
         STATE.known_any.store(true, Ordering::Release);
     }
     // Not under `KNOWN`: placing a handle opened before the hook (`may_unplug`) opens
@@ -314,9 +315,9 @@ fn note_read(h: usize, d: &device::Hid, r: Read, why: &str) {
         Some((_, was)) => *was = r,
         None => {
             if last.len() >= 64 {
-                last.remove(0);
+                last.pop_front();
             }
-            last.push((h, r));
+            last.push_back((h, r));
         }
     }
     drop(last);
@@ -377,9 +378,9 @@ pub(super) fn hold(h: usize, buf: *mut u8, n: u32) {
                 return;
             };
             if held.len() >= 64 {
-                held.remove(0);
+                held.pop_front();
             }
-            held.push((h, src.to_vec()));
+            held.push_back((h, src.to_vec()));
         }
     }
 }
@@ -417,9 +418,9 @@ fn standby_rest_for(h: usize) -> Option<Vec<u8>> {
         return Some(r.clone());
     }
     if cache.len() >= 64 {
-        cache.remove(0);
+        cache.pop_front();
     }
-    cache.push((h, built.clone()));
+    cache.push_back((h, built.clone()));
     Some(built)
 }
 

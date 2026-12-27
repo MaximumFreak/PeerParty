@@ -352,7 +352,7 @@ jobs:
           # and LINUX_HOOK_TEST_MEMBERS.
           MIN_LINE_COVERAGE: "45.0"
           # Conservative initial floor for Tier 0/1 core crates (`peerparty_base`,
-          # `peerparty_protocol`, `peerparty_core`).
+          # `peerparty_protocol`, `peerparty_vk_proto`, `peerparty_core`).
           MIN_TIER01_LINE_COVERAGE: "55.0"
         run: |
           python3 - << 'EOF'
@@ -390,11 +390,12 @@ jobs:
           floor = float(os.environ["MIN_LINE_COVERAGE"])
           print(f"Line coverage: {line_cov:.2f}% (floor: {floor:.2f}%)")
 
-          # Compute Tier 0/1 (`peerparty_base`, `peerparty_protocol`, `peerparty_core`) line coverage from JSON.
+          # Compute Tier 0/1 (`peerparty_base`, `peerparty_protocol`, `peerparty_vk_proto`, `peerparty_core`) line coverage from JSON.
           cov_json = json.loads(pathlib.Path("coverage/coverage.json").read_text(encoding="utf-8"))
           tier_crates = (
               ("peerparty_base", "crates/core/base/"),
               ("peerparty_protocol", "crates/core/protocol/"),
+              ("peerparty_vk_proto", "crates/core/vk_proto/"),
               ("peerparty_core", "crates/core/core/"),
           )
           totals_by_crate = {name: [0, 0] for name, _ in tier_crates}
@@ -413,7 +414,7 @@ jobs:
           tier_covered = sum(c for c, _ in totals_by_crate.values())
           tier_count = sum(n for _, n in totals_by_crate.values())
           if tier_count == 0:
-              sys.exit("Could not find Tier 0/1 files (base/protocol/core) in coverage/coverage.json")
+              sys.exit("Could not find Tier 0/1 files (base/protocol/vk_proto/core) in coverage/coverage.json")
           tier_cov = (tier_covered / tier_count) * 100.0
           tier_floor = float(os.environ["MIN_TIER01_LINE_COVERAGE"])
           print(f"Tier 0/1 line coverage: {tier_cov:.2f}% ({tier_covered}/{tier_count}, floor: {tier_floor:.2f}%)")

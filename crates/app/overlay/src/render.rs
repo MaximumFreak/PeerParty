@@ -145,6 +145,8 @@ impl Overlay {
         }
         if nav.close {
             out.push(Cmd::Close);
+            let tab_i = tabs.iter().position(|p| *p == self.page.tab()).unwrap_or(0);
+            return (rows, tabs, tab_i);
         }
         if nav.act.back {
             match self.parent() {

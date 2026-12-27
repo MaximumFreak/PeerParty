@@ -163,14 +163,14 @@ pub fn pending() -> Vec<Pending> {
     let now = Instant::now();
     let mut p = crate::sys::lock(&STATE.pending);
     p.sweep(now);
-    p.items.clone()
+    p.items.iter().cloned().collect()
 }
 
 fn take_pending(id: u64) -> Option<Pending> {
     let mut p = crate::sys::lock(&STATE.pending);
     let i = p.items.iter().position(|x| x.id == id)?;
     STATE.changes.fetch_add(1, Ordering::Relaxed);
-    Some(p.remove(i))
+    p.remove(i)
 }
 
 /// Looks up pending invite `id` for acceptance: a room code stays in `PENDING` (so the
@@ -196,7 +196,7 @@ pub(super) fn accept_pending(id: u64) -> Option<Accepted> {
         });
     }
     STATE.changes.fetch_add(1, Ordering::Relaxed);
-    Some(Accepted::Invite(p.remove(i)))
+    Some(Accepted::Invite(p.remove(i)?))
 }
 
 /// The player accepted an invite in the overlay: a room code is typed into the game
@@ -285,7 +285,7 @@ mod tests {
         let mut q = PendingQueue::new();
         // Seed an entry that is already expired at `base + PENDING_FOR` while keeping
         // `next_expire` strictly in the future to prove `sweep` skips before `next_expire`.
-        q.items.push(make_invite(1, 1, base));
+        q.items.push_back(make_invite(1, 1, base));
         q.next_expire = Some(future);
 
         q.sweep(base + PENDING_FOR);
@@ -346,13 +346,13 @@ mod tests {
 
         // Removing the earliest entry recomputes `next_expire` to the surviving entry.
         let removed = q.remove(0);
-        assert_eq!(removed.id, 1);
+        assert_eq!(removed.map(|x| x.id), Some(1));
         assert_eq!(q.items.len(), 1);
         assert_eq!(q.next_expire, later.checked_add(PENDING_FOR));
 
         // Removing the final entry clears `next_expire` to `None`.
         let removed_last = q.remove(0);
-        assert_eq!(removed_last.id, 2);
+        assert_eq!(removed_last.map(|x| x.id), Some(2));
         assert!(q.items.is_empty());
         assert_eq!(q.next_expire, None);
 

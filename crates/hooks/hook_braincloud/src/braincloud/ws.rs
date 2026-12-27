@@ -114,7 +114,7 @@ fn pump_loop() {
             }
             while let Some(pkt) = lan.receive_where(None, |s| s == CHAT_SOCK) {
                 had_work = true;
-                social::on_lan_chat_packet(&pkt.data);
+                social::on_lan_chat_packet(pkt.peer, &pkt.data);
             }
         }
         if !had_work {
