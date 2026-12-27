@@ -197,13 +197,20 @@ impl Stream {
     /// Voice for the game, in Party's 40 ms buffers; a full queue drops the newest.
     fn feed(&mut self, samples: &[i16]) {
         self.partial.extend_from_slice(samples);
-        while self.partial.len() >= BUFFER_SAMPLES {
-            let buf: Vec<i16> = self.partial.drain(..BUFFER_SAMPLES).collect();
+        let mut cursor = 0;
+        while self.partial.len() - cursor >= BUFFER_SAMPLES {
             if self.queue.len() + self.lent.len() < self.max_buffers {
+                let buf = self.partial[cursor..cursor + BUFFER_SAMPLES].to_vec();
                 self.queue.push_back(buf);
             } else {
                 self.dropped += 1;
             }
+            cursor += BUFFER_SAMPLES;
+        }
+        if cursor == self.partial.len() {
+            self.partial.clear();
+        } else if cursor > 0 {
+            self.partial.drain(..cursor);
         }
     }
 }

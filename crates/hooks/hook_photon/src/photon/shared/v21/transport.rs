@@ -266,9 +266,15 @@ impl Server {
             put_ivar(&mut b, compress(v));
         }
         let n = c.destroys.len().min(4096);
-        let destroys: Vec<u32> = c.destroys.drain(..n).collect();
-        for id in &destroys {
-            put_uvar(&mut b, u64::from(*id));
+        let destroys: Vec<u32> = if n == 0 {
+            Vec::new()
+        } else if n == c.destroys.len() {
+            std::mem::take(&mut c.destroys)
+        } else {
+            c.destroys.drain(..n).collect()
+        };
+        for &id in &destroys {
+            put_uvar(&mut b, u64::from(id));
         }
         put_uvar(&mut b, 0);
         // Objects: the server's structs (the lowest ids) first, then dynamic objects from a

@@ -252,7 +252,9 @@ fn serve_v1_conn(mut stream: TcpStream) {
                 }
                 buf.extend_from_slice(&tmp[..n]);
                 let (msgs, consumed) = crypto::extract_kv_messages(&buf);
-                if consumed > 0 {
+                if consumed == buf.len() {
+                    buf.clear();
+                } else if consumed > 0 {
                     buf.drain(..consumed);
                 }
                 for msg in msgs {

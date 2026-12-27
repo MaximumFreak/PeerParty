@@ -152,62 +152,73 @@ impl Dechunk {
     /// Ok(true) once the body is whole; Ok(false) while it needs more; Err for a size
     /// that isn't one or a body past the limit.
     pub fn feed(&mut self, buf: &mut Vec<u8>) -> io::Result<bool> {
-        loop {
-            let Some(line) = find(buf, b"\r\n") else {
+        let mut cursor = 0usize;
+        let res = (|| {
+            loop {
+                let rem = &buf[cursor..];
+                let Some(line) = find(rem, b"\r\n") else {
+                    if self.trailers {
+                        if self.trailer_bytes.saturating_add(rem.len()) > MAX_TRAILERS {
+                            return Err(bad("trailers too big"));
+                        }
+                    } else if rem.len() > MAX_CHUNK_LINE {
+                        return Err(bad("chunk size line too big"));
+                    }
+                    return Ok(false);
+                };
                 if self.trailers {
-                    if self.trailer_bytes.saturating_add(buf.len()) > MAX_TRAILERS {
+                    let line_bytes = line + 2;
+                    cursor += line_bytes;
+                    if line == 0 {
+                        return Ok(true);
+                    }
+                    self.trailer_bytes = self.trailer_bytes.saturating_add(line_bytes);
+                    if self.trailer_bytes > MAX_TRAILERS {
                         return Err(bad("trailers too big"));
                     }
-                } else if buf.len() > MAX_CHUNK_LINE {
+                    continue;
+                }
+                if line > MAX_CHUNK_LINE {
                     return Err(bad("chunk size line too big"));
                 }
-                return Ok(false);
-            };
-            if self.trailers {
-                let line_bytes = line + 2;
-                buf.drain(..line_bytes);
-                if line == 0 {
-                    return Ok(true);
+                let text = std::str::from_utf8(&rem[..line]).map_err(|_| bad("bad chunk size"))?;
+                let size_hex = text.split(';').next().unwrap_or("").trim();
+                if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(bad("bad chunk size"));
                 }
-                self.trailer_bytes = self.trailer_bytes.saturating_add(line_bytes);
-                if self.trailer_bytes > MAX_TRAILERS {
-                    return Err(bad("trailers too big"));
+                let size =
+                    usize::from_str_radix(size_hex, 16).map_err(|_| bad("bad chunk size"))?;
+                if size > self.max - self.body.len().min(self.max) {
+                    return Err(bad("body too big"));
                 }
-                continue;
+                if size == 0 {
+                    cursor += line + 2;
+                    self.trailers = true;
+                    continue;
+                }
+                // The size line, the data and its CRLF, all here before any of it is taken.
+                let Some(end) = (line + 2)
+                    .checked_add(size)
+                    .filter(|e| e.checked_add(2).is_some())
+                else {
+                    return Err(bad("body too big"));
+                };
+                if rem.len() < end + 2 {
+                    return Ok(false);
+                }
+                if &rem[end..end + 2] != b"\r\n" {
+                    return Err(bad("missing chunk CRLF"));
+                }
+                self.body.extend_from_slice(&rem[line + 2..end]);
+                cursor += end + 2;
             }
-            if line > MAX_CHUNK_LINE {
-                return Err(bad("chunk size line too big"));
-            }
-            let text = std::str::from_utf8(&buf[..line]).map_err(|_| bad("bad chunk size"))?;
-            let size_hex = text.split(';').next().unwrap_or("").trim();
-            if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(bad("bad chunk size"));
-            }
-            let size = usize::from_str_radix(size_hex, 16).map_err(|_| bad("bad chunk size"))?;
-            if size > self.max - self.body.len().min(self.max) {
-                return Err(bad("body too big"));
-            }
-            if size == 0 {
-                buf.drain(..line + 2);
-                self.trailers = true;
-                continue;
-            }
-            // The size line, the data and its CRLF, all here before any of it is taken.
-            let Some(end) = (line + 2)
-                .checked_add(size)
-                .filter(|e| e.checked_add(2).is_some())
-            else {
-                return Err(bad("body too big"));
-            };
-            if buf.len() < end + 2 {
-                return Ok(false);
-            }
-            if &buf[end..end + 2] != b"\r\n" {
-                return Err(bad("missing chunk CRLF"));
-            }
-            self.body.extend_from_slice(&buf[line + 2..end]);
-            buf.drain(..end + 2);
+        })();
+        if cursor == buf.len() {
+            buf.clear();
+        } else if cursor > 0 {
+            buf.drain(..cursor);
         }
+        res
     }
 
     /// The body so far.
@@ -556,5 +567,18 @@ mod tests {
         assert!(text.contains("Content-Type: application/json\r\n"));
         assert!(text.contains("Content-Length: 18\r\n"));
         assert!(text.ends_with("\r\n\r\n{\"error\":\"denied\"}"));
+    }
+
+    #[test]
+    fn dechunk_multi_chunk_and_partial_chunk_drains_cursor() {
+        let mut d = Dechunk::new(64);
+        let mut buf = b"5\r\nhello\r\n7\r\n wor".to_vec();
+        assert!(matches!(d.feed(&mut buf), Ok(false)));
+        assert_eq!(d.body(), b"hello");
+        assert_eq!(buf, b"7\r\n wor");
+        buf.extend_from_slice(b"ld!\r\n0\r\nX-End: 1\r\n\r\n");
+        assert!(matches!(d.feed(&mut buf), Ok(true)));
+        assert_eq!(d.into_body(), b"hello world!");
+        assert!(buf.is_empty());
     }
 }
