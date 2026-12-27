@@ -287,6 +287,7 @@ impl Blitter {
             let Some(buffers) = (ov.width as usize)
                 .checked_mul(ov.height as usize)
                 .and_then(|n| n.checked_mul(4))
+                .filter(|&n| n > 0)
                 .and_then(|n| self.alloc_staging_pair(n))
             else {
                 if let Some(g) = self.gfx.as_ref() {
@@ -316,9 +317,13 @@ impl Blitter {
         let slot = self.slot;
         let g = self.gfx.as_mut()?;
         let o = g.overlay.as_mut()?;
-        let need_upload = o.uploaded_key != overlay_key || o.layout == UNDEFINED;
+        let need_upload =
+            overlay_key.0 == 0 || o.uploaded_key != overlay_key || o.layout == UNDEFINED;
         if need_upload {
-            let bytes = ov.width as usize * ov.height as usize * 4;
+            let bytes = (ov.width as usize)
+                .checked_mul(ov.height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .filter(|&n| n > 0)?;
             // SAFETY: `ov.rgba` is validated by the caller to contain at least `bytes` and `o.buffers[slot]` is mapped for `bytes`.
             unsafe { std::ptr::copy_nonoverlapping(ov.rgba.as_ptr(), o.buffers[slot].2, bytes) };
             o.uploaded_key = overlay_key;
@@ -412,7 +417,10 @@ impl Blitter {
         let valid_ov = overlay.filter(|ov| {
             ov.width > 0
                 && ov.height > 0
-                && ov.rgba.len() >= (ov.width as usize * ov.height as usize * 4)
+                && (ov.width as usize)
+                    .checked_mul(ov.height as usize)
+                    .and_then(|n| n.checked_mul(4))
+                    .is_some_and(|need| need > 0 && ov.rgba.len() >= need)
         });
         let use_gpu = can_render_target && size.0 > 0 && size.1 > 0 && self.gfx.is_some();
 

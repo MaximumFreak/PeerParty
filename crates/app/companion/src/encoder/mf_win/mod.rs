@@ -135,8 +135,8 @@ impl MfHardwareEncoder {
         fps: u32,
         bitrate_kbps: u32,
     ) -> Option<Self> {
-        let width = (width & !1).max(320);
-        let height = (height & !1).max(240);
+        let width = (width & !1).clamp(320, 7680);
+        let height = (height & !1).clamp(240, 4320);
         let fps = fps.clamp(30, 144);
         let procs = MfProcs::load()?;
         let mf_guard = MfSessionGuard::init(procs)?;
@@ -228,7 +228,10 @@ impl MfHardwareEncoder {
         let _ = mft_process_message(mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
 
         let mft = mft_guard.into_inner()?;
-        let nv12_len = (width as usize * height as usize * 3) / 2;
+        let nv12_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(3))
+            .map(|n| n / 2)?;
         Some(Self {
             procs,
             codec_api,

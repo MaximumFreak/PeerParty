@@ -52,6 +52,8 @@ const HS_KEY_UPDATE: u8 = 24;
 pub(super) const MAX_RECORD_PLAINTEXT: usize = 16_384;
 pub(super) const MAX_HANDSHAKE_LEN: usize = 65_536;
 pub(super) const MAX_CCS_RECORDS: usize = 4;
+pub(super) const MAX_SKIPPED_RECORDS: usize = 16;
+pub(super) const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Ephemeral self-signed ECDSA P-256 certificate and signing key shared by a `CompanionServer`.
 #[derive(Clone)]
@@ -213,6 +215,7 @@ fn fill_tls_read_buf<R: Read>(
     key_update_requested: &AtomicBool,
 ) -> io::Result<usize> {
     let mut ccs_count = 0usize;
+    let mut skipped_records = 0usize;
     loop {
         if *eof {
             return Ok(0);
@@ -257,6 +260,13 @@ fn fill_tls_read_buf<R: Read>(
         match inner_type {
             REC_APP_DATA => {
                 if plain_len == 0 {
+                    skipped_records += 1;
+                    if skipped_records > MAX_SKIPPED_RECORDS {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "too many empty TLS application data records",
+                        ));
+                    }
                     continue;
                 }
                 read_buf.clear();
@@ -265,6 +275,13 @@ fn fill_tls_read_buf<R: Read>(
                 return Ok(plain_len);
             }
             REC_HANDSHAKE => {
+                skipped_records += 1;
+                if skipped_records > MAX_SKIPPED_RECORDS {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "too many post-handshake TLS records",
+                    ));
+                }
                 // Handle RFC 8446 §4.6.3 KeyUpdate by rotating the read traffic secret
                 // and flagging the writer to reciprocate when `update_requested == 1`.
                 if plain_len >= 1 && payload[0] == HS_KEY_UPDATE {

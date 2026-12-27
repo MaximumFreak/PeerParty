@@ -94,7 +94,11 @@ impl AppBackendImpl {
         *self.last_release.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.clone());
         UpdateRelease {
             version: r.version.clone(),
-            tag: format!("v{}", r.version),
+            tag: if r.version.starts_with("nightly") {
+                r.version.clone()
+            } else {
+                format!("v{}", r.version)
+            },
             url: r.page.clone(),
             notes: r.why.clone().unwrap_or_default(),
             asset_url: None,

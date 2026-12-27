@@ -51,12 +51,13 @@ pub(super) struct SessionCopy {
         HANDLE,
         std::sync::Arc<peerparty_core::sync::Mutex<Option<tree::Ended>>>,
     )>,
+    pub(super) job_closer: Option<tree::Closer>,
 }
 
 impl SessionCopy {
     /// Waits up to `deadline` for every program of this copy to end, says how it ended in
     /// its log, and releases its handles. If the process is still alive past `deadline`,
-    /// issues a final `TerminateProcess` and detaches so the session thread cannot hang.
+    /// terminates the job (if available) or process and detaches so the session thread cannot hang.
     ///
     /// # Safety
     /// - `self.pi.hProcess`, `self.pi.hThread`, and (if `Some`) `self.watch.0` must be
@@ -71,7 +72,11 @@ impl SessionCopy {
             let wait_res = WaitForSingleObject(done, wait_ms);
             let timed_out = wait_res == WAIT_TIMEOUT;
             if timed_out {
-                let _ = TerminateProcess(pi.hProcess, 1);
+                if let Some(closer) = &self.job_closer {
+                    closer.force();
+                } else {
+                    let _ = TerminateProcess(pi.hProcess, 1);
+                }
                 launch::shell_note(&format!(
                     "peerparty: player process {} (pid {}) did not exit within {}s after session close; detaching",
                     exe.display(),

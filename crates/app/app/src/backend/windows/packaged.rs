@@ -238,10 +238,20 @@ pub struct PackagedError(pub String);
 
 fn create(clsid: &Guid, iid: &Guid) -> Result<usize, PackagedError> {
     use windows_sys::Win32::System::Com::{
-        CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     };
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: Paired with a successful `CoInitializeEx` on this thread.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
     // SAFETY: `pvReserved` is null and `COINIT_APARTMENTTHREADED` initializes COM for this thread.
-    unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+    let init_hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+    let _com = ComGuard(init_hr >= 0);
     let mut obj = std::ptr::null_mut();
     // SAFETY: `clsid` and `iid` are valid 16-byte `Guid` references matching Win32 `GUID` layout,
     // and `obj` is a valid writable output pointer.
@@ -364,14 +374,21 @@ pub fn wait_for_game(pkg: &Package, helper: u32) -> Option<(HANDLE, u32)> {
 
 fn processes() -> Vec<u32> {
     use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
-    let mut pids = vec![0u32; 4096];
-    let mut got = 0u32;
-    // SAFETY: `pids` is writable for `pids.len() * 4` bytes and `got` is a valid out-param.
-    if unsafe { EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut got) } == 0 {
-        return Vec::new();
+    let mut cap = 4096usize;
+    loop {
+        let mut pids = vec![0u32; cap];
+        let mut got = 0u32;
+        let bytes = (pids.len() * std::mem::size_of::<u32>()) as u32;
+        // SAFETY: `pids` is writable for `bytes` bytes and `got` is a valid out-param.
+        if unsafe { EnumProcesses(pids.as_mut_ptr(), bytes, &mut got) } == 0 {
+            return Vec::new();
+        }
+        if got < bytes || cap >= 65_536 {
+            pids.truncate(got as usize / std::mem::size_of::<u32>());
+            return pids;
+        }
+        cap *= 2;
     }
-    pids.truncate(got as usize / 4);
-    pids
 }
 
 fn image(pid: u32) -> Option<String> {

@@ -124,15 +124,8 @@ pub(crate) fn desktop_entry_content(install_dir: &Path) -> String {
 
 fn write_version_stamp(install_dir: &Path, build_id: &str) -> Result<(), SteamosError> {
     let dst = install_dir.join(VERSION_FILE);
-    let tmp = unique_tmp_path(&dst);
-    if let Err(e) = fs::write(&tmp, format!("{}\n", build_id.trim())) {
-        let _ = fs::remove_file(&tmp);
-        return Err(SteamosError::io(&tmp, e));
-    }
-    fs::rename(&tmp, &dst).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        SteamosError::io(&dst, e)
-    })
+    peerparty_rt::store::atomic_write(&dst, format!("{}\n", build_id.trim()).as_bytes())
+        .map_err(|e| SteamosError::io(&dst, e))
 }
 
 fn parse_stable_semver(tag: &str) -> Option<(u32, u32, u32)> {
@@ -347,15 +340,8 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, SteamosError> {
             let (appid, out_bytes) =
                 upsert_shortcuts_vdf(existing.as_deref(), &exe_str, &dir_str, &icon_str)?;
             fs::create_dir_all(&config_dir).map_err(|e| SteamosError::io(&config_dir, e))?;
-            let tmp = unique_tmp_path(&vdf_path);
-            if let Err(e) = fs::write(&tmp, &out_bytes) {
-                let _ = fs::remove_file(&tmp);
-                return Err(SteamosError::io(&tmp, e));
-            }
-            fs::rename(&tmp, &vdf_path).map_err(|e| {
-                let _ = fs::remove_file(&tmp);
-                SteamosError::io(&vdf_path, e)
-            })?;
+            peerparty_rt::store::atomic_write(&vdf_path, &out_bytes)
+                .map_err(|e| SteamosError::io(&vdf_path, e))?;
 
             let grid_dir = config_dir.join("grid");
             fs::create_dir_all(&grid_dir).map_err(|e| SteamosError::io(&grid_dir, e))?;
