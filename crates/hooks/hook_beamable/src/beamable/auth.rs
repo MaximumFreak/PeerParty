@@ -166,7 +166,7 @@ fn state() -> &'static Mutex<AuthState> {
 }
 
 fn clamp_str(s: &str) -> String {
-    s.trim().chars().take(MAX_FIELD_LEN).collect()
+    crate::util::baas::clamp_trimmed_chars(s, MAX_FIELD_LEN)
 }
 
 fn ensure_tokens(st: &mut AuthState, tag: i64) -> (String, String) {

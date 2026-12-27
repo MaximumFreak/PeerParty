@@ -15,15 +15,7 @@ const SESSION_TYPE_UNMANAGED: i32 = 2;
 const MEMBER_UPDATE_UPSERT: i32 = 1;
 
 pub(super) fn attr_str<'a>(lobby: &'a Lobby, key: &str) -> &'a str {
-    lobby
-        .attrs
-        .iter()
-        .find(|a| a.key == key)
-        .and_then(|a| match &a.value {
-            Value::Str(s) => Some(s.as_str()),
-            _ => None,
-        })
-        .unwrap_or("")
+    crate::util::baas::attr_str(lobby, key).unwrap_or("")
 }
 
 fn member_attr_str<'a>(m: &'a Member, key: &str) -> &'a str {

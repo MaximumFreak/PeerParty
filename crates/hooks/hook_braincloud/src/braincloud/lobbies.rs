@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Attr, Lobby, Permission, Query, Value};
+use peerparty_core::{Lobby, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::json::Json;
@@ -67,25 +67,7 @@ fn next_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn pub_attr(key: &str, value: &str) -> Attr {
-    Attr {
-        key: key.to_string(),
-        value: Value::Str(value.to_string()),
-        public: true,
-    }
-}
-
-fn attr_str<'a>(l: &'a Lobby, key: &str) -> Option<&'a str> {
-    l.attrs.iter().find_map(|a| {
-        if a.key == key
-            && let Value::Str(ref s) = a.value
-        {
-            Some(s.as_str())
-        } else {
-            None
-        }
-    })
-}
+use crate::util::baas::{attr_str, pub_attr};
 
 fn member_to_json(m: &LobbyMember) -> Json {
     Json::obj(vec![

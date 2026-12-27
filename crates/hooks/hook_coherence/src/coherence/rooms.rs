@@ -68,9 +68,7 @@ fn state() -> &'static Mutex<RoomsState> {
     STATE.get_or_init(|| Mutex::new("coherence.rooms", RoomsState::default()))
 }
 
-fn format_iso8601(secs: i64) -> String {
-    crate::util::time::iso_secs(secs)
-}
+use crate::util::time::iso_secs as format_iso8601;
 
 /// Serializes a `RoomRecord` into coherence `RoomData` JSON.
 pub fn room_to_json(room: &RoomRecord, include_secret: bool) -> Json {

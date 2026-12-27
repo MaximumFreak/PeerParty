@@ -316,9 +316,7 @@ fn state() -> &'static Mutex<AuthState> {
     STATE.get_or_init(|| Mutex::new("pragma.auth", AuthState::default()))
 }
 
-fn clamp_str(raw: &str, max_len: usize) -> String {
-    raw.trim().chars().take(max_len).collect()
-}
+use crate::util::baas::clamp_trimmed_chars as clamp_str;
 
 fn display_name_json(name: &str, disc: &str) -> Json {
     Json::obj(vec![
