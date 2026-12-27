@@ -4,35 +4,63 @@
 use std::sync::atomic::Ordering;
 
 use peerparty_protocol::input_shm::VirtualPad;
-use retour::GenericDetour;
 
 use super::super::{GLOBALS, Policy, first_use, policy, real_xinput_vibrate, seat_stamp, topology};
 use super::abi::{GamepadReading, Vibration};
 use super::state::{STATE, assign_multi_gamepad, nav_one, own_pad, own_pad_at, stamp, the_one};
 use crate::log;
+use crate::sys::detour::DetourSlot;
 
 /// Converts XInput `wButtons` to `Windows.Gaming.Input.GamepadButtons` (GameInput's
 /// `GameInputGamepadButtons` are the same bits).
 pub fn wgi_buttons(xinput: u16) -> u32 {
-    const MAP: [(u16, u32); 14] = [
-        (0x0010, 0x0001), // Start -> Menu
-        (0x0020, 0x0002), // Back -> View
-        (0x1000, 0x0004), // A
-        (0x2000, 0x0008), // B
-        (0x4000, 0x0010), // X
-        (0x8000, 0x0020), // Y
-        (0x0001, 0x0040), // DPadUp
-        (0x0002, 0x0080), // DPadDown
-        (0x0004, 0x0100), // DPadLeft
-        (0x0008, 0x0200), // DPadRight
-        (0x0100, 0x0400), // LeftShoulder
-        (0x0200, 0x0800), // RightShoulder
-        (0x0040, 0x1000), // LeftThumbstick
-        (0x0080, 0x2000), // RightThumbstick
-    ];
-    MAP.iter()
-        .filter(|(x, _)| xinput & x != 0)
-        .fold(0, |acc, (_, w)| acc | w)
+    if xinput == 0 {
+        return 0;
+    }
+    let mut out = 0u32;
+    if xinput & 0x0010 != 0 {
+        out |= 0x0001; // Start -> Menu
+    }
+    if xinput & 0x0020 != 0 {
+        out |= 0x0002; // Back -> View
+    }
+    if xinput & 0x1000 != 0 {
+        out |= 0x0004; // A
+    }
+    if xinput & 0x2000 != 0 {
+        out |= 0x0008; // B
+    }
+    if xinput & 0x4000 != 0 {
+        out |= 0x0010; // X
+    }
+    if xinput & 0x8000 != 0 {
+        out |= 0x0020; // Y
+    }
+    if xinput & 0x0001 != 0 {
+        out |= 0x0040; // DPadUp
+    }
+    if xinput & 0x0002 != 0 {
+        out |= 0x0080; // DPadDown
+    }
+    if xinput & 0x0004 != 0 {
+        out |= 0x0100; // DPadLeft
+    }
+    if xinput & 0x0008 != 0 {
+        out |= 0x0200; // DPadRight
+    }
+    if xinput & 0x0100 != 0 {
+        out |= 0x0400; // LeftShoulder
+    }
+    if xinput & 0x0200 != 0 {
+        out |= 0x0800; // RightShoulder
+    }
+    if xinput & 0x0040 != 0 {
+        out |= 0x1000; // LeftThumbstick
+    }
+    if xinput & 0x0080 != 0 {
+        out |= 0x2000; // RightThumbstick
+    }
+    out
 }
 
 /// Writes `VirtualPad` into a 64-byte `Windows.Gaming.Input.GamepadReading` (bytes 8..64,
@@ -61,23 +89,48 @@ pub(super) fn pack_wgi_gamepad(pad: &VirtualPad, out: &mut [u8; 64]) {
 /// XInput buttons as UI navigation's (required, optional): Menu, View, Accept (A),
 /// Cancel (B), the d-pad; Context1/2 (X, Y), PageUp/Down (the shoulders).
 pub(super) fn nav_buttons(b: u16) -> (u32, u32) {
-    const REQ: [(u16, u32); 8] = [
-        (0x0010, 1),
-        (0x0020, 2),
-        (0x1000, 4),
-        (0x2000, 8),
-        (0x0001, 16),
-        (0x0002, 32),
-        (0x0004, 64),
-        (0x0008, 128),
-    ];
-    const OPT: [(u16, u32); 4] = [(0x4000, 1), (0x8000, 2), (0x0100, 16), (0x0200, 32)];
-    let pick = |map: &[(u16, u32)]| {
-        map.iter()
-            .filter(|(x, _)| b & x != 0)
-            .fold(0, |acc, (_, w)| acc | w)
-    };
-    (pick(&REQ), pick(&OPT))
+    if b == 0 {
+        return (0, 0);
+    }
+    let mut req = 0u32;
+    if b & 0x0010 != 0 {
+        req |= 1; // Menu
+    }
+    if b & 0x0020 != 0 {
+        req |= 2; // View
+    }
+    if b & 0x1000 != 0 {
+        req |= 4; // Accept (A)
+    }
+    if b & 0x2000 != 0 {
+        req |= 8; // Cancel (B)
+    }
+    if b & 0x0001 != 0 {
+        req |= 16; // DPadUp
+    }
+    if b & 0x0002 != 0 {
+        req |= 32; // DPadDown
+    }
+    if b & 0x0004 != 0 {
+        req |= 64; // DPadLeft
+    }
+    if b & 0x0008 != 0 {
+        req |= 128; // DPadRight
+    }
+    let mut opt = 0u32;
+    if b & 0x4000 != 0 {
+        opt |= 1; // Context1 (X)
+    }
+    if b & 0x8000 != 0 {
+        opt |= 2; // Context2 (Y)
+    }
+    if b & 0x0100 != 0 {
+        opt |= 16; // PageUp (LeftShoulder)
+    }
+    if b & 0x0200 != 0 {
+        opt |= 32; // PageDown (RightShoulder)
+    }
+    (req, opt)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -295,45 +348,45 @@ crate::sys::ffi::ffi_fn! {
 /// this copy doesn't own a wheel or native HID controller; passes through for a copy
 /// that was assigned one.
 fn at_rest(
-    h: &GenericDetour<GamepadReading>,
+    slot: &DetourSlot<GamepadReading>,
     this: usize,
     out: *mut u8,
     is_wheel: bool,
     rest: impl FnOnce(*mut u8),
 ) -> i32 {
-    // SAFETY: Forwards the caller's `GetCurrentReading` arguments verbatim to the real COM method.
-    let hr = unsafe { h.call(this, out) };
-    if hr >= 0 && !out.is_null() {
-        let hold = match policy() {
-            Policy::PassThrough => false,
-            Policy::BlockAll => true,
-            Policy::Virtual(snap) => {
-                if is_wheel && snap.wheel.connected {
-                    false
-                } else {
-                    !(snap.pad.connected && snap.pad.hid_key != 0)
+    slot.call_or(-1, |h| {
+        // SAFETY: Forwards the caller's `GetCurrentReading` arguments verbatim to the real COM method.
+        let hr = unsafe { h.call(this, out) };
+        if hr >= 0 && !out.is_null() {
+            let hold = match policy() {
+                Policy::PassThrough => false,
+                Policy::BlockAll => true,
+                Policy::Virtual(snap) => {
+                    if is_wheel && snap.wheel.connected {
+                        false
+                    } else {
+                        !(snap.pad.connected && snap.pad.hid_key != 0)
+                    }
                 }
+            };
+            if hold {
+                first_use(
+                    &GLOBALS.api_usage.wgi_other,
+                    "Windows.Gaming.Input arcade sticks, flight sticks or wheels (held at rest when not assigned to this copy)",
+                );
+                rest(out);
             }
-        };
-        if hold {
-            first_use(
-                &GLOBALS.api_usage.wgi_other,
-                "Windows.Gaming.Input arcade sticks, flight sticks or wheels (held at rest when not assigned to this copy)",
-            );
-            rest(out);
         }
-    }
-    hr
+        hr
+    })
 }
 
 crate::sys::ffi::ffi_fn! {
     /// ArcadeStickReading: Timestamp, Buttons.
     pub(super) unsafe extern "system" fn arcade_reading(this: usize, out: *mut u8) -> i32 {
-        STATE.detours.arcade.call_or(-1, |h| {
-            // SAFETY: `o` is a non-null writable `ArcadeStickReading` buffer of at least 12 bytes.
-            at_rest(h, this, out, false, |o| unsafe {
-                std::ptr::write_bytes(o.add(8), 0, 4)
-            })
+        // SAFETY: `o` is a non-null writable `ArcadeStickReading` buffer of at least 12 bytes.
+        at_rest(&STATE.detours.arcade, this, out, false, |o| unsafe {
+            std::ptr::write_bytes(o.add(8), 0, 4)
         })
     }
 }
@@ -342,11 +395,9 @@ crate::sys::ffi::ffi_fn! {
     /// FlightStickReading: Timestamp, Buttons, HatSwitch (0: centre), Roll, Pitch, Yaw,
     /// Throttle (doubles; 0 is centred, and the throttle closed).
     pub(super) unsafe extern "system" fn flight_reading(this: usize, out: *mut u8) -> i32 {
-        STATE.detours.flight.call_or(-1, |h| {
-            // SAFETY: `o` is a non-null writable `FlightStickReading` buffer of at least 48 bytes.
-            at_rest(h, this, out, false, |o| unsafe {
-                std::ptr::write_bytes(o.add(8), 0, 40)
-            })
+        // SAFETY: `o` is a non-null writable `FlightStickReading` buffer of at least 48 bytes.
+        at_rest(&STATE.detours.flight, this, out, false, |o| unsafe {
+            std::ptr::write_bytes(o.add(8), 0, 40)
         })
     }
 }
@@ -355,12 +406,59 @@ crate::sys::ffi::ffi_fn! {
     /// RacingWheelReading: Timestamp, Buttons, PatternShifterGear (kept), Wheel, Throttle,
     /// Brake, Clutch, Handbrake (doubles: wheel centred, pedals up).
     pub(super) unsafe extern "system" fn wheel_reading(this: usize, out: *mut u8) -> i32 {
-        STATE.detours.wheel.call_or(-1, |h| {
-            // SAFETY: `o` is a non-null writable `RacingWheelReading` buffer of at least 56 bytes.
-            at_rest(h, this, out, true, |o| unsafe {
-                std::ptr::write_bytes(o.add(8), 0, 4);
-                std::ptr::write_bytes(o.add(16), 0, 40);
-            })
+        // SAFETY: `o` is a non-null writable `RacingWheelReading` buffer of at least 56 bytes.
+        at_rest(&STATE.detours.wheel, this, out, true, |o| unsafe {
+            std::ptr::write_bytes(o.add(8), 0, 4);
+            std::ptr::write_bytes(o.add(16), 0, 40);
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wgi_buttons_and_nav_buttons_match_reference_tables_for_all_u16() {
+        const WGI_MAP: [(u16, u32); 14] = [
+            (0x0010, 0x0001),
+            (0x0020, 0x0002),
+            (0x1000, 0x0004),
+            (0x2000, 0x0008),
+            (0x4000, 0x0010),
+            (0x8000, 0x0020),
+            (0x0001, 0x0040),
+            (0x0002, 0x0080),
+            (0x0004, 0x0100),
+            (0x0008, 0x0200),
+            (0x0100, 0x0400),
+            (0x0200, 0x0800),
+            (0x0040, 0x1000),
+            (0x0080, 0x2000),
+        ];
+        const REQ_MAP: [(u16, u32); 8] = [
+            (0x0010, 1),
+            (0x0020, 2),
+            (0x1000, 4),
+            (0x2000, 8),
+            (0x0001, 16),
+            (0x0002, 32),
+            (0x0004, 64),
+            (0x0008, 128),
+        ];
+        const OPT_MAP: [(u16, u32); 4] = [(0x4000, 1), (0x8000, 2), (0x0100, 16), (0x0200, 32)];
+        let fold = |b: u16, map: &[(u16, u32)]| {
+            map.iter()
+                .filter(|(x, _)| b & x != 0)
+                .fold(0u32, |acc, (_, w)| acc | w)
+        };
+        for b in 0..=u16::MAX {
+            assert_eq!(wgi_buttons(b), fold(b, &WGI_MAP), "wgi_buttons({b:#06x})");
+            assert_eq!(
+                nav_buttons(b),
+                (fold(b, &REQ_MAP), fold(b, &OPT_MAP)),
+                "nav_buttons({b:#06x})"
+            );
+        }
     }
 }

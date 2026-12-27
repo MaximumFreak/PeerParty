@@ -121,6 +121,24 @@ unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
     })
 }
 
+fn record_rest_samples(rest: &mut Vec<(usize, Vec<Rest>)>, this: usize, now: &[f64]) {
+    let idx = match rest.iter().position(|(c, _)| *c == this) {
+        Some(i) => i,
+        None if rest.len() < 16 => {
+            let i = rest.len();
+            rest.push((this, vec![Rest::default(); now.len()]));
+            i
+        }
+        None => return,
+    };
+    let r = &mut rest[idx].1;
+    if r.len() == now.len() {
+        for (r, v) in r.iter_mut().zip(now) {
+            r.saw(*v);
+        }
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_reading(
         this: usize,
@@ -151,17 +169,7 @@ crate::sys::ffi::ffi_fn! {
             {
                 // SAFETY: `axes` is non-null and holds `n_axes` `f64` values per `GetCurrentReading`.
                 let now = unsafe { std::slice::from_raw_parts(axes, n_axes as usize) };
-                if !rest.iter().any(|(c, _)| *c == this) && rest.len() < 16 {
-                    rest.push((this, vec![Rest::default(); now.len()]));
-                }
-                if let Some((_, r)) = rest
-                    .iter_mut()
-                    .find(|(c, r)| *c == this && r.len() == now.len())
-                {
-                    for (r, v) in r.iter_mut().zip(now) {
-                        r.saw(*v);
-                    }
-                }
+                record_rest_samples(&mut rest, this, now);
             }
             return hr;
         }
@@ -294,5 +302,37 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         hr
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_rest_samples_deduplicates_updates_and_respects_cap() {
+        let mut rest = Vec::new();
+        record_rest_samples(&mut rest, 1, &[0.5, 0.25]);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].0, 1);
+        assert_eq!(rest[0].1.len(), 2);
+
+        // Updating the same pointer must reuse its existing slot without duplicating.
+        record_rest_samples(&mut rest, 1, &[0.5, 0.25]);
+        assert_eq!(rest.len(), 1);
+
+        // Same pointer with mismatched axis count does not allocate a duplicate slot.
+        record_rest_samples(&mut rest, 1, &[0.1, 0.2, 0.3]);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].1.len(), 2);
+
+        // Fill up to the 16-entry cap; a 17th distinct pointer is ignored.
+        for ptr in 2..=16 {
+            record_rest_samples(&mut rest, ptr, &[0.0]);
+        }
+        assert_eq!(rest.len(), 16);
+        record_rest_samples(&mut rest, 17, &[0.0]);
+        assert_eq!(rest.len(), 16);
+        assert!(!rest.iter().any(|(c, _)| *c == 17));
     }
 }
