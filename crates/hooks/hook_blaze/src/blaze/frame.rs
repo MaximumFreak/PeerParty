@@ -228,6 +228,7 @@ impl FireFrame {
                             "timed out mid blaze frame header",
                         ));
                     }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -315,6 +316,7 @@ fn read_exact_continuing<R: Read>(
                         "timed out mid blaze frame payload",
                     ));
                 }
+                std::thread::sleep(std::time::Duration::from_millis(2));
                 continue;
             }
             Err(e) => return Err(e),
