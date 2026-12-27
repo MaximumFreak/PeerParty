@@ -27,8 +27,6 @@ ROLE = sys.argv[1]
 HERE = os.path.abspath(__file__)
 sys.path.insert(0, os.path.dirname(HERE))
 from _win32_capture import (  # noqa: E402
-    MSG,
-    POINT,
     RECT,
     WNDCLASSEXW,
     WNDPROC,

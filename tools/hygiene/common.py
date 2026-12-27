@@ -8,7 +8,7 @@ import dataclasses
 import pathlib
 import re
 import sys
-from typing import Iterator
+from collections.abc import Iterator
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent.parent)
 if _TOOLS_DIR not in sys.path:

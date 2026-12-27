@@ -281,18 +281,18 @@ def run_saves_probe():
     report["roaming_write_err"] = win32_write_file(
         k32,
         roaming_save,
-        report["expected_roaming"].encode("utf-8"),
+        report["expected_roaming"].encode(),
         hold_secs=0.4,
     )
     report["own_slot_write_err"] = win32_write_file(
         k32,
         own_slot_file,
-        f"exclusive-slot-{slot}".encode("utf-8"),
+        f"exclusive-slot-{slot}".encode(),
     )
     report["marker_write_err"] = win32_write_file(
         k32,
         roaming_marker,
-        f"marker-slot-{slot}".encode("utf-8"),
+        f"marker-slot-{slot}".encode(),
     )
 
     # INI redirection via WritePrivateProfileStringW.
@@ -306,12 +306,12 @@ def run_saves_probe():
     report["local_init_err"] = win32_write_file(
         k32,
         local_save,
-        f"local-initial-slot-{slot}".encode("utf-8"),
+        f"local-initial-slot-{slot}".encode(),
     )
     report["local_tmp_err"] = win32_write_file(
         k32,
         local_tmp,
-        report["expected_local"].encode("utf-8"),
+        report["expected_local"].encode(),
     )
     report["local_move_ok"] = bool(
         k32.MoveFileExW(local_tmp, local_save, MOVEFILE_REPLACE_EXISTING)

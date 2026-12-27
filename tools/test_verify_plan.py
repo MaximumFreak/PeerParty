@@ -131,10 +131,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertNotIn("shellcheck", names_py)
         self.assertEqual(warnings_py, [])
         ruff_step = next(s for s in steps_py if s.name == "ruff")
-        self.assertEqual(
-            ruff_step.cmd,
-            ("ruff", "check", "--select", "E9,F63,F7,F82", "tools", "tests"),
-        )
+        self.assertEqual(ruff_step.cmd, ("ruff", "check", "tools", "tests"))
 
         _, steps_wf, warnings_wf = vp.build_plan(
             self.graph,
