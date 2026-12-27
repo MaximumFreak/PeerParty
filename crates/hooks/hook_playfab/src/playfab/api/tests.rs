@@ -433,3 +433,72 @@ fn profiles_from_matches_linear_and_indexed_paths_preserving_first_peer() {
     assert_eq!(large_names, vec!["me", "first", "alpha"]);
     assert_eq!(small.to_string(), large.to_string());
 }
+
+#[test]
+fn find_match_orders_pair_handles_names_me_and_breaks_ties() {
+    let ticket = |id: &str, created: i64, matched: &str| View {
+        id: id.to_string(),
+        entity: format!("ent-{id}"),
+        data: r#"{"ROLES":["a"]}"#.to_string(),
+        created,
+        matched: matched.to_string(),
+    };
+
+    // me.id < pick.id
+    let me_a = ticket("aaa", 10, "");
+    let peer_b = ticket("bbb", 10, "");
+    let Some((match_id, members)) = find_match(&me_a, &[peer_b.clone(), me_a.clone()]) else {
+        panic!("expected match when me.id < pick.id");
+    };
+    assert_eq!(match_id, "aaa+bbb");
+    assert_eq!(
+        members.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+        vec!["aaa", "bbb"]
+    );
+
+    // me.id > pick.id
+    let Some((match_id, members)) = find_match(&peer_b, &[peer_b.clone(), me_a.clone()]) else {
+        panic!("expected match when me.id > pick.id");
+    };
+    assert_eq!(match_id, "aaa+bbb");
+    assert_eq!(
+        members.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+        vec!["aaa", "bbb"]
+    );
+
+    // names_me early-return branch in both id orderings
+    let named_b = ticket("bbb", 20, "aaa+bbb");
+    let Some((match_id, members)) = find_match(&me_a, &[named_b]) else {
+        panic!("expected names_me match when me.id < named.id");
+    };
+    assert_eq!(match_id, "aaa+bbb");
+    assert_eq!(
+        members.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+        vec!["aaa", "bbb"]
+    );
+
+    let named_a = ticket("aaa", 20, "aaa+bbb");
+    let Some((match_id, members)) = find_match(&peer_b, &[named_a]) else {
+        panic!("expected names_me match when me.id > named.id");
+    };
+    assert_eq!(match_id, "aaa+bbb");
+    assert_eq!(
+        members.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+        vec!["aaa", "bbb"]
+    );
+
+    // Tie-breaking: same created timestamp picks lexicographically smallest id ("bbb" < "ccc").
+    let peer_c = ticket("ccc", 10, "");
+    let Some((match_id, members)) =
+        find_match(&me_a, &[peer_c.clone(), peer_b.clone(), me_a.clone()])
+    else {
+        panic!("expected tie-broken match with bbb");
+    };
+    assert_eq!(match_id, "aaa+bbb");
+    assert_eq!(
+        members.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+        vec!["aaa", "bbb"]
+    );
+    // "ccc" does not mutually match while "aaa" and "bbb" are both open and older/tie-broken ahead of it.
+    assert!(find_match(&peer_c, &[peer_c.clone(), peer_b, me_a]).is_none());
+}

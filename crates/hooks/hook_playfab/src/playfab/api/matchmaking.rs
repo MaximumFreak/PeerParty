@@ -355,32 +355,37 @@ fn advance(lan: &peerparty_core::Lan, id: &str) -> bool {
 /// The match `me` belongs to, from every ticket in its queue: one another ticket
 /// already named (it noticed first), else the mutual-oldest compatible pair.
 pub(super) fn find_match(me: &View, all: &[View]) -> Option<(String, Vec<View>)> {
-    let others: Vec<&View> = all.iter().filter(|v| v.id != me.id).collect();
-    if let Some(named) = others.iter().find(|v| names_me(v, me)) {
-        let mut members = vec![me.clone(), (*named).clone()];
-        members.sort_by(|a, b| a.id.cmp(&b.id));
+    if let Some(named) = all.iter().find(|v| v.id != me.id && names_me(v, me)) {
+        let members = if me.id <= named.id {
+            vec![me.clone(), named.clone()]
+        } else {
+            vec![named.clone(), me.clone()]
+        };
         return Some((named.matched.clone(), members));
     }
-    let mut open: Vec<&View> = others
-        .into_iter()
-        .filter(|v| v.matched.is_empty())
-        .collect();
-    open.push(me);
-    let oldest_for = |x: &View| -> Option<View> {
-        open.iter()
+    let oldest_for = |x: &View| -> Option<&View> {
+        all.iter()
+            .filter(|v| v.id != me.id && v.matched.is_empty())
+            .chain(std::iter::once(me))
             .filter(|y| y.id != x.id && compatible(&x.data, &y.data))
             .min_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)))
-            .map(|v| (*v).clone())
     };
     let pick = oldest_for(me)?;
-    if oldest_for(&pick)?.id != me.id {
+    if oldest_for(pick)?.id != me.id {
         return None;
     }
-    let mut ids = [me.id.clone(), pick.id.clone()];
-    ids.sort();
-    let mut members = vec![me.clone(), pick];
-    members.sort_by(|a, b| a.id.cmp(&b.id));
-    Some((ids.join("+"), members))
+    let (match_id, members) = if me.id <= pick.id {
+        (
+            format!("{}+{}", me.id, pick.id),
+            vec![me.clone(), pick.clone()],
+        )
+    } else {
+        (
+            format!("{}+{}", pick.id, me.id),
+            vec![pick.clone(), me.clone()],
+        )
+    };
+    Some((match_id, members))
 }
 
 /// Whether `named` claims a match with `me` that this side would have made too: its
