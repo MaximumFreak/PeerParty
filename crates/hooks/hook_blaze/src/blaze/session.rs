@@ -442,7 +442,13 @@ fn pump_loop() {
                 handle_lan_event(lan, ev);
             }
             while let Some(pkt) = lan.receive_where(None, |s| s == MSG_SOCK) {
+                const MAX_MSG_BYTES: usize = 64 * 1024;
                 had_work = true;
+                if pkt.data.len() > MAX_MSG_BYTES
+                    || !lan.peers().iter().any(|(p, _)| *p == pkt.peer)
+                {
+                    continue;
+                }
                 let text = String::from_utf8_lossy(&pkt.data).into_owned();
                 let from_uid = blaze_id(pkt.peer);
                 let msg_id = NEXT_MSG_ID.fetch_add(1, Ordering::Relaxed) as i64;

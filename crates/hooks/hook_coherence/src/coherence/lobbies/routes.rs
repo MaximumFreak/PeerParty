@@ -310,6 +310,21 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
     match action {
         "messages" => {
             let (pid, _) = local_identity();
+            {
+                let st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+                let Some(lobby) = st.lobbies.get(id) else {
+                    return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
+                };
+                if lobby.owner_id != pid && !lobby.players.iter().any(|p| p.player_id == pid) {
+                    return (
+                        403,
+                        error_json(
+                            "ERR_LOBBY_ACTION_NOT_ALLOWED",
+                            "must be lobby member to send message",
+                        ),
+                    );
+                }
+            }
             let text: String = parsed
                 .get_str("message")
                 .or_else(|| parsed.get_str("text"))
@@ -374,6 +389,21 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
         }
         "invites" => {
             let (pid, _) = local_identity();
+            {
+                let st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+                let Some(lobby) = st.lobbies.get(id) else {
+                    return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
+                };
+                if lobby.owner_id != pid && !lobby.players.iter().any(|p| p.player_id == pid) {
+                    return (
+                        403,
+                        error_json(
+                            "ERR_LOBBY_ACTION_NOT_ALLOWED",
+                            "must be lobby member to send invite",
+                        ),
+                    );
+                }
+            }
             let target_pid = parsed.get_str("player_id").unwrap_or("");
             let push = Json::obj(vec![
                 ("lobby_id", Json::str(id)),

@@ -835,6 +835,15 @@ pub fn notify_peer_presence(peer: PeerId, online: bool) {
     ws::broadcast_push("/friends/presence", &push);
 }
 
+/// Returns `Some(true)` if `peer` is owner/member of `lobby_id`, `Some(false)` if
+/// the lobby is known locally and `peer` is not in it, or `None` if unknown locally.
+pub(super) fn check_lobby_membership(lobby_id: &str, peer: PeerId) -> Option<bool> {
+    let pid = player_id_of(peer);
+    let st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+    let lobby = st.lobbies.get(lobby_id)?;
+    Some(lobby.owner_id == pid || lobby.players.iter().any(|p| p.player_id == pid))
+}
+
 mod routes;
 pub use routes::handle_lobbies;
 
