@@ -307,11 +307,16 @@ MIRI_FULL_RE = re.compile(
 
 def sanitizer_cov_app_pkgs(graph: WorkspaceGraph) -> list[str]:
     """Return sorted Cargo package names covered by Tier 1/2a app coverage in `sanitizers.yml`."""
-    return sorted(
-        graph.pkg_name[p.rstrip("/")]
+    missing = [
+        p.rstrip("/")
         for p in SANITIZER_COV_APP_PREFIXES
-        if p.rstrip("/") in graph.pkg_name
-    )
+        if p.rstrip("/") not in graph.pkg_name
+    ]
+    if missing:
+        raise ValueError(
+            f"SANITIZER_COV_APP_PREFIXES contains unknown workspace member(s): {', '.join(missing)}"
+        )
+    return sorted(graph.pkg_name[p.rstrip("/")] for p in SANITIZER_COV_APP_PREFIXES)
 
 
 def _is_coverage_relevant_file(graph: WorkspaceGraph, path: str) -> bool:
