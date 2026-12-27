@@ -328,8 +328,7 @@ impl State {
             if facing.0.iter().all(|v| v.is_finite()) && facing.1.iter().all(|v| v.is_finite()) {
                 sess.facing = Some(facing);
             }
-            let peers: Vec<PeerId> = sess.remotes.keys().copied().collect();
-            for p in peers {
+            for &p in sess.remotes.keys() {
                 sess.apply_gain(p);
             }
         }
@@ -765,11 +764,8 @@ impl Session {
     /// A speaker's volume and place from where they are and where we listen, times the
     /// player's own volume for them.
     fn apply_gain(&self, peer: PeerId) {
-        let (g, p) = match (
-            self.props,
-            self.listener,
-            self.remotes.get(&peer).and_then(|r| r.position),
-        ) {
+        let remote = self.remotes.get(&peer);
+        let (g, p) = match (self.props, self.listener, remote.and_then(|r| r.position)) {
             (Some(props), Some(l), Some(s)) => {
                 let d = distance(l, s);
                 let g = fade(&props, d);
@@ -785,7 +781,7 @@ impl Session {
             }
             _ => (1.0, 0.0),
         };
-        let mine = self.remotes.get(&peer).map_or(50, |r| r.volume) as f32 / 50.0;
+        let mine = remote.map_or(50, |r| r.volume) as f32 / 50.0;
         voice::set_volume(&self.room, Some(peer), g as f32 * mine * 50.0);
         voice::set_pan(&self.room, peer, p as f32);
     }
@@ -803,12 +799,22 @@ pub(super) fn pump(s: &mut State) -> Vec<PendingSend> {
     }
     // Borrowed, not copied: this runs every time the game polls for a message.
     let (sessions, accounts, blocked) = (&mut s.sessions, &s.accounts, &s.blocked);
-    // Drain each unique voice room once so multiple sessions sharing a room all see its events.
+    if sessions.is_empty() {
+        return Vec::new();
+    }
+    let mut single_events = None;
     let mut room_events: HashMap<String, Vec<RoomEvent>> = HashMap::new();
-    for sess in sessions.values() {
-        room_events
-            .entry(sess.room.clone())
-            .or_insert_with(|| voice::take(&sess.room));
+    if sessions.len() == 1 {
+        if let Some(sess) = sessions.values().next() {
+            single_events = Some(voice::take(&sess.room));
+        }
+    } else {
+        // Drain each unique voice room once so multiple sessions sharing a room all see its events.
+        for sess in sessions.values() {
+            room_events
+                .entry(sess.room.clone())
+                .or_insert_with(|| voice::take(&sess.room));
+        }
     }
     let mut outs = Vec::new();
     let mut sends = Vec::new();
@@ -819,9 +825,9 @@ pub(super) fn pump(s: &mut State) -> Vec<PendingSend> {
         else {
             continue;
         };
-        let events = room_events
-            .get(&sess.room)
-            .map(Vec::as_slice)
+        let events = single_events
+            .as_deref()
+            .or_else(|| room_events.get(&sess.room).map(Vec::as_slice))
             .unwrap_or(&[]);
         for ev in events {
             match ev {

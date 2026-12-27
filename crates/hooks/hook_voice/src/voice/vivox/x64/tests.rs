@@ -521,3 +521,52 @@ fn block_unblock_and_clear_communications_update_state() {
     issue_comms(&mut s, COMMS_CLEAR, "");
     assert!(s.blocked.is_empty());
 }
+
+#[test]
+fn pump_handles_zero_one_and_multiple_sessions() {
+    use super::session::{Account, pump};
+
+    let mut s = State::default();
+    // 0 sessions: returns immediately without queueing events.
+    assert!(pump(&mut s).is_empty());
+    assert!(s.queue.is_empty());
+
+    let mk_session = |handle: &str, acct: &str, room: &str| Session {
+        handle: handle.into(),
+        group: "g".into(),
+        me: "sip:.i.a1.@d".into(),
+        account: acct.into(),
+        uri: "sip:confctl-g-a.b@d".into(),
+        room: room.into(),
+        domain: "d".into(),
+        props: None,
+        audio: true,
+        text: false,
+        volume: 0,
+        remotes: HashMap::new(),
+        greeted: HashSet::new(),
+        self_speaking: false,
+        speaker: None,
+        listener: None,
+        facing: None,
+        position_dirty: false,
+        position_sent: None,
+    };
+    s.accounts.insert(
+        "a1".into(),
+        Account {
+            name: ".i.a1.".into(),
+            display: "A1".into(),
+        },
+    );
+
+    // 1 session: drains its room directly without allocating a HashMap.
+    s.sessions
+        .insert("s1".into(), mk_session("s1", "a1", "vivox:r1"));
+    assert!(pump(&mut s).is_empty());
+
+    // 2 sessions sharing a room: both drain cleanly through the shared HashMap path.
+    s.sessions
+        .insert("s2".into(), mk_session("s2", "a1", "vivox:r1"));
+    assert!(pump(&mut s).is_empty());
+}

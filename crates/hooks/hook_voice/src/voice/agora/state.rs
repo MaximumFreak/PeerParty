@@ -329,6 +329,8 @@ pub struct AgoraState {
     pub event_handler_handles: HashMap<usize, IrisEventCallback>,
     pub active_event_handlers: HashSet<usize>,
     pub pull_ring: VecDeque<i16>,
+    #[cfg(target_arch = "x86_64")]
+    pub pull_scratch: Vec<i16>,
     pub start_time: Instant,
 }
 
@@ -359,6 +361,8 @@ impl Default for AgoraState {
             event_handler_handles: HashMap::new(),
             active_event_handlers: HashSet::new(),
             pull_ring: VecDeque::new(),
+            #[cfg(target_arch = "x86_64")]
+            pull_scratch: Vec::new(),
             start_time: Instant::now(),
         }
     }
@@ -393,6 +397,8 @@ impl AgoraState {
         self.initialized = false;
         self.spatial = SpatialState::default();
         self.pull_ring.clear();
+        #[cfg(target_arch = "x86_64")]
+        self.pull_scratch.clear();
         self.active_event_handlers.clear();
     }
 

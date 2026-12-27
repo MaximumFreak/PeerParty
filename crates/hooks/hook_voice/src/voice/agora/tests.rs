@@ -397,3 +397,41 @@ fn destroy_engine_tracks_active_handles_and_ignores_unknown() {
     assert!(!st.initialized);
     assert!(st.active_engines.is_empty());
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn drain_pull_ring_handles_empty_partial_full_and_wrapped() {
+    use std::collections::VecDeque;
+
+    let mut ring = VecDeque::new();
+    let mut out = [9i16; 5];
+    assert_eq!(super::iris::drain_pull_ring(&mut ring, &mut out), 0);
+    assert_eq!(out, [0, 0, 0, 0, 0]);
+
+    // Partial fill zero-pads only the tail.
+    ring.extend([1, 2, 3]);
+    out = [9; 5];
+    assert_eq!(super::iris::drain_pull_ring(&mut ring, &mut out), 3);
+    assert_eq!(out, [1, 2, 3, 0, 0]);
+    assert!(ring.is_empty());
+
+    // Force a wrapped ring buffer (two non-contiguous slices) and drain fully then across boundary.
+    let mut wrapped = VecDeque::with_capacity(6);
+    wrapped.extend([10, 20, 30, 40, 50]);
+    wrapped.pop_front();
+    wrapped.pop_front();
+    wrapped.push_back(60);
+    wrapped.push_back(70);
+    let (_, s2) = wrapped.as_slices();
+    assert!(!s2.is_empty());
+
+    let mut out4 = [0i16; 4];
+    assert_eq!(super::iris::drain_pull_ring(&mut wrapped, &mut out4), 4);
+    assert_eq!(out4, [30, 40, 50, 60]);
+    assert_eq!(wrapped.len(), 1);
+
+    let mut out3 = [9i16; 3];
+    assert_eq!(super::iris::drain_pull_ring(&mut wrapped, &mut out3), 1);
+    assert_eq!(out3, [70, 0, 0]);
+    assert!(wrapped.is_empty());
+}
