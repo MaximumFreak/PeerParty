@@ -75,7 +75,43 @@ const ADAPTERS_EVERY: Duration = Duration::from_secs(30);
 const HEARD_FOR: Duration = Duration::from_secs(5);
 
 /// Peers another PC's beacons told this copy about, by id: (address, TCP port, when).
-type Heard = Arc<Mutex<HashMap<PeerId, (IpAddr, u16, Instant)>>>;
+#[derive(Default)]
+struct HeardMap {
+    entries: HashMap<PeerId, (IpAddr, u16, Instant)>,
+    next_expire: Option<Instant>,
+}
+
+impl HeardMap {
+    fn record(&mut self, id: PeerId, ip: IpAddr, port: u16, now: Instant) {
+        if self.entries.len() < 256 || self.entries.contains_key(&id) {
+            self.entries.insert(id, (ip, port, now));
+            let expire = now + HEARD_FOR;
+            self.next_expire = Some(self.next_expire.map_or(expire, |cur| cur.min(expire)));
+        }
+    }
+
+    fn snapshot(&mut self, now: Instant) -> Vec<(PeerId, IpAddr, u16)> {
+        if self.next_expire.is_some_and(|t| now >= t) {
+            let mut next: Option<Instant> = None;
+            self.entries.retain(|_, (_, _, at)| {
+                let expire = *at + HEARD_FOR;
+                if now < expire {
+                    next = Some(next.map_or(expire, |cur| cur.min(expire)));
+                    true
+                } else {
+                    false
+                }
+            });
+            self.next_expire = next;
+        }
+        self.entries
+            .iter()
+            .map(|(id, (ip, port, _))| (*id, *ip, *port))
+            .collect()
+    }
+}
+
+type Heard = Arc<Mutex<HeardMap>>;
 /// How long a dial and the Hello exchange may take. Tests start an engine with a
 /// shorter one (`TestTiming`); an idle connection must outlive it, because the timeout
 /// is cleared once the Hello is done.
@@ -313,7 +349,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
     let cfg = Arc::new(cfg);
     let dialing = Arc::new(Mutex::new(HashSet::new()));
     let upgrades = Arc::new(Upgrades::default());
-    let heard: Heard = Arc::new(Mutex::new(HashMap::new()));
+    let heard: Heard = Arc::new(Mutex::new(HeardMap::default()));
 
     spawn_udp_thread(&data, &sink, &stop)?;
     spawn_accept_thread(listener, &cfg, &sink, &stop, &data)?;
@@ -519,13 +555,7 @@ fn spawn_beacon_thread(
                     // A beacon sent to this PC's address (an extra target) reaches
                     // only one of the copies sharing the discovery port: each copy
                     // says on the board what it heard, and the others dial that too.
-                    let mut now_heard: Vec<(PeerId, IpAddr, u16)> = {
-                        let mut h = heard.lock();
-                        h.retain(|_, (_, _, at)| at.elapsed() < HEARD_FOR);
-                        h.iter()
-                            .map(|(id, (ip, port, _))| (*id, *ip, *port))
-                            .collect()
-                    };
+                    let mut now_heard = heard.lock().snapshot(Instant::now());
                     now_heard.sort();
                     if now_heard != shared {
                         board.share_heard(&now_heard);
@@ -599,10 +629,7 @@ fn spawn_discovery_thread(
                     continue;
                 }
                 if cfg.lan() && b.id != cfg.me && b.game == cfg.game && !from.ip().is_loopback() {
-                    let mut h = heard.lock();
-                    if h.len() < 256 || h.contains_key(&b.id) {
-                        h.insert(b.id, (from.ip(), b.port, Instant::now()));
-                    }
+                    heard.lock().record(b.id, from.ip(), b.port, Instant::now());
                 }
                 if !cfg.lan()
                     || b.id == cfg.me
@@ -744,4 +771,76 @@ fn discovery_socket(port: u16) -> io::Result<UdpSocket> {
     let udp = crate::sys::shared_udp_socket(crate::bind_ip(), port)?;
     udp.set_read_timeout(Some(Duration::from_millis(500)))?;
     Ok(udp)
+}
+
+#[cfg(test)]
+mod heard_tests {
+    use super::*;
+
+    fn peer(tag: u8) -> PeerId {
+        PeerId([tag; 16])
+    }
+
+    fn ip(last: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))
+    }
+
+    #[test]
+    fn empty_map_stays_empty_without_expiry() {
+        let mut h = HeardMap::default();
+        assert_eq!(h.next_expire, None);
+        assert!(h.snapshot(Instant::now()).is_empty());
+        assert_eq!(h.next_expire, None);
+    }
+
+    #[test]
+    fn unexpired_fast_path_and_exact_boundary_expiry() {
+        let t0 = Instant::now();
+        let mut h = HeardMap::default();
+        h.record(peer(1), ip(10), 4001, t0);
+        assert_eq!(h.next_expire, Some(t0 + HEARD_FOR));
+
+        let just_before = t0 + HEARD_FOR - Duration::from_millis(1);
+        assert_eq!(h.snapshot(just_before), vec![(peer(1), ip(10), 4001)]);
+        assert_eq!(h.next_expire, Some(t0 + HEARD_FOR));
+
+        let exact = t0 + HEARD_FOR;
+        assert!(h.snapshot(exact).is_empty());
+        assert_eq!(h.next_expire, None);
+    }
+
+    #[test]
+    fn partial_expiry_advances_next_expire() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(2);
+        let mut h = HeardMap::default();
+        h.record(peer(1), ip(10), 4001, t0);
+        h.record(peer(2), ip(20), 4002, t1);
+        assert_eq!(h.next_expire, Some(t0 + HEARD_FOR));
+
+        let mut got = h.snapshot(t0 + HEARD_FOR);
+        got.sort();
+        assert_eq!(got, vec![(peer(2), ip(20), 4002)]);
+        assert_eq!(h.next_expire, Some(t1 + HEARD_FOR));
+
+        assert!(h.snapshot(t1 + HEARD_FOR).is_empty());
+        assert_eq!(h.next_expire, None);
+    }
+
+    #[test]
+    fn refresh_before_expiry_survives_old_deadline() {
+        let t0 = Instant::now();
+        let t_refresh = t0 + Duration::from_secs(3);
+        let mut h = HeardMap::default();
+        h.record(peer(1), ip(10), 4001, t0);
+        h.record(peer(1), ip(11), 4009, t_refresh);
+        // Cached next_expire stays conservatively at the earlier deadline until swept.
+        assert_eq!(h.next_expire, Some(t0 + HEARD_FOR));
+
+        assert_eq!(h.snapshot(t0 + HEARD_FOR), vec![(peer(1), ip(11), 4009)]);
+        assert_eq!(h.next_expire, Some(t_refresh + HEARD_FOR));
+
+        assert!(h.snapshot(t_refresh + HEARD_FOR).is_empty());
+        assert_eq!(h.next_expire, None);
+    }
 }
