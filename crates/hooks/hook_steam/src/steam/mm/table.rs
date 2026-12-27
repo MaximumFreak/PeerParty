@@ -255,7 +255,9 @@ vtable_group! {
         }
         "SetLobbyMemberData" fn set_lobby_member_data(_this: usize, lobby: u64, key: *const c_char, value: *const c_char) {
             let (k, v) = (s(key), s(value));
-            crate::steam::lan::dump("set-member-data", None, format!("{k}={v}").as_bytes());
+            if crate::steam::lan::dump_max() > 0 {
+                crate::steam::lan::dump("set-member-data", None, format!("{k}={v}").as_bytes());
+            }
             if k.is_empty() || is_hidden(&k) {
                 return;
             }
@@ -288,18 +290,18 @@ vtable_group! {
             let Some(data) = (unsafe { crate::sys::ffi::bounded_bytes(body, n, CHAT_MAX) }) else {
                 return false;
             };
-            let data = data.to_vec();
             let me = lan.me();
+            let sock = chat_socket(lobby);
             for m in l.members.iter().filter(|m| m.id != me) {
                 lan.send(
                     m.id,
-                    &chat_socket(lobby),
+                    &sock,
                     0,
-                    &crate::steam::lan::ids_out(m.id, &data),
+                    &crate::steam::lan::ids_out(m.id, data),
                     peerparty_core::SendOpts::RELIABLE,
                 );
             }
-            add_chat(lobby, crate::steam::lan::my_steam_id(), data);
+            add_chat(lobby, crate::steam::lan::my_steam_id(), data.to_vec());
             true
         }
         "GetLobbyChatEntry" pub(super) fn get_lobby_chat_entry(

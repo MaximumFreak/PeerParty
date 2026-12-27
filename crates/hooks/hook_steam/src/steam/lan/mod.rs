@@ -380,10 +380,10 @@ pub fn c_str(s: &str) -> *const c_char {
     if m.len() >= MAX_INTERNED_STRINGS {
         return EMPTY_PADDED_CSTR.as_ptr();
     }
-    m.entry(s.to_string())
-        .or_insert_with(|| padded_c_bytes(s))
-        .as_ptr()
-        .cast::<c_char>()
+    let boxed = padded_c_bytes(s);
+    let ptr = boxed.as_ptr().cast::<c_char>();
+    m.insert(s.to_string(), boxed);
+    ptr
 }
 
 fn real(name: &str) -> Option<usize> {
@@ -440,7 +440,7 @@ pub use ids::{
     steam_id,
 };
 pub(crate) use ids::{
-    cached_my_steam_id, known_steam_ids, own_id_on, steam_id_cached, sync_own_id,
+    cached_my_steam_id, dump_max, known_steam_ids, own_id_on, steam_id_cached, sync_own_id,
 };
 pub use input::input;
 use input::*;

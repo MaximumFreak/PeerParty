@@ -232,3 +232,25 @@ fn c_str_pads_with_zero_guard_bytes() {
     }
     assert_eq!(c_str("peerparty_guard_test"), c_str("peerparty_guard_test"));
 }
+
+#[test]
+fn c_str_dedups_distinct_keys_with_stable_pointers() {
+    let a1 = c_str("r162_key_alpha");
+    let b1 = c_str("r162_key_beta");
+    let a2 = c_str("r162_key_alpha");
+    let b2 = c_str("r162_key_beta");
+    assert_eq!(a1, a2);
+    assert_eq!(b1, b2);
+    assert_ne!(a1, b1);
+}
+
+#[test]
+fn dump_helpers_are_noop_when_disabled() {
+    // Default test environment has `PEERPARTY_STEAM_DUMP` unset / 0.
+    if dump_max() == 0 {
+        dump("r162-test", None, b"hello");
+        dump_answer("r162-test", || {
+            panic!("dump_answer closure must not run when disabled")
+        });
+    }
+}
