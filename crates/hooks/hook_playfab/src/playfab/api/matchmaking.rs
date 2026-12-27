@@ -12,8 +12,10 @@ use crate::util::time::{iso, millis};
 use super::lobby::lan_lobbies;
 use super::state::{ENTITY_TYPE, MATCHING, NS, STATE, Ticket, entity_id, error, ok};
 
-/// How long a matched ticket stays visible so the other side can adopt the match.
+/// How long a matched ticket stays visible on the LAN so the other side can adopt the match.
 const MATCH_LINGER: Duration = Duration::from_secs(30);
+/// How long a matched ticket stays in memory for late `GetMatchmakingTicket` / `GetMatch` calls.
+const TICKET_RETENTION: Duration = Duration::from_secs(600);
 /// Maximum matchmaking tickets retained in memory.
 const MAX_TICKETS: usize = 64;
 /// Maximum matched peer lists retained in memory.
@@ -170,6 +172,10 @@ fn tidy(lan: &peerparty_core::Lan) {
                 .matched
                 .as_ref()
                 .is_some_and(|(_, at)| at.elapsed() > MATCH_LINGER);
+            let retention_expired = t
+                .matched
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() > TICKET_RETENTION);
             let canceled_expired = t.canceled.is_some()
                 && t.started.elapsed()
                     > Duration::from_secs(t.give_up.clamp(0.0, 3600.0) as u64) + MATCH_LINGER;
@@ -177,7 +183,7 @@ fn tidy(lan: &peerparty_core::Lan) {
                 t.cleaned = true;
                 to_destroy.push(id.clone());
             }
-            if t.cleaned || canceled_expired {
+            if retention_expired || canceled_expired {
                 return false;
             }
             if let Some((mid, _)) = &t.matched {
