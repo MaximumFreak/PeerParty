@@ -190,28 +190,32 @@ impl Lan {
                 }
             }
         }
-        if voice_socket(socket)
-            && !self.public_voice()
-            && s.peers.get(&peer).is_some_and(|p| p.trust == Trust::Public)
-        {
-            drop(s);
-            self.inner.note_drop(
-                peer,
-                socket,
-                "not sent: voice to a public player, and voice chat with public players is off",
-            );
-            return SendResult::Dropped;
-        }
-        // Bigger than one message to this peer can be (`Conn::frame_max`, with room for
-        // the socket's name and the framing): the connection would drop it unseen, so
-        // the game hears it wasn't sent.
-        if let Some(p) = s.peers.get(&peer)
-            && data.len().saturating_add(socket.len()).saturating_add(64) > p.conn.frame_max()
-        {
+        if let Some(p) = s.peers.get(&peer) {
+            if voice_socket(socket) && !self.public_voice() && p.trust == Trust::Public {
+                drop(s);
+                self.inner.note_drop(
+                    peer,
+                    socket,
+                    "not sent: voice to a public player, and voice chat with public players is off",
+                );
+                return SendResult::Dropped;
+            }
+            // Bigger than one message to this peer can be (`Conn::frame_max`, with room for
+            // the socket's name and the framing): the connection would drop it unseen, so
+            // the game hears it wasn't sent.
             let max = p.conn.frame_max();
-            drop(s);
-            self.inner.note_drop(peer, socket, &format!("not sent: {} bytes in one message, more than the {max} a message to this player can carry", data.len()));
-            return SendResult::Dropped;
+            if data.len().saturating_add(socket.len()).saturating_add(64) > max {
+                drop(s);
+                self.inner.note_drop(
+                    peer,
+                    socket,
+                    &format!(
+                        "not sent: {} bytes in one message, more than the {max} a message to this player can carry",
+                        data.len()
+                    ),
+                );
+                return SendResult::Dropped;
+            }
         }
         match s.chans.get_mut(by(&(peer, socket))) {
             Some(chan) => {
@@ -322,20 +326,24 @@ impl Lan {
     /// Accepts or requests a channel with `peer` on `socket`.
     pub fn accept(&self, peer: PeerId, socket: &str) {
         let mut s = self.inner.state.lock();
-        let key = (peer, socket.to_string());
         if peer == self.inner.me {
-            match s.chans.get(&key).map(|c| c.state) {
+            match s.chans.get(by(&(peer, socket))).map(|c| c.state) {
                 Some(ChanState::Open | ChanState::Pending) => {}
-                Some(ChanState::Requested) => s.open_local_chan(&key),
+                Some(ChanState::Requested) => {
+                    let key = (peer, socket.to_string());
+                    s.open_local_chan(&key);
+                }
                 None => {
+                    let key = (peer, socket.to_string());
                     s.insert_chan(key, Chan::new(ChanState::Pending, socket));
                 }
             }
             return;
         }
-        match s.chans.get(&key).map(|c| c.state) {
+        match s.chans.get(by(&(peer, socket))).map(|c| c.state) {
             Some(ChanState::Open) => {}
             Some(ChanState::Requested) => {
+                let key = (peer, socket.to_string());
                 s.send_to(
                     peer,
                     &Msg::ChanAccept {
@@ -351,6 +359,7 @@ impl Lan {
                 },
             ),
             None => {
+                let key = (peer, socket.to_string());
                 s.insert_chan(key, Chan::new(ChanState::Pending, socket));
                 s.send_to(
                     peer,
@@ -365,10 +374,17 @@ impl Lan {
     /// Closes our channels with `peer` on `socket`, or on every socket.
     pub fn close(&self, peer: PeerId, socket: Option<&str>) {
         let mut s = self.inner.state.lock();
+        if let Some(sock) = socket {
+            if let Some((key, _)) = s.chans.get_key_value(by(&(peer, sock))) {
+                let key = key.clone();
+                s.close_chan(key, true);
+            }
+            return;
+        }
         let keys: Vec<_> = s
             .chans
             .keys()
-            .filter(|(p, k)| *p == peer && socket.is_none_or(|x| x == k))
+            .filter(|(p, _)| *p == peer)
             .cloned()
             .collect();
         for key in keys {
@@ -475,21 +491,21 @@ impl Lan {
         }
         let now = Instant::now();
         let mut run_peer = out[start].peer;
-        let mut run_socket = Arc::clone(&out[start].socket);
+        let mut run_socket: &str = out[start].socket.as_ref();
         let mut run_count = 1u64;
         for p in &out[start + 1..] {
-            if p.peer == run_peer && p.socket == run_socket {
+            if p.peer == run_peer && p.socket.as_ref() == run_socket {
                 run_count += 1;
             } else {
-                if let Some(c) = s.chans.get_mut(by(&(run_peer, run_socket.as_ref()))) {
+                if let Some(c) = s.chans.get_mut(by(&(run_peer, run_socket))) {
                     c.traffic.note_read_at(run_count, now);
                 }
                 run_peer = p.peer;
-                run_socket = Arc::clone(&p.socket);
+                run_socket = p.socket.as_ref();
                 run_count = 1;
             }
         }
-        if let Some(c) = s.chans.get_mut(by(&(run_peer, run_socket.as_ref()))) {
+        if let Some(c) = s.chans.get_mut(by(&(run_peer, run_socket))) {
             c.traffic.note_read_at(run_count, now);
         }
         drained

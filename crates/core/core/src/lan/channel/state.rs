@@ -252,15 +252,20 @@ impl State {
     pub(in crate::lan) fn handle_chan(&mut self, from: PeerId, msg: Msg, ordered: bool) {
         match msg {
             Msg::ChanRequest { socket } => {
-                let key = (from, socket.clone());
-                match self.chans.get(&key).map(|c| c.state) {
+                match self
+                    .chans
+                    .get(by(&(from, socket.as_str())))
+                    .map(|c| c.state)
+                {
                     None => {
+                        let key = (from, socket.clone());
                         self.insert_chan(key, Chan::new(ChanState::Requested, socket.as_str()));
                         self.events
                             .push_back(Event::ChanRequest { peer: from, socket });
                     }
                     // Both asked at once: both already agree.
                     Some(ChanState::Pending) => {
+                        let key = (from, socket.clone());
                         self.send_to(from, &Msg::ChanAccept { socket });
                         self.open_chan(&key);
                     }
@@ -461,5 +466,48 @@ mod tests {
         );
         assert!(!state.inbox.has_unread_from(peer_old, "sock-old"));
         assert!(state.inbox.has_unread_from(peer_live, "sock-live"));
+    }
+
+    #[test]
+    fn handle_chan_request_dedups_requested_and_open() {
+        let mut state = State::default();
+        let peer = PeerId([0x11; 16]);
+        state.handle_chan(
+            peer,
+            Msg::ChanRequest {
+                socket: "sock-a".into(),
+            },
+            true,
+        );
+        assert_eq!(state.events.len(), 1);
+        assert_eq!(
+            state.chans.get(by(&(peer, "sock-a"))).map(|c| c.state),
+            Some(ChanState::Requested)
+        );
+        // Duplicate while Requested emits no second event.
+        state.handle_chan(
+            peer,
+            Msg::ChanRequest {
+                socket: "sock-a".into(),
+            },
+            true,
+        );
+        assert_eq!(state.events.len(), 1);
+        // Duplicate while Open stays Open and emits no extra event.
+        let key = (peer, "sock-a".to_string());
+        state.open_chan(&key);
+        let events_after_open = state.events.len();
+        state.handle_chan(
+            peer,
+            Msg::ChanRequest {
+                socket: "sock-a".into(),
+            },
+            true,
+        );
+        assert_eq!(state.events.len(), events_after_open);
+        assert_eq!(
+            state.chans.get(by(&(peer, "sock-a"))).map(|c| c.state),
+            Some(ChanState::Open)
+        );
     }
 }
