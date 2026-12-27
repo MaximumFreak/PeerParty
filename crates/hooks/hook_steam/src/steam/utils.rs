@@ -5,6 +5,25 @@ use super::{ApiResultFn, STATE, lock_sdk, ours, store_completed};
 use crate::log;
 use crate::sys::detour::DetourSlot;
 
+/// Writes up to `cub.max(0)` bytes of `data` into `buf` and marks `*failed = false`.
+///
+/// # Safety
+/// If non-null, `buf` must be writable for `cub.max(0)` bytes and `failed` must be writable
+/// for one `bool`.
+unsafe fn copy_result(data: &[u8], buf: *mut core::ffi::c_void, cub: i32, failed: *mut bool) {
+    let n = data.len().min(cub.max(0) as usize);
+    // SAFETY: caller guarantees non-null `buf` is writable for `cub.max(0)` bytes (and `n <= cub.max(0)`),
+    // and non-null `failed` is writable.
+    unsafe {
+        if !buf.is_null() {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), buf as *mut u8, n);
+        }
+        if !failed.is_null() {
+            *failed = false;
+        }
+    }
+}
+
 /// Hands the game PeerParty's completed call `call` (`GetAPICallResult`). Kept when asked
 /// for the wrong callback, as Steam does: the game can still ask again with the right one.
 ///
@@ -31,17 +50,61 @@ pub(super) unsafe fn take_result(
     }
     let (_, data) = entry.remove();
     drop(completed);
-    let n = data.len().min(cub.max(0) as usize);
-    // SAFETY: caller guarantees non-null `buf` is writable for `cub.max(0)` bytes (and `n <= cub.max(0)`),
-    // and non-null `failed` is writable.
-    unsafe {
-        if !buf.is_null() {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), buf as *mut u8, n);
-        }
-        if !failed.is_null() {
-            *failed = false;
+    // SAFETY: forwarded from caller's `take_result` contract.
+    unsafe { copy_result(&data, buf, cub, failed) };
+    true
+}
+
+/// Single-lock combined `polled(call)` + `take_result(call, ...)` for `ISteamUtils::GetAPICallResult`.
+/// Checks `STATE.completed` once; only touches `STATE.inject` / `STATE.result_objs` on miss.
+///
+/// # Safety
+/// If non-null, `buf` must be writable for `cub.max(0)` bytes and `failed` must be writable
+/// for one `bool`.
+pub(super) unsafe fn take_polled_result(
+    call: u64,
+    buf: *mut core::ffi::c_void,
+    cub: i32,
+    expected: i32,
+    failed: *mut bool,
+) -> bool {
+    {
+        let mut completed = crate::sys::lock(&STATE.completed);
+        if let std::collections::hash_map::Entry::Occupied(entry) = completed.entry(call) {
+            if entry.get().0 != expected {
+                if !failed.is_null() {
+                    // SAFETY: caller guarantees non-null `failed` is writable.
+                    unsafe { *failed = true };
+                }
+                return false;
+            }
+            let (_, data) = entry.remove();
+            drop(completed);
+            // SAFETY: forwarded from caller's `take_polled_result` contract.
+            unsafe { copy_result(&data, buf, cub, failed) };
+            return true;
         }
     }
+    let found = {
+        let mut q = crate::sys::lock(&STATE.inject);
+        q.iter()
+            .position(|p| p.call == call)
+            .and_then(|i| q.remove(i))
+    };
+    let Some(p) = found else {
+        return false;
+    };
+    lock_sdk(&STATE.result_objs, "steam.result_objs").remove(&call);
+    if p.id != expected {
+        store_completed(call, p.id, p.data);
+        if !failed.is_null() {
+            // SAFETY: caller guarantees non-null `failed` is writable.
+            unsafe { *failed = true };
+        }
+        return false;
+    }
+    // SAFETY: forwarded from caller's `take_polled_result` contract.
+    unsafe { copy_result(&p.data, buf, cub, failed) };
     true
 }
 
@@ -150,11 +213,8 @@ crate::sys::vtable::vmethod! {
             }
             return ok;
         }
-        if !polled(call) {
-            return false;
-        }
         // SAFETY: Steamworks caller provides writable `buf` (for `cub.max(0)` bytes) and `failed`.
-        unsafe { take_result(call, buf, cub, expected, failed) }
+        unsafe { take_polled_result(call, buf, cub, expected, failed) }
     }
 }
 

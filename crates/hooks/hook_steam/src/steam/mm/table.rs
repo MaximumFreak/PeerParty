@@ -209,7 +209,7 @@ vtable_group! {
             })
         }
         "GetLobbyDataCount" fn get_lobby_data_count(_this: usize, lobby: u64) -> i32 {
-            view(lobby).map_or(0, |l| visible(&l.attrs).len() as i32)
+            view(lobby).map_or(0, |l| visible(&l.attrs).count() as i32)
         }
         "GetLobbyDataByIndex" pub(super) fn get_lobby_data_by_index(
             _this: usize,
@@ -221,8 +221,9 @@ vtable_group! {
             value_size: i32,
         ) -> bool {
             let Some(l) = view(lobby) else { return false };
-            let attrs = visible(&l.attrs);
-            let Some(a) = usize::try_from(index).ok().and_then(|i| attrs.get(i)) else { return false };
+            let Some(a) = usize::try_from(index).ok().and_then(|i| visible(&l.attrs).nth(i)) else {
+                return false;
+            };
             copy_out(key, key_size, &a.key);
             copy_out(value, value_size, &crate::steam::lan::ids_in_text(l.owner, a.value.text()));
             true

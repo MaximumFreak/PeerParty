@@ -2,9 +2,55 @@ use super::dispatch::{
     IN_RUN_CALLBACKS, detour_register, detour_run_frame, detour_unregister, find,
     run_callbacks_by_name, server_run_callbacks_by_name,
 };
-use super::utils::{polled, take_result};
+use super::utils::{polled, take_polled_result, take_result};
 use super::*;
 use crate::sys::pe::Export;
+
+#[test]
+fn take_polled_result_handles_inject_miss_and_completed_hit() {
+    // 1. Direct miss when call is neither in `completed` nor in `inject`.
+    let missing = new_call();
+    let mut buf = [0u8; 8];
+    let mut failed = false;
+    // SAFETY: `buf` is an 8-byte stack buffer and `failed` is a valid stack `bool`.
+    assert!(!unsafe { take_polled_result(missing, buf.as_mut_ptr().cast(), 8, 1234, &mut failed) });
+    assert!(!failed);
+
+    // 2. Miss in `completed`, hit in `inject` with wrong callback stores it and sets `failed`.
+    let call_wrong = new_call();
+    complete(call_wrong, 1234, vec![5, 6, 7, 8]);
+    // SAFETY: `buf` is an 8-byte stack buffer and `failed` is a valid stack `bool`.
+    assert!(!unsafe {
+        take_polled_result(call_wrong, buf.as_mut_ptr().cast(), 8, 999, &mut failed)
+    });
+    assert!(failed);
+    assert!(
+        !crate::sys::lock(&STATE.inject)
+            .iter()
+            .any(|p| p.call == call_wrong)
+    );
+    // Subsequent hit in `completed` with matching callback succeeds and removes it.
+    // SAFETY: `buf` is an 8-byte stack buffer and `failed` is a valid stack `bool`.
+    assert!(unsafe {
+        take_polled_result(call_wrong, buf.as_mut_ptr().cast(), 8, 1234, &mut failed)
+    });
+    assert!(!failed);
+    assert_eq!(&buf[..4], &[5, 6, 7, 8]);
+    assert!(!polled(call_wrong));
+
+    // 3. Miss in `completed`, hit in `inject` with matching callback delivers directly.
+    let call_direct = new_call();
+    complete(call_direct, 4321, vec![9, 10, 11, 12]);
+    let mut buf2 = [0u8; 8];
+    failed = true;
+    // SAFETY: `buf2` is an 8-byte stack buffer and `failed` is a valid stack `bool`.
+    assert!(unsafe {
+        take_polled_result(call_direct, buf2.as_mut_ptr().cast(), 8, 4321, &mut failed)
+    });
+    assert!(!failed);
+    assert_eq!(&buf2[..4], &[9, 10, 11, 12]);
+    assert!(!polled(call_direct));
+}
 
 #[test]
 fn a_polled_call_is_handed_over_once() {

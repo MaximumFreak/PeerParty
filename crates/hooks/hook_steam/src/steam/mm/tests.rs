@@ -393,3 +393,28 @@ fn get_lobby_chat_entry_handles_unaligned_csteamid_out_pointer() {
     assert_eq!(&user_buf[1..9], &sender.to_le_bytes());
     assert_eq!(user_buf[9], 0xAA);
 }
+
+#[test]
+fn visible_skips_hidden_attrs_with_count_and_nth() {
+    let attrs = vec![
+        Attr {
+            key: format!("{HIDDEN}owner"),
+            value: Value::Str("hidden".into()),
+            public: true,
+        },
+        Attr {
+            key: "map".into(),
+            value: Value::Str("arena".into()),
+            public: true,
+        },
+        Attr {
+            key: "mode".into(),
+            value: Value::Str("coop".into()),
+            public: true,
+        },
+    ];
+    assert_eq!(visible(&attrs).count(), 2);
+    assert_eq!(visible(&attrs).next().map(|a| a.key.as_str()), Some("map"));
+    assert_eq!(visible(&attrs).nth(1).map(|a| a.key.as_str()), Some("mode"));
+    assert!(visible(&attrs).nth(2).is_none());
+}

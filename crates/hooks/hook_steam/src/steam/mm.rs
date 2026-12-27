@@ -549,8 +549,8 @@ fn visible_text(l: &Lobby, key: &str) -> Option<String> {
         .flatten()
 }
 
-fn visible(attrs: &[Attr]) -> Vec<&Attr> {
-    attrs.iter().filter(|a| !is_hidden(&a.key)).collect()
+fn visible(attrs: &[Attr]) -> impl Iterator<Item = &Attr> {
+    attrs.iter().filter(|a| !is_hidden(&a.key))
 }
 
 fn permission(kind: i64, joinable: bool) -> Permission {
