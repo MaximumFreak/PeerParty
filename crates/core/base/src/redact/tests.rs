@@ -905,3 +905,44 @@ fn generic_username_case_insensitive_and_edge_cases() {
         assert!(!is_generic_username(miss), "expected miss: {miss}");
     }
 }
+
+#[test]
+fn word_scanner_handles_camel_case_acronyms_and_utf8() {
+    assert!(names_a_version("game_ver"));
+    assert!(names_a_version("BuildVersion"));
+    assert!(names_a_version("clientREV"));
+    assert!(names_a_version("engine_v"));
+    assert!(names_a_version("appRevision"));
+    assert!(names_a_version("café_VER"));
+    assert!(!names_a_version("server"));
+    assert!(!names_a_version("driver"));
+    assert!(!names_a_version("APIv2"));
+    assert!(!names_a_version(""));
+    assert!(!names_a_version("___"));
+
+    assert!(names_an_address("IPAddr"));
+    assert!(names_an_address("serverIPAddress"));
+    assert!(names_an_address("HostAddr"));
+    assert!(names_an_address("café_IP"));
+    assert!(!names_an_address("server_port"));
+    assert!(!names_an_address("serverID"));
+    assert!(!names_an_address("host_BUILD"));
+    assert!(!names_an_address("APIv2"));
+    assert!(!names_an_address(""));
+    assert!(!names_an_address("用户_name"));
+
+    let mut words = Vec::new();
+    let _ = any_word("serverIPAddress-APIv2_café", |w| {
+        words.push(w.to_vec());
+        false
+    });
+    assert_eq!(
+        words,
+        vec![
+            b"server".to_vec(),
+            b"IPAddress".to_vec(),
+            b"APIv2".to_vec(),
+            b"caf".to_vec(),
+        ]
+    );
+}
