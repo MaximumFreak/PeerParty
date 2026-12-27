@@ -65,7 +65,8 @@ def _resolve_event_and_labels(args: argparse.Namespace) -> tuple[str, set[str]]:
     else:
         try:
             labels = set(json.loads(os.environ.get("PR_LABELS") or "[]"))
-        except Exception:
+        except (json.JSONDecodeError, TypeError) as exc:
+            print(f"Warning: invalid PR_LABELS JSON ({exc}); ignoring labels.", file=sys.stderr)
             labels = set()
     return event, labels
 

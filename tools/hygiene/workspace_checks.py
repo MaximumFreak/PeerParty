@@ -394,6 +394,12 @@ _APPIMAGETOOL_SHA_RE = re.compile(r'APPIMAGETOOL_SHA256="([0-9a-fA-F]{64})"')
 _APPIMAGETOOL_CACHE_KEY_RE = re.compile(
     r"key:\s*appimagetool-([^-\s]+)-([0-9a-fA-F]{64})"
 )
+_INSTALL_ACTION_CACHE_KEY_RE = re.compile(
+    r"^\s*key:\s*tool-([a-z0-9-]+?)-([0-9]+\.[0-9]+\.[0-9]+[^-\s\"']*)(?:-|\s|$)"
+)
+_INSTALL_ACTION_TOOL_RE = re.compile(
+    r"^\s*tool:\s*([a-z0-9-]+)@([0-9]+\.[0-9]+\.[0-9]+[^\s\"']*)"
+)
 
 
 def check_ci_image_tags(root: pathlib.Path) -> list[str]:
@@ -520,6 +526,41 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
                 errors.append(
                     f"{rel}:{ln} pins appimagetool SHA-256 {sha}, expected {expected_sha}"
                 )
+
+    # Cross-check taiki-e/install-action `tool: <name>@<ver>` pins against adjacent
+    # `actions/cache` `key: tool-<name>-<ver>-...` keys in `.github/workflows/*.yml`.
+    if workflows_dir.is_dir():
+        for wf in sorted(workflows_dir.glob("*.yml")):
+            rel = wf.relative_to(root).as_posix()
+            last_tool_cache: tuple[int, str, str] | None = None
+            last_install_action_ln: int | None = None
+            for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+                km = _INSTALL_ACTION_CACHE_KEY_RE.match(line)
+                if km:
+                    last_tool_cache = (ln, km.group(1), km.group(2))
+                    continue
+                if "taiki-e/install-action" in line:
+                    last_install_action_ln = ln
+                    continue
+                tm = _INSTALL_ACTION_TOOL_RE.match(line)
+                if (
+                    tm
+                    and last_install_action_ln is not None
+                    and ln - last_install_action_ln <= 4
+                    and last_tool_cache is not None
+                    and ln - last_tool_cache[0] <= 12
+                ):
+                    cache_ln, cache_name, cache_ver = last_tool_cache
+                    tool_name, tool_ver = tm.group(1), tm.group(2)
+                    if cache_name == tool_name or cache_name == f"cargo-{tool_name}":
+                        if cache_ver != tool_ver:
+                            errors.append(
+                                f"{rel}:{ln} installs {tool_name}@{tool_ver}, "
+                                f"but adjacent cache key at line {cache_ln} uses "
+                                f"tool-{cache_name}-{cache_ver}"
+                            )
+                        last_tool_cache = None
+                    last_install_action_ln = None
 
     return errors
 
@@ -793,7 +834,7 @@ def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
     expected_san_core_leaves = set(wg.TIER0_MEMBERS) | {"core"}
     stale_san_core: list[str] = []
     unexpected_san_core: list[str] = []
-    for rel, _pkg in wg.SANITIZER_CORE_MAP:
+    for rel in wg.SANITIZER_CORE_MEMBERS:
         leaf = rel.rsplit("/", 1)[-1]
         if rel not in member_paths:
             stale_san_core.append(rel)
@@ -801,19 +842,19 @@ def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
             unexpected_san_core.append(rel)
     if stale_san_core:
         errors.append(
-            "tools/workspace_graph/ci_plan.py: stale SANITIZER_CORE_MAP entries "
+            "tools/workspace_graph/ci_plan.py: stale SANITIZER_CORE_MEMBERS entries "
             f"not in Cargo.toml: {', '.join(sorted(stale_san_core))}"
         )
     if unexpected_san_core:
         errors.append(
-            "tools/workspace_graph/ci_plan.py: SANITIZER_CORE_MAP entries "
+            "tools/workspace_graph/ci_plan.py: SANITIZER_CORE_MEMBERS entries "
             f"outside TIER0_MEMBERS + core: {', '.join(sorted(unexpected_san_core))}"
         )
-    actual_san_core_leaves = {rel.rsplit("/", 1)[-1] for rel, _pkg in wg.SANITIZER_CORE_MAP}
+    actual_san_core_leaves = {rel.rsplit("/", 1)[-1] for rel in wg.SANITIZER_CORE_MEMBERS}
     missing_san_core = sorted(expected_san_core_leaves - actual_san_core_leaves)
     if missing_san_core:
         errors.append(
-            "tools/workspace_graph/ci_plan.py: SANITIZER_CORE_MAP missing "
+            "tools/workspace_graph/ci_plan.py: SANITIZER_CORE_MEMBERS missing "
             f"TIER0_MEMBERS + core entries: {', '.join(missing_san_core)}"
         )
 

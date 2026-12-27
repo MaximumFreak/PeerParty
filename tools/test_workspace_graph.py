@@ -1013,8 +1013,8 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         )
         with mock.patch.object(
             ci_plan,
-            "SANITIZER_CORE_MAP",
-            (*ci_plan.SANITIZER_CORE_MAP, ("crates/core/ghost", "peerparty_ghost")),
+            "SANITIZER_CORE_MEMBERS",
+            (*ci_plan.SANITIZER_CORE_MEMBERS, "crates/core/ghost"),
         ):
             with self.assertRaises(ValueError) as ctx:
                 wg.sanitizer_core_pkgs(self.graph)
@@ -1193,6 +1193,21 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             )
         self.assertEqual(rc, 0)
         self.assertTrue(json.loads(buf_san_env.getvalue())["coverage"])
+
+        for bad_labels in ("{not-json", "123"):
+            buf_out = io.StringIO()
+            buf_err = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"PR_LABELS": bad_labels}, clear=False),
+                contextlib.redirect_stdout(buf_out),
+                contextlib.redirect_stderr(buf_err),
+            ):
+                rc = wg.main(
+                    ["sanitizer-plan", "--event", "pull_request", "--file", "README.md", "--dry-run"]
+                )
+            self.assertEqual(rc, 0)
+            self.assertFalse(json.loads(buf_out.getvalue())["coverage"])
+            self.assertIn("Warning: invalid PR_LABELS JSON", buf_err.getvalue())
 
         for nc_path in (".github/dependabot.yml", ".github/CODEOWNERS"):
             self.assertRegex(nc_path, wg.NON_CODE_RE, nc_path)
