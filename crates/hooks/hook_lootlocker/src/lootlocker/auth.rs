@@ -191,9 +191,8 @@ pub fn all_known_players() -> Vec<PlayerIdentity> {
 /// Whether `path` targets a store, catalog, purchase, currency, wallet,
 /// entitlement, grant, or server/admin endpoint that must be refused.
 pub fn is_refused_path(path: &str) -> bool {
-    let raw_clean = path.split('?').next().unwrap_or(path);
-    let clean = percent_decode(raw_clean).to_ascii_lowercase();
-    if clean == "/admin" || clean == "/server" {
+    let (clean, has_nul) = crate::util::http::normalize_refusal_path(path);
+    if has_nul || clean == "/admin" || clean == "/server" {
         return true;
     }
     REFUSED_FRAGMENTS.iter().any(|frag| clean.contains(frag))
@@ -657,5 +656,26 @@ mod tests {
                 "parity mismatch path={raw_path:?} key={key:?}"
             );
         }
+    }
+
+    #[test]
+    fn refused_path_normalizes_obfuscated_variants() {
+        for p in [
+            "/game/v1/iap",
+            "/game/v1/%69ap",
+            "/game/v1/%2569ap",
+            "/game/%252fstore",
+            "/\\wallet",
+            "/game\\billing",
+            "/game/v1/x/../iap",
+            "/game/v1//store",
+            "/game/v1/%00ok",
+            "/ADMIN",
+            "/server",
+        ] {
+            assert!(super::is_refused_path(p), "expected refused: {p}");
+        }
+        assert!(!super::is_refused_path("/game/v1/player/info"));
+        assert!(!super::is_refused_path("/game/ping"));
     }
 }
