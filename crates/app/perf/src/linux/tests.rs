@@ -1,15 +1,19 @@
 use super::*;
 
-#[test]
-fn enumerate_task_tids_reads_numeric_entries_and_falls_back_to_pid() {
+fn unique_test_dir(prefix: &str) -> std::path::PathBuf {
     let uniq = format!(
-        "peerparty-tids-test-{}-{}",
+        "{prefix}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     );
-    let root = std::env::temp_dir().join(uniq);
+    std::env::temp_dir().join(uniq)
+}
+
+#[test]
+fn enumerate_task_tids_reads_numeric_entries_and_falls_back_to_pid() {
+    let root = unique_test_dir("peerparty-tids-test");
 
     // Unreadable/missing `/proc/<pid>/task` falls back to `[pid]`.
     assert_eq!(enumerate_task_tids_in(&root, 4242), vec![4242]);
@@ -41,14 +45,7 @@ fn enumerate_task_tids_reads_numeric_entries_and_falls_back_to_pid() {
 
 #[test]
 fn cached_drm_sysfs_discovers_once_and_reads_cached_paths() {
-    let uniq = format!(
-        "peerparty-sysfs-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    );
-    let root = std::env::temp_dir().join(uniq);
+    let root = unique_test_dir("peerparty-sysfs-test");
     let dev = root.join("card0").join("device");
     let hwmon = dev.join("hwmon").join("hwmon0");
     std::fs::create_dir_all(&hwmon).expect("create fake sysfs tree");

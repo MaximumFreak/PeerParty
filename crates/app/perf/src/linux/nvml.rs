@@ -257,15 +257,18 @@ pub(super) fn collect_nvml_process_vram(
     mut query: impl FnMut(&mut u32, *mut NvmlProcessInfo) -> i32,
 ) -> HashMap<u32, u64> {
     let mut map = HashMap::new();
-    let mut count = 64u32;
-    let mut stack_buf = [NvmlProcessInfo::default(); 64];
-    let rc = query(&mut count, stack_buf.as_mut_ptr());
-    if rc == 0 {
-        for info in &stack_buf[..(count as usize).min(stack_buf.len())] {
+    let record = |map: &mut HashMap<u32, u64>, buf: &[NvmlProcessInfo], count: u32| {
+        for info in &buf[..(count as usize).min(buf.len())] {
             if info.pid != 0 && info.used_gpu_memory != u64::MAX {
                 map.insert(info.pid, info.used_gpu_memory);
             }
         }
+    };
+    let mut count = 64u32;
+    let mut stack_buf = [NvmlProcessInfo::default(); 64];
+    let rc = query(&mut count, stack_buf.as_mut_ptr());
+    if rc == 0 {
+        record(&mut map, &stack_buf, count);
         return map;
     }
     if rc == NVML_ERROR_INSUFFICIENT_SIZE && count as usize > stack_buf.len() {
@@ -273,11 +276,7 @@ pub(super) fn collect_nvml_process_vram(
         let mut heap_buf = vec![NvmlProcessInfo::default(); cap];
         let mut retry_count = cap as u32;
         if query(&mut retry_count, heap_buf.as_mut_ptr()) == 0 {
-            for info in &heap_buf[..(retry_count as usize).min(heap_buf.len())] {
-                if info.pid != 0 && info.used_gpu_memory != u64::MAX {
-                    map.insert(info.pid, info.used_gpu_memory);
-                }
-            }
+            record(&mut map, &heap_buf, retry_count);
         }
     }
     map

@@ -59,34 +59,32 @@ pub fn assign_device_to_instance(
         return;
     }
     match dev {
-        StageDevice::Keyboard { key, .. } => {
+        StageDevice::Keyboard { key, .. } | StageDevice::Mouse { key, .. } => {
+            let is_kb = matches!(dev, StageDevice::Keyboard { .. });
             for (i, p) in profiles.iter_mut().enumerate() {
-                if i != target && p.keyboard == KbmDeviceBinding::Pinned(*key) {
-                    p.keyboard = KbmDeviceBinding::None;
-                    if p.mode != InstanceInputMode::WatchOnly
-                        && p.mouse == KbmDeviceBinding::None
-                        && p.pads.is_empty()
-                    {
-                        *p = InstanceInputs::auto();
+                if i != target {
+                    let (this, other) = if is_kb {
+                        (&mut p.keyboard, p.mouse)
+                    } else {
+                        (&mut p.mouse, p.keyboard)
+                    };
+                    if *this == KbmDeviceBinding::Pinned(*key) {
+                        *this = KbmDeviceBinding::None;
+                        if p.mode != InstanceInputMode::WatchOnly
+                            && other == KbmDeviceBinding::None
+                            && p.pads.is_empty()
+                        {
+                            *p = InstanceInputs::auto();
+                        }
                     }
                 }
             }
-            profiles[target].keyboard = KbmDeviceBinding::Pinned(*key);
-            profiles[target].mode = InstanceInputMode::Custom;
-        }
-        StageDevice::Mouse { key, .. } => {
-            for (i, p) in profiles.iter_mut().enumerate() {
-                if i != target && p.mouse == KbmDeviceBinding::Pinned(*key) {
-                    p.mouse = KbmDeviceBinding::None;
-                    if p.mode != InstanceInputMode::WatchOnly
-                        && p.keyboard == KbmDeviceBinding::None
-                        && p.pads.is_empty()
-                    {
-                        *p = InstanceInputs::auto();
-                    }
-                }
-            }
-            profiles[target].mouse = KbmDeviceBinding::Pinned(*key);
+            let dest = if is_kb {
+                &mut profiles[target].keyboard
+            } else {
+                &mut profiles[target].mouse
+            };
+            *dest = KbmDeviceBinding::Pinned(*key);
             profiles[target].mode = InstanceInputMode::Custom;
         }
         StageDevice::Pad { pin, .. } => {
@@ -145,26 +143,17 @@ pub fn unassign_device_from_instance(
     };
     let pads_default = p.pads.is_empty() || p.pads == [PadPortBinding::Auto];
     match dev {
-        StageDevice::Keyboard { key, .. } => {
-            if p.keyboard == KbmDeviceBinding::Pinned(*key) {
-                p.keyboard = KbmDeviceBinding::None;
+        StageDevice::Keyboard { key, .. } | StageDevice::Mouse { key, .. } => {
+            let (this, other) = if matches!(dev, StageDevice::Keyboard { .. }) {
+                (&mut p.keyboard, p.mouse)
+            } else {
+                (&mut p.mouse, p.keyboard)
+            };
+            if *this == KbmDeviceBinding::Pinned(*key) {
+                *this = KbmDeviceBinding::None;
                 if p.mode != InstanceInputMode::WatchOnly {
-                    if (p.mouse == KbmDeviceBinding::None && p.pads.is_empty())
-                        || (p.mouse == KbmDeviceBinding::Shared && pads_default)
-                    {
-                        *p = InstanceInputs::auto();
-                    } else {
-                        p.mode = InstanceInputMode::Custom;
-                    }
-                }
-            }
-        }
-        StageDevice::Mouse { key, .. } => {
-            if p.mouse == KbmDeviceBinding::Pinned(*key) {
-                p.mouse = KbmDeviceBinding::None;
-                if p.mode != InstanceInputMode::WatchOnly {
-                    if (p.keyboard == KbmDeviceBinding::None && p.pads.is_empty())
-                        || (p.keyboard == KbmDeviceBinding::Shared && pads_default)
+                    if (other == KbmDeviceBinding::None && p.pads.is_empty())
+                        || (other == KbmDeviceBinding::Shared && pads_default)
                     {
                         *p = InstanceInputs::auto();
                     } else {
