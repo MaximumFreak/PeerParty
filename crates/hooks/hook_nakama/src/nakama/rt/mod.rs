@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
@@ -46,8 +46,17 @@ const MM_POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// Grace period before leaving a matched `MM_NS` lobby so peers polling shortly after still converge.
 const MM_LEAVE_GRACE: Duration = Duration::from_millis(1500);
 
+/// Maximum queued outbound WebSocket frames per connection before dropping.
+const OUT_QUEUE_CAP: usize = 256;
+
 enum Out {
     Text(String),
+}
+
+pub(super) fn try_send_out(tx: &SyncSender<Out>, msg: Out) {
+    if let Err(TrySendError::Full(_)) = tx.try_send(msg) {
+        crate::log!("nakama rt: outbound queue full, dropping frame");
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -72,7 +81,7 @@ struct MatchmakerTicket {
 }
 
 struct SocketEntry {
-    tx: Sender<Out>,
+    tx: SyncSender<Out>,
     matches: HashSet<String>,
     parties: HashSet<String>,
     channels: HashSet<String>,
@@ -295,7 +304,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, pending: Vec<
     }
     let conn_id = state().next_conn.fetch_add(1, Ordering::Relaxed);
     let session_id = uuid();
-    let (tx, rx): (Sender<Out>, Receiver<Out>) = mpsc::channel();
+    let (tx, rx): (SyncSender<Out>, Receiver<Out>) = mpsc::sync_channel(OUT_QUEUE_CAP);
     {
         let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
         sockets.insert(
