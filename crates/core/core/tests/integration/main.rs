@@ -24,6 +24,7 @@ mod internet_switch;
 mod link_drop;
 mod migrate;
 mod public;
+mod replay;
 mod two_peers;
 
 /// Default polling interval for [`wait_until`] and [`wait_for`].

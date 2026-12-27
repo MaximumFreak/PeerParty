@@ -38,6 +38,43 @@ fn push_json_escaped(out: &mut String, s: &str) {
     }
 }
 
+fn current_tid() -> u32 {
+    #[cfg(windows)]
+    {
+        // SAFETY: `GetCurrentThreadId` has no preconditions and cannot fail.
+        unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+    }
+    #[cfg(not(windows))]
+    {
+        use std::hash::{Hash, Hasher};
+        let mut h = peerparty_base::hash::Fnv1a64::new();
+        std::thread::current().id().hash(&mut h);
+        let id = h.finish() as u32;
+        if id == 0 { 1 } else { id }
+    }
+}
+
+fn infer_level(body: &str) -> &'static str {
+    let trimmed = body.trim_start();
+    if trimmed.starts_with("panic ")
+        || trimmed.starts_with("crash details ")
+        || trimmed.contains(", crash:")
+        || trimmed.contains("fatal signal ")
+        || (trimmed.starts_with("game exited")
+            && trimmed.contains("with exit code ")
+            && !trimmed.contains("with exit code 0 "))
+    {
+        "error"
+    } else if trimmed.starts_with("gap: ")
+        || trimmed.starts_with("peerparty didn't answer ")
+        || (trimmed.starts_with("game exited") && trimmed.contains("exit code couldn't be read"))
+    {
+        "warn"
+    } else {
+        "info"
+    }
+}
+
 fn format_log_line(source: &str, clock: &str, msg: &str, json: bool) -> String {
     let redacted = peerparty_base::redact::log_line(msg);
     if json {
@@ -45,15 +82,12 @@ fn format_log_line(source: &str, clock: &str, msg: &str, json: bool) -> String {
         let ts_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
-        let level = if redacted.starts_with("panic ") {
-            "error"
-        } else {
-            "info"
-        };
+        let tid = current_tid();
+        let level = infer_level(&redacted);
         let mut out = String::with_capacity(redacted.len() + 96);
         let _ = write!(
             out,
-            "{{\"ts_ms\":{ts_ms},\"tid\":0,\"source\":\"{source}\",\"level\":\"{level}\",\"msg\":\""
+            "{{\"ts_ms\":{ts_ms},\"tid\":{tid},\"source\":\"{source}\",\"level\":\"{level}\",\"msg\":\""
         );
         push_json_escaped(&mut out, &redacted);
         out.push_str("\"}\n");
@@ -838,16 +872,46 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&line).expect("valid jsonl");
         assert_eq!(parsed["source"], "shell");
         assert_eq!(parsed["level"], "info");
-        assert_eq!(parsed["tid"], 0);
+        let tid = parsed["tid"].as_u64().expect("numeric tid");
+        assert!(tid > 0, "expected non-zero tid, got {tid}");
         let msg = parsed["msg"].as_str().expect("msg string");
         assert!(!msg.contains("203.0.113.9"), "{msg}");
         assert!(!msg.contains("Alice"), "{msg}");
         assert!(msg.contains("peer-"), "{msg}");
         assert!(msg.contains("path\\to\t\u{07}"), "{msg}");
 
-        let err = format_log_line("peerparty", "12:34:57", "panic on thread ui: boom", true);
-        let err_parsed: serde_json::Value = serde_json::from_str(&err).expect("valid jsonl");
-        assert_eq!(err_parsed["level"], "error");
-        assert_eq!(err_parsed["source"], "peerparty");
+        for (sample, expected_level) in [
+            ("panic on thread ui: boom", "error"),
+            (
+                "crash details (Windows Event Log): module=ExampleLib.dll+0x1234",
+                "error",
+            ),
+            (
+                "game exited after 6.0 s with exit code 3221226505 (0xC0000409), crash: fail fast / stack buffer overrun (__fastfail)",
+                "error",
+            ),
+            ("game exited with exit code 7 (0x00000007)", "error"),
+            ("[shell] fatal signal SIGSEGV (11) pid=123", "error"),
+            ("gap: example/call", "warn"),
+            ("  gap: example/call", "warn"),
+            (
+                "peerparty didn't answer 1 kind(s) of call this run:",
+                "warn",
+            ),
+            ("game exited; its exit code couldn't be read", "warn"),
+            (
+                "game exited after 2.5 s with exit code 0 (0x00000000), normal exit",
+                "info",
+            ),
+        ] {
+            let formatted = format_log_line("peerparty", "12:34:57", sample, true);
+            let value: serde_json::Value = serde_json::from_str(&formatted).expect("valid jsonl");
+            assert_eq!(
+                value["level"], expected_level,
+                "unexpected level for {sample:?}: {formatted}"
+            );
+            assert_eq!(value["source"], "peerparty");
+            assert_eq!(value["tid"].as_u64(), Some(tid));
+        }
     }
 }
