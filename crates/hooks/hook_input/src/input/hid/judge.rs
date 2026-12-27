@@ -314,9 +314,9 @@ fn note_read(h: usize, d: &device::Hid, r: Read, why: &str) {
         Some((_, was)) => *was = r,
         None => {
             if last.len() >= 64 {
-                last.remove(0);
+                last.pop_front();
             }
-            last.push((h, r));
+            last.push_back((h, r));
         }
     }
     drop(last);
@@ -377,9 +377,9 @@ pub(super) fn hold(h: usize, buf: *mut u8, n: u32) {
                 return;
             };
             if held.len() >= 64 {
-                held.remove(0);
+                held.pop_front();
             }
-            held.push((h, src.to_vec()));
+            held.push_back((h, src.to_vec()));
         }
     }
 }
@@ -417,9 +417,9 @@ fn standby_rest_for(h: usize) -> Option<Vec<u8>> {
         return Some(r.clone());
     }
     if cache.len() >= 64 {
-        cache.remove(0);
+        cache.pop_front();
     }
-    cache.push((h, built.clone()));
+    cache.push_back((h, built.clone()));
     Some(built)
 }
 

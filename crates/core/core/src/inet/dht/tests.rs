@@ -538,3 +538,33 @@ fn reply_skip_sort_preserves_order_and_resorts_on_dist_change() {
         vec![a3, a4, a1, a2]
     );
 }
+
+#[test]
+fn lookup_seeds_closest_cached_nodes_in_sorted_order() {
+    let target = [0u8; 20];
+    let nodes: Vec<([u8; 20], SocketAddr)> = (0..(MAX_CACHED_LOOKUP + 12) as u16)
+        .rev()
+        .map(|i| {
+            let mut id = [0u8; 20];
+            id[19] = (i & 0xff) as u8;
+            id[18] = (i >> 8) as u8;
+            (id, test_node_addr(i))
+        })
+        .collect();
+    let mut expected: Vec<([u8; 20], SocketAddr, [u8; 20])> = nodes
+        .iter()
+        .map(|&(n, a)| (std::array::from_fn(|i| n[i] ^ target[i]), a, n))
+        .collect();
+    expected.sort_by_key(|(dist, _, n)| (*dist, *n));
+    let expected_addrs: Vec<SocketAddr> = expected
+        .into_iter()
+        .take(MAX_CACHED_LOOKUP)
+        .map(|(_, a, _)| a)
+        .collect();
+
+    let mut d = Dht::new(Vec::new(), nodes);
+    d.allow_private = true;
+    d.lookup(target, None, Instant::now());
+    let actual_addrs: Vec<SocketAddr> = d.lookups[0].cands.iter().map(|c| c.addr).collect();
+    assert_eq!(actual_addrs, expected_addrs);
+}

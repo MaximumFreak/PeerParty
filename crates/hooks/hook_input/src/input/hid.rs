@@ -47,6 +47,7 @@ pub use judge::{devices_changed, hidden};
 
 use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::{Policy, arm_detour as arm, device, lock_state, module, policy, proc_addr};
@@ -164,17 +165,17 @@ struct HidState {
     /// to be its own after all: `judge`).
     gone: Mutex<Vec<usize>>,
     gone_any: AtomicBool,
-    held: Mutex<Vec<(usize, Vec<u8>)>>,
+    held: Mutex<VecDeque<(usize, Vec<u8>)>>,
     /// Neutral resting HID input reports built from `HidP_GetValueCaps` for cloaked `&IG_`
     /// standby handles, so reads never leak another player's live inputs while unseated.
-    standby_rest: Mutex<Vec<(usize, Vec<u8>)>>,
+    standby_rest: Mutex<VecDeque<(usize, Vec<u8>)>>,
     /// Overlapped reads in flight: `(overlapped, handle, buffer, is_standby)`.
     pending: Mutex<Vec<(usize, usize, usize, bool)>>,
     pending_any: AtomicBool,
     /// `ReadFileEx` reads held still in flight: `(overlapped, handle, buffer, completion)`.
     ex_pending: Mutex<Vec<(usize, usize, usize, usize)>>,
     /// What each HID handle read last (`judge`, split screen), so transitions are logged.
-    last_read: Mutex<Vec<(usize, Read)>>,
+    last_read: Mutex<VecDeque<(usize, Read)>>,
     /// Wait-free handle classification cache (`NonHid` vs `Hid`).
     handle_cache: HandleTypeCache,
     /// Lock-free seqlock cache of `judge(h)` verdicts for steady-state polling.
@@ -189,12 +190,12 @@ impl HidState {
             known_any: AtomicBool::new(false),
             gone: Mutex::new("input.hid.gone", Vec::new()),
             gone_any: AtomicBool::new(false),
-            held: Mutex::new("input.hid.held", Vec::new()),
-            standby_rest: Mutex::new("input.hid.standby_rest", Vec::new()),
+            held: Mutex::new("input.hid.held", VecDeque::new()),
+            standby_rest: Mutex::new("input.hid.standby_rest", VecDeque::new()),
             pending: Mutex::new("input.hid.pending", Vec::new()),
             pending_any: AtomicBool::new(false),
             ex_pending: Mutex::new("input.hid.ex_pending", Vec::new()),
-            last_read: Mutex::new("input.hid.last_read", Vec::new()),
+            last_read: Mutex::new("input.hid.last_read", VecDeque::new()),
             handle_cache: HandleTypeCache::new(),
             verdict_cache: VerdictCache::new(),
         }
