@@ -97,7 +97,7 @@ def normalize_path(path: str) -> str:
 
 # PR path filters matching `.github/workflows/ci.yml` behavior.
 NON_CODE_RE = re.compile(
-    r"^(docs/|fuzz/|\.githooks/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|"
+    r"^(docs/|fuzz/|\.githooks/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|CODEOWNERS$|dependabot\.yml$|ci/|"
     r"workflows/(nightly|release|auto-merge|ci-image|miri|fuzz|sanitizers|bench)\.yml$)|"
     r"(?:deny|rustfmt)\.toml$|"
     r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$|"
@@ -138,7 +138,7 @@ def compute_ci_plan(
             elif f == "tools/dll-search-check.ps1":
                 win_dll_check = True
                 continue
-            elif f.startswith("crates/core/core/tests/") or f.startswith("core/tests/"):
+            elif f.startswith("crates/core/core/tests/"):
                 core_tests_only = True
             elif f.startswith("docs/examples/patterns/"):
                 # hook_rt unit tests include_str! docs/examples/patterns/*.json.
