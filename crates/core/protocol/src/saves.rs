@@ -105,10 +105,9 @@ pub fn game_id(key: &str) -> String {
     if out.is_empty() {
         out.push_str("game");
     }
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     out.push('-');
     for shift in (0..32).step_by(4).rev() {
-        out.push(HEX[((h >> shift) & 0xf) as usize] as char);
+        out.push(crate::HEX_LOWER[((h >> shift) & 0xf) as usize] as char);
     }
     out
 }

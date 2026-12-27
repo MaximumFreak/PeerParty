@@ -34,13 +34,7 @@ const MAPPING_PREFIX: &str = r"Local\";
 
 /// Random bytes as a token (the caller has the random source).
 pub fn token_from_bytes(random: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(random.len() * 2);
-    for &b in random {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+    crate::encode_hex(random, crate::HEX_LOWER)
 }
 
 /// Whether a token is one PeerParty would make: hex digits, long enough to guess never.

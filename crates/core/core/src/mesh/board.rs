@@ -175,14 +175,9 @@ pub(super) fn directed_broadcast(addr: [u8; 4], mask: [u8; 4]) -> Option<Ipv4Add
 }
 
 fn format_heard(heard: &[(PeerId, IpAddr, u16)]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(heard.len() * 54);
     for (id, ip, port) in heard {
-        for &byte in &id.0 {
-            text.push(HEX[(byte >> 4) as usize] as char);
-            text.push(HEX[(byte & 0x0f) as usize] as char);
-        }
-        let _ = writeln!(text, " {ip} {port}");
+        let _ = writeln!(text, "{} {ip} {port}", id.hex());
     }
     text
 }

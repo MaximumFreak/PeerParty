@@ -134,24 +134,14 @@ pub fn game_registry_key(subkey: &str) -> Option<&str> {
     (!SHARED_VENDORS.contains(&vendor.to_ascii_lowercase().as_str())).then_some(rest)
 }
 
-const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
-
-fn encode_hex(bytes: &[u8], lut: &[u8; 16]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        s.push(lut[(b >> 4) as usize] as char);
-        s.push(lut[(b & 0x0f) as usize] as char);
-    }
-    s
-}
 
 /// The tokens one player's ids appear as in save paths, from its 16-byte peer id and its
 /// Steam id: the peer id's hex, the PlayFab entity id the hook gives it, the SteamID in
 /// decimal, 16-digit hex and unpadded hex, its account id, and its synthetic GFWL XUID.
 pub fn id_tokens(peer: &[u8; 16], steam: u64) -> Vec<String> {
-    let hex = encode_hex(peer, HEX_LOWER);
-    let entity = encode_hex(&peer[..8], HEX_UPPER);
+    let hex = crate::encode_hex(peer, crate::HEX_LOWER);
+    let entity = crate::encode_hex(&peer[..8], HEX_UPPER);
     let xuid = lan_gfwl_xuid(peer);
     // Keep positional slots fixed (do not dedup): callers zip two players' token lists
     // element-by-element for `remap_name`, so collapsing adjacent duplicates in one

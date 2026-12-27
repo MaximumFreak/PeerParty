@@ -284,33 +284,22 @@ pub fn normalize_fingerprint(s: &str) -> Option<String> {
     ))
 }
 
-#[cfg(unix)]
 fn write_private_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
-    if let Err(e) = f.write_all(data) {
-        drop(f);
-        let _ = std::fs::remove_file(path);
-        return Err(e);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_private_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
+    let mut f = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
     if let Err(e) = f.write_all(data) {
         drop(f);
         let _ = std::fs::remove_file(path);
