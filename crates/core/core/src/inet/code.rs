@@ -246,7 +246,7 @@ mod tests {
         };
         let s = c.to_string();
         let mut misses = 0;
-        // Change each data character in turn: the check catches nearly all of them.
+        // Change each data character in turn: the check catches every single-character typo.
         for i in 4..s.len() - 3 {
             let b = s.as_bytes()[i];
             if b == b'-' {
