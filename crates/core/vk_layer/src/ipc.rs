@@ -20,6 +20,11 @@ const MAX_SEND_FDS: usize = 8;
 const MAX_PENDING_FDS: usize = 16;
 const MAX_RECV_BUF: usize = 4096;
 
+pub(crate) enum DmabufEvent {
+    Release(DmabufRelease),
+    SurfaceReject(DmabufSurfaceReject),
+}
+
 fn send_raw_nonblocking(fd: RawFd, buf: &[u8], fds: &[RawFd]) -> io::Result<usize> {
     // 128 bytes of 8-byte-aligned ancillary storage covers up to MAX_SEND_FDS (8) fds.
     let mut cmsg_buf = [0u64; 16];
@@ -208,7 +213,10 @@ impl DmabufClient {
     fn recv_into_pending(&mut self) -> io::Result<()> {
         let mut releases = Vec::new();
         let mut rejects = Vec::new();
-        let res = self.recv_socket_messages(|r| releases.push(r), |j| rejects.push(j));
+        let res = self.recv_socket_messages(|ev| match ev {
+            DmabufEvent::Release(r) => releases.push(r),
+            DmabufEvent::SurfaceReject(j) => rejects.push(j),
+        });
         if res.is_ok() {
             self.pending_releases.extend(releases);
             self.pending_rejects.extend(rejects);
@@ -342,11 +350,12 @@ impl DmabufClient {
     }
 
     /// Drains any pending host replies (`Release`, `HostCaps`, `SurfaceReject`) without
-    /// blocking. Returns `Err` and marks the client dead on EOF or fatal socket errors.
-    pub(crate) fn try_recv_messages(
+    /// blocking, delivering events through a single callback so callers can mutably borrow
+    /// shared state without intermediate buffering. Returns `Err` and marks the client dead
+    /// on EOF or fatal socket errors.
+    pub(crate) fn try_recv_events(
         &mut self,
-        mut on_release: impl FnMut(DmabufRelease),
-        mut on_reject: impl FnMut(DmabufSurfaceReject),
+        mut on_event: impl FnMut(DmabufEvent),
     ) -> io::Result<()> {
         if self.is_dead() {
             return Err(io::Error::new(
@@ -355,12 +364,25 @@ impl DmabufClient {
             ));
         }
         while let Some(rel) = self.pending_releases.pop_front() {
-            on_release(rel);
+            on_event(DmabufEvent::Release(rel));
         }
         while let Some(rej) = self.pending_rejects.pop_front() {
-            on_reject(rej);
+            on_event(DmabufEvent::SurfaceReject(rej));
         }
-        self.recv_socket_messages(on_release, on_reject)
+        self.recv_socket_messages(on_event)
+    }
+
+    /// Drains any pending host replies (`Release`, `HostCaps`, `SurfaceReject`) without
+    /// blocking. Returns `Err` and marks the client dead on EOF or fatal socket errors.
+    pub(crate) fn try_recv_messages(
+        &mut self,
+        mut on_release: impl FnMut(DmabufRelease),
+        mut on_reject: impl FnMut(DmabufSurfaceReject),
+    ) -> io::Result<()> {
+        self.try_recv_events(|ev| match ev {
+            DmabufEvent::Release(rel) => on_release(rel),
+            DmabufEvent::SurfaceReject(rej) => on_reject(rej),
+        })
     }
 
     fn mark_dead(&mut self) {
@@ -370,11 +392,7 @@ impl DmabufClient {
         self.pending_rejects.clear();
     }
 
-    fn recv_socket_messages(
-        &mut self,
-        mut on_release: impl FnMut(DmabufRelease),
-        mut on_reject: impl FnMut(DmabufSurfaceReject),
-    ) -> io::Result<()> {
+    fn recv_socket_messages(&mut self, mut on_event: impl FnMut(DmabufEvent)) -> io::Result<()> {
         if self.is_dead() {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
@@ -490,9 +508,11 @@ impl DmabufClient {
                     break;
                 }
                 match DmabufMsg::decode(&self.recv_buf[consumed + 4..consumed + 4 + len]) {
-                    Some(DmabufMsg::Release(rel)) => on_release(rel),
+                    Some(DmabufMsg::Release(rel)) => on_event(DmabufEvent::Release(rel)),
                     Some(DmabufMsg::HostCaps(caps)) => self.state = ClientState::Ready(caps),
-                    Some(DmabufMsg::SurfaceReject(rej)) => on_reject(rej),
+                    Some(DmabufMsg::SurfaceReject(rej)) => {
+                        on_event(DmabufEvent::SurfaceReject(rej))
+                    }
                     Some(DmabufMsg::PaceRing) => {
                         let Some(ring_fd) = self.pending_fds.pop_front() else {
                             self.recv_buf.clear();
