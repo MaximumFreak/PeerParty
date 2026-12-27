@@ -392,11 +392,12 @@ pub(super) fn collect_matchmaker_candidates(
 ) -> Vec<(PeerId, String)> {
     let mut candidates: Vec<(PeerId, String)> = Vec::new();
     candidates.push((me, ticket_lobby_id.to_owned()));
-    let mut seen: Option<HashSet<PeerId>> = (found.len() > SMALL_CANDIDATE_DEDUP_LIMIT).then(|| {
-        let mut set = HashSet::with_capacity(found.len() + 1);
-        set.insert(me);
-        set
-    });
+    let mut seen: Option<HashSet<PeerId>> =
+        (found.len() > SMALL_CANDIDATE_DEDUP_LIMIT).then(|| {
+            let mut set = HashSet::with_capacity(found.len() + 1);
+            set.insert(me);
+            set
+        });
     for lob in found {
         if lob.namespace != MM_NS {
             continue;
