@@ -483,3 +483,31 @@ pub(super) fn join21(peer_mode: u8, game_mode: u8) -> Vec<u8> {
         },
     ))
 }
+
+#[test]
+fn hex_head_and_push_hex_spaced_match_legacy_format() {
+    let legacy = |b: &[u8], limit: usize| {
+        let hex: Vec<String> = b.iter().take(limit).map(|x| format!("{x:02x}")).collect();
+        format!(
+            "{} bytes {}{}",
+            b.len(),
+            hex.join(" "),
+            if b.len() > limit { " ..." } else { "" }
+        )
+    };
+    let all: Vec<u8> = (0u8..=255).collect();
+    for limit in [0, 1, 64, 160] {
+        for slice in [
+            &[][..],
+            &[0x0a][..],
+            &[0x00, 0x0f, 0x10, 0xff][..],
+            &all[..all.len().min(limit)],
+            &all[..],
+        ] {
+            assert_eq!(hex_head(slice, limit), legacy(slice, limit));
+        }
+    }
+    let mut buf = String::from("prefix: ");
+    push_hex_spaced(&mut buf, &all[..3], 64);
+    assert_eq!(buf, "prefix: 00 01 02");
+}

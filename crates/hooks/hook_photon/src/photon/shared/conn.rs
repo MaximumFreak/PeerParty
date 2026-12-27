@@ -232,14 +232,19 @@ impl RoomCore {
         self.unknown_packets = self.unknown_packets.saturating_add(1);
         let n = self.unknown_packets;
         if n <= 8 || n.is_power_of_two() {
+            use std::fmt::Write as _;
             let kind = data.first().copied().unwrap_or(0);
-            let hex: Vec<String> = data.iter().take(64).map(|x| format!("{x:02x}")).collect();
-            log.push(format!(
-                "gap: photon {label} packet from actor {actor} ({why}: type {kind:#04x}/{kind}, {} bytes; #{n}): {}{}",
+            let take = data.len().min(64);
+            let hex_len = if take == 0 { 0 } else { take * 3 - 1 };
+            let dots_len = if data.len() > 64 { 4 } else { 0 };
+            let mut line = String::with_capacity(hex_len + dots_len + 128);
+            let _ = write!(
+                line,
+                "gap: photon {label} packet from actor {actor} ({why}: type {kind:#04x}/{kind}, {} bytes; #{n}): ",
                 data.len(),
-                hex.join(" "),
-                if data.len() > 64 { " ..." } else { "" }
-            ));
+            );
+            crate::photon::fusion::push_hex_spaced(&mut line, data, 64);
+            log.push(line);
         }
     }
 
