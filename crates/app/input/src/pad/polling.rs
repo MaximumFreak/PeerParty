@@ -72,8 +72,7 @@ impl Pads {
         #[cfg(windows)]
         self.correlate_xinput_hid();
         {
-            let hid = self.hid.clone();
-            let mut hid = hid.lock();
+            let mut hid = self.hid.lock();
             hid.retain(|h| h.alive.load(Ordering::Acquire));
             #[cfg(target_os = "linux")]
             if let Some(ref last_path) = self.hid_last_active
@@ -138,6 +137,11 @@ impl Pads {
         }
         self.wgi_stick
             .retain(|id, _| self.wgi_snap.iter().any(|w| w.id == *id));
+        self.wgi_names.retain(|(id, vid, pid, idx), _| {
+            self.wgi_snap
+                .get(*idx)
+                .is_some_and(|w| w.id == *id && w.vid == *vid && w.pid == *pid)
+        });
         for (idx, w) in self.wgi_snap.iter().enumerate() {
             let pinned = self.pins.contains(&Some(DevicePin::Wgi(w.id)));
             let seated = self
@@ -150,11 +154,17 @@ impl Pads {
             let entry = self.wgi_stick.entry(w.id).or_insert(0);
             *entry = w.state.stick(*entry);
             let dir = *entry;
-            let name: Arc<str> = Arc::from(if w.vid != 0 || w.pid != 0 {
-                format!("WGI {:04x}:{:04x} #{}", w.vid, w.pid, idx + 1)
-            } else {
-                format!("WGI gamepad #{}", idx + 1)
-            });
+            let name = Arc::clone(
+                self.wgi_names
+                    .entry((w.id, w.vid, w.pid, idx))
+                    .or_insert_with(|| {
+                        Arc::from(if w.vid != 0 || w.pid != 0 {
+                            format!("WGI {:04x}:{:04x} #{}", w.vid, w.pid, idx + 1)
+                        } else {
+                            format!("WGI gamepad #{}", idx + 1)
+                        })
+                    }),
+            );
             live.push(Live {
                 id: Seat::Wgi(w.id),
                 pin: DevicePin::Wgi(w.id),
@@ -399,15 +409,24 @@ impl Pads {
             let locked_elsewhere = |key: u64| {
                 (0..4).any(|j| j != i && self.x_hid_locked[j] && self.x_hid_keys[j] == key)
             };
-            let matching: Vec<&(u16, u16, Option<u8>, u64, State)> = if ids != (0, 0) {
-                snap.iter()
-                    .filter(|(v, p, _, k, _)| (*v, *p) == ids && !claimed(*k))
-                    .collect()
-            } else {
-                snap.iter().filter(|(_, _, _, k, _)| !claimed(*k)).collect()
-            };
-            let picked = match matching.as_slice() {
-                [only] => {
+            let mut first = None;
+            let mut by_idx = None;
+            let mut count = 0usize;
+            for m in &snap {
+                let ok = !claimed(m.3) && (ids == (0, 0) || (m.0, m.1) == ids);
+                if !ok {
+                    continue;
+                }
+                count += 1;
+                if first.is_none() {
+                    first = Some(m);
+                }
+                if by_idx.is_none() && m.2 == Some(i as u8) {
+                    by_idx = Some(m);
+                }
+            }
+            let picked = match (count, first) {
+                (1, Some(only)) => {
                     let all_other_same_ids_locked = ids != (0, 0)
                         && snap
                             .iter()
@@ -419,13 +438,15 @@ impl Pads {
                             && !self.x_hid_locked[j]
                             && self.x_ids[j] == Some(ids)
                     });
-                    Some((*only, all_other_same_ids_locked && !other_unlocked_same_ids))
+                    Some((only, all_other_same_ids_locked && !other_unlocked_same_ids))
                 }
-                many if !many.is_empty() => many
-                    .iter()
-                    .find(|(_, _, ig_idx, _, _)| *ig_idx == Some(i as u8))
-                    .or_else(|| many.first())
-                    .map(|m| (*m, false)),
+                (n, Some(first)) if n > 1 => Some((
+                    match by_idx {
+                        Some(m) => m,
+                        None => first,
+                    },
+                    false,
+                )),
                 _ => None,
             };
             if let Some((m, locked)) = picked {
@@ -760,12 +781,15 @@ impl Pads {
         let mut rt = false;
         let mut rx = 0.0f32;
         let mut ry = 0.0f32;
+        let mut best_sq = 0.0f32;
         let mut any = false;
         let mut merge = |s: State| {
             any = true;
             lt |= s.lt > 0.5;
             rt |= s.rt > 0.5;
-            if s.rx.hypot(s.ry) > rx.hypot(ry) {
+            let sq = s.rx * s.rx + s.ry * s.ry;
+            if sq > best_sq {
+                best_sq = sq;
                 rx = s.rx;
                 ry = s.ry;
             }
@@ -788,7 +812,7 @@ impl Pads {
         for w in &self.wgi_snap {
             merge(w.state);
         }
-        if rx.hypot(ry) < 0.22 {
+        if best_sq < 0.22 * 0.22 {
             (rx, ry) = (0.0, 0.0);
         }
         (lt, rt, rx, ry, any)
@@ -893,9 +917,20 @@ impl Pads {
 /// A key two readings share names neither: the game's hook couldn't tell which device
 /// is whose, so both are left to the virtual pad.
 pub(super) fn unique_keys(readings: &mut [Option<Reading>]) {
-    let keys: Vec<u64> = readings.iter().flatten().map(|r| r.hid_key).collect();
-    for r in readings.iter_mut().flatten() {
-        if r.hid_key != 0 && keys.iter().filter(|k| **k == r.hid_key).count() > 1 {
+    for i in 0..readings.len() {
+        let Some(key) = readings[i].as_ref().map(|r| r.hid_key).filter(|&k| k != 0) else {
+            continue;
+        };
+        let mut dup = false;
+        for slot in &mut readings[i + 1..] {
+            if let Some(r) = slot.as_mut()
+                && r.hid_key == key
+            {
+                r.hid_key = 0;
+                dup = true;
+            }
+        }
+        if dup && let Some(r) = readings[i].as_mut() {
             r.hid_key = 0;
         }
     }

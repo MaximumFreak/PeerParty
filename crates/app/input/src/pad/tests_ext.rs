@@ -496,3 +496,46 @@ fn correlate_xinput_hid_keeps_identical_pads_tentative_and_swaps_cleanly() {
     let keys: Vec<u64> = out.iter().map(|r| r.as_ref().unwrap().hid_key).collect();
     assert_eq!(keys, vec![0x1111, 0xbbbb, 0x2222, 0xaaaa]);
 }
+
+#[test]
+fn unique_keys_clears_all_duplicates_in_place() {
+    let reading = |hid_key: u64| {
+        Some(Reading {
+            name: String::new(),
+            style: Style::Xbox,
+            kind: DeviceKind::Gamepad,
+            state: State::default(),
+            xinput: None,
+            hid_key,
+            wgi_id: 0,
+            claim_press: false,
+        })
+    };
+    let mut out = vec![
+        reading(0x11),
+        None,
+        reading(0),
+        reading(0x22),
+        reading(0x11),
+        reading(0x33),
+        reading(0x22),
+        reading(0x22),
+        reading(0),
+    ];
+    polling::unique_keys(&mut out);
+    let keys: Vec<Option<u64>> = out.iter().map(|r| r.as_ref().map(|r| r.hid_key)).collect();
+    assert_eq!(
+        keys,
+        vec![
+            Some(0),
+            None,
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0x33),
+            Some(0),
+            Some(0),
+            Some(0),
+        ]
+    );
+}

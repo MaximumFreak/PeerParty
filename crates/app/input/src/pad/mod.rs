@@ -361,6 +361,7 @@ pub struct Pads {
     wgi: WgiPads,
     wgi_snap: Vec<WgiPad>,
     wgi_stick: HashMap<u64, u32>,
+    wgi_names: HashMap<(u64, u16, u16, usize), Arc<str>>,
     hid: Arc<Mutex<Vec<Hid>>>,
     #[cfg(target_os = "linux")]
     hid_last_active: Option<String>,
@@ -494,6 +495,7 @@ impl Pads {
             wgi: WgiPads::start(),
             wgi_snap: Vec::new(),
             wgi_stick: HashMap::new(),
+            wgi_names: HashMap::new(),
             hid: Arc::new(Mutex::new(Vec::new())),
             #[cfg(target_os = "linux")]
             hid_last_active: None,
