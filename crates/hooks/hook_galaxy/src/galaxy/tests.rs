@@ -738,3 +738,61 @@ fn get_lobby_message_returns_length_for_null_or_zero_buffer() {
     // Clean up test entry.
     crate::galaxy::lock_sdk(&S, "galaxy.s").messages = Default::default();
 }
+
+#[test]
+fn presence_direct_matches_full_list_for_local_hit_miss_and_empty() {
+    let _guard = QUEUE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let saved_rich = {
+        let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+        let prev = std::mem::take(&mut st.rich);
+        st.rich.insert("status".into(), "in_match".into());
+        st.rich.insert("".into(), "empty_key_val".into());
+        prev
+    };
+
+    for key in ["status", "missing", ""] {
+        let expected = presence_of(0)
+            .into_iter()
+            .find(|(pk, _)| pk == key)
+            .map(|(_, v)| v);
+        assert_eq!(presence_value_of(0, key), expected);
+    }
+    assert_eq!(presence_count_of(0), presence_of(0).len());
+    assert_eq!(presence_count_of(0), 2);
+
+    crate::galaxy::lock_sdk(&S, "galaxy.s").rich = saved_rich;
+}
+
+#[test]
+fn user_data_direct_matches_local_and_remote_behavior() {
+    let _guard = QUEUE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let saved_data = {
+        let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+        let prev = std::mem::take(&mut st.user_data);
+        st.user_data.insert("slot".into(), "alpha".into());
+        st.user_data.insert("".into(), "empty_key_val".into());
+        prev
+    };
+
+    assert_eq!(
+        user::user_data_value_of(0, "slot").as_deref(),
+        Some("alpha")
+    );
+    assert_eq!(user::user_data_value_of(0, "missing"), None);
+    assert_eq!(
+        user::user_data_value_of(0, "").as_deref(),
+        Some("empty_key_val")
+    );
+    assert_eq!(user::user_data_count_of(0), 2);
+
+    // Non-local user ID returns None / 0 without touching local map.
+    let remote = my_id().wrapping_add(1).max(1);
+    assert_eq!(user::user_data_value_of(remote, "slot"), None);
+    assert_eq!(user::user_data_count_of(remote), 0);
+
+    crate::galaxy::lock_sdk(&S, "galaxy.s").user_data = saved_data;
+}

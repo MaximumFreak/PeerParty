@@ -867,6 +867,34 @@ fn presence_of(id: u64) -> Vec<(String, String)> {
         .collect()
 }
 
+fn presence_value_of(id: u64, key: &str) -> Option<String> {
+    if id == 0 || id == my_id() {
+        return crate::galaxy::lock_sdk(&S, "galaxy.s")
+            .rich
+            .get(key)
+            .cloned();
+    }
+    let (Some(lan), Some(p)) = (lan(), peer_of(id)) else {
+        return None;
+    };
+    lan.presence(p)
+        .into_iter()
+        .find_map(|(k, v)| (k.strip_prefix(KEY_RP) == Some(key)).then_some(v))
+}
+
+fn presence_count_of(id: u64) -> usize {
+    if id == 0 || id == my_id() {
+        return crate::galaxy::lock_sdk(&S, "galaxy.s").rich.len();
+    }
+    let (Some(lan), Some(p)) = (lan(), peer_of(id)) else {
+        return 0;
+    };
+    lan.presence(p)
+        .into_iter()
+        .filter(|(k, _)| k.starts_with(KEY_RP))
+        .count()
+}
+
 pub(crate) use crate::sys::lock_order::lock_sdk;
 
 /// Our rich presence "connect": where a friend joining us should go.
