@@ -44,7 +44,6 @@ pub fn cert_names() -> Vec<&'static str> {
         "*.prod.coherence.io",
         "*.dev.coherence.io",
         "*.staging.coherence.io",
-        "api.prod.coherence.io",
     ];
     for host in config::custom_hosts() {
         if !names.contains(&host.as_str()) {

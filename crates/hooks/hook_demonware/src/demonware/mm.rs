@@ -84,12 +84,16 @@ impl Session {
     /// Decodes a dot-separated hex session descriptor string.
     pub fn decode(text: &str) -> Option<Session> {
         let mut parts = text.split('.');
-        let mut next = || unhex(parts.next()?);
+        let mut next = || crate::util::encoding::unhex(parts.next()?);
         let id = next()?.try_into().ok()?;
         let addr = next()?;
         let head = next()?;
         let game = next()?;
-        if parts.next().is_some() || head.len() != 10 {
+        if parts.next().is_some()
+            || head.len() != 10
+            || addr.len() > MAX_ADDR_LEN
+            || game.len() > MAX_GAME_LEN
+        {
             return None;
         }
         Some(Session {
@@ -101,9 +105,11 @@ impl Session {
     }
 }
 
-pub(super) fn unhex(s: &str) -> Option<Vec<u8>> {
-    crate::util::encoding::unhex(s)
-}
+/// Maximum sessions tracked per instance.
+const MAX_SESSIONS: usize = 64;
+/// Maximum byte lengths for session descriptor fields.
+const MAX_ADDR_LEN: usize = 128;
+const MAX_GAME_LEN: usize = 512;
 
 /// Per-instance matchmaking session registry.
 pub(crate) struct MmState {
@@ -190,13 +196,29 @@ impl MmState {
                     );
                     return Some(Vec::new());
                 };
+                if s.addr.len() > MAX_ADDR_LEN || s.head.len() != 10 || s.game.len() > MAX_GAME_LEN
+                {
+                    log!(
+                        "demonware mm: session {} rejected (field too large)",
+                        hex(&id)
+                    );
+                    return Some(Vec::new());
+                }
                 log!(
                     "demonware mm: session {} created (host address {}, players {:x?})",
                     hex(&id),
                     hex(&s.addr),
                     s.ids()
                 );
-                lock_sdk(&self.mine, "demonware.mm.mine").insert(id, s);
+                {
+                    let mut mine = lock_sdk(&self.mine, "demonware.mm.mine");
+                    if mine.len() >= MAX_SESSIONS
+                        && let Some(oldest) = mine.keys().next().copied()
+                    {
+                        mine.remove(&oldest);
+                    }
+                    mine.insert(id, s);
+                }
                 self.publish(title);
                 let mut out = Vec::new();
                 blob(&mut out, &id);
@@ -211,6 +233,9 @@ impl MmState {
                 let mut mine = lock_sdk(&self.mine, "demonware.mm.mine");
                 if let std::collections::btree_map::Entry::Occupied(mut e) = mine.entry(id)
                     && let Some(s) = Session::from_info(id, r.rest())
+                    && s.addr.len() <= MAX_ADDR_LEN
+                    && s.head.len() == 10
+                    && s.game.len() <= MAX_GAME_LEN
                 {
                     e.insert(s);
                     drop(mine);
@@ -369,6 +394,7 @@ mod tests {
 
     #[test]
     fn unhex_decodes_valid_hex_and_rejects_invalid_inputs() {
+        use crate::util::encoding::unhex;
         let hex64 = "000102030405060708090a0B0c0D0e0F101112131415161718191a1B1c1D1e1F";
         let expected: Vec<u8> = (0u8..32).collect();
         assert_eq!(unhex(hex64), Some(expected));

@@ -510,6 +510,13 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
         ("POST", ["lobbies", id, "players"]) => join_lobby_internal(id, &parsed),
         ("DELETE", ["lobbies", id, "players", target_pid]) => handle_remove_player(id, target_pid),
         ("PATCH", ["lobbies", id, "players", target_pid, "attrs"]) => {
+            let (local_pid, _) = local_identity();
+            if *target_pid != local_pid {
+                return (
+                    403,
+                    error_json("ERR_FORBIDDEN", "cannot modify another player's attrs"),
+                );
+            }
             let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
             let Some(lobby) = st.lobbies.get_mut(*id) else {
                 return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
@@ -538,10 +545,17 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
             (200, "{}".to_string())
         }
         ("PATCH", ["lobbies", id, "attrs"]) => {
+            let (local_pid, _) = local_identity();
             let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
             let Some(lobby) = st.lobbies.get_mut(*id) else {
                 return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
             };
+            if lobby.owner_id != local_pid {
+                return (
+                    403,
+                    error_json("ERR_FORBIDDEN", "only lobby owner can modify lobby attrs"),
+                );
+            }
             apply_attr_patch(&mut lobby.attributes, parsed.get("attributes").as_arr());
             let push = Json::obj(vec![
                 ("lobby_id", Json::str(&lobby.id)),

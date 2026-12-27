@@ -25,7 +25,7 @@ use peerparty_base::sync::traced::Mutex;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::log;
 
@@ -275,10 +275,7 @@ fn dispatch(service: u8, task: u8, args: &[u8]) -> Dispatch {
         }
         // bdTitleUtilities getServerTime: a bdTimeStamp.
         (12, 6) => {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs() as u32)
-                .unwrap_or(0);
+            let now = crate::util::time::unix_u64() as u32;
             let mut r = Vec::new();
             typed::u32(&mut r, now);
             Dispatch::Results {
@@ -368,7 +365,7 @@ pub fn serve(mut conn: TcpStream) {
 /// Reads what the client sends before it stops to wait (its header has no length).
 fn read_burst(conn: &mut TcpStream) -> io::Result<Vec<u8>> {
     let mut buf = [0u8; 4096];
-    conn.set_read_timeout(None)?;
+    conn.set_read_timeout(Some(Duration::from_secs(30)))?;
     let n = conn.read(&mut buf)?;
     if n == 0 {
         return Err(io::ErrorKind::UnexpectedEof.into());
@@ -396,7 +393,7 @@ fn read_burst(conn: &mut TcpStream) -> io::Result<Vec<u8>> {
             ));
         }
     }
-    conn.set_read_timeout(None)?;
+    conn.set_read_timeout(Some(Duration::from_secs(60)))?;
     Ok(out)
 }
 

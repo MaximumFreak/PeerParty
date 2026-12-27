@@ -51,12 +51,8 @@ fn matches_bethesda_hosts_and_san_coverage() {
     assert!(!is_notification_ws_host("api.bethesda.net"));
 
     let sans = cert_names();
+    assert!(sans.contains(&"bethesda.net"));
     assert!(sans.contains(&"*.bethesda.net"));
-    assert!(sans.contains(&"api.bethesda.net"));
-    assert!(sans.contains(&"cert-api.bethesda.net"));
-    assert!(sans.contains(&"titlestorage.bethesda.net"));
-    assert!(sans.contains(&"prod-notification-websocket.bethesda.net"));
-    assert!(sans.contains(&"cert-notification-websocket.bethesda.net"));
 }
 
 #[test]

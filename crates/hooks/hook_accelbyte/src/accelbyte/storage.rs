@@ -244,20 +244,40 @@ pub fn handle_player_record(
     is_public: bool,
     req: &Request,
 ) -> (u16, String) {
+    if ns.is_empty() || ns.len() > MAX_KEY_LEN {
+        return bad_request("invalid namespace");
+    }
+    if user_id.is_empty() || user_id.len() > MAX_KEY_LEN {
+        return bad_request("invalid user id");
+    }
     note_namespace(ns);
     if key.is_empty() || key.len() > MAX_KEY_LEN {
         return bad_request("invalid record key");
     }
+    let me_id = local_identity().0;
     let scope_uid = if user_id == "me" {
-        local_identity().0
+        me_id.clone()
     } else {
         user_id.to_string()
     };
+    if matches!(req.method.as_str(), "POST" | "PUT" | "DELETE") && scope_uid != me_id {
+        return (
+            403,
+            Json::obj(vec![
+                ("errorCode", Json::int(20013)),
+                ("errorMessage", Json::str("forbidden")),
+            ])
+            .to_string(),
+        );
+    }
     handle_record_inner(ns, &scope_uid, key, is_public, req)
 }
 
 /// Handles CloudSave game record operations (`GET/POST/PUT/DELETE`).
 pub fn handle_game_record(ns: &str, key: &str, req: &Request) -> (u16, String) {
+    if ns.is_empty() || ns.len() > MAX_KEY_LEN {
+        return bad_request("invalid namespace");
+    }
     note_namespace(ns);
     if key.is_empty() || key.len() > MAX_KEY_LEN {
         return bad_request("invalid record key");
@@ -281,8 +301,8 @@ fn handle_record_inner(
                 st.records.get(&map_key).cloned()
             };
             match found {
-                Some(r) => (200, record_to_json(&r).to_string()),
-                None => not_found("record not found"),
+                Some(r) if !is_public || r.is_public => (200, record_to_json(&r).to_string()),
+                _ => not_found("record not found"),
             }
         }
         "POST" | "PUT" => {
@@ -440,7 +460,18 @@ pub fn list_player_records(ns: &str, user_id: &str, public_only: bool) -> (u16, 
 }
 
 /// `POST /cloudsave/v1/namespaces/{ns}/users/me/records/bulk` or `.../public/bulk`.
-pub fn bulk_player_records(ns: &str, user_id: &str, req: &Request) -> (u16, String) {
+pub fn bulk_player_records(
+    ns: &str,
+    user_id: &str,
+    public_only: bool,
+    req: &Request,
+) -> (u16, String) {
+    if ns.is_empty() || ns.len() > MAX_KEY_LEN {
+        return bad_request("invalid namespace");
+    }
+    if user_id.is_empty() || user_id.len() > MAX_KEY_LEN {
+        return bad_request("invalid user id");
+    }
     note_namespace(ns);
     let scope_uid = if user_id == "me" {
         local_identity().0
@@ -468,7 +499,9 @@ pub fn bulk_player_records(ns: &str, user_id: &str, req: &Request) -> (u16, Stri
         for k in &keys {
             key.2.clear();
             key.2.push_str(k);
-            if let Some(rec) = st.records.get(&key) {
+            if let Some(rec) = st.records.get(&key)
+                && (!public_only || rec.is_public)
+            {
                 out.push(record_to_json(rec));
             }
         }
@@ -569,11 +602,11 @@ mod tests {
     fn cloudsave_put_get_list_delete_round_trip() {
         let put_req = Request {
             method: "PUT".into(),
-            path: "/cloudsave/v1/namespaces/testns/users/u1/records/profile".into(),
+            path: "/cloudsave/v1/namespaces/testns/users/me/records/profile".into(),
             headers: vec![],
             body: br#"{"level":12,"class":"ranger"}"#.to_vec(),
         };
-        let (code, body) = handle_player_record("testns", "u1", "profile", false, &put_req);
+        let (code, body) = handle_player_record("testns", "me", "profile", false, &put_req);
         assert_eq!(code, 200);
         let j = Json::parse(&body).unwrap();
         assert_eq!(j.get_str("key"), Some("profile"));
@@ -585,21 +618,21 @@ mod tests {
             headers: vec![],
             body: vec![],
         };
-        let (code, body) = handle_player_record("testns", "u1", "profile", false, &get_req);
+        let (code, body) = handle_player_record("testns", "me", "profile", false, &get_req);
         assert_eq!(code, 200);
         assert_eq!(
             Json::parse(&body).unwrap().get("value").get_str("class"),
             Some("ranger")
         );
 
-        let (code, list_body) = list_player_records("testns", "u1", false);
+        let (code, list_body) = list_player_records("testns", "me", false);
         assert_eq!(code, 200);
         assert_eq!(
             Json::parse(&list_body).unwrap().get("data").as_arr().len(),
             1
         );
         // Public-only listing must not expose private records.
-        let (code, pub_body) = list_player_records("testns", "u1", true);
+        let (code, pub_body) = list_player_records("testns", "me", true);
         assert_eq!(code, 200);
         assert_eq!(
             Json::parse(&pub_body).unwrap().get("data").as_arr().len(),
@@ -612,9 +645,9 @@ mod tests {
             headers: vec![],
             body: vec![],
         };
-        let (code, _) = handle_player_record("testns", "u1", "profile", false, &del_req);
+        let (code, _) = handle_player_record("testns", "me", "profile", false, &del_req);
         assert_eq!(code, 204);
-        let (code, _) = handle_player_record("testns", "u1", "profile", false, &get_req);
+        let (code, _) = handle_player_record("testns", "me", "profile", false, &get_req);
         assert_eq!(code, 404);
     }
 

@@ -47,7 +47,7 @@ struct ScoreEntry {
     updated_at: i64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct StorageState {
     loaded: bool,
     entities: HashMap<String, StoredEntity>,
@@ -276,9 +276,11 @@ pub fn handle_message(service: &str, operation: &str, data: &Json) -> Json {
 
 fn handle_entity(op: &str, data: &Json, global: bool) -> Json {
     let mut snapshot = None;
+    let prev_state;
     let resp = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
         ensure_loaded(&mut st);
+        prev_state = st.clone();
         let map = if global {
             &mut st.global_entities
         } else {
@@ -517,6 +519,7 @@ fn handle_entity(op: &str, data: &Json, global: bool) -> Json {
     if let Some(s) = snapshot
         && let Err(e) = persist_snapshot(s)
     {
+        *lock_ordered(state(), LockLevel::SdkState, "braincloud.storage") = prev_state;
         return err_response(500, REASON_BAD_REQUEST, &e);
     }
     resp
@@ -525,9 +528,11 @@ fn handle_entity(op: &str, data: &Json, global: bool) -> Json {
 fn handle_leaderboard(op: &str, data: &Json) -> Json {
     let pname = local_player_name();
     let mut snapshot = None;
+    let prev_state;
     let resp = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
         ensure_loaded(&mut st);
+        prev_state = st.clone();
 
         match op {
             "POST_SCORE_TO_LEADERBOARD"
@@ -658,6 +663,7 @@ fn handle_leaderboard(op: &str, data: &Json) -> Json {
     if let Some(s) = snapshot
         && let Err(e) = persist_snapshot(s)
     {
+        *lock_ordered(state(), LockLevel::SdkState, "braincloud.storage") = prev_state;
         return err_response(500, REASON_BAD_REQUEST, &e);
     }
     resp
@@ -665,9 +671,11 @@ fn handle_leaderboard(op: &str, data: &Json) -> Json {
 
 fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
     let mut snapshot = None;
+    let prev_state;
     let resp = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
         ensure_loaded(&mut st);
+        prev_state = st.clone();
         let map = if global {
             &mut st.global_stats
         } else {
@@ -727,6 +735,7 @@ fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
     if let Some(s) = snapshot
         && let Err(e) = persist_snapshot(s)
     {
+        *lock_ordered(state(), LockLevel::SdkState, "braincloud.storage") = prev_state;
         return err_response(500, REASON_BAD_REQUEST, &e);
     }
     resp

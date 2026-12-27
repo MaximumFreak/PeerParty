@@ -204,13 +204,19 @@ fn handle_chat_or_signal(
                 && let Some(lan) = crate::net::lan()
             {
                 for peer in lan.peer_ids() {
-                    let _ = lan.send(
+                    let res = lan.send(
                         peer,
                         CHAT_SOCK,
                         0,
                         pkt.as_bytes(),
                         peerparty_core::SendOpts::RELIABLE,
                     );
+                    if !matches!(
+                        res,
+                        peerparty_core::SendResult::Sent | peerparty_core::SendResult::Held
+                    ) {
+                        crate::log!("accelbyte lobby_ws: chat lan.send returned {res:?}");
+                    }
                 }
             }
             Some(encode_lobby_message(&[
@@ -231,13 +237,19 @@ fn handle_chat_or_signal(
                 && let Some(target) = peer_from_user_id(to)
                 && let Some(lan) = crate::net::lan()
             {
-                let _ = lan.send(
+                let res = lan.send(
                     target,
                     CHAT_SOCK,
                     0,
                     pkt.as_bytes(),
                     peerparty_core::SendOpts::RELIABLE,
                 );
+                if !matches!(
+                    res,
+                    peerparty_core::SendResult::Sent | peerparty_core::SendResult::Held
+                ) {
+                    crate::log!("accelbyte lobby_ws: personal chat lan.send returned {res:?}");
+                }
             }
             Some(encode_lobby_message(&[
                 ("type", "personalChatResponse"),
@@ -256,13 +268,19 @@ fn handle_chat_or_signal(
                 && let Some(lan) = crate::net::lan()
             {
                 for peer in lan.peer_ids() {
-                    let _ = lan.send(
+                    let res = lan.send(
                         peer,
                         CHAT_SOCK,
                         0,
                         pkt.as_bytes(),
                         peerparty_core::SendOpts::RELIABLE,
                     );
+                    if !matches!(
+                        res,
+                        peerparty_core::SendResult::Sent | peerparty_core::SendResult::Held
+                    ) {
+                        crate::log!("accelbyte lobby_ws: chat lan.send returned {res:?}");
+                    }
                 }
             }
             Some(encode_lobby_message(&[
@@ -282,13 +300,19 @@ fn handle_chat_or_signal(
                 && let Some(target) = peer_from_user_id(dest)
                 && let Some(lan) = crate::net::lan()
             {
-                let _ = lan.send(
+                let res = lan.send(
                     target,
                     SIG_SOCK,
                     0,
                     pkt.as_bytes(),
                     peerparty_core::SendOpts::RELIABLE,
                 );
+                if !matches!(
+                    res,
+                    peerparty_core::SendResult::Sent | peerparty_core::SendResult::Held
+                ) {
+                    crate::log!("accelbyte lobby_ws: signaling lan.send returned {res:?}");
+                }
             }
             None
         }
@@ -349,7 +373,9 @@ fn handle_party_msg(msg_type: &str, id: &str, fields: &HashMap<String, String>) 
                     id: lan.me(),
                     attrs: Vec::new(),
                 }];
-                let _ = lan.create_lobby(lobby);
+                if let Err(e) = lan.create_lobby(lobby) {
+                    crate::log!("accelbyte lobby_ws: lan.create_lobby failed: {e:?}");
+                }
             }
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
@@ -402,8 +428,9 @@ fn handle_party_msg(msg_type: &str, id: &str, fields: &HashMap<String, String>) 
             };
             if let Some(pid) = pid
                 && let Some(lan) = crate::net::lan()
+                && let Err(e) = lan.leave(&pid)
             {
-                let _ = lan.leave(&pid);
+                crate::log!("accelbyte lobby_ws: lan.leave({pid}) failed: {e:?}");
             }
             Some(encode_lobby_message(&[
                 ("type", "partyLeaveResponse"),

@@ -53,7 +53,7 @@ fn brisk_connect_request_parses_and_replies_connect_response() {
     req.extend_from_slice(&1300u16.to_le_bytes()); // mtu
     req.extend_from_slice(&0u16.to_le_bytes()); // empty custom payload
 
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
     let cid = handle_rs_packet(&req, ClientSink::Tcp(tx), None, 0);
     assert!(cid.is_some());
 
@@ -86,7 +86,7 @@ fn ping_server_echoes_single_byte() {
 
 #[test]
 fn record_incoming_reliable_sets_bit_31_at_distance_32() {
-    let (tx, _rx) = mpsc::channel();
+    let (tx, _rx) = mpsc::sync_channel::<Vec<u8>>(64);
     let mut client = RsClient {
         room_uid: 1,
         is_simulator: false,
@@ -132,8 +132,8 @@ fn kick_request_requires_same_room_authenticated_sender() {
 
     let room_a = next_room_uid();
     let room_b = next_room_uid();
-    let (tx_a, _rx_a) = mpsc::channel();
-    let (tx_b, _rx_b) = mpsc::channel();
+    let (tx_a, _rx_a) = mpsc::sync_channel::<Vec<u8>>(64);
+    let (tx_b, _rx_b) = mpsc::sync_channel::<Vec<u8>>(64);
     let cid_a = handle_rs_packet(
         &make_connect(room_a),
         ClientSink::Tcp(tx_a.clone()),
@@ -217,9 +217,9 @@ fn kick_request_enforces_room_host_authority() {
     };
 
     let room = next_room_uid();
-    let (tx_host, _rx_host) = mpsc::channel();
-    let (tx_p1, _rx_p1) = mpsc::channel();
-    let (tx_p2, _rx_p2) = mpsc::channel();
+    let (tx_host, _rx_host) = mpsc::sync_channel::<Vec<u8>>(64);
+    let (tx_p1, _rx_p1) = mpsc::sync_channel::<Vec<u8>>(64);
+    let (tx_p2, _rx_p2) = mpsc::sync_channel::<Vec<u8>>(64);
 
     let cid_host = handle_rs_packet(
         &make_connect(room, true),

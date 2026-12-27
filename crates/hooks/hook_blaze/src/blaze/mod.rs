@@ -59,48 +59,48 @@ pub fn cert_names() -> Vec<&'static str> {
     ]
 }
 
+/// Host matching rules for EA Blaze and DirtySDK multiplayer endpoints.
+const HOST_RULES: peerparty_hook_rt::util::baas::HostRules<'static> =
+    peerparty_hook_rt::util::baas::HostRules {
+        apexes: &[
+            "gosredirector.ea.com",
+            "gosredirector.online.ea.com",
+            "gosredirector.stest.ea.com",
+            "gosredirector.scert.ea.com",
+            "gosredirector.internal.ea.com",
+            "gosca.ea.com",
+            "demangler.ea.com",
+            "qos.gos.ea.com",
+        ],
+        suffixes: &[
+            ".gosredirector.ea.com",
+            ".gosredirector.online.ea.com",
+            ".gos.ea.com",
+            ".blaze.ea.com",
+            ".blazefire.ea.com",
+            ".demangler.ea.com",
+            ".qos.ea.com",
+        ],
+        excluded: &[
+            "accounts.ea.com",
+            "signin.ea.com",
+            "gateway.ea.com",
+            "www.ea.com",
+            "ea.com",
+            "origin.com",
+            "reports.tools.gos.ea.com",
+        ],
+    };
+
 /// Whether `host` (with optional `:port`) is an EA Blaze or DirtySDK multiplayer host.
 ///
 /// Explicitly excludes account, storefront, licensing, and telemetry-report hosts.
 pub fn is_host(host: &str) -> bool {
     let bare = peerparty_hook_rt::util::baas::normalize_host(host);
-    if bare.is_empty() {
+    if bare.is_empty() || bare.ends_with(".origin.com") || bare.ends_with(".accounts.ea.com") {
         return false;
     }
-
-    // Never intercept EA account, sign-in, licensing, store, or crash/telemetry report hosts.
-    if matches!(
-        bare.as_str(),
-        "accounts.ea.com"
-            | "signin.ea.com"
-            | "gateway.ea.com"
-            | "www.ea.com"
-            | "ea.com"
-            | "origin.com"
-            | "reports.tools.gos.ea.com"
-    ) || bare.ends_with(".origin.com")
-        || bare.ends_with(".accounts.ea.com")
-    {
-        return false;
-    }
-
-    matches!(
-        bare.as_str(),
-        "gosredirector.ea.com"
-            | "gosredirector.online.ea.com"
-            | "gosredirector.stest.ea.com"
-            | "gosredirector.scert.ea.com"
-            | "gosredirector.internal.ea.com"
-            | "gosca.ea.com"
-            | "demangler.ea.com"
-            | "qos.gos.ea.com"
-    ) || bare.ends_with(".gosredirector.ea.com")
-        || bare.ends_with(".gosredirector.online.ea.com")
-        || bare.ends_with(".gos.ea.com")
-        || bare.ends_with(".blaze.ea.com")
-        || bare.ends_with(".blazefire.ea.com")
-        || bare.ends_with(".demangler.ea.com")
-        || bare.ends_with(".qos.ea.com")
+    HOST_RULES.matches(&bare, &[])
         || (bare.starts_with("gsprodblapp-") && bare.ends_with(".ea.com"))
 }
 

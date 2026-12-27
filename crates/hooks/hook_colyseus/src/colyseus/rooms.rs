@@ -210,8 +210,16 @@ fn create_room_locked(
     let max_clients = parse_max_clients(req);
     let private = req.get_bool("private").unwrap_or(false);
     let unlisted = req.get_bool("unlisted").unwrap_or(false);
+    const MAX_METADATA_JSON: usize = 8 * 1024;
     let metadata_json = if !req.get("metadata").is_null() {
-        req.get("metadata").to_string()
+        let s = req.get("metadata").to_string();
+        if s.len() > MAX_METADATA_JSON {
+            return Err((
+                413,
+                error_json(ERR_MATCHMAKE_INVALID_CRITERIA, "metadata too large"),
+            ));
+        }
+        s
     } else {
         "{}".to_string()
     };
@@ -495,7 +503,6 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
         "reconnect" => {
             let req_token = req
                 .get_str("reconnectionToken")
-                .or_else(|| req.get_str("sessionId"))
                 .map(clamp_id)
                 .unwrap_or_default();
             let Some(room) = st.rooms.get_mut(&target) else {
@@ -507,9 +514,7 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
             let matched = room
                 .seats
                 .iter()
-                .find(|(sid, tok)| {
-                    !req_token.is_empty() && (*sid == &req_token || *tok == &req_token)
-                })
+                .find(|(_, tok)| !req_token.is_empty() && *tok == &req_token)
                 .map(|(sid, tok)| (sid.clone(), tok.clone()));
             match matched {
                 Some((sid, tok)) => (200, seat_reservation_json(room, &sid, &tok)),

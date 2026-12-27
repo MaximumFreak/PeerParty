@@ -372,9 +372,13 @@ fn create_local_game(me: PeerId, local_uid: i64, fields: &[(TdfTag, TdfValue)]) 
         .and_then(TdfValue::as_i64)
         .unwrap_or(0x0107);
     let max_players = parse_max_players(fields);
-    let attrs = find_field(fields, "ATTR")
+    const MAX_GAME_ATTRS: usize = 64;
+    let mut attrs = find_field(fields, "ATTR")
         .map(TdfValue::as_string_map)
         .unwrap_or_default();
+    if attrs.len() > MAX_GAME_ATTRS {
+        attrs = attrs.into_iter().take(MAX_GAME_ATTRS).collect();
+    }
     let host_net = hub().net_info.lock().clone();
 
     let seq = NEXT_GAME_ID.fetch_add(1, Ordering::Relaxed);
@@ -551,8 +555,12 @@ fn join_existing_lan_game(want_gid: Option<i64>) -> Option<LocalGame> {
             return None;
         }
     }
+    const MAX_GAMES: usize = 64;
     let game = game_from_lobby(lan, &target);
-    hub().games.lock().insert(game.gid, game.clone());
+    let mut games = hub().games.lock();
+    if games.contains_key(&game.gid) || games.len() < MAX_GAMES {
+        games.insert(game.gid, game.clone());
+    }
     Some(game)
 }
 

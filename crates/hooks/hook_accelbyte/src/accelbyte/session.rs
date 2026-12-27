@@ -327,7 +327,10 @@ fn update_lan_session(lobby_id: &str, req: &Request, patch_merge: bool) -> Optio
         .unwrap_or(1)
         + 1;
     set_lobby_attr(&mut lobby, "version", next_ver.to_string(), true);
-    let _ = lan.update(lobby_id, Some(&lobby), &[], &[]);
+    if let Err(e) = lan.update(lobby_id, Some(&lobby), &[], &[]) {
+        crate::log!("accelbyte session: lan.update({lobby_id}) failed: {e:?}");
+        return None;
+    }
     Some(lobby)
 }
 
@@ -454,8 +457,10 @@ pub fn update_game_session(
 pub fn leave_game_session(ns: &str, session_id: &str) -> (u16, String) {
     note_namespace(ns);
     forget_joined_lobby(false, session_id);
-    if let Some(lan) = crate::net::lan() {
-        let _ = lan.leave(session_id);
+    if let Some(lan) = crate::net::lan()
+        && let Err(e) = lan.leave(session_id)
+    {
+        crate::log!("accelbyte session: lan.leave({session_id}) failed: {e:?}");
     }
     (204, String::new())
 }
@@ -524,13 +529,19 @@ pub fn invite_session(ns: &str, session_id: &str, is_party: bool, req: &Request)
             ),
         ])
         .to_string();
-        let _ = lan.send(
+        let res = lan.send(
             peer,
             NOTIF_SOCK,
             0,
             notif.as_bytes(),
             peerparty_core::SendOpts::RELIABLE,
         );
+        if !matches!(
+            res,
+            peerparty_core::SendResult::Sent | peerparty_core::SendResult::Held
+        ) {
+            crate::log!("accelbyte session: lan.send invite returned {res:?}");
+        }
     }
     (204, String::new())
 }
@@ -540,8 +551,9 @@ pub fn kick_member(ns: &str, session_id: &str, member_id: &str) -> (u16, String)
     note_namespace(ns);
     if let Some(peer) = peer_from_user_id(member_id)
         && let Some(lan) = crate::net::lan()
+        && let Err(e) = lan.kick(session_id, peer)
     {
-        let _ = lan.kick(session_id, peer);
+        crate::log!("accelbyte session: lan.kick({session_id}) failed: {e:?}");
     }
     (204, String::new())
 }
@@ -560,8 +572,9 @@ pub fn promote_leader(ns: &str, session_id: &str, is_party: bool, req: &Request)
         .unwrap_or_default();
     if let Some(peer) = peer_from_user_id(&target_uid)
         && let Some(lan) = crate::net::lan()
+        && let Err(e) = lan.promote(session_id, peer)
     {
-        let _ = lan.promote(session_id, peer);
+        crate::log!("accelbyte session: lan.promote({session_id}) failed: {e:?}");
     }
     match crate::net::lan().and_then(|lan| lan.lobby(session_id)) {
         Some(lobby) => {
@@ -587,7 +600,10 @@ pub fn manage_join_code(ns: &str, session_id: &str, is_party: bool, revoke: bool
             generate_join_code()
         };
         set_lobby_attr(&mut lobby, "code", code, true);
-        let _ = lan.update(session_id, Some(&lobby), &[], &[]);
+        if let Err(e) = lan.update(session_id, Some(&lobby), &[], &[]) {
+            crate::log!("accelbyte session: lan.update code({session_id}) failed: {e:?}");
+            return None;
+        }
         Some(lobby)
     });
     if revoke {
@@ -690,8 +706,10 @@ pub fn join_party_by_code(ns: &str, req: &Request) -> (u16, String) {
 pub fn leave_party(ns: &str, party_id: &str) -> (u16, String) {
     note_namespace(ns);
     forget_joined_lobby(true, party_id);
-    if let Some(lan) = crate::net::lan() {
-        let _ = lan.leave(party_id);
+    if let Some(lan) = crate::net::lan()
+        && let Err(e) = lan.leave(party_id)
+    {
+        crate::log!("accelbyte session: lan.leave party({party_id}) failed: {e:?}");
     }
     (204, String::new())
 }
@@ -758,7 +776,9 @@ pub fn create_match_ticket(ns: &str, req: &Request) -> (u16, String) {
             id: lan.me(),
             attrs: Vec::new(),
         }];
-        let _ = lan.create_lobby(lobby);
+        if let Err(e) = lan.create_lobby(lobby) {
+            crate::log!("accelbyte session: lan.create_lobby match ticket failed: {e:?}");
+        }
     }
 
     push_message_notif(
@@ -820,8 +840,12 @@ pub fn delete_match_ticket_http(ns: &str, ticket_id: &str) -> (u16, String) {
     note_namespace(ns);
     if let Some(t) = remove_match_ticket(ticket_id)
         && let Some(lan) = crate::net::lan()
+        && let Err(e) = lan.leave(&t.lobby_id)
     {
-        let _ = lan.leave(&t.lobby_id);
+        crate::log!(
+            "accelbyte session: lan.leave match ticket({}) failed: {e:?}",
+            t.lobby_id
+        );
     }
     (204, String::new())
 }

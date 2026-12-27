@@ -12,9 +12,10 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::sync::Arc;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use peerparty_core::PeerId;
@@ -26,6 +27,19 @@ use super::RS_SOCK;
 
 /// Maximum number of local RS client sessions tracked simultaneously.
 const MAX_RS_CLIENTS: usize = 128;
+/// Maximum queued outbound packets per TCP RS client.
+const TCP_OUT_QUEUE_CAP: usize = 256;
+/// Maximum concurrent ping echo TCP connections.
+const MAX_PING_CONNS: usize = 32;
+/// Maximum concurrent RS TCP connections.
+const MAX_RS_CONNS: usize = 64;
+
+struct ConnGuard(Arc<AtomicUsize>);
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[path = "rs_wire.rs"]
 mod wire;
@@ -34,7 +48,7 @@ pub use wire::*;
 #[derive(Clone)]
 enum ClientSink {
     Udp(SocketAddr),
-    Tcp(Sender<Vec<u8>>),
+    Tcp(SyncSender<Vec<u8>>),
 }
 
 struct RsClient {
@@ -147,9 +161,9 @@ fn send_to_sink(udp_sock: Option<&UdpSocket>, sink: &ClientSink, bytes: &[u8]) {
                 let _ = sock.send_to(bytes, addr);
             }
         }
-        ClientSink::Tcp(tx) => {
-            let _ = tx.send(bytes.to_vec());
-        }
+        ClientSink::Tcp(tx) => match tx.try_send(bytes.to_vec()) {
+            Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
+        },
     }
 }
 
@@ -254,7 +268,9 @@ fn handle_oob(
                     sink: sink.clone(),
                 },
             );
-            st.room_hosts.entry(room_uid).or_insert(cid);
+            if info.is_simulator {
+                st.room_hosts.entry(room_uid).or_insert(cid);
+            }
             send_to_sink(st.udp_socket.as_ref(), &sink, &resp);
             Some(cid)
         }
@@ -533,10 +549,21 @@ fn spawn_ping_servers() -> (String, u16) {
         if let Err(e) = std::thread::Builder::new()
             .name("peerparty-coh-ping-tcp".into())
             .spawn(move || {
+                let active = Arc::new(AtomicUsize::new(0));
                 for stream in listener.incoming().flatten() {
+                    if active
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                            (n < MAX_PING_CONNS).then_some(n + 1)
+                        })
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let guard = ConnGuard(Arc::clone(&active));
                     if let Err(e) = std::thread::Builder::new()
                         .name("peerparty-coh-ping-conn".into())
                         .spawn(move || {
+                            let _guard = guard;
                             let mut s = stream;
                             let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
                             let mut b = [0u8; 16];
@@ -624,7 +651,7 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
         handshake[9],
     ]);
 
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(TCP_OUT_QUEUE_CAP);
     let mut client_id: Option<u32> = None;
     let mut in_buf: Vec<u8> = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
@@ -714,10 +741,23 @@ fn spawn_rs_servers() -> (String, u16) {
         if let Err(e) = std::thread::Builder::new()
             .name("peerparty-coh-rs-tcp".into())
             .spawn(move || {
+                let active = Arc::new(AtomicUsize::new(0));
                 for stream in listener.incoming().flatten() {
+                    if active
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                            (n < MAX_RS_CONNS).then_some(n + 1)
+                        })
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let guard = ConnGuard(Arc::clone(&active));
                     if let Err(e) = std::thread::Builder::new()
                         .name("peerparty-coh-rs-conn".into())
-                        .spawn(move || serve_tcp_rs_client(stream))
+                        .spawn(move || {
+                            let _guard = guard;
+                            serve_tcp_rs_client(stream);
+                        })
                     {
                         peerparty_hook_rt::log!("coherence rs: failed to spawn tcp conn: {e}");
                     }

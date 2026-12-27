@@ -559,7 +559,8 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
                 .get("players")
                 .as_arr()
                 .iter()
-                .filter_map(|v| v.as_str().map(String::from))
+                .take(64)
+                .filter_map(|v| v.as_str().map(|s| s.chars().take(64).collect()))
                 .collect();
             if players.is_empty() {
                 players.push(local_pid.clone());
@@ -568,7 +569,8 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
                 .get("matchTypes")
                 .as_arr()
                 .iter()
-                .filter_map(|v| v.as_str().map(String::from))
+                .take(32)
+                .filter_map(|v| v.as_str().map(|s| s.chars().take(64).collect()))
                 .collect();
             if match_types.is_empty() {
                 match_types.push("default".to_string());

@@ -38,13 +38,7 @@ const MAX_BLOB_BODY: usize = 16 * 1024 * 1024;
 /// Wildcard SANs covering Beamable Cloud (`*.beamable.com`, `beamable.com`) plus any
 /// custom hosts configured via `PEERPARTY_BEAMABLE_HOSTS` or `config.json`.
 pub fn cert_names() -> Vec<&'static str> {
-    let mut names = vec![
-        "beamable.com",
-        "*.beamable.com",
-        "api.beamable.com",
-        "staging-api.beamable.com",
-        "dev-api.beamable.com",
-    ];
+    let mut names = vec!["beamable.com", "*.beamable.com"];
     for host in config::custom_hosts() {
         if !names.contains(&host.as_str()) {
             names.push(host.as_str());

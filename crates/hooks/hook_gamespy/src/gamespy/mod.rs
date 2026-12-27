@@ -54,13 +54,6 @@ pub fn cert_names() -> Vec<&'static str> {
         "*.ms8.gamespy.com",
         "*.ms9.gamespy.com",
         "*.sake.gamespy.com",
-        "motd.gamespy.com",
-        "gpcm.gamespy.com",
-        "gpsp.gamespy.com",
-        "gamestats.gamespy.com",
-        "natneg1.gamespy.com",
-        "natneg2.gamespy.com",
-        "natneg3.gamespy.com",
     ]
 }
 

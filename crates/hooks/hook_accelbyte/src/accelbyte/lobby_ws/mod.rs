@@ -167,6 +167,7 @@ pub fn generate_join_code() -> String {
 
 /// Parses an AccelByte Lobby WebSocket newline-delimited `key: value\n` message.
 pub fn parse_lobby_message(text: &str) -> HashMap<String, String> {
+    const MAX_LOBBY_FIELDS: usize = 256;
     let mut map = HashMap::new();
     for line in text.lines() {
         let line = line.trim_end_matches('\r');
@@ -174,7 +175,11 @@ pub fn parse_lobby_message(text: &str) -> HashMap<String, String> {
             continue;
         }
         if let Some((k, v)) = line.split_once(':') {
-            map.insert(k.trim().to_string(), v.trim().to_string());
+            let key = k.trim();
+            if map.len() >= MAX_LOBBY_FIELDS && !map.contains_key(key) {
+                break;
+            }
+            map.insert(key.to_string(), v.trim().to_string());
         }
     }
     map
