@@ -14,6 +14,7 @@
 //! plain-HTTP browsers without WebCodecs still get hardware H.264 decoding via MSE.
 
 pub mod fmp4;
+mod jpeg_bits;
 pub mod jpeg_tiles;
 #[cfg(windows)]
 pub mod mf_win;
