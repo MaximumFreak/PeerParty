@@ -59,6 +59,7 @@ impl SessionWake {
 }
 
 const MAX_CONCURRENT_CONNS: usize = 16;
+const MAX_EVENTS: usize = 64;
 /// Callback invoked for diagnostic companion server notes.
 pub type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -115,6 +116,36 @@ pub(super) struct SharedState {
     pub(super) active_sock: Option<TcpStream>,
     pub(super) auth_failures: HashMap<IpAddr, AuthFailureState>,
     pub(super) logger: Option<LogFn>,
+}
+
+impl SharedState {
+    pub(super) fn push_event(&mut self, event: CompanionEvent) {
+        push_event_into(&mut self.events, event);
+    }
+}
+
+fn push_event_into(events: &mut Vec<CompanionEvent>, event: CompanionEvent) {
+    if let CompanionEvent::Resized {
+        width,
+        height,
+        refresh_hz,
+    } = event
+        && let Some(CompanionEvent::Resized {
+            width: prev_w,
+            height: prev_h,
+            refresh_hz: prev_hz,
+        }) = events.last_mut()
+    {
+        *prev_w = width;
+        *prev_h = height;
+        *prev_hz = refresh_hz;
+        return;
+    }
+    if events.len() >= MAX_EVENTS {
+        let overflow = events.len() - (MAX_EVENTS - 1);
+        events.drain(..overflow);
+    }
+    events.push(event);
 }
 
 #[derive(Clone)]
@@ -674,6 +705,63 @@ mod tests {
             "set_source(None) waited too long: {:?}",
             t0.elapsed()
         );
+    }
+
+    #[test]
+    fn push_event_coalesces_consecutive_resizes_and_caps_queue() {
+        let mut events = Vec::new();
+        push_event_into(
+            &mut events,
+            CompanionEvent::Resized {
+                width: 1280,
+                height: 720,
+                refresh_hz: 60,
+            },
+        );
+        push_event_into(
+            &mut events,
+            CompanionEvent::Resized {
+                width: 1920,
+                height: 1080,
+                refresh_hz: 120,
+            },
+        );
+        assert_eq!(
+            events,
+            vec![CompanionEvent::Resized {
+                width: 1920,
+                height: 1080,
+                refresh_hz: 120,
+            }]
+        );
+
+        push_event_into(&mut events, CompanionEvent::Disconnected);
+        push_event_into(
+            &mut events,
+            CompanionEvent::Resized {
+                width: 800,
+                height: 600,
+                refresh_hz: 60,
+            },
+        );
+        assert_eq!(events.len(), 3);
+
+        let mut capped = Vec::new();
+        for i in 0..(MAX_EVENTS + 10) {
+            let ev = if i % 2 == 0 {
+                CompanionEvent::Disconnected
+            } else {
+                CompanionEvent::Connected {
+                    device: format!("d{i}"),
+                    width: 1280,
+                    height: 720,
+                    refresh_hz: 60,
+                }
+            };
+            push_event_into(&mut capped, ev);
+        }
+        assert_eq!(capped.len(), MAX_EVENTS);
+        assert_eq!(capped.first(), Some(&CompanionEvent::Disconnected));
     }
 
     fn write_masked_client_ws(s: &mut TcpStream, payload: &[u8]) {
