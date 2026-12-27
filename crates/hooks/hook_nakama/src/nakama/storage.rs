@@ -95,7 +95,7 @@ pub fn read_objects(req: &Request) -> (u16, String) {
 }
 
 fn read_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String) {
-    let _guard = lock_ordered(&STORAGE_LOCK, LockLevel::SdkState, "nakama.storage");
+    // Individual files are written atomically via temp+rename, so reads do not need STORAGE_LOCK.
     let Some(root) = storage_root(override_dir) else {
         return (200, r#"{"objects":[]}"#.to_string());
     };
@@ -294,7 +294,7 @@ fn list_objects_in(
     query: &[(String, String)],
     override_dir: Option<&Path>,
 ) -> (u16, String) {
-    let _guard = lock_ordered(&STORAGE_LOCK, LockLevel::SdkState, "nakama.storage");
+    // Individual files are written atomically via temp+rename, so directory listing does not need STORAGE_LOCK.
     let limit = query_one(query, "limit")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(100)
@@ -311,7 +311,11 @@ fn list_objects_in(
         if records.len() >= limit {
             break;
         }
-        if let Some(rec) = read_record(&entry.path()) {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        if let Some(rec) = read_record(&path) {
             records.push(rec.to_json());
         }
     }
