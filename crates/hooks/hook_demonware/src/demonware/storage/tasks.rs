@@ -22,10 +22,14 @@ pub(super) fn set_user_file(dw: Option<&std::path::Path>, r: &mut Reader<'_>) ->
     };
     let owner = r.u64().unwrap_or(0);
     let now = unix_now();
-    let note = match write_user_file_in(dw, owner, &name, data) {
-        Some(_) => format!("user file {name:?}: saved ({} bytes)", data.len()),
-        None => format!("user file {name:?}: not saved ({} bytes)", data.len()),
-    };
+    if write_user_file_in(dw, owner, &name, data).is_none() {
+        return StorageReply::Error {
+            code: 1,
+            detail: name.clone(),
+            why: format!("user file {name:?}: not saved ({} bytes)", data.len()),
+        };
+    }
+    let note = format!("user file {name:?}: saved ({} bytes)", data.len());
     let info = encode_file_info(
         &name,
         data.len() as u32,

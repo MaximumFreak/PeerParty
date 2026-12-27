@@ -459,7 +459,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let entity = CString::new(crate::playfab::entity_id()).unwrap_or_default();
         let token = CString::new(format!("peerparty-{}", crate::playfab::entity_id())).unwrap_or_default();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let now = peerparty_hook_rt::util::time::unix_now();
         push(LoginCompleted {
             kind: 4,
             result: 0,

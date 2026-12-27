@@ -188,21 +188,26 @@ fn handle_gm_set_settings(fields: &[(TdfTag, TdfValue)], notifs: &mut Vec<FireFr
     ));
 }
 
+fn parse_max_players(fields: &[(TdfTag, TdfValue)]) -> u32 {
+    find_field(fields, "PCAP")
+        .and_then(|v| match v {
+            TdfValue::List { items, .. } => items
+                .first()
+                .and_then(TdfValue::as_u64)
+                .map(|n| u32::try_from(n).unwrap_or(u32::MAX).clamp(1, 64)),
+            TdfValue::VarIntList(items) => items.first().map(|&n| n.clamp(1, 64) as u32),
+            _ => None,
+        })
+        .unwrap_or(8)
+}
+
 fn handle_gm_set_capacity(fields: &[(TdfTag, TdfValue)]) {
     let gid = find_field(fields, "GID")
         .and_then(TdfValue::as_i64)
         .unwrap_or(0);
-    let cap = find_field(fields, "PCAP")
-        .and_then(|v| match v {
-            TdfValue::List { items, .. } => {
-                items.first().and_then(TdfValue::as_u64).map(|n| n as u32)
-            }
-            TdfValue::VarIntList(items) => items.first().map(|&n| n.max(1) as u32),
-            _ => None,
-        })
-        .unwrap_or(8);
+    let cap = parse_max_players(fields);
     update_game(gid, |game| {
-        game.max_players = cap.clamp(1, 64);
+        game.max_players = cap;
     });
 }
 
@@ -363,16 +368,7 @@ fn create_local_game(me: PeerId, local_uid: i64, fields: &[(TdfTag, TdfValue)]) 
     let settings = find_field(fields, "GSET")
         .and_then(TdfValue::as_i64)
         .unwrap_or(0x0107);
-    let max_players = find_field(fields, "PCAP")
-        .and_then(|v| match v {
-            TdfValue::List { items, .. } => {
-                items.first().and_then(TdfValue::as_u64).map(|n| n as u32)
-            }
-            TdfValue::VarIntList(items) => items.first().map(|&n| n.max(1) as u32),
-            _ => None,
-        })
-        .unwrap_or(8)
-        .clamp(1, 64);
+    let max_players = parse_max_players(fields);
     let attrs = find_field(fields, "ATTR")
         .map(TdfValue::as_string_map)
         .unwrap_or_default();
@@ -565,4 +561,35 @@ fn collect_visible_games() -> Vec<LocalGame> {
         }
     }
     by_id.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_max_players_clamps_before_narrowing() {
+        let pcap_list = [(
+            TdfTag::from_str_lossy("PCAP"),
+            TdfValue::List {
+                elem_type: TdfType::VarInt,
+                items: vec![TdfValue::VarInt(0x1_0000_0000)],
+            },
+        )];
+        assert_eq!(parse_max_players(&pcap_list), 64);
+
+        let pcap_varint_list = [(
+            TdfTag::from_str_lossy("PCAP"),
+            TdfValue::VarIntList(vec![0x1_0000_0000]),
+        )];
+        assert_eq!(parse_max_players(&pcap_varint_list), 64);
+
+        let pcap_zero = [(
+            TdfTag::from_str_lossy("PCAP"),
+            TdfValue::VarIntList(vec![0]),
+        )];
+        assert_eq!(parse_max_players(&pcap_zero), 1);
+
+        assert_eq!(parse_max_players(&[]), 8);
+    }
 }

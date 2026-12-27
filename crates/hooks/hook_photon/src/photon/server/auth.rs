@@ -148,10 +148,7 @@ impl Server {
             },
             1 => {
                 let ts = param(&req.params, 1).cloned().unwrap_or(Value::Int(0));
-                let ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0);
+                let ms = peerparty_hook_rt::util::time::unix_ms();
                 resp(1, 0, None, vec![(1, ts), (2, Value::Int(ms as i32))])
             }
             other => resp(

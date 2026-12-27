@@ -19,7 +19,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use crate::log;
 use crate::util::crypto::sha1;
@@ -207,10 +207,7 @@ fn file_id(name: &str) -> u64 {
 }
 
 fn unix_now() -> u32 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as u32)
-        .unwrap_or(0)
+    peerparty_hook_rt::util::time::unix_now() as u32
 }
 
 /// Serializes `bdFileData`: a single typed blob.

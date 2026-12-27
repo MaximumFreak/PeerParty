@@ -110,7 +110,8 @@ fn store_call(path: &str) -> bool {
 /// Answers one request: (HTTP status, JSON body).
 pub fn handle(req: &Request) -> (u16, String) {
     let path = req.path.split('?').next().unwrap_or_default().to_string();
-    if store_call(&path) {
+    let (norm, has_nul) = peerparty_hook_rt::util::http::normalize_refusal_path(&req.path);
+    if has_nul || store_call(&norm) || store_call(&path) {
         crate::log::throttled_key(("playfab store", &path), 3, |n| {
             log!("playfab {path} n={n}: a store call, answered as unavailable")
         });

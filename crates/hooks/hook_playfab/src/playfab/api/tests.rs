@@ -140,6 +140,29 @@ fn store_calls_fail_as_unavailable() {
 }
 
 #[test]
+fn store_calls_reject_encoded_traversal_fragment_and_nul() {
+    for path in [
+        "/Client/x/../PurchaseItem",
+        "/%61dmin/DeleteTitle",
+        "/Inventory/AddInventoryItems#x",
+        "/Admin%00/GetTitleData",
+    ] {
+        let req = Request {
+            method: "POST".into(),
+            path: path.into(),
+            headers: vec![],
+            body: b"{}".to_vec(),
+        };
+        let (status, body) = handle(&req);
+        assert_eq!(status, 503, "{path}");
+        assert!(
+            body.contains("ServiceUnavailable") && !body.contains("\"data\""),
+            "{path}: {body}"
+        );
+    }
+}
+
+#[test]
 fn update_lobby_reads_sets_and_deletes() {
     let body = Json::parse(
         r#"{"SearchData":{"string_key2":"False"},"SearchDataToDelete":["string_key5"]}"#,
