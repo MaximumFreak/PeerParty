@@ -163,14 +163,9 @@ impl MmState {
             return out;
         };
         let prefix = Self::key_prefix(title);
-        for (peer, _) in lan.peers() {
-            for (k, v) in lan.presence(peer) {
-                if k.starts_with(&prefix)
-                    && let Some(s) =
-                        Session::decode(&v).filter(|s| !out.iter().any(|o| o.id == s.id))
-                {
-                    out.push(s);
-                }
+        for v in lan.presence_values_with_prefix(&prefix) {
+            if let Some(s) = Session::decode(&v).filter(|s| !out.iter().any(|o| o.id == s.id)) {
+                out.push(s);
             }
         }
         out
@@ -180,9 +175,22 @@ impl MmState {
         if !active || a == 0 || b == 0 || a == b {
             return false;
         }
-        self.all_sessions(title).iter().any(|s| {
+        let in_session = |s: &Session| {
             let ids = s.ids();
             ids.contains(&a) && ids.contains(&b)
+        };
+        if lock_sdk(&self.mine, "demonware.mm.mine")
+            .values()
+            .any(in_session)
+        {
+            return true;
+        }
+        let Some(lan) = crate::net::lan_if_started() else {
+            return false;
+        };
+        let prefix = Self::key_prefix(title);
+        lan.any_presence_with_prefix(&prefix, |v| {
+            Session::decode(v).is_some_and(|s| in_session(&s))
         })
     }
 

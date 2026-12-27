@@ -228,7 +228,7 @@ fn handle_play(id: &str) -> (u16, String) {
     ws::broadcast_push("/lobbies/play", &push);
     if let Some(lan) = crate::net::lan_if_started() {
         let me = lan.me();
-        for (peer, _) in lan.peers() {
+        for peer in lan.peer_ids() {
             if peer != me {
                 let _ = lan.send(
                     peer,
@@ -264,7 +264,7 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
             ws::broadcast_push("/lobbies/messages", &push);
             if let Some(lan) = crate::net::lan_if_started() {
                 let me = lan.me();
-                for (peer, _) in lan.peers() {
+                for peer in lan.peer_ids() {
                     if peer != me {
                         let _ = lan.send(
                             peer,

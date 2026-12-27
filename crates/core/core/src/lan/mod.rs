@@ -308,6 +308,32 @@ impl Lan {
             .collect()
     }
 
+    /// Lists currently connected peer IDs without cloning display names.
+    pub fn peer_ids(&self) -> Vec<PeerId> {
+        self.inner.state.lock().peers.keys().copied().collect()
+    }
+
+    /// Returns a connected peer (excluding self) matching `pred`.
+    pub fn find_peer(&self, mut pred: impl FnMut(PeerId) -> bool) -> Option<PeerId> {
+        let s = self.inner.state.lock();
+        s.peers
+            .keys()
+            .copied()
+            .find(|&id| id != self.inner.me && pred(id))
+    }
+
+    /// Returns a connected peer (excluding self) matching `pred`, cloning only its name.
+    pub fn find_peer_with_name(
+        &self,
+        mut pred: impl FnMut(PeerId) -> bool,
+    ) -> Option<(PeerId, String)> {
+        let s = self.inner.state.lock();
+        s.peers
+            .iter()
+            .find(|&(&id, _)| id != self.inner.me && pred(id))
+            .map(|(&id, p)| (id, p.name.clone()))
+    }
+
     /// Every peer, the one that speaks for an address first: the most trusted (the LAN,
     /// then a room, then public sessions), and of those the one that has been here
     /// longest. Two peers can share a stand-in address (`crate::redact::stand_in`); a
@@ -663,6 +689,18 @@ impl Lan {
         peers_matching_presence_ci_in(&s, self.inner.me, key, value)
     }
 
+    /// Values from connected peers (excluding self) whose presence keys start with `prefix`.
+    pub fn presence_values_with_prefix(&self, prefix: &str) -> Vec<String> {
+        let s = self.inner.state.lock();
+        presence_values_with_prefix_in(&s, self.inner.me, prefix)
+    }
+
+    /// Whether any connected peer (excluding self) has a presence key starting with `prefix` whose value satisfies `pred`.
+    pub fn any_presence_with_prefix(&self, prefix: &str, pred: impl FnMut(&str) -> bool) -> bool {
+        let s = self.inner.state.lock();
+        any_presence_with_prefix_in(&s, self.inner.me, prefix, pred)
+    }
+
     /// Asks `to` (or every peer) to join us. Returns how many peers it went to.
     pub fn invite(&self, to: Option<PeerId>, connect: &str, lobby: Option<&Lobby>) -> usize {
         let mut s = self.inner.state.lock();
@@ -723,4 +761,32 @@ fn peers_matching_presence_ci_in(s: &State, me: PeerId, key: &str, value: &str) 
             .then_some(*id)
         })
         .collect()
+}
+
+fn presence_values_with_prefix_in(s: &State, me: PeerId, prefix: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (id, kv) in &s.presence {
+        if *id == me || !s.peers.contains_key(id) {
+            continue;
+        }
+        for (k, v) in kv {
+            if k.starts_with(prefix) {
+                out.push(v.clone());
+            }
+        }
+    }
+    out
+}
+
+fn any_presence_with_prefix_in(
+    s: &State,
+    me: PeerId,
+    prefix: &str,
+    mut pred: impl FnMut(&str) -> bool,
+) -> bool {
+    s.presence.iter().any(|(id, kv)| {
+        *id != me
+            && s.peers.contains_key(id)
+            && kv.iter().any(|(k, v)| k.starts_with(prefix) && pred(v))
+    })
 }

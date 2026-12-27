@@ -568,10 +568,23 @@ fn profiles_from(
 /// known, and PlayFab leaves unknown entities out of its answer.
 fn profiles(body: &Json) -> Json {
     let lan = net::lan();
-    let peers = lan.map(|l| l.peers()).unwrap_or_default();
+    let entities = body.get("Entities").as_arr();
     let mine = entity_id();
+    if entities.len() <= 2 {
+        let found = entities.iter().filter_map(|e| {
+            let id = e.get("Id").as_str()?;
+            if !mine.is_empty() && id.eq_ignore_ascii_case(&mine) {
+                return Some(entity_profile(&mine, &display_name(), &playfab_id()));
+            }
+            let want = decode_entity_id(id)?;
+            let (p, name) = lan?.find_peer_with_name(|p| p.0[..8] == want)?;
+            Some(entity_profile(&entity_of(p), &name, &playfab_of(p)))
+        });
+        return Json::Arr(found.collect());
+    }
+    let peers = lan.map(|l| l.peers()).unwrap_or_default();
     profiles_from(
-        body.get("Entities").as_arr(),
+        entities,
         &mine,
         || entity_profile(&mine, &display_name(), &playfab_id()),
         &peers,

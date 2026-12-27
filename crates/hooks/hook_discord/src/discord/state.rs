@@ -204,11 +204,7 @@ pub fn peer_of_user(st: &mut State, user_id: DiscordUserId) -> Option<PeerId> {
     if let Some(p) = st.ids.get(&user_id).copied() {
         return Some(p);
     }
-    let found = lan
-        .peers()
-        .into_iter()
-        .map(|(p, _)| p)
-        .find(|&p| discord_user_id(p) == user_id)?;
+    let found = lan.find_peer(|p| discord_user_id(p) == user_id)?;
     st.ids.insert(user_id, found);
     Some(found)
 }

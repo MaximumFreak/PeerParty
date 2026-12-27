@@ -84,5 +84,23 @@ fn lan_helpers_handle_self_and_missing_peer_without_connecting() {
             .is_empty()
     );
     assert_eq!(lan.presence_value(missing, "peerparty:version"), None);
+    assert!(lan.peer_ids().is_empty());
+    assert_eq!(lan.find_peer(|_| true), None);
+    assert_eq!(lan.find_peer_with_name(|_| true), None);
+    assert!(lan.presence_values_with_prefix("dw:").is_empty());
+    assert!(!lan.any_presence_with_prefix("dw:", |_| true));
     lan.shutdown();
+}
+
+#[test]
+fn prefix_helpers_exclude_self_and_disconnected_peers() {
+    let mut s = State::default();
+    let me = PeerId([1; 16]);
+    let disconnected = PeerId([2; 16]);
+    s.presence.insert(me, vec![("dw:1".into(), "self".into())]);
+    s.presence
+        .insert(disconnected, vec![("dw:2".into(), "gone".into())]);
+
+    assert!(presence_values_with_prefix_in(&s, me, "dw:").is_empty());
+    assert!(!any_presence_with_prefix_in(&s, me, "dw:", |_| true));
 }

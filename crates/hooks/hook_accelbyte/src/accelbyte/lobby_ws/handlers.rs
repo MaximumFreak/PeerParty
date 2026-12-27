@@ -203,7 +203,7 @@ fn handle_chat_or_signal(
             if pkt.len() <= MAX_RELAY_PAYLOAD
                 && let Some(lan) = crate::net::lan()
             {
-                for (peer, _) in lan.peers() {
+                for peer in lan.peer_ids() {
                     let _ = lan.send(
                         peer,
                         CHAT_SOCK,
@@ -255,7 +255,7 @@ fn handle_chat_or_signal(
             if pkt.len() <= MAX_RELAY_PAYLOAD
                 && let Some(lan) = crate::net::lan()
             {
-                for (peer, _) in lan.peers() {
+                for peer in lan.peer_ids() {
                     let _ = lan.send(
                         peer,
                         CHAT_SOCK,

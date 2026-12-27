@@ -94,9 +94,7 @@ pub fn local_identity() -> (i64, String) {
 /// Finds a PeerParty LAN `PeerId` matching a Beamable gamerTag string or integer.
 pub fn peer_from_gamer_tag(tag: i64) -> Option<PeerId> {
     let lan = crate::net::lan_if_started()?;
-    lan.peers()
-        .into_iter()
-        .find_map(|(peer_id, _)| (gamer_tag_of(peer_id) == tag).then_some(peer_id))
+    lan.find_peer(|peer_id| gamer_tag_of(peer_id) == tag)
 }
 
 /// Formats a standard Beamable error JSON body (`ProblemDetails` + legacy `error`/`message`).

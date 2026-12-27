@@ -462,12 +462,10 @@ fn extract_net_info(val: &TdfValue, out: &mut NetInfo) {
 }
 
 fn resolve_net_info_by_uid(uid: i64) -> NetInfo {
-    if let Some(lan) = crate::net::lan_if_started() {
-        for (peer, _) in lan.peers() {
-            if blaze_id(peer) == uid {
-                return peer_net_info(lan, peer);
-            }
-        }
+    if let Some(lan) = crate::net::lan_if_started()
+        && let Some(peer) = lan.find_peer(|peer| blaze_id(peer) == uid)
+    {
+        return peer_net_info(lan, peer);
     }
     hub().net_info.lock().clone()
 }
@@ -531,7 +529,7 @@ pub(super) fn handle_messaging(
 
             let mut delivered_remote = false;
             if let Some(lan) = crate::net::lan_if_started() {
-                for (peer, _) in lan.peers() {
+                for peer in lan.peer_ids() {
                     if peer != me && blaze_id(peer) == target_uid {
                         let _ = lan.send(
                             peer,
