@@ -86,6 +86,18 @@ pub fn peer_of_epic(handle: usize) -> Option<PeerId> {
     peer(Kind::Epic, handle)
 }
 
+/// Resolves two handles of the given kind under a single registry lock.
+pub fn peer_pair(kind: Kind, a: usize, b: usize) -> (Option<PeerId>, Option<PeerId>) {
+    let r = crate::sys::lock(&REG);
+    let get = |h: usize| {
+        r.by_ptr
+            .get(&h)
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, p)| *p)
+    };
+    (get(a), get(b))
+}
+
 /// Maximum number of permanently interned strings kept in [`Registry::strings`].
 const MAX_INTERNED_STRINGS: usize = 16_384;
 
@@ -219,6 +231,17 @@ pub(crate) unsafe fn copy_cstr_sized(
     SUCCESS
 }
 
+/// Formats a `PeerId` as 32 lowercase ASCII hex bytes plus a trailing NUL on the stack.
+fn peer_hex_cstr(peer: PeerId) -> [u8; 33] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 33];
+    for (i, &b) in peer.0.iter().enumerate() {
+        out[i * 2] = HEX[(b >> 4) as usize];
+        out[i * 2 + 1] = HEX[(b & 0x0f) as usize];
+    }
+    out
+}
+
 /// `EOS_*_ToString`: writes the id's hex into the caller's buffer.
 ///
 /// # Safety
@@ -230,9 +253,10 @@ pub unsafe fn to_string(kind: Kind, id: usize, buf: *mut c_char, len: *mut i32) 
     let Some(peer) = peer(kind, id) else {
         return INVALID_PARAMETERS;
     };
-    let text = id_text(peer);
+    let hex = peer_hex_cstr(peer);
+    let text = std::str::from_utf8(&hex[..32]).unwrap_or("");
     // SAFETY: Caller upholds `copy_cstr_i32`'s buffer/length contract.
-    unsafe { copy_cstr_i32(&text, buf, len) }
+    unsafe { copy_cstr_i32(text, buf, len) }
 }
 
 /// `EOS_*_FromString`.
@@ -501,5 +525,37 @@ mod tests {
             SUCCESS
         );
         assert_eq!(buf_sized, [b'a' as i8, b'b' as i8, b'c' as i8, 0]);
+    }
+
+    #[test]
+    fn peer_hex_cstr_matches_id_text_and_nul_terminates() {
+        for bytes in [
+            [0x00; 16],
+            [0xFF; 16],
+            [
+                0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54,
+                0x32, 0x10,
+            ],
+        ] {
+            let p = PeerId(bytes);
+            let hex = peer_hex_cstr(p);
+            assert_eq!(hex[32], 0);
+            let s = std::str::from_utf8(&hex[..32]).unwrap_or("");
+            assert_eq!(s, id_text(p));
+        }
+    }
+
+    #[test]
+    fn peer_pair_resolves_both_handles_and_checks_kind() {
+        let a = PeerId([0x21; 16]);
+        let b = PeerId([0x42; 16]);
+        let pa = puid(a);
+        let pb = puid(b);
+        let ea = epic(a);
+        assert_eq!(peer_pair(Kind::Product, pa, pb), (Some(a), Some(b)));
+        assert_eq!(peer_pair(Kind::Product, pa, ea), (Some(a), None));
+        assert_eq!(peer_pair(Kind::Product, 0, pb), (None, Some(b)));
+        assert_eq!(peer_pair(Kind::Product, 0xBAD, 0), (None, None));
+        assert_eq!(peer_pair(Kind::Epic, ea, pb), (Some(a), None));
     }
 }

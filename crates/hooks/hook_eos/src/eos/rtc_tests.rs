@@ -253,3 +253,20 @@ fn rtc_async_calls_report_invalid_parameters_on_null_options() {
         assert_eq!(GOT_RES.load(Ordering::SeqCst), INVALID_PARAMETERS);
     }
 }
+
+#[test]
+fn with_key_matches_key_for_short_exact_60_over_60_and_non_utf8() {
+    for room in [
+        "".to_string(),
+        "rallyhere-abc".to_string(),
+        "r".repeat(60),
+        "r".repeat(61),
+        "r".repeat(128),
+    ] {
+        let got = with_key(&room, |k| k.to_string());
+        assert_eq!(got, key(&room));
+    }
+    let bad = [b'a', 0xFF, b'b'];
+    let got_bad = with_key_bytes(&bad, |k| k.to_string());
+    assert_eq!(got_bad, "eos:a\u{FFFD}b");
+}
