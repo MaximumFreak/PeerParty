@@ -366,7 +366,10 @@ fn capture_slot_tracks_failed_keys_and_pitch_validation() {
     slot.mark_failed(k1);
     assert!(slot.is_failed(k1));
     assert!(!slot.is_failed(k2), "resize changes capture key");
-    assert!(!slot.clear_active(), "empty slot reports false on clear");
+    assert!(
+        slot.clear_active().is_none(),
+        "empty slot returns None on clear"
+    );
     assert!(
         !slot.is_failed(k1),
         "reset/clear drops transient failure suppression"

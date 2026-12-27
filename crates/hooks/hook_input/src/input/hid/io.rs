@@ -257,10 +257,15 @@ pub(super) fn forget(ol: *mut Overlapped) {
     }
 }
 
+const MAX_EX_PENDING: usize = 64;
+
 pub(super) fn ex_track(ol: *mut Overlapped, h: usize, buf: *mut u8, f: Completion) {
     let mut p = lock_state(&STATE.ex_pending, "input.hid.ex_pending");
     p.retain(|(o, _, _, _)| *o != ol as usize);
-    p.push((ol as usize, h, buf as usize, f as usize));
+    if p.len() >= MAX_EX_PENDING {
+        p.pop_front();
+    }
+    p.push_back((ol as usize, h, buf as usize, f as usize));
 }
 
 pub(super) fn ex_forget(ol: *mut Overlapped) {
@@ -274,7 +279,7 @@ pub(super) fn ex_take(ol: *mut Overlapped) -> Option<(usize, usize, usize, usize
     let mut p = lock_state(&STATE.ex_pending, "input.hid.ex_pending");
     p.iter()
         .position(|(o, _, _, _)| *o == ol as usize)
-        .map(|i| p.swap_remove(i))
+        .and_then(|i| p.swap_remove_back(i))
 }
 
 crate::sys::ffi::ffi_fn! {
