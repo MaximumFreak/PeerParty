@@ -640,8 +640,9 @@ pub fn handle_presence(method: &str, path: &str, body: &str) -> (u16, String) {
     match (method, segs.as_slice()) {
         ("GET", ["api", "players", player_id, "presence"]) => {
             let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-            let rec = st.presence.get(*player_id).cloned().unwrap_or_default();
-            (200, presence_json(player_id, &rec).to_string())
+            let default = PresenceRec::default();
+            let rec = st.presence.get(*player_id).unwrap_or(&default);
+            (200, presence_json(player_id, rec).to_string())
         }
         ("PUT", ["api", "players", player_id, "presence"]) => {
             let now = iso_utc(unix_secs());
@@ -706,11 +707,12 @@ pub fn handle_presence(method: &str, path: &str, body: &str) -> (u16, String) {
         }
         ("POST", ["api", "presence", "query"]) => {
             let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+            let default = PresenceRec::default();
             let mut out = Vec::new();
             for item in parsed.get("playerIds").as_arr().iter().take(MAX_PRESENCE) {
                 if let Some(pid) = item.as_str() {
-                    let rec = st.presence.get(pid).cloned().unwrap_or_default();
-                    out.push(presence_json(pid, &rec));
+                    let rec = st.presence.get(pid).unwrap_or(&default);
+                    out.push(presence_json(pid, rec));
                 }
             }
             (
