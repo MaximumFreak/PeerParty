@@ -509,14 +509,7 @@ fn publish_xuid(xuid: u64) {
 fn peer_of_xuid(xuid: u64) -> Option<peerparty_core::PeerId> {
     let lan = crate::net::lan()?;
     let want = xuid.to_string();
-    lan.peers()
-        .into_iter()
-        .map(|(p, _)| p)
-        .find(|p| {
-            lan.presence(*p)
-                .iter()
-                .any(|(k, v)| k == XUID_KEY && *v == want)
-        })
+    lan.find_peer_by_presence(XUID_KEY, &want)
         .or_else(|| crate::xboxlive::peer_of(xuid).filter(|p| *p != lan.me()))
 }
 

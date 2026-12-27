@@ -214,10 +214,8 @@ impl World {
                 id,
                 name,
                 published: lan
-                    .presence(id)
-                    .iter()
-                    .find(|(k, _)| k == PRESENCE_KEY)
-                    .and_then(|(_, v)| Presence::decode(v)),
+                    .presence_value(id, PRESENCE_KEY)
+                    .and_then(|v| Presence::decode(&v)),
             })
             .collect();
         Some(World {

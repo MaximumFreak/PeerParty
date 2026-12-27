@@ -356,11 +356,7 @@ pub fn room_view() -> Option<RoomView> {
         });
     }
     for (peer, _) in lan.peers() {
-        let Some((_, v)) = lan
-            .presence(peer)
-            .into_iter()
-            .find(|(k, _)| k == ROOM_PRESENCE)
-        else {
+        let Some(v) = lan.presence_value(peer, ROOM_PRESENCE) else {
             continue;
         };
         let mut it = v.splitn(3, '|');

@@ -775,14 +775,10 @@ pub(super) fn peer_net_info(lan: &Lan, peer: PeerId) -> NetInfo {
         Some(IpAddr::V4(v4)) => u32::from(v4),
         _ => u32::from(Ipv4Addr::LOCALHOST),
     };
-    let mut port = 3659u16;
-    for (k, v) in lan.presence(peer) {
-        if k == "blaze:port"
-            && let Ok(p) = v.parse::<u16>()
-        {
-            port = p;
-        }
-    }
+    let port = lan
+        .presence_value(peer, "blaze:port")
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(3659);
     NetInfo {
         ext_ip: ip,
         ext_port: port,

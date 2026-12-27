@@ -622,6 +622,18 @@ impl Lan {
         s.presence.get(&peer).cloned().unwrap_or_default()
     }
 
+    /// Returns the first value matching `key` in `peer`'s last presence, if any.
+    pub fn presence_value(&self, peer: PeerId, key: &str) -> Option<String> {
+        let s = self.inner.state.lock();
+        presence_value_in(&s, peer, key)
+    }
+
+    /// Returns a connected peer (excluding self) whose presence contains `(key, value)`.
+    pub fn find_peer_by_presence(&self, key: &str, value: &str) -> Option<PeerId> {
+        let s = self.inner.state.lock();
+        find_peer_by_presence_in(&s, self.inner.me, key, value)
+    }
+
     /// Asks `to` (or every peer) to join us. Returns how many peers it went to.
     pub fn invite(&self, to: Option<PeerId>, connect: &str, lobby: Option<&Lobby>) -> usize {
         let mut s = self.inner.state.lock();
@@ -653,4 +665,19 @@ impl Lan {
     pub fn knows(&self, peer: PeerId) -> bool {
         self.inner.state.lock().known(peer)
     }
+}
+
+fn presence_value_in(s: &State, peer: PeerId, key: &str) -> Option<String> {
+    s.presence
+        .get(&peer)?
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.clone())
+}
+
+fn find_peer_by_presence_in(s: &State, me: PeerId, key: &str, value: &str) -> Option<PeerId> {
+    s.presence.iter().find_map(|(id, kv)| {
+        (*id != me && s.peers.contains_key(id) && kv.iter().any(|(k, v)| k == key && v == value))
+            .then_some(*id)
+    })
 }
