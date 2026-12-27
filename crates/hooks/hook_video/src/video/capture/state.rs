@@ -207,9 +207,7 @@ pub(super) fn is_fence_device_removed(completed: u64) -> bool {
     completed == u64::MAX
 }
 
-pub(super) fn wide(s: &str) -> Vec<u16> {
-    peerparty_base::wide_str(s)
-}
+pub(super) use peerparty_base::wide_str as wide;
 
 /// Which `HostMsg::Capture` the current setup is (part of every capture's "made for", so
 /// a set made before it is never kept).

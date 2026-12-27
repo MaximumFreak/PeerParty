@@ -113,7 +113,10 @@ fn probe_version() -> Option<String> {
         let mut text = String::new();
         if !p.is_null() {
             for i in 0..64 {
-                // SAFETY: Non-null `wine_get_version` returns a static NUL-terminated version string.
+                if !crate::sys::read::readable(p as usize + i, 1) {
+                    break;
+                }
+                // SAFETY: `readable` verified the byte at `p + i` is mapped and readable.
                 let b = unsafe { *p.add(i) } as u8;
                 if b == 0 {
                     break;

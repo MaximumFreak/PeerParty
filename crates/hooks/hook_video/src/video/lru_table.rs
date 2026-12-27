@@ -94,11 +94,14 @@ impl<K: Ord + Copy, T> LruTable<K, T> {
         }
     }
 
-    pub(super) fn insert_replacing(&mut self, key: K, value: T) -> Option<T> {
+    /// Inserts `(key, value)`, returning `(evicted, replaced)` where `evicted` is the
+    /// oldest entry dropped to stay within `cap` and `replaced` is any previous entry
+    /// stored under `key`.
+    pub(super) fn insert_replacing(&mut self, key: K, value: T) -> (Option<T>, Option<T>) {
         let evicted = self.evict_oldest_if_full(key);
         let tick = self.next_tick();
-        self.entries.insert(key, (tick, value));
-        evicted
+        let replaced = self.entries.insert(key, (tick, value)).map(|(_, v)| v);
+        (evicted, replaced)
     }
 
     pub(super) fn touch_or_insert(

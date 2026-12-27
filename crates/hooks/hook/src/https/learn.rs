@@ -105,7 +105,6 @@ static HAS_LEARNED: AtomicBool = AtomicBool::new(false);
 static HAS_PENDING_PROBES: AtomicBool = AtomicBool::new(false);
 static HAS_REJECTED_PROBES: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-static PERSIST_SEQ: AtomicU64 = AtomicU64::new(0);
 static CONFIG_SCANNED: OnceLock<()> = OnceLock::new();
 
 type HandleHosts = (HashMap<usize, String>, VecDeque<usize>);
@@ -495,19 +494,7 @@ pub fn persist_host(path: &Path, host: &str) -> std::io::Result<bool> {
     if json.len() > MAX_CONFIG_BYTES {
         return Ok(false);
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let seq = PERSIST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
-    if let Err(e) = std::fs::write(&tmp, json.as_bytes()) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
+    crate::util::local_store::write_atomic(path, json.as_bytes())?;
     Ok(true)
 }
 

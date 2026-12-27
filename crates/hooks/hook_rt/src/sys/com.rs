@@ -281,8 +281,13 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
         return (0, 0);
     }
     let obj_ptr = std::ptr::with_exposed_provenance::<*const usize>(obj);
-    // SAFETY: Caller supplies a valid COM object pointer `obj` with a vtable of length > `slot_idx`.
-    (obj, unsafe { *(*obj_ptr).add(slot_idx) })
+    // SAFETY: Caller supplies a valid COM object pointer `obj`.
+    let vtbl = unsafe { *obj_ptr };
+    if vtbl.is_null() {
+        return (0, 0);
+    }
+    // SAFETY: Non-null `vtbl` has length > `slot_idx` per caller contract.
+    (obj, unsafe { *vtbl.add(slot_idx) })
 }
 
 /// Resolves the `(effective_obj, target_fn)` pair to **hook** at `slot_idx` of `obj`'s

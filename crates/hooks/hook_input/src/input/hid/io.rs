@@ -260,6 +260,9 @@ pub(super) fn forget(ol: *mut Overlapped) {
 pub(super) fn ex_track(ol: *mut Overlapped, h: usize, buf: *mut u8, f: Completion) {
     let mut p = lock_state(&STATE.ex_pending, "input.hid.ex_pending");
     p.retain(|(o, _, _, _)| *o != ol as usize);
+    if p.len() >= 64 {
+        p.remove(0);
+    }
     p.push((ol as usize, h, buf as usize, f as usize));
 }
 

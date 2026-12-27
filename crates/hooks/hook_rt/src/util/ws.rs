@@ -275,7 +275,7 @@ pub fn serve_frames<S, Out, W, M>(
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
-                if read_buf.len().saturating_add(n) > max_msg_bytes {
+                if read_buf.len().saturating_add(n) > max_msg_bytes.saturating_add(14) {
                     send_close(stream, Some(1009));
                     return;
                 }
