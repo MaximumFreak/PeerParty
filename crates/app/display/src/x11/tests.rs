@@ -250,25 +250,18 @@ fn match_xinerama_monitor_exact_overlap_and_single_screen() {
     assert_eq!(match_xinerama_monitor(&screens, far), None);
 }
 
-#[test]
-fn sync_swap_extent_updates_bounds_and_flags_resize_only_on_change() {
-    let shared = Shared {
+fn test_shared(bounds: MonitorBounds, supports_gpu_egui: bool) -> Shared {
+    Shared {
         want: Mutex::new((0, Vec::new())),
         live: Mutex::new(Vec::new()),
         overlay: Mutex::new((0, None)),
         egui_overlay: Mutex::new(super::EguiOverlayState::default()),
         egui_toast: Mutex::new(super::EguiOverlayState::default()),
-        supports_gpu_egui: AtomicBool::new(false),
+        supports_gpu_egui: AtomicBool::new(supports_gpu_egui),
         host_dmabuf_caps: Mutex::new(None),
         toast: Mutex::new((0, None)),
         stage: Mutex::new((0, None)),
-        bounds: Mutex::new(MonitorBounds {
-            x: 1280,
-            y: 40,
-            width: 1920,
-            height: 1080,
-            dpi: 144,
-        }),
+        bounds: Mutex::new(bounds),
         pending_bounds: Mutex::new(None),
         pending_warp: Mutex::new(None),
         xid: AtomicU64::new(0),
@@ -284,7 +277,21 @@ fn sync_swap_extent_updates_bounds_and_flags_resize_only_on_change() {
         close: AtomicBool::new(false),
         quit: AtomicBool::new(false),
         wake: None,
-    };
+    }
+}
+
+#[test]
+fn sync_swap_extent_updates_bounds_and_flags_resize_only_on_change() {
+    let shared = test_shared(
+        MonitorBounds {
+            x: 1280,
+            y: 40,
+            width: 1920,
+            height: 1080,
+            dpi: 144,
+        },
+        false,
+    );
     assert!(!sync_swap_extent(&shared, (1920, 1080)));
     assert!(!shared.resized.load(Ordering::Acquire));
     assert!(sync_swap_extent(&shared, (1280, 800)));
@@ -304,39 +311,16 @@ fn sync_swap_extent_updates_bounds_and_flags_resize_only_on_change() {
 
 #[test]
 fn update_bounds_origin_updates_position_and_flags_resize_only_on_change() {
-    let shared = Shared {
-        want: Mutex::new((0, Vec::new())),
-        live: Mutex::new(Vec::new()),
-        overlay: Mutex::new((0, None)),
-        egui_overlay: Mutex::new(super::EguiOverlayState::default()),
-        egui_toast: Mutex::new(super::EguiOverlayState::default()),
-        supports_gpu_egui: AtomicBool::new(false),
-        host_dmabuf_caps: Mutex::new(None),
-        toast: Mutex::new((0, None)),
-        stage: Mutex::new((0, None)),
-        bounds: Mutex::new(MonitorBounds {
+    let shared = test_shared(
+        MonitorBounds {
             x: 0,
             y: 0,
             width: 1280,
             height: 800,
             dpi: 96,
-        }),
-        pending_bounds: Mutex::new(None),
-        pending_warp: Mutex::new(None),
-        xid: AtomicU64::new(0),
-        live_scale_120: AtomicU32::new(0),
-        click: Mutex::new(None),
-        session_any_visible: AtomicBool::new(false),
-        hide_cursor: AtomicBool::new(false),
-        idle_hide_cursor: AtomicBool::new(false),
-        sync_interval: AtomicU8::new(1),
-        upscale: AtomicBool::new(true),
-        refresh_hz: AtomicU32::new(60),
-        resized: AtomicBool::new(false),
-        close: AtomicBool::new(false),
-        quit: AtomicBool::new(false),
-        wake: None,
-    };
+        },
+        false,
+    );
     assert!(!update_bounds_origin(&shared, 0, 0));
     assert!(!shared.resized.load(Ordering::Acquire));
     assert!(update_bounds_origin(&shared, 1280, 40));
@@ -451,39 +435,16 @@ fn set_shared_toast_pixels_skips_redundant_clear_and_bumps_generation() {
 fn set_shared_toast_ui_and_pixels_switch_cleanly_without_touching_main_overlay() {
     use peerparty_gfx::gpu_egui::{EguiLayer, EguiTextureCache, TexturesDelta};
 
-    let shared = Shared {
-        want: Mutex::new((0, Vec::new())),
-        live: Mutex::new(Vec::new()),
-        overlay: Mutex::new((0, None)),
-        egui_overlay: Mutex::new(super::EguiOverlayState::default()),
-        egui_toast: Mutex::new(super::EguiOverlayState::default()),
-        supports_gpu_egui: AtomicBool::new(true),
-        host_dmabuf_caps: Mutex::new(None),
-        toast: Mutex::new((0, None)),
-        stage: Mutex::new((0, None)),
-        bounds: Mutex::new(MonitorBounds {
+    let shared = test_shared(
+        MonitorBounds {
             x: 0,
             y: 0,
             width: 1280,
             height: 800,
             dpi: 96,
-        }),
-        pending_bounds: Mutex::new(None),
-        pending_warp: Mutex::new(None),
-        xid: AtomicU64::new(0),
-        live_scale_120: AtomicU32::new(0),
-        click: Mutex::new(None),
-        session_any_visible: AtomicBool::new(false),
-        hide_cursor: AtomicBool::new(false),
-        idle_hide_cursor: AtomicBool::new(false),
-        sync_interval: AtomicU8::new(1),
-        upscale: AtomicBool::new(true),
-        refresh_hz: AtomicU32::new(60),
-        resized: AtomicBool::new(false),
-        close: AtomicBool::new(false),
-        quit: AtomicBool::new(false),
-        wake: None,
-    };
+        },
+        true,
+    );
 
     // Seed a main overlay so we verify toast transitions never disturb it.
     let main_layer = Arc::new(EguiLayer {
@@ -584,33 +545,7 @@ fn pending_bounds_skips_x11_move_on_dpi_only_and_defers_extent_until_configure()
     let dpi_only = MonitorBounds { dpi: 192, ..cur };
     assert!(!pending_bounds_moves_window(cur, dpi_only));
 
-    let shared = Shared {
-        want: Mutex::new((0, Vec::new())),
-        live: Mutex::new(Vec::new()),
-        overlay: Mutex::new((0, None)),
-        egui_overlay: Mutex::new(super::EguiOverlayState::default()),
-        egui_toast: Mutex::new(super::EguiOverlayState::default()),
-        supports_gpu_egui: AtomicBool::new(false),
-        host_dmabuf_caps: Mutex::new(None),
-        toast: Mutex::new((0, None)),
-        stage: Mutex::new((0, None)),
-        bounds: Mutex::new(cur),
-        pending_bounds: Mutex::new(None),
-        pending_warp: Mutex::new(None),
-        xid: AtomicU64::new(0),
-        live_scale_120: AtomicU32::new(0),
-        click: Mutex::new(None),
-        session_any_visible: AtomicBool::new(false),
-        hide_cursor: AtomicBool::new(false),
-        idle_hide_cursor: AtomicBool::new(false),
-        sync_interval: AtomicU8::new(1),
-        upscale: AtomicBool::new(true),
-        refresh_hz: AtomicU32::new(60),
-        resized: AtomicBool::new(false),
-        close: AtomicBool::new(false),
-        quit: AtomicBool::new(false),
-        wake: None,
-    };
+    let shared = test_shared(cur, false);
     apply_pending_bounds_update(&shared, dpi_only, false);
     assert_eq!(*lock(&shared.bounds), dpi_only);
     assert!(!shared.resized.load(Ordering::Acquire));

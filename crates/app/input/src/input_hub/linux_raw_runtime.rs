@@ -601,29 +601,7 @@ fn run_evdev_monitor() {
     scan_kbm_devices(&mut devs);
 
     #[cfg(target_os = "linux")]
-    let mut inotify_fd = {
-        // SAFETY: `inotify_init1` takes only flag bits and returns a new fd or -1.
-        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        if fd >= 0 {
-            // SAFETY: `fd` is an open inotify descriptor and the path literal is null-terminated.
-            let wd = unsafe {
-                libc::inotify_add_watch(
-                    fd,
-                    c"/dev/input".as_ptr(),
-                    libc::IN_CREATE | libc::IN_ATTRIB | libc::IN_MOVED_TO,
-                )
-            };
-            if wd < 0 {
-                // SAFETY: `fd` was opened by `inotify_init1` above and is unused.
-                unsafe { libc::close(fd) };
-                -1
-            } else {
-                fd
-            }
-        } else {
-            -1
-        }
-    };
+    let mut inotify_fd = super::open_dev_input_inotify();
     #[cfg(not(target_os = "linux"))]
     let mut inotify_fd: libc::c_int = -1;
 

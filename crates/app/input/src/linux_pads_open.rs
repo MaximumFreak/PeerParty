@@ -38,22 +38,8 @@ pub(crate) fn watch_hotplug(
     active: Arc<AtomicBool>,
     threads: &Arc<Threads>,
 ) {
-    // SAFETY: `inotify_init1` takes only flag bits and returns a new fd or -1.
-    let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    let fd = crate::input_hub::linux_raw::open_dev_input_inotify();
     if fd < 0 {
-        return;
-    }
-    // SAFETY: `fd` is an open inotify descriptor and the path literal is null-terminated.
-    let wd = unsafe {
-        libc::inotify_add_watch(
-            fd,
-            c"/dev/input".as_ptr(),
-            libc::IN_CREATE | libc::IN_ATTRIB | libc::IN_MOVED_TO,
-        )
-    };
-    if wd < 0 {
-        // SAFETY: `fd` was opened by `inotify_init1` above and is unused.
-        unsafe { libc::close(fd) };
         return;
     }
     active.store(true, Ordering::Release);

@@ -11,28 +11,23 @@ use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, TEXT, TEXT2, TEXT3, VIOLET};
 use peerparty_ui_kit::widgets::{self, Kind};
 
-fn room_join_form(
+pub(super) fn draw_room_join_form(
     ui: &mut egui::Ui,
-    p: &mut Prefs,
-    st: &mut State,
+    code: &mut String,
+    focus: &mut bool,
     backend: &dyn crate::backend::AppBackend,
-    room: &str,
-) {
-    let InlinePrompt::Join {
-        code,
-        focus: join_focus,
-    } = &mut st.prompt
-    else {
-        return;
-    };
-    ui.label(RichText::new(t!("together.join_prompt")).color(TEXT2));
-    let r = widgets::text_field(ui, code, "PP1-XXXX-XXXX-…", ui.available_width(), 64);
-    if std::mem::take(join_focus) {
+    field_width: f32,
+    warn_color: Color32,
+    show_keyboard_note: bool,
+) -> Option<Option<String>> {
+    ui.add(egui::Label::new(RichText::new(t!("together.join_prompt")).color(TEXT2)).wrap());
+    let r = widgets::text_field(ui, code, "PP1-XXXX-XXXX-…", field_width, 64);
+    if std::mem::take(focus) {
         r.request_focus();
     }
     let valid = backend.parse_room_code(code.trim()).is_some();
     if !code.trim().is_empty() && !valid {
-        widgets::note(ui, Icon::Warning, theme::WARN, t!("together.join_invalid"));
+        widgets::note(ui, Icon::Warning, warn_color, t!("together.join_invalid"));
     }
     let mut done = None;
     // Enter in the field joins, Esc cancels.
@@ -68,7 +63,35 @@ fn room_join_form(
             done = Some(None);
         }
     });
-    widgets::note(ui, Icon::Keyboard, TEXT3, t!("together.join_keyboard"));
+    if show_keyboard_note {
+        widgets::note(ui, Icon::Keyboard, TEXT3, t!("together.join_keyboard"));
+    }
+    done
+}
+
+fn room_join_form(
+    ui: &mut egui::Ui,
+    p: &mut Prefs,
+    st: &mut State,
+    backend: &dyn crate::backend::AppBackend,
+    room: &str,
+) {
+    let InlinePrompt::Join {
+        code,
+        focus: join_focus,
+    } = &mut st.prompt
+    else {
+        return;
+    };
+    let done = draw_room_join_form(
+        ui,
+        code,
+        join_focus,
+        backend,
+        ui.available_width(),
+        theme::WARN,
+        true,
+    );
     if let Some(d) = done {
         if let Some(c) = d {
             if backend.parse_room_code(room).is_some() && room != c {
