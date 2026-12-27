@@ -383,20 +383,33 @@ pub(crate) fn restore(written: &[u8], before: &[u8], rules: &[Rule]) -> Vec<u8> 
     splice(written, edits)
 }
 
+/// Decodes a UTF-16LE byte slice starting after its `0xFF 0xFE` BOM.
+pub(crate) fn decode_utf16_le(rest: &[u8]) -> Option<String> {
+    if !rest.len().is_multiple_of(2) {
+        return None;
+    }
+    let w: Vec<u16> = rest
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
+        .collect();
+    String::from_utf16(&w).ok()
+}
+
+/// Encodes `s` as UTF-16LE with a leading `0xFF 0xFE` BOM.
+pub(crate) fn encode_utf16_le_bom(s: &str) -> Vec<u8> {
+    [0xFF, 0xFE]
+        .into_iter()
+        .chain(s.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect()
+}
+
 /// A file's bytes as text the scanner reads: UTF-16 (with its byte-order mark) as
 /// UTF-8, anything ASCII-based as it is; a binary file (NUL bytes) is none.
 pub(super) fn as_text(bytes: &[u8]) -> Option<(bool, Vec<u8>)> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        if rest.len() % 2 != 0 {
-            return None;
-        }
-        let w: Vec<u16> = rest
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_le_bytes(c))
-            .collect();
-        return String::from_utf16(&w).ok().map(|s| (true, s.into_bytes()));
+        return decode_utf16_le(rest).map(|s| (true, s.into_bytes()));
     }
     if bytes.contains(&0) {
         return None;
@@ -411,10 +424,7 @@ fn from_text(utf16: bool, t: Vec<u8>) -> Vec<u8> {
     }
     // Only ASCII digits changed in text that came from a string: still UTF-8.
     let s = String::from_utf8_lossy(&t);
-    [0xFF, 0xFE]
-        .into_iter()
-        .chain(s.encode_utf16().flat_map(u16::to_le_bytes))
-        .collect()
+    encode_utf16_le_bom(&s)
 }
 
 /// A learned file's bytes as a copy in a `w`×`h` pane reads them, and what changed.
