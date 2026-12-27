@@ -2,6 +2,7 @@ use super::*;
 
 mod inbox;
 mod lobby_keys;
+mod presence;
 
 const SECRET: [u8; 32] = [42; 32];
 

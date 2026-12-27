@@ -156,11 +156,7 @@ fn lan_activity(title_id: u32, xuid: u64) -> Option<Activity> {
     }
     let lan = net::lan()?;
     let peer = super::peer_of(xuid)?;
-    let raw = lan
-        .presence(peer)
-        .into_iter()
-        .find(|(k, _)| k == MPA_PRESENCE_KEY)
-        .map(|(_, v)| v)?;
+    let raw = lan.presence_value(peer, MPA_PRESENCE_KEY)?;
     let j = Json::parse(&raw)?;
     let act = Activity::from_json(&j, title_id)?;
     (act.title_id == title_id).then_some(act)

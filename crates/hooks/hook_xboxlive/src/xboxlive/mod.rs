@@ -261,10 +261,8 @@ fn xuid_given(peer: PeerId, published: Option<u64>, mine: Option<u64>, shared: b
 }
 
 fn published_xuid(lan: &peerparty_core::Lan, peer: PeerId) -> Option<u64> {
-    lan.presence(peer)
-        .iter()
-        .find(|(k, _)| k == XUID_KEY)
-        .and_then(|(_, v)| v.parse().ok())
+    lan.presence_value(peer, XUID_KEY)
+        .and_then(|v| v.parse().ok())
 }
 
 /// Returns the XUID representing `peer`, falling back to a deterministic stand-in on missing or clashing IDs.
