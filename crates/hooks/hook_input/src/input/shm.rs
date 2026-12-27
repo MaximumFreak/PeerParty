@@ -501,39 +501,11 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
 /// Maps an input SHM block (read-write when allowed, so the hook can write `CursorChannel`
 /// feedback, falling back to read-only) and verifies its size and `PPIN` magic.
 fn open(name: &str) -> Option<(usize, usize, bool)> {
-    use windows_sys::Win32::System::Memory::{
-        FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_BASIC_INFORMATION, MapViewOfFile, OpenFileMappingW,
-        VirtualQuery,
-    };
+    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
     let (base, file_size, writable) = match ShmBacking::parse(name) {
         Some(ShmBacking::FileMmap { path }) => map_file(&path)?,
         Some(ShmBacking::WinMapping { name: mapping }) => open_mapping(&mapping)?,
-        None => {
-            let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-            let (map, access, writable) = {
-                // SAFETY: `wide` is NUL-terminated UTF-16.
-                let rw =
-                    unsafe { OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, wide.as_ptr()) };
-                if !rw.is_null() {
-                    (rw, FILE_MAP_READ | FILE_MAP_WRITE, true)
-                } else {
-                    (
-                        // SAFETY: `wide` is NUL-terminated UTF-16.
-                        unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) },
-                        FILE_MAP_READ,
-                        false,
-                    )
-                }
-            };
-            if map.is_null() {
-                return None;
-            }
-            // SAFETY: `map` is a valid file mapping handle returned by `OpenFileMappingW`.
-            let view = unsafe { MapViewOfFile(map, access, 0, 0, 0) };
-            // SAFETY: `map` is no longer needed once mapped.
-            unsafe { windows_sys::Win32::Foundation::CloseHandle(map) };
-            (view.Value as usize, usize::MAX, writable)
-        }
+        None => open_mapping(name)?,
     };
     if base == 0 {
         return None;

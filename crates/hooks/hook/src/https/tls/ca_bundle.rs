@@ -210,13 +210,10 @@ fn read_existing_ca_bundle_env() -> Option<String> {
         if path.trim().is_empty() || path.trim().eq_ignore_ascii_case(&target_str) {
             continue;
         }
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        if meta.is_file()
-            && meta.len() <= MAX_EXISTING_CA_BUNDLE_BYTES
-            && let Ok(text) = std::fs::read_to_string(&path)
-        {
+        if let Ok(text) = crate::util::local_store::read_to_string_bounded(
+            std::path::Path::new(&path),
+            MAX_EXISTING_CA_BUNDLE_BYTES,
+        ) {
             return Some(text);
         }
     }

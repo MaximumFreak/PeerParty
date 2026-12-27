@@ -7,8 +7,32 @@
 //!
 //! saves.rs keeps a second copy's own saves out of these folders (`peerparty_dir`).
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Reads at most `max_bytes` from `path` using a single open file handle.
+/// Returns `ErrorKind::InvalidData` if the file contains more than `max_bytes`.
+pub fn read_bounded(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file exceeds maximum allowed size",
+        ));
+    }
+    Ok(buf)
+}
+
+/// Reads at most `max_bytes` of UTF-8 text from `path` using a single open file handle.
+/// Returns `ErrorKind::InvalidData` if the file exceeds `max_bytes` or is not valid UTF-8.
+pub fn read_to_string_bounded(path: &Path, max_bytes: u64) -> std::io::Result<String> {
+    let bytes = read_bounded(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
 
 /// Writes `bytes` to `path` via a unique sibling temp file, creating parent directories
 /// as needed. Removes the temp file on failure and atomically renames it into place
@@ -193,6 +217,35 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec!["state.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_bounded_and_string_enforce_limit_and_utf8() {
+        let dir = std::env::temp_dir().join(format!(
+            "pp_read_bounded_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.txt");
+        std::fs::write(&path, b"hello").unwrap();
+        assert_eq!(read_bounded(&path, 5).unwrap(), b"hello");
+        assert_eq!(read_to_string_bounded(&path, 5).unwrap(), "hello");
+        let err = read_bounded(&path, 4).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        let err = read_to_string_bounded(&path, 4).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        let bad_utf8 = dir.join("bad.bin");
+        std::fs::write(&bad_utf8, [0xff, 0xfe]).unwrap();
+        assert_eq!(read_bounded(&bad_utf8, 8).unwrap(), vec![0xff, 0xfe]);
+        let err = read_to_string_bounded(&bad_utf8, 8).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

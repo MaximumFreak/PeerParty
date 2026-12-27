@@ -7,7 +7,7 @@
 //! that they're in. Held messages wait at most `HOLD_FOR`, and only `MAX_HELD` of them
 //! in all, so a stranger sending chat for lobbies they aren't in costs little.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use peerparty_core::PeerId;
@@ -84,6 +84,7 @@ impl Inbox {
     ) -> Vec<Msg> {
         let mut take = Vec::new();
         let mut keep: VecDeque<(Instant, Msg)> = VecDeque::new();
+        let mut held_keys: HashSet<(u64, PeerId)> = HashSet::new();
         let earlier = std::mem::take(&mut self.held);
         let all = earlier
             .into_iter()
@@ -92,15 +93,17 @@ impl Inbox {
             if m.2.len() > max_len {
                 continue;
             }
-            let behind = keep.iter().any(|(_, k)| k.0 == m.0 && k.1 == m.1);
+            let key = (m.0, m.1);
+            let behind = held_keys.contains(&key);
             if !behind && member(m.0, m.1) {
                 take.push(m);
             } else if now.duration_since(at) < HOLD_FOR {
+                if keep.len() >= MAX_HELD {
+                    keep.pop_front();
+                }
+                held_keys.insert(key);
                 keep.push_back((at, m));
             }
-        }
-        while keep.len() > MAX_HELD {
-            keep.pop_front();
         }
         self.held = keep;
         take

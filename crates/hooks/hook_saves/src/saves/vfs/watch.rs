@@ -155,6 +155,8 @@ pub(super) fn watch(st: &State, path: &str) {
     note(st, line);
 }
 
+const MAX_DISCOVERED_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Notes one line in player 1's `discovered.txt`, once.
 pub fn note(st: &State, line: Discovered) {
     let _busy = Busy::enter();
@@ -166,7 +168,8 @@ pub fn note(st: &State, line: Discovered) {
         n.insert(line.clone());
     }
     let path = st.first.join(layout::DISCOVERED);
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let text = crate::util::local_store::read_to_string_bounded(&path, MAX_DISCOVERED_BYTES)
+        .unwrap_or_default();
     let mut all = Discovered::parse_all(&text);
     if all.contains(&line) {
         return;
@@ -190,7 +193,11 @@ pub fn note(st: &State, line: Discovered) {
 pub fn load_noted() {
     let _busy = Busy::enter();
     let Some(st) = state() else { return };
-    let text = std::fs::read_to_string(st.first.join(layout::DISCOVERED)).unwrap_or_default();
+    let text = crate::util::local_store::read_to_string_bounded(
+        &st.first.join(layout::DISCOVERED),
+        MAX_DISCOVERED_BYTES,
+    )
+    .unwrap_or_default();
     let mut g = VFS.noted_game_dir.write();
     let mut r = lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry");
     for d in Discovered::parse_all(&text) {

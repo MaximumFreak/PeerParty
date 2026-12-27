@@ -263,7 +263,11 @@ fn load_game_dir_files(st: &State) {
     VFS.own_any.store(!own.is_empty(), Ordering::Release);
     let mut w = VFS.whiteouts.write();
     w.clear();
-    if let Ok(text) = std::fs::read_to_string(st.player.join(layout::WHITEOUTS)) {
+    const MAX_WHITEOUTS_BYTES: u64 = 4 * 1024 * 1024;
+    if let Ok(text) = crate::util::local_store::read_to_string_bounded(
+        &st.player.join(layout::WHITEOUTS),
+        MAX_WHITEOUTS_BYTES,
+    ) {
         w.extend(
             text.lines()
                 .map(|l| l.trim().to_lowercase())
