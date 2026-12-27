@@ -44,24 +44,22 @@ impl Chat {
         let props = param(p, key::PROPERTIES).and_then(props_of);
         let mut results = Vec::new();
         for (i, name) in names.iter().enumerate() {
-            let key = (app.to_string(), name.clone());
-            let mine = self
-                .channels
-                .values()
-                .filter(|c| c.subscribers.contains(&conn))
-                .count();
-            let known = self.channels.contains_key(&key);
-            if (!known && !self.room_for_channel())
-                || (mine >= MAX_SUBSCRIBED
-                    && !self
-                        .channels
-                        .get(&key)
-                        .is_some_and(|c| c.subscribers.contains(&conn)))
-            {
+            let mine = self.channels.get(app).map_or(0, |m| {
+                m.values().filter(|c| c.subscribers.contains(&conn)).count()
+            });
+            let existing = self.channel(app, name);
+            let known = existing.is_some();
+            let already_in = existing.is_some_and(|c| c.subscribers.contains(&conn));
+            if (!known && !self.room_for_channel()) || (mine >= MAX_SUBSCRIBED && !already_in) {
                 results.push(false);
                 continue;
             }
-            let ch = self.channels.entry(key).or_default();
+            let ch = self
+                .channels
+                .entry(app.to_string())
+                .or_default()
+                .entry(name.clone())
+                .or_default();
             ch.active = std::time::Instant::now();
             if ch.subscribers.is_empty() {
                 if let Some((max, publish)) = props {
@@ -121,8 +119,7 @@ impl Chat {
         }
         let has_extra = names.iter().zip(results.iter()).any(|(n, ok)| {
             *ok && self
-                .channels
-                .get(&(app.to_string(), n.clone()))
+                .channel(app, n)
                 .is_some_and(|ch| ch.publish_subscribers || !ch.props.is_empty())
         });
         let sub_events: Vec<(u64, EventMsg)> = if names.len() > 1 && has_extra {
@@ -135,7 +132,7 @@ impl Chat {
                         (key::SUBSCRIBE_RESULTS, Value::Bools(vec![*ok])),
                     ];
                     if *ok
-                        && let Some(ch) = self.channels.get(&(app.to_string(), n.clone()))
+                        && let Some(ch) = self.channel(app, n)
                         && (ch.publish_subscribers || !ch.props.is_empty())
                     {
                         params.push((key::PROPERTIES, props_value(ch)));
@@ -157,7 +154,7 @@ impl Chat {
             ];
             if names.len() == 1
                 && ok_single
-                && let Some(ch) = self.channels.get(&(app.to_string(), names[0].clone()))
+                && let Some(ch) = self.channel(app, &names[0])
                 && (ch.publish_subscribers || !ch.props.is_empty())
             {
                 params.push((key::PROPERTIES, props_value(ch)));
@@ -187,7 +184,7 @@ impl Chat {
             .and_then(Value::as_strs)
             .unwrap_or_default();
         for name in &names {
-            if let Some(ch) = self.channels.get_mut(&(app.to_string(), name.clone()))
+            if let Some(ch) = self.channels.get_mut(app).and_then(|m| m.get_mut(name))
                 && ch.subscribers.remove(&conn)
                 && ch.publish_subscribers
             {
@@ -212,8 +209,7 @@ impl Chat {
                 }
             }
         }
-        self.channels
-            .retain(|_, c| !c.subscribers.is_empty() || !c.history.is_empty());
+        self.prune_empty_channels();
         out.push((
             conn,
             event(ev::UNSUBSCRIBE, vec![(key::CHANNELS, Value::Strs(names))]),
@@ -231,8 +227,7 @@ impl Chat {
         let message = param(p, key::MESSAGE).cloned().unwrap_or(Value::Null);
         // Only into a channel one is subscribed to, as Photon Chat has it.
         let Some(ch) = self
-            .channels
-            .get_mut(&(app.to_string(), name.clone()))
+            .channel_mut(app, &name)
             .filter(|c| c.subscribers.contains(&conn))
         else {
             return -3;
@@ -376,7 +371,7 @@ impl Chat {
         let n = param(p, key::HISTORY_LENGTH)
             .and_then(Value::as_i32)
             .unwrap_or(-1);
-        if let Some(ch) = self.channels.get(&(app.to_string(), name.clone())) {
+        if let Some(ch) = self.channel(app, &name) {
             let past: Vec<&(i32, String, Value)> = if n < 0 {
                 ch.history.iter().collect()
             } else {
@@ -415,8 +410,7 @@ impl Chat {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let Some(ch) = self
-            .channels
-            .get_mut(&(app.to_string(), name.clone()))
+            .channel_mut(app, &name)
             .filter(|c| c.subscribers.contains(&conn))
         else {
             return -3;
