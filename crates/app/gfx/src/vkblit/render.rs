@@ -156,7 +156,11 @@ impl Blitter {
             } else {
                 (0, 0)
             };
-            let Some(buffers) = self.alloc_staging_pair(w as usize * h as usize * bpp) else {
+            let Some(buffers) = (w as usize)
+                .checked_mul(h as usize)
+                .and_then(|n| n.checked_mul(bpp))
+                .and_then(|n| self.alloc_staging_pair(n))
+            else {
                 if let Some(g) = self.gfx.as_ref() {
                     g.free_image_set(self.dev, view, set);
                 }
@@ -191,21 +195,34 @@ impl Blitter {
             let (w, h) = (frames.width as usize, frames.height as usize);
             let dst_ptr = p.buffers[slot].2;
             if p.raw_gpu {
-                let row = w * p.bpp;
+                let Some(row) = w.checked_mul(p.bpp) else {
+                    return false;
+                };
+                let Some(total) = row.checked_mul(h) else {
+                    return false;
+                };
                 let src = frames.slot(take.0);
                 let stride = frames.stride as usize;
-                if stride == row && src.len() >= row * h {
-                    // SAFETY: `dst_ptr` maps a `w * h * p.bpp` staging buffer and `src.len() >= row * h`.
-                    unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst_ptr, row * h) };
+                if stride == row && src.len() >= total {
+                    // SAFETY: `dst_ptr` maps a `w * h * p.bpp` staging buffer and `src.len() >= total`.
+                    unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst_ptr, total) };
                 } else {
                     for y in 0..h {
-                        let off = y * stride;
-                        if off + row <= src.len() {
-                            // SAFETY: `off + row <= src.len()` and `y * row + row <= w * h * p.bpp` for the mapped staging buffer.
+                        let Some(off) = y.checked_mul(stride) else {
+                            return false;
+                        };
+                        let Some(end) = off.checked_add(row) else {
+                            return false;
+                        };
+                        let Some(dst_off) = y.checked_mul(row) else {
+                            return false;
+                        };
+                        if end <= src.len() {
+                            // SAFETY: `end <= src.len()` and `dst_off + row <= w * h * p.bpp` for the mapped staging buffer.
                             unsafe {
                                 std::ptr::copy_nonoverlapping(
                                     src.as_ptr().add(off),
-                                    dst_ptr.add(y * row),
+                                    dst_ptr.add(dst_off),
                                     row,
                                 )
                             };
@@ -213,8 +230,11 @@ impl Blitter {
                     }
                 }
             } else {
+                let Some(dst_len) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
+                    return false;
+                };
                 // SAFETY: `dst_ptr` maps a `w * h * 4` host-visible staging buffer not in flight for `slot`.
-                let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, w * h * 4) };
+                let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
                 super::super::tonemap::to_bgra(
                     frames.format,
                     frames.color_space,
@@ -264,7 +284,10 @@ impl Blitter {
                 }
                 return None;
             };
-            let Some(buffers) = self.alloc_staging_pair(ov.width as usize * ov.height as usize * 4)
+            let Some(buffers) = (ov.width as usize)
+                .checked_mul(ov.height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .and_then(|n| self.alloc_staging_pair(n))
             else {
                 if let Some(g) = self.gfx.as_ref() {
                     g.free_image_set(self.dev, view, set);
