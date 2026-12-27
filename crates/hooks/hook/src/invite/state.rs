@@ -48,6 +48,103 @@ pub(super) struct ForcedEntry {
     pub(super) told: Option<Instant>,
 }
 
+/// Pending invites queue with a cached earliest expiry deadline for non-code entries.
+pub(super) struct PendingQueue {
+    pub(super) items: Vec<Pending>,
+    pub(super) next_expire: Option<Instant>,
+}
+
+impl PendingQueue {
+    pub(super) const fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            next_expire: None,
+        }
+    }
+
+    pub(super) fn note_expiry(&mut self, at: Instant) {
+        let Some(expire) = at.checked_add(PENDING_FOR) else {
+            return;
+        };
+        self.next_expire = Some(match self.next_expire {
+            Some(cur) if cur <= expire => cur,
+            _ => expire,
+        });
+    }
+
+    pub(super) fn recompute_next_expire(&mut self) {
+        let mut next: Option<Instant> = None;
+        for x in &self.items {
+            if x.code().is_some() {
+                continue;
+            }
+            if let Some(expire) = x.at.checked_add(PENDING_FOR) {
+                next = Some(match next {
+                    Some(cur) if cur <= expire => cur,
+                    _ => expire,
+                });
+            }
+        }
+        self.next_expire = next;
+    }
+
+    pub(super) fn sweep(&mut self, now: Instant) {
+        if match self.next_expire {
+            None => true,
+            Some(t) => now < t,
+        } {
+            return;
+        }
+        let mut next: Option<Instant> = None;
+        self.items.retain(|x| {
+            if x.code().is_some() {
+                return true;
+            }
+            if now.duration_since(x.at) >= PENDING_FOR {
+                return false;
+            }
+            if let Some(expire) = x.at.checked_add(PENDING_FOR) {
+                next = Some(match next {
+                    Some(cur) if cur <= expire => cur,
+                    _ => expire,
+                });
+            }
+            true
+        });
+        self.next_expire = next;
+    }
+
+    pub(super) fn push(&mut self, new: Pending) {
+        let at = if new.code().is_none() {
+            Some(new.at)
+        } else {
+            None
+        };
+        push_pending(&mut self.items, new);
+        if let Some(at) = at {
+            self.note_expiry(at);
+        }
+    }
+
+    pub(super) fn remove(&mut self, i: usize) -> Pending {
+        let removed = self.items.remove(i);
+        if self.items.is_empty() {
+            self.next_expire = None;
+        } else if removed.code().is_none()
+            && self.next_expire == removed.at.checked_add(PENDING_FOR)
+        {
+            self.recompute_next_expire();
+        }
+        removed
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear(&mut self) {
+        self.items.clear();
+        self.next_expire = None;
+    }
+}
+
 /// Consolidated runtime state for invite routing, join-request tracking, and pending queue.
 ///
 /// Lock discipline: `joining` (`invite.joining`), `pending` (`invite.pending`), and `forced`
@@ -55,7 +152,7 @@ pub(super) struct ForcedEntry {
 /// release before sending over LAN or invoking carriers.
 pub(super) struct InviteState {
     pub(super) joining: Mutex<Vec<(PeerId, Instant)>>,
-    pub(super) pending: Mutex<Vec<Pending>>,
+    pub(super) pending: Mutex<PendingQueue>,
     /// Invites the player accepted, and when a front end was first told so. A game often
     /// runs two SDKs' front ends, each handed the same invite and each asking `decision`:
     /// all of them hear "accepted" for `FORCED_FOR` from the first, not only whichever
@@ -71,7 +168,7 @@ impl InviteState {
     const fn new() -> Self {
         Self {
             joining: Mutex::new("invite.joining", Vec::new()),
-            pending: Mutex::new("invite.pending", Vec::new()),
+            pending: Mutex::new("invite.pending", PendingQueue::new()),
             forced: Mutex::new("invite.forced", Vec::new()),
             join_workers: AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
