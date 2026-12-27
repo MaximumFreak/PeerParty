@@ -18,6 +18,7 @@ pub const ROOM_PREFIX: &str = "agora:";
 pub const MAX_STREAM_MSG_LEN: usize = 64 * 1024;
 pub const MAX_RING_SAMPLES: usize = 48_000 * 2;
 pub const MAX_DATA_STREAMS: i32 = 5;
+pub const MAX_CHANNELS: usize = 32;
 
 /// Iris event names with Terra-generated 7-hex signature hashes matching Agora RTC 4.x.
 pub mod events {
@@ -190,7 +191,7 @@ impl Default for SpatialState {
     }
 }
 
-const MAX_SPATIAL_REMOTES: usize = 256;
+pub const MAX_SPATIAL_REMOTES: usize = 256;
 
 impl SpatialState {
     pub fn set_remote_pos(&mut self, uid: u32, pos: [f32; 3]) {
@@ -519,15 +520,16 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
         voice::pump(lan);
     }
     let mut pending = Vec::new();
+    let mut pending_hellos: Vec<(String, PeerId, Vec<u8>)> = Vec::new();
 
-    let mut st = crate::sys::lock(&STATE);
-    let callbacks = st.active_callbacks();
-    if !st.initialized || st.channels.is_empty() {
+    let mut guard = crate::sys::lock(&STATE);
+    let callbacks = guard.active_callbacks();
+    if !guard.initialized || guard.channels.is_empty() {
         return (callbacks, pending);
     }
 
     let mut rooms_to_sync = Vec::new();
-    let st = &mut *st;
+    let st = &mut *guard;
 
     for (cid, ch) in &mut st.channels {
         let evs = voice::take(&ch.room_name);
@@ -537,8 +539,8 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
                 RoomEvent::Joined(peer) => {
                     let uid = peer_uid(peer);
                     let hello = encode_hello(ch.local_uid, &ch.user_account);
-                    if let Some(lan) = lan {
-                        voice::send_data_to(lan, &ch.room_name, &[peer], &hello);
+                    if lan.is_some() {
+                        pending_hellos.push((ch.room_name.clone(), peer, hello));
                     }
                     ch.peers.insert(peer, uid);
                     ch.uid_to_peer.insert(uid, peer);
@@ -652,6 +654,13 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
                 .to_string(),
                 pinned_bytes: None,
             });
+        }
+    }
+
+    drop(guard);
+    if let Some(lan) = lan {
+        for (room, peer, hello) in pending_hellos {
+            voice::send_data_to(lan, &room, &[peer], &hello);
         }
     }
 

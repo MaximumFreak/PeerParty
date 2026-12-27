@@ -8,8 +8,9 @@ use crate::voice::{self, Choice};
 use crate::{log, log_throttled};
 
 use super::state::{
-    AgoraState, ChannelState, MAX_DATA_STREAMS, PendingEvent, account_uid, encode_hello,
-    encode_mute_audio, encode_stream_msg, ensure_pump_started, events, peer_uid, stop_pump,
+    AgoraState, ChannelState, MAX_CHANNELS, MAX_DATA_STREAMS, MAX_SPATIAL_REMOTES, PendingEvent,
+    account_uid, encode_hello, encode_mute_audio, encode_stream_msg, ensure_pump_started, events,
+    peer_uid, stop_pump,
 };
 
 /// Strips the Terra-generated trailing `_<7-hex>` overload hash from an Iris API name
@@ -265,6 +266,9 @@ fn handle_channel_join_leave(
                 .or_else(|| doc.get_str("channelName"))
                 .unwrap_or("default")
                 .to_string();
+            if st.channels.contains_key(&channel_id) || st.channels.len() >= MAX_CHANNELS {
+                return Some((-17, int_result(-17)));
+            }
             let req_uid = conn
                 .get_u64("localUid")
                 .or_else(|| doc.get_u64("uid"))
@@ -458,7 +462,9 @@ fn handle_media_and_streams(
                 && let Some(ch) = st.channels.get_mut(&cid)
             {
                 if muted {
-                    ch.muted_uids.insert(uid);
+                    if ch.muted_uids.len() < MAX_SPATIAL_REMOTES || ch.muted_uids.contains(&uid) {
+                        ch.muted_uids.insert(uid);
+                    }
                 } else {
                     ch.muted_uids.remove(&uid);
                 }
@@ -493,7 +499,10 @@ fn handle_media_and_streams(
             if let Some(cid) = cid
                 && let Some(ch) = st.channels.get_mut(&cid)
             {
-                ch.user_volumes.insert(uid, vol);
+                if ch.user_volumes.len() < MAX_SPATIAL_REMOTES || ch.user_volumes.contains_key(&uid)
+                {
+                    ch.user_volumes.insert(uid, vol);
+                }
                 st.sync_room_audio(&cid);
             }
             Some((0, ok_json()))
@@ -876,5 +885,65 @@ fn default_device_info(output: bool) -> (String, String) {
                 "Default Input".to_string()
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_join_and_channel_and_audio_caps_are_enforced() {
+        let mut st = AgoraState::default();
+        let mut evs = Vec::new();
+        let join_doc = Json::parse(r#"{"channelId":"room-1","uid":10}"#).expect("valid json");
+        let first =
+            handle_channel_join_leave(&mut st, "RtcEngine_joinChannel", &join_doc, &mut evs);
+        assert_eq!(first.map(|(code, _)| code), Some(0));
+        let dup = handle_channel_join_leave(&mut st, "RtcEngine_joinChannel", &join_doc, &mut evs);
+        assert_eq!(dup.map(|(code, _)| code), Some(-17));
+        assert_eq!(st.channels.len(), 1);
+        assert_eq!(st.channels.get("room-1").map(|c| c.local_uid), Some(10));
+
+        for i in 1..MAX_CHANNELS {
+            let doc = Json::parse(&format!(r#"{{"channelId":"extra-{i}","uid":{}}}"#, i + 100))
+                .expect("valid json");
+            let res = handle_channel_join_leave(&mut st, "RtcEngine_joinChannel", &doc, &mut evs);
+            assert_eq!(res.map(|(code, _)| code), Some(0));
+        }
+        let over = Json::parse(r#"{"channelId":"overflow","uid":999}"#).expect("valid json");
+        let res = handle_channel_join_leave(&mut st, "RtcEngine_joinChannel", &over, &mut evs);
+        assert_eq!(res.map(|(code, _)| code), Some(-17));
+        assert_eq!(st.channels.len(), MAX_CHANNELS);
+
+        for uid in 0..(MAX_SPATIAL_REMOTES as u32 + 16) {
+            let mute_doc = Json::parse(&format!(
+                r#"{{"channelId":"room-1","uid":{uid},"mute":true}}"#
+            ))
+            .expect("valid json");
+            let _ = handle_media_and_streams(
+                &mut st,
+                "RtcEngine_muteRemoteAudioStream",
+                &mute_doc,
+                &[],
+                &[],
+                &mut evs,
+            );
+            let vol_doc = Json::parse(&format!(
+                r#"{{"channelId":"room-1","uid":{uid},"volume":50}}"#
+            ))
+            .expect("valid json");
+            let _ = handle_media_and_streams(
+                &mut st,
+                "RtcEngine_adjustUserPlaybackSignalVolume",
+                &vol_doc,
+                &[],
+                &[],
+                &mut evs,
+            );
+        }
+        let ch = st.channels.get("room-1").expect("channel exists");
+        assert_eq!(ch.muted_uids.len(), MAX_SPATIAL_REMOTES);
+        assert_eq!(ch.user_volumes.len(), MAX_SPATIAL_REMOTES);
     }
 }

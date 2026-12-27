@@ -73,7 +73,7 @@ mod session;
 mod tests;
 
 use abi::*;
-use session::{State, pump};
+use session::{State, flush_ops, flush_sends, pump};
 
 /// Single source of truth for Vivox `vx_request_type` IDs, log names, and `vx_req_*_create` hooks.
 macro_rules! vivox_requests {
@@ -301,15 +301,20 @@ vivox_exports! {
         if !s.initialized {
             return E_NOT_INITIALIZED;
         }
-        if let Some(lan) = net::lan() {
-            for sess in s.sessions.values() {
-                voice::leave(lan, &sess.room);
-            }
-        }
+        let rooms_to_leave: Vec<String> = s
+            .sessions
+            .values()
+            .map(|sess| sess.room.clone())
+            .collect();
         let queued: Vec<Out> = s.queue.drain(..).collect();
         let taken: Vec<Out> = s.taken.drain(..).map(|(_, o)| o).collect();
         *s = State::default();
         drop(s);
+        if let Some(lan) = net::lan() {
+            for room in rooms_to_leave {
+                voice::leave(lan, &room);
+            }
+        }
         for o in queued.into_iter().chain(taken) {
             o.free();
         }
@@ -331,12 +336,33 @@ vivox_exports! {
         if out.is_null() {
             return E_INVALID_ARGUMENT;
         }
+        let (initialized, need_pump) = {
+            let s = crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state");
+            (s.initialized, s.queue.is_empty())
+        };
+        if !initialized {
+            return E_NOT_INITIALIZED;
+        }
+        if need_pump {
+            let lan = net::lan();
+            if let Some(lan) = lan {
+                for ev in net::take(Front::Vivox) {
+                    voice::on_event(lan, &ev);
+                }
+                voice::pump(lan);
+                let pending_sends = {
+                    let mut s = crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state");
+                    if !s.initialized {
+                        return E_NOT_INITIALIZED;
+                    }
+                    pump(&mut s)
+                };
+                flush_sends(Some(lan), pending_sends);
+            }
+        }
         let mut s = crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state");
         if !s.initialized {
             return E_NOT_INITIALIZED;
-        }
-        if s.queue.is_empty() {
-            pump(&mut s);
         }
         let now = Instant::now();
         while s.taken.front().is_some_and(|(t, _)| now.duration_since(*t) > FREE_AFTER) {
@@ -428,8 +454,9 @@ fn issue(req: usize) -> i32 {
     crate::log::throttled_key(("vivox request", &kind), 3, |n| {
         log!("vivox request {} n={n}", request_name(kind))
     });
-    let lan = net::lan();
-    let outs = s.handle(lan, req, kind);
+    let (outs, ops) = s.handle(req, kind);
     s.queue.extend(outs);
+    drop(s);
+    flush_ops(net::lan(), ops);
     E_SUCCESS
 }

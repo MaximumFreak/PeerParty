@@ -15,10 +15,10 @@ use super::super::state::{
 use super::super::x64::{active, real};
 use super::types::{
     CallbackSlot, DEFAULT_CHANNELS, DEFAULT_RATE, ERR_ALREADY_ADDED, ERR_BUFFER_TOO_SMALL,
-    ERR_INVALID_ARGUMENT, ERR_INVALID_HANDLE, ERR_NOT_INITIALIZED, EventCallback, MAX_TARGET_PEERS,
-    OK, OdinApmConfig, OdinAudioStreamConfig, OdinConnectionStats, OdinMediaStreamHandle,
-    OdinReturnCode, OdinRoomConnectionState, OdinRoomConnectionStateChangeReason, OdinRoomHandle,
-    OdinUserDataTarget, OwnedEvent, RoomState,
+    ERR_INVALID_ARGUMENT, ERR_INVALID_HANDLE, ERR_NOT_INITIALIZED, EventCallback, MAX_ROOMS,
+    MAX_TARGET_PEERS, OK, OdinApmConfig, OdinAudioStreamConfig, OdinConnectionStats,
+    OdinMediaStreamHandle, OdinReturnCode, OdinRoomConnectionState,
+    OdinRoomConnectionStateChangeReason, OdinRoomHandle, OdinUserDataTarget, OwnedEvent, RoomState,
 };
 use super::{STATE, dispatch_events, do_startup, error_text, read_cstr, to_cstring};
 
@@ -127,7 +127,7 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         }
         let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
-        if s.ref_count == 0 {
+        if s.ref_count == 0 || s.rooms.len() >= MAX_ROOMS {
             return 0;
         }
         let handle = s.next_room;

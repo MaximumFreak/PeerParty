@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use peerparty_core::{Lan, PeerId};
 
 use crate::log;
-use crate::net::{self, Front};
 use crate::voice::{self, RoomEvent};
 
 use super::abi::*;
@@ -103,9 +102,52 @@ impl Default for State {
     }
 }
 
+#[derive(Default)]
+pub(super) struct PendingOps {
+    pub(super) joins: Vec<String>,
+    pub(super) leaves: Vec<String>,
+}
+
+pub(super) enum PendingSend {
+    To {
+        room: String,
+        peer: PeerId,
+        bytes: Vec<u8>,
+    },
+    All {
+        room: String,
+        bytes: Vec<u8>,
+    },
+}
+
+pub(super) fn flush_ops(lan: Option<&Lan>, ops: PendingOps) {
+    let Some(lan) = lan else { return };
+    for room in ops.joins {
+        voice::join(lan, &room, true, true);
+    }
+    for room in ops.leaves {
+        voice::leave(lan, &room);
+    }
+}
+
+pub(super) fn flush_sends(lan: Option<&Lan>, sends: Vec<PendingSend>) {
+    let Some(lan) = lan else { return };
+    for send in sends {
+        match send {
+            PendingSend::To { room, peer, bytes } => {
+                voice::send_data_to(lan, &room, &[peer], &bytes);
+            }
+            PendingSend::All { room, bytes } => {
+                voice::send_data(lan, &room, &bytes);
+            }
+        }
+    }
+}
+
 impl State {
-    pub(super) fn handle(&mut self, lan: Option<&'static Lan>, req: usize, kind: i32) -> Vec<Out> {
+    pub(super) fn handle(&mut self, req: usize, kind: i32) -> (Vec<Out>, PendingOps) {
         let mut outs = vec![Out::response(req, kind, take_owned_req(req))];
+        let mut ops = PendingOps::default();
         match kind {
             req::CONNECTOR_CREATE => {
                 // SAFETY: `req` is a valid Vivox `connector_create` request struct.
@@ -116,8 +158,8 @@ impl State {
             }
             req::CONNECTOR_INITIATE_SHUTDOWN => {}
             req::ACCOUNT_ANONYMOUS_LOGIN => self.handle_login(req, &mut outs),
-            req::ACCOUNT_LOGOUT => self.handle_logout(lan, req, &mut outs),
-            req::SESSIONGROUP_ADD_SESSION => match self.join(lan, req) {
+            req::ACCOUNT_LOGOUT => self.handle_logout(req, &mut outs, &mut ops),
+            req::SESSIONGROUP_ADD_SESSION => match self.join(req, &mut ops) {
                 Ok(evts) => outs.extend(evts),
                 Err(code) => {
                     outs[0].i32(RESP_RETURN_CODE, 1).i32(RESP_STATUS_CODE, code);
@@ -127,7 +169,7 @@ impl State {
                 // SAFETY: `req` is a valid Vivox `sessiongroup_remove_session` request struct.
                 let h = unsafe { rd_str(req, REMOVE_SESSION) };
                 if self.sessions.contains_key(&h) {
-                    outs.extend(self.leave(lan, &h));
+                    outs.extend(self.leave(&h, &mut ops));
                 } else {
                     outs[0]
                         .i32(RESP_RETURN_CODE, 1)
@@ -205,7 +247,7 @@ impl State {
                 );
             }
         }
-        outs
+        (outs, ops)
     }
 
     fn handle_login(&mut self, req: usize, outs: &mut Vec<Out>) {
@@ -239,7 +281,7 @@ impl State {
         self.accounts.insert(handle, Account { name, display });
     }
 
-    fn handle_logout(&mut self, lan: Option<&'static Lan>, req: usize, outs: &mut Vec<Out>) {
+    fn handle_logout(&mut self, req: usize, outs: &mut Vec<Out>, ops: &mut PendingOps) {
         // SAFETY: `req` is a valid Vivox `account_logout` request struct.
         let handle = unsafe { rd_str(req, LOGOUT_ACCOUNT_HANDLE) };
         let mut e = Out::event(evt::ACCOUNT_LOGIN_STATE_CHANGE);
@@ -253,7 +295,7 @@ impl State {
             .map(|(k, _)| k.clone())
             .collect();
         for h in mine {
-            outs.extend(self.leave(lan, &h));
+            outs.extend(self.leave(&h, ops));
         }
         let mut e = Out::event(evt::ACCOUNT_LOGIN_STATE_CHANGE);
         e.i32(LOGIN_EVT_STATE, LOGGED_OUT)
@@ -414,7 +456,7 @@ impl State {
         resp.str(COMMS_RESP_BLOCKED_URIS, &answer);
     }
 
-    fn join(&mut self, lan: Option<&'static Lan>, req: usize) -> Result<Vec<Out>, i32> {
+    fn join(&mut self, req: usize, ops: &mut PendingOps) -> Result<Vec<Out>, i32> {
         // SAFETY: `req` is a valid Vivox `sessiongroup_add_session` request struct.
         let (group, uri, handle, account, audio, text) = unsafe {
             (
@@ -448,8 +490,8 @@ impl State {
                 ))
                 .unwrap_or_default()
         );
-        if audio && let Some(lan) = lan {
-            voice::join(lan, &room, true, true);
+        if audio {
+            ops.joins.push(room.clone());
             // Copies already in the room: they answer our join and are greeted then.
         }
         let sess = Session {
@@ -501,10 +543,9 @@ impl State {
             .i32(PART_ADDED_CURRENT_USER, 1);
         outs.push(me);
         if let Some(old) = self.sessions.insert(handle.clone(), sess)
-            && let Some(lan) = lan
             && !self.sessions.values().any(|o| o.room == old.room)
         {
-            voice::leave(lan, &old.room);
+            ops.leaves.push(old.room);
         }
         if let Some(sess) = self.sessions.get(&handle) {
             outs.push(sess.updated(None));
@@ -514,16 +555,14 @@ impl State {
         Ok(outs)
     }
 
-    fn leave(&mut self, lan: Option<&'static Lan>, handle: &str) -> Vec<Out> {
+    fn leave(&mut self, handle: &str, ops: &mut PendingOps) -> Vec<Out> {
         let Some(sess) = self.sessions.remove(handle) else {
             return vec![];
         };
         // Two channels can be one room (a positional one and its plain twin): the room
         // stays while another session is in it.
-        if let Some(lan) = lan
-            && !self.sessions.values().any(|o| o.room == sess.room)
-        {
-            voice::leave(lan, &sess.room);
+        if !self.sessions.values().any(|o| o.room == sess.room) {
+            ops.leaves.push(sess.room.clone());
         }
         self.apply_sending();
         self.apply_volumes();
@@ -754,12 +793,7 @@ impl Session {
 
 // ---- the LAN side, from the game's polling ----
 
-pub(super) fn pump(s: &mut State) {
-    let Some(lan) = net::lan() else { return };
-    for ev in net::take(Front::Vivox) {
-        voice::on_event(lan, &ev);
-    }
-    voice::pump(lan);
+pub(super) fn pump(s: &mut State) -> Vec<PendingSend> {
     // Windows' devices changed since the game last listed them: Unity lists them again.
     let devices = voice::devices_version();
     if s.devices_seen != 0 && devices != s.devices_seen {
@@ -777,6 +811,7 @@ pub(super) fn pump(s: &mut State) {
             .or_insert_with(|| voice::take(&sess.room));
     }
     let mut outs = Vec::new();
+    let mut sends = Vec::new();
     for (h, sess) in sessions.iter_mut() {
         let Some(acct) = accounts
             .get(&sess.account)
@@ -791,7 +826,7 @@ pub(super) fn pump(s: &mut State) {
         for ev in events {
             match ev {
                 RoomEvent::Joined(p) => {
-                    greet(lan, sess, *p, acct);
+                    greet(sess, *p, acct, &mut sends);
                 }
                 RoomEvent::Left(p) => {
                     sess.greeted.remove(p);
@@ -803,7 +838,7 @@ pub(super) fn pump(s: &mut State) {
                 RoomEvent::Data(p, bytes) => {
                     if let Some((name, display)) = parse_hello(bytes) {
                         if !sess.greeted.contains(p) {
-                            greet(lan, sess, *p, acct);
+                            greet(sess, *p, acct, &mut sends);
                         }
                         if sess.remotes.contains_key(p) {
                             continue;
@@ -885,20 +920,32 @@ pub(super) fn pump(s: &mut State) {
                 .is_none_or(|t| t.elapsed() >= POSITION_EVERY)
         {
             if let Some(pos) = sess.speaker {
-                voice::send_data(lan, &sess.room, &position_msg(pos));
+                sends.push(PendingSend::All {
+                    room: sess.room.clone(),
+                    bytes: position_msg(pos),
+                });
             }
             sess.position_dirty = false;
             sess.position_sent = Some(Instant::now());
         }
     }
     s.queue.extend(outs);
+    sends
 }
 
 /// Tells a room member who we are, and where.
-fn greet(lan: &Lan, sess: &mut Session, peer: PeerId, acct: (&str, &str)) {
-    voice::send_data_to(lan, &sess.room, &[peer], &hello(acct.0, acct.1));
+fn greet(sess: &mut Session, peer: PeerId, acct: (&str, &str), sends: &mut Vec<PendingSend>) {
+    sends.push(PendingSend::To {
+        room: sess.room.clone(),
+        peer,
+        bytes: hello(acct.0, acct.1),
+    });
     if let Some(pos) = sess.speaker {
-        voice::send_data_to(lan, &sess.room, &[peer], &position_msg(pos));
+        sends.push(PendingSend::To {
+            room: sess.room.clone(),
+            peer,
+            bytes: position_msg(pos),
+        });
     }
     sess.greeted.insert(peer);
 }
