@@ -728,12 +728,17 @@ fn s(p: *const c_char) -> String {
     crate::sys::read::cstr(p as usize).unwrap_or_default()
 }
 
+const MAX_GALAXY_STRINGS: usize = 4096;
+
 /// A C string that stays valid.
 fn c_str(text: &str) -> *const c_char {
     let mut m = crate::sys::lock(&STRINGS);
     // Most are asked for again and again: no new key then.
     if let Some(c) = m.get(text) {
         return c.as_ptr();
+    }
+    if m.len() >= MAX_GALAXY_STRINGS {
+        return c"".as_ptr();
     }
     m.entry(text.to_string())
         .or_insert_with(|| CString::new(text.replace('\0', "")).unwrap_or_default())
@@ -745,10 +750,14 @@ fn copy_out(text: &str, buf: *mut c_char, len: u32) {
     unsafe { crate::sys::ffi::copy_cstr(buf.cast::<u8>(), len as usize, text) };
 }
 
+const MAX_GALAXY_QUEUE: usize = 1024;
+
 fn later(f: impl FnOnce() + Send + 'static) {
-    crate::galaxy::lock_sdk(&S, "galaxy.s")
-        .queue
-        .push_back(Box::new(f));
+    let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+    if st.queue.len() >= MAX_GALAXY_QUEUE {
+        st.queue.pop_front();
+    }
+    st.queue.push_back(Box::new(f));
 }
 
 /// The listener given with a call plus the global ones of its type, each once.

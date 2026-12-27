@@ -76,13 +76,16 @@ pub(super) fn close_conn(s: &mut State, h: u32, reason: i32, debug: &str) -> boo
     true
 }
 
+const MAX_SEND_MANY: usize = 4096;
+
 /// SendMessages takes ownership of the messages: each is released once sent, and a
 /// failed one too unless the game asked to keep failures.
 pub(super) fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, release_failed: bool) {
     if msgs.is_null() || n <= 0 {
         return;
     }
-    for i in 0..n as usize {
+    let count = (n as usize).min(MAX_SEND_MANY);
+    for i in 0..count {
         // SAFETY: Caller passes an array of `n` readable `*mut Message` pointers.
         let m = unsafe { *msgs.add(i) };
         if m.is_null() {
@@ -106,8 +109,10 @@ pub(super) fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, releas
             // SAFETY: `m` is non-null and valid until released below.
             let release = unsafe { (*m).release };
             if let Some(release) = release {
-                // SAFETY: `release` is the message's own destructor; releasing it transfers ownership back.
-                unsafe { release(m) };
+                crate::sys::ffi::catch_ffi((), || {
+                    // SAFETY: `release` is the message's own destructor; releasing it transfers ownership back.
+                    unsafe { release(m) };
+                });
             }
         }
     }

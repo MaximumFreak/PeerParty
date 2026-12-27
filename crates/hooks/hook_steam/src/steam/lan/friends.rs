@@ -87,7 +87,7 @@ crate::sys::ffi::ffi_fn! {
             flags
         );
         if flags & FRIEND_FLAG_IMMEDIATE != 0 {
-            real.max(0) + extra_friends(this).len() as i32
+            real.max(0).saturating_add(i32::try_from(extra_friends(this).len()).unwrap_or(i32::MAX))
         } else {
             real
         }

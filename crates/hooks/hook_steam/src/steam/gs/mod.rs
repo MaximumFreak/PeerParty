@@ -66,6 +66,7 @@ pub use browser::{browser, finish_empty, on_event};
 pub use server::{attach, server};
 
 pub const NS: &str = "steam.server";
+pub(super) const MAX_SERVER_LISTS: usize = 64;
 const KEY_GS: &str = "peerparty:gs";
 /// The game port of the server in `KEY_GS`.
 const KEY_GS_PORT: &str = "peerparty:gsport";

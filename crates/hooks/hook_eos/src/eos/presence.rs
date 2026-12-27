@@ -349,7 +349,14 @@ crate::sys::ffi::ffi_fn! {
         // Starts from what we have: a modification only changes what it sets.
         let m = Box::new(super::lock_sdk(&STATE.mine, "eos.presence.mine").clone());
         let k = &*m as *const Mine as usize;
-        super::lock_sdk(&STATE.edits, "eos.presence.edits").insert(k, m);
+        const MAX_PRESENCE_EDITS: usize = 64;
+        let mut edits = super::lock_sdk(&STATE.edits, "eos.presence.edits");
+        if edits.len() >= MAX_PRESENCE_EDITS
+            && let Some(&oldest) = edits.keys().next()
+        {
+            edits.remove(&oldest);
+        }
+        edits.insert(k, m);
         // SAFETY: `out` was checked non-null and caller guarantees it is writable.
         unsafe { *out = k };
         SUCCESS

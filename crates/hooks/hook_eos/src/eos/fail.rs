@@ -100,7 +100,7 @@ unsafe fn run(class: u8, a: &[usize]) -> usize {
         ASYNC | ASYNC_AFTER_PTR | ASYNC_AFTER_U32 => {
             let (client_data, callback) = (a[2], a[3]);
             let at = client_data_slot(class);
-            if callback != 0 {
+            if callback != 0 && crate::sys::win::executable(callback) {
                 super::later(move || {
                     let info = failed_info(client_data, at);
                     // SAFETY: Caller guarantees non-zero `callback` matches the EOS async callback

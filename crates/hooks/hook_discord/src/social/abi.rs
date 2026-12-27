@@ -238,7 +238,9 @@ pub fn alloc_properties(map: &BTreeMap<String, String>) -> Discord_Properties {
     if n == 0 {
         return Discord_Properties::default();
     }
-    let bytes = n * size_of::<Discord_String>();
+    let Some(bytes) = n.checked_mul(size_of::<Discord_String>()) else {
+        return Discord_Properties::default();
+    };
     let keys = alloc_bytes(bytes).cast::<Discord_String>();
     let values = alloc_bytes(bytes).cast::<Discord_String>();
     if keys.is_null() || values.is_null() {
@@ -276,7 +278,9 @@ pub fn alloc_span_raw<T: Copy>(items: &[T]) -> (*mut T, usize) {
     if items.is_empty() {
         return (std::ptr::null_mut(), 0);
     }
-    let byte_len = std::mem::size_of_val(items);
+    let Some(byte_len) = items.len().checked_mul(size_of::<T>()) else {
+        return (std::ptr::null_mut(), 0);
+    };
     let ptr = alloc_bytes(byte_len).cast::<T>();
     if ptr.is_null() {
         return (std::ptr::null_mut(), 0);

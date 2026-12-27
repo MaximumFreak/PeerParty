@@ -25,9 +25,15 @@ vtable_group! {
             let mut q = Query::new(NS);
             q.max_results = 500;
             let search = lan.search(q);
-            let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
-            let wanted = std::mem::take(&mut st.next);
-            st.search = Some((search, call, wanted));
+            let prev_call = {
+                let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+                let wanted = std::mem::take(&mut st.next);
+                st.search.replace((search, call, wanted)).map(|(_, old_call, _)| old_call)
+            };
+            if let Some(old_call) = prev_call {
+                let r = bytes(&super::LobbyMatchListT { count: 0 });
+                crate::steam::complete(old_call, super::LOBBY_MATCH_LIST, r);
+            }
             log!("steam-lan RequestLobbyList call={call:#x}");
             call
         }
@@ -129,7 +135,8 @@ vtable_group! {
             log!("steam-lan JoinLobby {lobby} -> {r:?}");
             match r {
                 Ok(()) => {
-                    crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").joins.insert(core, call);
+                    let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+                    super::bounded_insert(&mut st.joins, core, call, super::MAX_TRACKED_LOBBIES);
                 }
                 Err(_) => enter_result(lobby, call, ENTER_DOESNT_EXIST),
             }
@@ -324,7 +331,12 @@ vtable_group! {
                     let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
                     let due = st.data_answered.get(&lobby).is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
                     if due {
-                        st.data_answered.insert(lobby, std::time::Instant::now());
+                        super::bounded_insert(
+                            &mut st.data_answered,
+                            lobby,
+                            std::time::Instant::now(),
+                            super::MAX_TRACKED_LOBBIES,
+                        );
                     }
                     due
                 };
@@ -340,13 +352,24 @@ vtable_group! {
             q.lobby_id = Some(core_id(lobby));
             q.max_results = 1;
             let search = lan.search(q);
-            crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").data_requests.insert(search, lobby);
+            {
+                let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+                super::bounded_insert(
+                    &mut st.data_requests,
+                    search,
+                    lobby,
+                    super::MAX_TRACKED_LOBBIES,
+                );
+            }
             true
         }
         "SetLobbyGameServer" fn set_lobby_game_server(_this: usize, lobby: u64, ip: u32, port: u16, server: u64) {
             let v = server_text(ip, port, server);
             if edit(lobby, |l| set_hidden(l, KEY_SERVER, v.clone())) {
-                crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").servers.insert(lobby, v);
+                {
+                    let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+                    super::bounded_insert(&mut st.servers, lobby, v, super::MAX_TRACKED_LOBBIES);
+                }
                 crate::steam::inject(
                     LOBBY_GAME_CREATED,
                     bytes(&LobbyGameCreatedT { lobby, server, ip, port }),

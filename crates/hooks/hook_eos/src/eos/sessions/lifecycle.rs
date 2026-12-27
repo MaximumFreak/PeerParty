@@ -31,7 +31,7 @@ eos_fn! {
         let mut l = Lobby::new(NS);
         // SAFETY: `text` handles null and expects a NUL-terminated C string when non-null.
         l.bucket = unsafe { text(bucket_ptr) }.unwrap_or_default();
-        l.max_members = max_players.max(1);
+        l.max_members = max_players.clamp(1, 256);
         l.join_by_id = true;
         l.host_migration = false;
         let presence = api_version >= 2
@@ -189,6 +189,7 @@ eos_fn! {
             let s = h.sessions.remove(&name);
             if let Some(s) = &s {
                 h.registered.remove(&s.id);
+                h.ids.remove(&s.id);
             }
             let mut cancelled_cbs = Vec::new();
             let mut cancelled_ids = Vec::new();
@@ -257,7 +258,15 @@ eos_fn! {
             && unsafe { std::ptr::addr_of!((*o).bPresenceEnabled).read() } != 0;
         trace("EOS_Sessions_JoinSession", || format!("{name} -> {} owner={}", target.id, target.owner));
         let err = {
+            const MAX_SESSION_IDS: usize = 512;
+            const MAX_SESSION_JOINS: usize = 128;
             let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+            if h.ids.len() >= MAX_SESSION_IDS
+                && !h.ids.contains(&target.id)
+                && let Some(oldest) = h.ids.iter().next().cloned()
+            {
+                h.ids.remove(&oldest);
+            }
             h.ids.insert(target.id.clone());
             if let Some(waiting) = h.joins.get_mut(&target.id) {
                 waiting.push(PendingJoin {
@@ -279,6 +288,12 @@ eos_fn! {
             }
             match lan.join(&target) {
                 Ok(()) => {
+                    if h.joins.len() >= MAX_SESSION_JOINS
+                        && !h.joins.contains_key(&target.id)
+                        && let Some(oldest) = h.joins.keys().next().cloned()
+                    {
+                        h.joins.remove(&oldest);
+                    }
                     h.joins.entry(target.id).or_default().push(PendingJoin {
                         name,
                         presence,

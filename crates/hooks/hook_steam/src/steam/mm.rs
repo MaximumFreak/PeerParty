@@ -323,11 +323,25 @@ fn new_lobby_id() -> u64 {
 pub fn remember(lobby: &Lobby) -> u64 {
     let id = steam_lobby(&lobby.id).unwrap_or(0);
     if id != 0 {
-        crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
-            .known
-            .insert(id, lobby.clone());
+        let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+        bounded_insert(&mut st.known, id, lobby.clone(), MAX_TRACKED_LOBBIES);
     }
     id
+}
+
+pub(super) fn bounded_insert<K: Eq + std::hash::Hash + Clone, V>(
+    map: &mut HashMap<K, V>,
+    key: K,
+    value: V,
+    max: usize,
+) {
+    if map.len() >= max
+        && !map.contains_key(&key)
+        && let Some(oldest) = map.keys().next().cloned()
+    {
+        map.remove(&oldest);
+    }
+    map.insert(key, value);
 }
 
 /// Our latest view of a lobby: as a member, else from a search or invite.
@@ -375,10 +389,10 @@ pub fn lobby_for(lobby: u64) -> Option<Lobby> {
                 .map(|(p, _)| p)
                 .find_map(|p| peer_lobby_from_presence(lan, p, Some(lobby)))
         })?;
-    crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
-        .known
-        .entry(lobby)
-        .or_insert_with(|| found.clone());
+    let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+    if !st.known.contains_key(&lobby) {
+        bounded_insert(&mut st.known, lobby, found.clone(), MAX_TRACKED_LOBBIES);
+    }
     Some(found)
 }
 

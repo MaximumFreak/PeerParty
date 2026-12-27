@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use peerparty_core::sync::traced::Mutex;
+
 use super::*;
 
 // ============================================================================
@@ -115,6 +119,76 @@ ffi_fn! {
     }
 }
 
+const MAX_INFLIGHT_IO: usize = 16;
+static INFLIGHT_IO: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct InflightIoGuard;
+impl Drop for InflightIoGuard {
+    fn drop(&mut self) {
+        INFLIGHT_IO.fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn try_acquire_io_slot() -> Option<InflightIoGuard> {
+    let mut cur = INFLIGHT_IO.load(std::sync::atomic::Ordering::Acquire);
+    loop {
+        if cur >= MAX_INFLIGHT_IO {
+            return None;
+        }
+        match INFLIGHT_IO.compare_exchange_weak(
+            cur,
+            cur + 1,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        ) {
+            Ok(_) => return Some(InflightIoGuard),
+            Err(next) => cur = next,
+        }
+    }
+}
+
+fn spawn_storage_io(
+    state: Arc<Mutex<State>>,
+    job: impl FnOnce() -> Result<Vec<u8>, i32> + Send + 'static,
+    cb_data: usize,
+    callback: ReadAsyncCallback,
+) {
+    let push_outcome = move |st: &Arc<Mutex<State>>, outcome: Result<Vec<u8>, i32>| {
+        lock_sdk(st, "discord.storage").push_cb(move || {
+            let Some(f) = callback else { return };
+            let (res, mut buf) = match outcome {
+                Ok(b) => match u32::try_from(b.len()) {
+                    Ok(_) => (DISCORD_RESULT_OK, b),
+                    Err(_) => (DISCORD_RESULT_INTERNAL_ERROR, Vec::new()),
+                },
+                Err(e) => (e, Vec::new()),
+            };
+            let (ptr, len) = if res == DISCORD_RESULT_OK {
+                (buf.as_mut_ptr(), buf.len() as u32)
+            } else {
+                (std::ptr::null_mut(), 0)
+            };
+            // SAFETY: `buf` lives for the duration of the callback; `f` and `cb_data` come from the game.
+            unsafe { f(cb_data as *mut c_void, res, ptr, len) };
+        });
+    };
+
+    if let Some(guard) = try_acquire_io_slot() {
+        let st_thread = Arc::clone(&state);
+        if std::thread::Builder::new()
+            .name("discord-storage-io".into())
+            .spawn(move || {
+                let _guard = guard;
+                push_outcome(&st_thread, job());
+            })
+            .is_ok()
+        {
+            return;
+        }
+    }
+    push_outcome(&state, Err(DISCORD_RESULT_INTERNAL_ERROR));
+}
+
 ffi_fn! {
     unsafe extern "C" fn storage_read_async(
         mgr: *mut IDiscordStorageManager,
@@ -127,40 +201,14 @@ ffi_fn! {
             return;
         };
         let cb_data = callback_data as usize;
-        let outcome = storage_file_path(core, name).and_then(|p| read_storage_bounded(&p));
-        lock_sdk(&core.state, "discord.storage").push_cb(move || {
-            if let Some(f) = callback {
-                match outcome {
-                    Ok(mut bytes) => {
-                        if let Ok(len) = u32::try_from(bytes.len()) {
-                            // SAFETY: `bytes` lives for the duration of the callback call.
-                            unsafe {
-                                f(
-                                    cb_data as *mut c_void,
-                                    DISCORD_RESULT_OK,
-                                    bytes.as_mut_ptr(),
-                                    len,
-                                );
-                            }
-                        } else {
-                            // SAFETY: Callback pointer and `cb_data` come from the game.
-                            unsafe {
-                                f(
-                                    cb_data as *mut c_void,
-                                    DISCORD_RESULT_INTERNAL_ERROR,
-                                    std::ptr::null_mut(),
-                                    0,
-                                );
-                            }
-                        }
-                    }
-                    // SAFETY: Callback pointer and `cb_data` come from the game.
-                    Err(e) => unsafe {
-                        f(cb_data as *mut c_void, e, std::ptr::null_mut(), 0);
-                    },
-                }
-            }
-        });
+        let path = storage_file_path(core, name);
+        let state = Arc::clone(&core.state);
+        spawn_storage_io(
+            state,
+            move || path.and_then(|p| read_storage_bounded(&p)),
+            cb_data,
+            callback,
+        );
     }
 }
 
@@ -178,56 +226,37 @@ ffi_fn! {
             return;
         };
         let cb_data = callback_data as usize;
-        let outcome = storage_file_path(core, name).and_then(|p| {
-            use std::io::{Read, Seek, SeekFrom};
-            let mut file = std::fs::File::open(&p).map_err(|_| DISCORD_RESULT_NOT_FOUND)?;
-            let file_len = file.metadata().map_err(|_| DISCORD_RESULT_NOT_FOUND)?.len();
-            if offset >= file_len || length == 0 {
-                return Ok(Vec::new());
-            }
-            let to_read = length.min(file_len - offset);
-            if to_read > MAX_STORAGE_WRITE_LEN as u64 || to_read > u64::from(u32::MAX) {
-                return Err(DISCORD_RESULT_INTERNAL_ERROR);
-            }
-            file.seek(SeekFrom::Start(offset))
-                .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
-            let Ok(cap) = usize::try_from(to_read) else {
-                return Err(DISCORD_RESULT_INTERNAL_ERROR);
-            };
-            let mut buf = Vec::with_capacity(cap);
-            file.take(to_read)
-                .read_to_end(&mut buf)
-                .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
-            Ok(buf)
-        });
-        lock_sdk(&core.state, "discord.storage").push_cb(move || {
-            if let Some(f) = callback {
-                match outcome {
-                    Ok(mut slice) => {
-                        if let Ok(len) = u32::try_from(slice.len()) {
-                            // SAFETY: `slice` lives for the duration of the callback call, and callback/cb_data come from the game.
-                            unsafe {
-                                f(cb_data as *mut c_void, DISCORD_RESULT_OK, slice.as_mut_ptr(), len);
-                            }
-                        } else {
-                            // SAFETY: Callback pointer and `cb_data` come from the game.
-                            unsafe {
-                                f(
-                                    cb_data as *mut c_void,
-                                    DISCORD_RESULT_INTERNAL_ERROR,
-                                    std::ptr::null_mut(),
-                                    0,
-                                );
-                            }
-                        }
+        let path = storage_file_path(core, name);
+        let state = Arc::clone(&core.state);
+        spawn_storage_io(
+            state,
+            move || {
+                path.and_then(|p| {
+                    use std::io::{Read, Seek, SeekFrom};
+                    let mut file = std::fs::File::open(&p).map_err(|_| DISCORD_RESULT_NOT_FOUND)?;
+                    let file_len = file.metadata().map_err(|_| DISCORD_RESULT_NOT_FOUND)?.len();
+                    if offset >= file_len || length == 0 {
+                        return Ok(Vec::new());
                     }
-                    // SAFETY: Callback pointer and `cb_data` come from the game.
-                    Err(e) => unsafe {
-                        f(cb_data as *mut c_void, e, std::ptr::null_mut(), 0);
-                    },
-                }
-            }
-        });
+                    let to_read = length.min(file_len - offset);
+                    if to_read > MAX_STORAGE_WRITE_LEN as u64 || to_read > u64::from(u32::MAX) {
+                        return Err(DISCORD_RESULT_INTERNAL_ERROR);
+                    }
+                    file.seek(SeekFrom::Start(offset))
+                        .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
+                    let Ok(cap) = usize::try_from(to_read) else {
+                        return Err(DISCORD_RESULT_INTERNAL_ERROR);
+                    };
+                    let mut buf = Vec::with_capacity(cap);
+                    file.take(to_read)
+                        .read_to_end(&mut buf)
+                        .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
+                    Ok(buf)
+                })
+            },
+            cb_data,
+            callback,
+        );
     }
 }
 
@@ -273,15 +302,63 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
-        // SAFETY: Forwards caller-supplied arguments directly to `storage_write`.
-        let res = unsafe { storage_write(mgr, name, data, data_length) };
-        let cb_data = callback_data as usize;
         // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
-        if let Some(core) = unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) } {
+        let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
+            return;
+        };
+        let cb_data = callback_data as usize;
+        // SAFETY: `bounded_payload` checks null, length, and readability before creating a slice.
+        let Some(bytes) = (unsafe { bounded_payload(data, data_length, MAX_STORAGE_WRITE_LEN) })
+        else {
             lock_sdk(&core.state, "discord.storage").push_cb(move || {
-                invoke_result(callback, cb_data, res);
+                invoke_result(callback, cb_data, DISCORD_RESULT_INVALID_PAYLOAD);
             });
+            return;
+        };
+        let path = match storage_file_path(core, name) {
+            Ok(p) => p,
+            Err(e) => {
+                lock_sdk(&core.state, "discord.storage").push_cb(move || {
+                    invoke_result(callback, cb_data, e);
+                });
+                return;
+            }
+        };
+        let owned = bytes.to_vec();
+        let state = Arc::clone(&core.state);
+        if let Some(guard) = try_acquire_io_slot() {
+            let st_thread = Arc::clone(&state);
+            let spawned = std::thread::Builder::new()
+                .name("discord-storage-io".into())
+                .spawn(move || {
+                    let _guard = guard;
+                    let res = if let Some(parent) = path.parent() {
+                        if std::fs::create_dir_all(parent).is_err() {
+                            DISCORD_RESULT_INTERNAL_ERROR
+                        } else {
+                            ipc::local_store("Discord", parent);
+                            if crate::util::local_store::write_atomic(&path, &owned).is_err() {
+                                DISCORD_RESULT_INTERNAL_ERROR
+                            } else {
+                                DISCORD_RESULT_OK
+                            }
+                        }
+                    } else if crate::util::local_store::write_atomic(&path, &owned).is_err() {
+                        DISCORD_RESULT_INTERNAL_ERROR
+                    } else {
+                        DISCORD_RESULT_OK
+                    };
+                    lock_sdk(&st_thread, "discord.storage").push_cb(move || {
+                        invoke_result(callback, cb_data, res);
+                    });
+                });
+            if spawned.is_ok() {
+                return;
+            }
         }
+        lock_sdk(&state, "discord.storage").push_cb(move || {
+            invoke_result(callback, cb_data, DISCORD_RESULT_INTERNAL_ERROR);
+        });
     }
 }
 

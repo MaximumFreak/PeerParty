@@ -540,15 +540,21 @@ pub(super) unsafe fn threading<R>(f: impl FnOnce(usize) -> R) -> Option<R> {
         log!("xgameui: no XThreadingImpl ({hr:#x})");
         return None;
     }
-    let r = f(obj);
-    // SAFETY: `obj` is a valid COM interface returned by `QueryApiImpl` with `Release` at slot 2.
-    if let Some(rel) = unsafe { method(obj, 2) } {
-        // SAFETY: `method` verified slot 2 lies in `xgameruntime.dll` and matches `IUnknown::Release`.
-        let release: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(rel) };
-        // SAFETY: Releases the reference acquired from `QueryApiImpl` above.
-        unsafe { release(obj) };
+    struct ReleaseGuard(usize);
+    impl Drop for ReleaseGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid COM interface returned by `QueryApiImpl` with `Release` at slot 2.
+            if let Some(rel) = unsafe { method(self.0, 2) } {
+                // SAFETY: `method` verified slot 2 lies in `xgameruntime.dll` and matches `IUnknown::Release`.
+                let release: unsafe extern "system" fn(usize) -> u32 =
+                    unsafe { std::mem::transmute(rel) };
+                // SAFETY: Releases the reference acquired from `QueryApiImpl` above.
+                unsafe { release(self.0) };
+            }
+        }
     }
-    Some(r)
+    let _guard = ReleaseGuard(obj);
+    Some(f(obj))
 }
 
 crate::sys::ffi::ffi_fn! {

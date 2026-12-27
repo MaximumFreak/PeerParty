@@ -279,6 +279,9 @@ pub(crate) fn pump_core(core: &CoreObject) {
                     }
                     st.ids.insert(sender_uid, pkt.peer);
                     let mut body = pkt.data[8..].to_vec();
+                    let Ok(body_len) = u32::try_from(body.len()) else {
+                        continue;
+                    };
                     st.push_cb(move || {
                         if let Some(on_msg) = lobby_events.and_then(|e| e.on_lobby_message) {
                             // SAFETY: `body` lives for the duration of the callback call.
@@ -288,7 +291,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                                     lid,
                                     sender_uid,
                                     body.as_mut_ptr(),
-                                    body.len() as u32,
+                                    body_len,
                                 );
                             }
                         }
@@ -303,6 +306,9 @@ pub(crate) fn pump_core(core: &CoreObject) {
                     st.ids.insert(sender_uid, pkt.peer);
                     let ch = pkt.channel;
                     let mut body = pkt.data[8..].to_vec();
+                    let Ok(body_len) = u32::try_from(body.len()) else {
+                        continue;
+                    };
                     st.push_cb(move || {
                         if let Some(on_net) = lobby_events.and_then(|e| e.on_network_message) {
                             // SAFETY: `body` lives for the duration of the callback call.
@@ -313,7 +319,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                                     sender_uid,
                                     ch,
                                     body.as_mut_ptr(),
-                                    body.len() as u32,
+                                    body_len,
                                 );
                             }
                         }
@@ -322,6 +328,9 @@ pub(crate) fn pump_core(core: &CoreObject) {
                     st.ids.insert(sender_uid, pkt.peer);
                     let ch = pkt.channel;
                     let mut body = pkt.data;
+                    let Ok(body_len) = u32::try_from(body.len()) else {
+                        continue;
+                    };
                     st.push_cb(move || {
                         if let Some(on_msg) = net_events.and_then(|e| e.on_message) {
                             // SAFETY: `body` lives for the duration of the callback call.
@@ -331,7 +340,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                                     sender_peer_id,
                                     ch,
                                     body.as_mut_ptr(),
-                                    body.len() as u32,
+                                    body_len,
                                 );
                             }
                         }

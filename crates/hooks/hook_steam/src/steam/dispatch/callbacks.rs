@@ -13,11 +13,21 @@ use crate::steam::{
 };
 use crate::sys::read;
 
+const MAX_RESULT_OBJS: usize = 4096;
+const MAX_REGISTERED_PER_ID: usize = 256;
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_register_result(obj: usize, call: u64) {
         if ours(call) {
             if obj != 0 {
-                lock_sdk(&STATE.result_objs, "steam.result_objs").insert(call, obj);
+                let mut objs = lock_sdk(&STATE.result_objs, "steam.result_objs");
+                if objs.len() >= MAX_RESULT_OBJS
+                    && !objs.contains_key(&call)
+                    && let Some(&oldest) = objs.keys().min()
+                {
+                    objs.remove(&oldest);
+                }
+                objs.insert(call, obj);
             }
             return;
         }
@@ -58,7 +68,7 @@ crate::sys::ffi::ffi_fn! {
             let list = reg.entry(id).or_default();
             if let Some(existing) = list.iter_mut().find(|(o, _)| *o == obj) {
                 existing.1 = gs;
-            } else {
+            } else if list.len() < MAX_REGISTERED_PER_ID {
                 list.push((obj, gs));
             }
             drop(reg);

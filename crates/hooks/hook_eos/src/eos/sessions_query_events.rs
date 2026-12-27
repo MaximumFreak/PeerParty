@@ -213,9 +213,13 @@ eos_fn! {
         } else {
             Filter::Attr { key: a.key.clone(), op, value: a.value }
         };
+        const MAX_SEARCH_FILTERS: usize = 64;
         let key = a.key;
         super::super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |s| {
             s.query.filters.retain(|f| !filter_matches(f, &key, op));
+            if s.query.filters.len() >= MAX_SEARCH_FILTERS {
+                return LIMIT_EXCEEDED;
+            }
             s.query.filters.push(filter);
             SUCCESS
         })
@@ -492,7 +496,16 @@ eos_fn! {
         if session_id(&name).is_none() { return NOT_FOUND; }
         let a = Box::new(name);
         let k = handle_key(&*a);
-        super::super::lock_sdk(&H, "eos.sessions.h").actives.insert(k, a);
+        const MAX_ACTIVE_HANDLES: usize = 256;
+        let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
+        if h.actives.len() >= MAX_ACTIVE_HANDLES
+            && !h.actives.contains_key(&k)
+            && let Some(&oldest) = h.actives.keys().next()
+        {
+            h.actives.remove(&oldest);
+        }
+        h.actives.insert(k, a);
+        drop(h);
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
         SUCCESS

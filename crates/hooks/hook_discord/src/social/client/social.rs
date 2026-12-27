@@ -61,7 +61,7 @@ ffi_fn! {
         };
         let mut st = lock_social(&state, "discord.social.rels");
         st.refresh_relationships();
-        let handles: Vec<Discord_RelationshipHandle> = st
+        let mut handles: Vec<Discord_RelationshipHandle> = st
             .relationships
             .iter()
             .map(|u| Discord_RelationshipHandle {
@@ -69,6 +69,16 @@ ffi_fn! {
             })
             .collect();
         let (ptr, size) = alloc_span_raw(&handles);
+        if ptr.is_null() && !handles.is_empty() {
+            for h in &mut handles {
+                // SAFETY: `h.opaque` was just created by `box_opaque` above and not returned.
+                unsafe {
+                    super::super::handles::drop_opaque::<super::super::state::RelationshipData>(
+                        &mut h.opaque,
+                    );
+                }
+            }
+        }
         // SAFETY: `out` was checked non-null and is valid for writing a span.
         unsafe { *out = Discord_RelationshipHandleSpan { ptr, size } };
     }
@@ -128,7 +138,7 @@ ffi_fn! {
         let needle = read_string(search_str);
         let mut st = lock_social(&state, "discord.social.search");
         st.refresh_relationships();
-        let handles: Vec<Discord_UserHandle> = st
+        let mut handles: Vec<Discord_UserHandle> = st
             .relationships
             .iter()
             .filter(|u| {
@@ -140,6 +150,16 @@ ffi_fn! {
             })
             .collect();
         let (ptr, size) = alloc_span_raw(&handles);
+        if ptr.is_null() && !handles.is_empty() {
+            for h in &mut handles {
+                // SAFETY: `h.opaque` was just created by `box_opaque(UserData)` above and not returned.
+                unsafe {
+                    super::super::handles::drop_opaque::<super::super::state::UserData>(
+                        &mut h.opaque,
+                    );
+                }
+            }
+        }
         // SAFETY: `out` was checked non-null and is valid for writing a span.
         unsafe { *out = Discord_UserHandleSpan { ptr, size } };
     }

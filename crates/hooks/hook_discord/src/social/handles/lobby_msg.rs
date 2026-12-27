@@ -170,7 +170,7 @@ ffi_fn! {
         if out.is_null() {
             return;
         }
-        let handles: Vec<Discord_LobbyMemberHandle> = lobby_ref(h)
+        let mut handles: Vec<Discord_LobbyMemberHandle> = lobby_ref(h)
             .map(|d| {
                 d.members
                     .iter()
@@ -181,6 +181,12 @@ ffi_fn! {
             })
             .unwrap_or_default();
         let (ptr, size) = alloc_span_raw(&handles);
+        if ptr.is_null() && !handles.is_empty() {
+            for item in &mut handles {
+                // SAFETY: `item.opaque` was just created by `box_opaque(LobbyMemberData)` above and not returned.
+                unsafe { super::drop_opaque::<LobbyMemberData>(&mut item.opaque) };
+            }
+        }
         // SAFETY: Caller guarantees non-null `out` is valid for writes.
         unsafe { *out = Discord_LobbyMemberHandleSpan { ptr, size } };
     }
@@ -624,7 +630,7 @@ ffi_fn! {
         if out.is_null() {
             return;
         }
-        let handles: Vec<Discord_DiscordClientGuildVoiceMember> = guild_voice_snapshot_ref(h)
+        let mut handles: Vec<Discord_DiscordClientGuildVoiceMember> = guild_voice_snapshot_ref(h)
             .map(|d| {
                 d.members
                     .iter()
@@ -635,6 +641,12 @@ ffi_fn! {
             })
             .unwrap_or_default();
         let (ptr, size) = alloc_span_raw(&handles);
+        if ptr.is_null() && !handles.is_empty() {
+            for item in &mut handles {
+                // SAFETY: `item.opaque` was just created by `box_opaque(GuildVoiceMemberData)` above and not returned.
+                unsafe { super::drop_opaque::<GuildVoiceMemberData>(&mut item.opaque) };
+            }
+        }
         // SAFETY: Caller guarantees non-null `out` is valid for writes.
         unsafe { *out = Discord_DiscordClientGuildVoiceMemberSpan { ptr, size } };
     }
