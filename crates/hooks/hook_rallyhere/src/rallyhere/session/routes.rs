@@ -910,7 +910,7 @@ pub fn browser(world: &World, query: &[(String, String)]) -> Reply {
             found.push(l);
         }
     }
-    let mut listed: Vec<(String, Json)> = found
+    let mut listed: Vec<_> = found
         .iter()
         .filter(|l| {
             let s = Session::from_lobby(l);
@@ -919,14 +919,13 @@ pub fn browser(world: &World, query: &[(String, String)]) -> Reply {
                 && kind.is_none_or(|k| s.kind == k)
                 && region.is_none_or(|r| s.region == r)
         })
-        .map(|l| (l.id.clone(), browser_entry(l)))
         .collect();
-    listed.sort_by(|a, b| a.0.cmp(&b.0));
+    listed.sort_by(|a, b| a.id.cmp(&b.id));
     let page: Vec<Json> = listed
         .into_iter()
         .skip(cursor)
         .take(page)
-        .map(|(_, j)| j)
+        .map(browser_entry)
         .collect();
     Reply::ok(Json::obj(vec![
         ("cursor", Json::int(cursor as i64)),
