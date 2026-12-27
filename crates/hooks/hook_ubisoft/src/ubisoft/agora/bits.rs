@@ -135,26 +135,7 @@ impl Value {
     }
 }
 
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn unhex(s: &str) -> Option<Vec<u8>> {
-    let (pairs, rem) = s.as_bytes().as_chunks::<2>();
-    if !rem.is_empty() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(pairs.len());
-    for &[hi, lo] in pairs {
-        out.push((hex_nibble(hi)? << 4) | hex_nibble(lo)?);
-    }
-    Some(out)
-}
+use crate::util::encoding::unhex;
 
 pub struct Reader<'a> {
     data: &'a [u8],

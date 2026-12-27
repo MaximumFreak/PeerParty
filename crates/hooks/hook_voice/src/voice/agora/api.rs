@@ -595,8 +595,9 @@ fn handle_media_and_streams(
                 && !ptr.is_null()
                 && len > 0
                 && len <= super::state::MAX_STREAM_MSG_LEN
+                && crate::sys::read::readable(ptr as usize, len)
             {
-                // SAFETY: `buffers[0]` is a pinned byte buffer passed by the game to
+                // SAFETY: `buffers[0]` is a readable byte buffer passed by the game to
                 // `CallIrisApi`, clamped to `buffer_lengths[0]` when provided.
                 let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
                 let sent_ts = st.start_time.elapsed().as_millis() as u64;

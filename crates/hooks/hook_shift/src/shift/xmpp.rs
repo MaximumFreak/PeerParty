@@ -511,6 +511,25 @@ fn handle_stanza(state: &mut SessionState, xml: &str) -> Action {
     }
 }
 
+fn has_bind_ns(xml: &str) -> bool {
+    let mut rest = xml;
+    while let Some(idx) = rest.find("<bind") {
+        let after = &rest[idx + 5..];
+        let next = after.as_bytes().first().copied();
+        if matches!(next, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')) {
+            let end = after.find('>').unwrap_or(after.len());
+            let tag = &after[..end];
+            if tag.contains("xmlns='urn:ietf:params:xml:ns:xmpp-bind'")
+                || tag.contains("xmlns=\"urn:ietf:params:xml:ns:xmpp-bind\"")
+            {
+                return true;
+            }
+        }
+        rest = after;
+    }
+    false
+}
+
 fn handle_iq(state: &mut SessionState, xml: &str) -> String {
     let id = xml_escape(&extract_attr(xml, "id").unwrap_or_else(|| "pp-iq".into()));
     let iq_type = extract_attr(xml, "type").unwrap_or_default();
@@ -519,7 +538,7 @@ fn handle_iq(state: &mut SessionState, xml: &str) -> String {
         return String::new();
     }
 
-    if xml.contains("urn:ietf:params:xml:ns:xmpp-bind") {
+    if has_bind_ns(xml) {
         let resource = extract_element_text(xml, "resource")
             .map(|r| sanitize_jid_resource(&r))
             .filter(|r| !r.is_empty())

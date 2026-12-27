@@ -613,7 +613,10 @@ crate::sys::ffi::ffi_fn! {
         let raw_payload = if len == 0 {
             Vec::new()
         } else {
-            // SAFETY: `bytes` is non-null and `len <= MAX_DATAGRAM_LEN` from the caller's buffer.
+            if !crate::sys::read::readable(bytes as usize, len) {
+                return err(OdinError::ArgumentNull, "bytes buffer is not readable");
+            }
+            // SAFETY: `bytes` is non-null, readable for `len`, and `len <= MAX_DATAGRAM_LEN`.
             unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec()
         };
         let channel_mask = unpack_v2_audio_datagram(&raw_payload).map_or(1, |d| d.channel_mask);

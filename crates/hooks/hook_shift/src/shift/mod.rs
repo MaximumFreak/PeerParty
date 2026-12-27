@@ -328,18 +328,22 @@ pub fn handle(req: &Request) -> crate::host::https::server::HttpResponse {
             HttpResponse::from((400u16, r#"{"error":"invalid_path"}"#.to_string())),
         ))
     } else {
-        handle_store(req, &normalized_path).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
-    }
-    .or_else(|| discovery::handle(sub, req, path_only))
-    .or_else(|| {
-        session::handle(sub, req, path_only).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
-    })
-    .or_else(|| {
-        whisper::handle_http(sub, req, path_only).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
-    })
-    .or_else(|| {
-        account::handle(sub, req, path_only).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
-    });
+        handle_store(req, &normalized_path)
+            .map(|(h, s, b)| (h, HttpResponse::from((s, b))))
+            .or_else(|| discovery::handle(sub, req, &normalized_path))
+            .or_else(|| {
+                session::handle(sub, req, &normalized_path)
+                    .map(|(h, s, b)| (h, HttpResponse::from((s, b))))
+            })
+            .or_else(|| {
+                whisper::handle_http(sub, req, &normalized_path)
+                    .map(|(h, s, b)| (h, HttpResponse::from((s, b))))
+            })
+            .or_else(|| {
+                account::handle(sub, req, &normalized_path)
+                    .map(|(h, s, b)| (h, HttpResponse::from((s, b))))
+            })
+    };
 
     let resp = match handled {
         Some((handler, resp)) => {
