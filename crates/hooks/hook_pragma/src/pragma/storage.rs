@@ -211,6 +211,22 @@ fn apply_operation(st: &mut PlayerDataState, payload: &Json) {
     }
 }
 
+fn persist_merged_state(
+    merged: &PlayerDataState,
+    writer: impl FnOnce(&PlayerDataState) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut last_ver = lock_ordered(
+        persist_lock(),
+        LockLevel::SdkState,
+        "pragma.storage.persist",
+    );
+    if merged.version > *last_ver {
+        writer(merged)?;
+        *last_ver = merged.version;
+    }
+    Ok(())
+}
+
 /// Dispatches `PlayerDataRpc.*` and `TelemetryRpc.*`.
 pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, String) {
     let resp_type = response_type_for(rpc_type);
@@ -262,37 +278,38 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
                     ),
                 );
             }
-            let (sum, merged) = {
+            let merged_opt = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
                 if st.version == prev_ver {
                     *st = next;
-                    (summary_json(&st), None)
+                    None
                 } else {
-                    apply_operation(&mut st, payload);
-                    (summary_json(&st), Some(st.clone()))
+                    let mut merged = st.clone();
+                    apply_operation(&mut merged, payload);
+                    Some((st.version, merged))
                 }
             };
-            if let Some(merged) = merged {
-                let mut last_ver = lock_ordered(
-                    persist_lock(),
-                    LockLevel::SdkState,
-                    "pragma.storage.persist",
-                );
-                if merged.version > *last_ver {
-                    if let Err(e) = persist(&merged) {
-                        crate::log!("pragma storage: persist merged state failed: {e}");
-                        return (
-                            500,
-                            rpc_response(
-                                request_id,
-                                &resp_type,
-                                Json::obj(vec![("error", Json::str("storage write failed"))]),
-                            ),
-                        );
-                    }
-                    *last_ver = merged.version;
+            let sum = if let Some((base_ver, merged)) = merged_opt {
+                if let Err(e) = persist_merged_state(&merged, persist) {
+                    crate::log!("pragma storage: persist merged state failed: {e}");
+                    return (
+                        500,
+                        rpc_response(
+                            request_id,
+                            &resp_type,
+                            Json::obj(vec![("error", Json::str("storage write failed"))]),
+                        ),
+                    );
                 }
-            }
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
+                if st.version == base_ver {
+                    *st = merged;
+                }
+                summary_json(&st)
+            } else {
+                let st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
+                summary_json(&st)
+            };
             let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
             (200, rpc_response(request_id, &resp_type, body))
         }
@@ -387,5 +404,29 @@ mod tests {
             apply_operation(&mut st, &p);
         }
         assert_eq!(st.entities.len(), MAX_ENTITIES);
+    }
+
+    #[test]
+    fn persist_merged_state_leaves_last_ver_unchanged_on_error() {
+        let prev = *lock_ordered(
+            persist_lock(),
+            LockLevel::SdkState,
+            "pragma.storage.persist",
+        );
+        let merged = PlayerDataState {
+            loaded: true,
+            version: prev.saturating_add(100),
+            entities: BTreeMap::new(),
+        };
+        let res = persist_merged_state(&merged, |_| {
+            Err(std::io::Error::other("simulated disk failure"))
+        });
+        assert!(res.is_err());
+        let after = *lock_ordered(
+            persist_lock(),
+            LockLevel::SdkState,
+            "pragma.storage.persist",
+        );
+        assert_eq!(after, prev);
     }
 }
