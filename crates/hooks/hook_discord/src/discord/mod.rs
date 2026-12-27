@@ -537,8 +537,7 @@ fn handle_join_done(st: &mut State, lobby: String, result: JoinResult) {
             if let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) {
                 let local = LocalLobby::from_lan_lobby(&l, true, lan_ref);
                 let c = local.to_c();
-                st.lan_to_discord_lobby
-                    .insert(local.lan_id.clone(), local.id);
+                st.insert_lobby_map(local.lan_id.clone(), local.id);
                 st.insert_lobby(local.id, local);
                 (DISCORD_RESULT_OK, c)
             } else {
