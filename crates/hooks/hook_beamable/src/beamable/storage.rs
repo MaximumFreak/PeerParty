@@ -16,6 +16,7 @@ use super::auth::{error_json, local_identity, unix_secs};
 use super::config;
 
 /// Bounds on untrusted stat/cloud-save payloads.
+const MAX_STAT_OBJECTS: usize = 256;
 const MAX_STAT_KEYS: usize = 2048;
 const MAX_STAT_VALUE_LEN: usize = 16 * 1024;
 const MAX_SAVE_OBJECTS: usize = 512;
@@ -111,8 +112,14 @@ fn ensure_stats_loaded(st: &mut StorageState) {
         return;
     };
     for (obj_id, val) in root.as_obj() {
+        if st.stats.len() >= MAX_STAT_OBJECTS && !st.stats.contains_key(obj_id) {
+            break;
+        }
         let mut map = BTreeMap::new();
         for (k, v) in val.as_obj() {
+            if map.len() >= MAX_STAT_KEYS && !map.contains_key(k) {
+                break;
+            }
             if let Some(s) = v.as_str() {
                 map.insert(k.clone(), s.to_string());
             }
@@ -151,6 +158,9 @@ fn ensure_saves_loaded(st: &mut StorageState) {
         if let Some(key) = item.get_str("key")
             && let Some(clean) = sanitize_object_key(key)
         {
+            if st.saves.len() >= MAX_SAVE_OBJECTS && !st.saves.contains_key(&clean) {
+                break;
+            }
             let size = item.get("size").as_u64().unwrap_or(0);
             let last_modified = item.get("lastModified").as_i64().unwrap_or(0);
             let etag = item.get_str("eTag").unwrap_or("").to_string();
@@ -250,6 +260,12 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
         | ("POST", ["object", "stats", object_id, "client"])
         | ("POST", ["object", "stats", object_id, "client", "stringlist"]) => {
             if let Some(parsed) = Json::parse(body) {
+                if st.stats.len() >= MAX_STAT_OBJECTS && !st.stats.contains_key(*object_id) {
+                    return (
+                        429,
+                        error_json(429, "ERR_LIMIT_REACHED", "stat object limit reached"),
+                    );
+                }
                 let map = st.stats.entry((*object_id).to_string()).or_default();
                 for (k, v) in parsed.get("set").as_obj() {
                     if map.len() >= MAX_STAT_KEYS && !map.contains_key(k) {

@@ -445,8 +445,9 @@ fn handle_cloudsave(segs: &[&str], req: &Request) -> (u16, String) {
     match tail {
         ["users", uid, "records"] => storage::list_player_records(ns, uid, false),
         ["users", uid, "records", "public"] => storage::list_player_records(ns, uid, true),
-        ["users", uid, "records", "bulk"] | ["users", uid, "records", "public", "bulk"] => {
-            storage::bulk_player_records(ns, uid, req)
+        ["users", uid, "records", "bulk"] => storage::bulk_player_records(ns, uid, false, req),
+        ["users", uid, "records", "public", "bulk"] => {
+            storage::bulk_player_records(ns, uid, true, req)
         }
         ["users", uid, "records", key] => {
             let decoded = auth::percent_decode(key);

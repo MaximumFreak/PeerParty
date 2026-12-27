@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::OnceLock;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::time::Duration;
 
 use peerparty_core::Event;
@@ -26,11 +26,13 @@ pub const POLL: Duration = Duration::from_millis(25);
 const MAX_WS_FRAME: usize = 1024 * 1024;
 /// Maximum number of concurrent local WebSocket room connections.
 const MAX_CLIENTS: usize = 64;
+/// Maximum queued outbound WebSocket frames per client.
+const OUT_QUEUE_CAP: usize = 256;
 
 struct WsClient {
     conn_id: u64,
     room_id: String,
-    tx: Sender<Vec<u8>>,
+    tx: SyncSender<Vec<u8>>,
 }
 
 const MAX_PENDING_SEARCHES: usize = 64;
@@ -72,7 +74,10 @@ fn broadcast_local(room_id: &str, exclude_conn: Option<u64>, payload: &[u8]) {
         if c.room_id != room_id || exclude_conn == Some(c.conn_id) {
             return true;
         }
-        c.tx.send(frame.clone()).is_ok()
+        match c.tx.try_send(frame.clone()) {
+            Ok(()) | Err(TrySendError::Full(_)) => true,
+            Err(TrySendError::Disconnected(_)) => false,
+        }
     });
 }
 
@@ -219,7 +224,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, leftover: Vec
         return;
     };
 
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(OUT_QUEUE_CAP);
     let conn_id = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.ws");
         if st.clients.len() >= MAX_CLIENTS {
@@ -375,7 +380,7 @@ mod tests {
     #[test]
     fn reassembles_fragmented_binary_frames_and_handles_leave_room() {
         let room_id = "frag_test_room_932";
-        let (peer_tx, peer_rx) = mpsc::channel::<Vec<u8>>();
+        let (peer_tx, peer_rx) = mpsc::sync_channel::<Vec<u8>>(OUT_QUEUE_CAP);
         let peer_conn_id = {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.ws");
             st.next_conn_id = st.next_conn_id.saturating_add(1);

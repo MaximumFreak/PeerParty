@@ -13,7 +13,6 @@
 //! Its session key is PeerParty's: lobby.rs reads it back out of the server ticket.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::https::server::Request;
 use crate::log;
@@ -371,10 +370,7 @@ pub fn handle(req: &Request) -> (u16, String) {
     super::state()
         .auth
         .record_sign_in(title_id, player.steam_id);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as u32)
-        .unwrap_or(0);
+    let now = crate::util::time::unix_u64() as u32;
     let mut session_key = [0u8; 24];
     let rand = crate::util::crypto::random_bytes(24);
     let n = rand.len().min(session_key.len());

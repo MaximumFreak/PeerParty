@@ -118,7 +118,7 @@ mod tests {
     use super::*;
 
     fn unhex(s: &str) -> Vec<u8> {
-        super::super::mm::unhex(s).unwrap()
+        crate::util::encoding::unhex(s).unwrap()
     }
 
     #[test]

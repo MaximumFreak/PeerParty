@@ -162,13 +162,17 @@ fn update_lobby_metadata(id: &str, local_pid: &str, parsed: &Json) -> (u16, Stri
                 lobby.host = nh.to_string();
             }
             for (k, v) in parsed.get("data").get("updates").as_obj() {
-                if lobby.data.len() < MAX_DATA_ENTRIES || lobby.data.contains_key(k) {
-                    lobby.data.insert(
-                        k.clone(),
-                        v.as_str()
-                            .map(String::from)
-                            .unwrap_or_else(|| v.to_string()),
-                    );
+                if k.len() > 128 {
+                    continue;
+                }
+                let val_str = v
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| v.to_string());
+                if val_str.len() <= 4096
+                    && (lobby.data.len() < MAX_DATA_ENTRIES || lobby.data.contains_key(k))
+                {
+                    lobby.data.insert(k.clone(), val_str);
                 }
             }
             for del in parsed.get("data").get("deletes").as_arr() {

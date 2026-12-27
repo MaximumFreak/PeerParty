@@ -156,6 +156,7 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
     ensure_loaded(&mut st, &player_id);
 
     if path == "/cloudstorage/delete" && method == "POST" {
+        let prev_objects = st.objects.clone();
         let mut changed = false;
         for id in req.get("object_ids").as_arr().iter().take(MAX_OBJECTS) {
             if let Some(key) = id.as_str()
@@ -165,6 +166,7 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
             }
         }
         if changed && let Err(e) = persist(&st, &player_id) {
+            st.objects = prev_objects;
             return (
                 500,
                 error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
@@ -192,6 +194,7 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
     }
 
     if path == "/cloudstorage" && (method == "PUT" || method == "PATCH") {
+        let prev_objects = st.objects.clone();
         let now = unix_secs();
         let items = req.get("objects").as_arr();
         let mut changed = false;
@@ -200,16 +203,19 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
                 continue;
             };
             if key.is_empty() || key.len() > MAX_KEY_LEN {
+                st.objects = prev_objects;
                 return (400, error_json("ERR_INVALID_INPUT", "invalid object id"));
             }
             let val = item.get("value").clone();
             if val.to_string().len() > MAX_VALUE_BYTES {
+                st.objects = prev_objects;
                 return (
                     413,
                     error_json("ERR_INVALID_INPUT", "storage object exceeds size limit"),
                 );
             }
             if !st.objects.contains_key(key) && st.objects.len() >= MAX_OBJECTS {
+                st.objects = prev_objects;
                 return (
                     400,
                     error_json("ERR_INVALID_INPUT", "storage object limit reached"),
@@ -225,6 +231,7 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
             changed = true;
         }
         if changed && let Err(e) = persist(&st, &player_id) {
+            st.objects = prev_objects;
             return (
                 500,
                 error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
@@ -248,6 +255,7 @@ pub fn handle_kv(body: &str) -> (u16, String) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
     ensure_loaded(&mut st, &player_id);
 
+    let prev_kv = st.kv.clone();
     let mut changed = false;
     for entry in req.get("kv").as_arr() {
         let Some(key) = entry.get_str("key") else {
@@ -270,6 +278,7 @@ pub fn handle_kv(body: &str) -> (u16, String) {
         }
     }
     if changed && let Err(e) = persist(&st, &player_id) {
+        st.kv = prev_kv;
         return (
             500,
             error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),

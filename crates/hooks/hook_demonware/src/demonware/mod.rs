@@ -106,10 +106,33 @@ fn start(ip: Ipv4Addr) {
                 if let Err(err) = std::thread::Builder::new()
                     .name("peerparty-demonware-lobby".into())
                     .spawn(move || {
+                        use std::sync::Arc;
+                        use std::sync::atomic::{AtomicUsize, Ordering};
+                        const MAX_LOBBY_CONNS: usize = 32;
+                        let active = Arc::new(AtomicUsize::new(0));
+                        struct ConnGuard(Arc<AtomicUsize>);
+                        impl Drop for ConnGuard {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::AcqRel);
+                            }
+                        }
                         for conn in listener.incoming().flatten() {
+                            if active
+                                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                                    (n < MAX_LOBBY_CONNS).then_some(n + 1)
+                                })
+                                .is_err()
+                            {
+                                log!("demonware: lobby connection limit reached; dropping");
+                                continue;
+                            }
+                            let guard = ConnGuard(Arc::clone(&active));
                             if let Err(err) = std::thread::Builder::new()
                                 .name("peerparty-demonware-conn".into())
-                                .spawn(move || lobby::serve(conn))
+                                .spawn(move || {
+                                    let _guard = guard;
+                                    lobby::serve(conn);
+                                })
                             {
                                 log!("demonware: failed to spawn conn thread: {err}");
                             }

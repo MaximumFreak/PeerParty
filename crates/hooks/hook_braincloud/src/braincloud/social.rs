@@ -375,8 +375,12 @@ fn handle_presence(op: &str, data: &Json) -> Json {
             ok_response(Json::obj(vec![]))
         }
         "UPDATE_ACTIVITY" => {
-            let act = data.get("activity").clone();
-            lock_ordered(state(), LockLevel::SdkState, "braincloud.social").activity = act;
+            const MAX_ACTIVITY_BYTES: usize = 4 * 1024;
+            let act = data.get("activity");
+            if act.to_string().len() > MAX_ACTIVITY_BYTES {
+                return err_response(400, REASON_BAD_REQUEST, "activity payload too large");
+            }
+            lock_ordered(state(), LockLevel::SdkState, "braincloud.social").activity = act.clone();
             ok_response(Json::obj(vec![]))
         }
         "GET_PRESENCE_OF_FRIENDS" | "GET_PRESENCE_OF_USERS" | "GET_PRESENCE_OF_GROUP" => {

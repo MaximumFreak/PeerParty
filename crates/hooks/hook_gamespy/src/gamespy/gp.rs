@@ -118,6 +118,7 @@ impl GpStore {
         {
             old.uniquenick.make_ascii_lowercase();
             self.by_nick.remove(&old.uniquenick);
+            self.buddies.remove(&evict_id);
         }
         if let Some(existing) = self.profiles.get(&rec.profileid)
             && rec.password.is_empty()

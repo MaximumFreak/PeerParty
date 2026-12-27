@@ -586,11 +586,18 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
             let Ok(uid) = uid_str.parse::<u64>() else {
                 return (400, error_json("ERR_INVALID_INPUT", "invalid room uid"));
             };
+            let req_secret = parsed
+                .as_ref()
+                .and_then(|j| j.get_str("secret"))
+                .unwrap_or("");
             let lan_id = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
                 let Some(room) = st.rooms.get_mut(&uid) else {
                     return (404, error_json("ERR_ROOMS_NOT_FOUND", "room not found"));
                 };
+                if !room.secret.is_empty() && room.secret != req_secret {
+                    return (403, error_json("ERR_FORBIDDEN", "invalid room secret"));
+                }
                 room.unlisted = true;
                 room.lan_lobby_id.clone()
             };
@@ -781,7 +788,11 @@ mod tests {
         assert_eq!(c2, 200);
         assert!(b2.contains(&uid.to_string()));
 
-        let (c3, _) = handle_rooms("PATCH", &format!("/rooms/{uid}/unlist"), "");
+        let (c3, _) = handle_rooms(
+            "PATCH",
+            &format!("/rooms/{uid}/unlist"),
+            &format!(r#"{{"secret":"{secret}"}}"#),
+        );
         assert_eq!(c3, 200);
 
         // Wrong secret rejected with 403

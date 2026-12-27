@@ -437,8 +437,18 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
                 if let Some(p) = st.parties.get_mut(*id) {
+                    if p.leader != local_pid {
+                        return (
+                            403,
+                            error_json(
+                                403,
+                                "ERR_FORBIDDEN",
+                                "only party leader can update metadata",
+                            ),
+                        );
+                    }
                     if let Some(r) = parsed.get_str("restriction") {
-                        p.restriction = r.to_string();
+                        p.restriction = r.chars().take(64).collect();
                     }
                     if let Some(ms) = parsed.get("maxSize").as_i64() {
                         p.max_size = ms.clamp(1, 64) as i32;
@@ -464,6 +474,12 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
                 if let Some(p) = st.parties.get_mut(*id) {
+                    if p.leader != local_pid {
+                        return (
+                            403,
+                            error_json(403, "ERR_FORBIDDEN", "only party leader can promote"),
+                        );
+                    }
                     if !target.is_empty() && p.members.iter().any(|m| m == &target) {
                         p.leader = target;
                     }
@@ -532,7 +548,7 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                 .unwrap_or(&local_pid)
                 .to_string();
             let kicked = target != local_pid;
-            remove_member_from_party(id, &target, kicked)
+            remove_member_from_party(id, &target, &local_pid, kicked)
         }
         ("GET", ["api", "players", player_id, "parties"]) => {
             let found = if crate::net::lan_if_started().is_none() {
@@ -563,7 +579,8 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                     .map(|p| p.id.clone())
             };
             if let Some(id) = party_id {
-                let _ = remove_member_from_party(&id, player_id, *player_id != local_pid);
+                let _ =
+                    remove_member_from_party(&id, player_id, &local_pid, *player_id != local_pid);
             }
             (200, "{}".to_string())
         }
@@ -596,46 +613,8 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
     }
 }
 
-fn remove_member_from_party(id: &str, target: &str, kicked: bool) -> (u16, String) {
-    let (left_lan_id, destroy_lan_id, snap) = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-        let Some(p) = st.parties.get_mut(id) else {
-            return (
-                404,
-                error_json(404, "ERR_PARTY_NOT_FOUND", "party not found"),
-            );
-        };
-        p.members.retain(|m| m != target);
-        if p.members.is_empty() {
-            let removed = st.parties.remove(id);
-            (None, removed.and_then(|r| r.lan_id), None)
-        } else if !kicked {
-            let removed = st.parties.remove(id);
-            (removed.and_then(|r| r.lan_id), None, None)
-        } else {
-            if p.leader == target
-                && let Some(first) = p.members.first()
-            {
-                p.leader = first.clone();
-            }
-            (None, None, Some(p.clone()))
-        }
-    };
-    if let Some(lid) = destroy_lan_id
-        && let Some(lan) = crate::net::lan_if_started()
-    {
-        let _ = lan.destroy(&lid);
-    } else if let Some(lid) = left_lan_id
-        && let Some(lan) = crate::net::lan_if_started()
-    {
-        let _ = lan.leave(&lid);
-    } else if let Some(mut s) = snap {
-        publish_party_to_lan(&mut s);
-        sync_party_lan_id(id, s.lan_id.as_deref());
-    }
-    emit_party_event(if kicked { "PlayerKicked" } else { "PlayerLeft" }, id);
-    (200, "{}".to_string())
-}
+mod party;
+use party::remove_member_from_party;
 
 fn presence_json(player_id: &str, rec: &PresenceRec) -> Json {
     Json::obj(vec![

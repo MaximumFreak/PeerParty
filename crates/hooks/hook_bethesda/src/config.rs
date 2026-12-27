@@ -21,15 +21,7 @@ const HOST_RULES: HostRules<'static> = HostRules {
 
 /// TLS SAN entries required by the local stand-in certificate.
 pub fn cert_names() -> Vec<&'static str> {
-    vec![
-        "bethesda.net",
-        "*.bethesda.net",
-        "api.bethesda.net",
-        "cert-api.bethesda.net",
-        "titlestorage.bethesda.net",
-        "prod-notification-websocket.bethesda.net",
-        "cert-notification-websocket.bethesda.net",
-    ]
+    vec!["bethesda.net", "*.bethesda.net"]
 }
 
 /// Whether `host` belongs to Bethesda.net (`bethesda.net` or `*.bethesda.net`).

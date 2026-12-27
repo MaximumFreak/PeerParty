@@ -11,7 +11,7 @@ use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use peerparty_core::sync::Condvar;
 use peerparty_core::sync::traced::Mutex;
@@ -190,9 +190,7 @@ pub(super) fn lobby_id_from_game_id(gid: i64) -> String {
 }
 
 pub(super) fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+    peerparty_hook_rt::util::time::unix_u64() as i64
 }
 
 #[derive(Clone, Debug)]
@@ -655,11 +653,17 @@ pub fn serve_stream<S: Read + Write + SetReadTimeout>(
     server_ip: Ipv4Addr,
     main_port: u16,
 ) {
+    const MAX_BLAZE_CLIENTS: usize = 64;
     let mut stream = BufReadWrite::new(stream);
     let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx): (Sender<Arc<FireFrame>>, Receiver<Arc<FireFrame>>) = mpsc::channel();
     if !is_redirector {
-        hub().clients.lock().insert(conn_id, tx.clone());
+        let mut clients = hub().clients.lock();
+        if clients.len() >= MAX_BLAZE_CLIENTS {
+            crate::log!("blaze: client limit reached ({MAX_BLAZE_CLIENTS}); dropping connection");
+            return;
+        }
+        clients.insert(conn_id, tx.clone());
     }
     let _ = stream.set_read_timeout_opt(Some(POLL_TIMEOUT));
     let trace = crate::config::HookConfig::global().log.blaze_trace;
