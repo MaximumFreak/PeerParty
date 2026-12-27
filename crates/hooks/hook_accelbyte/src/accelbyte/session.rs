@@ -353,6 +353,8 @@ fn update_lan_session(
 }
 
 fn merge_json_objects(existing_raw: &str, patch: &Json) -> String {
+    const MAX_ATTR_KEYS: usize = 64;
+    const MAX_ATTR_BYTES: usize = 64 * 1024;
     let mut base_pairs = match Json::parse(existing_raw) {
         Some(Json::Obj(pairs)) => pairs,
         _ => Vec::new(),
@@ -361,12 +363,17 @@ fn merge_json_objects(existing_raw: &str, patch: &Json) -> String {
         for (k, v) in patch_pairs {
             if let Some(slot) = base_pairs.iter_mut().find(|(ek, _)| ek == k) {
                 slot.1 = v.clone();
-            } else {
+            } else if base_pairs.len() < MAX_ATTR_KEYS {
                 base_pairs.push((k.clone(), v.clone()));
             }
         }
     }
-    Json::Obj(base_pairs).to_string()
+    let out = Json::Obj(base_pairs).to_string();
+    if out.len() > MAX_ATTR_BYTES {
+        existing_raw.to_string()
+    } else {
+        out
+    }
 }
 
 // --- Game Session v1 Handlers ---------------------------------------------------------------
@@ -530,6 +537,15 @@ pub fn invite_session(ns: &str, session_id: &str, is_party: bool, req: &Request)
         })
         .unwrap_or_default();
     let (me_uid, _) = local_identity();
+    if let Some(lan) = crate::net::lan() {
+        let Some(lobby) = lan.lobby(session_id) else {
+            return json_error(404, 20041, "session not found");
+        };
+        let me = lan.me();
+        if lobby.owner != me && lobby.member(me).is_none() {
+            return json_error(403, 20013, "only session members may invite");
+        }
+    }
     if let Some(peer) = peer_from_user_id(&target_uid)
         && let Some(lan) = crate::net::lan()
     {
@@ -942,53 +958,5 @@ pub fn get_users_presence(ns: &str, query: &[(String, String)]) -> (u16, String)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use peerparty_core::PeerId;
-
-    #[test]
-    fn serializes_game_session_and_party_json() {
-        let mut lobby = Lobby::new(GAME_SESSION_NS);
-        lobby.id = "sess-123".into();
-        lobby.owner = PeerId([0x11; 16]);
-        lobby.max_members = 4;
-        lobby.permission = Permission::Public;
-        lobby.attrs = vec![
-            Attr {
-                key: "code".into(),
-                value: Value::Str("ABC123".into()),
-                public: true,
-            },
-            Attr {
-                key: "attributes_json".into(),
-                value: Value::Str(r#"{"map":"valley"}"#.into()),
-                public: true,
-            },
-        ];
-        lobby.members = vec![Member {
-            id: PeerId([0x11; 16]),
-            attrs: Vec::new(),
-        }];
-
-        let gs = lobby_to_game_session_json("my-game", &lobby);
-        assert_eq!(gs.get_str("id"), Some("sess-123"));
-        assert_eq!(gs.get_str("code"), Some("ABC123"));
-        assert_eq!(gs.get("attributes").get_str("map"), Some("valley"));
-        assert_eq!(gs.get("DSInformation").get_str("Status"), Some("AVAILABLE"));
-        assert_eq!(gs.get("members").as_arr().len(), 1);
-
-        let party = lobby_to_party_json("my-game", &lobby);
-        assert_eq!(party.get_str("id"), Some("sess-123"));
-        assert_eq!(party.get("configuration").get_str("type"), Some("P2P"));
-    }
-
-    #[test]
-    fn merges_patch_attributes_preserving_existing_keys() {
-        let patch = Json::parse(r#"{"mode":"coop","slots":4}"#).unwrap();
-        let merged = merge_json_objects(r#"{"map":"valley","slots":2}"#, &patch);
-        let j = Json::parse(&merged).unwrap();
-        assert_eq!(j.get_str("map"), Some("valley"));
-        assert_eq!(j.get_str("mode"), Some("coop"));
-        assert_eq!(j.get("slots").as_i64(), Some(4));
-    }
-}
+#[path = "session_tests.rs"]
+mod tests;

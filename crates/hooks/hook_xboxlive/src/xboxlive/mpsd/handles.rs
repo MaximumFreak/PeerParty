@@ -1,5 +1,7 @@
 //! MPSD handle storage, lobby attachment, and query endpoints.
 
+use std::collections::VecDeque;
+
 use peerparty_core::{Lobby, set_attr};
 
 use super::{StoredHandle, attr_json, jattr, meta, search_scid, session_id, set_field, text};
@@ -22,7 +24,7 @@ fn collect_handles(lobby: &Lobby) -> Vec<Json> {
 
 const MAX_HANDLES_PER_LIST: usize = 64;
 
-pub(super) fn upsert_handle_in_list(list: &mut Vec<Json>, handle_json: &Json) {
+pub(super) fn upsert_handle_in_list(list: &mut VecDeque<Json>, handle_json: &Json) {
     if handle_json
         .get("type")
         .as_str()
@@ -42,17 +44,16 @@ pub(super) fn upsert_handle_in_list(list: &mut Vec<Json>, handle_json: &Json) {
                 .is_some_and(|existing| existing.eq_ignore_ascii_case(id))
         });
     }
-    if list.len() >= MAX_HANDLES_PER_LIST {
-        let drop_n = list.len() + 1 - MAX_HANDLES_PER_LIST;
-        list.drain(..drop_n);
+    while list.len() >= MAX_HANDLES_PER_LIST {
+        list.pop_front();
     }
-    list.push(handle_json.clone());
+    list.push_back(handle_json.clone());
 }
 
 fn update_handle_list(
     lobby_id: &str,
     update_both: bool,
-    mut f: impl FnMut(&mut Vec<Json>) -> bool,
+    mut f: impl FnMut(&mut VecDeque<Json>) -> bool,
 ) {
     let Some(lan) = net::lan() else { return };
     let Some(mut lobby) = lan.lobby(lobby_id) else {
@@ -60,11 +61,11 @@ fn update_handle_list(
     };
     let is_owner = lobby.owner == lan.me();
     if is_owner {
-        let mut list = jattr(&lobby.attrs, "handles").as_arr().to_vec();
+        let mut list = VecDeque::from(jattr(&lobby.attrs, "handles").as_arr().to_vec());
         if f(&mut list) {
             set_attr(
                 &mut lobby.attrs,
-                attr_json("handles", &Json::Arr(list), true),
+                attr_json("handles", &Json::Arr(Vec::from(list)), true),
             );
             let _ = lan.update(lobby_id, Some(&lobby), &[], &[]);
         }
@@ -72,12 +73,12 @@ fn update_handle_list(
     if (update_both || !is_owner)
         && let Some(me) = lobby.member(lan.me())
     {
-        let mut list = jattr(&me.attrs, "h").as_arr().to_vec();
+        let mut list = VecDeque::from(jattr(&me.attrs, "h").as_arr().to_vec());
         if f(&mut list) {
             let _ = lan.update(
                 lobby_id,
                 None,
-                &[attr_json("h", &Json::Arr(list), true)],
+                &[attr_json("h", &Json::Arr(Vec::from(list)), true)],
                 &[],
             );
         }

@@ -122,7 +122,7 @@ fn handles_are_case_insensitive_and_activity_handles_replace_per_owner() {
     assert!(state.remove_handle("ABCD-1234").is_some());
     assert!(state.get_handle("abcd-1234").is_none());
 
-    let mut list = Vec::new();
+    let mut list = std::collections::VecDeque::new();
     let a1 = Json::parse(r#"{"id":"h1","type":"activity","ownerXuid":"1001"}"#).unwrap();
     let a2 = Json::parse(r#"{"id":"h2","type":"activity","ownerXuid":"1001"}"#).unwrap();
     let a_other = Json::parse(r#"{"id":"h3","type":"activity","ownerXuid":"1002"}"#).unwrap();
@@ -136,4 +136,19 @@ fn handles_are_case_insensitive_and_activity_handles_replace_per_owner() {
     assert!(list.iter().any(|h| h.get("id").as_str() == Some("h2")));
     assert!(list.iter().any(|h| h.get("id").as_str() == Some("h3")));
     assert!(list.iter().any(|h| h.get("id").as_str() == Some("h4")));
+
+    let mut capped = std::collections::VecDeque::new();
+    for i in 0..70 {
+        let h = Json::obj(vec![("id", Json::Str(format!("cap-{i}")))]);
+        upsert_handle_in_list(&mut capped, &h);
+    }
+    assert_eq!(capped.len(), 64);
+    assert_eq!(
+        capped.front().and_then(|h| h.get("id").as_str()),
+        Some("cap-6")
+    );
+    assert_eq!(
+        capped.back().and_then(|h| h.get("id").as_str()),
+        Some("cap-69")
+    );
 }

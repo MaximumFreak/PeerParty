@@ -5,7 +5,7 @@ use peerparty_hook_braincloud::{auth, lobbies, sdk_config, social, ws};
 
 fuzz_target!(|data: &[u8]| {
     lobbies::on_lan_signal(data);
-    social::on_lan_chat_packet(data);
+    social::on_lan_chat_packet(peerparty_core::PeerId([1; 16]), data);
 
     if let Ok(s) = std::str::from_utf8(data) {
         let _ = auth::percent_decode(s);

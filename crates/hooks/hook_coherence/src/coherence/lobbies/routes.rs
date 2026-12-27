@@ -70,14 +70,6 @@ fn handle_search_or_stats(is_stats: bool, parsed: &Json) -> (u16, String) {
         .filter(|l| !l.unlisted && !l.closed && eval_filter(l, filter, 0))
         .collect();
 
-    if let Some(sort_key) = parsed.get("sort").get_str("key") {
-        let desc = parsed
-            .get("sort")
-            .get_str("order")
-            .is_some_and(|o| o.eq_ignore_ascii_case("desc"));
-        sort_lobbies_by_field(&mut matched, sort_key, desc);
-    }
-
     if is_stats {
         let player_total: usize = matched.iter().map(|l| l.players.len()).sum();
         let resp = Json::obj(vec![
@@ -85,6 +77,14 @@ fn handle_search_or_stats(is_stats: bool, parsed: &Json) -> (u16, String) {
             ("players", Json::int(player_total as i64)),
         ]);
         return (200, resp.to_string());
+    }
+
+    if let Some(sort_key) = parsed.get("sort").get_str("key") {
+        let desc = parsed
+            .get("sort")
+            .get_str("order")
+            .is_some_and(|o| o.eq_ignore_ascii_case("desc"));
+        sort_lobbies_by_field(&mut matched, sort_key, desc);
     }
 
     matched.truncate(limit);
@@ -193,10 +193,20 @@ fn handle_remove_player(id: &str, target_pid: &str) -> (u16, String) {
 }
 
 fn handle_reservations(id: &str, parsed: &Json) -> (u16, String) {
+    let (local_pid, _) = local_identity();
     let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
     let Some(lobby) = st.lobbies.get_mut(id) else {
         return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
     };
+    if lobby.owner_id != local_pid {
+        return (
+            403,
+            error_json(
+                "ERR_LOBBY_ACTION_NOT_ALLOWED",
+                "only owner can manage reservations",
+            ),
+        );
+    }
     lobby.prune_expired_reservations();
     let now = unix_secs();
     let timeout = parsed
@@ -242,11 +252,18 @@ fn handle_reservations(id: &str, parsed: &Json) -> (u16, String) {
 }
 
 fn handle_play(id: &str) -> (u16, String) {
+    let (local_pid, _) = local_identity();
     let (region, max_players, sim_slug, name) = {
         let st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
         let Some(lobby) = st.lobbies.get(id) else {
             return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
         };
+        if lobby.owner_id != local_pid {
+            return (
+                403,
+                error_json("ERR_LOBBY_ACTION_NOT_ALLOWED", "only owner can start play"),
+            );
+        }
         (
             lobby.region.clone(),
             lobby.max_players,
@@ -325,16 +342,30 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
             (200, "{}".to_string())
         }
         "invite-token" => {
+            let (local_pid, _) = local_identity();
             let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
-            if !st.lobbies.contains_key(id) {
+            let Some(lobby) = st.lobbies.get(id) else {
                 return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
-            }
-            if st.invite_tokens.len() >= MAX_INVITE_TOKENS
-                && let Some(first) = st.invite_tokens.keys().next().cloned()
+            };
+            if lobby.owner_id != local_pid
+                && !lobby.players.iter().any(|p| p.player_id == local_pid)
             {
-                st.invite_tokens.remove(&first);
+                return (
+                    403,
+                    error_json(
+                        "ERR_LOBBY_ACTION_NOT_ALLOWED",
+                        "must be lobby member to create invite token",
+                    ),
+                );
+            }
+            while st.invite_tokens.len() >= MAX_INVITE_TOKENS {
+                let Some(oldest) = st.invite_token_order.pop_front() else {
+                    break;
+                };
+                st.invite_tokens.remove(&oldest);
             }
             let token = format!("inv-{}", random_text(16, JOIN_CODE_ALPHABET));
+            st.invite_token_order.push_back(token.clone());
             st.invite_tokens.insert(token.clone(), id.to_string());
             (
                 200,

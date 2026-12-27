@@ -525,6 +525,9 @@ fn handle_join(data: &Json) -> Json {
             .iter()
             .any(|m| m.profile_id == member.profile_id)
         {
+            if !rec.is_open {
+                return err_response(403, REASON_BAD_REQUEST, "lobby is closed");
+            }
             if rec.members.len() >= rec.max_members {
                 return err_response(400, REASON_BAD_REQUEST, "lobby is full");
             }
@@ -667,11 +670,19 @@ fn handle_update_ready(data: &Json) -> Json {
 
 fn handle_update_settings(data: &Json) -> Json {
     let lobby_id = data.get_str("lobbyId").unwrap_or("");
+    let self_pid = local_profile_id();
     let updated = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
         let Some(rec) = st.lobbies.get_mut(lobby_id) else {
             return err_response(404, REASON_NOT_FOUND, "lobby not found");
         };
+        if rec.owner_profile_id != self_pid {
+            return err_response(
+                403,
+                REASON_BAD_REQUEST,
+                "only lobby owner can update settings",
+            );
+        }
         rec.settings = data.get("settings").clone();
         rec.clone()
     };

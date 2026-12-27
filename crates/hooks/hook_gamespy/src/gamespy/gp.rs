@@ -1,7 +1,7 @@
 //! GameSpy Presence & Messaging (`gpcm` TCP 29900), Profile Search (`gpsp` TCP 29901),
 //! and GameStats (`gstats` TCP 29920) local LAN stand-ins.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
@@ -74,10 +74,12 @@ impl ProfileRecord {
 
 struct GpStore {
     profiles: HashMap<u32, ProfileRecord>,
+    profile_order: VecDeque<u32>,
     by_nick: HashMap<String, u32>,
     buddies: HashMap<u32, Vec<u32>>,
     /// In-memory GameStats persistent profile data keyed by `(profileid, lid)`.
     stats_pd: HashMap<(u32, u32), Vec<u8>>,
+    stats_pd_order: VecDeque<(u32, u32)>,
 }
 
 fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
@@ -104,21 +106,27 @@ impl GpStore {
     fn new() -> Self {
         Self {
             profiles: HashMap::new(),
+            profile_order: VecDeque::new(),
             by_nick: HashMap::new(),
             buddies: HashMap::new(),
             stats_pd: HashMap::new(),
+            stats_pd_order: VecDeque::new(),
         }
     }
 
     fn upsert_profile(&mut self, mut rec: ProfileRecord) -> ProfileRecord {
+        let is_new = !self.profiles.contains_key(&rec.profileid);
         if self.profiles.len() >= MAX_PROFILES
-            && !self.profiles.contains_key(&rec.profileid)
-            && let Some(evict_id) = self.profiles.keys().next().copied()
+            && is_new
+            && let Some(evict_id) = self.profile_order.pop_front()
             && let Some(mut old) = self.profiles.remove(&evict_id)
         {
             old.uniquenick.make_ascii_lowercase();
             self.by_nick.remove(&old.uniquenick);
             self.buddies.remove(&evict_id);
+        }
+        if is_new {
+            self.profile_order.push_back(rec.profileid);
         }
         if let Some(existing) = self.profiles.get(&rec.profileid)
             && rec.password.is_empty()
@@ -680,11 +688,15 @@ pub fn handle_gstats_message(msg: &[(String, String)], sesskey: u32) -> Vec<u8> 
                 .to_vec();
             if data.len() <= 4096 {
                 let mut s = store().lock();
+                let is_new = !s.stats_pd.contains_key(&(pid, lid));
                 if s.stats_pd.len() >= MAX_STATS_ENTRIES
-                    && !s.stats_pd.contains_key(&(pid, lid))
-                    && let Some(evict) = s.stats_pd.keys().next().copied()
+                    && is_new
+                    && let Some(evict) = s.stats_pd_order.pop_front()
                 {
                     s.stats_pd.remove(&evict);
+                }
+                if is_new {
+                    s.stats_pd_order.push_back((pid, lid));
                 }
                 s.stats_pd.insert((pid, lid), data);
             }
@@ -724,7 +736,9 @@ fn serve_gpcm_conn(mut stream: TcpStream) {
                 }
                 buf.extend_from_slice(&tmp[..n]);
                 let (msgs, consumed) = crypto::extract_kv_messages(&buf);
-                if consumed > 0 {
+                if consumed == buf.len() {
+                    buf.clear();
+                } else if consumed > 0 {
                     buf.drain(..consumed);
                 }
                 for msg in msgs {
@@ -771,7 +785,9 @@ fn serve_gpsp_conn(mut stream: TcpStream) {
                 }
                 buf.extend_from_slice(&tmp[..n]);
                 let (msgs, consumed) = crypto::extract_kv_messages(&buf);
-                if consumed > 0 {
+                if consumed == buf.len() {
+                    buf.clear();
+                } else if consumed > 0 {
                     buf.drain(..consumed);
                 }
                 for msg in msgs {

@@ -37,13 +37,11 @@ mod reg;
 #[cfg(test)]
 mod tests;
 
-use fs_ops::{Manifest, tree_stats};
-pub use fs_ops::{PlayerLock, known_roots};
+pub use fs_ops::{MAX_COPY, PlayerLock, SaveError, known_roots};
+use fs_ops::{Manifest, io, tree_stats};
 
 /// Backups kept per player.
 pub const KEEP_BACKUPS: usize = 5;
-/// A player's saves bigger than this aren't copied.
-pub const MAX_COPY: u64 = 1 << 30;
 /// PeerParty's stand-ins' stores that keep a player's data by its ids.
 const STORES: &[(&str, SourceKind)] = &[
     ("eos-storage", SourceKind::Eos),
@@ -51,52 +49,6 @@ const STORES: &[(&str, SourceKind)] = &[
     ("playfab", SourceKind::PlayFab),
     ("ugs", SourceKind::Ugs),
 ];
-
-/// Error returned by save-management operations.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SaveError {
-    /// A copy of the game is running (as this player, 1-based).
-    Running(u32),
-    /// Source and destination refer to the same player slot.
-    Same,
-    /// Player number is outside `1..=MAX_PLAYERS`.
-    BadPlayer(u32),
-    /// Save data exceeds the maximum copy size limit.
-    TooBig {
-        /// Human-readable description of the oversized save source.
-        what: String,
-        /// Size limit in megabytes.
-        mb: u64,
-    },
-    /// The requested backup ID does not exist.
-    NoBackup(String),
-    /// Filesystem or serialization error message.
-    Io(String),
-}
-
-impl std::fmt::Display for SaveError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SaveError::Running(p) => write!(
-                f,
-                "the game is running as player {p}: close it to manage saves"
-            ),
-            SaveError::Same => write!(f, "that's the same player"),
-            SaveError::BadPlayer(p) => write!(
-                f,
-                "no player {p} (players are 1 to {})",
-                layout::MAX_PLAYERS
-            ),
-            SaveError::TooBig { what, mb } => write!(f, "{what} is over {mb} MB; not copied"),
-            SaveError::NoBackup(id) => write!(f, "no backup {id:?}"),
-            SaveError::Io(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-fn io(what: &str, p: &Path, e: std::io::Error) -> SaveError {
-    SaveError::Io(format!("{what} {}: {e}", p.display()))
-}
 
 /// What a player's saves are made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

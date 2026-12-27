@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::SESSION_KEYS;
 
 #[test]
 fn next_step_due_never_pushes_unexpired_deadline_forward_when_open() {

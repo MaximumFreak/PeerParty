@@ -661,17 +661,23 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
             break 'conn;
         }
 
-        while in_buf.len() >= 2 {
-            let pkt_len = usize::from(u16::from_le_bytes([in_buf[0], in_buf[1]]));
+        let mut cursor = 0;
+        while in_buf.len() - cursor >= 2 {
+            let pkt_len = usize::from(u16::from_le_bytes([in_buf[cursor], in_buf[cursor + 1]]));
             if pkt_len > MAX_RS_PACKET {
                 break 'conn;
             }
-            if in_buf.len() < 2 + pkt_len {
+            if in_buf.len() - cursor < 2 + pkt_len {
                 break;
             }
-            let payload: Vec<u8> = in_buf.drain(..2 + pkt_len).skip(2).collect();
-            client_id =
-                handle_rs_packet(&payload, ClientSink::Tcp(tx.clone()), client_id, room_uid);
+            let payload = &in_buf[cursor + 2..cursor + 2 + pkt_len];
+            cursor += 2 + pkt_len;
+            client_id = handle_rs_packet(payload, ClientSink::Tcp(tx.clone()), client_id, room_uid);
+        }
+        if cursor == in_buf.len() {
+            in_buf.clear();
+        } else if cursor > 0 {
+            in_buf.drain(..cursor);
         }
 
         if !drain_tcp_outgoing(&mut stream, &rx) {

@@ -257,7 +257,9 @@ fn parse_split_tuning_flag(
             args.next();
             let list = next_arg(args)?;
             let outputs: Vec<String> = list.split(',').map(|s| s.trim().to_string()).collect();
-            if outputs.len() > SplitScreen::MAX_INSTANCES as usize {
+            if outputs.len() > SplitScreen::MAX_INSTANCES as usize
+                || outputs.iter().any(String::is_empty)
+            {
                 return Err(CliError(format!(
                     "bad --audio-outputs {list:?} (expected up to {} entries, comma-separated)",
                     SplitScreen::MAX_INSTANCES
@@ -393,9 +395,11 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                     .to_string_lossy()
                     .into_owned();
                 let (k, v) = kv.split_once('=').ok_or_else(usage)?;
-                launch
-                    .sets
-                    .push((k.trim().to_string(), v.trim().to_string()));
+                let k = k.trim();
+                if k.is_empty() {
+                    return Err(usage());
+                }
+                launch.sets.push((k.to_string(), v.trim().to_string()));
             }
             Some("--log-dir") => {
                 args.next();
@@ -481,12 +485,21 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
             }
             Some("--relay-server") => {
                 args.next();
+                if matches!(
+                    args.peek().and_then(|a| a.to_str()),
+                    Some("-h" | "--help" | "/?")
+                ) {
+                    return Ok(Command::Help);
+                }
                 let bind = args
                     .next_if(|a| !a.to_string_lossy().starts_with('-'))
                     .map(|a| a.to_string_lossy().into_owned())
                     .unwrap_or_else(|| {
                         format!("0.0.0.0:{}", peerparty_core::inet::relay::DEFAULT_PORT)
                     });
+                if args.peek().is_some() {
+                    return Err(usage());
+                }
                 return Ok(Command::RelayServer(bind));
             }
             Some("--public") => {
@@ -509,6 +522,9 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                             .into_owned(),
                     )
                 };
+                if args.peek().is_some() {
+                    return Err(usage());
+                }
                 return Ok(Command::BlockList { what, arg });
             }
             Some("--firewall") => {
@@ -519,13 +535,22 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
             Some("--fix-firewall") => {
                 args.next();
                 let exe = PathBuf::from(args.next().ok_or_else(usage)?);
-                let rest: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
-                let public = rest.iter().any(|a| a == "--public");
-                let report = rest
-                    .iter()
-                    .position(|a| a == "--report")
-                    .and_then(|i| rest.get(i + 1))
-                    .cloned();
+                let mut public = false;
+                let mut report = None;
+                while let Some(arg) = args.next() {
+                    match arg.to_str() {
+                        Some("--public") => public = true,
+                        Some("--report") => {
+                            let val = args
+                                .next()
+                                .ok_or_else(usage)?
+                                .to_string_lossy()
+                                .into_owned();
+                            report = Some(val);
+                        }
+                        _ => return Err(usage()),
+                    }
+                }
                 return Ok(Command::FixFirewall {
                     exe,
                     public,
@@ -568,6 +593,14 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
     Ok(Command::Launch { launch, why_lines })
 }
 
+fn process_exit_code(code: u32) -> i32 {
+    #[cfg(unix)]
+    if code != 0 && (code & 0xff) == 0 {
+        return 1;
+    }
+    code as i32
+}
+
 /// Executes a parsed command and exits with the game's full exit code (or 1 on error).
 pub fn execute(args: Vec<OsString>) -> ExitCode {
     let cmd = match parse(args) {
@@ -583,7 +616,7 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
                 if why_lines && let Some((reason, value)) = exited.why() {
                     eprintln!("{}", launch::why_line(reason, &value));
                 }
-                std::process::exit(exited.code() as i32);
+                std::process::exit(process_exit_code(exited.code()));
             }
             Err(e) => {
                 eprintln!("peerparty: {e}");
@@ -605,7 +638,7 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
             }
         }
         other => match run_utility(other) {
-            Ok(code) => std::process::exit(code as i32),
+            Ok(code) => std::process::exit(process_exit_code(code)),
             Err(e) => {
                 eprintln!("peerparty: {e}");
                 ExitCode::from(1)

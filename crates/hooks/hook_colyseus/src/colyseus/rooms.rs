@@ -382,14 +382,17 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
         let remote = fetch_remote_rooms();
         let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
         merge_remote_rooms(&mut st, remote);
-        let mut keys: Vec<String> = st.rooms.keys().cloned().collect();
-        keys.sort_unstable();
-        let arr: Vec<Json> = keys
+        let mut rooms: Vec<(&str, &RoomRecord)> = st
+            .rooms
+            .iter()
+            .filter(|(_, r)| !r.private && !r.unlisted)
+            .filter(|(_, r)| filter_name.as_deref().is_none_or(|want| r.name == want))
+            .map(|(k, r)| (k.as_str(), r))
+            .collect();
+        rooms.sort_unstable_by_key(|(k, _)| *k);
+        let arr: Vec<Json> = rooms
             .into_iter()
-            .filter_map(|k| st.rooms.get(&k))
-            .filter(|r| !r.private && !r.unlisted)
-            .filter(|r| filter_name.as_deref().is_none_or(|want| r.name == want))
-            .map(room_listing_json)
+            .map(|(_, r)| room_listing_json(r))
             .collect();
         return (200, Json::Arr(arr).to_string());
     }
@@ -603,6 +606,56 @@ mod tests {
             &format!(r#"{{"reconnectionToken":"{tok}"}}"#),
         );
         assert_eq!(rc2, 404);
+    }
+
+    #[test]
+    fn listing_filters_private_and_sorts_by_room_id() {
+        let mut created = Vec::new();
+        for (name, extra) in [
+            ("r119_alpha", ""),
+            ("r119_alpha", r#","private":true"#),
+            ("r119_beta", ""),
+        ] {
+            let body = format!(r#"{{"maxClients":2{extra}}}"#);
+            let (code, resp) =
+                handle_matchmake("POST", &format!("/matchmake/create/{name}"), &body);
+            assert_eq!(code, 200);
+            let Some(seat) = Json::parse(&resp) else {
+                panic!("create response must be valid JSON");
+            };
+            let (Some(rid), Some(sid)) = (seat.get_str("roomId"), seat.get_str("sessionId")) else {
+                panic!("create response must include roomId and sessionId");
+            };
+            created.push((rid.to_string(), sid.to_string()));
+        }
+
+        let (code, list_body) = handle_matchmake("GET", "/matchmake/r119_alpha", "");
+        assert_eq!(code, 200);
+        let Some(list) = Json::parse(&list_body) else {
+            panic!("list response must be valid JSON");
+        };
+        let rows = list.as_arr();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get_str("name"), Some("r119_alpha"));
+        assert_eq!(rows[0].get_str("roomId"), Some(created[0].0.as_str()));
+
+        let (all_code, all_body) = handle_matchmake("GET", "/matchmake", "");
+        assert_eq!(all_code, 200);
+        let Some(all) = Json::parse(&all_body) else {
+            panic!("full list response must be valid JSON");
+        };
+        let ids: Vec<&str> = all
+            .as_arr()
+            .iter()
+            .filter_map(|r| r.get_str("roomId"))
+            .collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        assert_eq!(ids, sorted);
+
+        for (rid, sid) in created {
+            release_ws_seat(&rid, &sid, true);
+        }
     }
 
     #[test]

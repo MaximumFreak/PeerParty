@@ -411,10 +411,7 @@ impl AgoraState {
             && !self.spatial.all_remote_muted
     }
 
-    pub fn sync_room_audio(&self, channel_id: &str) {
-        let Some(ch) = self.channels.get(channel_id) else {
-            return;
-        };
+    fn sync_channel(&self, ch: &ChannelState) {
         let sending = self.effective_local_sending(ch);
         let receiving = self.effective_remote_receiving(ch);
         voice::set_sending(&ch.room_name, sending);
@@ -460,10 +457,16 @@ impl AgoraState {
         }
     }
 
+    pub fn sync_room_audio(&self, channel_id: &str) {
+        let Some(ch) = self.channels.get(channel_id) else {
+            return;
+        };
+        self.sync_channel(ch);
+    }
+
     pub fn sync_all_rooms(&self) {
-        let ids: Vec<String> = self.channels.keys().cloned().collect();
-        for id in ids {
-            self.sync_room_audio(&id);
+        for ch in self.channels.values() {
+            self.sync_channel(ch);
         }
     }
 }
@@ -523,59 +526,49 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
         return (callbacks, pending);
     }
 
-    let channel_ids: Vec<String> = st.channels.keys().cloned().collect();
     let mut rooms_to_sync = Vec::new();
+    let st = &mut *st;
 
-    for cid in &channel_ids {
-        let Some(ch) = st.channels.get(cid) else {
-            continue;
-        };
-        let room_name = ch.room_name.clone();
-        let local_uid = ch.local_uid;
-        let user_account = ch.user_account.clone();
-        let evs = voice::take(&room_name);
+    for (cid, ch) in &mut st.channels {
+        let evs = voice::take(&ch.room_name);
 
         for ev in evs {
             match ev {
                 RoomEvent::Joined(peer) => {
                     let uid = peer_uid(peer);
-                    let hello = encode_hello(local_uid, &user_account);
+                    let hello = encode_hello(ch.local_uid, &ch.user_account);
                     if let Some(lan) = lan {
-                        voice::send_data_to(lan, &room_name, &[peer], &hello);
+                        voice::send_data_to(lan, &ch.room_name, &[peer], &hello);
                     }
-                    if let Some(ch) = st.channels.get_mut(cid) {
-                        ch.peers.insert(peer, uid);
-                        ch.uid_to_peer.insert(uid, peer);
-                        let conn = ch.connection_json();
-                        pending.push(PendingEvent {
-                            name: events::ON_USER_JOINED,
-                            data: Json::obj(vec![
-                                ("connection", conn.clone()),
-                                ("remoteUid", Json::u64(u64::from(uid))),
-                                ("elapsed", Json::int(1)),
-                            ])
-                            .to_string(),
-                            pinned_bytes: None,
-                        });
-                        pending.push(PendingEvent {
-                            name: events::ON_REMOTE_AUDIO_STATE_CHANGED,
-                            data: Json::obj(vec![
-                                ("connection", conn),
-                                ("remoteUid", Json::u64(u64::from(uid))),
-                                ("state", Json::int(2)),  // DECODING
-                                ("reason", Json::int(6)), // REMOTE_UNMUTED
-                                ("elapsed", Json::int(1)),
-                            ])
-                            .to_string(),
-                            pinned_bytes: None,
-                        });
-                        rooms_to_sync.push(cid.clone());
-                    }
+                    ch.peers.insert(peer, uid);
+                    ch.uid_to_peer.insert(uid, peer);
+                    let conn = ch.connection_json();
+                    pending.push(PendingEvent {
+                        name: events::ON_USER_JOINED,
+                        data: Json::obj(vec![
+                            ("connection", conn.clone()),
+                            ("remoteUid", Json::u64(u64::from(uid))),
+                            ("elapsed", Json::int(1)),
+                        ])
+                        .to_string(),
+                        pinned_bytes: None,
+                    });
+                    pending.push(PendingEvent {
+                        name: events::ON_REMOTE_AUDIO_STATE_CHANGED,
+                        data: Json::obj(vec![
+                            ("connection", conn),
+                            ("remoteUid", Json::u64(u64::from(uid))),
+                            ("state", Json::int(2)),  // DECODING
+                            ("reason", Json::int(6)), // REMOTE_UNMUTED
+                            ("elapsed", Json::int(1)),
+                        ])
+                        .to_string(),
+                        pinned_bytes: None,
+                    });
+                    rooms_to_sync.push(cid.clone());
                 }
                 RoomEvent::Left(peer) => {
-                    if let Some(ch) = st.channels.get_mut(cid)
-                        && let Some(uid) = ch.peers.remove(&peer)
-                    {
+                    if let Some(uid) = ch.peers.remove(&peer) {
                         ch.uid_to_peer.remove(&uid);
                         ch.peer_accounts.remove(&uid);
                         let conn = ch.connection_json();
@@ -604,9 +597,7 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
                     }
                 }
                 RoomEvent::Data(peer, bytes) => {
-                    if let Some(ch) = st.channels.get_mut(cid)
-                        && handle_room_data(ch, peer, &bytes, &mut pending)
-                    {
+                    if handle_room_data(ch, peer, &bytes, &mut pending) {
                         rooms_to_sync.push(cid.clone());
                     }
                 }

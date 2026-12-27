@@ -196,8 +196,13 @@ pub fn on_lan_peer_presence(profile_id: String, online: bool) {
 }
 
 /// Handles an incoming LAN chat packet (`CHAT_SOCK`) from another PeerParty peer.
-pub fn on_lan_chat_packet(bytes: &[u8]) {
+pub fn on_lan_chat_packet(peer: peerparty_core::PeerId, bytes: &[u8]) {
     if bytes.len() > MAX_CHAT_BYTES {
+        return;
+    }
+    if let Some(lan) = crate::net::lan_if_started()
+        && !lan.peers().iter().any(|(p, _)| *p == peer)
+    {
         return;
     }
     let Ok(text) = std::str::from_utf8(bytes) else {
@@ -209,13 +214,14 @@ pub fn on_lan_chat_packet(bytes: &[u8]) {
     let Some(channel_id) = j.get_str("chId") else {
         return;
     };
+    let verified_from_id = profile_id_of(peer);
     let msg = ChatMessage {
         msg_id: j
             .get_str("msgId")
             .map(String::from)
             .unwrap_or_else(|| format!("bc-msg-{}", next_id())),
         channel_id: truncate_utf8(channel_id, 128).to_string(),
-        from_id: truncate_utf8(j.get("from").get_str("id").unwrap_or("peer"), 128).to_string(),
+        from_id: verified_from_id,
         from_name: truncate_utf8(j.get("from").get_str("name").unwrap_or("Peer"), 128).to_string(),
         content: j.get("content").clone(),
         date: j.get("date").as_i64().unwrap_or_else(now_ms),
@@ -855,9 +861,10 @@ mod tests {
         assert_eq!(read_missing.get("status").as_i64(), Some(404));
 
         // Malformed LAN chat packets must be ignored safely.
-        on_lan_chat_packet(&[]);
-        on_lan_chat_packet(&[0xFF, 0xFE]);
-        on_lan_chat_packet(b"{bad json");
+        let dummy_peer = peerparty_core::PeerId([0; 16]);
+        on_lan_chat_packet(dummy_peer, &[]);
+        on_lan_chat_packet(dummy_peer, &[0xFF, 0xFE]);
+        on_lan_chat_packet(dummy_peer, b"{bad json");
     }
 
     #[test]

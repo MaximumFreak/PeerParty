@@ -50,6 +50,7 @@ struct ScoreEntry {
 #[derive(Clone, Default)]
 struct StorageState {
     loaded: bool,
+    rev: u64,
     entities: HashMap<String, StoredEntity>,
     global_entities: HashMap<String, StoredEntity>,
     leaderboards: HashMap<String, Vec<ScoreEntry>>,
@@ -62,9 +63,9 @@ fn state() -> &'static Mutex<StorageState> {
     STATE.get_or_init(|| Mutex::new("braincloud.storage", StorageState::default()))
 }
 
-fn disk_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new("braincloud.storage.disk", ()))
+fn disk_lock() -> &'static Mutex<u64> {
+    static LOCK: OnceLock<Mutex<u64>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new("braincloud.storage.disk", 0))
 }
 
 fn next_id() -> u64 {
@@ -76,23 +77,24 @@ fn disk_path() -> PathBuf {
     super::config::storage_dir().join("storage.json")
 }
 
-fn ensure_loaded(st: &mut StorageState) {
-    if st.loaded {
-        return;
-    }
-    st.loaded = true;
+fn load_from_disk() -> StorageState {
+    let mut loaded = StorageState {
+        loaded: true,
+        rev: 0,
+        ..StorageState::default()
+    };
     let path = disk_path();
     let Ok(text) = crate::util::local_store::read_to_string_bounded(&path, MAX_DISK_BYTES as u64)
     else {
-        return;
+        return loaded;
     };
     let Some(root) = Json::parse(&text) else {
-        return;
+        return loaded;
     };
 
     for item in root.get("entities").as_arr().iter().take(MAX_ENTITIES) {
         if let Some(ent) = parse_entity(item) {
-            st.entities.insert(ent.entity_id.clone(), ent);
+            loaded.entities.insert(ent.entity_id.clone(), ent);
         }
     }
     for item in root
@@ -102,20 +104,20 @@ fn ensure_loaded(st: &mut StorageState) {
         .take(MAX_GLOBAL_ENTITIES)
     {
         if let Some(ent) = parse_entity(item) {
-            st.global_entities.insert(ent.entity_id.clone(), ent);
+            loaded.global_entities.insert(ent.entity_id.clone(), ent);
         }
     }
     if let Json::Obj(stats) = root.get("playerStats") {
         for (k, v) in stats.iter().take(MAX_STATS) {
             if let Some(n) = v.as_i64() {
-                st.player_stats.insert(k.clone(), n);
+                loaded.player_stats.insert(k.clone(), n);
             }
         }
     }
     if let Json::Obj(stats) = root.get("globalStats") {
         for (k, v) in stats.iter().take(MAX_STATS) {
             if let Some(n) = v.as_i64() {
-                st.global_stats.insert(k.clone(), n);
+                loaded.global_stats.insert(k.clone(), n);
             }
         }
     }
@@ -135,12 +137,31 @@ fn ensure_loaded(st: &mut StorageState) {
                 }
             }
             list.sort_by_key(|a| std::cmp::Reverse(a.score));
-            st.leaderboards.insert(lb_id.clone(), list);
+            loaded.leaderboards.insert(lb_id.clone(), list);
         }
     }
+    loaded
 }
 
-fn persist_snapshot(snapshot: String) -> Result<(), String> {
+fn lock_loaded() -> crate::sys::lock_order::OrderedGuard<
+    peerparty_core::sync::traced::MutexGuard<'static, StorageState>,
+> {
+    let needs_load = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
+        !st.loaded
+    };
+    let loaded = needs_load.then(load_from_disk);
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
+    if !st.loaded {
+        *st = loaded.unwrap_or_else(|| StorageState {
+            loaded: true,
+            ..StorageState::default()
+        });
+    }
+    st
+}
+
+fn persist_snapshot(rev: u64, snapshot: String) -> Result<(), String> {
     if snapshot.len() > MAX_DISK_BYTES {
         let msg = format!(
             "storage snapshot exceeds max size ({} > {MAX_DISK_BYTES})",
@@ -149,13 +170,18 @@ fn persist_snapshot(snapshot: String) -> Result<(), String> {
         peerparty_hook_rt::log!("braincloud storage: {msg}");
         return Err(msg);
     }
-    let _guard = lock_ordered(disk_lock(), LockLevel::SdkState, "braincloud.storage.disk");
+    let mut last_rev = lock_ordered(disk_lock(), LockLevel::SdkState, "braincloud.storage.disk");
+    if rev <= *last_rev {
+        return Ok(());
+    }
     let path = disk_path();
     crate::util::local_store::write_atomic(&path, snapshot.as_bytes()).map_err(|e| {
         let msg = format!("storage write failed: {e}");
         peerparty_hook_rt::log!("braincloud storage: {msg}");
         msg
-    })
+    })?;
+    *last_rev = rev;
+    Ok(())
 }
 
 fn serialize_state(st: &StorageState) -> String {
@@ -275,264 +301,373 @@ pub fn handle_message(service: &str, operation: &str, data: &Json) -> Json {
 }
 
 fn handle_entity(op: &str, data: &Json, global: bool) -> Json {
-    let mut snapshot = None;
-    let prev_state;
+    let mut pending: Option<(u64, String, StorageState)> = None;
     let resp = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
-        ensure_loaded(&mut st);
-        prev_state = st.clone();
-        let map = if global {
-            &mut st.global_entities
-        } else {
-            &mut st.entities
-        };
+        let mut st = lock_loaded();
         let cap = if global {
             MAX_GLOBAL_ENTITIES
         } else {
             MAX_ENTITIES
         };
-
         match op {
-            "CREATE_ENTITY" | "CREATE_ENTITY_WITH_INDEXED_ID" => {
-                if map.len() >= cap {
-                    err_response(400, REASON_BAD_REQUEST, "entity storage limit reached")
-                } else {
-                    let entity_type =
-                        truncate_utf8(data.get_str("entityType").unwrap_or("default"), 128)
-                            .to_string();
-                    let indexed_id =
-                        truncate_utf8(data.get_str("indexedId").unwrap_or(""), 128).to_string();
-                    let payload = data.get("data").clone();
-                    if payload.to_string().len() > MAX_ENTITY_BYTES {
-                        err_response(400, REASON_BAD_REQUEST, "entity payload too large")
-                    } else {
-                        let id =
-                            format!("bc-{}-{}", if global { "gent" } else { "ent" }, next_id());
-                        let now = now_ms();
-                        let acl = match data.get("acl") {
-                            Json::Null => Json::obj(vec![("other", Json::int(0))]),
-                            other => other.clone(),
-                        };
-                        let ent = StoredEntity {
-                            entity_id: id.clone(),
-                            entity_type,
-                            indexed_id,
-                            owner_id: local_profile_id(),
-                            version: 1,
-                            data: payload,
-                            acl,
-                            created_at: now,
-                            updated_at: now,
-                        };
-                        let out = entity_to_json(&ent);
-                        map.insert(id, ent);
-                        snapshot = Some(serialize_state(&st));
-                        ok_response(out)
-                    }
-                }
+            "CREATE_ENTITY"
+            | "CREATE_ENTITY_WITH_INDEXED_ID"
+            | "UPDATE_ENTITY"
+            | "UPDATE_SHARED_ENTITY"
+            | "UPDATE_SINGLETON" => {
+                handle_entity_upsert(&mut st, op, data, global, cap, &mut pending)
             }
-            "UPDATE_ENTITY" | "UPDATE_SHARED_ENTITY" => {
-                let entity_id = data.get_str("entityId").unwrap_or("");
-                let payload = data.get("data").clone();
-                if payload.to_string().len() > MAX_ENTITY_BYTES {
-                    err_response(400, REASON_BAD_REQUEST, "entity payload too large")
-                } else if let Some(ent) = map.get_mut(entity_id) {
-                    ent.data = payload;
-                    ent.version += 1;
-                    ent.updated_at = now_ms();
-                    if let Some(et) = data.get_str("entityType")
-                        && !et.is_empty()
-                    {
-                        ent.entity_type = truncate_utf8(et, 128).to_string();
-                    }
-                    let out = entity_to_json(ent);
-                    snapshot = Some(serialize_state(&st));
-                    ok_response(out)
-                } else {
-                    err_response(404, REASON_NOT_FOUND, "entity not found")
-                }
+            "DELETE_ENTITY"
+            | "DELETE_SINGLETON"
+            | "INCREMENT_USER_ENTITY_DATA"
+            | "INCREMENT_GLOBAL_ENTITY_DATA" => {
+                handle_entity_mutate(&mut st, op, data, global, &mut pending)
             }
-            "UPDATE_SINGLETON" => {
-                let entity_type =
-                    truncate_utf8(data.get_str("entityType").unwrap_or("singleton"), 128)
-                        .to_string();
-                let payload = data.get("data").clone();
-                if payload.to_string().len() > MAX_ENTITY_BYTES {
-                    err_response(400, REASON_BAD_REQUEST, "entity payload too large")
-                } else {
-                    let existing_id = map
-                        .values()
-                        .find(|e| e.entity_type == entity_type)
-                        .map(|e| e.entity_id.clone());
-                    let now = now_ms();
-                    let out = if let Some(eid) = existing_id
-                        && let Some(ent) = map.get_mut(&eid)
-                    {
-                        ent.data = payload;
-                        ent.version += 1;
-                        ent.updated_at = now;
-                        entity_to_json(ent)
-                    } else if map.len() < cap {
-                        let id = format!("bc-singleton-{}", next_id());
-                        let ent = StoredEntity {
-                            entity_id: id.clone(),
-                            entity_type,
-                            indexed_id: String::new(),
-                            owner_id: local_profile_id(),
-                            version: 1,
-                            data: payload,
-                            acl: Json::obj(vec![("other", Json::int(0))]),
-                            created_at: now,
-                            updated_at: now,
-                        };
-                        let j = entity_to_json(&ent);
-                        map.insert(id, ent);
-                        j
-                    } else {
-                        return err_response(
-                            400,
-                            REASON_BAD_REQUEST,
-                            "entity storage limit reached",
-                        );
-                    };
-                    snapshot = Some(serialize_state(&st));
-                    ok_response(out)
-                }
-            }
-            "GET_ENTITY" | "READ_ENTITY" | "GET_SHARED_ENTITY_FOR_PROFILE_ID" => {
-                let entity_id = data.get_str("entityId").unwrap_or("");
-                if let Some(ent) = map.get(entity_id) {
-                    ok_response(entity_to_json(ent))
-                } else {
-                    err_response(404, REASON_NOT_FOUND, "entity not found")
-                }
-            }
-            "GET_SINGLETON" => {
-                let entity_type = data.get_str("entityType").unwrap_or("");
-                if let Some(ent) = map.values().find(|e| e.entity_type == entity_type) {
-                    ok_response(entity_to_json(ent))
-                } else {
-                    ok_response(Json::obj(vec![]))
-                }
-            }
-            "GET_ENTITIES_BY_TYPE"
-            | "READ_BY_TYPE"
-            | "GET_LIST"
-            | "GET_LIST_BY_INDEXED_ID"
-            | "GET_SHARED_ENTITIES_FOR_PROFILE_ID"
-            | "GET_SHARED_ENTITIES_LIST_FOR_PROFILE_ID" => {
-                let filter_type = data
-                    .get_str("entityType")
-                    .or_else(|| data.get("where").get_str("entityType"));
-                let filter_indexed = data.get_str("entityIndexedId");
-                let items: Vec<Json> = map
-                    .values()
-                    .filter(|e| {
-                        filter_type.is_none_or(|t| t.is_empty() || e.entity_type == t)
-                            && filter_indexed.is_none_or(|i| i.is_empty() || e.indexed_id == i)
-                    })
-                    .map(entity_to_json)
-                    .collect();
-                ok_response(Json::obj(vec![
-                    ("entities", Json::Arr(items.clone())),
-                    ("entityList", Json::Arr(items.clone())),
-                    ("entityListCount", Json::int(items.len() as i64)),
-                ]))
-            }
-            "GET_LIST_COUNT" => {
-                let filter_type = data.get("where").get_str("entityType");
-                let count = map
-                    .values()
-                    .filter(|e| filter_type.is_none_or(|t| t.is_empty() || e.entity_type == t))
-                    .count();
-                ok_response(Json::obj(vec![(
-                    "entityListCount",
-                    Json::int(count as i64),
-                )]))
-            }
-            "GET_PAGE" | "GET_PAGE_OFFSET" => {
-                let items: Vec<Json> = map.values().map(entity_to_json).collect();
-                let count = items.len() as i64;
-                ok_response(Json::obj(vec![
-                    ("context", Json::str("local")),
-                    (
-                        "results",
-                        Json::obj(vec![
-                            ("count", Json::int(count)),
-                            ("page", Json::int(1)),
-                            ("items", Json::Arr(items)),
-                            ("moreAfter", Json::Bool(false)),
-                            ("moreBefore", Json::Bool(false)),
-                        ]),
-                    ),
-                ]))
-            }
-            "DELETE_ENTITY" => {
-                let entity_id = data.get_str("entityId").unwrap_or("");
-                map.remove(entity_id);
-                snapshot = Some(serialize_state(&st));
-                ok_response(Json::obj(vec![]))
-            }
-            "DELETE_SINGLETON" => {
-                let entity_type = data.get_str("entityType").unwrap_or("");
-                map.retain(|_, e| e.entity_type != entity_type);
-                snapshot = Some(serialize_state(&st));
-                ok_response(Json::obj(vec![]))
-            }
-            "INCREMENT_USER_ENTITY_DATA" | "INCREMENT_GLOBAL_ENTITY_DATA" => {
-                let entity_id = data.get_str("entityId").unwrap_or("");
-                if let Some(ent) = map.get_mut(entity_id) {
-                    let mut candidate = ent.data.clone();
-                    if let (Json::Obj(target), Json::Obj(deltas)) =
-                        (&mut candidate, data.get("data"))
-                    {
-                        for (k, dv) in deltas {
-                            if let Some(delta) = dv.as_i64() {
-                                if let Some((_, existing)) =
-                                    target.iter_mut().find(|(tk, _)| tk == k)
-                                {
-                                    let cur = existing.as_i64().unwrap_or(0);
-                                    *existing = Json::int(cur.saturating_add(delta));
-                                } else {
-                                    target.push((k.clone(), Json::int(delta)));
-                                }
-                            }
-                        }
-                    }
-                    if candidate.to_string().len() > MAX_ENTITY_BYTES {
-                        err_response(400, REASON_BAD_REQUEST, "entity payload too large")
-                    } else {
-                        ent.data = candidate;
-                        ent.version += 1;
-                        ent.updated_at = now_ms();
-                        let out = entity_to_json(ent);
-                        snapshot = Some(serialize_state(&st));
-                        ok_response(out)
-                    }
-                } else {
-                    err_response(404, REASON_NOT_FOUND, "entity not found")
-                }
-            }
-            _ => err_response(404, REASON_NOT_FOUND, "unsupported entity operation"),
+            _ => handle_entity_read(&st, op, data, global),
         }
     };
-    if let Some(s) = snapshot
-        && let Err(e) = persist_snapshot(s)
+    if let Some((my_rev, s, prev)) = pending
+        && let Err(e) = persist_snapshot(my_rev, s)
     {
-        *lock_ordered(state(), LockLevel::SdkState, "braincloud.storage") = prev_state;
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
+        if st.rev == my_rev {
+            *st = prev;
+        }
         return err_response(500, REASON_BAD_REQUEST, &e);
     }
     resp
 }
 
+fn handle_entity_upsert(
+    st: &mut StorageState,
+    op: &str,
+    data: &Json,
+    global: bool,
+    cap: usize,
+    pending: &mut Option<(u64, String, StorageState)>,
+) -> Json {
+    match op {
+        "CREATE_ENTITY" | "CREATE_ENTITY_WITH_INDEXED_ID" => {
+            let len = if global {
+                st.global_entities.len()
+            } else {
+                st.entities.len()
+            };
+            if len >= cap {
+                return err_response(400, REASON_BAD_REQUEST, "entity storage limit reached");
+            }
+            let entity_type =
+                truncate_utf8(data.get_str("entityType").unwrap_or("default"), 128).to_string();
+            let indexed_id =
+                truncate_utf8(data.get_str("indexedId").unwrap_or(""), 128).to_string();
+            let payload = data.get("data").clone();
+            if payload.to_string().len() > MAX_ENTITY_BYTES {
+                return err_response(400, REASON_BAD_REQUEST, "entity payload too large");
+            }
+            let prev = st.clone();
+            let id = format!("bc-{}-{}", if global { "gent" } else { "ent" }, next_id());
+            let now = now_ms();
+            let acl = match data.get("acl") {
+                Json::Null => Json::obj(vec![("other", Json::int(0))]),
+                other => other.clone(),
+            };
+            let ent = StoredEntity {
+                entity_id: id.clone(),
+                entity_type,
+                indexed_id,
+                owner_id: local_profile_id(),
+                version: 1,
+                data: payload,
+                acl,
+                created_at: now,
+                updated_at: now,
+            };
+            let out = entity_to_json(&ent);
+            if global {
+                st.global_entities.insert(id, ent);
+            } else {
+                st.entities.insert(id, ent);
+            }
+            st.rev = st.rev.saturating_add(1);
+            *pending = Some((st.rev, serialize_state(st), prev));
+            ok_response(out)
+        }
+        "UPDATE_ENTITY" | "UPDATE_SHARED_ENTITY" => {
+            let entity_id = data.get_str("entityId").unwrap_or("");
+            let payload = data.get("data").clone();
+            if payload.to_string().len() > MAX_ENTITY_BYTES {
+                return err_response(400, REASON_BAD_REQUEST, "entity payload too large");
+            }
+            let exists = if global {
+                st.global_entities.contains_key(entity_id)
+            } else {
+                st.entities.contains_key(entity_id)
+            };
+            if !exists {
+                return err_response(404, REASON_NOT_FOUND, "entity not found");
+            }
+            let prev = st.clone();
+            let map = if global {
+                &mut st.global_entities
+            } else {
+                &mut st.entities
+            };
+            let Some(ent) = map.get_mut(entity_id) else {
+                return err_response(404, REASON_NOT_FOUND, "entity not found");
+            };
+            ent.data = payload;
+            ent.version += 1;
+            ent.updated_at = now_ms();
+            if let Some(et) = data.get_str("entityType")
+                && !et.is_empty()
+            {
+                ent.entity_type = truncate_utf8(et, 128).to_string();
+            }
+            let out = entity_to_json(ent);
+            st.rev = st.rev.saturating_add(1);
+            *pending = Some((st.rev, serialize_state(st), prev));
+            ok_response(out)
+        }
+        _ => {
+            let entity_type =
+                truncate_utf8(data.get_str("entityType").unwrap_or("singleton"), 128).to_string();
+            let payload = data.get("data").clone();
+            if payload.to_string().len() > MAX_ENTITY_BYTES {
+                return err_response(400, REASON_BAD_REQUEST, "entity payload too large");
+            }
+            let (existing_id, len) = {
+                let map = if global {
+                    &st.global_entities
+                } else {
+                    &st.entities
+                };
+                (
+                    map.values()
+                        .find(|e| e.entity_type == entity_type)
+                        .map(|e| e.entity_id.clone()),
+                    map.len(),
+                )
+            };
+            if existing_id.is_none() && len >= cap {
+                return err_response(400, REASON_BAD_REQUEST, "entity storage limit reached");
+            }
+            let prev = st.clone();
+            let now = now_ms();
+            let map = if global {
+                &mut st.global_entities
+            } else {
+                &mut st.entities
+            };
+            let out = if let Some(eid) = existing_id
+                && let Some(ent) = map.get_mut(&eid)
+            {
+                ent.data = payload;
+                ent.version += 1;
+                ent.updated_at = now;
+                entity_to_json(ent)
+            } else {
+                let id = format!("bc-singleton-{}", next_id());
+                let ent = StoredEntity {
+                    entity_id: id.clone(),
+                    entity_type,
+                    indexed_id: String::new(),
+                    owner_id: local_profile_id(),
+                    version: 1,
+                    data: payload,
+                    acl: Json::obj(vec![("other", Json::int(0))]),
+                    created_at: now,
+                    updated_at: now,
+                };
+                let j = entity_to_json(&ent);
+                map.insert(id, ent);
+                j
+            };
+            st.rev = st.rev.saturating_add(1);
+            *pending = Some((st.rev, serialize_state(st), prev));
+            ok_response(out)
+        }
+    }
+}
+
+fn handle_entity_read(st: &StorageState, op: &str, data: &Json, global: bool) -> Json {
+    let map = if global {
+        &st.global_entities
+    } else {
+        &st.entities
+    };
+    match op {
+        "GET_ENTITY" | "READ_ENTITY" | "GET_SHARED_ENTITY_FOR_PROFILE_ID" => {
+            let entity_id = data.get_str("entityId").unwrap_or("");
+            if let Some(ent) = map.get(entity_id) {
+                ok_response(entity_to_json(ent))
+            } else {
+                err_response(404, REASON_NOT_FOUND, "entity not found")
+            }
+        }
+        "GET_SINGLETON" => {
+            let entity_type = data.get_str("entityType").unwrap_or("");
+            if let Some(ent) = map.values().find(|e| e.entity_type == entity_type) {
+                ok_response(entity_to_json(ent))
+            } else {
+                ok_response(Json::obj(vec![]))
+            }
+        }
+        "GET_ENTITIES_BY_TYPE"
+        | "READ_BY_TYPE"
+        | "GET_LIST"
+        | "GET_LIST_BY_INDEXED_ID"
+        | "GET_SHARED_ENTITIES_FOR_PROFILE_ID"
+        | "GET_SHARED_ENTITIES_LIST_FOR_PROFILE_ID" => {
+            let filter_type = data
+                .get_str("entityType")
+                .or_else(|| data.get("where").get_str("entityType"));
+            let filter_indexed = data.get_str("entityIndexedId");
+            let items: Vec<Json> = map
+                .values()
+                .filter(|e| {
+                    filter_type.is_none_or(|t| t.is_empty() || e.entity_type == t)
+                        && filter_indexed.is_none_or(|i| i.is_empty() || e.indexed_id == i)
+                })
+                .map(entity_to_json)
+                .collect();
+            ok_response(Json::obj(vec![
+                ("entities", Json::Arr(items.clone())),
+                ("entityList", Json::Arr(items.clone())),
+                ("entityListCount", Json::int(items.len() as i64)),
+            ]))
+        }
+        "GET_LIST_COUNT" => {
+            let filter_type = data.get("where").get_str("entityType");
+            let count = map
+                .values()
+                .filter(|e| filter_type.is_none_or(|t| t.is_empty() || e.entity_type == t))
+                .count();
+            ok_response(Json::obj(vec![(
+                "entityListCount",
+                Json::int(count as i64),
+            )]))
+        }
+        "GET_PAGE" | "GET_PAGE_OFFSET" => {
+            let items: Vec<Json> = map.values().map(entity_to_json).collect();
+            let count = items.len() as i64;
+            ok_response(Json::obj(vec![
+                ("context", Json::str("local")),
+                (
+                    "results",
+                    Json::obj(vec![
+                        ("count", Json::int(count)),
+                        ("page", Json::int(1)),
+                        ("items", Json::Arr(items)),
+                        ("moreAfter", Json::Bool(false)),
+                        ("moreBefore", Json::Bool(false)),
+                    ]),
+                ),
+            ]))
+        }
+        _ => err_response(404, REASON_NOT_FOUND, "unsupported entity operation"),
+    }
+}
+
+fn handle_entity_mutate(
+    st: &mut StorageState,
+    op: &str,
+    data: &Json,
+    global: bool,
+    pending: &mut Option<(u64, String, StorageState)>,
+) -> Json {
+    match op {
+        "DELETE_ENTITY" => {
+            let entity_id = data.get_str("entityId").unwrap_or("");
+            let exists = if global {
+                st.global_entities.contains_key(entity_id)
+            } else {
+                st.entities.contains_key(entity_id)
+            };
+            if exists {
+                let prev = st.clone();
+                if global {
+                    st.global_entities.remove(entity_id);
+                } else {
+                    st.entities.remove(entity_id);
+                }
+                st.rev = st.rev.saturating_add(1);
+                *pending = Some((st.rev, serialize_state(st), prev));
+            }
+            ok_response(Json::obj(vec![]))
+        }
+        "DELETE_SINGLETON" => {
+            let entity_type = data.get_str("entityType").unwrap_or("");
+            let exists = if global {
+                st.global_entities
+                    .values()
+                    .any(|e| e.entity_type == entity_type)
+            } else {
+                st.entities.values().any(|e| e.entity_type == entity_type)
+            };
+            if exists {
+                let prev = st.clone();
+                let map = if global {
+                    &mut st.global_entities
+                } else {
+                    &mut st.entities
+                };
+                map.retain(|_, e| e.entity_type != entity_type);
+                st.rev = st.rev.saturating_add(1);
+                *pending = Some((st.rev, serialize_state(st), prev));
+            }
+            ok_response(Json::obj(vec![]))
+        }
+        _ => {
+            let entity_id = data.get_str("entityId").unwrap_or("");
+            let map = if global {
+                &st.global_entities
+            } else {
+                &st.entities
+            };
+            let Some(existing_ent) = map.get(entity_id) else {
+                return err_response(404, REASON_NOT_FOUND, "entity not found");
+            };
+            let mut candidate = existing_ent.data.clone();
+            if let (Json::Obj(target), Json::Obj(deltas)) = (&mut candidate, data.get("data")) {
+                for (k, dv) in deltas.iter().take(MAX_STATS) {
+                    if let Some(delta) = dv.as_i64() {
+                        if let Some((_, existing)) = target.iter_mut().find(|(tk, _)| tk == k) {
+                            let cur = existing.as_i64().unwrap_or(0);
+                            *existing = Json::int(cur.saturating_add(delta));
+                        } else {
+                            target.push((k.clone(), Json::int(delta)));
+                        }
+                    }
+                }
+            }
+            if candidate.to_string().len() > MAX_ENTITY_BYTES {
+                return err_response(400, REASON_BAD_REQUEST, "entity payload too large");
+            }
+            let prev = st.clone();
+            let map = if global {
+                &mut st.global_entities
+            } else {
+                &mut st.entities
+            };
+            let Some(ent) = map.get_mut(entity_id) else {
+                return err_response(404, REASON_NOT_FOUND, "entity not found");
+            };
+            ent.data = candidate;
+            ent.version += 1;
+            ent.updated_at = now_ms();
+            let out = entity_to_json(ent);
+            st.rev = st.rev.saturating_add(1);
+            *pending = Some((st.rev, serialize_state(st), prev));
+            ok_response(out)
+        }
+    }
+}
+
 fn handle_leaderboard(op: &str, data: &Json) -> Json {
     let pname = local_player_name();
-    let mut snapshot = None;
-    let prev_state;
+    let mut pending: Option<(u64, String, StorageState)> = None;
     let resp = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
-        ensure_loaded(&mut st);
-        prev_state = st.clone();
+        let mut st = lock_loaded();
 
         match op {
             "POST_SCORE_TO_LEADERBOARD"
@@ -551,6 +686,7 @@ fn handle_leaderboard(op: &str, data: &Json) -> Json {
                 {
                     err_response(400, REASON_BAD_REQUEST, "leaderboard limit reached")
                 } else {
+                    let prev = st.clone();
                     let board = st.leaderboards.entry(lb_id).or_default();
                     if let Some(existing) = board.iter_mut().find(|e| e.player_id == pid) {
                         existing.score = score;
@@ -568,7 +704,8 @@ fn handle_leaderboard(op: &str, data: &Json) -> Json {
                         });
                     }
                     board.sort_by_key(|a| std::cmp::Reverse(a.score));
-                    snapshot = Some(serialize_state(&st));
+                    st.rev = st.rev.saturating_add(1);
+                    pending = Some((st.rev, serialize_state(&st), prev));
                     ok_response(Json::obj(vec![]))
                 }
             }
@@ -626,7 +763,12 @@ fn handle_leaderboard(op: &str, data: &Json) -> Json {
             "GET_PLAYER_SCORES_FROM_LEADERBOARDS" => {
                 let pid = local_profile_id();
                 let mut scores = Vec::new();
-                for item in data.get("leaderboardIds").as_arr() {
+                for item in data
+                    .get("leaderboardIds")
+                    .as_arr()
+                    .iter()
+                    .take(MAX_LEADERBOARDS)
+                {
                     if let Some(lb_id) = item.as_str()
                         && let Some(board) = st.leaderboards.get(lb_id)
                         && let Some(e) = board.iter().find(|e| e.player_id == pid)
@@ -651,36 +793,39 @@ fn handle_leaderboard(op: &str, data: &Json) -> Json {
             "REMOVE_PLAYER_SCORE" => {
                 let lb_id = data.get_str("leaderboardId").unwrap_or("default");
                 let pid = local_profile_id();
-                if let Some(board) = st.leaderboards.get_mut(lb_id) {
-                    board.retain(|e| e.player_id != pid);
+                if st
+                    .leaderboards
+                    .get(lb_id)
+                    .is_some_and(|b| b.iter().any(|e| e.player_id == pid))
+                {
+                    let prev = st.clone();
+                    if let Some(board) = st.leaderboards.get_mut(lb_id) {
+                        board.retain(|e| e.player_id != pid);
+                    }
+                    st.rev = st.rev.saturating_add(1);
+                    pending = Some((st.rev, serialize_state(&st), prev));
                 }
-                snapshot = Some(serialize_state(&st));
                 ok_response(Json::obj(vec![]))
             }
             _ => err_response(404, REASON_NOT_FOUND, "unsupported leaderboard operation"),
         }
     };
-    if let Some(s) = snapshot
-        && let Err(e) = persist_snapshot(s)
+    if let Some((my_rev, s, prev)) = pending
+        && let Err(e) = persist_snapshot(my_rev, s)
     {
-        *lock_ordered(state(), LockLevel::SdkState, "braincloud.storage") = prev_state;
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
+        if st.rev == my_rev {
+            *st = prev;
+        }
         return err_response(500, REASON_BAD_REQUEST, &e);
     }
     resp
 }
 
 fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
-    let mut snapshot = None;
-    let prev_state;
+    let mut pending: Option<(u64, String, StorageState)> = None;
     let resp = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
-        ensure_loaded(&mut st);
-        prev_state = st.clone();
-        let map = if global {
-            &mut st.global_stats
-        } else {
-            &mut st.player_stats
-        };
+        let mut st = lock_loaded();
 
         match op {
             "READ" | "READ_SUBSET" | "READ_FOR_CATEGORY" => {
@@ -688,8 +833,14 @@ fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
                     .get("statistics")
                     .as_arr()
                     .iter()
+                    .take(MAX_STATS)
                     .filter_map(|v| v.as_str().map(String::from))
                     .collect();
+                let map = if global {
+                    &st.global_stats
+                } else {
+                    &st.player_stats
+                };
                 let pairs: Vec<(String, Json)> = map
                     .iter()
                     .filter(|(k, _)| subset.is_empty() || subset.contains(k))
@@ -698,8 +849,14 @@ fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
                 ok_response(Json::obj(vec![("statistics", Json::Obj(pairs))]))
             }
             "UPDATE_INCREMENT" | "INCREMENT_USER_STATS" | "PROCESS_STATISTICS" => {
+                let prev = st.clone();
+                let map = if global {
+                    &mut st.global_stats
+                } else {
+                    &mut st.player_stats
+                };
                 if let Json::Obj(entries) = data.get("statistics") {
-                    for (k, v) in entries {
+                    for (k, v) in entries.iter().take(MAX_STATS) {
                         let key = truncate_utf8(k, 128).to_string();
                         if map.len() >= MAX_STATS && !map.contains_key(&key) {
                             break;
@@ -714,15 +871,22 @@ fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
                     .iter()
                     .map(|(k, v)| (k.clone(), Json::int(*v)))
                     .collect();
-                snapshot = Some(serialize_state(&st));
+                st.rev = st.rev.saturating_add(1);
+                pending = Some((st.rev, serialize_state(&st), prev));
                 ok_response(Json::obj(vec![
                     ("statistics", Json::Obj(pairs)),
                     ("rewards", Json::obj(vec![])),
                 ]))
             }
             "RESET" => {
-                map.clear();
-                snapshot = Some(serialize_state(&st));
+                let prev = st.clone();
+                if global {
+                    st.global_stats.clear();
+                } else {
+                    st.player_stats.clear();
+                }
+                st.rev = st.rev.saturating_add(1);
+                pending = Some((st.rev, serialize_state(&st), prev));
                 ok_response(Json::obj(vec![("statistics", Json::obj(vec![]))]))
             }
             "GET_NEXT_EXPERIENCE_LEVEL" | "READ_NEXT_XP_LEVEL" => ok_response(Json::obj(vec![
@@ -732,10 +896,13 @@ fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
             _ => err_response(404, REASON_NOT_FOUND, "unsupported statistics operation"),
         }
     };
-    if let Some(s) = snapshot
-        && let Err(e) = persist_snapshot(s)
+    if let Some((my_rev, s, prev)) = pending
+        && let Err(e) = persist_snapshot(my_rev, s)
     {
-        *lock_ordered(state(), LockLevel::SdkState, "braincloud.storage") = prev_state;
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
+        if st.rev == my_rev {
+            *st = prev;
+        }
         return err_response(500, REASON_BAD_REQUEST, &e);
     }
     resp
@@ -798,65 +965,5 @@ fn handle_script(op: &str, data: &Json) -> Json {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn entity_crud_and_leaderboard_roundtrip() {
-        let created = handle_message(
-            "entity",
-            "CREATE_ENTITY",
-            &Json::obj(vec![
-                ("entityType", Json::str("save_slot")),
-                ("data", Json::obj(vec![("level", Json::int(3))])),
-            ]),
-        );
-        assert_eq!(created.get("status").as_i64(), Some(200));
-        let eid = created
-            .get("data")
-            .get_str("entityId")
-            .expect("entityId")
-            .to_string();
-
-        let fetched = handle_message(
-            "entity",
-            "GET_ENTITY",
-            &Json::obj(vec![("entityId", Json::str(&eid))]),
-        );
-        assert_eq!(
-            fetched.get("data").get("data").get("level").as_i64(),
-            Some(3)
-        );
-
-        let posted = handle_message(
-            "leaderboard",
-            "POST_SCORE_TO_LEADERBOARD",
-            &Json::obj(vec![
-                ("leaderboardId", Json::str("high_scores")),
-                ("score", Json::int(9001)),
-            ]),
-        );
-        assert_eq!(posted.get("status").as_i64(), Some(200));
-
-        let page = handle_message(
-            "leaderboard",
-            "GET_GLOBAL_LEADERBOARD_PAGE",
-            &Json::obj(vec![("leaderboardId", Json::str("high_scores"))]),
-        );
-        let rows = page.get("data").get("leaderboard").as_arr();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].get("score").as_i64(), Some(9001));
-    }
-
-    #[test]
-    fn refuses_commerce_cloud_scripts() {
-        for name in ["GrantEntitlements", "AwardPromoBonus", "CreditWallet"] {
-            let res = handle_message(
-                "script",
-                "RUN",
-                &Json::obj(vec![("scriptName", Json::str(name))]),
-            );
-            assert_eq!(res.get("status").as_i64(), Some(403));
-        }
-    }
-}
+#[path = "storage_tests.rs"]
+mod tests;

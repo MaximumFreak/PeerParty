@@ -8,8 +8,8 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use peerparty_core::sync::RwLock;
 use peerparty_core::sync::traced::Mutex;
+use peerparty_core::sync::{Condvar, RwLock};
 
 /// One id as it appears in paths, and where its save starts from.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,15 +33,20 @@ fn init_done() -> Mutex<HashSet<String>> {
     Mutex::new("saves.done", HashSet::new())
 }
 
+fn init_copying() -> (Mutex<HashSet<String>>, Condvar) {
+    (Mutex::new("saves.copying", HashSet::new()), Condvar::new())
+}
+
 /// Process-global save-pair adoption, copy serialization, and player-slot state.
 ///
 /// # Lock ordering
 /// Lock-free atomics (`active`, `unmatched_shown`, `own_slot`, `slot_given`, `write_next`)
 /// and TLS `BUSY` guard the hot hooked file paths without locking:
-/// 1. `copying` -> `done` (in `before_open`) or `copying` -> `vfs::VFS.seeded` (in
-///    `vfs::first_use`), serializing save copy-up across threads.
-/// 2. `pairs`, `guess`, `guess_gfwl` — leaf locks, never nested with `copying` or each
-///    other. `active` is updated with `Release` after `pairs` is populated.
+/// 1. `copying` is acquired only briefly inside [`lock_copy`] and [`CopyKeyGuard::drop`]
+///    to coordinate in-flight per-path copies via condvar; no mutex is held during file I/O.
+/// 2. `done`, `vfs::VFS.seeded`, `pairs`, `guess`, `guess_gfwl` — leaf locks, never held
+///    across `lock_copy` blocking waits. `active` is updated with `Release` after `pairs`
+///    is populated.
 pub(super) struct SavesState {
     /// A SteamID of its own for this PC (`adopt_steam`): the id, and the SteamIDs whose saves
     /// are never taken for an earlier one of its own (steam_api's, this PC's slots' now).
@@ -54,10 +59,9 @@ pub(super) struct SavesState {
     pub(super) unmatched_shown: AtomicUsize,
     /// Roots already handled this run (the side the game uses now).
     pub(super) done: LazyLock<Mutex<HashSet<String>>>,
-    /// Held while a save is looked at and copied: a second thread touching the same save
-    /// meanwhile (a loader thread opening the file the main thread's touch is copying)
-    /// waits for the copy to finish rather than opening it half written.
-    pub(super) copying: Mutex<()>,
+    /// Lowercased keys currently being copied, paired with a condvar so concurrent threads
+    /// touching the same path wait for the copy to finish without blocking unrelated paths.
+    pub(super) copying: LazyLock<(Mutex<HashSet<String>>, Condvar)>,
     /// The slot of a copy whose saves are its own (1 and up); 0 while off.
     pub(super) own_slot: AtomicU32,
     /// Whether the slot came from the launcher (`PEERPARTY_PLAYER_SLOT`, a session's spec):
@@ -75,12 +79,46 @@ impl SavesState {
             active: AtomicBool::new(false),
             unmatched_shown: AtomicUsize::new(0),
             done: LazyLock::new(init_done),
-            copying: Mutex::new("saves.copying", ()),
+            copying: LazyLock::new(init_copying),
             own_slot: AtomicU32::new(0),
             slot_given: AtomicBool::new(false),
             write_next: AtomicU64::new(0),
         }
     }
+}
+
+/// RAII guard for an exclusive per-path copy operation; removes its key and notifies
+/// waiters when dropped. Holds no mutex across file I/O.
+pub(super) struct CopyKeyGuard {
+    key: String,
+}
+
+impl Drop for CopyKeyGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = &*STATE.copying;
+        let mut active = lock.lock();
+        active.remove(&self.key);
+        cv.notify_all();
+    }
+}
+
+/// Waits until no other thread is copying `key` (ASCII case-insensitive), marks `key`
+/// in flight, and returns a guard that releases it on drop. Unrelated keys copy in parallel.
+pub(super) fn lock_copy(key: &str) -> CopyKeyGuard {
+    let key = key.to_ascii_lowercase();
+    let (lock, cv) = &*STATE.copying;
+    // Track SdkState order outside the traced guard so `wait_timeout_while` can consume it.
+    let _order =
+        crate::sys::lock_order::enter(crate::sys::lock_order::LockLevel::SdkState, "saves.copying");
+    let mut active = lock.lock();
+    while active.contains(&key) {
+        let (next, _) = active.wait_timeout_while(cv, std::time::Duration::from_secs(60), |set| {
+            set.contains(&key)
+        });
+        active = next;
+    }
+    active.insert(key.clone());
+    CopyKeyGuard { key }
 }
 
 pub(super) static STATE: SavesState = SavesState::new();

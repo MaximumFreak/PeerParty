@@ -233,8 +233,9 @@ pub fn serve_ws<S: Read + Write>(
     const IDLE_LIMIT: Duration = Duration::from_secs(120);
 
     loop {
-        while let Some((fin, opcode, payload, consumed)) = parse_frame(&buf) {
-            buf.drain(..consumed);
+        let mut cursor = 0;
+        while let Some((fin, opcode, payload, consumed)) = parse_frame(&buf[cursor..]) {
+            cursor += consumed;
             last_activity = Instant::now();
             match opcode {
                 OP_PING => {
@@ -273,6 +274,11 @@ pub fn serve_ws<S: Read + Write>(
                 }
                 _ => {}
             }
+        }
+        if cursor == buf.len() {
+            buf.clear();
+        } else if cursor > 0 {
+            buf.drain(..cursor);
         }
         if buf.len() > MAX_BUF {
             send_ws_close(&mut stream, Some(1009));

@@ -90,6 +90,21 @@ class CiPlanTriggerTests(unittest.TestCase):
         self.assertFalse(plan["run_all"])
         self.assertFalse(plan["run_tools_tests"])
 
+    def test_mutants_workflow_and_ruff_toml_are_non_code(self) -> None:
+        for path in (
+            ".github/workflows/mutants.yml",
+            "ruff.toml",
+        ):
+            with self.subTest(path=path):
+                plan = self._plan([path])
+                self.assertFalse(plan["run_all"])
+                self.assertFalse(plan["linux_ci"])
+                self.assertFalse(plan["test_core"])
+                self.assertFalse(plan["test_hook"])
+                self.assertFalse(plan["test_app"])
+                self.assertFalse(plan["win_full_build"])
+                self.assertFalse(plan["linux_full_build"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -320,6 +320,35 @@ fn direct_to_master_auth_once_does_not_set_aes_and_settings_sends_lobby_stats() 
         param(&r.params, key::LOBBY_NAME),
         Some(&Value::Strs(vec!["main".into()]))
     );
+
+    // Filter matches exact (name, type) pairs and supports Value::Objects name lists.
+    let lk_sql = (("app".into(), "1.0".into()), "sql".into(), 2);
+    srv.lobbies.entry(lk_sql).or_default().members.insert(1);
+    let lk_other = (("app".into(), "1.0".into()), "main".into(), 2);
+    srv.lobbies.entry(lk_other).or_default().members.insert(1);
+    let filtered = Request {
+        code: op::LOBBY_STATS,
+        params: vec![
+            (
+                key::LOBBY_NAME,
+                Value::Objects(vec![Value::Str("sql".into()), Value::Str("main".into())]),
+            ),
+            (key::LOBBY_TYPE, Value::Bytes(vec![2, 0])),
+        ],
+    };
+    srv.on_lobby_stats(1, &filtered);
+    let msgs = decode_msgs(srv.conns.get_mut(&1).unwrap());
+    let Some(Msg::Response(r)) = msgs.first() else {
+        panic!("expected filtered lobby stats response");
+    };
+    assert_eq!(
+        param(&r.params, key::LOBBY_NAME),
+        Some(&Value::Strs(vec!["main".into(), "sql".into()]))
+    );
+    assert_eq!(
+        param(&r.params, key::LOBBY_TYPE),
+        Some(&Value::Bytes(vec![0, 2]))
+    );
 }
 
 #[test]

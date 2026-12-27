@@ -15,10 +15,13 @@ use super::{H, ModObj, NS, call, complete, hand_out_attr, lobby_error};
 // ---- invites ----
 
 pub(super) fn hand_out_details(lobby: Lobby, out: *mut usize) -> i32 {
-    // SAFETY: `out` is checked non-null inside `insert_details` and caller passes valid out-pointer.
+    let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
+    let h = &mut *h;
+    // SAFETY: `out` is checked non-null inside `hand_out_details_fifo` and caller passes valid out-pointer.
     unsafe {
-        insert_details(
-            &mut super::super::lock_sdk(&H, "eos.lobby.h").details,
+        crate::eos::shared_handles::hand_out_details_fifo(
+            &mut h.details,
+            &mut h.details_order,
             lobby,
             out,
         )
@@ -121,13 +124,16 @@ eos_fn! {
         let k = handle_key(&*m);
         {
             let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
-            if h.mods.len() >= crate::eos::shared_handles::MAX_EOS_HANDLES
-                && !h.mods.contains_key(&k)
-                && let Some(&oldest) = h.mods.keys().next()
-            {
-                h.mods.remove(&oldest);
+            let h = &mut *h;
+            crate::eos::shared_handles::fifo_evict_if_full(
+                &mut h.mods,
+                &mut h.mods_order,
+                &k,
+                crate::eos::shared_handles::MAX_EOS_HANDLES,
+            );
+            if h.mods.insert(k, m).is_none() {
+                h.mods_order.push_back(k);
             }
-            h.mods.insert(k, m);
         }
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
@@ -297,29 +303,36 @@ eos_fn! {
                 unsafe { call(cb, &abi::Completion { ResultCode: NO_CONNECTION, ClientData: cd }) }
             });
         };
-        let err = {
+        let query_res = {
             let mut hs = super::super::lock_sdk(&H, "eos.lobby.h");
             match hs.search.searches.get_mut(&h) {
-                Some(s) if s.searching => Some(ALREADY_PENDING),
+                Some(s) if s.searching => Err(ALREADY_PENDING),
                 Some(s) => {
                     // Exactly one of: a lobby id, a member, or attribute parameters.
                     let modes = s.query.lobby_id.is_some() as u8
                         + s.query.member.is_some() as u8
                         + (!s.query.filters.is_empty()) as u8;
                     if modes != 1 {
-                        Some(INVALID_PARAMETERS)
+                        Err(INVALID_PARAMETERS)
                     } else {
                         s.searching = true;
                         s.results.clear();
-                        let q = s.query.clone();
-                        trace("EOS_LobbySearch_Find", || format!("{q:?}"));
-                        let id = lan.search(q);
-                        hs.search.record_find(id, (h, cb, cd, ()));
-                        None
+                        Ok(s.query.clone())
                     }
                 }
-                None => Some(INVALID_PARAMETERS),
+                None => Err(INVALID_PARAMETERS),
             }
+        };
+        let err = match query_res {
+            Ok(q) => {
+                trace("EOS_LobbySearch_Find", || format!("{q:?}"));
+                let id = lan.search(q);
+                super::super::lock_sdk(&H, "eos.lobby.h")
+                    .search
+                    .record_find(id, (h, cb, cd, ()));
+                None
+            }
+            Err(r) => Some(r),
         };
         if let Some(r) = err {
             later(move || {

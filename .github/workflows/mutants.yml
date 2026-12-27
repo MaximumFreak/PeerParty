@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   mutants:
-    name: cargo-mutants (protocol & base)
+    name: cargo-mutants (protocol, vk_proto & base)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
@@ -85,7 +85,7 @@ jobs:
           path: ~/.cargo/bin/cargo-mutants
           key: tool-cargo-mutants-27.1.0-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Run cargo-mutants on peerparty_protocol and peerparty_base
+      - name: Run cargo-mutants on peerparty_protocol, peerparty_vk_proto and peerparty_base
         env:
           CARGO_INCREMENTAL: "1"
         run: |
@@ -93,6 +93,7 @@ jobs:
           status=0
           cargo mutants \
             --package peerparty_protocol \
+            --package peerparty_vk_proto \
             --package peerparty_base \
             --timeout 60 \
             --jobs 2 \
@@ -125,7 +126,7 @@ jobs:
           score = (caught / tested * 100.0) if tested else 0.0
 
           lines = [
-              "## Mutation Testing Summary (`peerparty_protocol`, `peerparty_base`)",
+              "## Mutation Testing Summary (`peerparty_protocol`, `peerparty_vk_proto`, `peerparty_base`)",
               "",
               "| Metric | Count |",
               "| --- | ---: |",

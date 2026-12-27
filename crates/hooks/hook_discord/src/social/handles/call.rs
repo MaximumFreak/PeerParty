@@ -185,7 +185,16 @@ ffi_fn! {
         mute: bool,
     ) {
         if let Some(c) = call_ref(h) {
-            c.0.lock().local_mutes.insert(user_id, mute);
+            let mut inner = c.0.lock();
+            let inner = &mut *inner;
+            crate::util::baas::bounded_fifo_insert(
+                &mut inner.local_mutes,
+                &mut inner.local_mutes_order,
+                user_id,
+                mute,
+                512,
+                false,
+            );
         }
     }
 }
@@ -197,7 +206,16 @@ ffi_fn! {
         vol: f32,
     ) {
         if let Some(c) = call_ref(h) {
-            c.0.lock().participant_volumes.insert(user_id, vol);
+            let mut inner = c.0.lock();
+            let inner = &mut *inner;
+            crate::util::baas::bounded_fifo_insert(
+                &mut inner.participant_volumes,
+                &mut inner.participant_volumes_order,
+                user_id,
+                vol,
+                512,
+                false,
+            );
         }
     }
 }

@@ -375,6 +375,11 @@ fn handle_party_msg(msg_type: &str, id: &str, fields: &HashMap<String, String>) 
                 }];
                 if let Err(e) = lan.create_lobby(lobby) {
                     crate::log!("accelbyte lobby_ws: lan.create_lobby failed: {e:?}");
+                    return Some(encode_lobby_message(&[
+                        ("type", "partyCreateResponse"),
+                        ("id", id),
+                        ("code", "11233"),
+                    ]));
                 }
             }
             {
@@ -451,8 +456,17 @@ fn handle_party_msg(msg_type: &str, id: &str, fields: &HashMap<String, String>) 
             let started = crate::net::lan()
                 .map(|lan| lan.join_by_id(PARTY_NS, pid).is_ok())
                 .unwrap_or(false);
-            if started {
-                let _ = rx.recv_timeout(Duration::from_secs(2));
+            if !started
+                || !matches!(
+                    rx.recv_timeout(Duration::from_secs(2)),
+                    Ok(peerparty_core::JoinResult::Ok)
+                )
+            {
+                return Some(encode_lobby_message(&[
+                    ("type", "partyJoinResponse"),
+                    ("id", id),
+                    ("code", "11233"),
+                ]));
             }
             match crate::net::lan().and_then(|lan| lan.lobby(pid)) {
                 Some(l) => {
