@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Lobby, PeerId, Permission, Query};
@@ -147,6 +147,7 @@ struct LobbyState {
     active_ticket_id: Option<String>,
     notified_matches: HashMap<String, bool>,
     notified_order: VecDeque<String>,
+    invite_last: HashMap<PeerId, Instant>,
 }
 
 fn state() -> &'static Mutex<LobbyState> {
@@ -365,15 +366,34 @@ pub fn on_lan_lobby_updated(l: &Lobby) {
 
 /// Called by the `Front::Hydra` pump when an invite P2P packet arrives over `hydra:invite`.
 pub fn on_invite_packet(from: PeerId, data: &[u8]) {
-    let Ok(text) = std::str::from_utf8(data) else {
+    const COOLDOWN: Duration = Duration::from_secs(2);
+    const MAX_SENDERS: usize = 64;
+    if from == PeerId([0u8; 16]) {
         return;
-    };
-    let Some(doc) = Json::parse(text) else {
+    }
+    let Some(doc) = std::str::from_utf8(data).ok().and_then(Json::parse) else {
         return;
     };
     let lobby_id = doc.get_str("lobby_id").unwrap_or("");
     let code = doc.get_str("code").unwrap_or("");
-    if lobby_id.is_empty() {
+    if lobby_id.is_empty() || lobby_id.len() > 64 || code.len() > 32 {
+        return;
+    }
+    let allowed = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
+        let now = Instant::now();
+        let rate_ok = st
+            .invite_last
+            .get(&from)
+            .is_none_or(|p| now.duration_since(*p) >= COOLDOWN);
+        if rate_ok && (st.invite_last.len() < MAX_SENDERS || st.invite_last.contains_key(&from)) {
+            st.invite_last.insert(from, now);
+            true
+        } else {
+            false
+        }
+    };
+    if !allowed {
         return;
     }
     let notif = Json::obj(vec![

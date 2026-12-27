@@ -279,7 +279,7 @@ pub fn joined_parties() -> Vec<String> {
 /// Maximum bytes retained for cached static or dynamic user presence data.
 const MAX_USER_DATA_BYTES: usize = 4096;
 
-fn cap_utf8(mut s: String, max_bytes: usize) -> String {
+pub(super) fn cap_utf8(mut s: String, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s;
     }

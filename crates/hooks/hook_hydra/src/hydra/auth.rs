@@ -207,9 +207,8 @@ fn serialize_store(st: &StoreState) -> String {
     out
 }
 
-fn persist_locked(st: &StoreState) -> std::io::Result<()> {
-    let bytes = serialize_store(st).into_bytes();
-    if let Err(e) = atomic_write(&slot_file_path(), &bytes) {
+fn write_store_bytes(bytes: &[u8]) -> std::io::Result<()> {
+    if let Err(e) = atomic_write(&slot_file_path(), bytes) {
         peerparty_hook_rt::log!("hydra auth: persist failed: {e}");
         return Err(e);
     }
@@ -489,27 +488,48 @@ pub fn handle_profiles(method: &str, path: &str, body: &Json) -> (u16, Json) {
         let id = parts.next().unwrap_or(&my_id);
         let sub = parts.next().unwrap_or("");
         if sub == "inventory" {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
-            ensure_loaded(&mut st);
-            if method == "PUT" || method == "POST" {
-                for (k, v) in body.as_obj() {
-                    if st.inventory.len() >= MAX_OBJECTS && !st.inventory.contains_key(k) {
-                        break;
-                    }
-                    let serialized = ValidatedJson::from_json(v);
-                    if serialized.len() <= MAX_OBJECT_BYTES {
+            let (to_write, pairs) = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
+                ensure_loaded(&mut st);
+                let mut dirty = false;
+                if method == "PUT" || method == "POST" {
+                    for (k, v) in body.as_obj() {
+                        if st.inventory.len() >= MAX_OBJECTS && !st.inventory.contains_key(k) {
+                            return (
+                                507,
+                                Json::obj(vec![
+                                    ("msg", Json::str("Inventory object limit exceeded.")),
+                                    ("code", Json::U64(507)),
+                                ]),
+                            );
+                        }
+                        let serialized = ValidatedJson::from_json(v);
+                        if serialized.len() > MAX_OBJECT_BYTES {
+                            return (
+                                413,
+                                Json::obj(vec![
+                                    ("msg", Json::str("Inventory object exceeds size limit.")),
+                                    ("code", Json::U64(413)),
+                                ]),
+                            );
+                        }
                         st.inventory.insert(k.clone(), serialized);
+                        dirty = true;
                     }
                 }
-                if let Err(e) = persist_locked(&st) {
-                    return persist_err_response(&e);
-                }
+                let to_write = dirty.then(|| serialize_store(&st).into_bytes());
+                let pairs: Vec<(String, Json)> = st
+                    .inventory
+                    .iter()
+                    .filter_map(|(k, v)| Json::parse(v.as_str()).map(|j| (k.clone(), j)))
+                    .collect();
+                (to_write, pairs)
+            };
+            if let Some(bytes) = to_write
+                && let Err(e) = write_store_bytes(&bytes)
+            {
+                return persist_err_response(&e);
             }
-            let pairs: Vec<(String, Json)> = st
-                .inventory
-                .iter()
-                .filter_map(|(k, v)| Json::parse(v.as_str()).map(|j| (k.clone(), j)))
-                .collect();
             return (200, Json::Obj(pairs));
         }
         let target = if id == "me" || id.is_empty() {
@@ -530,11 +550,16 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
         .strip_suffix("/upsert")
         .unwrap_or(without_prefix)
         .to_string();
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
-    ensure_loaded(&mut st);
     if method == "DELETE" {
-        if st.objects.remove(&key).is_some()
-            && let Err(e) = persist_locked(&st)
+        let to_write = {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
+            ensure_loaded(&mut st);
+            st.objects
+                .remove(&key)
+                .map(|_| serialize_store(&st).into_bytes())
+        };
+        if let Some(bytes) = to_write
+            && let Err(e) = write_store_bytes(&bytes)
         {
             return persist_err_response(&e);
         }
@@ -554,13 +579,32 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
     }
     if method == "PUT" || method == "POST" {
         let serialized = ValidatedJson::from_json(body);
-        if serialized.len() <= MAX_OBJECT_BYTES
-            && (st.objects.len() < MAX_OBJECTS || st.objects.contains_key(&key))
-        {
-            st.objects.insert(key.clone(), serialized);
-            if let Err(e) = persist_locked(&st) {
-                return persist_err_response(&e);
+        if serialized.len() > MAX_OBJECT_BYTES {
+            return (
+                413,
+                Json::obj(vec![
+                    ("msg", Json::str("Object payload exceeds maximum size.")),
+                    ("code", Json::U64(413)),
+                ]),
+            );
+        }
+        let to_write = {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
+            ensure_loaded(&mut st);
+            if st.objects.len() >= MAX_OBJECTS && !st.objects.contains_key(&key) {
+                return (
+                    507,
+                    Json::obj(vec![
+                        ("msg", Json::str("Object store capacity exceeded.")),
+                        ("code", Json::U64(507)),
+                    ]),
+                );
             }
+            st.objects.insert(key.clone(), serialized);
+            serialize_store(&st).into_bytes()
+        };
+        if let Err(e) = write_store_bytes(&to_write) {
+            return persist_err_response(&e);
         }
         return (
             200,
@@ -574,7 +618,12 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
             ]),
         );
     }
-    if let Some(existing) = st.objects.get(&key).and_then(|s| Json::parse(s.as_str())) {
+    let existing = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
+        ensure_loaded(&mut st);
+        st.objects.get(&key).and_then(|s| Json::parse(s.as_str()))
+    };
+    if let Some(existing) = existing {
         return (
             200,
             Json::obj(vec![("id", Json::str(&key)), ("data", existing)]),

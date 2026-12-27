@@ -320,7 +320,16 @@ fn party_update(
         }
         "PartyRpc.AssignLeaderV1Request" => {
             let new_leader = payload.get_str("playerId").unwrap_or("").trim();
+            let mut authorized = true;
             mutate_current_party(|party| {
+                let caller_is_leader = party
+                    .players
+                    .iter()
+                    .any(|p| p.player_id == local_player_id && p.is_leader);
+                if !caller_is_leader {
+                    authorized = false;
+                    return;
+                }
                 if party.players.iter().any(|p| p.player_id == new_leader) {
                     for pl in &mut party.players {
                         pl.is_leader = pl.player_id == new_leader;
@@ -328,6 +337,16 @@ fn party_update(
                     party.version += 1;
                 }
             });
+            if !authorized {
+                return (
+                    403,
+                    rpc_error(
+                        request_id,
+                        "ERROR_UNAUTHORIZED",
+                        "only party leader may assign leader",
+                    ),
+                );
+            }
             (200, rpc_response(request_id, resp_type, Json::obj(vec![])))
         }
         _ => (200, rpc_response(request_id, resp_type, Json::obj(vec![]))),
@@ -512,6 +531,29 @@ pub(super) fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) 
         }
         "PartyRpc.KickV1Request" => {
             let target = payload.get_str("playerId").unwrap_or("").trim();
+            if target != local_player_id {
+                let authorized = {
+                    let st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+                    st.current_party_id
+                        .as_deref()
+                        .and_then(|pid| st.parties.get(pid))
+                        .is_some_and(|p| {
+                            p.players
+                                .iter()
+                                .any(|pl| pl.player_id == local_player_id && pl.is_leader)
+                        })
+                };
+                if !authorized {
+                    return (
+                        403,
+                        rpc_error(
+                            request_id,
+                            "ERROR_UNAUTHORIZED",
+                            "only party leader may kick",
+                        ),
+                    );
+                }
+            }
             party_leave_or_kick(
                 request_id,
                 &resp_type,

@@ -674,7 +674,11 @@ crate::sys::ffi::ffi_fn! {
         }
         let c = try_party!(local_mut(&mut s, chat));
         let old = std::mem::replace(&mut c.language, cstring(&language));
+        const MAX_RETIRED: usize = 64;
         c.retired.push(old);
+        if c.retired.len() > MAX_RETIRED {
+            c.retired.remove(0);
+        }
         let networks = c.networks.clone();
         s.push_with(
             SetLanguageCompleted {
