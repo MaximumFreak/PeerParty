@@ -145,6 +145,28 @@ impl State {
             }
             self.order.pending_joins.push_back(lan_id.clone());
         }
+        const MAX_WAITERS_PER_JOIN: usize = 64;
+        let evicted = self
+            .pending_joins
+            .get_mut(&lan_id)
+            .and_then(|v| (v.len() >= MAX_WAITERS_PER_JOIN).then(|| v.remove(0)));
+        if let Some(w) = evicted {
+            let cb = w.callback;
+            let data = w.callback_data;
+            self.push_cb(move || {
+                if let Some(f) = cb {
+                    let mut out = super::abi::DiscordLobby::default();
+                    // SAFETY: Callback pointer and `data` come from the game; `out` is live.
+                    unsafe {
+                        f(
+                            data as *mut std::ffi::c_void,
+                            super::abi::DISCORD_RESULT_INTERNAL_ERROR,
+                            &mut out,
+                        )
+                    };
+                }
+            });
+        }
         self.pending_joins.entry(lan_id).or_default().push(join);
     }
 

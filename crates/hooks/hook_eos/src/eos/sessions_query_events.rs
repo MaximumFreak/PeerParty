@@ -280,9 +280,12 @@ eos_fn! {
         let err = match query_and_specific {
             Ok((query, specific)) => {
                 let search = lan.search(query);
-                super::super::lock_sdk(&H, "eos.sessions.h")
+                let evicted = super::super::lock_sdk(&H, "eos.sessions.h")
                     .search
                     .record_find(search, (h, cb, cd, specific));
+                if let Some((_, ecb, ecd, _)) = evicted {
+                    done(ecb, ecd, LIMIT_EXCEEDED);
+                }
                 None
             }
             Err(r) => Some(r),

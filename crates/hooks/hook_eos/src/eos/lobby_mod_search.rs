@@ -333,9 +333,20 @@ eos_fn! {
             Ok(q) => {
                 trace("EOS_LobbySearch_Find", || format!("{q:?}"));
                 let id = lan.search(q);
-                super::super::lock_sdk(&H, "eos.lobby.h")
+                let evicted = super::super::lock_sdk(&H, "eos.lobby.h")
                     .search
                     .record_find(id, (h, cb, cd, ()));
+                if let Some((_, ecb, ecd, _)) = evicted {
+                    later(move || {
+                        // SAFETY: `ecb` is the game-supplied EOS completion callback for the evicted search.
+                        unsafe {
+                            call(
+                                ecb,
+                                &abi::Completion { ResultCode: LIMIT_EXCEEDED, ClientData: ecd },
+                            )
+                        }
+                    });
+                }
                 None
             }
             Err(r) => Some(r),

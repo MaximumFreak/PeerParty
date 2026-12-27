@@ -174,15 +174,26 @@ impl<M> SearchStore<M> {
         SUCCESS
     }
 
-    pub(super) fn record_find(&mut self, search: u64, entry: (usize, usize, usize, M)) {
-        crate::util::baas::bounded_fifo_insert(
-            &mut self.finds,
-            &mut self.find_order,
-            search,
-            entry,
-            MAX_FINDS,
-            false,
-        );
+    pub(super) fn record_find(
+        &mut self,
+        search: u64,
+        entry: (usize, usize, usize, M),
+    ) -> Option<(usize, usize, usize, M)> {
+        let mut evicted = None;
+        if !self.finds.contains_key(&search) {
+            while self.finds.len() >= MAX_FINDS {
+                let Some(oldest) = self.find_order.pop_front() else {
+                    break;
+                };
+                if let Some(old) = self.finds.remove(&oldest) {
+                    evicted = Some(old);
+                    break;
+                }
+            }
+            self.find_order.push_back(search);
+        }
+        self.finds.insert(search, entry);
+        evicted
     }
 
     pub(super) fn with_mut(&mut self, h: usize, f: impl FnOnce(&mut SearchEntry) -> i32) -> i32 {

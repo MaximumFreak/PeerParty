@@ -229,13 +229,13 @@ pub(super) fn cancel_pending_joins(st: &mut State, lobby: &str, id: u64) {
     let Some(listeners) = st.joins.remove(lobby) else {
         return;
     };
+    st.joins_order.retain(|k| k != lobby);
     let to = join_targets(st, &listeners);
-    st.queue.push_back(Box::new(move || {
+    push_cb(st, move || {
         for l in to {
-            // LOBBY_ENTER_RESULT_ERROR
             virt!(l, 1, fn(*const u64, u32), &id, 3);
-        }
-    }));
+        } // LOBBY_ENTER_RESULT_ERROR
+    });
 }
 
 vmethod! {
@@ -305,8 +305,10 @@ vmethod! {
         let count = st.count.take();
         if st.searches.len() >= MAX_SEARCHES
             && let Some(&oldest) = st.searches.keys().min()
+            && let Some(ev) = st.searches.remove(&oldest)
         {
-            st.searches.remove(&oldest);
+            let to = targets_locked(&st, LOBBY_LIST, ev.listener);
+            push_cb(&mut st, move || { for l in to { virt!(l, 1, fn(u32, u32), 0, 1); } });
         }
         st.searches.insert(search, Search { listener, allow_full, filters, count });
         log!("galaxy RequestLobbyList");
@@ -417,11 +419,8 @@ vmethod! {
                 Some(old)
             } else { None };
             if let Some(old) = evicted {
-                if let Some(old) = old {
-                    let to = join_targets(&st, &[old]);
-                    st.queue.push_back(Box::new(move || {
-                        for l in to { virt!(l, 1, fn(*const u64, u32), &id, 3); }
-                    }));
+                if let Some(old) = old.filter(|&l| l != 0) {
+                    push_cb(&mut st, move || { virt!(old, 1, fn(*const u64, u32), &id, 3); });
                 }
                 return;
             }
@@ -435,17 +434,16 @@ vmethod! {
         match r {
             Ok(()) => {
                 let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
-                if st.joins.len() >= MAX_PENDING_JOINS
-                    && !st.joins.contains_key(&core)
-                    && let Some(oldest) = st.joins.keys().next().cloned()
-                {
-                    let oid = lobby_of(&oldest).unwrap_or(0);
-                    cancel_pending_joins(&mut st, &oldest, oid);
+                if !st.joins.contains_key(&core) {
+                    while st.joins.len() >= MAX_PENDING_JOINS {
+                        let Some(oldest) = st.joins_order.pop_front() else { break };
+                        let oid = lobby_of(&oldest).unwrap_or(0);
+                        cancel_pending_joins(&mut st, &oldest, oid);
+                    }
+                    st.joins_order.push_back(core.clone());
                 }
                 let q = st.joins.entry(core).or_default();
-                if !q.contains(&listener) {
-                    q.push(listener);
-                }
+                if !q.contains(&listener) { q.push(listener); }
             }
             Err(e) => {
                 // Already in it counts as entered.
@@ -576,8 +574,10 @@ vmethod! {
         if st.data_requests.len() >= MAX_DATA_REQUESTS
             && !st.data_requests.contains_key(&search)
             && let Some(&oldest) = st.data_requests.keys().min()
+            && let Some((eid, el)) = st.data_requests.remove(&oldest)
         {
-            st.data_requests.remove(&oldest);
+            let to = targets_locked(&st, LOBBY_DATA_RETRIEVE, el);
+            push_cb(&mut st, move || { for l in to { virt!(l, 2, fn(*const u64, u32), &eid, 1); } });
         }
         st.data_requests.insert(search, (id, listener));
     }
