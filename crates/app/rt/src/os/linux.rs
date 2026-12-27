@@ -28,8 +28,7 @@ pub fn runtime_dir() -> PathBuf {
         Some(b) => b.join("peerparty"),
         None => std::env::temp_dir().join(format!("peerparty-{}", user_id())),
     };
-    make_private_dir(&dir);
-    dir
+    make_private_dir(&dir)
 }
 
 fn resolve_shared_frame_dir(
@@ -63,8 +62,7 @@ pub fn shared_frame_dir() -> PathBuf {
         &std::env::temp_dir(),
         user_id(),
     );
-    make_private_dir(&dir);
-    dir
+    make_private_dir(&dir)
 }
 
 /// The user's numeric id (0 off Unix, where nothing asks).
@@ -110,15 +108,88 @@ pub fn make_fifo(path: &Path, mode: libc::mode_t) -> std::io::Result<()> {
     }
 }
 
-/// Makes `dir` (mode 0700 on Unix), and takes back a folder of that name another user
-/// left open to everyone: only this user's processes may reach what goes in it.
-fn make_private_dir(dir: &Path) {
-    let _ = std::fs::create_dir_all(dir);
+/// Ensures `dir` exists as a private directory (mode 0700 on Unix) owned by this user.
+/// Rejects pre-existing symlinks, non-directories, or directories owned by another user,
+/// falling back to a unique private sibling directory (`peerparty-<uid>-<pid>-<counter>`).
+fn make_private_dir(dir: &Path) -> PathBuf {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        use std::io::ErrorKind;
+        use std::os::unix::fs::DirBuilderExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        if ensure_owned_private_dir(dir) {
+            return dir.to_path_buf();
+        }
+        static FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(0);
+        let uid = user_id();
+        let pid = std::process::id();
+        let temp_dir = std::env::temp_dir();
+        let mut bases = Vec::with_capacity(2);
+        if let Some(parent) = dir.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            bases.push(parent.to_path_buf());
+        }
+        if bases.first().map(PathBuf::as_path) != Some(temp_dir.as_path()) {
+            bases.push(temp_dir);
+        }
+        let mut last = dir.to_path_buf();
+        for base in bases {
+            for _ in 0..64 {
+                let n = FALLBACK_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let candidate = base.join(format!("peerparty-{uid}-{pid}-{n}"));
+                last = candidate.clone();
+                match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+                    Ok(()) => {
+                        if ensure_owned_private_dir(&candidate) {
+                            return candidate;
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(_) => break,
+                }
+            }
+        }
+        last
     }
+    #[cfg(not(unix))]
+    {
+        let _ = std::fs::create_dir_all(dir);
+        dir.to_path_buf()
+    }
+}
+
+#[cfg(unix)]
+fn ensure_owned_private_dir(dir: &Path) -> bool {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let Some(parent) = dir.parent() else {
+                return false;
+            };
+            if std::fs::create_dir_all(parent).is_err() {
+                return false;
+            }
+            match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+                Ok(()) => {}
+                Err(e2) if e2.kind() == ErrorKind::AlreadyExists => {}
+                Err(_) => return false,
+            }
+        }
+        Err(_) => return false,
+    }
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if !meta.file_type().is_dir() || meta.uid() != user_id() {
+        return false;
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).is_ok()
 }
 
 /// The program process `pid` runs (`/proc/<pid>/exe`).
@@ -253,5 +324,46 @@ mod tests {
             ),
             Path::new("/tmp").join("peerparty-1000")
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn make_private_dir_rejects_symlink_and_falls_back() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+        let root =
+            std::env::temp_dir().join(format!("peerparty-test-privdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create test root");
+        let target = root.join("target");
+        std::fs::create_dir(&target).expect("create target dir");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))
+            .expect("set target mode");
+        let link = root.join("peerparty-link");
+        symlink(&target, &link).expect("create symlink");
+
+        let got = make_private_dir(&link);
+        assert_ne!(got, link, "symlink path must not be accepted");
+
+        let link_meta = std::fs::symlink_metadata(&link).expect("link metadata");
+        assert!(
+            link_meta.file_type().is_symlink(),
+            "symlink must remain untouched"
+        );
+
+        let target_meta = std::fs::symlink_metadata(&target).expect("target metadata");
+        assert_eq!(
+            target_meta.permissions().mode() & 0o777,
+            0o755,
+            "symlink target permissions must not be modified"
+        );
+
+        let got_meta = std::fs::symlink_metadata(&got).expect("fallback metadata");
+        assert!(got_meta.file_type().is_dir());
+        assert_eq!(got_meta.uid(), user_id());
+        assert_eq!(got_meta.permissions().mode() & 0o777, 0o700);
+
+        let _ = std::fs::remove_dir_all(&got);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
