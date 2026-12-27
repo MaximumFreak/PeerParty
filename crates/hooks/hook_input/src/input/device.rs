@@ -44,6 +44,7 @@ pub(super) use wine::{
 use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -299,7 +300,7 @@ impl WinexinputHandles {
 }
 
 type RawDeviceCache = Mutex<Vec<(isize, Option<Hid>, Option<Option<u8>>)>>;
-type DevicePathCache = Mutex<Vec<(Vec<u16>, Option<Hid>, Option<bool>)>>;
+type DevicePathCache = Mutex<VecDeque<(Vec<u16>, Option<Hid>, Option<bool>)>>;
 
 /// Consolidated process-global state for HID/Raw Input device identification, standby
 /// carrier anchoring, opened-handle tracking, and the lock-free KB/M handle cache.
@@ -333,7 +334,7 @@ impl DeviceState {
             hid_fns: OnceLock::new(),
             thread_desc_fns: OnceLock::new(),
             raw: Mutex::new("input.device.raw", Vec::new()),
-            paths: Mutex::new("input.device.paths", Vec::new()),
+            paths: Mutex::new("input.device.paths", VecDeque::new()),
             standby_anchor: Mutex::new("input.device.standby_anchor", None),
             game_opens_pads: AtomicBool::new(false),
             opened: Mutex::new("input.device.opened", Vec::new()),
@@ -744,9 +745,9 @@ pub(super) fn record_path(path: Vec<u16>, d: Option<Hid>) {
         return;
     }
     if paths.len() >= 64 {
-        paths.remove(0);
+        paths.pop_front();
     }
-    paths.push((path, d, None));
+    paths.push_back((path, d, None));
 }
 
 /// Raw Input device `dev`, a HID one. None when asked again from inside its own lookup

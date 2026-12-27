@@ -37,9 +37,9 @@ pub(crate) fn refuse_open(path: &[u16]) -> bool {
             let d = of_path(&path);
             let mut paths = super::super::lock_state(&STATE.paths, "device::paths");
             if paths.len() >= 64 {
-                paths.remove(0);
+                paths.pop_front();
             }
-            paths.push((path.clone(), d, None));
+            paths.push_back((path.clone(), d, None));
             (d, None)
         }
     };

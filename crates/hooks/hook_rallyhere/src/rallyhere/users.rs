@@ -4,6 +4,8 @@
 //! Every ID derives from the LAN PeerId, so any copy computes any player's ids and maps
 //! them back by comparing against the peers it knows (`peer_of`, like the Unity stand-in's).
 
+use std::collections::VecDeque;
+
 use peerparty_core::PeerId;
 
 use super::{Reply, State, World};
@@ -175,11 +177,11 @@ fn claims(world: &World, platform: Platform, portal_user_id: &str, iat: i64) -> 
     Json::obj(c)
 }
 
-fn remember(list: &mut Vec<String>, token: &str) {
+fn remember(list: &mut VecDeque<String>, token: &str) {
     if list.len() >= MAX_TOKENS {
-        list.remove(0);
+        list.pop_front();
     }
-    list.push(token.to_string());
+    list.push_back(token.to_string());
 }
 
 /// The bearer check: only a `Bearer` token this copy didn't issue gets the authentication
@@ -231,9 +233,9 @@ pub fn login(world: &World, st: &mut State, body: &Json) -> Reply {
     let refresh = encoding::uuid();
     remember(&mut st.access, &access);
     if st.refresh.len() >= MAX_TOKENS {
-        st.refresh.remove(0);
+        st.refresh.pop_front();
     }
-    st.refresh.push((refresh.clone(), platform));
+    st.refresh.push_back((refresh.clone(), platform));
     st.publish();
     let mut j = vec![
         (
@@ -634,6 +636,53 @@ mod tests {
         assert_eq!(
             (st.access.len(), st.refresh.len()),
             (MAX_TOKENS, MAX_TOKENS)
+        );
+    }
+
+    #[test]
+    fn remember_and_refresh_evict_oldest_fifo_at_cap() {
+        let mut list = VecDeque::new();
+        for i in 0..(MAX_TOKENS + 5) {
+            remember(&mut list, &format!("tok-{i}"));
+        }
+        assert_eq!(list.len(), MAX_TOKENS);
+        assert_eq!(list.front().map(String::as_str), Some("tok-5"));
+        let expected_last = format!("tok-{}", MAX_TOKENS + 4);
+        assert_eq!(
+            list.back().map(String::as_str),
+            Some(expected_last.as_str())
+        );
+
+        let world = test_world(PeerId([7; 16]), "Me", &[]);
+        let mut st = State::new(None);
+        let body = Json::obj(vec![("grant_type", Json::str("steam"))]);
+        let mut first_refresh = String::new();
+        let mut kept_refresh = String::new();
+        let mut last_refresh = String::new();
+        for i in 0..(MAX_TOKENS + 5) {
+            let reply = login(&world, &mut st, &body);
+            if let Some(j) = Json::parse(&reply.body)
+                && let Some(t) = j.get("refresh_token").as_str()
+            {
+                if i == 0 {
+                    first_refresh = t.to_string();
+                } else if i == 5 {
+                    kept_refresh = t.to_string();
+                } else if i == MAX_TOKENS + 4 {
+                    last_refresh = t.to_string();
+                }
+            }
+        }
+        assert_eq!(st.refresh.len(), MAX_TOKENS);
+        assert!(!first_refresh.is_empty());
+        assert!(!st.refresh.iter().any(|(t, _)| t == &first_refresh));
+        assert_eq!(
+            st.refresh.front().map(|(t, _)| t.as_str()),
+            Some(kept_refresh.as_str())
+        );
+        assert_eq!(
+            st.refresh.back().map(|(t, _)| t.as_str()),
+            Some(last_refresh.as_str())
         );
     }
 

@@ -49,6 +49,7 @@ pub mod users;
 mod voip;
 
 use peerparty_core::sync::traced::Mutex;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
 
@@ -266,9 +267,9 @@ impl World {
 /// What this copy remembers between requests.
 pub struct State {
     /// Access tokens issued, oldest first.
-    access: Vec<String>,
+    access: VecDeque<String>,
     /// Refresh tokens issued with the platform they signed in on, oldest first.
-    refresh: Vec<(String, Platform)>,
+    refresh: VecDeque<(String, Platform)>,
     /// The platform of the last sign-in and the player's id on it.
     platform: Option<Platform>,
     portal_user_id: String,
@@ -293,8 +294,8 @@ const MAX_MATCHES_FILE: u64 = 16 << 20;
 impl State {
     pub fn new(dir: Option<PathBuf>) -> State {
         let mut st = State {
-            access: Vec::new(),
-            refresh: Vec::new(),
+            access: VecDeque::new(),
+            refresh: VecDeque::new(),
             platform: None,
             portal_user_id: String::new(),
             presence: Presence::default(),

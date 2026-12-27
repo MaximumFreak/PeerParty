@@ -284,7 +284,7 @@ fn two_copies_sign_in_create_join_and_notify() {
     let (a2, b2, tb2, cb2) = (a.clone(), b.clone(), tb.clone(), cursor_now());
     let waiter = std::thread::spawn(move || {
         let (mut st, mut c) = (state(), cb2);
-        st.access = vec![tb2.clone()];
+        st.access = std::collections::VecDeque::from([tb2.clone()]);
         poll_for(
             &world_of(&b2, &[&a2]),
             &mut st,
