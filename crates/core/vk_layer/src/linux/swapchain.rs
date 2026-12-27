@@ -647,19 +647,17 @@ pub(super) unsafe fn acquire_virtual_swapchain(
     if !state.has_virtual_swapchain.load(Ordering::Acquire) {
         return None;
     }
-    if p_image_index.is_null() {
-        let is_virtual = matches!(
+    let is_virtual = || {
+        matches!(
             state.inner.lock().swapchains.get(&swapchain),
             Some(SwapchainEntry::Virtual(_))
-        );
-        return is_virtual.then_some(vk::VK_ERROR_INITIALIZATION_FAILED);
+        )
+    };
+    if p_image_index.is_null() {
+        return is_virtual().then_some(vk::VK_ERROR_INITIALIZATION_FAILED);
     }
     let Some(funcs) = state.capture_funcs.as_ref() else {
-        let is_virtual = matches!(
-            state.inner.lock().swapchains.get(&swapchain),
-            Some(SwapchainEntry::Virtual(_))
-        );
-        return is_virtual.then_some(vk::VK_ERROR_OUT_OF_DATE_KHR);
+        return is_virtual().then_some(vk::VK_ERROR_OUT_OF_DATE_KHR);
     };
     let mut driver = LinuxAcquireDriver {
         state,

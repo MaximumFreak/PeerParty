@@ -225,6 +225,20 @@ impl UdpReactor {
     }
 }
 
+fn poll_timeout_ms(deadline: Option<Instant>) -> i32 {
+    match deadline {
+        Some(dl) => {
+            let rem = dl.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                0
+            } else {
+                rem.as_millis().clamp(1, i32::MAX as u128) as i32
+            }
+        }
+        None => i32::MAX,
+    }
+}
+
 #[cfg(unix)]
 type PollFd = libc::pollfd;
 
@@ -256,17 +270,7 @@ fn poll_udp_sockets(
     }
     let deadline = Instant::now().checked_add(timeout);
     loop {
-        let ms = match deadline {
-            Some(dl) => {
-                let rem = dl.saturating_duration_since(Instant::now());
-                if rem.is_zero() {
-                    0
-                } else {
-                    rem.as_millis().clamp(1, libc::c_int::MAX as u128) as libc::c_int
-                }
-            }
-            None => libc::c_int::MAX,
-        };
+        let ms = poll_timeout_ms(deadline);
         for pfd in pfds.iter_mut() {
             pfd.revents = 0;
         }
@@ -347,17 +351,7 @@ fn poll_udp_sockets(
     }
     let deadline = Instant::now().checked_add(timeout);
     loop {
-        let ms = match deadline {
-            Some(dl) => {
-                let rem = dl.saturating_duration_since(Instant::now());
-                if rem.is_zero() {
-                    0
-                } else {
-                    rem.as_millis().clamp(1, i32::MAX as u128) as i32
-                }
-            }
-            None => i32::MAX,
-        };
+        let ms = poll_timeout_ms(deadline);
         for pfd in pfds.iter_mut() {
             pfd.revents = 0;
         }
