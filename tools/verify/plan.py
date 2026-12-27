@@ -185,7 +185,7 @@ def build_plan(
     has_ruff: bool = False,
     has_typos: bool = False,
     shellcheck_files: tuple[str, ...] = (),
-    check_linters: bool = False,
+    check_linters: bool = True,
 ) -> tuple[dict[str, object], list[Step], list[str]]:
     """Build the ordered CI-parity verification step list without executing anything.
 

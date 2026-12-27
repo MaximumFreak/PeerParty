@@ -29,6 +29,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         has_cargo_deny: bool = True,
         has_cargo_machete: bool = True,
         gate_by_paths: bool = True,
+        check_linters: bool = False,
     ) -> tuple[list[str], list[str]]:
         _, steps, warnings = vp.build_plan(
             self.graph,
@@ -43,8 +44,30 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
             has_cargo_machete=has_cargo_machete,
             python_exe="python3",
             gate_by_paths=gate_by_paths,
+            check_linters=check_linters,
         )
         return [s.name for s in steps], warnings
+
+    def test_check_linters_enabled_by_default(self) -> None:
+        _, steps, warnings = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["tools/verify/plan.py"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=True,
+            has_i686_target=False,
+            has_actionlint=True,
+            has_shellcheck=True,
+            has_ruff=True,
+            has_typos=True,
+            python_exe="python3",
+        )
+        names = [s.name for s in steps]
+        self.assertIn("ruff", names)
+        self.assertIn("typos", names)
+        self.assertEqual(warnings, [])
 
     def test_rust_only_pr_skips_unrelated_checks(self) -> None:
         names, warnings = self._plan(["crates/core/base/src/lib.rs"])

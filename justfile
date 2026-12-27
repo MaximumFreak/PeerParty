@@ -10,6 +10,10 @@ verify:
 verify-all:
     {{python}} tools/verify.py --all
 
+# Agent-oriented check on changed crates with strict optional tools and JSON output
+verify-agent:
+    {{python}} tools/verify.py --changed --json --strict
+
 # Format, regenerate docs/architecture-map.md, then verify
 fix:
     {{python}} tools/verify.py --fix

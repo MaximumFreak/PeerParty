@@ -11,6 +11,7 @@ import sys
 
 from .arch_map import ARCHITECTURE_MAP_REL, render_architecture_map
 from .ci_plan import compute_ci_plan, compute_miri_plan, compute_sanitizer_plan
+from .cycles import find_crate_cycles, find_module_cycles
 from .graph import (
     ROOT_DEFAULT,
     compute_hook_hash,
@@ -130,8 +131,44 @@ def main(argv: list[str] | None = None) -> int:
     map_mode.add_argument("--write", action="store_true", help="Write docs/architecture-map.md")
     map_mode.add_argument("--check", action="store_true", help="Verify docs/architecture-map.md is up to date")
 
+    p_cycles = sub.add_parser(
+        "cycles",
+        help="Verify crate-level DAG acyclicity and report intra-crate module import cycles",
+    )
+    p_cycles.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON")
+
     args = parser.parse_args(argv)
     graph = load_workspace(args.root)
+
+    if args.cmd == "cycles":
+        crate_cycles = find_crate_cycles(graph)
+        module_cycles = find_module_cycles(graph.root, graph.members)
+        if args.as_json:
+            print(
+                json.dumps(
+                    {
+                        "crate_cycles": crate_cycles,
+                        "module_cycles": module_cycles,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            if crate_cycles:
+                print(f"Crate-level dependency cycles ({len(crate_cycles)}):", file=sys.stderr)
+                for cyc in crate_cycles:
+                    print(f"  - {' -> '.join(cyc)}", file=sys.stderr)
+            else:
+                print(f"Crate DAG: acyclic ({len(graph.members)} crates).")
+            if module_cycles:
+                total = sum(len(v) for v in module_cycles.values())
+                print(f"Intra-crate module import cycles ({total} across {len(module_cycles)} crate(s)):")
+                for crate, cycs in sorted(module_cycles.items()):
+                    for cyc in cycs:
+                        print(f"  - {crate}: {' <-> '.join(cyc)}")
+            else:
+                print("Intra-crate module import cycles: none.")
+        return 1 if crate_cycles else 0
 
     if args.cmd == "map":
         rendered = render_architecture_map(graph)
