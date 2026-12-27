@@ -367,14 +367,19 @@ impl State {
 
     /// Events for the difference between two snapshots of a lobby.
     pub(in crate::lan) fn diff(&mut self, old: &Lobby, new: &Lobby) {
+        Self::diff_into(&mut self.events, old, new);
+    }
+
+    /// Appends diff events between two snapshots into `events` without borrowing `self.lobbies`.
+    pub(in crate::lan) fn diff_into(events: &mut VecDeque<Event>, old: &Lobby, new: &Lobby) {
         for m in &new.members {
             match old.member(m.id) {
-                None => self.events.push_back(Event::MemberStatus {
+                None => events.push_back(Event::MemberStatus {
                     lobby: new.id.clone(),
                     member: m.id,
                     status: MemberStatus::Joined,
                 }),
-                Some(was) if was.attrs != m.attrs => self.events.push_back(Event::MemberUpdated {
+                Some(was) if was.attrs != m.attrs => events.push_back(Event::MemberUpdated {
                     lobby: new.id.clone(),
                     member: m.id,
                 }),
@@ -383,7 +388,7 @@ impl State {
         }
         for m in &old.members {
             if new.member(m.id).is_none() && m.id != old.owner {
-                self.events.push_back(Event::MemberStatus {
+                events.push_back(Event::MemberStatus {
                     lobby: new.id.clone(),
                     member: m.id,
                     status: MemberStatus::Left,
@@ -392,19 +397,19 @@ impl State {
         }
         if new.owner != old.owner && old.owner != PeerId::default() {
             if new.member(old.owner).is_none() {
-                self.events.push_back(Event::MemberStatus {
+                events.push_back(Event::MemberStatus {
                     lobby: new.id.clone(),
                     member: old.owner,
                     status: MemberStatus::Left,
                 });
             }
-            self.events.push_back(Event::MemberStatus {
+            events.push_back(Event::MemberStatus {
                 lobby: new.id.clone(),
                 member: new.owner,
                 status: MemberStatus::Promoted,
             });
         }
-        self.events.push_back(Event::LobbyUpdated {
+        events.push_back(Event::LobbyUpdated {
             lobby: new.id.clone(),
         });
     }
