@@ -73,6 +73,9 @@ struct RegistryInner {
     next_local_expire: Option<Instant>,
     /// Verified challenge instance keys.
     challenged: HashMap<(u32, u16), Instant>,
+    /// Earliest expiry instant (`ts + SERVER_TTL`) among entries in `challenged`,
+    /// or `None` when `challenged` is empty.
+    next_challenged_expire: Option<Instant>,
 }
 
 impl RegistryInner {
@@ -81,12 +84,21 @@ impl RegistryInner {
             local: HashMap::new(),
             next_local_expire: None,
             challenged: HashMap::new(),
+            next_challenged_expire: None,
         }
     }
 
     fn note_local_expiry(&mut self, updated: Instant) {
         let exp = updated + SERVER_TTL;
         self.next_local_expire = Some(match self.next_local_expire {
+            Some(cur) => cur.min(exp),
+            None => exp,
+        });
+    }
+
+    fn note_challenged_expiry(&mut self, ts: Instant) {
+        let exp = ts + SERVER_TTL;
+        self.next_challenged_expire = Some(match self.next_challenged_expire {
             Some(cur) => cur.min(exp),
             None => exp,
         });
@@ -112,6 +124,25 @@ impl RegistryInner {
             keep
         });
         self.next_local_expire = next;
+    }
+
+    fn sweep_challenged(&mut self, now: Instant) {
+        if self.next_challenged_expire.is_none_or(|t| now < t) {
+            return;
+        }
+        let mut next: Option<Instant> = None;
+        self.challenged.retain(|_, ts| {
+            let keep = now.duration_since(*ts) < SERVER_TTL;
+            if keep {
+                let exp = *ts + SERVER_TTL;
+                next = Some(match next {
+                    Some(cur) => cur.min(exp),
+                    None => exp,
+                });
+            }
+            keep
+        });
+        self.next_challenged_expire = next;
     }
 }
 
@@ -189,6 +220,9 @@ impl ServerRegistry {
         let removed = {
             let mut inner = self.inner.lock();
             inner.challenged.remove(&key);
+            if inner.challenged.is_empty() {
+                inner.next_challenged_expire = None;
+            }
             let out = inner.local.remove(&key);
             if inner.local.is_empty() {
                 inner.next_local_expire = None;
@@ -338,9 +372,7 @@ impl ServerRegistry {
                 let first_time = {
                     let mut inner = self.inner.lock();
                     let now = Instant::now();
-                    inner
-                        .challenged
-                        .retain(|_, ts| now.duration_since(*ts) < SERVER_TTL);
+                    inner.sweep_challenged(now);
                     let is_new = !inner.challenged.contains_key(&key);
                     if is_new {
                         if inner.challenged.len() >= MAX_LOCAL_SERVERS
@@ -353,6 +385,7 @@ impl ServerRegistry {
                             inner.challenged.remove(&oldest);
                         }
                         inner.challenged.insert(key, now);
+                        inner.note_challenged_expiry(now);
                     }
                     is_new
                 };
@@ -792,5 +825,79 @@ mod tests {
         let inner = reg.inner.lock();
         assert!(inner.local.is_empty());
         assert!(inner.next_local_expire.is_none());
+    }
+
+    #[test]
+    fn sweep_challenged_empty_fast_path_boundary_partial_refresh_and_remove() {
+        let mut inner = RegistryInner::new();
+        let t0 = Instant::now();
+
+        // Empty map is a no-op.
+        assert!(inner.next_challenged_expire.is_none());
+        inner.sweep_challenged(t0 + SERVER_TTL);
+        assert!(inner.challenged.is_empty());
+        assert!(inner.next_challenged_expire.is_none());
+
+        // Fast-path skips retain while now < next_challenged_expire.
+        inner.challenged.insert((1, 7000), t0);
+        inner.next_challenged_expire = Some(t0 + SERVER_TTL + Duration::from_secs(10));
+        inner.sweep_challenged(t0 + SERVER_TTL);
+        assert!(inner.challenged.contains_key(&(1, 7000)));
+        assert_eq!(
+            inner.next_challenged_expire,
+            Some(t0 + SERVER_TTL + Duration::from_secs(10))
+        );
+
+        // Exact boundary expiry evicts and clears next_challenged_expire.
+        inner.next_challenged_expire = None;
+        inner.note_challenged_expiry(t0);
+        inner.sweep_challenged(t0 + SERVER_TTL - Duration::from_nanos(1));
+        assert!(inner.challenged.contains_key(&(1, 7000)));
+        inner.sweep_challenged(t0 + SERVER_TTL);
+        assert!(inner.challenged.is_empty());
+        assert!(inner.next_challenged_expire.is_none());
+
+        // Partial expiry advances next_challenged_expire to the earliest remaining entry.
+        let t1 = t0 + Duration::from_secs(15);
+        let t2 = t0 + Duration::from_secs(40);
+        for (key, ts) in [((1, 1), t0), ((2, 2), t1), ((3, 3), t2)] {
+            inner.challenged.insert(key, ts);
+            inner.note_challenged_expiry(ts);
+        }
+        assert_eq!(inner.next_challenged_expire, Some(t0 + SERVER_TTL));
+        inner.sweep_challenged(t0 + SERVER_TTL);
+        assert_eq!(inner.challenged.len(), 2);
+        assert!(!inner.challenged.contains_key(&(1, 1)));
+        assert_eq!(inner.next_challenged_expire, Some(t1 + SERVER_TTL));
+
+        // Refresh before expiry keeps the entry across the old deadline and advances.
+        let refreshed = t0 + Duration::from_secs(60);
+        inner.challenged.insert((2, 2), refreshed);
+        inner.note_challenged_expiry(refreshed);
+        assert_eq!(inner.next_challenged_expire, Some(t1 + SERVER_TTL));
+        inner.sweep_challenged(t1 + SERVER_TTL);
+        assert!(inner.challenged.contains_key(&(2, 2)));
+        assert!(inner.challenged.contains_key(&(3, 3)));
+        assert_eq!(inner.next_challenged_expire, Some(t2 + SERVER_TTL));
+        inner.sweep_challenged(t2 + SERVER_TTL);
+        assert_eq!(inner.challenged.len(), 1);
+        assert_eq!(inner.next_challenged_expire, Some(refreshed + SERVER_TTL));
+        inner.sweep_challenged(refreshed + SERVER_TTL);
+        assert!(inner.challenged.is_empty());
+        assert!(inner.next_challenged_expire.is_none());
+
+        // remove_local clears next_challenged_expire when removing the last entry.
+        let reg = ServerRegistry::new();
+        let key = (9, 27901);
+        {
+            let mut g = reg.inner.lock();
+            g.challenged.insert(key, t0);
+            g.note_challenged_expiry(t0);
+            assert!(g.next_challenged_expire.is_some());
+        }
+        reg.remove_local(key);
+        let g = reg.inner.lock();
+        assert!(g.challenged.is_empty());
+        assert!(g.next_challenged_expire.is_none());
     }
 }
