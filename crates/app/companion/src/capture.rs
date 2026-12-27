@@ -399,6 +399,13 @@ impl FrameTap {
 
         let raw_fd = fd.as_raw_fd();
         #[cfg(target_os = "linux")]
+        if let Some(fd_size) = dmabuf_fd_size(raw_fd)
+            && fd_size < map_len
+        {
+            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+            return None;
+        }
+        #[cfg(target_os = "linux")]
         dmabuf_sync(raw_fd, true);
 
         // SAFETY: `raw_fd` is a valid owned DMA-BUF fd; `map_len` bytes are read-only mapped
@@ -470,6 +477,25 @@ impl FrameTap {
         }
         Some((s.width, s.height))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn dmabuf_fd_size(fd: std::os::fd::RawFd) -> Option<usize> {
+    // Standard Linux DMA-BUF size query: `lseek(fd, 0, SEEK_END)`.
+    // SAFETY: `fd` is a valid open descriptor; `lseek` does not dereference pointers.
+    let end = unsafe { libc::lseek(fd, 0, libc::SEEK_END) };
+    if end >= 0 {
+        return usize::try_from(end).ok();
+    }
+    // Fallback to `fstat` if `lseek` is unsupported on this descriptor.
+    // SAFETY: `libc::stat` is plain-old-data and initialized by `fstat` on success.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fd` is valid and `st` is a valid writable pointer.
+    let rc = unsafe { libc::fstat(fd, &mut st) };
+    if rc == 0 && st.st_size >= 0 {
+        return usize::try_from(st.st_size).ok();
+    }
+    None
 }
 
 #[cfg(target_os = "linux")]
