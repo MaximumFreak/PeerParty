@@ -339,3 +339,123 @@ fn record_failure_at_preserves_window_and_lazy_retain_semantics() {
     assert_eq!(m.len(), 1);
     assert!(m.contains_key(&(false, FAILURE_RETAIN_THRESHOLD as u64)));
 }
+
+#[test]
+fn aggregate_session_state_single_pass_parity() {
+    use peerparty_core::{ChanInfo, ChanState};
+    let v4 = std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 7));
+
+    // Requested is ignored for non-self peers -> None, and peer_ip is not called.
+    let res = aggregate_session_state(
+        [ChanInfo {
+            state: ChanState::Requested,
+            held_packets: 1,
+            held_bytes: 10,
+        }],
+        false,
+        || {
+            panic!("peer_ip should not be called when not open");
+        },
+    );
+    assert!(res.is_none());
+
+    // Requested counts as connecting for self, with ip = 0.
+    let res = aggregate_session_state(
+        [ChanInfo {
+            state: ChanState::Requested,
+            held_packets: 2,
+            held_bytes: 25,
+        }],
+        true,
+        || {
+            panic!("peer_ip should not be called when only connecting");
+        },
+    );
+    assert!(res.is_some_and(|s| {
+        s.active == 0
+            && s.connecting == 1
+            && s.packets_queued == 2
+            && s.bytes_queued == 25
+            && s.ip == 0
+    }));
+
+    // Mixed Open + Pending reports open with summed queued counts and clamped i32::MAX.
+    let res = aggregate_session_state(
+        [
+            ChanInfo {
+                state: ChanState::Pending,
+                held_packets: 3,
+                held_bytes: usize::MAX,
+            },
+            ChanInfo {
+                state: ChanState::Open,
+                held_packets: 4,
+                held_bytes: 10,
+            },
+        ],
+        false,
+        || Some(v4),
+    );
+    assert!(res.is_some_and(|s| {
+        s.active == 1
+            && s.connecting == 0
+            && s.packets_queued == 7
+            && s.bytes_queued == i32::MAX
+            && s.ip == u32::from(std::net::Ipv4Addr::new(10, 0, 0, 7))
+    }));
+}
+
+#[test]
+fn record_used_single_lookup_enforces_caps() {
+    let mut m = std::collections::HashMap::new();
+    for remote in 0..256u64 {
+        record_used(&mut m, false, remote, 1);
+    }
+    assert_eq!(m.len(), 256);
+    // New remote beyond cap is rejected.
+    record_used(&mut m, false, 999, 1);
+    assert!(!m.contains_key(&(false, 999)));
+    // Existing remote still accepts additional channels up to cap.
+    for ch in 1..300 {
+        record_used(&mut m, false, 0, ch);
+    }
+    assert_eq!(
+        m.get(&(false, 0)).map(std::collections::HashSet::len),
+        Some(256)
+    );
+}
+
+#[test]
+fn ext_inbox_push_and_take_avoid_orphan_queues() {
+    let mk = |peer: peerparty_core::PeerId, chan: i32, payload: &[u8]| {
+        let (_, framed) = encode_channel_packet(chan, payload);
+        peerparty_core::Packet {
+            peer,
+            socket: SOCKET.into(),
+            channel: EXT_CHANNEL,
+            ordered: true,
+            data: framed.into_owned(),
+        }
+    };
+    let p1 = peerparty_core::PeerId::of_key(&[1u8; 32]);
+    let mut inbox = ExtInbox::default();
+    for ch in 500..(500 + MAX_EXT_PEER_CHANNELS as i32) {
+        inbox.push(false, mk(p1, ch, b"a"));
+    }
+    // Rejected new channel at per-peer cap must not leave an empty queue behind.
+    inbox.push(false, mk(p1, 9000, b"nope"));
+    assert!(!inbox.queues.contains_key(&(false, 9000)));
+    // Hit path pushes a second packet on channel 500; first take keeps queue, second removes it.
+    inbox.push(false, mk(p1, 500, b"bb"));
+    assert_eq!(inbox.take(false, 500).map(|p| p.data), Some(b"a".to_vec()));
+    assert!(inbox.queues.contains_key(&(false, 500)));
+    assert_eq!(inbox.take(false, 500).map(|p| p.data), Some(b"bb".to_vec()));
+    assert!(!inbox.queues.contains_key(&(false, 500)));
+
+    // A brand-new peer sending a single packet over MAX_EXT_PEER_BYTES is rejected cleanly.
+    let p2 = peerparty_core::PeerId::of_key(&[2u8; 32]);
+    let oversized = vec![0x42u8; super::ext::MAX_EXT_PEER_BYTES + 1];
+    inbox.push(false, mk(p2, 9100, &oversized));
+    assert!(!inbox.peers.contains_key(&p2));
+    assert!(!inbox.queues.contains_key(&(false, 9100)));
+}

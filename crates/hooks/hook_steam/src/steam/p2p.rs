@@ -131,17 +131,32 @@ impl P2pState {
 static STATE: P2pState = P2pState::new();
 const MAX_GAME_CONNS: usize = 64;
 
-fn used(server: bool, remote: u64, chan: i32) {
+fn record_used(
+    m: &mut std::collections::HashMap<(bool, u64), std::collections::HashSet<i32>>,
+    server: bool,
+    remote: u64,
+    chan: i32,
+) {
     const MAX_USED_REMOTES: usize = 256;
     const MAX_USED_CHANNELS_PER_REMOTE: usize = 256;
-    let mut m = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
-    if m.len() >= MAX_USED_REMOTES && !m.contains_key(&(server, remote)) {
+    let key = (server, remote);
+    if let Some(set) = m.get_mut(&key) {
+        if set.len() < MAX_USED_CHANNELS_PER_REMOTE {
+            set.insert(chan);
+        }
         return;
     }
-    let set = m.entry((server, remote)).or_default();
-    if set.len() < MAX_USED_CHANNELS_PER_REMOTE {
-        set.insert(chan);
+    if m.len() >= MAX_USED_REMOTES {
+        return;
     }
+    let mut set = std::collections::HashSet::new();
+    set.insert(chan);
+    m.insert(key, set);
+}
+
+fn used(server: bool, remote: u64, chan: i32) {
+    let mut m = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
+    record_used(&mut m, server, remote, chan);
 }
 
 /// Closes one channel; true when it was the last one with that remote.
@@ -177,48 +192,57 @@ fn session_sockets(
     ))
 }
 
-/// Steam's P2PSessionState_t for a session, or None when there is none (not asked
-/// for, or only asked for by the peer and not yet accepted).
-fn session_state(lan: &Lan, server: bool, remote: u64) -> Option<SessionState> {
-    let (peer, sockets) = session_sockets(server, remote)?;
-    let infos: Vec<peerparty_core::ChanInfo> = sockets
-        .iter()
-        .filter_map(|s| lan.channel_info(peer, s))
-        .collect();
-    let open = infos
-        .iter()
-        .any(|i| i.state == peerparty_core::ChanState::Open);
-    let connecting = !open
-        && infos.iter().any(|i| {
-            i.state == peerparty_core::ChanState::Pending
-                || (peer == lan.me() && i.state == peerparty_core::ChanState::Requested)
-        });
+fn aggregate_session_state(
+    infos: impl IntoIterator<Item = peerparty_core::ChanInfo>,
+    is_self: bool,
+    peer_ip: impl FnOnce() -> Option<std::net::IpAddr>,
+) -> Option<SessionState> {
+    let mut open = false;
+    let mut any_connecting = false;
+    let mut bytes_queued = 0usize;
+    let mut packets_queued = 0usize;
+    for i in infos {
+        match i.state {
+            peerparty_core::ChanState::Open => open = true,
+            peerparty_core::ChanState::Pending => any_connecting = true,
+            peerparty_core::ChanState::Requested if is_self => any_connecting = true,
+            _ => {}
+        }
+        bytes_queued = bytes_queued.saturating_add(i.held_bytes);
+        packets_queued = packets_queued.saturating_add(i.held_packets);
+    }
+    let connecting = !open && any_connecting;
     if !open && !connecting {
         return None;
     }
-    let ip = match lan.peer_ip(peer) {
-        Some(std::net::IpAddr::V4(v4)) if open => u32::from(v4),
-        _ if open && peer == lan.me() => u32::from(std::net::Ipv4Addr::LOCALHOST),
-        _ => 0,
+    let ip = if open {
+        match peer_ip() {
+            Some(std::net::IpAddr::V4(v4)) => u32::from(v4),
+            _ if is_self => u32::from(std::net::Ipv4Addr::LOCALHOST),
+            _ => 0,
+        }
+    } else {
+        0
     };
     Some(SessionState {
         active: open as u8,
         connecting: connecting as u8,
         error: 0,
         relay: 0,
-        bytes_queued: infos
-            .iter()
-            .map(|i| i.held_bytes)
-            .sum::<usize>()
-            .min(i32::MAX as usize) as i32,
-        packets_queued: infos
-            .iter()
-            .map(|i| i.held_packets)
-            .sum::<usize>()
-            .min(i32::MAX as usize) as i32,
+        bytes_queued: bytes_queued.min(i32::MAX as usize) as i32,
+        packets_queued: packets_queued.min(i32::MAX as usize) as i32,
         ip,
         port: 0,
     })
+}
+
+/// Steam's P2PSessionState_t for a session, or None when there is none (not asked
+/// for, or only asked for by the peer and not yet accepted).
+fn session_state(lan: &Lan, server: bool, remote: u64) -> Option<SessionState> {
+    let (peer, sockets) = session_sockets(server, remote)?;
+    let is_self = peer == lan.me();
+    let infos = sockets.iter().filter_map(|s| lan.channel_info(peer, s));
+    aggregate_session_state(infos, is_self, || lan.peer_ip(peer))
 }
 
 const FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
