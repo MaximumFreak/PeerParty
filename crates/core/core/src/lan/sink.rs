@@ -305,8 +305,16 @@ impl Inner {
                         "lan peer {}: too much waiting on a gap in its messages; delivering without it",
                         conn.peer
                     ));
-                    let (mut rem_len, mut rem_bytes) = (p.gap.len(), p.gap_bytes);
                     let mut released = p.link.recv();
+                    let (mut rem_len, mut rem_bytes) = p
+                        .gap
+                        .range((
+                            std::ops::Bound::Excluded(released),
+                            std::ops::Bound::Unbounded,
+                        ))
+                        .fold((0usize, 0usize), |(l, b), (_, (_, m))| {
+                            (l + 1, b + weight(m))
+                        });
                     while rem_len > MOVE_HOLD_MAX || rem_bytes > MOVE_HOLD_BYTES {
                         p.link.give_up_gap();
                         let now_recv = p.link.recv();
@@ -329,10 +337,8 @@ impl Inner {
         true
     }
 
-    /// Zero-allocation fast path for unreliable `Msg::ChanData` datagrams (`ordered = false`).
-    /// Mirrors `receive` / `dispatch_locked` for `Msg::ChanData` without allocating owned
-    /// `String`/`Vec<u8>` fields until a packet is actually queued into the inbox or opens a
-    /// new channel request.
+    /// Single-item convenience wrapper over `receive_chan_data_batch` for unreliable
+    /// `Msg::ChanData` datagrams (`ordered = false`).
     fn receive_chan_data(&self, conn: &Arc<Conn>, socket: &str, channel: u8, data: &[u8]) {
         self.receive_chan_data_batch(&[crate::mesh::ChanDataItem {
             conn: conn.clone(),
