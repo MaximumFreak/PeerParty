@@ -53,16 +53,93 @@ struct CookieEntry {
     updated: Instant,
 }
 
+struct CookieStore {
+    map: HashMap<u32, CookieEntry>,
+    next_expire: Option<Instant>,
+}
+
+impl CookieStore {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            next_expire: None,
+        }
+    }
+
+    fn note_expire(&mut self, expire_at: Instant) {
+        self.next_expire = Some(self.next_expire.map_or(expire_at, |t| t.min(expire_at)));
+    }
+
+    fn prune_expired(&mut self, now: Instant) {
+        if self.next_expire.is_none_or(|t| now < t) {
+            return;
+        }
+        let mut next: Option<Instant> = None;
+        self.map.retain(|_, e| {
+            let keep = now.duration_since(e.updated) < COOKIE_TTL;
+            if keep {
+                let expire_at = e.updated + COOKIE_TTL;
+                next = Some(next.map_or(expire_at, |t| t.min(expire_at)));
+            }
+            keep
+        });
+        self.next_expire = next;
+    }
+
+    fn remove(&mut self, cookie: u32) {
+        self.map.remove(&cookie);
+        if self.map.is_empty() {
+            self.next_expire = None;
+        }
+    }
+
+    fn insert_peer(
+        &mut self,
+        cookie: u32,
+        slot: usize,
+        peer: PendingPeer,
+        now: Instant,
+    ) -> Option<(PendingPeer, PendingPeer)> {
+        self.prune_expired(now);
+        if self.map.len() >= MAX_PENDING_COOKIES
+            && !self.map.contains_key(&cookie)
+            && let Some(evict_key) = self
+                .map
+                .iter()
+                .min_by_key(|(_, e)| {
+                    let complete = e.peers[0].is_some() && e.peers[1].is_some();
+                    (!complete, e.updated)
+                })
+                .map(|(k, _)| *k)
+        {
+            self.map.remove(&evict_key);
+        }
+        let entry = self.map.entry(cookie).or_insert_with(|| CookieEntry {
+            peers: [None, None],
+            updated: now,
+        });
+        entry.peers[slot] = Some(peer);
+        entry.updated = now;
+        let pair = if let (Some(p0), Some(p1)) = (entry.peers[0], entry.peers[1]) {
+            Some((p0, p1))
+        } else {
+            None
+        };
+        self.note_expire(now + COOKIE_TTL);
+        pair
+    }
+}
+
 /// Stateful GameSpy NatNeg UDP packet processor.
 pub struct NatNegServer {
-    cookies: Mutex<HashMap<u32, CookieEntry>>,
+    cookies: Mutex<CookieStore>,
 }
 
 impl NatNegServer {
     /// Creates a new empty NAT negotiation server state.
     pub fn new() -> Self {
         Self {
-            cookies: Mutex::new("gamespy.natneg.cookies", HashMap::new()),
+            cookies: Mutex::new("gamespy.natneg.cookies", CookieStore::new()),
         }
     }
 
@@ -118,8 +195,8 @@ impl NatNegServer {
                 vec![(SocketAddr::V4(from_v4), reply)]
             }
             NN_CONNECT_ACK => {
-                let mut map = self.cookies.lock();
-                map.remove(&cookie);
+                let mut store = self.cookies.lock();
+                store.remove(cookie);
                 Vec::new()
             }
             _ => Vec::new(),
@@ -177,33 +254,7 @@ impl NatNegServer {
             version,
         };
 
-        let pair = {
-            let mut map = self.cookies.lock();
-            map.retain(|_, e| now.duration_since(e.updated) < COOKIE_TTL);
-            if map.len() >= MAX_PENDING_COOKIES
-                && !map.contains_key(&cookie)
-                && let Some(evict_key) = map
-                    .iter()
-                    .min_by_key(|(_, e)| {
-                        let complete = e.peers[0].is_some() && e.peers[1].is_some();
-                        (!complete, e.updated)
-                    })
-                    .map(|(k, _)| *k)
-            {
-                map.remove(&evict_key);
-            }
-            let entry = map.entry(cookie).or_insert_with(|| CookieEntry {
-                peers: [None, None],
-                updated: now,
-            });
-            entry.peers[slot] = Some(peer);
-            entry.updated = now;
-            if let (Some(p0), Some(p1)) = (entry.peers[0], entry.peers[1]) {
-                Some((p0, p1))
-            } else {
-                None
-            }
-        };
+        let pair = self.cookies.lock().insert_peer(cookie, slot, peer, now);
 
         if let Some((p0, p1)) = pair {
             replies.push((
@@ -337,12 +388,101 @@ mod tests {
         }
         // Trigger eviction with one more cookie.
         server.handle_datagram(&init_pkt(MAX_PENDING_COOKIES as u32 + 1, 0), peer_a);
-        let map = server.cookies.lock();
-        assert_eq!(map.len(), MAX_PENDING_COOKIES);
-        assert!(map.contains_key(&1), "older partial cookie must survive");
+        let store = server.cookies.lock();
+        assert_eq!(store.map.len(), MAX_PENDING_COOKIES);
         assert!(
-            !map.contains_key(&2),
+            store.map.contains_key(&1),
+            "older partial cookie must survive"
+        );
+        assert!(
+            !store.map.contains_key(&2),
             "complete cookie must be evicted first"
         );
+    }
+
+    fn test_peer(port: u16) -> PendingPeer {
+        PendingPeer {
+            reply_addr: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+            connect_ip: Ipv4Addr::LOCALHOST,
+            connect_port: port,
+            version: 3,
+        }
+    }
+
+    #[test]
+    fn cookie_store_empty_fast_path_skips_sweep() {
+        let mut store = CookieStore::new();
+        let base = Instant::now();
+        assert_eq!(store.next_expire, None);
+        store.prune_expired(base);
+        assert_eq!(store.next_expire, None);
+        assert!(store.map.is_empty());
+    }
+
+    #[test]
+    fn cookie_store_unexpired_fast_path_and_exact_boundary() {
+        let mut store = CookieStore::new();
+        let base = Instant::now();
+        store.insert_peer(1, 0, test_peer(40001), base);
+        assert_eq!(store.next_expire, Some(base + COOKIE_TTL));
+
+        // 1 ns before TTL: fast path keeps the entry and cached expiry.
+        store.prune_expired(base + COOKIE_TTL - Duration::from_nanos(1));
+        assert!(store.map.contains_key(&1));
+        assert_eq!(store.next_expire, Some(base + COOKIE_TTL));
+
+        // Exact boundary (now == updated + COOKIE_TTL): must sweep and evict.
+        store.prune_expired(base + COOKIE_TTL);
+        assert!(!store.map.contains_key(&1));
+        assert_eq!(store.next_expire, None);
+    }
+
+    #[test]
+    fn cookie_store_partial_expiry_advances_next_expire() {
+        let mut store = CookieStore::new();
+        let base = Instant::now();
+        let t2 = base + Duration::from_secs(10);
+        store.insert_peer(1, 0, test_peer(40001), base);
+        store.insert_peer(2, 0, test_peer(40002), t2);
+        assert_eq!(store.next_expire, Some(base + COOKIE_TTL));
+
+        // Sweep at cookie 1's expiry evicts cookie 1 and advances next_expire to cookie 2.
+        store.prune_expired(base + COOKIE_TTL);
+        assert!(!store.map.contains_key(&1));
+        assert!(store.map.contains_key(&2));
+        assert_eq!(store.next_expire, Some(t2 + COOKIE_TTL));
+
+        // Before cookie 2's expiry: cookie 2 stays.
+        store.prune_expired(t2 + COOKIE_TTL - Duration::from_nanos(1));
+        assert!(store.map.contains_key(&2));
+        assert_eq!(store.next_expire, Some(t2 + COOKIE_TTL));
+
+        // At cookie 2's exact expiry: map empties and next_expire resets to None.
+        store.prune_expired(t2 + COOKIE_TTL);
+        assert!(store.map.is_empty());
+        assert_eq!(store.next_expire, None);
+    }
+
+    #[test]
+    fn cookie_store_refresh_before_expiry_survives_and_advances() {
+        let mut store = CookieStore::new();
+        let base = Instant::now();
+        let refresh = base + Duration::from_secs(10);
+        store.insert_peer(1, 0, test_peer(40001), base);
+        assert_eq!(store.next_expire, Some(base + COOKIE_TTL));
+
+        // Refreshing cookie 1 keeps next_expire as conservative lower bound.
+        store.insert_peer(1, 1, test_peer(40002), refresh);
+        assert_eq!(store.next_expire, Some(base + COOKIE_TTL));
+
+        // At original expiry, sweep sees updated timestamp, keeps cookie 1, and advances next_expire.
+        store.prune_expired(base + COOKIE_TTL);
+        assert!(store.map.contains_key(&1));
+        assert_eq!(store.next_expire, Some(refresh + COOKIE_TTL));
+
+        // At refreshed expiry, cookie 1 is evicted.
+        store.prune_expired(refresh + COOKIE_TTL);
+        assert!(!store.map.contains_key(&1));
+        assert_eq!(store.next_expire, None);
     }
 }
