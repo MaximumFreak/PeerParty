@@ -40,9 +40,13 @@ from _win32_capture import (  # noqa: E402
     RECT,
     WNDCLASSEXW,
     WNDPROC,
+    close_and_wait_session,
     interpreter,
+    open_k32_session_api,
+    pid_alive,
     pump_messages,
     read_own_log,
+    wait_for,
 )
 
 NO_WINDOW = 0x08000000
@@ -342,27 +346,7 @@ def finish():
     sys.exit(0 if not bad else 1)
 
 
-k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-k32.OpenProcess.restype = ctypes.c_void_p
-k32.OpenEventW.restype = ctypes.c_void_p
-
-
-def alive(pid):
-    h = k32.OpenProcess(0x1000, False, pid)
-    if not h:
-        return False
-    code = ctypes.c_ulong()
-    ok = k32.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
-    k32.CloseHandle(ctypes.c_void_p(h))
-    return bool(ok) and code.value == 259
-
-
-def wait_for(pred, until):
-    while time.time() < until:
-        if pred():
-            return True
-        time.sleep(0.15)
-    return pred()
+k32 = open_k32_session_api()
 
 
 pp = os.environ.get("PPTEST_PEERPARTY")
@@ -504,29 +488,12 @@ for s in (0, 1):
     check(f"player {s + 1} destroyed window cleanly", r.get("destroyed") is True, r)
 
 # Trigger Close all and verify clean session + child teardown.
-ev = k32.OpenEventW(0x0002, False, f"Local\\peerparty-close-{session.pid}")
-check("session listens for Close all", bool(ev))
-asked = time.time()
-if ev:
-    k32.SetEvent(ctypes.c_void_p(ev))
-    k32.CloseHandle(ctypes.c_void_p(ev))
-try:
-    try:
-        rc = session.wait(timeout=25)
-    except subprocess.TimeoutExpired:
-        rc = None
-        session.kill()
-        try:
-            session.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
-finally:
-    err_fh.close()
-took = time.time() - asked
+listened, rc, took = close_and_wait_session(k32, session, err_fh)
+check("session listens for Close all", listened)
 check("session exited cleanly after Close all", rc is not None and took < 20, f"rc={rc} {took:.1f}s")
 
 pids = [reports[s]["pid"] for s in (0, 1) if "pid" in reports.get(s, {})]
-check("both games ended after Close all", len(pids) == 2 and not any(alive(p) for p in pids), pids)
+check("both games ended after Close all", len(pids) == 2 and not any(pid_alive(k32, p) for p in pids), pids)
 
 for s in (0, 1):
     pid = reports.get(s, {}).get("pid")

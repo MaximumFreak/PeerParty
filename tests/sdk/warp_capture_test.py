@@ -35,11 +35,17 @@ from _win32_capture import (  # noqa: E402
     POINT,
     WNDCLASSEXW,
     WNDPROC,
+    bind_probe_window_api,
+    close_and_wait_session,
     com_method,
     com_release,
     interpreter,
+    open_k32_session_api,
+    pid_alive,
     pump_messages,
     read_own_log,
+    wait_for,
+    wait_for_hooks_ready,
 )
 
 NO_WINDOW = 0x08000000
@@ -113,61 +119,21 @@ def run_warp_game():
     ctypes.WinDLL("dxgi")
     d3d11 = ctypes.WinDLL("d3d11")
 
-    deadline = time.time() + 15.0
-    hooks_ready = False
-    while time.time() < deadline:
-        text = read_own_log(log_dir)
-        text_lower = text.lower()
-        if "video: frames for the session's window on (shared textures)" in text and (
-            "video: d3d11.dll loaded in a split-screen copy" in text_lower
-            or "DXGI fullscreen calls hooked" in text
-        ):
-            hooks_ready = True
-            break
-        time.sleep(0.05)
+    hooks_ready = wait_for_hooks_ready(
+        log_dir,
+        lambda text: (
+            "video: frames for the session's window on (shared textures)" in text
+            and (
+                "video: d3d11.dll loaded in a split-screen copy" in text.lower()
+                or "DXGI fullscreen calls hooked" in text
+            )
+        ),
+    )
     report["hooks_ready"] = hooks_ready
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetModuleHandleW.restype = ctypes.c_void_p
-    kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
-
-    user32.DefWindowProcW.restype = ctypes.c_ssize_t
-    user32.DefWindowProcW.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_uint32,
-        ctypes.c_size_t,
-        ctypes.c_ssize_t,
-    ]
-    user32.RegisterClassExW.restype = ctypes.c_uint16
-    user32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
-    user32.CreateWindowExW.restype = ctypes.c_void_p
-    user32.CreateWindowExW.argtypes = [
-        ctypes.c_uint32,
-        ctypes.c_wchar_p,
-        ctypes.c_wchar_p,
-        ctypes.c_uint32,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-    ]
-    user32.DestroyWindow.restype = ctypes.c_int
-    user32.DestroyWindow.argtypes = [ctypes.c_void_p]
-    user32.PeekMessageW.restype = ctypes.c_int
-    user32.PeekMessageW.argtypes = [
-        ctypes.POINTER(MSG),
-        ctypes.c_void_p,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-    ]
-    user32.TranslateMessage.argtypes = [ctypes.POINTER(MSG)]
-    user32.DispatchMessageW.argtypes = [ctypes.POINTER(MSG)]
+    bind_probe_window_api(user32, kernel32)
 
     @WNDPROC
     def wndproc(hwnd, msg, wparam, lparam):
@@ -425,27 +391,7 @@ def finish():
     sys.exit(0 if not bad else 1)
 
 
-k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-k32.OpenProcess.restype = ctypes.c_void_p
-k32.OpenEventW.restype = ctypes.c_void_p
-
-
-def alive(pid):
-    h = k32.OpenProcess(0x1000, False, pid)
-    if not h:
-        return False
-    code = ctypes.c_ulong()
-    ok = k32.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
-    k32.CloseHandle(ctypes.c_void_p(h))
-    return bool(ok) and code.value == 259
-
-
-def wait_for(pred, until):
-    while time.time() < until:
-        if pred():
-            return True
-        time.sleep(0.15)
-    return pred()
+k32 = open_k32_session_api()
 
 
 pp = os.environ.get("PPTEST_PEERPARTY")
@@ -570,29 +516,12 @@ def run_capture_phase(label, virtual_swapchain):
         check(f"{label}: player {s + 1} destroyed window cleanly", r.get("destroyed") is True, r)
 
     # Trigger Close all and verify clean session + child teardown.
-    ev = k32.OpenEventW(0x0002, False, f"Local\\peerparty-close-{session.pid}")
-    check(f"{label}: session listens for Close all", bool(ev))
-    asked = time.time()
-    if ev:
-        k32.SetEvent(ctypes.c_void_p(ev))
-        k32.CloseHandle(ctypes.c_void_p(ev))
-    try:
-        try:
-            rc = session.wait(timeout=25)
-        except subprocess.TimeoutExpired:
-            rc = None
-            session.kill()
-            try:
-                session.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass
-    finally:
-        err_fh.close()
-    took = time.time() - asked
+    listened, rc, took = close_and_wait_session(k32, session, err_fh)
+    check(f"{label}: session listens for Close all", listened)
     check(f"{label}: session exited cleanly after Close all", rc is not None and took < 20, f"rc={rc} {took:.1f}s")
 
     pids = [reports[s]["pid"] for s in (0, 1) if "pid" in reports.get(s, {})]
-    check(f"{label}: both games ended after Close all", len(pids) == 2 and not any(alive(p) for p in pids), pids)
+    check(f"{label}: both games ended after Close all", len(pids) == 2 and not any(pid_alive(k32, p) for p in pids), pids)
 
     session_err = open(err_path, encoding="utf-8", errors="replace").read()
     check(
