@@ -716,7 +716,7 @@ fn handle_leaderboard(op: &str, data: &Json) -> Json {
             | "GET_GROUP_SOCIAL_LEADERBOARD"
             | "GET_PLAYERS_SOCIAL_LEADERBOARD" => {
                 let lb_id = data.get_str("leaderboardId").unwrap_or("default");
-                let entries = st.leaderboards.get(lb_id).cloned().unwrap_or_default();
+                let entries: &[ScoreEntry] = st.leaderboards.get(lb_id).map_or(&[], Vec::as_slice);
                 let list: Vec<Json> = entries
                     .iter()
                     .enumerate()

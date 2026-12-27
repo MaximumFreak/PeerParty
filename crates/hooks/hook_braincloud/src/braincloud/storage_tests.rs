@@ -45,6 +45,21 @@ fn entity_crud_and_leaderboard_roundtrip() {
     let rows = page.get("data").get("leaderboard").as_arr();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get("score").as_i64(), Some(9001));
+    assert_eq!(page.get("data").get("social_leaderboard").as_arr(), rows);
+
+    let missing = handle_message(
+        "leaderboard",
+        "GET_GLOBAL_LEADERBOARD_PAGE",
+        &Json::obj(vec![("leaderboardId", Json::str("nonexistent_board"))]),
+    );
+    assert!(missing.get("data").get("leaderboard").as_arr().is_empty());
+    assert!(
+        missing
+            .get("data")
+            .get("social_leaderboard")
+            .as_arr()
+            .is_empty()
+    );
 }
 
 #[test]

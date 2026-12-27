@@ -292,3 +292,40 @@ fn progressions_list_json_sorts_entries_by_key() {
         .collect();
     assert_eq!(keys, vec!["alpha", "mid", "zeta"]);
 }
+
+#[test]
+fn select_members_uses_set_lookup_and_preserves_ranks() {
+    let mut board = HashMap::new();
+    for (id, score) in [("a", 300), ("b", 200), ("c", 100)] {
+        board.insert(
+            id.to_string(),
+            LeaderboardScore {
+                member_id: id.to_string(),
+                score,
+                metadata: String::new(),
+                player_id: 1,
+                player_ulid: "ulid".to_string(),
+                public_uid: "uid".to_string(),
+                player_name: "p".to_string(),
+            },
+        );
+    }
+
+    let all = leaderboards::select_members(&board, &[]);
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].get_str("member_id"), Some("a"));
+    assert_eq!(all[0].get_u64("rank"), Some(1));
+
+    let subset =
+        leaderboards::select_members(&board, &["c".to_string(), "a".to_string(), "a".to_string()]);
+    assert_eq!(subset.len(), 2);
+    assert_eq!(subset[0].get_str("member_id"), Some("a"));
+    assert_eq!(subset[0].get_u64("rank"), Some(1));
+    assert_eq!(subset[1].get_str("member_id"), Some("c"));
+    assert_eq!(subset[1].get_u64("rank"), Some(3));
+
+    let partial = leaderboards::select_members(&board, &["b".to_string(), "missing".to_string()]);
+    assert_eq!(partial.len(), 1);
+    assert_eq!(partial[0].get_str("member_id"), Some("b"));
+    assert_eq!(partial[0].get_u64("rank"), Some(2));
+}

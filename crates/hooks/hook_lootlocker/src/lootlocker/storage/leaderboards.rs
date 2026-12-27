@@ -212,15 +212,10 @@ pub fn handle_leaderboards(
         }
         ("GET", Some("members"), None) => {
             let wanted = query_params_all(raw_path, "members");
-            let mut members = Vec::new();
-            if let Some(board) = st.leaderboards.get(&board_key) {
-                let ranked = ranked_board(board);
-                for (idx, row) in ranked.iter().enumerate() {
-                    if wanted.is_empty() || wanted.iter().any(|w| w == &row.member_id) {
-                        members.push(score_item_json(idx + 1, row));
-                    }
-                }
-            }
+            let members = st
+                .leaderboards
+                .get(&board_key)
+                .map_or_else(Vec::new, |board| select_members(board, &wanted));
             (
                 200,
                 Json::obj(vec![("members", Json::Arr(members))]).to_string(),
@@ -228,6 +223,31 @@ pub fn handle_leaderboards(
         }
         _ => (404, error_json("leaderboard endpoint not found")),
     }
+}
+
+pub(super) fn select_members(
+    board: &HashMap<String, LeaderboardScore>,
+    wanted: &[String],
+) -> Vec<Json> {
+    let ranked = ranked_board(board);
+    if wanted.is_empty() {
+        return ranked
+            .iter()
+            .enumerate()
+            .map(|(idx, row)| score_item_json(idx + 1, row))
+            .collect();
+    }
+    let want_set: std::collections::HashSet<&str> = wanted.iter().map(String::as_str).collect();
+    let mut members = Vec::with_capacity(want_set.len());
+    for (idx, row) in ranked.iter().enumerate() {
+        if want_set.contains(row.member_id.as_str()) {
+            members.push(score_item_json(idx + 1, row));
+            if members.len() == want_set.len() {
+                break;
+            }
+        }
+    }
+    members
 }
 
 fn progression_json(p: &ProgressionEntry) -> Json {
