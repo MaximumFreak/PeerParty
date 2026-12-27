@@ -33,11 +33,14 @@ fn redacted_addr_redacts_display_and_debug() {
         assert_eq!(shown, expected);
         assert_eq!(debugged, expected);
         if !debug() {
-            assert!(shown.starts_with("peer-"), "{raw_str} -> {shown}");
+            let is_peer_tag = shown.strip_prefix("peer-").is_some_and(|t| {
+                t.len() == 6
+                    && t.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            });
+            assert!(is_peer_tag, "{raw_str} -> {shown}");
             assert!(!shown.contains(ip_part), "{raw_str} -> {shown}");
-            assert!(!shown.contains(port_part), "{raw_str} -> {shown}");
             assert!(!debugged.contains(ip_part), "{raw_str} -> {debugged}");
-            assert!(!debugged.contains(port_part), "{raw_str} -> {debugged}");
         }
 
         let own_wrapped = RedactedOwnAddr::new(raw);
