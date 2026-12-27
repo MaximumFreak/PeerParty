@@ -543,7 +543,16 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
             Json::obj(vec![("id", Json::str(&key)), ("deleted", Json::Bool(true))]),
         );
     }
-    if method == "PUT" || method == "POST" || clean.ends_with("/upsert") {
+    if clean.ends_with("/upsert") && method != "PUT" && method != "POST" {
+        return (
+            405,
+            Json::obj(vec![
+                ("msg", Json::str("Method not allowed.")),
+                ("code", Json::U64(405)),
+            ]),
+        );
+    }
+    if method == "PUT" || method == "POST" {
         let serialized = ValidatedJson::from_json(body);
         if serialized.len() <= MAX_OBJECT_BYTES
             && (st.objects.len() < MAX_OBJECTS || st.objects.contains_key(&key))

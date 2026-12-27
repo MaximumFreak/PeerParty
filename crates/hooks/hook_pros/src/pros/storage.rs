@@ -122,17 +122,17 @@ fn serialize_records(records: &HashMap<(String, String), ContainerRecord>) -> St
 
 use crate::util::local_store::write_atomic;
 
-fn persist_snapshot(rev: u64, payload: &str) {
+fn persist_snapshot(rev: u64, payload: &str) -> std::io::Result<()> {
     let Some(path) = store_path() else {
-        return;
+        return Ok(());
     };
     let mut last_rev = lock_ordered(persist_lock(), LockLevel::SdkState, "pros.storage.persist");
     if rev <= *last_rev {
-        return;
+        return Ok(());
     }
-    if write_atomic(&path, payload.as_bytes()).is_ok() {
-        *last_rev = rev;
-    }
+    write_atomic(&path, payload.as_bytes())?;
+    *last_rev = rev;
+    Ok(())
 }
 
 /// Handles `Hydra.Api.AbstractData.AbstractDataApi/*`.
@@ -162,7 +162,9 @@ fn handle_get_data(body: &[u8]) -> Vec<u8> {
                             }
                         }
                         (2, WIRE_LEN) => {
-                            if let Some(s) = kr.read_string() {
+                            if containers.len() < MAX_RECORDS
+                                && let Some(s) = kr.read_string()
+                            {
                                 containers.push(s);
                             }
                         }
@@ -173,7 +175,7 @@ fn handle_get_data(body: &[u8]) -> Vec<u8> {
                         }
                     }
                 }
-                if !key.is_empty() {
+                if !key.is_empty() && queries.len() < MAX_RECORDS {
                     queries.push((key, containers));
                 }
             }
@@ -280,7 +282,7 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
                                         }
                                     }
                                 }
-                                if !cname.is_empty() {
+                                if !cname.is_empty() && containers.len() < MAX_RECORDS {
                                     containers.push((cname, rec));
                                 }
                             }
@@ -292,7 +294,7 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
                         }
                     }
                 }
-                if !key.is_empty() {
+                if !key.is_empty() && updates.len() < MAX_RECORDS {
                     updates.push((key, containers));
                 }
             }
@@ -302,33 +304,29 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
     }
 
     let mut resp = PbWriter::new();
+    let mut prev_entries: Vec<((String, String), Option<ContainerRecord>)> = Vec::new();
+    let mut status_ok: Vec<(String, Vec<(String, bool)>)> = Vec::new();
     let snapshot = {
         let mut st = lock_ordered(store(), LockLevel::SdkState, "pros.storage");
         ensure_loaded(&mut st);
         let mut mutated = false;
 
         for (key, containers) in updates {
-            let mut kresp = PbWriter::new();
-            kresp.write_string(1, &key);
+            let mut cstatuses = Vec::new();
             for (cname, rec) in containers {
+                let k = (key.clone(), cname.clone());
                 let ok = key.len() <= MAX_NAME_LEN
                     && cname.len() <= MAX_NAME_LEN
                     && rec.data.len() <= MAX_RECORD_BYTES
-                    && (st.records.len() < MAX_RECORDS
-                        || st.records.contains_key(&(key.clone(), cname.clone())));
+                    && (st.records.len() < MAX_RECORDS || st.records.contains_key(&k));
                 if ok {
-                    st.records.insert((key.clone(), cname.clone()), rec);
+                    let prev = st.records.insert(k.clone(), rec);
+                    prev_entries.push((k, prev));
                     mutated = true;
                 }
-                let mut cresp = PbWriter::new();
-                cresp.write_string(1, &cname);
-                // 0 = OK, 1 = ERROR
-                if !ok {
-                    cresp.write_i32(2, 1);
-                }
-                kresp.write_message_always(2, &cresp.into_bytes());
+                cstatuses.push((cname, ok));
             }
-            resp.write_message_always(1, &kresp.into_bytes());
+            status_ok.push((key, cstatuses));
         }
 
         if mutated {
@@ -339,8 +337,41 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
         }
     };
 
-    if let Some((rev, payload)) = snapshot {
-        persist_snapshot(rev, &payload);
+    let persist_failed = if let Some((rev, payload)) = snapshot {
+        if let Err(e) = persist_snapshot(rev, &payload) {
+            crate::log!("pros storage: persist_snapshot failed: {e}");
+            let mut st = lock_ordered(store(), LockLevel::SdkState, "pros.storage");
+            for (k, prev) in prev_entries.into_iter().rev() {
+                match prev {
+                    Some(old) => {
+                        st.records.insert(k, old);
+                    }
+                    None => {
+                        st.records.remove(&k);
+                    }
+                }
+            }
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    for (key, cstatuses) in status_ok {
+        let mut kresp = PbWriter::new();
+        kresp.write_string(1, &key);
+        for (cname, ok) in cstatuses {
+            let mut cresp = PbWriter::new();
+            cresp.write_string(1, &cname);
+            // 0 = OK, 1 = ERROR
+            if !ok || persist_failed {
+                cresp.write_i32(2, 1);
+            }
+            kresp.write_message_always(2, &cresp.into_bytes());
+        }
+        resp.write_message_always(1, &kresp.into_bytes());
     }
 
     resp.into_bytes()

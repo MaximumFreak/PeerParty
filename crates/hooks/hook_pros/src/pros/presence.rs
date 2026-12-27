@@ -33,8 +33,22 @@ pub use wire::{
 
 const SEARCH_TIMEOUT: Duration = Duration::from_millis(600);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_ATTR_BYTES: usize = 4096;
+
+fn clamp_attr_str(mut s: String) -> String {
+    if s.len() <= MAX_ATTR_BYTES {
+        return s;
+    }
+    let mut end = MAX_ATTR_BYTES;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    s
+}
 
 fn set_attr_in(attrs: &mut Vec<Attr>, key: &str, val: String) {
+    let val = clamp_attr_str(val);
     if let Some(existing) = attrs.iter_mut().find(|a| a.key == key) {
         existing.value = Value::Str(val);
     } else {

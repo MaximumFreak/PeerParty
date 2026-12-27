@@ -11,7 +11,7 @@ fn player_files_persist_and_reload_from_disk() {
         ..StoreState::default()
     };
     let payload = b"save-slot-payload";
-    write_file_blob(&dir, ulid, 1, payload);
+    write_file_blob(&dir, ulid, 1, payload).expect("write test blob");
     saved.files.insert(
         1,
         PlayerFileEntry {

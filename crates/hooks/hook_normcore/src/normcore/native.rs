@@ -11,7 +11,7 @@
 
 use std::ffi::{CString, c_char, c_void};
 
-const MAX_CLIENT_MSG_LEN: usize = 16 * 1024 * 1024;
+const MAX_CLIENT_MSG_LEN: usize = 2 * 1024 * 1024;
 
 #[cfg(windows)]
 use windows_sys::Win32::System::Com::CoTaskMemAlloc;

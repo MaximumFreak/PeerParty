@@ -364,6 +364,9 @@ fn handle_party_envelope(
         };
         let p = env.get(key);
         let party_id = p.get_str("party_id").unwrap_or_default();
+        if !lan.is_owner(party_id) {
+            return Some(Some(error_reply(cid, 3, "not party leader")));
+        }
         if let Some(uid) = p.get("presence").get_str("user_id")
             && let Some(target) = peer_from_uuid(uid)
         {
@@ -383,6 +386,9 @@ fn handle_party_envelope(
     if !env.get("party_update").is_null() {
         let pu = env.get("party_update");
         let party_id = pu.get_str("party_id").unwrap_or_default();
+        if !lan.is_owner(party_id) {
+            return Some(Some(error_reply(cid, 3, "not party leader")));
+        }
         if let Some(mut lobby) = lan.lobby(party_id) {
             if let Some(open) = pu.get("open").as_bool() {
                 lobby.permission = if open {

@@ -817,7 +817,7 @@ unsafe fn mp_join_ticket_from_id_impl(
             t.outcome = Some(outcome);
         }
     };
-    std::thread::spawn(move || {
+    crate::playfab::mp::search::spawn_watcher(move || {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(750));

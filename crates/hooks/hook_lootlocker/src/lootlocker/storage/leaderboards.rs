@@ -72,16 +72,15 @@ pub fn handle_leaderboards(
                 .take(MAX_KEY_LEN)
                 .collect::<String>();
 
-            if !st.leaderboards.contains_key(&board_key)
-                && st.leaderboards.len() >= MAX_LEADERBOARDS
-            {
+            let board_existed = st.leaderboards.contains_key(&board_key);
+            if !board_existed && st.leaderboards.len() >= MAX_LEADERBOARDS {
                 return (400, error_json("leaderboard limit reached"));
             }
             let board = st.leaderboards.entry(board_key.clone()).or_default();
             if !board.contains_key(&member_id) && board.len() >= MAX_SCORES_PER_BOARD {
                 return (400, error_json("leaderboard entry limit reached"));
             }
-            board.insert(
+            let prev = board.insert(
                 member_id.clone(),
                 LeaderboardScore {
                     member_id: member_id.clone(),
@@ -106,6 +105,19 @@ pub fn handle_leaderboards(
             ])
             .to_string();
             if let Err(code) = persist(&st, &me.player_ulid) {
+                if let Some(b) = st.leaderboards.get_mut(&board_key) {
+                    match prev {
+                        Some(old) => {
+                            b.insert(member_id, old);
+                        }
+                        None => {
+                            b.remove(&member_id);
+                        }
+                    }
+                    if !board_existed && b.is_empty() {
+                        st.leaderboards.remove(&board_key);
+                    }
+                }
                 return (code, error_json("failed to persist leaderboard score"));
             }
             (200, resp)

@@ -87,10 +87,30 @@ impl Server {
             .and_then(Value::as_u8)
             .unwrap_or(0);
         let lk = (app, name, ty);
-        if let Some(old) = self.conns.get_mut(&id).and_then(|c| c.lobby.take())
-            && let Some(l) = self.lobbies.get_mut(&old)
-        {
-            l.members.remove(&id);
+        if let Some(old) = self.conns.get_mut(&id).and_then(|c| c.lobby.take()) {
+            let empty = if let Some(l) = self.lobbies.get_mut(&old) {
+                l.members.remove(&id);
+                l.members.is_empty() && l.games.is_empty()
+            } else {
+                false
+            };
+            if empty {
+                self.lobbies.remove(&old);
+            }
+        }
+        const MAX_LOBBIES: usize = 256;
+        if !self.lobbies.contains_key(&lk) && self.lobbies.len() >= MAX_LOBBIES {
+            return self.respond(
+                id,
+                resp(
+                    op::JOIN_LOBBY,
+                    err::SERVER_FORBIDDEN,
+                    Some("Too many lobbies"),
+                    vec![],
+                ),
+                0,
+                false,
+            );
         }
         self.lobbies
             .entry(lk.clone())
@@ -121,10 +141,16 @@ impl Server {
     }
 
     pub(super) fn on_leave_lobby(&mut self, id: u64) {
-        if let Some(old) = self.conns.get_mut(&id).and_then(|c| c.lobby.take())
-            && let Some(l) = self.lobbies.get_mut(&old)
-        {
-            l.members.remove(&id);
+        if let Some(old) = self.conns.get_mut(&id).and_then(|c| c.lobby.take()) {
+            let empty = if let Some(l) = self.lobbies.get_mut(&old) {
+                l.members.remove(&id);
+                l.members.is_empty() && l.games.is_empty()
+            } else {
+                false
+            };
+            if empty {
+                self.lobbies.remove(&old);
+            }
         }
         self.respond(id, resp(op::LEAVE_LOBBY, err::OK, None, vec![]), 0, false);
     }
@@ -522,8 +548,16 @@ impl Server {
 
     /// A room the master handed out but no game server player has made yet.
     pub(super) fn reserve(&mut self, lk: &LobbyKey, name: &str, now: i64) {
-        self.games
-            .insert((lk.0.clone(), name.to_owned()), Game::new(lk.clone(), now));
+        const MAX_GAMES: usize = 256;
+        const MAX_LOBBIES: usize = 256;
+        let gk = (lk.0.clone(), name.to_owned());
+        if !self.games.contains_key(&gk) && self.games.len() >= MAX_GAMES {
+            return;
+        }
+        if !self.lobbies.contains_key(lk) && self.lobbies.len() >= MAX_LOBBIES {
+            return;
+        }
+        self.games.insert(gk, Game::new(lk.clone(), now));
         self.lobbies
             .entry(lk.clone())
             .or_default()

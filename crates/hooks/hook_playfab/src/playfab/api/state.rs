@@ -148,8 +148,10 @@ pub(super) fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
     f(s)
 }
 
-pub(super) fn save(s: &Saved) {
-    let Some(p) = saved_path() else { return };
+pub(super) fn save(s: &Saved) -> std::io::Result<()> {
+    let Some(p) = saved_path() else {
+        return Ok(());
+    };
     let map = |m: &BTreeMap<String, String>| {
         Json::Obj(
             m.iter()
@@ -172,15 +174,17 @@ pub(super) fn save(s: &Saved) {
         ("DataVersion", Json::Num(s.version)),
     ]);
     if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
+        std::fs::create_dir_all(d)?;
     }
     crate::ipc::local_store("PlayFab", &p);
-    if crate::saves::write_whole(&p, j.to_string().as_bytes()).is_err() {
+    if let Err(e) = crate::saves::write_whole(&p, j.to_string().as_bytes()) {
         log!(
-            "playfab: couldn't save the player's data to {}",
+            "playfab: couldn't save the player's data to {}: {e}",
             p.display()
         );
+        return Err(e);
     }
+    Ok(())
 }
 
 pub(super) static STATE: LazyLock<Mutex<State>> =

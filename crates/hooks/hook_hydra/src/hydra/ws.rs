@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
@@ -38,6 +38,7 @@ const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(25);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
 const MAX_SOCKETS: usize = 32;
+const OUT_QUEUE_CAP: usize = 256;
 const MAX_FRAME_BYTES: usize = 1 << 20;
 
 /// Fixed Hydra Realtime server identification frame sent upon handshake.
@@ -47,7 +48,7 @@ const KEEPALIVE_PING: &[u8] = &[0x0C];
 
 #[derive(Default)]
 struct WsState {
-    sockets: HashMap<u64, Sender<Vec<u8>>>,
+    sockets: HashMap<u64, SyncSender<Vec<u8>>>,
 }
 
 fn searches() -> &'static SearchHub {
@@ -75,8 +76,9 @@ pub fn push_notification(val: &Json) {
     {
         let st = lock_ordered(state(), LockLevel::SdkState, "hydra.ws");
         for (&id, tx) in &st.sockets {
-            if tx.send(bytes.clone()).is_err() {
-                dead.push(id);
+            match tx.try_send(bytes.clone()) {
+                Ok(()) | Err(TrySendError::Full(_)) => {}
+                Err(TrySendError::Disconnected(_)) => dead.push(id),
             }
         }
     }
@@ -171,7 +173,7 @@ fn run_ws_loop<S: Read + Write>(
     }
     set_timeout(&stream, Some(POLL));
 
-    let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = mpsc::channel();
+    let (tx, rx): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) = mpsc::sync_channel(OUT_QUEUE_CAP);
     let conn_id = next_conn_id();
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.ws");
@@ -288,7 +290,11 @@ fn run_ws_loop<S: Read + Write>(
                         frag_op = 0;
                     }
                 }
-                _ => {}
+                _ => {
+                    send_close(&mut stream, Some(1002));
+                    cleanup_socket(conn_id);
+                    return;
+                }
             }
         }
 

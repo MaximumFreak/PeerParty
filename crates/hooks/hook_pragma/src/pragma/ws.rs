@@ -16,10 +16,10 @@ use crate::https::Request;
 use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::baas::{SearchHub, SearchWaiter};
+use crate::util::http::write_http_error;
 use crate::util::json::Json;
 use crate::util::ws::{
-    FrameAction, OP_BINARY, OP_CLOSE, OP_TEXT, frame, handshake_response, serve_frames,
-    write_text_frame,
+    FrameAction, OP_BINARY, OP_TEXT, handshake_response, serve_frames, write_text_frame,
 };
 
 use super::auth::{
@@ -188,22 +188,16 @@ pub fn serve_stream<S: Read + Write>(
     ensure_pump();
 
     if is_refused_http_path(&req.path) {
-        let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
-        let _ = stream.flush();
+        write_http_error(&mut stream, "403 Forbidden", r#"{"error":"forbidden"}"#);
         return;
     }
 
     let Some(handshake) = handshake_response(req, false) else {
-        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
-        let _ = stream.flush();
+        write_http_error(&mut stream, "400 Bad Request", r#"{"error":"bad request"}"#);
         return;
     };
     let _token = extract_ws_token(req);
     let host = req.header("host").unwrap_or("api.pragma.gg").to_string();
-
-    if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
-        return;
-    }
 
     let conn_id = next_conn_id();
     let (tx, rx) = mpsc::sync_channel::<Arc<str>>(OUT_QUEUE_CAP);
@@ -218,8 +212,18 @@ pub fn serve_stream<S: Read + Write>(
         }
     };
     if !registered {
-        let _ = stream.write_all(&frame(OP_CLOSE, &1013u16.to_be_bytes()));
-        let _ = stream.flush();
+        write_http_error(
+            &mut stream,
+            "503 Service Unavailable",
+            r#"{"error":"too many websocket connections"}"#,
+        );
+        return;
+    }
+
+    if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
+        lock_ordered(state(), LockLevel::SdkState, "pragma.ws")
+            .sockets
+            .remove(&conn_id);
         return;
     }
 

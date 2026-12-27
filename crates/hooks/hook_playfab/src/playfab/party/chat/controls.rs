@@ -483,8 +483,13 @@ unsafe fn set_device(
         state,
     };
     let old = std::mem::replace(if input { &mut c.input } else { &mut c.output }, new);
+    const MAX_RETIRED: usize = 64;
     c.retired.push(old.context);
     c.retired.push(old.device_id);
+    if c.retired.len() > MAX_RETIRED {
+        let drop = c.retired.len() - MAX_RETIRED;
+        c.retired.drain(0..drop);
+    }
     log!(
         "party-lan chat audio {} selection {ty} -> state {state} (devices allowed={})",
         if input { "input" } else { "output" },

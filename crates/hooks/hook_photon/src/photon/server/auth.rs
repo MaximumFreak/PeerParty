@@ -416,33 +416,8 @@ impl Server {
                     Some(u) if !u.is_empty() => u.to_owned(),
                     _ => random_string(32, b"0123456789ABCDEF"),
                 };
-                let t = new_token();
-                let random_key32 = || {
-                    let mut s = [0u8; 32];
-                    let r = random_bytes(32);
-                    let n = r.len().min(s.len());
-                    s[..n].copy_from_slice(&r[..n]);
-                    s
-                };
-                let encryption = (role == Role::Name && code == op::AUTHENTICATE_ONCE).then(|| {
-                    let expected =
-                        param(&req.params, key::EXPECTED_PROTOCOL).and_then(Value::as_u8);
-                    let target_udp = !is_tcp(c.sock) || (is_ws(c.sock) && expected == Some(0));
-                    let req_mode = param(&req.params, key::ENCRYPTION_MODE).and_then(Value::as_u8);
-                    match (target_udp, req_mode) {
-                        (true, Some(ENC_MODE_DATAGRAM)) => Encryption::Datagram {
-                            enc: random_key32(),
-                            hmac: random_key32(),
-                            random_seq: false,
-                        },
-                        (true, Some(ENC_MODE_DATAGRAM_RANDOM_SEQ)) => Encryption::Datagram {
-                            enc: random_key32(),
-                            hmac: random_key32(),
-                            random_seq: true,
-                        },
-                        _ => Encryption::Payload(random_key32()),
-                    }
-                });
+                let encryption = (role == Role::Name && code == op::AUTHENTICATE_ONCE)
+                    .then(|| new_auth_encryption(c.sock, &req.params));
                 let p = Persist {
                     app: (app_id.to_owned(), version),
                     user_id,
@@ -451,7 +426,16 @@ impl Server {
                     refs: 0,
                     released: now,
                 };
-                self.tokens.insert(t.clone(), p);
+                let Some(t) = self.insert_auth_token(p) else {
+                    return self.refuse(
+                        id,
+                        code,
+                        err::SERVER_FORBIDDEN,
+                        "Too many active auth tokens",
+                        encrypted,
+                        now,
+                    );
+                };
                 t
             }
         };
@@ -599,5 +583,44 @@ impl Server {
                 false,
             );
         }
+    }
+
+    fn insert_auth_token(&mut self, p: Persist) -> Option<String> {
+        const MAX_TOKENS: usize = 1024;
+        if self.tokens.len() >= MAX_TOKENS {
+            self.tokens.retain(|_, p| p.refs > 0);
+        }
+        if self.tokens.len() >= MAX_TOKENS {
+            return None;
+        }
+        let t = new_token();
+        self.tokens.insert(t.clone(), p);
+        Some(t)
+    }
+}
+
+fn new_auth_encryption(sock: usize, params: &Params) -> Encryption {
+    let random_key32 = || {
+        let mut s = [0u8; 32];
+        let r = random_bytes(32);
+        let n = r.len().min(s.len());
+        s[..n].copy_from_slice(&r[..n]);
+        s
+    };
+    let expected = param(params, key::EXPECTED_PROTOCOL).and_then(Value::as_u8);
+    let target_udp = !is_tcp(sock) || (is_ws(sock) && expected == Some(0));
+    let req_mode = param(params, key::ENCRYPTION_MODE).and_then(Value::as_u8);
+    match (target_udp, req_mode) {
+        (true, Some(ENC_MODE_DATAGRAM)) => Encryption::Datagram {
+            enc: random_key32(),
+            hmac: random_key32(),
+            random_seq: false,
+        },
+        (true, Some(ENC_MODE_DATAGRAM_RANDOM_SEQ)) => Encryption::Datagram {
+            enc: random_key32(),
+            hmac: random_key32(),
+            random_seq: true,
+        },
+        _ => Encryption::Payload(random_key32()),
     }
 }

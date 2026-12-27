@@ -26,9 +26,8 @@ use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::encoding::random_text;
-use crate::util::ws::{
-    FrameAction, OP_BINARY, OP_CLOSE, OP_TEXT, frame, handshake_response, serve_frames,
-};
+use crate::util::http::write_http_error;
+use crate::util::ws::{FrameAction, OP_BINARY, OP_TEXT, frame, handshake_response, serve_frames};
 
 use super::auth::{local_identity, peer_from_user_id};
 use super::pb::{PbReader, PbWriter, WIRE_LEN, WIRE_VARINT, encode_duration};
@@ -274,14 +273,31 @@ pub fn joined_parties() -> Vec<String> {
         .collect()
 }
 
+/// Maximum bytes retained for cached static or dynamic user presence data.
+const MAX_USER_DATA_BYTES: usize = 4096;
+
+fn cap_utf8(mut s: String, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    s
+}
+
 /// Updates the cached static user presence data for the local player.
 pub fn set_local_static_data(data: String) {
-    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws").user_static_data = data;
+    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws").user_static_data =
+        cap_utf8(data, MAX_USER_DATA_BYTES);
 }
 
 /// Updates the cached dynamic user presence data for the local player.
 pub fn set_local_dynamic_data(data: String) {
-    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws").user_dynamic_data = data;
+    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws").user_dynamic_data =
+        cap_utf8(data, MAX_USER_DATA_BYTES);
 }
 
 /// Returns `(static_data, dynamic_data)` cached for the local player.
@@ -550,11 +566,9 @@ pub fn serve_stream<S: Read + Write>(
     ensure_pump();
 
     let Some(handshake) = handshake_response(req, false) else {
+        write_http_error(&mut stream, "400 Bad Request", r#"{"error":"bad request"}"#);
         return;
     };
-    if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
-        return;
-    }
 
     let conn_id = next_id();
     let (tx, rx) = mpsc::sync_channel::<Out>(OUT_QUEUE_CAP);
@@ -569,8 +583,18 @@ pub fn serve_stream<S: Read + Write>(
         }
     };
     if !registered {
-        let _ = stream.write_all(&frame(OP_CLOSE, &1013u16.to_be_bytes()));
-        let _ = stream.flush();
+        write_http_error(
+            &mut stream,
+            "503 Service Unavailable",
+            r#"{"error":"too many websocket connections"}"#,
+        );
+        return;
+    }
+
+    if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
+        lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
+            .sockets
+            .remove(&conn_id);
         return;
     }
     crate::log!("pros push websocket connected id={conn_id}");
@@ -750,7 +774,7 @@ mod tests {
         let (fin, op, payload, _) =
             crate::util::ws::parse_frame(&sock.written[head_end..]).expect("close");
         assert!(fin);
-        assert_eq!(op, OP_CLOSE);
+        assert_eq!(op, crate::util::ws::OP_CLOSE);
         assert_eq!(payload, 1002u16.to_be_bytes());
     }
 

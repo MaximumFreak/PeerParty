@@ -219,7 +219,8 @@ fn handle_client(path: &str, body: &Json, title_id: &str, now: &str) -> Option<(
             leaderboard(body, title_id, false)
         }
         "/Client/UpdatePlayerStatistics" => {
-            with_saved(|s| {
+            let res = with_saved(|s| {
+                let prev = s.stats.clone();
                 for st in body.get("Statistics").as_arr() {
                     if let (Some(name), Some(value)) =
                         (st.get("StatisticName").as_str(), st.get("Value").as_f64())
@@ -228,9 +229,21 @@ fn handle_client(path: &str, body: &Json, title_id: &str, now: &str) -> Option<(
                         s.stats.insert(name.to_string(), value);
                     }
                 }
-                save(s);
+                if let Err(e) = save(s) {
+                    s.stats = prev;
+                    return Err(e);
+                }
+                Ok(())
             });
-            ok(Json::Obj(vec![]))
+            match res {
+                Ok(()) => ok(Json::Obj(vec![])),
+                Err(_) => error(
+                    503,
+                    "ServiceUnavailable",
+                    1123,
+                    "Couldn't save player statistics.",
+                ),
+            }
         }
         "/Client/GetPlayerStatistics" => {
             let want: Vec<&str> = body
@@ -458,7 +471,13 @@ fn user_data(body: &Json, publisher: bool, now: &str) -> (u16, String) {
 }
 
 fn update_user_data(body: &Json, publisher: bool) -> (u16, String) {
-    let version = with_saved(|s| {
+    let res = with_saved(|s| {
+        let prev_version = s.version;
+        let prev = if publisher {
+            s.publisher.clone()
+        } else {
+            s.user.clone()
+        };
         let m = if publisher {
             &mut s.publisher
         } else {
@@ -484,10 +503,21 @@ fn update_user_data(body: &Json, publisher: bool) -> (u16, String) {
             m.remove(k);
         }
         s.version += 1.0;
-        save(s);
-        s.version
+        if let Err(e) = save(s) {
+            if publisher {
+                s.publisher = prev;
+            } else {
+                s.user = prev;
+            }
+            s.version = prev_version;
+            return Err(e);
+        }
+        Ok(s.version)
     });
-    ok(Json::obj(vec![("DataVersion", Json::Num(version))]))
+    match res {
+        Ok(version) => ok(Json::obj(vec![("DataVersion", Json::Num(version))])),
+        Err(_) => error(503, "ServiceUnavailable", 1123, "Couldn't save user data."),
+    }
 }
 
 /// A leaderboard of this player's own score (other players' scores live on PlayFab).

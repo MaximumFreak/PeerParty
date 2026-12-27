@@ -50,6 +50,8 @@ pub(super) fn create_ticket(body: &Json) -> (u16, String) {
 pub(crate) enum OpenTicketError {
     #[error("no LAN")]
     NoLan,
+    #[error("too many matchmaking tickets")]
+    TooManyTickets,
     #[error("{0}")]
     Lan(String),
 }
@@ -74,6 +76,17 @@ pub(crate) fn open_ticket(
         return Err(OpenTicketError::NoLan);
     };
     net::subscribe(Front::PlayFab);
+    {
+        let _one = crate::sys::lock(&MATCHING);
+        tidy(lan);
+        if crate::playfab::lock_sdk(&STATE, "playfab.api.state")
+            .tickets
+            .len()
+            >= MAX_TICKETS
+        {
+            return Err(OpenTicketError::TooManyTickets);
+        }
+    }
     let give_up = if give_up.is_finite() && give_up > 0.0 {
         give_up
     } else {

@@ -326,7 +326,13 @@ impl Chat {
             .and_then(Value::as_strs)
             .unwrap_or_default();
         if let Some(u) = self.users.get_mut(&conn) {
-            u.friends.extend(friends.iter().cloned());
+            const MAX_FRIENDS: usize = 256;
+            for f in &friends {
+                if u.friends.len() >= MAX_FRIENDS {
+                    break;
+                }
+                u.friends.insert(f.clone());
+            }
         }
         // Friends already online say so at once; offline friends report OFFLINE (0).
         for f in &friends {
@@ -417,6 +423,10 @@ impl Chat {
         };
         ch.active = std::time::Instant::now();
         if let Some(target) = &target_user {
+            const MAX_USER_PROPS: usize = 256;
+            if !ch.user_props.contains_key(target) && ch.user_props.len() >= MAX_USER_PROPS {
+                return -6;
+            }
             let cur = ch.user_props.entry(target.clone()).or_default();
             if let Some(exp) = &expected {
                 let ok = exp

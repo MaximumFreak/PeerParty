@@ -337,7 +337,11 @@ fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
                     _ => data.clone(),
                 };
                 let new_weight = merged.as_ref().map_or(0, Value::weight);
-                if total_bytes.saturating_sub(old_weight) + new_weight <= CACHE_BYTES {
+                if total_bytes
+                    .saturating_sub(old_weight)
+                    .saturating_add(new_weight)
+                    <= CACHE_BYTES
+                {
                     let entry = &mut g.cache[pos];
                     entry.data = merged;
                     entry.weight = new_weight;
@@ -346,7 +350,8 @@ fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
                 }
             } else {
                 let weight = data.as_ref().map_or(0, Value::weight);
-                if g.cache.len() < CACHE_EVENTS && total_bytes + weight <= CACHE_BYTES {
+                if g.cache.len() < CACHE_EVENTS && total_bytes.saturating_add(weight) <= CACHE_BYTES
+                {
                     let slice = param(params, key::CACHE_SLICE_INDEX)
                         .and_then(Value::as_i32)
                         .unwrap_or(g.cache_slice);
@@ -369,7 +374,12 @@ fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
                 .retain(|e| !(e.code == code && e.sender == me && e.group == group));
             let weight = data.as_ref().map_or(0, Value::weight);
             if g.cache.len() < CACHE_EVENTS
-                && g.cache.iter().map(|e| e.weight).sum::<usize>() + weight <= CACHE_BYTES
+                && g.cache
+                    .iter()
+                    .map(|e| e.weight)
+                    .sum::<usize>()
+                    .saturating_add(weight)
+                    <= CACHE_BYTES
             {
                 let slice = param(params, key::CACHE_SLICE_INDEX)
                     .and_then(Value::as_i32)
@@ -448,7 +458,12 @@ fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
             // for who comes later.
             let weight = data.as_ref().map_or(0, Value::weight);
             if g.cache.len() < CACHE_EVENTS
-                && g.cache.iter().map(|e| e.weight).sum::<usize>() + weight <= CACHE_BYTES
+                && g.cache
+                    .iter()
+                    .map(|e| e.weight)
+                    .sum::<usize>()
+                    .saturating_add(weight)
+                    <= CACHE_BYTES
             {
                 let slice = param(params, key::CACHE_SLICE_INDEX)
                     .and_then(Value::as_i32)
