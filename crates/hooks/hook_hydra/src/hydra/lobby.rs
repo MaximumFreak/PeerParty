@@ -337,6 +337,10 @@ pub fn on_lan_lobby_updated(l: &Lobby) {
     if l.namespace != PARTY_NS && l.namespace != MATCH_NS {
         return;
     }
+    let Some(lan) = crate::net::lan() else { return };
+    if !l.members.iter().any(|m| m.id == lan.me()) {
+        return;
+    }
     let Some(match_id) = attr_str(l, "hydra_match_id") else {
         return;
     };

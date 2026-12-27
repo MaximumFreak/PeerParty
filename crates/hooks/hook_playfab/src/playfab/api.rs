@@ -219,7 +219,8 @@ fn handle_client(path: &str, body: &Json, title_id: &str, now: &str) -> Option<(
             leaderboard(body, title_id, false)
         }
         "/Client/UpdatePlayerStatistics" => {
-            let (prev, rev, doc) = with_saved(|s| {
+            let _persist = crate::sys::lock(&state::PERSIST);
+            let (prev, doc) = with_saved(|s| {
                 let prev = s.stats.clone();
                 for st in body.get("Statistics").as_arr() {
                     if let (Some(name), Some(value)) =
@@ -229,18 +230,14 @@ fn handle_client(path: &str, body: &Json, title_id: &str, now: &str) -> Option<(
                         s.stats.insert(name.to_string(), value);
                     }
                 }
-                s.rev = s.rev.saturating_add(1);
-                let rev = s.rev;
                 let doc = serialize_saved(s);
-                (prev, rev, doc)
+                (prev, doc)
             });
-            match persist_saved(rev, doc) {
+            match persist_saved(doc) {
                 Ok(()) => ok(Json::Obj(vec![])),
                 Err(_) => {
                     with_saved(|s| {
-                        if s.rev == rev {
-                            s.stats = prev;
-                        }
+                        s.stats = prev;
                     });
                     error(
                         503,
@@ -477,7 +474,8 @@ fn user_data(body: &Json, publisher: bool, now: &str) -> (u16, String) {
 }
 
 fn update_user_data(body: &Json, publisher: bool) -> (u16, String) {
-    let (prev, prev_version, version, rev, doc) = with_saved(|s| {
+    let _persist = crate::sys::lock(&state::PERSIST);
+    let (prev, prev_version, version, doc) = with_saved(|s| {
         let prev_version = s.version;
         let prev = if publisher {
             s.publisher.clone()
@@ -509,24 +507,20 @@ fn update_user_data(body: &Json, publisher: bool) -> (u16, String) {
             m.remove(k);
         }
         s.version += 1.0;
-        s.rev = s.rev.saturating_add(1);
-        let rev = s.rev;
         let version = s.version;
         let doc = serialize_saved(s);
-        (prev, prev_version, version, rev, doc)
+        (prev, prev_version, version, doc)
     });
-    match persist_saved(rev, doc) {
+    match persist_saved(doc) {
         Ok(()) => ok(Json::obj(vec![("DataVersion", Json::Num(version))])),
         Err(_) => {
             with_saved(|s| {
-                if s.rev == rev {
-                    if publisher {
-                        s.publisher = prev;
-                    } else {
-                        s.user = prev;
-                    }
-                    s.version = prev_version;
+                if publisher {
+                    s.publisher = prev;
+                } else {
+                    s.user = prev;
                 }
+                s.version = prev_version;
             });
             error(503, "ServiceUnavailable", 1123, "Couldn't save user data.")
         }

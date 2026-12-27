@@ -205,6 +205,9 @@ fn tidy(lan: &peerparty_core::Lan) {
             true
         });
         s.matches.retain(|mid, _| active_matches.contains(mid));
+        let state = &mut *s;
+        let matches = &state.matches;
+        state.match_order.retain(|mid| matches.contains_key(mid));
         if s.tickets.len() > MAX_TICKETS {
             let excess = s.tickets.len() - MAX_TICKETS;
             let mut by_age: Vec<(String, Instant)> = s
@@ -218,12 +221,11 @@ fn tidy(lan: &peerparty_core::Lan) {
                 to_destroy.push(id);
             }
         }
-        if s.matches.len() > MAX_MATCHES {
-            let excess = s.matches.len() - MAX_MATCHES;
-            let drop_ids: Vec<String> = s.matches.keys().take(excess).cloned().collect();
-            for id in drop_ids {
-                s.matches.remove(&id);
-            }
+        while s.matches.len() > MAX_MATCHES {
+            let Some(oldest) = s.match_order.pop_front() else {
+                break;
+            };
+            s.matches.remove(&oldest);
         }
         to_destroy
     };
@@ -329,6 +331,9 @@ fn advance(lan: &peerparty_core::Lan, id: &str) -> bool {
                 match s.tickets.get_mut(id) {
                     Some(t) if t.canceled.is_none() && t.matched.is_none() => {
                         t.matched = Some((match_id.clone(), Instant::now()));
+                        if !s.matches.contains_key(&match_id) {
+                            s.match_order.push_back(match_id.clone());
+                        }
                         s.matches.insert(
                             match_id.clone(),
                             members.into_iter().map(|v| (v.entity, v.data)).collect(),

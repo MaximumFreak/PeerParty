@@ -1,6 +1,6 @@
 //! Shared constants, state, persistence, and JSON envelope helpers for the PlayFab web API.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::{Instant, SystemTime};
@@ -76,6 +76,7 @@ pub(super) struct Ticket {
 pub(super) struct State {
     pub(super) tickets: HashMap<String, Ticket>,
     pub(super) matches: HashMap<String, Vec<(String, String)>>,
+    pub(super) match_order: VecDeque<String>,
     pub(super) avatar_url: String,
     pub(super) saved: Saved,
 }
@@ -84,7 +85,6 @@ pub(super) struct State {
 #[derive(Default)]
 pub(super) struct Saved {
     pub(super) loaded: bool,
-    pub(super) rev: u64,
     pub(super) stats: BTreeMap<String, f64>,
     pub(super) user: BTreeMap<String, String>,
     pub(super) publisher: BTreeMap<String, String>,
@@ -183,14 +183,13 @@ pub(super) fn serialize_saved(s: &Saved) -> Option<(PathBuf, String)> {
     Some((p, j.to_string()))
 }
 
-pub(super) fn persist_saved(rev: u64, doc: Option<(PathBuf, String)>) -> std::io::Result<()> {
+/// Writes `doc` to disk. Callers must hold [`PERSIST`] across state mutation,
+/// serialization, persistence, and any rollback so a concurrent writer cannot
+/// commit a failed write or race the rollback.
+pub(super) fn persist_saved(doc: Option<(PathBuf, String)>) -> std::io::Result<()> {
     let Some((p, body)) = doc else {
         return Ok(());
     };
-    let mut last_rev = crate::playfab::lock_sdk(&PERSIST, "playfab.api.persist");
-    if *last_rev >= rev {
-        return Ok(());
-    }
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
@@ -202,11 +201,11 @@ pub(super) fn persist_saved(rev: u64, doc: Option<(PathBuf, String)>) -> std::io
         );
         return Err(e);
     }
-    *last_rev = rev;
     Ok(())
 }
 
-static PERSIST: Mutex<u64> = Mutex::new("playfab.api.persist", 0);
+/// Serializes saved-state mutations with disk persistence (acquired before `STATE`).
+pub(super) static PERSIST: Mutex<()> = Mutex::new("playfab.api.persist", ());
 pub(super) static STATE: LazyLock<Mutex<State>> =
     LazyLock::new(|| Mutex::new("playfab.api.state", Default::default()));
 /// Matchmaking decides one ticket at a time (the LAN search before it runs without it:

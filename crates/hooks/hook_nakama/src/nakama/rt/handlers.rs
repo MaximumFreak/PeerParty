@@ -136,7 +136,9 @@ fn handle_match_envelope(
         if match_id.is_empty() {
             return Some(Some(error_reply(cid, 3, "match_id or token required")));
         }
-        if let Some(lobby) = lan.lobby(match_id) {
+        if let Some(lobby) = lan.lobby(match_id)
+            && lobby.members.iter().any(|m| m.id == lan.me())
+        {
             let mut sockets =
                 lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
             if let Some(s) = sockets.get_mut(&conn_id)
@@ -310,7 +312,9 @@ fn handle_party_envelope(
         if party_id.is_empty() {
             return Some(Some(error_reply(cid, 3, "party_id required")));
         }
-        if let Some(lobby) = lan.lobby(party_id) {
+        if let Some(lobby) = lan.lobby(party_id)
+            && lobby.members.iter().any(|m| m.id == lan.me())
+        {
             let mut sockets =
                 lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
             if let Some(s) = sockets.get_mut(&conn_id)
