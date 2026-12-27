@@ -36,18 +36,29 @@ crate::sys::ffi::ffi_fn! {
 pub(in crate::video::vulkan) fn default_queue_family_from_create_info(
     info: *const u8,
 ) -> Option<u32> {
-    if info.is_null() {
+    if info.is_null()
+        || !crate::sys::win::readable(
+            info as usize,
+            std::mem::size_of::<vkcapture::DeviceCreateInfo>(),
+        )
+    {
         return None;
     }
-    // SAFETY: Caller checked `info` is non-null; Vulkan guarantees a valid `VkDeviceCreateInfo`.
+    // SAFETY: Caller checked `info` is non-null and readable for `DeviceCreateInfo`.
     let given = unsafe { *(info as *const vkcapture::DeviceCreateInfo) };
     if given.queues == 0 || given.queue_count == 0 {
         return None;
     }
     let ptr = given.queues as *const peerparty_vk_proto::vk_ffi::raw::QueueInfo;
     let n = (given.queue_count as usize).min(64);
+    let bytes = n.checked_mul(std::mem::size_of::<
+        peerparty_vk_proto::vk_ffi::raw::QueueInfo,
+    >())?;
+    if !crate::sys::win::readable(given.queues, bytes) {
+        return None;
+    }
     for i in 0..n {
-        // SAFETY: `pQueueCreateInfos` is valid for `queue_count` entries per Vulkan contract.
+        // SAFETY: `given.queues` was just verified readable for `n` `QueueInfo` entries.
         let q = unsafe { *ptr.add(i) };
         if q.flags == 0 && q.count > 0 {
             return Some(q.family);

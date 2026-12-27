@@ -34,7 +34,7 @@ pub mod auto;
 pub mod tls;
 
 use peerparty_core::sync::traced;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
@@ -220,7 +220,24 @@ struct Slot {
 #[derive(Default)]
 struct Calls {
     by_handle: HashMap<usize, Call>,
+    handle_order: VecDeque<usize>,
     slots: HashMap<usize, &'static Slot>,
+}
+
+impl Calls {
+    fn entry_bounded(&mut self, handle: usize) -> &mut Call {
+        if !self.by_handle.contains_key(&handle) {
+            while self.by_handle.len() >= KEEP {
+                if let Some(old) = self.handle_order.pop_front() {
+                    self.by_handle.remove(&old);
+                } else {
+                    break;
+                }
+            }
+            self.handle_order.push_back(handle);
+        }
+        self.by_handle.entry(handle).or_default()
+    }
 }
 
 fn new_calls() -> traced::Mutex<Calls> {
@@ -679,23 +696,20 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
     {
         let mut calls = crate::sys::lock(&STATE.calls);
         let c = &mut *calls;
-        if c.by_handle.len() >= KEEP && !c.by_handle.contains_key(&h) {
-            c.by_handle.clear();
-        }
         match option {
             OPT_URL if value != 0 => {
-                let call = c.by_handle.entry(h).or_default();
+                let call = c.entry_bounded(h);
                 over = call.next();
                 call.url = url.unwrap_or_default();
                 call.harvest = watched;
             }
             OPT_POSTFIELDS | OPT_COPYPOSTFIELDS if value != 0 => {
-                let call = c.by_handle.entry(h).or_default();
+                let call = c.entry_bounded(h);
                 over = call.next();
                 call.base = "POST";
             }
             OPT_CUSTOMREQUEST | OPT_POST | OPT_UPLOAD | OPT_NOBODY | OPT_HTTPGET => {
-                let call = c.by_handle.entry(h).or_default();
+                let call = c.entry_bounded(h);
                 over = call.next();
                 let on = value != 0;
                 match option {

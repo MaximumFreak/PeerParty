@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Writes `bytes` to `path` via a unique sibling temp file, creating parent directories
-/// as needed. Removes the temp file on write failure, renames it into place, and falls
-/// back to copy-and-remove if `rename` fails (e.g. Windows target-lock quirks).
+/// as needed. Removes the temp file on failure and atomically renames it into place
+/// (retrying briefly on transient Windows lock errors) instead of falling back to a
+/// non-atomic copy.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent()
@@ -30,14 +31,22 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let res = std::fs::copy(&tmp, path).map(|_| ());
-            let _ = std::fs::remove_file(&tmp);
-            res
+    for attempt in 0..5 {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let retryable = e.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(e.raw_os_error(), Some(5 | 32));
+                if !retryable || attempt == 4 {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2 * (attempt as u64 + 1)));
+            }
         }
     }
+    let _ = std::fs::remove_file(&tmp);
+    Err(std::io::Error::other("atomic rename retry loop exited"))
 }
 
 /// `%LOCALAPPDATA%\peerparty`, PeerParty's folder for the player's data, or the folder

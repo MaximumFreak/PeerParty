@@ -261,7 +261,10 @@ pub fn serve_frames<S, Out, W, M>(
                         }
                     }
                 }
-                _ => {}
+                _ => {
+                    send_close(stream, Some(1002));
+                    return;
+                }
             }
         }
 
