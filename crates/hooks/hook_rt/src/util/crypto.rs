@@ -236,7 +236,8 @@ impl Aes {
 
     /// AES-GCM with a 96-bit nonce: the ciphertext followed by the 16-byte tag.
     pub fn gcm_seal(&self, nonce: &[u8; 12], aad: &[u8], data: &[u8]) -> Vec<u8> {
-        let mut out = data.to_vec();
+        let mut out = Vec::with_capacity(data.len() + 16);
+        out.extend_from_slice(data);
         self.gcm_ctr(nonce, &mut out);
         let tag = self.gcm_tag(nonce, aad, &out);
         out.extend_from_slice(&tag);
@@ -934,5 +935,17 @@ mod tests {
             format!("{}.{}", parts[0], parts[1]).as_bytes(),
         ));
         assert_eq!(parts[2], expected_sig);
+    }
+
+    #[test]
+    fn gcm_seal_empty_and_256b_round_trip() {
+        let aes = Aes::new(&[0x3Cu8; 32]);
+        let iv = [0x11u8; 12];
+        let aad = b"hdr";
+        for pt in [Vec::new(), (0u8..=255).collect::<Vec<u8>>()] {
+            let sealed = aes.gcm_seal(&iv, aad, &pt);
+            assert_eq!(sealed.len(), pt.len() + 16);
+            assert_eq!(aes.gcm_open(&iv, aad, &sealed), Some(pt));
+        }
     }
 }
