@@ -15,10 +15,28 @@ from .common import (
     linux_doc_crates,
 )
 
+_TYPOS_PATHS = (
+    ".github/",
+    ".githooks/",
+    "crates/",
+    "docs/",
+    "fuzz/",
+    "tests/",
+    "tools/",
+    "README.md",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "LEGAL.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+)
 _TYPOS_RE = re.compile(
-    r"^(?:\.github/|\.githooks/|crates/|docs/|fuzz/|tests/|tools/|"
-    r"README\.md$|AGENTS\.md$|CONTRIBUTING\.md$|LEGAL\.md$|SECURITY\.md$|CHANGELOG\.md$|"
-    r"(?:\.|_)?typos\.toml$)"
+    r"^(?:"
+    + "|".join(
+        re.escape(p) if p.endswith("/") else f"{re.escape(p)}$"
+        for p in _TYPOS_PATHS
+    )
+    + r"|(?:\.|_)?typos\.toml$)"
 )
 
 
@@ -323,25 +341,7 @@ def build_plan(
                 available=has_typos,
                 strict=strict,
                 tool_steps=[
-                    Step(
-                        "typos",
-                        (
-                            "typos",
-                            ".github/",
-                            ".githooks/",
-                            "crates/",
-                            "docs/",
-                            "fuzz/",
-                            "tests/",
-                            "tools/",
-                            "README.md",
-                            "AGENTS.md",
-                            "CONTRIBUTING.md",
-                            "LEGAL.md",
-                            "SECURITY.md",
-                            "CHANGELOG.md",
-                        ),
-                    )
+                    Step("typos", ("typos", *_TYPOS_PATHS))
                 ],
             )
 

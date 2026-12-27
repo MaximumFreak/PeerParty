@@ -995,6 +995,23 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             ],
         )
 
+        with mock.patch.object(
+            wg,
+            "SANITIZER_COV_APP_PREFIXES",
+            (*wg.SANITIZER_COV_APP_PREFIXES, "crates/app/ghost/"),
+        ):
+            # Import the module where sanitizer_cov_app_pkgs reads the constant.
+            import workspace_graph.ci_plan as ci_plan
+
+            with mock.patch.object(
+                ci_plan,
+                "SANITIZER_COV_APP_PREFIXES",
+                (*ci_plan.SANITIZER_COV_APP_PREFIXES, "crates/app/ghost/"),
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    wg.sanitizer_cov_app_pkgs(self.graph)
+                self.assertIn("crates/app/ghost", str(ctx.exception))
+
         plan_wg = wg.compute_sanitizer_plan(
             self.graph,
             event_name="pull_request",

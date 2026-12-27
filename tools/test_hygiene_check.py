@@ -86,6 +86,84 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertIn("1.100.0", errs[0])
             self.assertIn("1.101.0", errs[0])
 
+    def test_ci_image_tag_checks_actions_rust_version_nextest_and_appimagetool(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            (root / "Cargo.toml").write_text(
+                '[workspace.package]\nrust-version = "1.101.0"\n', encoding="utf-8"
+            )
+            fuzz_dir = root / "fuzz"
+            fuzz_dir.mkdir()
+            (fuzz_dir / "Cargo.toml").write_text(
+                '[package]\nrust-version = "1.101.0"\n', encoding="utf-8"
+            )
+            ci_dir = root / ".github" / "ci"
+            ci_dir.mkdir(parents=True)
+            sha_ok = "a" * 64
+            (ci_dir / "Dockerfile.linux").write_text(
+                "FROM ubuntu:22.04\n"
+                "ARG RUST_CHANNEL=1.101.0\n"
+                'NEXTEST_VERSION="0.9.154"\n'
+                'APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"\n'
+                f'APPIMAGETOOL_SHA256="{sha_ok}"\n',
+                encoding="utf-8",
+            )
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "key: tool-cargo-nextest-0.9.154-Linux-X64\n"
+                "tool: nextest@0.9.154\n",
+                encoding="utf-8",
+            )
+            (wf / "release.yml").write_text(
+                "tool: nextest@0.9.154\n",
+                encoding="utf-8",
+            )
+            act_dir = root / ".github" / "actions" / "package-appimage"
+            act_dir.mkdir(parents=True)
+            (act_dir / "action.yml").write_text(
+                "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0\n"
+                f"key: appimagetool-1.9.1-{sha_ok}\n"
+                'APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"\n'
+                f'APPIMAGETOOL_SHA256="{sha_ok}"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            # Introduce drift across every new check.
+            sha_bad = "b" * 64
+            (root / "Cargo.toml").write_text(
+                '[workspace.package]\nrust-version = "1.100.0"\n', encoding="utf-8"
+            )
+            (fuzz_dir / "Cargo.toml").write_text(
+                '[package]\nrust-version = "1.99.0"\n', encoding="utf-8"
+            )
+            (wf / "ci.yml").write_text(
+                "key: tool-cargo-nextest-0.9.153-Linux-X64\n"
+                "tool: nextest@0.9.153\n",
+                encoding="utf-8",
+            )
+            (wf / "release.yml").write_text(
+                "tool: nextest@0.9.152\n",
+                encoding="utf-8",
+            )
+            (act_dir / "action.yml").write_text(
+                "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0\n"
+                f"key: appimagetool-1.9.0-{sha_bad}\n"
+                'APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage"\n'
+                f'APPIMAGETOOL_SHA256="{sha_bad}"\n',
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(any("package-appimage/action.yml:1" in e and "1.100.0" in e for e in errs), errs)
+            self.assertTrue(any("Cargo.toml" in e and "rust-version" in e and "1.100.0" in e for e in errs), errs)
+            self.assertTrue(any("fuzz/Cargo.toml" in e and "rust-version" in e and "1.99.0" in e for e in errs), errs)
+            self.assertTrue(any("ci.yml" in e and "cargo-nextest 0.9.153" in e for e in errs), errs)
+            self.assertTrue(any("release.yml" in e and "cargo-nextest 0.9.152" in e for e in errs), errs)
+            self.assertTrue(any("appimagetool version 1.9.0" in e for e in errs), errs)
+            self.assertTrue(any(f"appimagetool SHA-256 {sha_bad}" in e for e in errs), errs)
+
     def test_regex_rules(self) -> None:
         self.assertIsNotNone(hc.BRITTLE_UNWRAP_RE.search("map.get(&k).unwrap()"))
         self.assertIsNone(hc.BRITTLE_UNWRAP_RE.search("ONCE.get().unwrap()"))
@@ -1074,6 +1152,8 @@ class HygieneCheckTests(unittest.TestCase):
                 mock.patch("workspace_graph.LINUX_ONLY_MEMBERS", frozenset()),
                 mock.patch("workspace_graph.LINUX_HOOK_TEST_MEMBERS", frozenset({"hook_demo"})),
                 mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml",)),
+                mock.patch("workspace_graph.SANITIZER_COV_APP_PREFIXES", ("crates/app/app/",)),
+                mock.patch("workspace_graph.SANITIZER_CORE_MAP", (("crates/core/base", "peerparty_base"),)),
             ):
                 self.assertEqual(hc.check_workspace_parity(root, members), [])
 
@@ -1082,6 +1162,18 @@ class HygieneCheckTests(unittest.TestCase):
                 mock.patch("workspace_graph.LINUX_ONLY_MEMBERS", frozenset({"app", "ghost_linux"})),
                 mock.patch("workspace_graph.LINUX_HOOK_TEST_MEMBERS", frozenset({"hook_demo", "hook_ghost", "base"})),
                 mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml", "Cargo.lock")),
+                mock.patch(
+                    "workspace_graph.SANITIZER_COV_APP_PREFIXES",
+                    ("crates/app/app/", "crates/app/ghost/", "crates/core/base/"),
+                ),
+                mock.patch(
+                    "workspace_graph.SANITIZER_CORE_MAP",
+                    (
+                        ("crates/core/base", "peerparty_base"),
+                        ("crates/core/ghost", "peerparty_ghost"),
+                        ("crates/app/app", "peerparty"),
+                    ),
+                ),
             ):
                 errs = hc.check_workspace_parity(root, members)
                 self.assertTrue(any("stale APP_MEMBERS" in e and "ghost_app" in e for e in errs), errs)
@@ -1089,6 +1181,22 @@ class HygieneCheckTests(unittest.TestCase):
                 self.assertTrue(any("overlap" in e and "app" in e for e in errs), errs)
                 self.assertTrue(
                     any("LINUX_HOOK_TEST_MEMBERS" in e and "hook_ghost" in e and "base" in e for e in errs),
+                    errs,
+                )
+                self.assertTrue(
+                    any("stale SANITIZER_COV_APP_PREFIXES" in e and "crates/app/ghost" in e for e in errs),
+                    errs,
+                )
+                self.assertTrue(
+                    any("SANITIZER_COV_APP_PREFIXES entries not in APP_MEMBERS" in e and "crates/core/base" in e for e in errs),
+                    errs,
+                )
+                self.assertTrue(
+                    any("stale SANITIZER_CORE_MAP" in e and "crates/core/ghost" in e for e in errs),
+                    errs,
+                )
+                self.assertTrue(
+                    any("SANITIZER_CORE_MAP entries outside TIER0_MEMBERS + core" in e and "crates/app/app" in e for e in errs),
                     errs,
                 )
                 self.assertTrue(any("ROOT_WATCH_FILES" in e and "Cargo.lock" in e for e in errs), errs)

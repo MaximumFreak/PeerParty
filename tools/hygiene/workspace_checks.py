@@ -384,8 +384,20 @@ def check_empty_src_dirs(root: pathlib.Path, members: list[str]) -> list[str]:
     return empties
 
 
+_NEXTEST_DOCKERFILE_RE = re.compile(r'NEXTEST_VERSION\s*=\s*"([^"]+)"')
+_NEXTEST_INSTALL_RE = re.compile(r"nextest@([0-9]+\.[0-9]+\.[0-9]+[^\s\"']*)")
+_NEXTEST_CACHE_KEY_RE = re.compile(r"tool-cargo-nextest-([0-9]+\.[0-9]+\.[0-9]+[^-\s\"']*)")
+_APPIMAGETOOL_URL_RE = re.compile(
+    r"appimagetool/releases/download/([^/\s\"']+)/appimagetool"
+)
+_APPIMAGETOOL_SHA_RE = re.compile(r'APPIMAGETOOL_SHA256="([0-9a-fA-F]{64})"')
+_APPIMAGETOOL_CACHE_KEY_RE = re.compile(
+    r"key:\s*appimagetool-([^-\s]+)-([0-9a-fA-F]{64})"
+)
+
+
 def check_ci_image_tags(root: pathlib.Path) -> list[str]:
-    """Verify hardcoded peerparty-ci-linux:<tag> references match rust-toolchain.toml."""
+    """Verify CI image tags, rust-version, cargo-nextest, and appimagetool parity."""
     toolchain = root / "rust-toolchain.toml"
     if not toolchain.is_file():
         return ["Missing rust-toolchain.toml"]
@@ -395,23 +407,30 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
         return ["rust-toolchain.toml: missing [toolchain].channel"]
 
     errors: list[str] = []
+    scan_files: list[pathlib.Path] = []
     workflows_dir = root / ".github" / "workflows"
     if workflows_dir.is_dir():
-        for wf in sorted(workflows_dir.glob("*.yml")):
-            rel = wf.relative_to(root).as_posix()
-            for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
-                for m in CI_IMAGE_TAG_RE.finditer(line):
-                    tag = m.group(1)
-                    if tag == "latest" or "${{" in tag:
-                        continue
-                    if tag != channel:
-                        errors.append(
-                            f"{rel}:{ln} pins peerparty-ci-linux:{tag}, expected {channel} (from rust-toolchain.toml)"
-                        )
+        scan_files.extend(sorted(workflows_dir.glob("*.yml")))
+    actions_dir = root / ".github" / "actions"
+    if actions_dir.is_dir():
+        scan_files.extend(sorted(actions_dir.glob("*/action.yml")))
+
+    for wf in scan_files:
+        rel = wf.relative_to(root).as_posix()
+        for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+            for m in CI_IMAGE_TAG_RE.finditer(line):
+                tag = m.group(1)
+                if tag == "latest" or "${{" in tag:
+                    continue
+                if tag != channel:
+                    errors.append(
+                        f"{rel}:{ln} pins peerparty-ci-linux:{tag}, expected {channel} (from rust-toolchain.toml)"
+                    )
 
     dockerfile = root / ".github" / "ci" / "Dockerfile.linux"
-    if dockerfile.is_file():
-        for ln, line in enumerate(dockerfile.read_text(encoding="utf-8").splitlines(), 1):
+    df_text = dockerfile.read_text(encoding="utf-8") if dockerfile.is_file() else ""
+    if df_text:
+        for ln, line in enumerate(df_text.splitlines(), 1):
             m = re.match(r"^\s*ARG\s+RUST_CHANNEL\s*=\s*([^\s#]+)", line)
             if m:
                 ver = m.group(1).strip("\"'")
@@ -420,6 +439,88 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
                         f".github/ci/Dockerfile.linux:{ln} sets ARG RUST_CHANNEL={ver}, "
                         f"expected {channel} (from rust-toolchain.toml)"
                     )
+
+    # Validate rust-version in Cargo.toml and fuzz/Cargo.toml against rust-toolchain.toml.
+    for rel, section in (
+        ("Cargo.toml", ("workspace", "package")),
+        ("fuzz/Cargo.toml", ("package",)),
+    ):
+        manifest = root / rel
+        if not manifest.is_file():
+            continue
+        mdata = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        tbl: object = mdata
+        for key in section:
+            tbl = tbl.get(key) if isinstance(tbl, dict) else None
+        rust_ver = tbl.get("rust-version") if isinstance(tbl, dict) else None
+        if rust_ver and rust_ver != channel:
+            errors.append(
+                f"{rel} sets rust-version = {rust_ver!r}, expected {channel!r} (from rust-toolchain.toml)"
+            )
+
+    # Validate cargo-nextest version parity across Dockerfile.linux, ci.yml, and release.yml.
+    nextest_hits: list[tuple[str, int, str]] = []
+    nextest_expected: str | None = None
+    if df_text:
+        for ln, line in enumerate(df_text.splitlines(), 1):
+            m = _NEXTEST_DOCKERFILE_RE.search(line)
+            if m:
+                ver = m.group(1)
+                nextest_hits.append((".github/ci/Dockerfile.linux", ln, ver))
+                if nextest_expected is None:
+                    nextest_expected = ver
+    for rel in (".github/workflows/ci.yml", ".github/workflows/release.yml"):
+        wf_path = root / rel
+        if not wf_path.is_file():
+            continue
+        for ln, line in enumerate(wf_path.read_text(encoding="utf-8").splitlines(), 1):
+            for pat in (_NEXTEST_INSTALL_RE, _NEXTEST_CACHE_KEY_RE):
+                for m in pat.finditer(line):
+                    nextest_hits.append((rel, ln, m.group(1)))
+    if nextest_hits:
+        if nextest_expected is None:
+            nextest_expected = nextest_hits[0][2]
+        for rel, ln, ver in nextest_hits:
+            if ver != nextest_expected:
+                errors.append(
+                    f"{rel}:{ln} pins cargo-nextest {ver}, expected {nextest_expected}"
+                )
+
+    # Validate appimagetool version and SHA-256 parity between Dockerfile.linux and package-appimage/action.yml.
+    appimg_action = root / ".github" / "actions" / "package-appimage" / "action.yml"
+    appimg_ver_hits: list[tuple[str, int, str]] = []
+    appimg_sha_hits: list[tuple[str, int, str]] = []
+    appimg_sources: list[tuple[str, str]] = []
+    if df_text:
+        appimg_sources.append((".github/ci/Dockerfile.linux", df_text))
+    if appimg_action.is_file():
+        appimg_sources.append(
+            (".github/actions/package-appimage/action.yml", appimg_action.read_text(encoding="utf-8"))
+        )
+    for rel, text in appimg_sources:
+        for ln, line in enumerate(text.splitlines(), 1):
+            for m in _APPIMAGETOOL_URL_RE.finditer(line):
+                appimg_ver_hits.append((rel, ln, m.group(1)))
+            for m in _APPIMAGETOOL_SHA_RE.finditer(line):
+                appimg_sha_hits.append((rel, ln, m.group(1).lower()))
+            for m in _APPIMAGETOOL_CACHE_KEY_RE.finditer(line):
+                appimg_ver_hits.append((rel, ln, m.group(1)))
+                appimg_sha_hits.append((rel, ln, m.group(2).lower()))
+    if appimg_ver_hits:
+        expected_ver = appimg_ver_hits[0][2]
+        for rel, ln, ver in appimg_ver_hits:
+            if ver != expected_ver:
+                errors.append(
+                    f"{rel}:{ln} pins appimagetool version {ver}, expected {expected_ver}"
+                )
+    if appimg_sha_hits:
+        expected_sha = appimg_sha_hits[0][2]
+        for rel, ln, sha in appimg_sha_hits:
+            if sha != expected_sha:
+                errors.append(
+                    f"{rel}:{ln} pins appimagetool SHA-256 {sha}, expected {expected_sha}"
+                )
+
     return errors
 
 
@@ -658,6 +759,47 @@ def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
         errors.append(
             "tools/workspace_graph.py: stale or non-hook LINUX_HOOK_TEST_MEMBERS entries "
             f"not matching hook members in Cargo.toml: {', '.join(stale_linux_hook)}"
+        )
+
+    member_paths = set(members)
+    stale_san_cov: list[str] = []
+    non_app_san_cov: list[str] = []
+    for prefix in wg.SANITIZER_COV_APP_PREFIXES:
+        rel = prefix.rstrip("/")
+        leaf = rel.rsplit("/", 1)[-1]
+        if rel not in member_paths:
+            stale_san_cov.append(rel)
+        elif leaf not in wg.APP_MEMBERS:
+            non_app_san_cov.append(rel)
+    if stale_san_cov:
+        errors.append(
+            "tools/workspace_graph/ci_plan.py: stale SANITIZER_COV_APP_PREFIXES entries "
+            f"not in Cargo.toml: {', '.join(sorted(stale_san_cov))}"
+        )
+    if non_app_san_cov:
+        errors.append(
+            "tools/workspace_graph/ci_plan.py: SANITIZER_COV_APP_PREFIXES entries "
+            f"not in APP_MEMBERS: {', '.join(sorted(non_app_san_cov))}"
+        )
+
+    expected_san_core_leaves = set(wg.TIER0_MEMBERS) | {"core"}
+    stale_san_core: list[str] = []
+    unexpected_san_core: list[str] = []
+    for rel, _pkg in wg.SANITIZER_CORE_MAP:
+        leaf = rel.rsplit("/", 1)[-1]
+        if rel not in member_paths:
+            stale_san_core.append(rel)
+        elif leaf not in expected_san_core_leaves:
+            unexpected_san_core.append(rel)
+    if stale_san_core:
+        errors.append(
+            "tools/workspace_graph/ci_plan.py: stale SANITIZER_CORE_MAP entries "
+            f"not in Cargo.toml: {', '.join(sorted(stale_san_core))}"
+        )
+    if unexpected_san_core:
+        errors.append(
+            "tools/workspace_graph/ci_plan.py: SANITIZER_CORE_MAP entries "
+            f"outside TIER0_MEMBERS + core: {', '.join(sorted(unexpected_san_core))}"
         )
 
     ws_rs_path = root / "crates" / "app" / "app" / "build_support" / "workspace.rs"
