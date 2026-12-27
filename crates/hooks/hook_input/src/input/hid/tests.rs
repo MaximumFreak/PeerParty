@@ -1,5 +1,6 @@
 //! Unit tests for `hid`.
 
+use super::io::ex_take;
 use super::*;
 
 /// Files aren't devices, and aren't remembered: a game reading thousands of files
@@ -74,6 +75,7 @@ fn a_held_device_reads_its_kept_report() {
 /// and forgetting a failed read removes its entry so its stale callback never fires.
 #[test]
 fn ex_pending_keeps_all_inflight_and_forgets_on_failure() {
+    let _turn = crate::overlay::test_turn();
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     unsafe extern "system" fn count_done(_err: u32, _n: u32, _ol: *mut Overlapped) {
         CALLS.fetch_add(1, Ordering::Relaxed);
@@ -112,6 +114,38 @@ fn ex_pending_keeps_all_inflight_and_forgets_on_failure() {
         let ptr = ol as *const Overlapped as usize;
         p.iter().any(|(o, _, _, _)| *o == ptr)
     }));
+}
+
+#[test]
+fn ex_take_preserves_fifo_eviction_order() {
+    let _turn = crate::overlay::test_turn();
+    unsafe extern "system" fn noop(_err: u32, _bytes: u32, _ol: *mut Overlapped) {}
+
+    STATE.ex_pending.lock().clear();
+    // SAFETY: `Overlapped` is a plain-old-data Win32 struct valid when zeroed.
+    let mut ols: Vec<Overlapped> = (0..66).map(|_| unsafe { std::mem::zeroed() }).collect();
+    for (i, ol) in ols[..64].iter_mut().enumerate() {
+        ex_track(ol, 0x2000 + i, std::ptr::null_mut(), noop);
+    }
+
+    // Remove an entry near the front; `remove` must keep the newest entry (slot 63) at the back
+    // so subsequent evictions drop slot 1 (oldest remaining), not slot 63.
+    assert!(ex_take(&mut ols[0]).is_some());
+    ex_track(&mut ols[64], 0x2040, std::ptr::null_mut(), noop);
+    // Queue is full again (1..=64). Tracking slot 65 must evict slot 1, leaving slot 63 and 64.
+    ex_track(&mut ols[65], 0x2041, std::ptr::null_mut(), noop);
+
+    assert!(
+        ex_take(&mut ols[1]).is_none(),
+        "oldest entry should be evicted"
+    );
+    assert!(
+        ex_take(&mut ols[63]).is_some(),
+        "newest pre-take entry must not be evicted"
+    );
+    assert!(ex_take(&mut ols[64]).is_some());
+    assert!(ex_take(&mut ols[65]).is_some());
+    STATE.ex_pending.lock().clear();
 }
 
 /// Closing the overlay clears overlay-held overlapped reads while keeping in-flight

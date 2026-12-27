@@ -279,7 +279,7 @@ pub(super) fn ex_take(ol: *mut Overlapped) -> Option<(usize, usize, usize, usize
     let mut p = lock_state(&STATE.ex_pending, "input.hid.ex_pending");
     p.iter()
         .position(|(o, _, _, _)| *o == ol as usize)
-        .and_then(|i| p.swap_remove_back(i))
+        .and_then(|i| p.remove(i))
 }
 
 crate::sys::ffi::ffi_fn! {
