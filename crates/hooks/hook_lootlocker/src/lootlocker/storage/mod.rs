@@ -78,6 +78,7 @@ struct ProgressionEntry {
 #[derive(Default)]
 struct StoreState {
     loaded_for: Option<String>,
+    rev: u64,
     kv: HashMap<String, KvEntry>,
     next_file_id: u64,
     files: BTreeMap<u64, PlayerFileEntry>,
@@ -88,6 +89,11 @@ struct StoreState {
 fn state() -> &'static Mutex<StoreState> {
     static STATE: OnceLock<Mutex<StoreState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("lootlocker.storage", StoreState::default()))
+}
+
+fn persist_lock() -> &'static Mutex<HashMap<String, u64>> {
+    static LOCK: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new("lootlocker.storage.persist", HashMap::new()))
 }
 
 fn store_path_in(dir: &Path, player_ulid: &str) -> PathBuf {
@@ -288,11 +294,21 @@ fn load_from_dir(st: &mut StoreState, dir: &Path, player_ulid: &str) {
     }
 }
 
-fn persist_doc_opt(player_ulid: &str, doc: &str) -> Result<(), u16> {
+fn persist_doc_rev(player_ulid: &str, rev: u64, doc: &str) -> Result<(), u16> {
     let Some(dir) = config::store_dir() else {
         return Ok(());
     };
-    persist_doc(&dir, player_ulid, doc)
+    let mut revs = lock_ordered(
+        persist_lock(),
+        LockLevel::SdkState,
+        "lootlocker.storage.persist",
+    );
+    if revs.get(player_ulid).copied().unwrap_or(0) >= rev {
+        return Ok(());
+    }
+    persist_doc(&dir, player_ulid, doc)?;
+    revs.insert(player_ulid.to_string(), rev);
+    Ok(())
 }
 
 fn serialize_store(st: &StoreState) -> String {
@@ -539,13 +555,17 @@ pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, 
                 return (400, error_json("missing key query parameter"));
             };
             let prev = st.kv.remove(&key);
+            st.rev = st.rev.saturating_add(1);
+            let rev = st.rev;
             let doc = serialize_store(&st);
             let resp = kv_payload_json(&st, None);
             drop(st);
-            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
                 if let Some(old) = prev {
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                    st.kv.insert(key, old);
+                    if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
+                        st.kv.insert(key, old);
+                    }
                 }
                 return (code, error_json("failed to persist player storage"));
             }
