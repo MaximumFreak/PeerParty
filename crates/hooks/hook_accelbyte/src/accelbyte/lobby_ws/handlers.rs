@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use peerparty_core::{Attr, Lobby, Member, Permission, Value};
@@ -296,10 +297,27 @@ fn handle_chat_or_signal(
     }
 }
 
-fn party_info_fields(resp_type: &str, id: &str, l: &Lobby) -> String {
+pub(super) fn join_bracketed_members(members: &[Member]) -> String {
+    if members.is_empty() {
+        return String::from("[]");
+    }
+    let mut out = String::with_capacity(1 + 33 * members.len());
+    out.push('[');
+    for (i, m) in members.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        for &b in &m.id.0 {
+            let _ = write!(out, "{b:02x}");
+        }
+    }
+    out.push(']');
+    out
+}
+
+pub(super) fn party_info_fields(resp_type: &str, id: &str, l: &Lobby) -> String {
     let leader = peer_user_id(l.owner);
-    let members: Vec<String> = l.members.iter().map(|m| peer_user_id(m.id)).collect();
-    let m_str = format!("[{}]", members.join(","));
+    let m_str = join_bracketed_members(&l.members);
     encode_lobby_message(&[
         ("type", resp_type),
         ("id", id),
