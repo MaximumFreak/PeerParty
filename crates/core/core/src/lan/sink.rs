@@ -313,7 +313,7 @@ impl Inner {
                             std::ops::Bound::Unbounded,
                         ))
                         .fold((0usize, 0usize), |(l, b), (_, (_, m))| {
-                            (l + 1, b + weight(m))
+                            (l.saturating_add(1), b.saturating_add(weight(m)))
                         });
                     while rem_len > MOVE_HOLD_MAX || rem_bytes > MOVE_HOLD_BYTES {
                         p.link.give_up_gap();
