@@ -192,12 +192,22 @@ struct Server {
     tls: HashMap<SocketAddr, dtls::Session>,
     /// The secret DTLS cookies are made with (made on first use).
     cookie_secret: Vec<u8>,
+    /// Earliest expiry deadline across `tls`, `bound`, `hosts`, and `keys` (`None` when empty).
+    next_expire: Option<Instant>,
 }
 
 impl Server {
+    fn note_expire(&mut self, deadline: Instant) {
+        self.next_expire = Some(match self.next_expire {
+            Some(cur) => cur.min(deadline),
+            None => deadline,
+        });
+    }
+
     pub fn add_host(&mut self, id: AllocId, max: u16, key: Vec<u8>, now: Instant) {
         self.hosts.insert(id, max);
         self.keys.insert(id, (key, now));
+        self.note_expire(now + UNBOUND_KEY_LIFE);
     }
 
     /// A joiner's allocation on this relay. False when the relay holds too many.
@@ -206,6 +216,7 @@ impl Server {
             return false;
         }
         self.keys.insert(id, (key, now));
+        self.note_expire(now + UNBOUND_KEY_LIFE);
         true
     }
 
@@ -217,6 +228,9 @@ impl Server {
     /// allocations dropped (their join codes go too): one is kept while it is bound, and
     /// for `UNBOUND_KEY_LIFE` after it was made.
     pub fn expire(&mut self, now: Instant) -> Vec<AllocId> {
+        if self.next_expire.is_none_or(|t| now < t) {
+            return Vec::new();
+        }
         self.tls
             .retain(|_, s| now.duration_since(s.last_seen) < IDLE);
         let before = self.bound.len();
@@ -259,6 +273,23 @@ impl Server {
             self.links
                 .retain(|c, h| bound.contains_key(c) && hosts.contains_key(h));
         }
+        let mut next: Option<Instant> = None;
+        let mut note = |deadline: Instant| {
+            next = Some(match next {
+                Some(cur) => cur.min(deadline),
+                None => deadline,
+            });
+        };
+        for s in self.tls.values() {
+            note(s.last_seen + IDLE);
+        }
+        for (_, at, _) in self.bound.values() {
+            note(*at + IDLE);
+        }
+        for (_, made) in self.keys.values() {
+            note(*made + UNBOUND_KEY_LIFE);
+        }
+        self.next_expire = next;
         hosts_gone
     }
 
@@ -267,6 +298,7 @@ impl Server {
         match self.bound.get_mut(id) {
             Some(b) if b.0 == from => {
                 b.1 = now;
+                self.note_expire(now + IDLE);
                 true
             }
             _ => false,
@@ -352,6 +384,8 @@ impl Server {
             if r.closed {
                 self.tls.remove(&from);
                 self.unbind_addr(from);
+            } else {
+                self.note_expire(now + IDLE);
             }
             out.extend(r.send.into_iter().map(|p| (from, p)));
             r.data
@@ -447,6 +481,7 @@ impl Server {
                         }
                     }
                 }
+                self.note_expire(now + IDLE);
                 vec![(from, header(BIND_RECEIVED).to_vec())]
             }
             PING => {

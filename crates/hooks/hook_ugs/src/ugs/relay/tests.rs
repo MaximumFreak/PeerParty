@@ -533,3 +533,101 @@ fn relay_port_is_not_held_as_own_for_internet_forwarding() {
         "UGS Relay UDP port must stay reachable by Forwarder for remote internet peers"
     );
 }
+
+#[test]
+fn expire_gate_tracks_all_four_maps_exact_boundary_and_partial_sweeps() {
+    let t0 = Instant::now();
+
+    // 1. Empty relay fast-path.
+    let mut s = Server::default();
+    assert_eq!(s.next_expire, None);
+    assert!(s.expire(t0 + Duration::from_secs(999)).is_empty());
+    assert_eq!(s.next_expire, None);
+
+    // 2. Host + client keys arm UNBOUND_KEY_LIFE.
+    let h1 = [1u8; 16];
+    let c1 = [2u8; 16];
+    s.add_host(h1, 2, key(&h1), t0);
+    assert_eq!(s.next_expire, Some(t0 + UNBOUND_KEY_LIFE));
+    assert!(s.add_client(c1, key(&c1), t0 + Duration::from_secs(10)));
+    assert_eq!(s.next_expire, Some(t0 + UNBOUND_KEY_LIFE));
+
+    // Before deadline: fast-path skips sweep and keeps both entries.
+    assert!(
+        s.expire(t0 + UNBOUND_KEY_LIFE - Duration::from_millis(1))
+            .is_empty()
+    );
+    assert!(s.hosts.contains_key(&h1));
+    assert!(s.keys.contains_key(&c1));
+
+    // 3. BIND tightens next_expire to IDLE, PING refreshes last_seen.
+    let t_bind = t0 + Duration::from_secs(20);
+    let _ = s.handle(addr(1001), &bind(&c1, false), t_bind);
+    assert_eq!(s.next_expire, Some(t_bind + IDLE));
+    let t_ping = t_bind + Duration::from_secs(50);
+    let _ = s.handle(addr(1001), &ping(&c1), t_ping);
+    // Earlier deadline remains until sweep recomputes the true minimum.
+    assert_eq!(s.next_expire, Some(t_bind + IDLE));
+    assert!(s.expire(t_bind + IDLE).is_empty());
+    assert!(s.bound.contains_key(&c1));
+    assert_eq!(s.next_expire, Some(t_ping + IDLE));
+
+    // 4. DTLS session entry inserted in `tls` expires cleanly at its exact deadline.
+    let t_tls = t_ping + Duration::from_secs(10);
+    let tls_addr = addr(2002);
+    s.tls.insert(tls_addr, dtls::Session::new(t_tls));
+    s.note_expire(t_tls + IDLE);
+    assert_eq!(s.next_expire, Some(t_ping + IDLE));
+
+    // Partial sweep at exact boundary `t_ping + IDLE`: drops `c1` bound+key, keeps `tls` & `h1`.
+    assert!(s.expire(t_ping + IDLE).is_empty());
+    assert!(!s.bound.contains_key(&c1));
+    assert!(!s.keys.contains_key(&c1));
+    assert!(s.tls.contains_key(&tls_addr));
+    assert!(s.hosts.contains_key(&h1));
+    assert_eq!(s.next_expire, Some(t_tls + IDLE));
+
+    // Partial sweep at exact boundary `t_tls + IDLE`: drops `tls`, keeps `h1`.
+    assert!(s.expire(t_tls + IDLE).is_empty());
+    assert!(!s.tls.contains_key(&tls_addr));
+    assert!(s.hosts.contains_key(&h1));
+    assert_eq!(s.next_expire, Some(t0 + UNBOUND_KEY_LIFE));
+
+    // Final sweep at exact boundary `t0 + UNBOUND_KEY_LIFE`: drops `h1`, resets next_expire to None.
+    assert_eq!(s.expire(t0 + UNBOUND_KEY_LIFE), vec![h1]);
+    assert!(s.hosts.is_empty());
+    assert!(s.keys.is_empty());
+    assert!(s.bound.is_empty());
+    assert!(s.tls.is_empty());
+    assert_eq!(s.next_expire, None);
+}
+
+#[test]
+fn expire_gate_arms_on_dtls_datagram_touch_and_drops_unbound_client_key() {
+    let t0 = Instant::now();
+    let mut s = Server::default();
+    let c = [9u8; 16];
+    assert!(s.add_client(c, key(&c), t0));
+    assert_eq!(s.next_expire, Some(t0 + UNBOUND_KEY_LIFE));
+    assert!(
+        s.expire(t0 + UNBOUND_KEY_LIFE - Duration::from_secs(1))
+            .is_empty()
+    );
+    assert!(s.keys.contains_key(&c));
+    assert!(s.expire(t0 + UNBOUND_KEY_LIFE).is_empty());
+    assert!(!s.keys.contains_key(&c));
+    assert_eq!(s.next_expire, None);
+
+    // A fresh Server receiving a non-closing DTLS session update arms IDLE via note_expire.
+    let mut s2 = Server::default();
+    let t1 = t0 + Duration::from_secs(5);
+    let from = addr(3003);
+    s2.tls.insert(from, dtls::Session::new(t1));
+    let _ = s2.datagram(from, &[22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], t1);
+    assert_eq!(s2.next_expire, Some(t1 + IDLE));
+    assert!(s2.expire(t1 + IDLE - Duration::from_millis(1)).is_empty());
+    assert!(s2.tls.contains_key(&from));
+    assert!(s2.expire(t1 + IDLE).is_empty());
+    assert!(!s2.tls.contains_key(&from));
+    assert_eq!(s2.next_expire, None);
+}
