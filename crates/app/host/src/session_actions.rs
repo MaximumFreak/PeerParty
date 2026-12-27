@@ -693,11 +693,7 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
                     host.shell.ui.show_toast(msg, color);
                 }
             }
-            ShellAction::CopyRoomCode(code) => {
-                if let Some(cur) = host.cur() {
-                    cur.send(&HostMsg::Copy { text: code });
-                }
-            }
+            ShellAction::CopyRoomCode(code) => host.send_cur(&HostMsg::Copy { text: code }),
             ShellAction::SwitchStageMonitor(m) => {
                 let host_mon = host.shell.monitor.unwrap_or(0);
                 if let Some(c) = host.compositor.as_mut() {

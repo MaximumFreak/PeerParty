@@ -180,6 +180,12 @@ impl SessionHost {
             .or_else(|| self.instances.first())
     }
 
+    pub(crate) fn send_cur(&self, msg: &HostMsg) {
+        if let Some(cur) = self.cur() {
+            cur.send(msg);
+        }
+    }
+
     pub(crate) fn in_front(&self) -> bool {
         session_loop::focus::front_copy(self.compositor.as_ref(), &self.instances)
             == Some(*self.focus)
