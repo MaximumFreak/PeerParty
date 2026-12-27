@@ -181,12 +181,6 @@ fn format_i64_stack_handles_boundaries() {
     assert_eq!(format_i64_stack(0, &mut buf), "0");
     assert_eq!(format_i64_stack(-1, &mut buf), "-1");
     assert_eq!(format_i64_stack(1_000_000_000, &mut buf), "1000000000");
-    assert_eq!(
-        format_i64_stack(i64::MAX, &mut buf),
-        "9223372036854775807"
-    );
-    assert_eq!(
-        format_i64_stack(i64::MIN, &mut buf),
-        "-9223372036854775808"
-    );
+    assert_eq!(format_i64_stack(i64::MAX, &mut buf), "9223372036854775807");
+    assert_eq!(format_i64_stack(i64::MIN, &mut buf), "-9223372036854775808");
 }
