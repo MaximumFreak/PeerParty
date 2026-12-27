@@ -2,7 +2,92 @@
 
 use std::collections::HashSet;
 
-use super::{MAX_DISCOVERED, Zone, is_safe_rel};
+/// The most lines `discovered.txt` keeps (a game writing files all over its folder).
+pub const MAX_DISCOVERED: usize = 512;
+
+/// One kind of place saves are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Zone {
+    /// `%USERPROFILE%\AppData\LocalLow` (Unity's `persistentDataPath`).
+    LocalLow,
+    /// `%LOCALAPPDATA%` (Unreal's `Saved`).
+    Local,
+    /// `%APPDATA%` (Godot's `app_userdata`).
+    Roaming,
+    /// The Documents folder, wherever it was moved (`My Games\<game>`).
+    Documents,
+    /// `%USERPROFILE%\Saved Games`.
+    SavedGames,
+    /// The game's own folder: read through until written.
+    GameDir,
+    /// Steam's `userdata\<account>\<app id>`.
+    SteamUserdata,
+    /// A folder the player named for the game.
+    Other,
+}
+
+impl Zone {
+    /// All save zone variants.
+    pub const ALL: [Zone; 8] = [
+        Zone::LocalLow,
+        Zone::Local,
+        Zone::Roaming,
+        Zone::Documents,
+        Zone::SavedGames,
+        Zone::GameDir,
+        Zone::SteamUserdata,
+        Zone::Other,
+    ];
+
+    /// Its folder's name in a player's `fs` folder.
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            Zone::LocalLow => "LocalLow",
+            Zone::Local => "Local",
+            Zone::Roaming => "Roaming",
+            Zone::Documents => "Documents",
+            Zone::SavedGames => "SavedGames",
+            Zone::GameDir => "GameDir",
+            Zone::SteamUserdata => "SteamUserdata",
+            Zone::Other => "Other",
+        }
+    }
+
+    /// Parses a zone from its case-insensitive directory name.
+    pub fn from_dir_name(name: &str) -> Option<Zone> {
+        Zone::ALL
+            .into_iter()
+            .find(|z| z.dir_name().eq_ignore_ascii_case(name))
+    }
+
+    /// How many components below the zone's root make one game's saves (what player 1's
+    /// saves are copied as, and recorded as): `Company\Product` for Unity's LocalLow,
+    /// `My Games\<game>` in Documents, `<account>\<app id>` in Steam's userdata, else the
+    /// first folder.
+    pub fn seed_depth(self, rel: &str) -> usize {
+        match self {
+            Zone::LocalLow | Zone::SteamUserdata => 2,
+            Zone::Documents if first(rel).is_some_and(|f| f.eq_ignore_ascii_case("my games")) => 2,
+            Zone::Other => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// A path's first component.
+fn first(rel: &str) -> Option<&str> {
+    rel.split('\\').find(|c| !c.is_empty())
+}
+
+/// Whether `rel` is a safe relative path below a zone root (no traversal, root, drive, or NUL).
+pub(super) fn is_safe_rel(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.contains('\0')
+        && !rel.starts_with(['\\', '/'])
+        && rel
+            .split(['\\', '/'])
+            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(':'))
+}
 
 /// One line of `discovered.txt`: where player 1's saves were seen.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -3,7 +3,22 @@
 use crate::id::PeerId;
 use crate::lobby::{Attr, Claim, Filter, Lobby, Member, Op, Permission, Query, Value};
 
-use super::JoinResult;
+/// Outcome of a lobby join request returned by the owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinResult {
+    /// The join succeeded.
+    Ok,
+    /// The lobby has no open member slots.
+    Full,
+    /// No lobby with the requested ID was found.
+    NotFound,
+    /// The lobby's permission or rules rejected the join.
+    NotAllowed,
+    /// The owner did not answer in time.
+    TimedOut,
+    /// The owner's front end refused the secret the join came with (a lobby's password).
+    WrongSecret,
+}
 
 /// Room set aside for a list before its elements are read, at most. A count only has to
 /// be no more than the bytes left in the frame (`R::count`), and an element in memory is

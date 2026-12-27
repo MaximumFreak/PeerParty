@@ -8,7 +8,16 @@ use std::time::Duration;
 
 use crate::id::PeerId;
 
-use super::{DirectTunnel, Nat, REPLACE_QUIET, RoomCode, dht, disc, public, stun};
+use super::bridge::DirectTunnel;
+use super::code::RoomCode;
+use super::stun::Nat;
+use super::{dht, disc, public, stun};
+
+/// A peer that connects again from another address while its old session has been
+/// quiet this long (two keepalives missed: the old copy is gone, e.g. a game restarted)
+/// replaces the old session instead of waiting out DEAD_AFTER. A test may set
+/// `Config::replace_quiet` shorter.
+pub(super) const REPLACE_QUIET: Duration = Duration::from_secs(10);
 
 /// Errors returned when parsing internet configuration from environment variables.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

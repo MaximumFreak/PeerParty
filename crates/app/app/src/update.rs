@@ -36,13 +36,21 @@
 
 use peerparty_core::sync::Mutex;
 use std::cmp::Ordering;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, OnceLock};
+#[cfg(test)]
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use peerparty_rt::t;
 use peerparty_sys::release;
+
+mod state;
+use state::{
+    ASSET, CHECK_GEN, CHECKSUM_FILES, DOWNLOAD_GEN, Expected, UpdateError, cancel_active_download,
+    cancel_slot, state, verify,
+};
+pub use state::{Release, Status};
 
 /// The project's repository on GitHub.
 const REPO: &str = "MaximumFreak/PeerParty";
@@ -91,30 +99,6 @@ fn format_current_version_tag(channel: &str, sha: &str, pkg_ver: &str) -> String
     }
 }
 
-/// The release asset that is PeerParty on this platform.
-#[cfg(windows)]
-const ASSET: &str = "peerparty.exe";
-#[cfg(target_os = "linux")]
-const ASSET: &str = "PeerParty-Linux-SteamOS.AppImage";
-#[cfg(not(any(windows, target_os = "linux")))]
-const ASSET: &str = "peerparty.exe";
-
-/// Plain checksum files a release may carry beside the asset, for when GitHub has no
-/// digest for it; the first one present is used.
-#[cfg(target_os = "linux")]
-const CHECKSUM_FILES: &[&str] = &[
-    "PeerParty-Linux-SteamOS.AppImage.sha256",
-    "SHA256SUMS",
-    "SHA256SUMS.txt",
-];
-#[cfg(not(target_os = "linux"))]
-const CHECKSUM_FILES: &[&str] = &[
-    "peerparty.exe.sha256",
-    "peerparty-release.txt",
-    "SHA256SUMS",
-    "SHA256SUMS.txt",
-];
-
 /// How often the window re-checks GitHub while staying open.
 pub const EVERY: Duration = Duration::from_secs(24 * 3600);
 /// Upper bound on a release binary download when GitHub doesn't report a size.
@@ -137,78 +121,9 @@ fn channel_url(channel: Channel) -> String {
     }
 }
 
-/// What the download must be.
-#[derive(Clone, Debug, PartialEq)]
-struct Expected {
-    sha256: [u8; 32],
-    /// GitHub's size for the asset, when it gave one.
-    size: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Release {
-    /// Without the leading `v` (or `nightly (abc1234)` for nightly builds).
-    pub version: String,
-    /// The release's page, with its notes.
-    pub page: String,
-    url: String,
-    /// `None`: it can't be checked, so it isn't installed from here; `why` says why
-    /// (no `why`: the release publishes no SHA-256 for the asset).
-    expected: Option<Expected>,
-    /// Already in the player's language.
-    pub why: Option<String>,
-    /// Full or short lowercase commit SHA for Nightly releases.
-    commit: Option<String>,
-}
-
-impl Release {
-    /// Whether the window can download, check and install it.
-    pub fn installable(&self) -> bool {
-        self.expected.is_some()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Status {
-    Checking,
-    UpToDate,
-    Available(Release),
-    /// Downloading the release directly in-app: `(release, bytes_downloaded, total_bytes)`.
-    Downloading(Release, u64, Option<u64>),
-    /// Downloaded and checked, ready to install.
-    Ready(Release, PathBuf),
-    /// The new binary is in place and starting; this window is closing.
-    Restarting,
-    /// What went wrong, in the player's language.
-    Failed(String),
-}
-
-static CHECK_GEN: AtomicU64 = AtomicU64::new(0);
-static DOWNLOAD_GEN: AtomicU64 = AtomicU64::new(0);
-
-fn cancel_slot() -> &'static Mutex<Option<Arc<AtomicBool>>> {
-    static C: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
-    C.get_or_init(Default::default)
-}
-
-fn cancel_active_download() {
-    if let Some(flag) = cancel_slot().lock().take() {
-        flag.store(true, AtomicOrdering::SeqCst);
-    }
-}
-
-fn state() -> &'static Mutex<Option<Status>> {
-    static S: OnceLock<Mutex<Option<Status>>> = OnceLock::new();
-    S.get_or_init(Default::default)
-}
-
 /// The last check's result, or `None` before any.
 pub fn status() -> Option<Status> {
     state().lock().clone()
-}
-
-fn set(s: Status) {
-    *state().lock() = Some(s);
 }
 
 fn set_if_check_active(gen_id: u64, s: Status) -> bool {
@@ -311,10 +226,6 @@ pub fn check_in_background(channel: Channel, wake: impl Fn() + Send + 'static) {
         (wake.lock())();
     }
 }
-
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub(crate) struct UpdateError(pub(crate) String);
 
 fn latest(channel: Channel) -> Result<Option<Release>, UpdateError> {
     let body = crate::backend::http::get(
@@ -593,41 +504,6 @@ pub fn newer(a: &str, b: &str) -> bool {
         (Some(_), None) | (None, None) => false,
         (Some(sa), Some(sb)) => cmp_prerelease(sa, sb) == Ordering::Greater,
     }
-}
-
-/// Whether `file` is `r`'s release asset: valid magic header, the release's SHA-256,
-/// and its size when GitHub gave one.
-fn verify(r: &Release, file: &Path) -> Result<(), UpdateError> {
-    let want = r.expected.as_ref().ok_or_else(|| {
-        UpdateError(
-            r.why
-                .clone()
-                .unwrap_or_else(|| t!("update.cant_check").to_string()),
-        )
-    })?;
-    let is_valid = if cfg!(target_os = "linux") {
-        let mut head = [0u8; 4];
-        std::fs::File::open(file)
-            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
-            .is_ok()
-            && head == *b"\x7fELF"
-    } else {
-        let mut head = [0u8; 2];
-        std::fs::File::open(file)
-            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
-            .is_ok()
-            && head == *b"MZ"
-    };
-    let (sha, size) =
-        release::sha256_file(file).map_err(|e| UpdateError(format!("{}: {e}", file.display())))?;
-    if !is_valid || want.size.is_some_and(|s| s != size) || sha != want.sha256 {
-        return Err(UpdateError(t!(
-            "update.err_mismatch",
-            file = file.display(),
-            version = r.version
-        )));
-    }
-    Ok(())
 }
 
 /// Downloads `r` directly over HTTPS into a temporary staging file, reports progress via

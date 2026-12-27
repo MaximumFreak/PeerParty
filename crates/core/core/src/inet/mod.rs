@@ -81,11 +81,6 @@ use guard::{AbuseGuard, ControlState, CookieJar, MappingUpdate};
 use shared::{Naps, PubState, RoomSig, Shared, Workers, spawn};
 use stream::Stream;
 
-/// A peer that connects again from another address while its old session has been
-/// quiet this long (two keepalives missed: the old copy is gone, e.g. a game restarted)
-/// replaces the old session instead of waiting out DEAD_AFTER. A test may set
-/// `Config::replace_quiet` shorter.
-const REPLACE_QUIET: Duration = Duration::from_secs(10);
 const MAX_SESSIONS: usize = 32;
 const TICK: Duration = Duration::from_millis(10);
 /// How long `Inet::stop` waits for the layer's threads to end, at most.

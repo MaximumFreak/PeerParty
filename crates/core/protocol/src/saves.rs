@@ -31,9 +31,10 @@ use std::path::{Path, PathBuf};
 
 mod identity;
 
+use identity::is_safe_rel;
 pub use identity::{
-    Discovered, LAN_ACCOUNT_BASE, game_registry_key, id_tokens, lan_gfwl_xuid, lan_steam_id,
-    legacy_lan_steam_id, remap_name,
+    Discovered, LAN_ACCOUNT_BASE, MAX_DISCOVERED, Zone, game_registry_key, id_tokens,
+    lan_gfwl_xuid, lan_steam_id, legacy_lan_steam_id, remap_name,
 };
 
 /// The most players a game's saves are kept for (player 1 included).
@@ -50,8 +51,6 @@ pub const WHITEOUTS: &str = "whiteouts.txt";
 pub const STEAM_REMOTE: &str = "steam-remote";
 /// In a player's folder: its earlier saves.
 pub const BACKUPS: &str = "backups";
-/// The most lines `discovered.txt` keeps (a game writing files all over its folder).
-pub const MAX_DISCOVERED: usize = 512;
 
 /// A game's id for its saves: its exe's name, then 8 hex digits of its path (`key`, the
 /// launcher's key for the game, or the exe's full path), so two games named alike keep
@@ -168,80 +167,6 @@ pub fn fs_dir(data: &Path, id: &str, slot: u32) -> PathBuf {
 /// Where a later player's `HKCU\Software\<vendor>\...` keys are, under `HKCU`.
 pub fn registry_key(id: &str, slot: u32) -> String {
     format!("Software\\PeerParty\\Saves\\{id}\\p{}", slot + 1)
-}
-
-/// One kind of place saves are kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Zone {
-    /// `%USERPROFILE%\AppData\LocalLow` (Unity's `persistentDataPath`).
-    LocalLow,
-    /// `%LOCALAPPDATA%` (Unreal's `Saved`).
-    Local,
-    /// `%APPDATA%` (Godot's `app_userdata`).
-    Roaming,
-    /// The Documents folder, wherever it was moved (`My Games\<game>`).
-    Documents,
-    /// `%USERPROFILE%\Saved Games`.
-    SavedGames,
-    /// The game's own folder: read through until written.
-    GameDir,
-    /// Steam's `userdata\<account>\<app id>`.
-    SteamUserdata,
-    /// A folder the player named for the game.
-    Other,
-}
-
-impl Zone {
-    /// All save zone variants.
-    pub const ALL: [Zone; 8] = [
-        Zone::LocalLow,
-        Zone::Local,
-        Zone::Roaming,
-        Zone::Documents,
-        Zone::SavedGames,
-        Zone::GameDir,
-        Zone::SteamUserdata,
-        Zone::Other,
-    ];
-
-    /// Its folder's name in a player's `fs` folder.
-    pub fn dir_name(self) -> &'static str {
-        match self {
-            Zone::LocalLow => "LocalLow",
-            Zone::Local => "Local",
-            Zone::Roaming => "Roaming",
-            Zone::Documents => "Documents",
-            Zone::SavedGames => "SavedGames",
-            Zone::GameDir => "GameDir",
-            Zone::SteamUserdata => "SteamUserdata",
-            Zone::Other => "Other",
-        }
-    }
-
-    /// Parses a zone from its case-insensitive directory name.
-    pub fn from_dir_name(name: &str) -> Option<Zone> {
-        Zone::ALL
-            .into_iter()
-            .find(|z| z.dir_name().eq_ignore_ascii_case(name))
-    }
-
-    /// How many components below the zone's root make one game's saves (what player 1's
-    /// saves are copied as, and recorded as): `Company\Product` for Unity's LocalLow,
-    /// `My Games\<game>` in Documents, `<account>\<app id>` in Steam's userdata, else the
-    /// first folder.
-    pub fn seed_depth(self, rel: &str) -> usize {
-        match self {
-            Zone::LocalLow | Zone::SteamUserdata => 2,
-            Zone::Documents if first(rel).is_some_and(|f| f.eq_ignore_ascii_case("my games")) => 2,
-            Zone::Other => 2,
-            _ => 1,
-        }
-    }
-}
-
-/// A path's first component.
-fn first(rel: &str) -> Option<&str> {
-    rel.split('\\').find(|c| !c.is_empty())
 }
 
 /// The real folders zones start at, as each side finds them (the hook in the game, the
@@ -662,16 +587,6 @@ fn steam_userdata_ref(p: &str) -> Option<&str> {
         }
         end = sep;
     }
-}
-
-/// Whether `rel` is a safe relative path below a zone root (no traversal, root, drive, or NUL).
-fn is_safe_rel(rel: &str) -> bool {
-    !rel.is_empty()
-        && !rel.contains('\0')
-        && !rel.starts_with(['\\', '/'])
-        && rel
-            .split(['\\', '/'])
-            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(':'))
 }
 
 /// Normalizes a POSIX absolute path (`/a/b/../c/` -> `/a/c`), preserving the leading `/`.

@@ -7,7 +7,7 @@ use crate::lobby::{Attr, Claim, Lobby, Query};
 
 mod codec;
 use codec::WireField;
-pub use codec::{R, W};
+pub use codec::{JoinResult, R, W};
 
 /// 3: the hello carries the sender's key and is followed by `Proof`; a peer id is its
 /// key's hash. 4: a session survives a dropped connection (`Session`, `Ack`, `Bye`).
@@ -20,23 +20,6 @@ pub use codec::{R, W};
 pub const VERSION: u16 = 8;
 /// Larger frames are a broken or hostile peer.
 pub const MAX_FRAME: usize = 1 << 24;
-
-/// Outcome of a lobby join request returned by the owner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JoinResult {
-    /// The join succeeded.
-    Ok,
-    /// The lobby has no open member slots.
-    Full,
-    /// No lobby with the requested ID was found.
-    NotFound,
-    /// The lobby's permission or rules rejected the join.
-    NotAllowed,
-    /// The owner did not answer in time.
-    TimedOut,
-    /// The owner's front end refused the secret the join came with (a lobby's password).
-    WrongSecret,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {

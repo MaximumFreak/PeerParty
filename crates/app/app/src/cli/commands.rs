@@ -1,7 +1,20 @@
 //! Utility CLI command handlers (`--saves`, `--blocked`/`--friends`, `--net-test`,
 //! and `--relay-server`).
 
-use super::{CliError, SaveOp};
+/// Error returned by CLI argument parsing or utility commands.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct CliError(pub String);
+
+/// A save manager command (saves.rs); players from 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveOp {
+    List,
+    Copy(u32, u32),
+    Swap(u32, u32),
+    Reset(u32),
+    Restore(u32, String),
+}
 
 /// `--saves` and the save manager's commands, for the game `game` names as the launcher
 /// knows it (its folder found as a start would).
