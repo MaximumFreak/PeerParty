@@ -102,8 +102,9 @@ pub(super) fn arrived(from: PeerId, connect: &str) {
         return;
     };
     let name = crate::net::lan_if_started()
-        .and_then(|lan| lan.peers().into_iter().find(|(p, _)| *p == from))
-        .map_or_else(String::new, |(_, name)| name);
+        .filter(|lan| lan.me() != from)
+        .and_then(|lan| lan.peer_name(from))
+        .unwrap_or_default();
     crate::log!("ubisoft: {from} invites this player to a match");
     let mut waiting = WAITING.lock();
     if waiting.len() >= MAX_WAITING {
