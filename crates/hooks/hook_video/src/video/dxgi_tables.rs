@@ -144,14 +144,19 @@ impl<T> SwapStateTable<T> {
         make: impl FnOnce() -> T,
         evicted: &mut Vec<T>,
     ) -> &mut T {
-        let key_present = self.entries.contains_key(&swap);
-        if !key_present {
-            return self.insert(swap, make(), evicted);
+        if !self.entries.contains_key(&swap) {
+            self.insert(swap, make(), evicted)
+        } else {
+            let tick = self.next_tick();
+            match self.entries.entry(swap) {
+                Entry::Occupied(o) => {
+                    let entry = o.into_mut();
+                    entry.0 = tick;
+                    &mut entry.1
+                }
+                Entry::Vacant(v) => &mut v.insert((tick, make())).1,
+            }
         }
-        let tick = self.next_tick();
-        let entry = self.entries.entry(swap).or_insert_with(|| (tick, make()));
-        entry.0 = tick;
-        &mut entry.1
     }
 
     pub(super) fn peek_mut(&mut self, swap: usize) -> Option<&mut T> {

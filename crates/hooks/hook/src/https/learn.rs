@@ -17,7 +17,7 @@
 //!    PeerParty's session Root CA, and `server.rs` inspects the plaintext HTTP request
 //!    path—learning and immediately answering matches, or negative-caching non-matches.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -108,6 +108,8 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 static PERSIST_SEQ: AtomicU64 = AtomicU64::new(0);
 static CONFIG_SCANNED: OnceLock<()> = OnceLock::new();
 
+type HandleHosts = (HashMap<usize, String>, VecDeque<usize>);
+
 struct LearnState {
     /// Service name -> learned exact hostnames (lowercase, no port).
     learned: LazyLock<Mutex<HashMap<&'static str, Vec<String>>>>,
@@ -116,9 +118,9 @@ struct LearnState {
     /// Serializes read-modify-write updates to `config.json` in this process.
     persist: LazyLock<Mutex<()>>,
     /// WinHTTP connection handle -> hostname.
-    winhttp_hosts: LazyLock<Mutex<HashMap<usize, String>>>,
+    winhttp_hosts: LazyLock<Mutex<HandleHosts>>,
     /// WinINet connection handle -> hostname.
-    wininet_hosts: LazyLock<Mutex<HashMap<usize, String>>>,
+    wininet_hosts: LazyLock<Mutex<HandleHosts>>,
     /// Unknown external hosts currently redirected locally for offline probing.
     pending_probes: LazyLock<Mutex<HashSet<String>>>,
     /// Probed hosts whose first request did not match any active BaaS SDK (negative cache).
@@ -131,8 +133,12 @@ impl LearnState {
             learned: LazyLock::new(|| Mutex::new("https.learn.hosts", HashMap::new())),
             seen: LazyLock::new(|| Mutex::new("https.learn.seen", HashSet::new())),
             persist: LazyLock::new(|| Mutex::new("https.learn.persist", ())),
-            winhttp_hosts: LazyLock::new(|| Mutex::new("https.learn.winhttp", HashMap::new())),
-            wininet_hosts: LazyLock::new(|| Mutex::new("https.learn.wininet", HashMap::new())),
+            winhttp_hosts: LazyLock::new(|| {
+                Mutex::new("https.learn.winhttp", (HashMap::new(), VecDeque::new()))
+            }),
+            wininet_hosts: LazyLock::new(|| {
+                Mutex::new("https.learn.wininet", (HashMap::new(), VecDeque::new()))
+            }),
             pending_probes: LazyLock::new(|| Mutex::new("https.learn.probes", HashSet::new())),
             rejected_probes: LazyLock::new(|| Mutex::new("https.learn.rejected", HashSet::new())),
         }
@@ -686,25 +692,20 @@ pub use learn_scan::scan_game_dir_configs;
 
 // ---- Layer 1: WinHTTP & WinINet pre-DNS detours ----
 
-fn record_handle_host(map: &LazyLock<Mutex<HashMap<usize, String>>>, handle: usize, host: String) {
+fn record_handle_host(map: &LazyLock<Mutex<HandleHosts>>, handle: usize, host: String) {
     if handle == 0 || host.is_empty() {
         return;
     }
     let mut m = crate::sys::lock(map);
-    if m.len() >= MAX_HANDLES && !m.contains_key(&handle) {
-        m.clear();
-    }
-    m.insert(handle, host);
+    let (hosts, order) = &mut *m;
+    crate::util::baas::bounded_fifo_insert(hosts, order, handle, host, MAX_HANDLES, true);
 }
 
-fn lookup_handle_host(
-    map: &LazyLock<Mutex<HashMap<usize, String>>>,
-    handle: usize,
-) -> Option<String> {
+fn lookup_handle_host(map: &LazyLock<Mutex<HandleHosts>>, handle: usize) -> Option<String> {
     if handle == 0 {
         return None;
     }
-    crate::sys::lock(map).get(&handle).cloned()
+    crate::sys::lock(map).0.get(&handle).cloned()
 }
 
 crate::sys::ffi::ffi_fn! {

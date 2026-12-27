@@ -158,16 +158,8 @@ pub fn session_ca_pem_path() -> Option<&'static std::ffi::CStr> {
             std::fs::create_dir_all(&dir).ok()?;
             let pid = std::process::id();
             let final_path = dir.join(format!("session-ca-{pid}.pem"));
-            let tmp_path = dir.join(format!("session-ca-{pid}.pem.tmp"));
             let pem = der_to_pem(&ca.encoded);
-            std::fs::write(&tmp_path, pem.as_bytes()).ok()?;
-            if std::fs::rename(&tmp_path, &final_path).is_err() {
-                let _ = std::fs::remove_file(&final_path);
-                if std::fs::rename(&tmp_path, &final_path).is_err() {
-                    std::fs::write(&final_path, pem.as_bytes()).ok()?;
-                    let _ = std::fs::remove_file(&tmp_path);
-                }
-            }
+            crate::util::local_store::write_atomic(&final_path, pem.as_bytes()).ok()?;
             std::ffi::CString::new(final_path.to_string_lossy().as_bytes()).ok()
         })
         .as_deref()
@@ -237,12 +229,6 @@ pub(super) enum CaBundleError {
     CreateDir { path: String, err: std::io::Error },
     #[error("write {path}: {err}")]
     Write { path: String, err: std::io::Error },
-    #[error("rename {from} -> {to}: {err}")]
-    Rename {
-        from: String,
-        to: String,
-        err: std::io::Error,
-    },
 }
 
 pub(super) fn export_ca_bundle(ca: &RootCa) -> Result<(std::path::PathBuf, usize), CaBundleError> {
@@ -261,20 +247,12 @@ pub(super) fn export_ca_bundle(ca: &RootCa) -> Result<(std::path::PathBuf, usize
     })?;
     let pid = std::process::id();
     let final_path = dir.join(format!("ca-bundle-{pid}.pem"));
-    let tmp_path = dir.join(format!("ca-bundle-{pid}.pem.tmp"));
-
-    std::fs::write(&tmp_path, pem.as_bytes()).map_err(|err| CaBundleError::Write {
-        path: tmp_path.display().to_string(),
-        err,
-    })?;
-    if let Err(err) = std::fs::rename(&tmp_path, &final_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CaBundleError::Rename {
-            from: tmp_path.display().to_string(),
-            to: final_path.display().to_string(),
+    crate::util::local_store::write_atomic(&final_path, pem.as_bytes()).map_err(|err| {
+        CaBundleError::Write {
+            path: final_path.display().to_string(),
             err,
-        });
-    }
+        }
+    })?;
 
     let path_str = final_path.to_string_lossy();
     set_process_env("SSL_CERT_FILE", &path_str);
