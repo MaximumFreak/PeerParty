@@ -104,7 +104,7 @@ impl QuazalEndpoint {
 
                 // Optional trailing ticket blob rotates per-session RC4 keys on Secure server.
                 if let Some(ticket_bytes) = r.read_buffer()
-                    && let Some((tpid, key)) = decode_session_ticket(&ticket_bytes)
+                    && let Some((tpid, key)) = valid_session_ticket(&ticket_bytes)
                 {
                     let st = self.peer_state(peer);
                     st.pid = tpid;

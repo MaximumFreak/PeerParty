@@ -116,6 +116,16 @@ pub fn decode_session_ticket(ticket: &[u8]) -> Option<(u32, [u8; 16])> {
     Some((pid, key))
 }
 
+fn valid_session_ticket(ticket: &[u8]) -> Option<(u32, [u8; 16])> {
+    let (tpid, key) = decode_session_ticket(ticket)?;
+    let expected = store().lock().session_keys.get(&tpid).copied()?;
+    if peerparty_protocol::transport::ct_eq(&expected, &key) {
+        Some((tpid, key))
+    } else {
+        None
+    }
+}
+
 fn generate_session_rc4_key() -> [u8; 16] {
     let bytes = peerparty_hook_rt::util::crypto::random_bytes(16);
     let mut out = [0u8; 16];
@@ -336,8 +346,8 @@ impl QuazalEndpoint {
                     }
                     (st.checksum_key, st.v0_csum4)
                 };
-                // Check if the CONNECT payload contains a structured session ticket to rotate RC4.
-                if let Some((tpid, key)) = decode_session_ticket(&pkt.payload) {
+                // Check if the CONNECT payload contains a server-issued session ticket to rotate RC4.
+                if let Some((tpid, key)) = valid_session_ticket(&pkt.payload) {
                     let st = self.peer_state(peer);
                     st.pid = tpid;
                     st.rotate_rc4(key);
@@ -607,6 +617,11 @@ pub fn ensure_pump() {
 #[cfg(test)]
 pub(super) fn upsert_session_for_test(rec: SessionRecord) {
     store().lock().upsert_session(rec);
+}
+
+#[cfg(test)]
+pub(super) fn store_session_key_for_test(pid: u32, key: [u8; 16]) {
+    store().lock().store_session_key(pid, key);
 }
 
 #[cfg(test)]

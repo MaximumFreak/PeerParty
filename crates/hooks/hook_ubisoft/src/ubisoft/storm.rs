@@ -710,7 +710,12 @@ fn handle_storm_sessions(
                 );
             };
             if let Some(pid) = target_player {
-                let _ = quazal::remove_player_from_session(sid, pid);
+                if quazal::remove_player_from_session(sid, quazal::local_pid(), pid).is_err() {
+                    return (
+                        403,
+                        r#"{"errorCode":403,"message":"Forbidden"}"#.to_string(),
+                    );
+                }
             } else {
                 let _ = quazal::leave_session(sid, quazal::local_pid(), true);
             }

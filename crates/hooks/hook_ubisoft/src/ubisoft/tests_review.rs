@@ -17,6 +17,7 @@ fn quazal_register_ticket_rotation_preserves_register_reply_cipher() {
     let peer: SocketAddr = "127.0.0.1:45601".parse().unwrap();
     let mut ep = QuazalEndpoint::new(false, Ipv4Addr::LOCALHOST, 21036);
     let session_key = [0x5Au8; 16];
+    super::quazal::store_session_key_for_test(77_001, session_key);
     let ticket = super::quazal::encode_session_ticket(77_001, &session_key);
 
     let syn = PrudpPacket {
