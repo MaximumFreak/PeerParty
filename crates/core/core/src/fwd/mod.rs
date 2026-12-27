@@ -365,14 +365,15 @@ impl Forwarder {
 
     fn refresh_relay_flags(&self) {
         let vlan = self.vlan_mode.load(Ordering::Relaxed);
-        let ids: Vec<PeerId> = self.lan.peers().into_iter().map(|(p, _)| p).collect();
-        let any_inet = ids.iter().any(|p| self.lan.peer_is_internet(*p));
+        let peers = self.lan.peers();
+        let any_inet = peers.iter().any(|(p, _)| self.lan.peer_is_internet(*p));
         let any_relay = if any_inet {
             true
         } else if vlan {
             let st = self.st.lock();
-            ids.iter()
-                .any(|p| self.should_relay_to(*p, &st.local_peers, true))
+            peers
+                .iter()
+                .any(|(p, _)| self.should_relay_to(*p, &st.local_peers, true))
         } else {
             false
         };
