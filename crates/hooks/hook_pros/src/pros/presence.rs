@@ -24,6 +24,7 @@ mod social_mod;
 #[path = "presence_wire.rs"]
 mod wire;
 
+use social_mod::extract_string_field;
 pub use social_mod::{handle_friends, handle_messaging, ingest_lan_chat};
 use wire::{attr_str, encode_session_settings};
 pub use wire::{
@@ -158,19 +159,6 @@ fn correlation_response(corr: &str) -> Vec<u8> {
     let mut w = PbWriter::new();
     w.write_string(1, corr);
     w.into_bytes()
-}
-
-pub(super) fn extract_string_field(body: &[u8], field: u32) -> String {
-    let mut r = PbReader::new(body);
-    while let Some((f, wire)) = r.next_tag() {
-        if f == field && wire == WIRE_LEN {
-            return r.read_string().unwrap_or_default();
-        }
-        if r.skip(wire).is_none() {
-            break;
-        }
-    }
-    String::new()
 }
 
 /// Handles `Hydra.Api.Presence.PresenceApi/*`.

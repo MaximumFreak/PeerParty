@@ -3,14 +3,29 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::Ipv4Addr;
 use std::sync::OnceLock;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Attr, Lan, Lobby, Member, PeerId, Permission, Query, Value};
 
-use super::NS;
-use super::{NEXT_SESSION_ID, local_pid, pid_from_peer};
+use super::super::NS;
+
+static NEXT_SESSION_ID: AtomicU32 = AtomicU32::new(1000);
+
+/// Derives a stable Quazal PID from a PeerParty `PeerId`. It is 24 bits long: some games' menus
+/// pass a friend's through a float, which rounds any more, and an invite then names nobody.
+pub fn pid_from_peer(peer: PeerId) -> u32 {
+    let raw = u32::from_le_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]);
+    (raw & 0x00FF_FFFF).max(1000)
+}
+
+/// Returns the local player's stable Quazal PID.
+pub fn local_pid() -> u32 {
+    crate::net::lan_if_started()
+        .map(|lan| pid_from_peer(lan.me()))
+        .unwrap_or(1001)
+}
 
 const MAX_PEERS: usize = 256;
 const MAX_SESSIONS: usize = 128;

@@ -16,7 +16,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::net::Front;
 use peerparty_core::{Event, MemberStatus, PeerId};
 
-use super::NS;
 use super::prudp::{
     self, DEFAULT_RC4_KEY, FLAG_ACK, MAX_FRAGMENT_PAYLOAD, PrudpPacket, PrudpVersion, Rc4,
     TYPE_CONNECT, TYPE_DATA, TYPE_DISCONNECT, TYPE_PING, TYPE_SYN,
@@ -28,8 +27,9 @@ use super::rmc::{
 #[path = "quazal_sessions.rs"]
 mod sessions;
 pub use sessions::{
-    SessionRecord, create_session_with_host, find_session, join_session, leave_session,
-    remove_player_from_session, resolve_session_uuid, search_sessions, update_session,
+    SessionRecord, create_session_with_host, find_session, join_session, leave_session, local_pid,
+    pid_from_peer, remove_player_from_session, resolve_session_uuid, search_sessions,
+    update_session,
 };
 use sessions::{SessionStore, store};
 
@@ -82,7 +82,6 @@ const UDP_READ_TIMEOUT: Duration = Duration::from_millis(50);
 
 static AUTH_UDP_PORT: AtomicU16 = AtomicU16::new(AUTH_PORT_DEFAULT);
 static SECURE_UDP_PORT: AtomicU16 = AtomicU16::new(SECURE_PORT_DEFAULT);
-static NEXT_SESSION_ID: AtomicU32 = AtomicU32::new(1000);
 static NEXT_CONN_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_PEER_PID: AtomicU32 = AtomicU32::new(50_000);
 
@@ -124,26 +123,12 @@ fn generate_session_rc4_key() -> [u8; 16] {
     out
 }
 
-/// Derives a stable Quazal PID from a PeerParty `PeerId`. It is 24 bits long: some games' menus
-/// pass a friend's through a float, which rounds any more, and an invite then names nobody.
-pub fn pid_from_peer(peer: PeerId) -> u32 {
-    let raw = u32::from_le_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]);
-    (raw & 0x00FF_FFFF).max(1000)
-}
-
 /// Derives a deterministic UUID string from a PeerParty `PeerId`.
 pub fn uuid_from_peer(peer: PeerId) -> String {
     let mut b = peer.0;
     b[6] = (b[6] & 0x0F) | 0x40;
     b[8] = (b[8] & 0x3F) | 0x80;
     crate::util::encoding::guid(&b)
-}
-
-/// Returns the local player's stable Quazal PID.
-pub fn local_pid() -> u32 {
-    crate::net::lan_if_started()
-        .map(|lan| pid_from_peer(lan.me()))
-        .unwrap_or(1001)
 }
 
 /// Returns the local player's display name.
