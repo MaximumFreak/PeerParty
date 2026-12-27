@@ -170,12 +170,16 @@ impl PaneFit {
 
     /// Parses a fit mode name (`fit`, `fill`/`crop`, `stretch`).
     pub fn parse(s: &str) -> Option<PaneFit> {
-        Some(match s.trim().to_ascii_lowercase().as_str() {
-            "fit" => PaneFit::Fit,
-            "fill" | "crop" => PaneFit::Fill,
-            "stretch" => PaneFit::Stretch,
-            _ => return None,
-        })
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("fit") {
+            Some(PaneFit::Fit)
+        } else if s.eq_ignore_ascii_case("fill") || s.eq_ignore_ascii_case("crop") {
+            Some(PaneFit::Fill)
+        } else if s.eq_ignore_ascii_case("stretch") {
+            Some(PaneFit::Stretch)
+        } else {
+            None
+        }
     }
 
     /// Cycles to the next fit mode (`Fit -> Fill -> Stretch -> Fit`).

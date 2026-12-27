@@ -217,12 +217,24 @@ pub enum NamePattern {
 }
 
 impl NamePattern {
-    fn matches(self, lower: &str) -> bool {
+    fn matches(self, name: &str) -> bool {
         match self {
-            NamePattern::Exact(s) => lower == s,
-            NamePattern::Contains(s) => lower.contains(s),
-            NamePattern::StartsWith(s) => lower.starts_with(s),
-            NamePattern::EndsWith(s) => lower.ends_with(s),
+            NamePattern::Exact(s) => name.eq_ignore_ascii_case(s),
+            NamePattern::Contains(s) => {
+                s.is_empty()
+                    || name
+                        .as_bytes()
+                        .windows(s.len())
+                        .any(|w| w.eq_ignore_ascii_case(s.as_bytes()))
+            }
+            NamePattern::StartsWith(s) => name
+                .as_bytes()
+                .get(..s.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(s.as_bytes())),
+            NamePattern::EndsWith(s) => {
+                let n = name.as_bytes();
+                n.len() >= s.len() && n[n.len() - s.len()..].eq_ignore_ascii_case(s.as_bytes())
+            }
         }
     }
 }
@@ -308,21 +320,54 @@ pub const ANTICHEAT_SYNC_PATTERNS: &[NamePattern] = &[
 
 /// Whether a file (a name, or a path: its last part is what counts) is anti-cheat.
 pub fn is_anticheat_name(file: &str) -> bool {
-    let file = file
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or(file)
-        .to_ascii_lowercase();
-    ANTICHEAT_PATTERNS.iter().any(|p| p.matches(&file))
+    let file = file.rsplit(['\\', '/']).next().unwrap_or(file);
+    ANTICHEAT_PATTERNS.iter().any(|p| p.matches(file))
 }
 
 /// Whether a named Win32 kernel sync object identifies an active anti-cheat runtime
 /// (case-insensitive after stripping an optional `Global\` or `Local\` namespace prefix).
 pub fn is_anticheat_sync_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    let bare = lower
-        .strip_prefix("global\\")
-        .or_else(|| lower.strip_prefix("local\\"))
-        .unwrap_or(&lower);
+    let bytes = name.as_bytes();
+    let bare = if bytes
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"global\\"))
+    {
+        &name[7..]
+    } else if bytes
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"local\\"))
+    {
+        &name[6..]
+    } else {
+        name
+    };
     ANTICHEAT_SYNC_PATTERNS.iter().any(|p| p.matches(bare))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_anticheat_name_handles_case_paths_and_utf8() {
+        assert!(is_anticheat_name("C:\\Games\\Foo\\EasyAntiCheat_EOS.exe"));
+        assert!(is_anticheat_name("/opt/foo/GAME_BE.EXE"));
+        assert!(is_anticheat_name("VGK.SYS"));
+        assert!(is_anticheat_name("é_BattlEye.dll"));
+        assert!(!is_anticheat_name("café.exe"));
+        assert!(!is_anticheat_name("short"));
+        assert!(!is_anticheat_name(""));
+    }
+
+    #[test]
+    fn is_anticheat_sync_name_strips_namespace_case_insensitively() {
+        assert!(is_anticheat_sync_name(
+            "GLOBAL\\EasyAntiCheatLauncherSemaphore"
+        ));
+        assert!(is_anticheat_sync_name("Local\\battleye_mutex"));
+        assert!(is_anticheat_sync_name("PnKbStR_01"));
+        assert!(!is_anticheat_sync_name("Global\\é_benign"));
+        assert!(!is_anticheat_sync_name("loc"));
+        assert!(!is_anticheat_sync_name(""));
+    }
 }

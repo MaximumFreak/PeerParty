@@ -229,6 +229,28 @@ pub fn download_to_file(
     Ok(downloaded)
 }
 
+#[cfg(any(unix, test))]
+fn format_curl_headers(headers: &[(&str, &str)]) -> Result<String, HttpError> {
+    let cap = headers
+        .iter()
+        .map(|(k, v)| k.len() + v.len() + 14)
+        .sum::<usize>()
+        + 35;
+    let mut cfg_text = String::with_capacity(cap);
+    for (k, v) in headers {
+        if k.contains(['\0', '\r', '\n', '"', '\\']) || v.contains(['\0', '\r', '\n', '"', '\\']) {
+            return Err(HttpError::InvalidHeader);
+        }
+        cfg_text.push_str("header = \"");
+        cfg_text.push_str(k);
+        cfg_text.push_str(": ");
+        cfg_text.push_str(v);
+        cfg_text.push_str("\"\n");
+    }
+    cfg_text.push_str("header = \"Cache-Control: no-cache\"\n");
+    Ok(cfg_text)
+}
+
 /// Performs an HTTPS POST request via `curl` using a `0600` temp config for headers.
 #[cfg(unix)]
 pub fn post(
@@ -245,14 +267,7 @@ pub fn post(
     if !url.starts_with("https://") {
         return Err(HttpError::OnlyHttps);
     }
-    let mut cfg_text = String::new();
-    for (k, v) in headers {
-        if k.contains(['\0', '\r', '\n', '"', '\\']) || v.contains(['\0', '\r', '\n', '"', '\\']) {
-            return Err(HttpError::InvalidHeader);
-        }
-        cfg_text.push_str(&format!("header = \"{k}: {v}\"\n"));
-    }
-    cfg_text.push_str("header = \"Cache-Control: no-cache\"\n");
+    let cfg_text = format_curl_headers(headers)?;
 
     // Put headers (including any Authorization bearer token) in a 0600 temp config file
     // rather than argv so they stay out of `/proc/<pid>/cmdline`.
@@ -358,5 +373,21 @@ curl: (22) The requested URL returned error: 401
             .is_err()
         );
         assert!(get_args("https://example.com/", "application/json\0", 1024).is_err());
+    }
+
+    #[test]
+    fn format_curl_headers_matches_expected_output_and_rejects_injection() {
+        let Ok(cfg) =
+            format_curl_headers(&[("Accept", "application/json"), ("X-Custom", "value-1")])
+        else {
+            panic!("expected valid curl header config");
+        };
+        assert_eq!(
+            cfg,
+            "header = \"Accept: application/json\"\nheader = \"X-Custom: value-1\"\nheader = \"Cache-Control: no-cache\"\n"
+        );
+        assert!(format_curl_headers(&[("X-Bad", "a\nb")]).is_err());
+        assert!(format_curl_headers(&[("X-Bad", "a\"b")]).is_err());
+        assert!(format_curl_headers(&[("X-Bad\\k", "v")]).is_err());
     }
 }

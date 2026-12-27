@@ -34,6 +34,7 @@ fn unique_tmp_path(dir: &Path, stem: &str) -> PathBuf {
 }
 
 fn json_escape(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -42,7 +43,12 @@ fn json_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let b = c as u8;
+                out.push_str("\\u00");
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
             c => out.push(c),
         }
     }
@@ -877,5 +883,23 @@ mod tests {
             "/usr/lib/a.so /usr/$LIB/libgamemodeauto.so.0"
         )));
         assert!(!has_gamemode_preload(Some("/tmp/libgamemodeauto.txt")));
+    }
+
+    #[test]
+    fn json_escape_matches_control_chars_and_utf8() {
+        assert_eq!(json_escape("a\\b\"c\n\r\t"), "a\\\\b\\\"c\\n\\r\\t");
+        assert_eq!(json_escape("café"), "café");
+        for code in 0u8..0x20 {
+            let ch = char::from(code);
+            let s = ch.to_string();
+            let got = json_escape(&s);
+            let expected = match ch {
+                '\n' => "\\n".to_string(),
+                '\r' => "\\r".to_string(),
+                '\t' => "\\t".to_string(),
+                _ => format!("\\u{code:04x}"),
+            };
+            assert_eq!(got, expected, "mismatch for control byte 0x{code:02x}");
+        }
     }
 }

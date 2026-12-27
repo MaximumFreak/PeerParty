@@ -416,3 +416,15 @@ fn pane_rotation_wire_json_virtual_size_and_input_mapping() {
         (i32::MAX, i32::MAX)
     );
 }
+
+#[test]
+fn pane_fit_parse_handles_case_whitespace_and_utf8() {
+    assert_eq!(PaneFit::parse("fit"), Some(PaneFit::Fit));
+    assert_eq!(PaneFit::parse("  FiT\t"), Some(PaneFit::Fit));
+    assert_eq!(PaneFit::parse("FILL"), Some(PaneFit::Fill));
+    assert_eq!(PaneFit::parse("CrOp"), Some(PaneFit::Fill));
+    assert_eq!(PaneFit::parse("StReTcH"), Some(PaneFit::Stretch));
+    assert_eq!(PaneFit::parse("fït"), None);
+    assert_eq!(PaneFit::parse(""), None);
+    assert_eq!(PaneFit::parse("zoom"), None);
+}
