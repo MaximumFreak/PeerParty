@@ -86,62 +86,6 @@ impl MonitorBounds {
     /// first, then the others left to right (top to bottom where they're level). Windows'
     /// own numbers aren't used: they don't follow where the monitors are, and change when
     /// one is plugged into another port.
-    #[cfg(windows)]
-    pub fn all() -> Vec<MonitorBounds> {
-        use windows_sys::Win32::Foundation::{LPARAM, RECT};
-        use windows_sys::Win32::Graphics::Gdi::{
-            EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
-        };
-        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-        unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> i32 {
-            // SAFETY: `EnumDisplayMonitors` passes `&mut found` cast to `LPARAM`, which lives
-            // for the entire synchronous enumeration call.
-            let out = unsafe { &mut *(out as *mut Vec<(bool, MonitorBounds)>) };
-            // SAFETY: `MONITORINFO` is a plain-old-data Win32 struct where all zeros are valid.
-            let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
-            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-            // SAFETY: `m` is a valid monitor handle from `EnumDisplayMonitors` and `info` has `cbSize` set.
-            let got_info = unsafe { GetMonitorInfoW(m, &mut info) };
-            if got_info == 0 {
-                return 1;
-            }
-            let (mut dx, mut dy) = (0u32, 0u32);
-            // SAFETY: `m` is a valid monitor handle and `dx`/`dy` are valid out-parameters.
-            let dpi_hr = unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) };
-            let dpi = if dpi_hr == 0 && dx != 0 { dx } else { 96 };
-            let r = info.rcMonitor;
-            let b = MonitorBounds {
-                x: r.left,
-                y: r.top,
-                width: (r.right - r.left).max(1) as u32,
-                height: (r.bottom - r.top).max(1) as u32,
-                dpi,
-            };
-            // MONITORINFOF_PRIMARY
-            out.push((info.dwFlags & 1 != 0, b));
-            1
-        }
-        let mut found: Vec<(bool, MonitorBounds)> = Vec::new();
-        // SAFETY: `found` outlives the synchronous `EnumDisplayMonitors` callback invocations,
-        // and `each` matches the `MONITORENUMPROC` signature.
-        unsafe {
-            EnumDisplayMonitors(
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                Some(each),
-                &mut found as *mut _ as LPARAM,
-            )
-        };
-        let v = in_order(found);
-        if v.is_empty() {
-            vec![MonitorBounds::primary()]
-        } else {
-            v
-        }
-    }
-
-    /// Every monitor's bounds in the order [`MonitorBounds::all_info`] returns them.
-    #[cfg(unix)]
     pub fn all() -> Vec<MonitorBounds> {
         let info = MonitorBounds::all_info();
         if info.is_empty() {
