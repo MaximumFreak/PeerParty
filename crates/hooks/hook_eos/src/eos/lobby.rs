@@ -304,7 +304,9 @@ fn drop_join(id: &str) {
     let waiting = {
         let mut h = super::lock_sdk(&H, "eos.lobby.h");
         h.held.remove(id);
+        h.held_order.retain(|k| k != id);
         let mut waiting = h.joins.remove(id).unwrap_or_default();
+        h.joins_order.retain(|k| k != id);
         h.delivering.retain(|_, (lobby, _, w)| {
             if lobby == id {
                 waiting.append(w);
@@ -577,9 +579,19 @@ eos_notify_pair! {
 
 eos_release! {
     free(p) => release(p);
-    mod_release(h) => { super::lock_sdk(&H, "eos.lobby.h").mods.remove(&h); };
+    mod_release(h) => {
+        let mut st = super::lock_sdk(&H, "eos.lobby.h");
+        if st.mods.remove(&h).is_some() {
+            st.mods_order.retain(|&x| x != h);
+        }
+    };
     search_release(h) => { super::lock_sdk(&H, "eos.lobby.h").search.release(h); };
-    details_release(h) => { super::lock_sdk(&H, "eos.lobby.h").details.remove(&h); };
+    details_release(h) => {
+        let mut st = super::lock_sdk(&H, "eos.lobby.h");
+        if st.details.remove(&h).is_some() {
+            st.details_order.retain(|&x| x != h);
+        }
+    };
 }
 
 /// Lobby events for another front end's lobbies (Steam's are "steam:<id>").
@@ -655,6 +667,7 @@ fn notify(ev: &Event) {
                 let Some(waiting) = h.joins.remove(lobby) else {
                     return;
                 };
+                h.joins_order.retain(|k| k != lobby);
                 let count = waiting.len();
                 const MAX_DELIVERING: usize = 128;
                 if h.delivering.len() >= MAX_DELIVERING
@@ -696,6 +709,7 @@ fn notify(ev: &Event) {
                     if newer {
                         VecDeque::new()
                     } else {
+                        h.held_order.retain(|k| k != &lobby_cb);
                         h.held.remove(&lobby_cb).unwrap_or_default()
                     }
                 };
@@ -711,6 +725,7 @@ fn notify(ev: &Event) {
                     || h.delivering.values().any(|(l, _, _)| l == lobby);
                 if !newer {
                     h.held.remove(lobby);
+                    h.held_order.retain(|k| k != lobby);
                 }
             }
         }
