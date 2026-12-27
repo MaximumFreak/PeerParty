@@ -665,13 +665,25 @@ mod tests {
 
     #[test]
     fn search_hub_lazy_ttl_prunes_at_cap_and_checks_ttl_on_lookup() {
-        let hub =
-            SearchHub::with_limits("test.search_hub.lazy_ttl", 4, 2, Duration::from_millis(60));
+        let ttl = Duration::from_secs(10);
+        let age = Duration::from_secs(11);
+        let backdate = |hub: &SearchHub, id: u64| {
+            let mut st = lock_ordered(&hub.inner, LockLevel::SdkState, hub.name);
+            let Some((ts, _)) = st.early.get_mut(&id) else {
+                panic!("expected early entry {id}");
+            };
+            let Some(past) = ts.checked_sub(age) else {
+                panic!("monotonic clock too close to epoch to backdate by {age:?}");
+            };
+            *ts = past;
+        };
+
+        let hub = SearchHub::with_limits("test.search_hub.lazy_ttl", 4, 2, ttl);
         let mut expired = Lobby::new("ns");
         expired.id = "expired".into();
         hub.complete(10, vec![expired]);
+        backdate(&hub, 10);
 
-        std::thread::sleep(Duration::from_millis(80));
         let mut fresh1 = Lobby::new("ns");
         fresh1.id = "fresh1".into();
         let mut fresh2 = Lobby::new("ns");
@@ -696,7 +708,7 @@ mod tests {
         let mut stale = Lobby::new("ns");
         stale.id = "stale".into();
         hub.complete(20, vec![stale]);
-        std::thread::sleep(Duration::from_millis(80));
+        backdate(&hub, 20);
         assert!(hub.wait_timeout(20, Duration::from_millis(10)).is_none());
     }
 
