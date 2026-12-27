@@ -464,22 +464,16 @@ crate::sys::ffi::ffi_fn! {
             match method {
                 "UpdatePeer" | "UpdatePeerUserData" => {
                     if let Some(ud) = parse_user_data_json(params.get("user_data")) {
-                        r.own_user_data = ud.clone();
-                        lan_broadcast = Some((
-                            r.voice_room.clone(),
-                            None,
-                            encode_tagged(wire::PEER_USER_DATA, &ud, MAX_USER_DATA),
-                        ));
+                        let pkt = encode_tagged(wire::PEER_USER_DATA, &ud, MAX_USER_DATA);
+                        r.own_user_data = ud;
+                        lan_broadcast = Some((r.voice_room.clone(), None, pkt));
                     }
                 }
                 "UpdateRoomUserData" => {
                     if let Some(ud) = parse_user_data_json(params.get("user_data")) {
-                        r.room_user_data = ud.clone();
-                        lan_broadcast = Some((
-                            r.voice_room.clone(),
-                            None,
-                            encode_tagged(wire::ROOM_USER_DATA, &ud, MAX_USER_DATA),
-                        ));
+                        let pkt = encode_tagged(wire::ROOM_USER_DATA, &ud, MAX_USER_DATA);
+                        r.room_user_data = ud;
+                        lan_broadcast = Some((r.voice_room.clone(), None, pkt));
                     }
                 }
                 "UpdatePosition" => {
@@ -612,16 +606,16 @@ crate::sys::ffi::ffi_fn! {
         if len > MAX_DATAGRAM_LEN {
             return err(OdinError::ArgumentTooLarge, "datagram exceeds maximum length");
         }
-        let raw_payload = if len == 0 {
-            Vec::new()
+        let raw_slice: &[u8] = if len == 0 {
+            &[]
         } else {
             if !crate::sys::read::readable(bytes as usize, len) {
                 return err(OdinError::ArgumentNull, "bytes buffer is not readable");
             }
             // SAFETY: `bytes` is non-null, readable for `len`, and `len <= MAX_DATAGRAM_LEN`.
-            unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec()
+            unsafe { std::slice::from_raw_parts(bytes, len) }
         };
-        let channel_mask = unpack_v2_audio_datagram(&raw_payload).map_or(1, |d| d.channel_mask);
+        let channel_mask = unpack_v2_audio_datagram(raw_slice).map_or(1, |d| d.channel_mask);
 
         // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
         let id = unsafe { (*room).id };
@@ -643,14 +637,14 @@ crate::sys::ffi::ffi_fn! {
             (r.voice_room.clone(), r.ssrc_id, r.cipher_ptr)
         };
 
-        let wire_payload = if cipher_ptr != 0 {
+        let encrypted: Option<Vec<u8>> = if cipher_ptr != 0 {
             let cp = cipher_ptr as *mut OdinCipher;
             // SAFETY: `cp` is the live host-registered cipher attached to this room.
             if let Some(enc) = unsafe { (*cp).encrypt_datagram } {
                 // SAFETY: `cp` is the live host-registered cipher attached to this room.
                 let extra = unsafe { (*cp).additional_capacity_datagram } as usize;
                 let max_cap = MAX_DATAGRAM_LEN.saturating_add(4096);
-                let Some(cap) = raw_payload.len().checked_add(extra) else {
+                let Some(cap) = raw_slice.len().checked_add(extra) else {
                     return err(OdinError::ArgumentInvalidCipher, "cipher capacity overflow");
                 };
                 if cap > max_cap || u32::try_from(cap).is_err() {
@@ -660,12 +654,12 @@ crate::sys::ffi::ffi_fn! {
                     );
                 }
                 let mut out = vec![0u8; cap.max(1)];
-                // SAFETY: `cp`, `raw_payload`, and `out` are valid for the call and lengths match their capacities.
+                // SAFETY: `cp`, `raw_slice`, and `out` are valid for the call and lengths match their capacities.
                 let n = unsafe {
                     enc(
                         cp,
-                        raw_payload.as_ptr(),
-                        raw_payload.len() as u32,
+                        raw_slice.as_ptr(),
+                        raw_slice.len() as u32,
                         out.as_mut_ptr(),
                         out.len() as u32,
                     )
@@ -674,16 +668,17 @@ crate::sys::ffi::ffi_fn! {
                     return err(OdinError::ArgumentInvalidCipher, "cipher encryption failed");
                 }
                 out.truncate(n as usize);
-                out
+                Some(out)
             } else {
-                raw_payload
+                None
             }
         } else {
-            raw_payload
+            None
         };
 
         if let Some(lan) = net::lan() {
-            let pkt = encode_v2_datagram(channel_mask, ssrc_id, &wire_payload);
+            let wire_payload = encrypted.as_deref().unwrap_or(raw_slice);
+            let pkt = encode_v2_datagram(channel_mask, ssrc_id, wire_payload);
             voice::send_data(lan, &vr, &pkt);
         }
         OdinError::Success
@@ -733,6 +728,43 @@ crate::sys::ffi::ffi_fn! {
             let _drain = crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch");
             drop(_drain);
             free_v2_resources(cipher_ptr, sockets_to_free, room as usize);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unencrypted_datagram_slice_matches_owned() {
+        let cases: &[&[u8]] = &[&[], b"\x01\x02\x03\x04", b"hello-datagram"];
+        for &raw_slice in cases {
+            let owned = raw_slice.to_vec();
+            let mask_borrowed = unpack_v2_audio_datagram(raw_slice).map_or(1, |d| d.channel_mask);
+            let mask_owned = unpack_v2_audio_datagram(&owned).map_or(1, |d| d.channel_mask);
+            assert_eq!(mask_borrowed, mask_owned);
+            let encrypted: Option<Vec<u8>> = None;
+            let wire_payload = encrypted.as_deref().unwrap_or(raw_slice);
+            assert_eq!(
+                encode_v2_datagram(mask_borrowed, 42, wire_payload),
+                encode_v2_datagram(mask_owned, 42, &owned)
+            );
+        }
+    }
+
+    #[test]
+    fn encode_user_data_before_move_preserves_bytes() {
+        for tag in [wire::PEER_USER_DATA, wire::ROOM_USER_DATA] {
+            let ud = b"room-state-payload".to_vec();
+            let expected_data = ud.clone();
+            let expected_pkt = encode_tagged(tag, &expected_data, MAX_USER_DATA);
+
+            let pkt = encode_tagged(tag, &ud, MAX_USER_DATA);
+            let stored = ud;
+
+            assert_eq!(stored, expected_data);
+            assert_eq!(pkt, expected_pkt);
         }
     }
 }
