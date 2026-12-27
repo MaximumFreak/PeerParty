@@ -85,77 +85,45 @@ static SOURCE: SourceState = SourceState::new();
 
 type CreateInterfaceFn = unsafe extern "C" fn(*const c_char, *mut i32) -> usize;
 
-/// Calls a 2-out-arg C++ virtual method (`thiscall` on x86, `C` on x64):
-/// `void IVEngineClient::GetScreenSize(int &width, int &height)`.
+macro_rules! vtable_call {
+    ($iface:expr, $slot:expr, ($($arg:expr => $arg_ty:ty),* $(,)?) $(-> $ret:ty)?) => {{
+        #[cfg(target_arch = "x86")]
+        let f: unsafe extern "thiscall" fn(usize, $($arg_ty),*) $(-> $ret)? = {
+            // SAFETY: Caller guarantees `$iface` and `$slot` match this vtable method signature.
+            unsafe { std::mem::transmute(com::slot($iface, $slot)) }
+        };
+        #[cfg(not(target_arch = "x86"))]
+        let f: unsafe extern "C" fn(usize, $($arg_ty),*) $(-> $ret)? = {
+            // SAFETY: Caller guarantees `$iface` and `$slot` match this vtable method signature.
+            unsafe { std::mem::transmute(com::slot($iface, $slot)) }
+        };
+        // SAFETY: Caller guarantees `$iface` and all arguments are valid for this method.
+        unsafe { f($iface, $($arg),*) }
+    }};
+}
+
+/// Calls `void IVEngineClient::GetScreenSize(int &width, int &height)`.
 ///
 /// # Safety
 /// `iface` must be a valid `IVEngineClient` pointer matching the Source SDK vtable layout.
-#[cfg(target_arch = "x86")]
 unsafe fn call_get_screen_size(iface: usize, w: &mut i32, h: &mut i32) {
-    // SAFETY: Caller guarantees `iface` is a valid `IVEngineClient` with slot 5 matching this signature.
-    let f: unsafe extern "thiscall" fn(usize, *mut i32, *mut i32) =
-        unsafe { std::mem::transmute(com::slot(iface, SLOT_GET_SCREEN_SIZE)) };
-    // SAFETY: `iface`, `w`, and `h` are valid pointers for `GetScreenSize`.
-    unsafe { f(iface, w, h) };
-}
-
-/// # Safety
-/// `iface` must be a valid `IVEngineClient` pointer matching the Source SDK vtable layout.
-#[cfg(not(target_arch = "x86"))]
-unsafe fn call_get_screen_size(iface: usize, w: &mut i32, h: &mut i32) {
-    // SAFETY: Caller guarantees `iface` is a valid `IVEngineClient` with slot 5 matching this signature.
-    let f: unsafe extern "C" fn(usize, *mut i32, *mut i32) =
-        unsafe { std::mem::transmute(com::slot(iface, SLOT_GET_SCREEN_SIZE)) };
-    // SAFETY: `iface`, `w`, and `h` are valid pointers for `GetScreenSize`.
-    unsafe { f(iface, w, h) };
+    vtable_call!(iface, SLOT_GET_SCREEN_SIZE, (w => *mut i32, h => *mut i32));
 }
 
 /// Calls `void IVEngineClient::ClientCmd(const char *cmd)`.
 ///
 /// # Safety
 /// `iface` must be a valid `IVEngineClient` pointer and `cmd` must be a NUL-terminated C string.
-#[cfg(target_arch = "x86")]
 unsafe fn call_client_cmd(iface: usize, cmd: *const c_char) {
-    // SAFETY: Caller guarantees `iface` is a valid `IVEngineClient` with slot 7 matching this signature.
-    let f: unsafe extern "thiscall" fn(usize, *const c_char) =
-        unsafe { std::mem::transmute(com::slot(iface, SLOT_CLIENT_CMD)) };
-    // SAFETY: `iface` and `cmd` are valid per caller contract.
-    unsafe { f(iface, cmd) };
-}
-
-/// # Safety
-/// `iface` must be a valid `IVEngineClient` pointer and `cmd` must be a NUL-terminated C string.
-#[cfg(not(target_arch = "x86"))]
-unsafe fn call_client_cmd(iface: usize, cmd: *const c_char) {
-    // SAFETY: Caller guarantees `iface` is a valid `IVEngineClient` with slot 7 matching this signature.
-    let f: unsafe extern "C" fn(usize, *const c_char) =
-        unsafe { std::mem::transmute(com::slot(iface, SLOT_CLIENT_CMD)) };
-    // SAFETY: `iface` and `cmd` are valid per caller contract.
-    unsafe { f(iface, cmd) };
+    vtable_call!(iface, SLOT_CLIENT_CMD, (cmd => *const c_char));
 }
 
 /// Calls `ConCommandBase *ICvar::FindCommandBase(const char *name)`.
 ///
 /// # Safety
 /// `cvar` must be a valid `ICvar` pointer whose `slot` matches `FindCommandBase`, and `name` must be NUL-terminated.
-#[cfg(target_arch = "x86")]
 unsafe fn call_find_command_base(cvar: usize, slot: usize, name: *const c_char) -> usize {
-    // SAFETY: Caller guarantees `cvar` and `slot` match `ICvar::FindCommandBase`.
-    let f: unsafe extern "thiscall" fn(usize, *const c_char) -> usize =
-        unsafe { std::mem::transmute(com::slot(cvar, slot)) };
-    // SAFETY: `cvar` and `name` are valid per caller contract.
-    unsafe { f(cvar, name) }
-}
-
-/// # Safety
-/// `cvar` must be a valid `ICvar` pointer whose `slot` matches `FindCommandBase`, and `name` must be NUL-terminated.
-#[cfg(not(target_arch = "x86"))]
-unsafe fn call_find_command_base(cvar: usize, slot: usize, name: *const c_char) -> usize {
-    // SAFETY: Caller guarantees `cvar` and `slot` match `ICvar::FindCommandBase`.
-    let f: unsafe extern "C" fn(usize, *const c_char) -> usize =
-        unsafe { std::mem::transmute(com::slot(cvar, slot)) };
-    // SAFETY: `cvar` and `name` are valid per caller contract.
-    unsafe { f(cvar, name) }
+    vtable_call!(cvar, slot, (name => *const c_char) -> usize)
 }
 
 /// Formats `mat_setvideomode <w> <h> 1\0` (windowed), or `None` if the size is invalid.

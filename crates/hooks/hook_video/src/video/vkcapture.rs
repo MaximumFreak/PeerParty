@@ -100,10 +100,13 @@ pub(super) fn has_timeline_feature_struct(mut next: usize) -> bool {
         next: usize,
     }
     for _ in 0..64 {
-        if next == 0 {
+        if next < 0x10000
+            || !next.is_multiple_of(std::mem::align_of::<BaseIn>())
+            || !crate::sys::win::readable(next, std::mem::size_of::<BaseIn>())
+        {
             return false;
         }
-        // SAFETY: Caller passes a valid Vulkan `pNext` chain rooted in `VkDeviceCreateInfo`.
+        // SAFETY: `next` is >= 0x10000, aligned to `BaseIn`, and verified readable for `size_of::<BaseIn>()`.
         let header = unsafe { &*(next as *const BaseIn) };
         if header.s_type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES
             || header.s_type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES

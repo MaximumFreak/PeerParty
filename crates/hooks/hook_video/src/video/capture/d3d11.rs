@@ -34,6 +34,29 @@ impl Drop for HandlesGuard {
     }
 }
 
+/// Snapshot of a `D3d11Ring`'s shared handles and metadata so callers can invoke
+/// `report_replacing` after dropping their mutex guard.
+pub(in crate::video) struct DeferredRingReport {
+    replacing: Option<u32>,
+    generation: u32,
+    handles: Vec<HANDLE>,
+    kind: Kind,
+}
+
+impl DeferredRingReport {
+    pub(in crate::video) fn report(&self, api: &str) {
+        report_replacing(
+            self.replacing,
+            self.generation,
+            &self.handles[..SLOTS],
+            self.handles[SLOTS],
+            self.handles[SLOTS + 1],
+            self.kind,
+            api,
+        );
+    }
+}
+
 /// Three shared textures and the two fences of one generation, on a Direct3D 11 device.
 ///
 /// Field declaration order ensures child resources and contexts are released before `device`.
@@ -195,6 +218,22 @@ impl D3d11Ring {
             k,
             api,
         );
+    }
+
+    /// Snapshots handles and metadata so callers can invoke `report_replacing` after
+    /// dropping their mutex guard.
+    pub(in crate::video) fn deferred_report(&self, replacing: Option<u32>) -> DeferredRingReport {
+        DeferredRingReport {
+            replacing,
+            generation: self.generation,
+            handles: self.handles.clone(),
+            kind: Kind {
+                width: self.width,
+                height: self.height,
+                format: self.format,
+                color_space: self.color_space,
+            },
+        }
     }
 
     /// How far the session's GPU got through the textures (its release fence).

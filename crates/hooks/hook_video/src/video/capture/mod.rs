@@ -36,6 +36,7 @@ use state::STATE;
 use crate::log;
 
 pub(crate) use cloak::{clear_cloak, sync_cloak};
+pub(in crate::video) use d3d11::DeferredRingReport;
 pub use d3d11::{D3d11Capture, D3d11Ring, private_device};
 pub(super) use d3d12::ResourceDesc;
 pub use d3d12::{D3d12Capture, D3d12Frames};

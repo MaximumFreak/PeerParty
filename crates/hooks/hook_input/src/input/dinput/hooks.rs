@@ -413,13 +413,16 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: `enum_devices` passes `&mut ctx` as `rf` for the duration of the synchronous `EnumDevices` call.
         let ctx = unsafe { &mut *(rf as *mut EnumCtx) };
         // DIDEVICEINSTANCE: dwSize, guidInstance (4), guidProduct (20), dwDevType (36).
-        // SAFETY: DirectInput guarantees `inst` points to a valid `DIDEVICEINSTANCE` struct (dwDevType at offset 36).
-        let ty = unsafe { *(inst.add(36) as *const u32) };
-        // SAFETY: `guidInstance` sits at offset 4 inside the valid `DIDEVICEINSTANCE` struct.
-        if is_enum_joystick_candidate(ty) && hidden_from_copy(ctx, unsafe { inst.add(4) } as *const [u8; 16]) {
-            ctx.dropped += 1;
-            // DIENUM_CONTINUE.
-            return 1;
+        if !inst.is_null() && crate::sys::win::readable(inst as usize, 40) {
+            // SAFETY: `inst` is non-null and verified readable for 40 bytes (`dwDevType` at offset 36..40).
+            let ty = unsafe { (inst.add(36) as *const u32).read_unaligned() };
+            // SAFETY: `guidInstance` sits at offset 4..20 inside the verified 40-byte readable buffer.
+            let guid = unsafe { inst.add(4) } as *const [u8; 16];
+            if is_enum_joystick_candidate(ty) && hidden_from_copy(ctx, guid) {
+                ctx.dropped += 1;
+                // DIENUM_CONTINUE.
+                return 1;
+            }
         }
         // SAFETY: `ctx.callback` is the original non-null `LPDIENUMDEVICESCALLBACK` supplied to `EnumDevices`.
         let f: unsafe extern "system" fn(*const u8, usize) -> i32 = unsafe { std::mem::transmute(ctx.callback) };
