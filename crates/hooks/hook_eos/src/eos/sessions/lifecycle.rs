@@ -187,10 +187,17 @@ eos_fn! {
                     trace("EOS_Sessions_UpdateSession", || {
                         format!("created {name} id={} bucket={} max={}", l.id, l.bucket, l.max_members)
                     });
-                    let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-                    h.ids.insert(l.id.clone());
-                    h.sessions.insert(name.clone(), Session { id: l.id.clone(), presence });
-                    drop(h);
+                    {
+                        let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+                        let h = &mut *h;
+                        crate::eos::shared_handles::fifo_insert_set(
+                            &mut h.ids,
+                            &mut h.ids_order,
+                            l.id.clone(),
+                            super::MAX_SESSION_IDS,
+                        );
+                        h.sessions.insert(name.clone(), Session { id: l.id.clone(), presence });
+                    }
                     finish(SUCCESS, name, l.id)
                 }
                 Err(e) => finish(lobby_error(e), name, String::new()),
@@ -214,6 +221,7 @@ eos_fn! {
             if let Some(s) = &s {
                 h.registered.remove(&s.id);
                 h.ids.remove(&s.id);
+                h.ids_order.retain(|k| k != &s.id);
             }
             let mut cancelled_cbs = Vec::new();
             let mut cancelled_ids = Vec::new();

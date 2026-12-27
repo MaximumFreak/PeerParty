@@ -265,9 +265,16 @@ struct Handles {
     registered: HashMap<String, Vec<peerparty_core::PeerId>>,
 }
 
+pub(super) const MAX_SESSION_IDS: usize = 512;
+
 impl Handles {
     fn record_invite(&mut self, lobby: Lobby, from: peerparty_core::PeerId) -> (String, u64) {
-        self.ids.insert(lobby.id.clone());
+        crate::eos::shared_handles::fifo_insert_set(
+            &mut self.ids,
+            &mut self.ids_order,
+            lobby.id.clone(),
+            MAX_SESSION_IDS,
+        );
         self.invites
             .record("peerparty-session-invite-", lobby, from)
     }

@@ -559,9 +559,19 @@ eos_fn! {
 
 eos_release! {
     pub(super) free(p) => release(p);
-    pub(super) mod_release(h) => { super::super::lock_sdk(&H, "eos.sessions.h").mods.remove(&h); };
+    pub(super) mod_release(h) => {
+        let mut st = super::super::lock_sdk(&H, "eos.sessions.h");
+        if st.mods.remove(&h).is_some() {
+            st.mods_order.retain(|&x| x != h);
+        }
+    };
     pub(super) search_release(h) => { super::super::lock_sdk(&H, "eos.sessions.h").search.release(h); };
-    pub(super) details_release(h) => { super::super::lock_sdk(&H, "eos.sessions.h").details.remove(&h); };
+    pub(super) details_release(h) => {
+        let mut st = super::super::lock_sdk(&H, "eos.sessions.h");
+        if st.details.remove(&h).is_some() {
+            st.details_order.retain(|&x| x != h);
+        }
+    };
     pub(super) active_release(h) => {
         let mut st = super::super::lock_sdk(&H, "eos.sessions.h");
         if st.actives.remove(&h).is_some() {
@@ -594,8 +604,14 @@ pub fn on_event(lan: &Lan, ev: &Event) {
             };
             {
                 let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
+                let h = &mut *h;
                 for l in results {
-                    h.ids.insert(l.id.clone());
+                    crate::eos::shared_handles::fifo_insert_set(
+                        &mut h.ids,
+                        &mut h.ids_order,
+                        l.id.clone(),
+                        super::MAX_SESSION_IDS,
+                    );
                 }
                 if let Some(s) = h.search.searches.get_mut(&handle) {
                     s.results = results.clone();
@@ -623,6 +639,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                 let Some(waiting) = h.joins.remove(lobby) else {
                     return;
                 };
+                h.joins_order.retain(|k| k != lobby);
                 let count = waiting.len();
                 let code = match result {
                     JoinResult::Ok => {
@@ -724,6 +741,7 @@ pub(super) fn drop_local_session(lobby: &str) -> Vec<PendingJoin> {
     h.sessions.retain(|_, s| s.id != lobby);
     h.registered.remove(lobby);
     let mut out = h.joins.remove(lobby).unwrap_or_default();
+    h.joins_order.retain(|k| k != lobby);
     h.delivering.retain(|_, (id, waiters)| {
         if id == lobby {
             out.append(waiters);
