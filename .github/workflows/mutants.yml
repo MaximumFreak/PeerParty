@@ -14,9 +14,9 @@ permissions:
 
 jobs:
   mutants:
-    name: cargo-mutants (protocol, vk_proto & base)
+    name: cargo-mutants (protocol, vk_proto, base & hook_rt)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -85,7 +85,7 @@ jobs:
           path: ~/.cargo/bin/cargo-mutants
           key: tool-cargo-mutants-27.1.0-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Run cargo-mutants on peerparty_protocol, peerparty_vk_proto and peerparty_base
+      - name: Run cargo-mutants on peerparty_protocol, peerparty_vk_proto, peerparty_base and peerparty_hook_rt
         env:
           CARGO_INCREMENTAL: "1"
         run: |
@@ -95,23 +95,27 @@ jobs:
             --package peerparty_protocol \
             --package peerparty_vk_proto \
             --package peerparty_base \
+            --package peerparty_hook_rt \
             --timeout 60 \
             --jobs 2 \
             --output mutants.out \
             -- --locked || status=$?
           echo "cargo-mutants exit code: $status"
-          # Exit code 2 indicates missed mutants (reported below); fail on unexpected tool/baseline errors.
+          # Exit code 2 indicates missed mutants; score floor is enforced below.
           if [ "$status" -ne 0 ] && [ "$status" -ne 2 ]; then
             exit "$status"
           fi
 
-      - name: Summarize mutation testing results
+      - name: Summarize mutation testing results and enforce score floor
         if: always()
+        env:
+          MUTANTS_MIN_SCORE: "50.0"
         run: |
           python3 - << 'EOF'
-          import os, pathlib
+          import os, pathlib, sys
 
           out = pathlib.Path("mutants.out")
+          min_score = float(os.environ.get("MUTANTS_MIN_SCORE", "50.0"))
           def count_lines(name: str) -> int:
               p = out / name
               if not p.is_file():
@@ -126,7 +130,7 @@ jobs:
           score = (caught / tested * 100.0) if tested else 0.0
 
           lines = [
-              "## Mutation Testing Summary (`peerparty_protocol`, `peerparty_vk_proto`, `peerparty_base`)",
+              "## Mutation Testing Summary (`peerparty_protocol`, `peerparty_vk_proto`, `peerparty_base`, `peerparty_hook_rt`)",
               "",
               "| Metric | Count |",
               "| --- | ---: |",
@@ -134,7 +138,7 @@ jobs:
               f"| Missed | {missed} |",
               f"| Timeout | {timeout} |",
               f"| Unviable | {unviable} |",
-              f"| Mutation score | {score:.1f}% |",
+              f"| Mutation score | {score:.1f}% (min {min_score:.1f}%) |",
               "",
           ]
           output = "\n".join(lines)
@@ -143,6 +147,10 @@ jobs:
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
                   fh.write(output)
+          if tested == 0:
+              sys.exit("Mutation testing produced zero tested mutants.")
+          if score < min_score:
+              sys.exit(f"Mutation score {score:.1f}% is below floor {min_score:.1f}%.")
           EOF
 
       - name: Upload cargo-mutants report artifact

@@ -80,7 +80,7 @@ runs:
           cp "target/$APP_PROFILE/peerparty" "$COPY_APP_TO"
         fi
 
-    - name: Verify Linux ELF binaries and icon
+    - name: Verify Linux ELF binaries, hardening flags, glibc floor, and icon
       shell: bash
       env:
         APP_PROFILE: ${{ inputs.profile }}
@@ -88,7 +88,8 @@ runs:
         VK_LAYER_OUT_DIR: ${{ inputs.vk-layer-out-dir }}
       run: |
         python3 - << 'EOF'
-        import os, pathlib
+        import os, pathlib, re, shutil, subprocess
+
         profile = os.environ["APP_PROFILE"]
         vk_dir = pathlib.Path(os.environ["VK_LAYER_OUT_DIR"])
         icon = pathlib.Path(os.environ["ICON_OUT"])
@@ -99,5 +100,39 @@ runs:
         layer32 = vk_dir / "libpeerparty_vk_layer32.so"
         assert layer32.read_bytes()[:5] == b"\x7fELF\x01", f"Expected 32-bit ELF shared library at {layer32}"
         assert icon.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon at {icon}"
-        print("Verified Linux ELF binary, 64-bit & 32-bit Vulkan capture layer .so, and PNG icon.")
+
+        readelf = shutil.which("readelf")
+        assert readelf is not None, "readelf is required to verify Linux ELF hardening and glibc floor"
+
+        hdr = subprocess.check_output([readelf, "-h", str(elf)], text=True)
+        if not re.search(r"^\s*Type:\s+DYN\b", hdr, re.MULTILINE):
+            raise SystemExit(f"ELF hardening check failed: {elf} is not PIE (expected ET_DYN)")
+
+        phdrs = subprocess.check_output([readelf, "-lW", str(elf)], text=True)
+        if "GNU_RELRO" not in phdrs:
+            raise SystemExit(f"ELF hardening check failed: {elf} is missing GNU_RELRO")
+        stack_match = re.search(r"^\s*GNU_STACK\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S+)", phdrs, re.MULTILINE)
+        if not stack_match:
+            raise SystemExit(f"ELF hardening check failed: {elf} is missing GNU_STACK header")
+        stack_flags = stack_match.group(1)
+        if "E" in stack_flags:
+            raise SystemExit(f"ELF hardening check failed: {elf} has executable stack (GNU_STACK flags={stack_flags!r})")
+
+        verinfo = subprocess.check_output([readelf, "--version-info", str(elf)], text=True)
+        max_ver = (0, 0, 0)
+        for m in re.finditer(r"\bGLIBC_(\d+)\.(\d+)(?:\.(\d+))?", verinfo):
+            ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+            if ver > max_ver:
+                max_ver = ver
+        floor = (2, 35, 0)
+        if max_ver > floor:
+            raise SystemExit(
+                f"glibc ceiling check failed: {elf} requires GLIBC_{max_ver[0]}.{max_ver[1]}.{max_ver[2]} "
+                f"(max allowed {floor[0]}.{floor[1]}.{floor[2]} for Ubuntu 22.04)"
+            )
+        ver_str = f"{max_ver[0]}.{max_ver[1]}" + (f".{max_ver[2]}" if max_ver[2] else "")
+        print(
+            f"Verified Linux ELF binary (PIE/ET_DYN, GNU_RELRO, NX GNU_STACK={stack_flags}, "
+            f"max GLIBC_{ver_str} <= 2.35), 64-bit & 32-bit Vulkan capture layer .so, and PNG icon."
+        )
         EOF
