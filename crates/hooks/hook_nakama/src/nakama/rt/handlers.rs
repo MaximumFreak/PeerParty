@@ -86,6 +86,22 @@ fn sanitize_match_name(raw: &str) -> Option<&str> {
         .then_some(raw)
 }
 
+fn match_data_targets(me: PeerId, members: &[PeerId], explicit: &[Json]) -> Option<Vec<PeerId>> {
+    if !members.contains(&me) {
+        return None;
+    }
+    let targets = if explicit.is_empty() {
+        members.iter().copied().filter(|p| *p != me).collect()
+    } else {
+        explicit
+            .iter()
+            .filter_map(|p| p.get_str("user_id").and_then(peer_from_uuid))
+            .filter(|p| *p != me && members.contains(p))
+            .collect()
+    };
+    Some(targets)
+}
+
 fn handle_match_envelope(
     lan: &Lan,
     conn_id: u64,
@@ -233,30 +249,19 @@ fn handle_match_envelope(
         if raw_data.len() <= MAX_RELAY_PAYLOAD
             && let Some(lobby) = lan.lobby(match_id)
         {
+            let members: Vec<PeerId> = lobby.members.iter().map(|m| m.id).collect();
             let explicit = mds.get("presences").as_arr();
-            let targets: Vec<PeerId> = if explicit.is_empty() {
-                lobby
-                    .members
-                    .iter()
-                    .map(|m| m.id)
-                    .filter(|p| *p != lan.me())
-                    .collect()
-            } else {
-                explicit
-                    .iter()
-                    .filter_map(|p| p.get_str("user_id").and_then(peer_from_uuid))
-                    .filter(|p| *p != lan.me())
-                    .collect()
-            };
-            let pkt = encode_match_packet(match_id, op_code, reliable, &raw_data);
-            for peer in targets {
-                let _ = lan.send(
-                    peer,
-                    MATCH_SOCK,
-                    0,
-                    &pkt,
-                    peerparty_core::SendOpts::reliable(reliable),
-                );
+            if let Some(targets) = match_data_targets(lan.me(), &members, explicit) {
+                let pkt = encode_match_packet(match_id, op_code, reliable, &raw_data);
+                for peer in targets {
+                    let _ = lan.send(
+                        peer,
+                        MATCH_SOCK,
+                        0,
+                        &pkt,
+                        peerparty_core::SendOpts::reliable(reliable),
+                    );
+                }
             }
         }
         return Some(cid.map(|c| reply_with(Some(c), None)));
@@ -425,7 +430,10 @@ fn handle_party_envelope(
                     public: true,
                 });
             }
-            let _ = lan.update(party_id, Some(&lobby), &[], &[]);
+            if let Err(e) = lan.update(party_id, Some(&lobby), &[], &[]) {
+                crate::log!("nakama rt: party_update failed for {party_id}: {e:?}");
+                return Some(Some(error_reply(cid, 13, "failed to update party")));
+            }
         }
         return Some(Some(reply_with(cid, None)));
     }
@@ -820,7 +828,7 @@ pub(crate) fn handle_envelope(conn_id: u64, session_id: &str, text: &str) -> Opt
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_match_name;
+    use super::{Json, PeerId, match_data_targets, peer_uuid, sanitize_match_name};
 
     #[test]
     fn sanitize_match_name_rejects_unsafe_or_overlong_names() {
@@ -829,5 +837,30 @@ mod tests {
         assert_eq!(sanitize_match_name("a/b"), None);
         assert_eq!(sanitize_match_name("has space"), None);
         assert_eq!(sanitize_match_name(&"a".repeat(65)), None);
+    }
+
+    #[test]
+    fn match_data_targets_requires_membership_and_filters_non_members() {
+        let me = PeerId([1; 16]);
+        let friend = PeerId([2; 16]);
+        let outsider = PeerId([3; 16]);
+        let members = [me, friend];
+
+        // Non-member sender is rejected.
+        assert_eq!(match_data_targets(outsider, &members, &[]), None);
+
+        // Broadcast sends only to other members.
+        assert_eq!(match_data_targets(me, &members, &[]), Some(vec![friend]));
+
+        // Explicit list filters out self and non-members.
+        let explicit = vec![
+            Json::obj(vec![("user_id", Json::str(peer_uuid(me)))]),
+            Json::obj(vec![("user_id", Json::str(peer_uuid(friend)))]),
+            Json::obj(vec![("user_id", Json::str(peer_uuid(outsider)))]),
+        ];
+        assert_eq!(
+            match_data_targets(me, &members, &explicit),
+            Some(vec![friend])
+        );
     }
 }

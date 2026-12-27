@@ -222,18 +222,62 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
         staged.push((path, rec, ack));
     }
 
-    // Phase 2: commit all validated records atomically per file.
+    // Phase 2: commit all validated records atomically per file, rolling back on failure.
     let mut acks = Vec::with_capacity(staged.len());
+    let mut committed: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(staged.len());
     for (path, rec, ack) in staged {
-        if local_store::write_atomic(&path, rec.to_json().to_string().as_bytes()).is_err() {
+        let prev_bytes = match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                crate::log!(
+                    "nakama storage: failed reading prior state of {}: {e}",
+                    path.display()
+                );
+                rollback_writes(&committed);
+                return (
+                    500,
+                    r#"{"code":13,"message":"failed to persist storage object"}"#.to_string(),
+                );
+            }
+        };
+        if let Err(e) = local_store::write_atomic(&path, rec.to_json().to_string().as_bytes()) {
+            crate::log!("nakama storage: failed writing {}: {e}", path.display());
+            rollback_writes(&committed);
             return (
                 500,
                 r#"{"code":13,"message":"failed to persist storage object"}"#.to_string(),
             );
         }
+        committed.push((path, prev_bytes));
         acks.push(ack);
     }
     (200, Json::obj(vec![("acks", Json::Arr(acks))]).to_string())
+}
+
+fn rollback_writes(committed: &[(PathBuf, Option<Vec<u8>>)]) {
+    for (path, prev) in committed.iter().rev() {
+        match prev {
+            Some(bytes) => {
+                if let Err(e) = local_store::write_atomic(path, bytes) {
+                    crate::log!(
+                        "nakama storage: rollback restore failed for {}: {e}",
+                        path.display()
+                    );
+                }
+            }
+            None => {
+                if let Err(e) = std::fs::remove_file(path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    crate::log!(
+                        "nakama storage: rollback remove failed for {}: {e}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// `PUT /v2/storage/delete` — deletes requested storage objects.
@@ -279,7 +323,15 @@ fn delete_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String
     }
     // Phase 2: delete validated paths.
     for path in to_delete {
-        let _ = std::fs::remove_file(&path);
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::log!("nakama storage: failed deleting {}: {e}", path.display());
+            return (
+                500,
+                r#"{"code":13,"message":"failed to delete storage object"}"#.to_string(),
+            );
+        }
     }
     (200, "{}".to_string())
 }
@@ -459,6 +511,55 @@ mod tests {
             "first object must not be written when a later item exceeds MAX_VALUE_BYTES"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_writes_restores_overwritten_and_removes_created() {
+        let dir =
+            std::env::temp_dir().join(format!("peerparty_nakama_rollback_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let existing = dir.join("existing.json");
+        let created = dir.join("created.json");
+        std::fs::write(&existing, b"old-bytes").unwrap();
+        std::fs::write(&existing, b"new-bytes").unwrap();
+        std::fs::write(&created, b"temp-bytes").unwrap();
+
+        rollback_writes(&[
+            (existing.clone(), Some(b"old-bytes".to_vec())),
+            (created.clone(), None),
+        ]);
+
+        assert_eq!(std::fs::read(&existing).unwrap(), b"old-bytes");
+        assert!(!created.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_objects_tolerates_not_found_and_errors_on_dir() {
+        let dir =
+            std::env::temp_dir().join(format!("peerparty_nakama_delerr_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let missing = req_json(
+            "PUT",
+            "/v2/storage/delete",
+            r#"{"object_ids":[{"collection":"saves","key":"missing"}]}"#,
+        );
+        assert_eq!(delete_objects_in(&missing, Some(&dir)).0, 200);
+
+        let root = storage_root(Some(&dir)).unwrap();
+        let dir_path = object_path(&root, "saves", "adir").unwrap();
+        std::fs::create_dir_all(&dir_path).unwrap();
+        let bad = req_json(
+            "PUT",
+            "/v2/storage/delete",
+            r#"{"object_ids":[{"collection":"saves","key":"adir"}]}"#,
+        );
+        assert_eq!(delete_objects_in(&bad, Some(&dir)).0, 500);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
