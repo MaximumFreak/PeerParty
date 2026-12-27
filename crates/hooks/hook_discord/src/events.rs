@@ -69,7 +69,11 @@ impl EventFanout {
             }
         }
 
-        let mut out: Vec<Event> = self_queue.drain(..).collect();
+        if self_queue.is_empty() {
+            return incoming;
+        }
+        let mut out = Vec::with_capacity(self_queue.len() + incoming.len());
+        out.extend(self_queue.drain(..));
         out.extend(incoming);
         out
     }
@@ -155,5 +159,38 @@ mod tests {
 
         let social_events = fanout.take_with(Consumer::Social, Vec::new);
         assert_eq!(social_events.len(), MAX_EVENTS_PER_CONSUMER);
+    }
+
+    #[test]
+    fn take_with_handles_empty_and_non_empty_queue_combinations() {
+        let mut fanout = EventFanout::default();
+        let p1 = PeerId::random();
+        let p2 = PeerId::random();
+        let p3 = PeerId::random();
+
+        // 1. Empty queue + empty incoming.
+        assert!(fanout.take_with(Consumer::Core, Vec::new).is_empty());
+
+        // 2. Empty queue + non-empty incoming.
+        let got = fanout.take_with(Consumer::Core, || vec![Event::PeerJoined(p1)]);
+        assert_eq!(got.len(), 1);
+        assert!(matches!(got[0], Event::PeerJoined(p) if p == p1));
+
+        // 3. Non-empty queue + empty incoming.
+        fanout.core_queue.push_back(Event::PeerJoined(p2));
+        let got = fanout.take_with(Consumer::Core, Vec::new);
+        assert_eq!(got.len(), 1);
+        assert!(matches!(got[0], Event::PeerJoined(p) if p == p2));
+        assert!(fanout.core_queue.is_empty());
+
+        // 4. Non-empty queue + non-empty incoming preserves exact FIFO order.
+        fanout.core_queue.push_back(Event::PeerJoined(p1));
+        fanout.core_queue.push_back(Event::PeerLeft(p2));
+        let got = fanout.take_with(Consumer::Core, || vec![Event::PeerJoined(p3)]);
+        assert_eq!(got.len(), 3);
+        assert!(matches!(got[0], Event::PeerJoined(p) if p == p1));
+        assert!(matches!(got[1], Event::PeerLeft(p) if p == p2));
+        assert!(matches!(got[2], Event::PeerJoined(p) if p == p3));
+        assert!(fanout.core_queue.is_empty());
     }
 }
