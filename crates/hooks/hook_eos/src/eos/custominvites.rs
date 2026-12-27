@@ -68,6 +68,8 @@ struct State {
     requests: VecDeque<PeerId>,
     /// Players we asked to join, and when: only they can answer (`ASKED_FOR`).
     asked: HashMap<PeerId, Instant>,
+    /// Earliest expiry (`at + ASKED_FOR`) in `asked`, gating `retain` sweeps.
+    next_asked_expire: Option<Instant>,
     rtj_disabled: bool,
 }
 
@@ -79,6 +81,10 @@ const MAX_ASKED: usize = 64;
 const MAX_RECEIVED: usize = 64;
 
 impl State {
+    fn note_asked_expire(&mut self, expire: Instant) {
+        self.next_asked_expire = Some(self.next_asked_expire.map_or(expire, |cur| cur.min(expire)));
+    }
+
     fn record_request(&mut self, peer: PeerId) {
         if self.requests.contains(&peer) {
             return;
@@ -99,8 +105,19 @@ impl State {
     }
 
     fn ask(&mut self, peer: PeerId, now: Instant) {
-        self.asked
-            .retain(|_, at| now.duration_since(*at) < ASKED_FOR);
+        if self.next_asked_expire.is_some_and(|t| now >= t) {
+            let mut next: Option<Instant> = None;
+            self.asked.retain(|_, at| {
+                let expire = *at + ASKED_FOR;
+                if now < expire {
+                    next = Some(next.map_or(expire, |cur| cur.min(expire)));
+                    true
+                } else {
+                    false
+                }
+            });
+            self.next_asked_expire = next;
+        }
         while self.asked.len() >= MAX_ASKED {
             let Some(oldest) = self
                 .asked
@@ -113,14 +130,17 @@ impl State {
             self.asked.remove(&oldest);
         }
         self.asked.insert(peer, now);
+        self.note_asked_expire(now + ASKED_FOR);
     }
 
     /// Whether `from` may answer a request to join (we asked them, lately); an answer
     /// uses the request up.
     fn answered_by(&mut self, from: PeerId, now: Instant) -> bool {
-        self.asked
-            .remove(&from)
-            .is_some_and(|at| now.duration_since(at) < ASKED_FOR)
+        let removed = self.asked.remove(&from);
+        if self.asked.is_empty() {
+            self.next_asked_expire = None;
+        }
+        removed.is_some_and(|at| now.duration_since(at) < ASKED_FOR)
     }
 
     /// Keeps a received custom invite for FinalizeInvite: its id.
@@ -641,6 +661,53 @@ mod tests {
             s.asked.contains_key(&PeerId([199; 16])),
             "the newest are kept"
         );
+    }
+
+    #[test]
+    fn asked_expire_gate_handles_fast_path_boundary_partial_and_refresh() {
+        let mut s = State::default();
+        let (a, b, c) = (PeerId([10; 16]), PeerId([11; 16]), PeerId([12; 16]));
+        let t0 = Instant::now();
+
+        // Empty map.
+        assert_eq!(s.next_asked_expire, None);
+        assert!(!s.answered_by(a, t0));
+        assert_eq!(s.next_asked_expire, None);
+
+        // First insert and unexpired fast-path keep the earliest deadline.
+        s.ask(a, t0);
+        assert_eq!(s.next_asked_expire, Some(t0 + ASKED_FOR));
+        let t1 = t0 + Duration::from_secs(10);
+        s.ask(b, t1);
+        assert_eq!(s.next_asked_expire, Some(t0 + ASKED_FOR));
+        assert!(s.asked.contains_key(&a) && s.asked.contains_key(&b));
+
+        // Just before expiry does not evict `a`.
+        let just_before = t0 + ASKED_FOR - Duration::from_millis(1);
+        s.ask(c, just_before);
+        assert_eq!(s.next_asked_expire, Some(t0 + ASKED_FOR));
+        assert!(s.asked.contains_key(&a));
+
+        // Exact boundary `now == t0 + ASKED_FOR` sweeps `a` and advances to `b`'s expiry.
+        let exact = t0 + ASKED_FOR;
+        s.ask(c, exact);
+        assert!(!s.asked.contains_key(&a));
+        assert!(s.asked.contains_key(&b) && s.asked.contains_key(&c));
+        assert_eq!(s.next_asked_expire, Some(t1 + ASKED_FOR));
+
+        // Answering the remaining peers resets `next_asked_expire` to `None`.
+        assert!(s.answered_by(b, t1 + Duration::from_secs(1)));
+        assert!(s.answered_by(c, exact + Duration::from_secs(1)));
+        assert_eq!(s.next_asked_expire, None);
+
+        // Refresh before expiry survives the old deadline and advances on sweep.
+        s.ask(a, t0);
+        let t_refresh = t0 + Duration::from_secs(30);
+        s.ask(a, t_refresh);
+        assert_eq!(s.next_asked_expire, Some(t0 + ASKED_FOR));
+        s.ask(b, t0 + ASKED_FOR);
+        assert!(s.asked.contains_key(&a) && s.asked.contains_key(&b));
+        assert_eq!(s.next_asked_expire, Some(t_refresh + ASKED_FOR));
     }
 
     #[test]
