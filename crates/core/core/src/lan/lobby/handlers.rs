@@ -75,37 +75,46 @@ impl State {
         // What the game made the lobby (friends only, invite only) holds for
         // strangers: one gets in when invited, or from a lobby we share.
         let known = self.known(from);
-        // Not ours (any more): the asker had an old owner. Pointed to the one we
-        // know, so it needn't wait out its join (M-12).
-        let elsewhere = match self.lobbies.get(&id) {
-            Some(held) if held.role == Role::Joined => Some(held.lobby.owner),
-            Some(_) => None,
-            None => self.handed.get(&id).map(|h| h.0),
-        };
-        if let Some(owner) = elsewhere {
-            if owner != from && owner != me && owner != PeerId::default() {
-                self.send_to(from, &Msg::JoinElsewhere { lobby: id, owner });
+        let held = match self.lobbies.get_mut(&id) {
+            Some(held) if held.role == Role::Joined => {
+                // Not ours (any more): the asker had an old owner. Pointed to the one we
+                // know, so it needn't wait out its join (M-12).
+                let owner = held.lobby.owner;
+                if owner != from && owner != me && owner != PeerId::default() {
+                    self.send_to(from, &Msg::JoinElsewhere { lobby: id, owner });
+                }
+                return;
             }
-            return;
-        }
-        // Not ours: said so (unsigned), so a join by id needn't wait for us.
-        if self
-            .lobbies
-            .get(&id)
-            .is_none_or(|h| h.role != Role::Hosting)
-        {
-            self.send_to(
-                from,
-                &Msg::JoinReply {
-                    lobby: id,
-                    result: JoinResult::NotFound,
-                    claim: crate::lobby::Claim::default(),
-                },
-            );
-            return;
-        }
-        let Some(held) = self.lobbies.get_mut(&id) else {
-            return;
+            Some(held) if held.role == Role::Hosting => held,
+            Some(_) => {
+                // Not ours: said so (unsigned), so a join by id needn't wait for us.
+                self.send_to(
+                    from,
+                    &Msg::JoinReply {
+                        lobby: id,
+                        result: JoinResult::NotFound,
+                        claim: crate::lobby::Claim::default(),
+                    },
+                );
+                return;
+            }
+            None => {
+                if let Some(owner) = self.handed.get(&id).map(|h| h.0) {
+                    if owner != from && owner != me && owner != PeerId::default() {
+                        self.send_to(from, &Msg::JoinElsewhere { lobby: id, owner });
+                    }
+                    return;
+                }
+                self.send_to(
+                    from,
+                    &Msg::JoinReply {
+                        lobby: id,
+                        result: JoinResult::NotFound,
+                        claim: crate::lobby::Claim::default(),
+                    },
+                );
+                return;
+            }
         };
         // Asked again by a member (its JoinReply or State was lost): re-send both
         // to the requester so its roster/attrs catch up, without telling others it
@@ -392,26 +401,30 @@ impl State {
         self.owner_checks.remove(&new.id);
         self.owners_asked.remove(&new.id);
         let old_claim = held.lobby.claim;
-        let old = std::mem::replace(&mut held.lobby, new.clone());
-        if old_claim.is_none() || old_claim.key == new.claim.key {
+        let new_id = new.id.clone();
+        let new_claim_key = new.claim.key;
+        let new_owner = new.owner;
+        let dropped_me = new.member(me).is_none();
+        let old = std::mem::replace(&mut held.lobby, new);
+        if old_claim.is_none() || old_claim.key == new_claim_key {
             held.take_secret(&secret);
         }
-        if held.role == Role::Joined && new.owner == me {
+        if held.role == Role::Joined && new_owner == me {
             held.role = Role::Hosting;
         }
-        if new.member(me).is_none() && held.role == Role::Joined {
+        if dropped_me && held.role == Role::Joined {
             // We were dropped from the roster without a kick or close.
-            self.lobbies.remove(&new.id);
+            self.lobbies.remove(&new_id);
             self.events.push_back(Event::MemberStatus {
-                lobby: new.id,
+                lobby: new_id,
                 member: me,
                 status: MemberStatus::Left,
             });
             return;
         }
-        self.diff(&old, &new);
-        if old.owner != new.owner {
-            self.resend_wanted(me, &new.id);
+        Self::diff_into(&mut self.events, &old, &held.lobby);
+        if old.owner != new_owner {
+            self.resend_wanted(me, &new_id);
         }
     }
 
@@ -443,7 +456,6 @@ impl State {
             return;
         };
         m.attrs = attrs;
-        let lobby = held.lobby.clone();
         let stranger = self.peers.get(&from).is_some_and(|p| p.stranger);
         let now = Instant::now();
         match self.stranger_casts.get_mut(&id) {
@@ -452,6 +464,7 @@ impl State {
                 *owed = true
             }
             _ => {
+                let lobby = held.lobby.clone();
                 if stranger {
                     self.stranger_casts.insert(id.clone(), (now, false));
                 }
