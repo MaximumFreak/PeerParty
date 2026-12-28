@@ -487,8 +487,12 @@ fn receive_invite(from: PeerId, connect: &str, payload: &str) {
     trace("CustomInviteReceived", || {
         format!("{id} from {from}: {payload:?}")
     });
-    let c_id = std::ffi::CString::new(id.replace('\0', "")).unwrap_or_default();
-    let c_payload = std::ffi::CString::new(payload.replace('\0', "")).unwrap_or_default();
+    let c_id = std::ffi::CString::new(id.as_str())
+        .or_else(|_| std::ffi::CString::new(id.replace('\0', "")))
+        .unwrap_or_default();
+    let c_payload = std::ffi::CString::new(payload)
+        .or_else(|_| std::ffi::CString::new(payload.replace('\0', "")))
+        .unwrap_or_default();
     let info = |cd| CustomInviteInfo {
         ClientData: cd,
         TargetUserId: ids::puid(from),

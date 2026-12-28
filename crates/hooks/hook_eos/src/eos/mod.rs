@@ -358,7 +358,9 @@ pub(crate) fn clamp(s: &str, max: usize) -> &str {
 
 /// A C string for a struct we hand out, kept in `keep` until the struct is released.
 pub(crate) fn owned_str(keep: &mut Vec<std::ffi::CString>, s: &str) -> *const std::ffi::c_char {
-    let c = std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default();
+    let c = std::ffi::CString::new(s)
+        .or_else(|_| std::ffi::CString::new(s.replace('\0', "")))
+        .unwrap_or_default();
     let p = c.as_ptr();
     keep.push(c);
     p
@@ -389,23 +391,27 @@ fn pump() {
 
 pub(super) fn run_later() {
     {
-        let now = Instant::now();
         let mut due = crate::sys::lock(&STATE.due);
-        let mut ready = crate::sys::lock(&STATE.later);
-        let items = std::mem::take(&mut *due);
-        for (at, cb) in items {
-            if at <= now {
-                if ready.len() < MAX_QUEUED_CALLBACKS {
-                    ready.push(cb);
-                } else {
-                    crate::log::throttled("eos.later_full", 1, |n| {
-                        log!(
-                            "eos-lan callback queue full ({MAX_QUEUED_CALLBACKS}), dropping due callback n={n}"
-                        );
-                    });
+        if !due.is_empty() {
+            let now = Instant::now();
+            if due.iter().any(|(at, _)| *at <= now) {
+                let mut ready = crate::sys::lock(&STATE.later);
+                let items = std::mem::take(&mut *due);
+                for (at, cb) in items {
+                    if at <= now {
+                        if ready.len() < MAX_QUEUED_CALLBACKS {
+                            ready.push(cb);
+                        } else {
+                            crate::log::throttled("eos.later_full", 1, |n| {
+                                log!(
+                                    "eos-lan callback queue full ({MAX_QUEUED_CALLBACKS}), dropping due callback n={n}"
+                                );
+                            });
+                        }
+                    } else {
+                        due.push((at, cb));
+                    }
                 }
-            } else {
-                due.push((at, cb));
             }
         }
     }
@@ -617,7 +623,10 @@ fn guess(name: &str) -> (fail::Class, u8) {
 }
 
 fn note(name: &str, what: &str) {
-    if crate::sys::lock(&STATE.noted).insert(name.to_string()) {
+    let mut noted = crate::sys::lock(&STATE.noted);
+    if !noted.contains(name) {
+        noted.insert(name.to_string());
+        drop(noted);
         log!("eos-lan {name}: {what}");
     }
 }
