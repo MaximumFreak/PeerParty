@@ -32,6 +32,15 @@ pub(super) fn current_pane() -> Option<PaneRect> {
 /// hasn't been reported by graphics hooks yet.
 /// A standard dialog box (Windows' dialog class: a message box, a start-up prompt): the
 /// session puts it over the pane at its own size; it's never the game's window.
+pub(super) const DIALOG_CLASS: [u16; 6] = [
+    b'#' as u16,
+    b'3' as u16,
+    b'2' as u16,
+    b'7' as u16,
+    b'7' as u16,
+    b'0' as u16,
+];
+
 pub(super) fn is_dialog(h: HWND) -> bool {
     let mut class = [0u16; 16];
     // SAFETY: `class` is a valid writable UTF-16 buffer of length `class.len()`.
@@ -43,7 +52,7 @@ pub(super) fn is_dialog(h: HWND) -> bool {
         )
     }
     .max(0) as usize;
-    class[..n] == *wide("#32770").strip_suffix(&[0]).unwrap_or_default()
+    class[..n.min(class.len())] == DIALOG_CLASS
 }
 
 pub(super) fn find_own_window() -> usize {
@@ -696,11 +705,13 @@ fn set_window_long_impl(
     {
         return prev as i32;
     }
-    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+    let v = if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
         maybe_promote_contained(h);
-    }
-    let v = if contained(h).is_some() {
-        kept_style(index, v as u32) as i32
+        if contained(h).is_some() {
+            kept_style(index, v as u32) as i32
+        } else {
+            v
+        }
     } else {
         v
     };
@@ -721,11 +732,13 @@ fn set_window_long_ptr_impl(
     {
         return prev;
     }
-    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+    let v = if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
         maybe_promote_contained(h);
-    }
-    let v = if contained(h).is_some() && matches!(index, GWL_STYLE | GWL_EXSTYLE) {
-        kept_style(index, v as u32) as isize
+        if contained(h).is_some() {
+            kept_style(index, v as u32) as isize
+        } else {
+            v
+        }
     } else {
         v
     };

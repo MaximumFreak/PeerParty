@@ -949,10 +949,17 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: `devices` is non-null, `count <= 64`, and `cb_size == size_of::<RawInputDevice>()`.
         let slice = unsafe { std::slice::from_raw_parts(devices, count as usize) };
-        let mut patched: Vec<RawInputDevice> = slice.to_vec();
+        let mut patched_buf = [RawInputDevice {
+            usage_page: 0,
+            usage: 0,
+            flags: 0,
+            hwnd_target: 0,
+        }; 64];
+        patched_buf[..count as usize].copy_from_slice(slice);
+        let patched = &mut patched_buf[..count as usize];
         let fallback = STATE.primary_hwnd.load(Ordering::Relaxed) as isize;
         let mut upgraded = 0usize;
-        for d in &mut patched {
+        for d in &mut *patched {
             if upgrade_raw_input_device(d, fallback) {
                 upgraded += 1;
             }
@@ -961,7 +968,7 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: `patched` is a valid slice of `RawInputDevice` structs of size `cb_size`.
             let rc = unsafe { hook.call(patched.as_ptr(), patched.len() as u32, cb_size) };
             if rc != 0 {
-                record_raw_devnotify(&patched, fallback);
+                record_raw_devnotify(patched, fallback);
                 STATE.raw_sinks_upgraded.store(true, Ordering::Relaxed);
                 crate::log_throttled!(4, |_| {
                     let summary: Vec<String> = patched

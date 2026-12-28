@@ -48,6 +48,8 @@ pub(super) enum Caller {
     Other,
 }
 
+type ModeListEntry = ((bool, u32, String), Vec<u32>);
+
 /// Consolidated runtime state for display-driver caller detection and pane mode lists.
 ///
 /// Lock discipline: `callers` and `mode_lists` are independent leaf mutexes; never hold
@@ -57,7 +59,7 @@ struct DisplayState {
     callers: traced::Mutex<Vec<(usize, Caller)>>,
     /// The real numbered modes kept for `pane_mode`, per display (and A or W): the
     /// monitor's modes at its current resolution and colour depth, by their real numbers.
-    mode_lists: traced::Mutex<std::collections::VecDeque<(String, Vec<u32>)>>,
+    mode_lists: traced::Mutex<std::collections::VecDeque<ModeListEntry>>,
     /// Monitor handle `mode_lists` was built for; invalidated whenever a copy moves across monitors.
     mode_lists_monitor: std::sync::atomic::AtomicIsize,
     told_modes: AtomicBool,
@@ -107,7 +109,8 @@ pub(super) fn from_graphics_driver() -> bool {
         (unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } != 0)
             .then_some(m as usize)
     };
-    let ours = owner(from_graphics_driver as *const () as usize);
+    static OUR_MODULE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let ours = *OUR_MODULE.get_or_init(|| owner(from_graphics_driver as *const () as usize));
     for &f in &frames[..n.min(frames.len())] {
         // Code outside any module (a game's generated code, another program's patch).
         let Some(m) = owner(f as usize) else {
@@ -125,6 +128,16 @@ pub(super) fn from_graphics_driver() -> bool {
         }
     }
     false
+}
+
+pub(super) fn classify_caller_path(path: &str, sys32: &str, syswow64: &str) -> Caller {
+    if path.contains(r"\driverstore\") {
+        Caller::Driver
+    } else if path.starts_with(sys32) || path.starts_with(syswow64) {
+        Caller::Passed
+    } else {
+        Caller::Other
+    }
 }
 
 pub(super) fn caller_kind(m: usize) -> Caller {
@@ -151,18 +164,17 @@ pub(super) fn caller_kind(m: usize) -> Caller {
         return Caller::Other;
     }
     let path = String::from_utf16_lossy(&buf[..len.min(buf.len())]).to_ascii_lowercase();
-    let system = std::env::var("SystemRoot")
-        .unwrap_or_else(|_| r"C:\Windows".into())
-        .to_ascii_lowercase();
-    let kind = if path.contains(r"\driverstore\") {
-        Caller::Driver
-    } else if path.starts_with(&format!(r"{system}\system32\"))
-        || path.starts_with(&format!(r"{system}\syswow64\"))
-    {
-        Caller::Passed
-    } else {
-        Caller::Other
-    };
+    static SYSTEM_PREFIXES: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    let (sys32, syswow64) = SYSTEM_PREFIXES.get_or_init(|| {
+        let system = std::env::var("SystemRoot")
+            .unwrap_or_else(|_| r"C:\Windows".into())
+            .to_ascii_lowercase();
+        (
+            format!(r"{system}\system32\"),
+            format!(r"{system}\syswow64\"),
+        )
+    });
+    let kind = classify_caller_path(&path, sys32, syswow64);
     if kind == Caller::Driver {
         let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
         log!(
@@ -374,17 +386,33 @@ crate::sys::ffi::ffi_fn! {
 pub(super) const DEVMODEW_FULL: u16 = 220;
 pub(super) const DEVMODEA_FULL: u16 = 156;
 
+#[cfg(test)]
 pub(super) fn mode_list_key(wide: bool, flags: u32, dev: &str) -> String {
     format!("{}:{flags:x}:{dev}", if wide { "w" } else { "a" })
+}
+
+/// Pure helper: looks up `(list.get(mode), list.len())` for `(wide, flags, dev)` in `lists`
+/// without cloning the cached `Vec<u32>`.
+pub(super) fn lookup_mode_list(
+    lists: &std::collections::VecDeque<ModeListEntry>,
+    wide: bool,
+    flags: u32,
+    dev: &str,
+    mode: u32,
+) -> Option<(Option<u32>, usize)> {
+    lists
+        .iter()
+        .find(|((w, f, d), _)| *w == wide && *f == flags && d == dev)
+        .map(|(_, l)| (l.get(mode as usize).copied(), l.len()))
 }
 
 /// `EnumDisplaySettings*`'s numbered modes (`mode` 0, 1, ...) in a pane (`modes`): the
 /// pane's size at each refresh rate the monitor has at its current resolution, and no
 /// other size, as DXGI's and Direct3D 9's lists are. A game that checks its saved
 /// resolution against the list (or picks the largest) finds the pane's. `call(i, buf)`
-/// is the real call for mode `i`; `key` names the display. None: not answered here.
+/// is the real call for mode `i`; `dev` names the display. None: not answered here.
 pub(super) fn pane_mode(
-    key: String,
+    dev: &str,
     wide: bool,
     flags: u32,
     mode: u32,
@@ -424,17 +452,19 @@ pub(super) fn pane_mode(
     if dm_size < off_h + 4 {
         return None;
     }
-    let key = mode_list_key(wide, flags, &key);
-    let cached = lock_ordered(
-        &DISPLAY.mode_lists,
-        LockLevel::Window,
-        "window.display.mode_lists",
-    )
-    .iter()
-    .find(|(k, _)| *k == key)
-    .map(|(_, l)| l.clone());
-    let list = match cached {
-        Some(l) => l,
+    let cached = lookup_mode_list(
+        &lock_ordered(
+            &DISPLAY.mode_lists,
+            LockLevel::Window,
+            "window.display.mode_lists",
+        ),
+        wide,
+        flags,
+        dev,
+        mode,
+    );
+    let (real_opt, list_len) = match cached {
+        Some(hit) => hit,
         None => {
             let mut buf = [0u8; 512];
             let fresh = |buf: &mut [u8; 512]| {
@@ -460,24 +490,28 @@ pub(super) fn pane_mode(
                     l.push(i);
                 }
             }
+            let entry = (l.get(mode as usize).copied(), l.len());
             let mut lists = lock_ordered(
                 &DISPLAY.mode_lists,
                 LockLevel::Window,
                 "window.display.mode_lists",
             );
-            if !lists.iter().any(|(k, _)| *k == key) {
+            if !lists
+                .iter()
+                .any(|((kw, kf, kd), _)| *kw == wide && *kf == flags && kd == dev)
+            {
                 if lists.len() >= 64 {
                     lists.pop_front();
                 }
-                lists.push_back((key, l.clone()));
+                lists.push_back(((wide, flags, dev.to_owned()), l));
             }
-            l
+            entry
         }
     };
-    if list.is_empty() {
+    if list_len == 0 {
         return None;
     }
-    let Some(&real) = list.get(mode as usize) else {
+    let Some(real) = real_opt else {
         return Some(0);
     };
     let ok = call(real, dm);
@@ -489,8 +523,7 @@ pub(super) fn pane_mode(
         }
         if !DISPLAY.told_modes.swap(true, Ordering::Relaxed) {
             log!(
-                "window: the game lists the display's modes (EnumDisplaySettings): each reads as its pane's {w}x{h}, at the monitor's {} refresh rate(s)",
-                list.len()
+                "window: the game lists the display's modes (EnumDisplaySettings): each reads as its pane's {w}x{h}, at the monitor's {list_len} refresh rate(s)"
             );
         }
     }
@@ -502,7 +535,7 @@ trait DisplayChar: Copy {
     const DEVMODE_SIZE: usize;
     const DEVMODE_PELS_WIDTH: usize;
     const DEVMODE_PELS_HEIGHT: usize;
-    fn display_key(dev: *const Self) -> String;
+    fn with_display_key<R>(dev: *const Self, f: impl FnOnce(&str) -> R) -> R;
 }
 
 impl DisplayChar for u16 {
@@ -510,12 +543,12 @@ impl DisplayChar for u16 {
     const DEVMODE_SIZE: usize = DEVMODEW_SIZE;
     const DEVMODE_PELS_WIDTH: usize = DEVMODEW_PELS_WIDTH;
     const DEVMODE_PELS_HEIGHT: usize = DEVMODEW_PELS_HEIGHT;
-    fn display_key(dev: *const Self) -> String {
+    fn with_display_key<R>(dev: *const Self, f: impl FnOnce(&str) -> R) -> R {
         if dev.is_null() {
-            return String::new();
+            return f("");
         }
         let Some(end) = crate::sys::win::readable_end(dev as usize) else {
-            return String::new();
+            return f("");
         };
         let max_len = (end.saturating_sub(dev as usize) / std::mem::size_of::<u16>()).min(64);
         let mut buf = [0u16; 64];
@@ -530,7 +563,17 @@ impl DisplayChar for u16 {
             buf[n] = c;
             n += 1;
         }
-        String::from_utf16_lossy(&buf[..n]).to_ascii_lowercase()
+        // Each UTF-16 unit encodes to at most 3 UTF-8 bytes (<= 192 bytes for n <= 64).
+        let mut utf8 = [0u8; 256];
+        let mut pos = 0;
+        for ch in std::char::decode_utf16(buf[..n].iter().copied()) {
+            let mut c = ch.unwrap_or(char::REPLACEMENT_CHARACTER);
+            if c.is_ascii() {
+                c.make_ascii_lowercase();
+            }
+            pos += c.encode_utf8(&mut utf8[pos..]).len();
+        }
+        f(std::str::from_utf8(&utf8[..pos]).unwrap_or(""))
     }
 }
 
@@ -539,12 +582,12 @@ impl DisplayChar for u8 {
     const DEVMODE_SIZE: usize = DEVMODEA_SIZE;
     const DEVMODE_PELS_WIDTH: usize = DEVMODEA_PELS_WIDTH;
     const DEVMODE_PELS_HEIGHT: usize = DEVMODEA_PELS_HEIGHT;
-    fn display_key(dev: *const Self) -> String {
+    fn with_display_key<R>(dev: *const Self, f: impl FnOnce(&str) -> R) -> R {
         if dev.is_null() {
-            return String::new();
+            return f("");
         }
         let Some(end) = crate::sys::win::readable_end(dev as usize) else {
-            return String::new();
+            return f("");
         };
         let max_len = end.saturating_sub(dev as usize).min(64);
         let mut n = 0;
@@ -553,7 +596,16 @@ impl DisplayChar for u8 {
             n += 1;
         }
         // SAFETY: `dev[..n]` is non-null and within the readable region.
-        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
+        let bytes = unsafe { std::slice::from_raw_parts(dev, n) };
+        if let Ok(s) = std::str::from_utf8(bytes) {
+            let mut buf = [0u8; 64];
+            buf[..n].copy_from_slice(s.as_bytes());
+            buf[..n].make_ascii_lowercase();
+            f(std::str::from_utf8(&buf[..n]).unwrap_or(""))
+        } else {
+            let owned = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+            f(&owned)
+        }
     }
 }
 
@@ -564,7 +616,8 @@ fn enum_display_impl<C: DisplayChar>(
     flags: u32,
     call: impl Fn(u32, *mut u8) -> i32,
 ) -> i32 {
-    if let Some(r) = pane_mode(C::display_key(dev), C::WIDE, flags, mode, dm, &call) {
+    if let Some(r) = C::with_display_key(dev, |key| pane_mode(key, C::WIDE, flags, mode, dm, &call))
+    {
         return r;
     }
     let ok = call(mode, dm);

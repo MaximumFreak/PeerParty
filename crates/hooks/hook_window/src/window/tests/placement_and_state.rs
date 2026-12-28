@@ -642,3 +642,58 @@ fn display_affinity_noops_capture_blocking_flags_only_for_contained_windows() {
         false
     ));
 }
+
+#[test]
+fn lookup_mode_list_returns_mode_and_len_without_cloning_vec() {
+    let mut lists = std::collections::VecDeque::new();
+    lists.push_back(((true, 0, r"\\.\display1".to_string()), vec![10, 25, 40]));
+    lists.push_back(((false, 2, r"\\.\display1".to_string()), vec![7]));
+
+    assert_eq!(
+        display::lookup_mode_list(&lists, true, 0, r"\\.\display1", 1),
+        Some((Some(25), 3))
+    );
+    assert_eq!(
+        display::lookup_mode_list(&lists, true, 0, r"\\.\display1", 3),
+        Some((None, 3))
+    );
+    assert_eq!(
+        display::lookup_mode_list(&lists, false, 2, r"\\.\display1", 0),
+        Some((Some(7), 1))
+    );
+    assert_eq!(
+        display::lookup_mode_list(&lists, true, 2, r"\\.\display1", 0),
+        None
+    );
+}
+
+#[test]
+fn classify_caller_path_uses_cached_system_prefixes() {
+    let sys32 = r"c:\windows\system32\";
+    let syswow64 = r"c:\windows\syswow64\";
+    assert!(
+        display::classify_caller_path(
+            r"c:\windows\system32\driverstore\filerepository\nv\nvoglv64.dll",
+            sys32,
+            syswow64
+        ) == display::Caller::Driver
+    );
+    assert!(
+        display::classify_caller_path(r"c:\windows\system32\opengl32.dll", sys32, syswow64)
+            == display::Caller::Passed
+    );
+    assert!(
+        display::classify_caller_path(r"c:\windows\syswow64\user32.dll", sys32, syswow64)
+            == display::Caller::Passed
+    );
+    assert!(
+        display::classify_caller_path(r"c:\games\app\game.exe", sys32, syswow64)
+            == display::Caller::Other
+    );
+}
+
+#[test]
+fn dialog_class_constant_matches_utf16_32770() {
+    let expected: Vec<u16> = "#32770".encode_utf16().collect();
+    assert_eq!(placement::DIALOG_CLASS.as_slice(), expected.as_slice());
+}
