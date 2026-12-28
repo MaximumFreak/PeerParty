@@ -88,16 +88,19 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The file a `file://` URI names (`file:///C:/...` on Windows).
+/// The file a `file://` URI names (`file:///C:/...` on Windows, `file://server/share/...`
+/// for UNC paths, and `file:///path/...` on POSIX).
 fn path_of(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let b = rest.as_bytes();
-    let rest = if b.len() > 2 && b[0] == b'/' && b[2] == b':' {
-        &rest[1..]
+    let decoded = if b.len() > 2 && b[0] == b'/' && b[2] == b':' {
+        percent_decode(&rest[1..])?
+    } else if !rest.starts_with('/') {
+        format!("//{}", percent_decode(rest)?)
     } else {
-        rest
+        percent_decode(rest)?
     };
-    Some(PathBuf::from(percent_decode(rest)?))
+    Some(PathBuf::from(decoded))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -262,6 +265,10 @@ mod tests {
         assert_eq!(
             path_of("file:///home/kim/raw%ZZ%2.png"),
             Some(PathBuf::from("/home/kim/raw%ZZ%2.png"))
+        );
+        assert_eq!(
+            path_of("file://server/share/art%231%3Fv=100%25.png"),
+            Some(PathBuf::from("//server/share/art#1?v=100%.png"))
         );
         assert_eq!(path_of("file:///home/kim/bad%FF.png"), None);
     }
