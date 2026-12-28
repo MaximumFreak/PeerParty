@@ -4,13 +4,13 @@
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
-use super::in_run_callbacks;
 use crate::log;
-use crate::steam::utils::{log_api_result, take_result};
-use crate::steam::{
-    CallCompleted, CallbackMsg, DETOURS, Pending, STATE, STEAM_API_CALL_COMPLETED, active,
-    lock_sdk, ours, store_completed,
+use crate::steam::active;
+use crate::steam::state::{
+    CallCompleted, CallbackMsg, DETOURS, Pending, STATE, STEAM_API_CALL_COMPLETED,
+    in_run_callbacks, lock_sdk, ours, store_completed,
 };
+use crate::steam::utils::{log_api_result, take_result};
 use crate::sys::read;
 
 const MAX_RESULT_OBJS: usize = 4096;

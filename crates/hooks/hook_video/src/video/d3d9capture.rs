@@ -36,12 +36,12 @@ use super::d3d9_com::{
     D3D12DeviceExt, D3D12ResourceExt, Direct3D9ExExt, Direct3DDevice9Ext, Direct3DDevice9On12Ext,
     Direct3DQuery9Ext, Direct3DSurface9Ext, Direct3DTexture9Ext, DxgiResourceExt,
     ID3D12CommandQueue, IDXGIResource, IDirect3D9Ex, IDirect3DDevice9, IDirect3DDevice9Ex,
-    IDirect3DDevice9On12, IDirect3DQuery9, IDirect3DSurface9, IDirect3DSwapChain9,
+    IDirect3DDevice9On12, IDirect3DQuery9, IDirect3DSurface9, IDirect3DSwapChain9, back_buffer,
 };
 use crate::log;
 use crate::sys::detour::DetourSlot;
 
-use super::E_FAIL;
+use crate::video::E_FAIL;
 
 const D3DFMT_A8R8G8B8: u32 = 21;
 const DXGI_B8G8R8A8: u32 = 87;
@@ -632,7 +632,7 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
     let Some(dev_ref) = (unsafe { ComRef::<IDirect3DDevice9>::from_raw(device) }) else {
         return;
     };
-    let Some(back) = super::back_buffer(&dev_ref, secondary) else {
+    let Some(back) = back_buffer(&dev_ref, secondary) else {
         return;
     };
     // IDirect3DSurface9::GetDesc is slot 12.

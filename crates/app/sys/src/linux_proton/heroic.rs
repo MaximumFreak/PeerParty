@@ -4,9 +4,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{
+use super::common::{
     ResolvedRunner, compat_mounts_for_paths, exe_is_in_dir, expand_tilde, find_linux_runtime,
-    has_normal_component, join_library_paths, lexical_normalize, path_matches_exe, prefix_slug,
+    join_library_paths, lexical_normalize, path_matches_exe, prefix_slug, proton_compat_root,
 };
 
 pub(super) fn is_safe_heroic_app_name(app_name: &str) -> bool {
@@ -246,17 +246,6 @@ fn is_heroic_proton(bin: &Path, kind: &str) -> bool {
         || bin
             .file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("proton"))
-}
-
-pub(super) fn proton_compat_root(prefix: &Path) -> PathBuf {
-    let norm = lexical_normalize(prefix);
-    if norm.file_name().is_some_and(|n| n == "pfx")
-        && let Some(parent) = norm.parent()
-        && has_normal_component(parent)
-    {
-        return parent.to_path_buf();
-    }
-    norm
 }
 
 pub(super) fn resolve_heroic(

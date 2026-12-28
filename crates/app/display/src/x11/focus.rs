@@ -6,16 +6,16 @@ use std::ffi::{c_int, c_uint};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use super::common::{PEER_XIDS, SESSION_PIDS, lock};
+pub(super) use super::common::{is_peer_xid, is_session_pid};
+#[cfg(test)]
+pub(super) use super::common::{parse_proc_ppid, pid_in_session_tree};
 use super::ffi::{
     Atom, Display, NOTIFY_GRAB, NOTIFY_POINTER, NOTIFY_UNGRAB, Window, X, X11_HELPER_LOCK,
     ensure_nonfatal_x11_errors, read_cardinal_property_raw, window_net_wm_pid,
 };
 use super::gamescope::demote_xwayland_game_windows;
-use super::lock;
 
-/// Active X11 compositor window IDs across monitors so `FOCUS_OUT` when switching focus
-/// between two PeerParty compositor windows does not wipe held keys.
-static PEER_XIDS: Mutex<Vec<Window>> = Mutex::new(Vec::new());
 /// Number of active native Wayland compositor windows (so `peer_focused()` tracks Wayland
 /// keyboard focus cleanly alongside X11 windows).
 static WAYLAND_WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -31,9 +31,6 @@ static WAYLAND_FOCUS_LOCK: Mutex<()> = Mutex::new(());
 /// Serializes unit tests that inspect or mutate process-global focus statics.
 #[cfg(test)]
 pub(super) static FOCUS_TEST_LOCK: Mutex<()> = Mutex::new(());
-/// Active game instance PIDs belonging to this session so a newly mapped Proton/Wine game
-/// window receiving X11 focus in Desktop Mode does not falsely mark PeerParty unfocused.
-static SESSION_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// Tracks whether any PeerParty compositor window currently holds input focus in
 /// Desktop Mode (always treated as focused under Gamescope or with no open window).
 pub(super) static PEER_FOCUSED: AtomicBool = AtomicBool::new(true);
@@ -227,10 +224,6 @@ impl Drop for PeerXidGuard {
     }
 }
 
-pub(super) fn is_peer_xid(win: Window) -> bool {
-    win != 0 && lock(&PEER_XIDS).contains(&win)
-}
-
 /// Returns true for transient X11 `FocusOut` modes (`NotifyGrab` / `NotifyUngrab`)
 /// triggered by WM/compositor grabs that should not wipe held keys.
 pub(super) fn should_ignore_focus_out_mode(mode: c_int) -> bool {
@@ -242,64 +235,6 @@ pub(super) fn should_ignore_focus_out_mode(mode: c_int) -> bool {
 /// transient WM grabs from falsely marking PeerParty as foreground in Desktop Mode.
 pub(super) fn should_ignore_focus_in(mode: c_int, detail: c_int) -> bool {
     mode == NOTIFY_GRAB || mode == NOTIFY_UNGRAB || detail == NOTIFY_POINTER
-}
-
-/// Parses the parent PID (`ppid`, field 4) from a Linux `/proc/<pid>/stat` line, handling
-/// process names that contain spaces or parentheses.
-pub(super) fn parse_proc_ppid(stat: &str) -> Option<u32> {
-    let after_comm = stat.rsplit_once(')')?.1;
-    after_comm
-        .split_whitespace()
-        .nth(1)?
-        .parse::<u32>()
-        .ok()
-        .filter(|&p| p > 0)
-}
-
-/// Returns true if `pid` matches `session_pids` directly or via up to 16 parent-process hops
-/// (handling Steam Linux Runtime / Proton / Wine launcher -> game process trees).
-pub(super) fn pid_in_session_tree(
-    pid: u32,
-    session_pids: &[u32],
-    mut read_ppid: impl FnMut(u32) -> Option<u32>,
-) -> bool {
-    if pid == 0 || session_pids.is_empty() {
-        return false;
-    }
-    let mut cur = pid;
-    for _ in 0..16 {
-        if session_pids.contains(&cur) {
-            return true;
-        }
-        let Some(ppid) = read_ppid(cur) else {
-            return false;
-        };
-        if ppid <= 1 || ppid == cur {
-            return false;
-        }
-        cur = ppid;
-    }
-    false
-}
-
-pub(super) fn is_session_pid(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    let self_pid = std::process::id();
-    if pid == self_pid {
-        return true;
-    }
-    let mut pids = lock(&SESSION_PIDS).clone();
-    if !pids.contains(&self_pid) {
-        pids.push(self_pid);
-    }
-    pid_in_session_tree(pid, &pids, |p| {
-        std::fs::read_to_string(format!("/proc/{p}/stat"))
-            .ok()
-            .as_deref()
-            .and_then(parse_proc_ppid)
-    })
 }
 
 fn window_belongs_to_peer_or_session(

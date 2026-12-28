@@ -7,7 +7,7 @@ use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::HANDLE;
 
 use super::d3d11_views;
-use super::{
+use super::types::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS,
     D3D11_FENCE_FLAG_SHARED, D3D11_RESOURCE_MISC_SHARED_NT, DXGI_SHARED_RESOURCE_READ_WRITE,
     DXGI_USAGE_SHADER_INPUT, DXGI_USAGE_UNORDERED_ACCESS, GENERIC_ALL, fence_completed,

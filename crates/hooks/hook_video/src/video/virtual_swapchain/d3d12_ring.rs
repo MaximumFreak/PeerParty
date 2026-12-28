@@ -3,7 +3,7 @@ use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::HANDLE;
 
 use super::com::{D3d12DeviceVscExt, ID3D12Fence, ID3D12Resource};
-use super::{
+use super::types::{
     DXGI_USAGE_UNORDERED_ACCESS, GENERIC_ALL, STATE_COMMON, fence_completed, wait_fence_idle,
 };
 use crate::log;

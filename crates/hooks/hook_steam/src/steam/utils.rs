@@ -1,7 +1,7 @@
 //! `ISteamUtils` stand-in overrides for PeerParty's polled async calls and overlay check,
 //! plus `GetAPICallResult` handoff/logging helpers.
 
-use super::{ApiResultFn, STATE, lock_sdk, ours, store_completed};
+use super::state::{ApiResultFn, STATE, lock_sdk, ours, store_completed};
 use crate::log;
 use crate::sys::detour::DetourSlot;
 

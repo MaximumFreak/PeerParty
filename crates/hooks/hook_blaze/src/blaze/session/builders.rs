@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use peerparty_core::PeerId;
 
 use super::super::tdf::{TdfObjectId, TdfObjectType, TdfTag, TdfType, TdfValue, TdfWriter};
-use super::{
+use super::state::{
     COMP_MESSAGING, COMP_USERSESSIONS, LocalGame, NetInfo, PLAYER_STATE_ACTIVE_CONNECTED, blaze_id,
     hub, now_unix_secs, peer_net_info,
 };

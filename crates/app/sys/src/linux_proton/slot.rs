@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{is_container_reserved_path, prefix_slug};
+use super::common::{is_container_reserved_path, prefix_slug};
 
 /// Returns `true` when `found` sits under `/tmp/` (such as an AppImage FUSE mount) or a
 /// `pressure-vessel` reserved container prefix where the host path is hidden or replaced
