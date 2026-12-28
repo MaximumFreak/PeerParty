@@ -49,7 +49,7 @@ impl App {
         }
         input_hub::ensure_kbm_monitor();
         let devices = self.nav.pads.devices();
-        let active_dev = devices.iter().find(|d| d.active).cloned();
+        let active_dev = devices.iter().find(|d| d.active);
         let kbm_ctx = ui.ctx().clone();
         let kbm_devs = input_hub::list_kbm_devices_with_wake(move || kbm_ctx.request_repaint());
         let kb_count = kbm_devs
@@ -61,10 +61,6 @@ impl App {
             2,
             peerparty_rt::launch_types::SplitScreen::MAX_INSTANCES as u8,
         ));
-        let game_name = self
-            .lib
-            .game(key)
-            .map_or_else(|| key.to_string(), |g| g.name.clone());
         let snap = DeviceSnapshot {
             pads: &devices,
             kbm: &kbm_devs,
@@ -80,6 +76,10 @@ impl App {
             open_stage = true;
         }
         if open_stage {
+            let game_name = self
+                .lib
+                .game(key)
+                .map_or_else(|| key.to_string(), |g| g.name.clone());
             self.nav.binding_input = None;
             ui.ctx().memory_mut(|m| {
                 if let Some(id) = m.focused() {
@@ -103,7 +103,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|(bk, slot, _)| bk == key && *slot == k);
             if listening {
-                self.player_device_listening_row(ui, k, active_dev.as_ref(), o);
+                self.player_device_listening_row(ui, k, active_dev, o);
                 continue;
             }
             let slot = PlayerSlot {
@@ -626,23 +626,9 @@ fn player_devices_hardware_pill(
     if mouse_count > 1 {
         parts.push(t!("game.input_mouse_count", n = mouse_count));
     }
-    let (dot_col, pill_text, tip) = if parts.is_empty() {
-        (
-            TEXT3,
-            t!("game.input_none_found").to_string(),
-            String::new(),
-        )
+    let (dot_col, pill_text) = if parts.is_empty() {
+        (TEXT3, t!("game.input_none_found").to_string())
     } else {
-        let mut tip_lines: Vec<String> = snap
-            .pads
-            .iter()
-            .map(|d| format!("{} ({})", d.label, d.badge))
-            .collect();
-        tip_lines.extend(
-            snap.kbm
-                .iter()
-                .map(|d| format!("{} ({})", d.label, d.badge)),
-        );
         (
             if any_act {
                 theme::GOOD
@@ -650,7 +636,6 @@ fn player_devices_hardware_pill(
                 theme::GOOD.gamma_multiply(0.75)
             },
             parts.join(" · "),
-            tip_lines.join("\n"),
         )
     };
     let tcol = if parts.is_empty() { TEXT3 } else { TEXT2 };
@@ -679,7 +664,21 @@ fn player_devices_hardware_pill(
         galley,
         tcol,
     );
-    if !tip.is_empty() {
+    if !parts.is_empty() && presp.hovered() {
+        use std::fmt::Write as _;
+        let mut tip = String::new();
+        for d in snap.pads {
+            if !tip.is_empty() {
+                tip.push('\n');
+            }
+            let _ = write!(tip, "{} ({})", d.label, d.badge);
+        }
+        for d in snap.kbm {
+            if !tip.is_empty() {
+                tip.push('\n');
+            }
+            let _ = write!(tip, "{} ({})", d.label, d.badge);
+        }
         presp.on_hover_text(tip);
     }
 }

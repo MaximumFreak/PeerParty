@@ -381,16 +381,14 @@ impl LibraryState {
     }
 
     pub(crate) fn rebuild(&mut self, settings: &Settings) {
-        let mut seen = HashSet::new();
         let mut at: HashMap<String, usize> = HashMap::new();
         let mut out: Vec<Game> = Vec::new();
         for g in &self.scanned {
-            let key = store::key_of(&g.exe);
-            if seen.insert(key.clone()) {
-                at.insert(key, out.len());
+            let idx = *at.entry(store::key_of(&g.exe)).or_insert(out.len());
+            if idx == out.len() {
                 out.push(g.clone());
             } else if g.source == Source::Folder {
-                let e = &mut out[at[&key]];
+                let e = &mut out[idx];
                 if matches!(e.source, Source::Gog | Source::Epic) {
                     e.source = Source::Folder;
                     if e.art.is_none() {
@@ -400,7 +398,7 @@ impl LibraryState {
             }
         }
         for exe in &settings.added {
-            if exe.is_file() && seen.insert(store::key_of(exe)) {
+            if exe.is_file() && *at.entry(store::key_of(exe)).or_insert(out.len()) == out.len() {
                 out.push(self.backend.loose_game(exe, Source::Added));
             }
         }
@@ -417,7 +415,7 @@ impl LibraryState {
             if r.exe.is_file()
                 && !picked.contains_key(&key)
                 && owner(&out, &key).is_none()
-                && seen.insert(key)
+                && *at.entry(key).or_insert(out.len()) == out.len()
             {
                 out.push(self.backend.loose_game(&r.exe, Source::Added));
             }
