@@ -420,15 +420,15 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_room_peer_id, unsafe extern "C" fn(OdinRoomHandle, *mut u64) -> OdinReturnCode, room, out_peer_id);
             return ERR_NOT_INITIALIZED;
         }
-        if out_peer_id.is_null() {
+        if out_peer_id.is_null() || !crate::sys::win::writable(out_peer_id as usize, size_of::<u64>()) {
             return ERR_INVALID_ARGUMENT;
         }
         let s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
         let Some(r) = s.rooms.get(&room) else {
             return ERR_INVALID_HANDLE;
         };
-        // SAFETY: `out_peer_id` was verified non-null above and points to the caller's out-parameter.
-        unsafe { out_peer_id.write(r.own_peer_id) };
+        // SAFETY: `out_peer_id` was verified non-null and writable for `size_of::<u64>()` bytes.
+        unsafe { out_peer_id.write_unaligned(r.own_peer_id) };
         OK
     }
 }
@@ -439,15 +439,15 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_room_connection_stats, unsafe extern "C" fn(OdinRoomHandle, *mut OdinConnectionStats) -> OdinReturnCode, room, stats);
             return ERR_NOT_INITIALIZED;
         }
-        if stats.is_null() {
+        if stats.is_null() || !crate::sys::win::writable(stats as usize, size_of::<OdinConnectionStats>()) {
             return ERR_INVALID_ARGUMENT;
         }
         let s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
         let Some(r) = s.rooms.get(&room) else {
             return ERR_INVALID_HANDLE;
         };
-        // SAFETY: `stats` was verified non-null above and points to a caller-allocated `OdinConnectionStats`.
-        unsafe { stats.write(r.stats) };
+        // SAFETY: `stats` was verified non-null and writable for `size_of::<OdinConnectionStats>()` bytes.
+        unsafe { stats.write_unaligned(r.stats) };
         OK
     }
 }

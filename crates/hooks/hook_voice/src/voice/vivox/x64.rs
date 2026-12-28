@@ -442,8 +442,7 @@ fn issue(req: usize) -> i32 {
     if req == 0 || !crate::sys::read::readable(req, REQ_TYPE + size_of::<i32>()) {
         return E_INVALID_ARGUMENT;
     }
-    let mut s = crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state");
-    if !s.initialized {
+    if !crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state").initialized {
         return E_NOT_INITIALIZED;
     }
     // SAFETY: `req` was checked non-null and readable for `REQ_TYPE + size_of::<i32>()` bytes.
@@ -454,7 +453,27 @@ fn issue(req: usize) -> i32 {
     crate::log::throttled_key(("vivox request", &kind), 3, |n| {
         log!("vivox request {} n={n}", request_name(kind))
     });
-    let (outs, ops) = s.handle(req, kind);
+    // Fetch device snapshot/choice outside `STATE` so FIRST_SNAPSHOT wait never stalls other calls.
+    let dev = match kind {
+        req::AUX_GET_CAPTURE_DEVICES | req::AUX_GET_RENDER_DEVICES => {
+            let output = kind == req::AUX_GET_RENDER_DEVICES;
+            Some((voice::snapshot(), voice::chosen(output)))
+        }
+        req::AUX_SET_CAPTURE_DEVICE | req::AUX_SET_RENDER_DEVICE => {
+            let output = kind == req::AUX_SET_RENDER_DEVICE;
+            // SAFETY: `req` was checked readable for `req_min_size(kind)` above.
+            let choice = math::choice_of(&unsafe { rd_str(req, DEVICE_SPECIFIER) });
+            let snap = voice::snapshot();
+            voice::choose_device(output, choice.clone());
+            Some((snap, choice))
+        }
+        _ => None,
+    };
+    let mut s = crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state");
+    if !s.initialized {
+        return E_NOT_INITIALIZED;
+    }
+    let (outs, ops) = s.handle(req, kind, dev);
     s.queue.extend(outs);
     drop(s);
     flush_ops(net::lan(), ops);

@@ -14,7 +14,7 @@ use super::super::state::{
 use super::super::x64::{active, real};
 use super::types::{
     OdinError, OdinLoggingHook, OdinRoom, OdinSocket, OdinSocketInfo, OdinSocketKind,
-    OdinTokenGenerator, SocketState, err,
+    OdinTokenGenerator, SocketState, err, writable_ptr,
 };
 use super::{STATE, read_cstr, write_u32_c_string};
 
@@ -33,8 +33,8 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_socket_create, unsafe extern "C" fn(*mut OdinRoom, OdinSocketKind, u32, i32, i32, *mut *mut OdinSocket) -> OdinError, room, kind, remote_peer_id, label, priority, out_socket);
             return OdinError::InitializationFailed;
         }
-        if room.is_null() || out_socket.is_null() {
-            return err(OdinError::ArgumentNull, "room or out_socket is null");
+        if room.is_null() || !writable_ptr(out_socket) {
+            return err(OdinError::ArgumentNull, "room or out_socket is null or unwritable");
         }
         // SAFETY: `room` was checked non-null and points to a valid `OdinRoom` handle.
         let rid = unsafe { (*room).id };
@@ -42,6 +42,9 @@ crate::sys::ffi::ffi_fn! {
         let Some(room_ptr) = s.rooms.get(&rid).and_then(|r| (!r.closed).then_some(r.ptr)) else {
             return err(OdinError::Closed, "room is invalid or closed");
         };
+        if !s.can_add_outbound_socket() {
+            return err(OdinError::ArgumentOutOfBounds, "outbound socket limit reached");
+        }
         let sid = s.alloc_id();
         let raw_sock = Box::into_raw(Box::new(OdinSocket { id: sid }));
         s.sockets.insert(
@@ -58,8 +61,8 @@ crate::sys::ffi::ffi_fn! {
                 send_closed: false,
             },
         );
-        // SAFETY: `out_socket` was checked non-null and is caller-allocated for `*mut OdinSocket`.
-        unsafe { out_socket.write(raw_sock) };
+        // SAFETY: `out_socket` was verified non-null and writable for `*mut OdinSocket`.
+        unsafe { out_socket.write_unaligned(raw_sock) };
         OdinError::Success
     }
 }
@@ -70,8 +73,8 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_socket_info, unsafe extern "C" fn(*mut OdinSocket, *mut OdinSocketInfo) -> OdinError, socket, out_socket_info);
             return OdinError::InitializationFailed;
         }
-        if socket.is_null() || out_socket_info.is_null() {
-            return err(OdinError::ArgumentNull, "socket or out_socket_info is null");
+        if socket.is_null() || !writable_ptr(out_socket_info) {
+            return err(OdinError::ArgumentNull, "socket or out_socket_info is null or unwritable");
         }
         // SAFETY: `socket` was checked non-null and points to a valid `OdinSocket` handle.
         let sid = unsafe { (*socket).id };
@@ -79,9 +82,9 @@ crate::sys::ffi::ffi_fn! {
         let Some(sk) = s.sockets.get(&sid) else {
             return err(OdinError::ArgumentInvalidHandle, "invalid socket handle");
         };
-        // SAFETY: `out_socket_info` was checked non-null and is caller-allocated for `OdinSocketInfo`.
+        // SAFETY: `out_socket_info` was verified non-null and writable for `OdinSocketInfo`.
         unsafe {
-            out_socket_info.write(OdinSocketInfo {
+            out_socket_info.write_unaligned(OdinSocketInfo {
                 room: sk.room_ptr as *mut OdinRoom,
                 kind: sk.kind,
                 is_inbound: sk.is_inbound,
@@ -206,16 +209,16 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_token_generator_create, unsafe extern "C" fn(*const c_char, *mut *mut OdinTokenGenerator) -> OdinError, access_key, out_token_generator);
             return OdinError::InitializationFailed;
         }
-        if out_token_generator.is_null() {
-            return err(OdinError::ArgumentNull, "out_token_generator is null");
+        if !writable_ptr(out_token_generator) {
+            return err(OdinError::ArgumentNull, "out_token_generator is null or unwritable");
         }
         // SAFETY: `access_key` is a host-provided C string or null; `read_cstr` checks null and bounds.
         let key = unsafe { read_cstr(access_key) }
             .filter(|s| !s.is_empty())
             .unwrap_or_else(generate_access_key);
         let raw = Box::into_raw(Box::new(OdinTokenGenerator { access_key: key }));
-        // SAFETY: `out_token_generator` was checked non-null and is caller-allocated for `*mut OdinTokenGenerator`.
-        unsafe { out_token_generator.write(raw) };
+        // SAFETY: `out_token_generator` was verified non-null and writable for `*mut OdinTokenGenerator`.
+        unsafe { out_token_generator.write_unaligned(raw) };
         OdinError::Success
     }
 }

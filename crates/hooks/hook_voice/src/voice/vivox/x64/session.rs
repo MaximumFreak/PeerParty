@@ -145,7 +145,12 @@ pub(super) fn flush_sends(lan: Option<&Lan>, sends: Vec<PendingSend>) {
 }
 
 impl State {
-    pub(super) fn handle(&mut self, req: usize, kind: i32) -> (Vec<Out>, PendingOps) {
+    pub(super) fn handle(
+        &mut self,
+        req: usize,
+        kind: i32,
+        dev: Option<(std::sync::Arc<voice::endpoints::Snapshot>, voice::Choice)>,
+    ) -> (Vec<Out>, PendingOps) {
         let mut outs = vec![Out::response(req, kind, take_owned_req(req))];
         let mut ops = PendingOps::default();
         match kind {
@@ -229,12 +234,13 @@ impl State {
             }
             req::AUX_GET_CAPTURE_DEVICES | req::AUX_GET_RENDER_DEVICES => {
                 let output = kind == req::AUX_GET_RENDER_DEVICES;
-                let snap = voice::snapshot();
+                let (snap, chosen) =
+                    dev.unwrap_or_else(|| (voice::snapshot(), voice::chosen(output)));
                 self.devices_seen = snap.version;
-                fill_devices(&mut outs[0], snap.side(output), &voice::chosen(output));
+                fill_devices(&mut outs[0], snap.side(output), &chosen);
             }
             req::AUX_SET_CAPTURE_DEVICE | req::AUX_SET_RENDER_DEVICE => {
-                self.handle_set_device(req, kind == req::AUX_SET_RENDER_DEVICE, &mut outs[0]);
+                self.handle_set_device(req, kind == req::AUX_SET_RENDER_DEVICE, dev, &mut outs[0]);
             }
             req::ACCOUNT_CONTROL_COMMUNICATIONS => self.handle_control_comms(req, &mut outs[0]),
             _ => {
@@ -396,11 +402,20 @@ impl State {
         });
     }
 
-    fn handle_set_device(&mut self, req: usize, output: bool, resp: &mut Out) {
-        // SAFETY: `req` is a valid Vivox `aux_set_{capture,render}_device` request struct.
-        let which = unsafe { rd_str(req, DEVICE_SPECIFIER) };
-        let choice = choice_of(&which);
-        let snap = voice::snapshot();
+    fn handle_set_device(
+        &mut self,
+        req: usize,
+        output: bool,
+        dev: Option<(std::sync::Arc<voice::endpoints::Snapshot>, voice::Choice)>,
+        resp: &mut Out,
+    ) {
+        let (snap, choice) = dev.unwrap_or_else(|| {
+            // SAFETY: `req` is a valid Vivox `aux_set_{capture,render}_device` request struct.
+            let c = choice_of(&unsafe { rd_str(req, DEVICE_SPECIFIER) });
+            let s = voice::snapshot();
+            voice::choose_device(output, c.clone());
+            (s, c)
+        });
         let side = snap.side(output);
         if let voice::Choice::Device(id) = &choice
             && side.get(id).is_none()
@@ -413,7 +428,6 @@ impl State {
             .effective(&choice)
             .map(|e| e.id.clone())
             .unwrap_or_default();
-        voice::choose_device(output, choice);
         resp.str(SET_DEVICE_RESP_OPEN, &open);
     }
 

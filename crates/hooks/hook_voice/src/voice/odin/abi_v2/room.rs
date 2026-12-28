@@ -19,7 +19,8 @@ use super::super::state::{
 use super::super::x64::{active, real};
 use super::types::{
     DeferredFree, LAST_ERROR, OdinCipher, OdinConnectionStats, OdinError, OdinRoom, OdinRoomEvents,
-    PendingV2Call, RoomCallbacks, RoomV2, clear_last_error, err, unpack_v2_audio_datagram,
+    PendingV2Call, RoomCallbacks, RoomV2, clear_last_error, err, readable_ptr,
+    unpack_v2_audio_datagram, writable_ptr,
 };
 use super::{
     DISPATCH_LOCK, IN_DISPATCH, STATE, dispatch_calls, free_v2_resources, read_cstr,
@@ -156,8 +157,8 @@ crate::sys::ffi::ffi_fn! {
             );
             return OdinError::InitializationFailed;
         }
-        if out_room.is_null() || authentication.is_null() {
-            return err(OdinError::ArgumentNull, "authentication or out_room is null");
+        if !writable_ptr(out_room) || authentication.is_null() {
+            return err(OdinError::ArgumentNull, "authentication or out_room is null or unwritable");
         }
         // SAFETY: `gateway` is a host-provided C string or null; `read_cstr` checks null and bounds.
         let _gw = unsafe { read_cstr(gateway) };
@@ -178,9 +179,11 @@ crate::sys::ffi::ffi_fn! {
                 on_socket: None,
                 user_data: 0,
             }
+        } else if !readable_ptr(events) {
+            return err(OdinError::ArgumentNull, "events is unreadable");
         } else {
-            // SAFETY: `events` was verified non-null above and points to a caller-provided `OdinRoomEvents`.
-            let e = unsafe { &*events };
+            // SAFETY: `events` was verified non-null and readable for `size_of::<OdinRoomEvents>()` bytes.
+            let e = unsafe { events.read_unaligned() };
             RoomCallbacks {
                 on_datagram: e.on_datagram,
                 on_rpc: e.on_rpc,
@@ -193,6 +196,9 @@ crate::sys::ffi::ffi_fn! {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
             if !s.initialized {
                 return err(OdinError::UnexpectedState, "ODIN runtime not initialized");
+            }
+            if !s.can_add_room() {
+                return err(OdinError::ArgumentOutOfBounds, "room limit reached");
             }
             let id = s.alloc_id();
             let conn_id = s.next_conn_id;
@@ -266,8 +272,8 @@ crate::sys::ffi::ffi_fn! {
                 let _ = unsafe { init_fn(cipher, room_ptr) };
             }
         }
-        // SAFETY: `out_room` was verified non-null above.
-        unsafe { out_room.write(room_ptr) };
+        // SAFETY: `out_room` was verified non-null and writable for `*mut OdinRoom`.
+        unsafe { out_room.write_unaligned(room_ptr) };
         if let Some(lan) = net::lan() {
             voice::join(lan, &vr, false, false);
             voice::send_data(lan, &vr, &hello_msg);
@@ -381,8 +387,8 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_room_get_connection_stats, unsafe extern "C" fn(*mut OdinRoom, *mut OdinConnectionStats) -> OdinError, room, out_stats);
             return OdinError::InitializationFailed;
         }
-        if room.is_null() || out_stats.is_null() {
-            return err(OdinError::ArgumentNull, "room or out_stats is null");
+        if room.is_null() || !writable_ptr(out_stats) {
+            return err(OdinError::ArgumentNull, "room or out_stats is null or unwritable");
         }
         // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
         let id = unsafe { (*room).id };
@@ -390,8 +396,8 @@ crate::sys::ffi::ffi_fn! {
         let Some(r) = s.rooms.get(&id) else {
             return err(OdinError::ArgumentInvalidHandle, "invalid room handle");
         };
-        // SAFETY: `out_stats` was verified non-null above and points to caller storage.
-        unsafe { out_stats.write(r.stats) };
+        // SAFETY: `out_stats` was verified non-null and writable for `OdinConnectionStats`.
+        unsafe { out_stats.write_unaligned(r.stats) };
         OdinError::Success
     }
 }
