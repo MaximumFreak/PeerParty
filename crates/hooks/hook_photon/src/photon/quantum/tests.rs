@@ -595,3 +595,111 @@ fn v12_set_player_data_requires_peer_membership_and_slot_ownership() {
         Some(&[0xca, 0xfe][..])
     );
 }
+
+#[test]
+fn v12_configs_and_v3_snapshots_reject_unauthorized_senders() {
+    // v1.2: only the requested peer may supply SessionConfig/RuntimeConfig, and only pre-start.
+    let mut p = Plugin::new();
+    let mut log = Vec::new();
+    let _ = p.handle(
+        1,
+        PROTOCOL_EVENT,
+        &encode_join("c1", "1.2.2.0", 1),
+        1000,
+        &mut log,
+    );
+    let _ = p.handle(
+        2,
+        PROTOCOL_EVENT,
+        &encode_join("c2", "1.2.2.0", 1),
+        1010,
+        &mut log,
+    );
+
+    let mut rc = BitWriter::new();
+    rc.write_u8(MSG_RUNTIME_CONFIG);
+    rc.write_bool(false);
+    rc.write_bytes(Some(&[1, 2, 3]));
+    let rc_pkt = rc.finish();
+    // Non-member and non-requested peer ignored.
+    assert!(
+        p.handle(9, PROTOCOL_EVENT, &rc_pkt, 1020, &mut log)
+            .is_empty()
+    );
+    assert!(
+        p.handle(2, PROTOCOL_EVENT, &rc_pkt, 1021, &mut log)
+            .is_empty()
+    );
+    assert!(p.runtime_config.is_none());
+    // Designated peer accepted.
+    assert!(
+        p.handle(1, PROTOCOL_EVENT, &rc_pkt, 1022, &mut log)
+            .is_empty()
+    );
+    assert_eq!(p.runtime_config.as_deref(), Some(&[1, 2, 3][..]));
+    // After sim starts, config updates from designated peer are ignored.
+    p.sim_start_ms = Some(1025);
+    let mut rc2 = BitWriter::new();
+    rc2.write_u8(MSG_RUNTIME_CONFIG);
+    rc2.write_bool(false);
+    rc2.write_bytes(Some(&[9, 9]));
+    assert!(
+        p.handle(1, PROTOCOL_EVENT, &rc2.finish(), 1030, &mut log)
+            .is_empty()
+    );
+    assert_eq!(p.runtime_config.as_deref(), Some(&[1, 2, 3][..]));
+
+    // v3: snapshot must come from a joined peer matching waiting peer's snapshot_source.
+    let mut v3 = Plugin::new();
+    let cfg = sample_v3_config(4, 4);
+    let _ = v3.handle(
+        1,
+        PROTOCOL_EVENT,
+        &encode_start_request("c1", "3.0.1.0", 0, &cfg, &[1]),
+        2000,
+        &mut log,
+    );
+    let _ = v3.handle(
+        2,
+        PROTOCOL_EVENT,
+        &encode_start_request("c2", "3.0.1.0", 0, &cfg, &[1]),
+        2005,
+        &mut log,
+    );
+    let mut add1 = BitWriter::new();
+    add1.write_u8(MSG_SET_PLAYER_DATA);
+    add1.write_i32(0);
+    add1.write_bytes(Some(&[1]));
+    let _ = v3.handle(1, PROTOCOL_EVENT, &add1.finish(), 2010, &mut log);
+    let _ = v3.handle(
+        1,
+        INPUT_EVENT,
+        &encode_v3_client_input(0, 60, &[1, 2, 3, 4], 0),
+        2015,
+        &mut log,
+    );
+    let _ = v3.handle(
+        3,
+        PROTOCOL_EVENT,
+        &encode_start_request("c3", "3.0.1.0", 0, &cfg, &[1]),
+        2020,
+        &mut log,
+    );
+    assert_eq!(v3.peers[&3].snapshot_source, Some(1));
+    let snap = encode_frame_snapshot(60, 2, true, Some(&[0xaa, 0xbb]));
+    // Non-member and wrong peer (2) cannot satisfy actor 3's snapshot.
+    assert!(
+        v3.handle(9, PROTOCOL_EVENT, &snap, 2025, &mut log)
+            .is_empty()
+    );
+    assert!(
+        v3.handle(2, PROTOCOL_EVENT, &snap, 2026, &mut log)
+            .is_empty()
+    );
+    assert!(v3.peers[&3].waiting_for_snapshot);
+    // Authorized snapshot_source (1) clears waiting_for_snapshot.
+    let out = v3.handle(1, PROTOCOL_EVENT, &snap, 2027, &mut log);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].to, 3);
+    assert!(!v3.peers[&3].waiting_for_snapshot);
+}

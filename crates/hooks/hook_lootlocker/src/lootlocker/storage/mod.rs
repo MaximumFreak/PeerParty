@@ -294,21 +294,30 @@ fn load_from_dir(st: &mut StoreState, dir: &Path, player_ulid: &str) {
     }
 }
 
-fn persist_doc_rev(player_ulid: &str, rev: u64, doc: &str) -> Result<(), u16> {
+fn persist_doc_rev_locked(
+    revs: &mut HashMap<String, u64>,
+    player_ulid: &str,
+    rev: u64,
+    doc: &str,
+) -> Result<(), u16> {
     let Some(dir) = config::store_dir() else {
         return Ok(());
     };
-    let mut revs = lock_ordered(
-        persist_lock(),
-        LockLevel::SdkState,
-        "lootlocker.storage.persist",
-    );
     if revs.get(player_ulid).copied().unwrap_or(0) >= rev {
         return Ok(());
     }
     persist_doc(&dir, player_ulid, doc)?;
     revs.insert(player_ulid.to_string(), rev);
     Ok(())
+}
+
+fn persist_doc_rev(player_ulid: &str, rev: u64, doc: &str) -> Result<(), u16> {
+    let mut revs = lock_ordered(
+        persist_lock(),
+        LockLevel::SdkState,
+        "lootlocker.storage.persist",
+    );
+    persist_doc_rev_locked(&mut revs, player_ulid, rev, doc)
 }
 
 fn serialize_store(st: &StoreState) -> String {
@@ -506,12 +515,12 @@ fn apply_kv_batch(
 /// Handles `GET`/`POST`/`DELETE` `/game/v1/player/storage` (and `/game/player/storage`).
 pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, String) {
     let me = local_identity();
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-    ensure_loaded(&mut st, &me.player_ulid);
 
     match method {
         "GET" => {
-            let key = query_param(raw_path, "key");
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+            ensure_loaded(&mut st, &me.player_ulid);
+            let key = query_param(raw_path, "key").map(|k| clamp_key(&k));
             (200, kv_payload_json(&st, key.as_deref()))
         }
         "POST" | "PUT" => {
@@ -526,13 +535,21 @@ pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, 
                 Vec::new()
             };
 
-            let (rev, doc, undo) = match apply_kv_batch(&mut st, &entries) {
-                Ok(applied) => applied,
-                Err(err) => return err,
+            // Hold `persist_lock` across mutation, disk write, and rollback (strict order:
+            // `lootlocker.storage.persist` -> `lootlocker.storage`) while dropping `state()`
+            // across disk I/O so readers never block on persistence.
+            let mut revs = persist_lock().lock();
+            let (rev, doc, undo, resp) = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                ensure_loaded(&mut st, &me.player_ulid);
+                let (rev, doc, undo) = match apply_kv_batch(&mut st, &entries) {
+                    Ok(applied) => applied,
+                    Err(err) => return err,
+                };
+                let resp = kv_payload_json(&st, None);
+                (rev, doc, undo, resp)
             };
-            let resp = kv_payload_json(&st, None);
-            drop(st);
-            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
+            if let Err(code) = persist_doc_rev_locked(&mut revs, &me.player_ulid, rev, &doc) {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
                     rollback_kv(&mut st, undo);
@@ -547,16 +564,24 @@ pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, 
             (200, resp)
         }
         "DELETE" => {
-            let Some(key) = query_param(raw_path, "key") else {
+            let Some(key) = query_param(raw_path, "key")
+                .map(|k| clamp_key(&k))
+                .filter(|k| !k.is_empty())
+            else {
                 return (400, error_json("missing key query parameter"));
             };
-            let prev = st.kv.remove(&key);
-            st.rev = st.rev.saturating_add(1);
-            let rev = st.rev;
-            let doc = serialize_store(&st);
-            let resp = kv_payload_json(&st, None);
-            drop(st);
-            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
+            let mut revs = persist_lock().lock();
+            let (prev, rev, doc, resp) = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                ensure_loaded(&mut st, &me.player_ulid);
+                let prev = st.kv.remove(&key);
+                st.rev = st.rev.saturating_add(1);
+                let rev = st.rev;
+                let doc = serialize_store(&st);
+                let resp = kv_payload_json(&st, None);
+                (prev, rev, doc, resp)
+            };
+            if let Err(code) = persist_doc_rev_locked(&mut revs, &me.player_ulid, rev, &doc) {
                 if let Some(old) = prev {
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                     if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {

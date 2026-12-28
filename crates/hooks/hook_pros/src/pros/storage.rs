@@ -103,21 +103,6 @@ fn load_records_from_disk() -> HashMap<(String, String), ContainerRecord> {
     out
 }
 
-fn ensure_loaded_unlocked() {
-    let already = lock_ordered(store(), LockLevel::SdkState, "pros.storage").loaded;
-    if already {
-        return;
-    }
-    let loaded_records = load_records_from_disk();
-    let mut st = lock_ordered(store(), LockLevel::SdkState, "pros.storage");
-    if !st.loaded {
-        st.loaded = true;
-        for (k, v) in loaded_records {
-            st.records.entry(k).or_insert(v);
-        }
-    }
-}
-
 fn ensure_loaded(st: &mut Store) {
     if st.loaded {
         return;
@@ -158,12 +143,11 @@ fn validate_snapshot_size(payload_len: usize) -> std::io::Result<()> {
     Ok(())
 }
 
-fn persist_snapshot(rev: u64, payload: &str) -> std::io::Result<()> {
+fn persist_snapshot_locked(last_rev: &mut u64, rev: u64, payload: &str) -> std::io::Result<()> {
     validate_snapshot_size(payload.len())?;
     let Some(path) = store_path() else {
         return Ok(());
     };
-    let mut last_rev = lock_ordered(persist_lock(), LockLevel::SdkState, "pros.storage.persist");
     if rev <= *last_rev {
         return Ok(());
     }
@@ -275,6 +259,7 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
                                     version: 1,
                                     data: Vec::new(),
                                 };
+                                let mut oversized = false;
                                 let mut cr = PbReader::new(cb);
                                 while let Some((cf, cw)) = cr.next_tag() {
                                     match (cf, cw) {
@@ -300,7 +285,11 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
                                                         }
                                                         (3, WIRE_LEN) => {
                                                             if let Some(d) = rr.read_bytes() {
-                                                                rec.data = d.to_vec();
+                                                                if d.len() <= MAX_RECORD_BYTES {
+                                                                    rec.data = d.to_vec();
+                                                                } else {
+                                                                    oversized = true;
+                                                                }
                                                             }
                                                         }
                                                         _ => {
@@ -319,7 +308,11 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
                                         }
                                     }
                                 }
-                                if !cname.is_empty() && containers.len() < MAX_RECORDS {
+                                if !cname.is_empty()
+                                    && cname.len() <= MAX_NAME_LEN
+                                    && !oversized
+                                    && containers.len() < MAX_RECORDS
+                                {
                                     containers.push((cname, rec));
                                 }
                             }
@@ -331,7 +324,7 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
                         }
                     }
                 }
-                if !key.is_empty() && updates.len() < MAX_RECORDS {
+                if !key.is_empty() && key.len() <= MAX_NAME_LEN && updates.len() < MAX_RECORDS {
                     updates.push((key, containers));
                 }
             }
@@ -340,7 +333,10 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
         }
     }
 
-    ensure_loaded_unlocked();
+    // Hold `persist_lock` across mutation, disk write, and rollback (strict order:
+    // `pros.storage.persist` -> `pros.storage`) while dropping `store()` across
+    // disk I/O so readers never block on persistence.
+    let mut last_rev = persist_lock().lock();
     let mut resp = PbWriter::new();
     let mut prev_entries: Vec<((String, String), Option<ContainerRecord>)> = Vec::new();
     let mut status_ok: Vec<(String, Vec<(String, bool)>)> = Vec::new();
@@ -354,10 +350,7 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
             let mut cstatuses = Vec::new();
             for (cname, rec) in containers {
                 let k = (key.clone(), cname.clone());
-                let ok = key.len() <= MAX_NAME_LEN
-                    && cname.len() <= MAX_NAME_LEN
-                    && rec.data.len() <= MAX_RECORD_BYTES
-                    && (st.records.len() < MAX_RECORDS || st.records.contains_key(&k));
+                let ok = st.records.len() < MAX_RECORDS || st.records.contains_key(&k);
                 if ok {
                     let prev = st.records.insert(k.clone(), rec);
                     st.key_revs.insert(k.clone(), next_rev);
@@ -378,7 +371,7 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
     };
 
     let persist_failed = if let Some((rev, payload)) = snapshot {
-        if let Err(e) = persist_snapshot(rev, &payload) {
+        if let Err(e) = persist_snapshot_locked(&mut last_rev, rev, &payload) {
             crate::log!("pros storage: persist_snapshot failed: {e}");
             let mut st = lock_ordered(store(), LockLevel::SdkState, "pros.storage");
             for (k, prev) in prev_entries.into_iter().rev() {
