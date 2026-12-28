@@ -5,8 +5,8 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
-use peerparty_shell_ui::SwitchGameRequest;
-use peerparty_shell_ui::desktop::{DesktopSlot, DesktopState};
+use peerparty_shell_ui::desktop::DesktopState;
+use peerparty_shell_ui::{DesktopSlot, SwitchGameRequest};
 
 struct ThreadHandoff {
     slot: Arc<Mutex<Option<Box<DesktopState>>>>,

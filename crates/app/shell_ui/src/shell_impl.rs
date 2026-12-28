@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, Pos2, pos2};
 
 use crate::backend::{AppBackend, NoopAppBackend};
-use crate::desktop::{DesktopSlot, DesktopState};
+use crate::desktop::DesktopState;
 use crate::inputs::owner_of_device;
 use crate::state::{
-    InputDrag, InputState, InputsTabState, PerfTabState, PlayersTabState, PointerState,
-    RenderCache, ShellPhase,
+    DesktopSlot, InputDrag, InputState, InputsTabState, PerfTabState, PlayersTabState,
+    PointerState, RenderCache, ShellPhase,
 };
 use crate::{
     ShellAction, ShellFeedback, ShellMode, ShellSessionView, ShellTab, ShellUi,

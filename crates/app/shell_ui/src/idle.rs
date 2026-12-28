@@ -11,8 +11,8 @@ use eframe::egui::{self, Color32, Key, Margin, Rect, Sense, vec2};
 
 use crate::app::{IdleShellUi, ShellUi};
 use crate::backend::{AppBackend, NoopAppBackend};
-use crate::desktop::{DesktopSlot, DesktopState};
-use crate::state::ShellToast;
+use crate::desktop::DesktopState;
+use crate::state::{DesktopSlot, ShellToast};
 use crate::types::{ShellMode, ShellTab, SnackTone};
 use peerparty_input::pad::Style;
 use peerparty_rt::store::Settings;

@@ -646,7 +646,7 @@ fn embedded_desktop_slot_and_command_routes_through_shell() {
         egui::Context::default(),
         Arc::new(crate::backend::NoopAppBackend),
     );
-    shell.set_desktop_slot(crate::desktop::DesktopSlot::Owned(Box::new(desktop)));
+    shell.set_desktop_slot(crate::state::DesktopSlot::Owned(Box::new(desktop)));
     shell.tab = ShellTab::Library;
     assert!(!shell.input_stage_open());
 

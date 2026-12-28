@@ -48,6 +48,7 @@ pub(crate) use app::{
 pub use app::{IdleShellUi, ShellUi};
 
 mod state;
+pub use state::DesktopSlot;
 pub(crate) use state::{CloseConfirm, DragPhase, InputDrag, PerfNoticesDrawer, SnapBack};
 
 pub mod backend;
