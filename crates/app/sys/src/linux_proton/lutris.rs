@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use super::common::{
     ResolvedRunner, compat_mounts_for_paths, expand_tilde, find_linux_runtime,
-    find_proton_in_roots, join_library_paths, normalize_tool_name, path_matches_exe, prefix_slug,
-    proton_compat_root, tool_score,
+    find_proton_in_roots, is_single_normal_component, join_library_paths, normalize_tool_name,
+    path_matches_exe, prefix_slug, proton_compat_root, tool_score,
 };
 
 #[derive(Default)]
@@ -263,7 +263,13 @@ fn is_proton_binary(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "proton")
 }
 
-fn find_lutris_wine_in_dir(wine_dir: &Path, version: &str) -> Option<(PathBuf, bool, String)> {
+pub(super) fn find_lutris_wine_in_dir(
+    wine_dir: &Path,
+    version: &str,
+) -> Option<(PathBuf, bool, String)> {
+    if !is_single_normal_component(version) {
+        return None;
+    }
     let mut candidates = vec![version.to_string()];
     if !version.ends_with("-x86_64") {
         candidates.push(format!("{version}-x86_64"));
