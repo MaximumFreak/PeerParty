@@ -276,7 +276,9 @@ crate::sys::ffi::ffi_fn! {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
             if !s.initialized || !s.can_add_room() {
                 drop(s);
-                free_v2_resources(cipher as usize, Vec::new(), ptr);
+                // SAFETY: `raw_room` was allocated via `Box::into_raw` above and never inserted into `STATE`.
+                // Leave `cipher` owned by the caller, matching every other `odin_room_create` error path.
+                drop(unsafe { Box::from_raw(raw_room) });
                 return err(OdinError::UnexpectedState, "ODIN runtime state changed during room create");
             }
             s.rooms.insert(
@@ -709,10 +711,13 @@ crate::sys::ffi::ffi_fn! {
 
         let encrypted: Option<Vec<u8>> = if cipher_ptr != 0 {
             let cp = cipher_ptr as *mut OdinCipher;
-            // SAFETY: `cp` is the live host-registered cipher attached to this room.
-            if let Some(enc) = unsafe { (*cp).encrypt_datagram } {
-                // SAFETY: `cp` is the live host-registered cipher attached to this room.
-                let extra = unsafe { (*cp).additional_capacity_datagram } as usize;
+            if !readable_ptr(cp) {
+                return err(OdinError::ArgumentInvalidCipher, "cipher is unreadable");
+            }
+            // SAFETY: `cp` was verified non-null and readable for `size_of::<OdinCipher>()`.
+            let cipher = unsafe { cp.read_unaligned() };
+            if let Some(enc) = cipher.encrypt_datagram {
+                let extra = cipher.additional_capacity_datagram as usize;
                 let max_cap = MAX_DATAGRAM_LEN.saturating_add(4096);
                 let Some(cap) = raw_slice.len().checked_add(extra) else {
                     return err(OdinError::ArgumentInvalidCipher, "cipher capacity overflow");
