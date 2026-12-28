@@ -121,8 +121,10 @@ fn w_len(w: &mut Vec<u8>, n: usize) {
     varint(w, n as u64);
 }
 
+const MAX_STR_LEN: usize = 32767;
+
 fn w_str(w: &mut Vec<u8>, s: &str) -> R<()> {
-    if s.len() > 32767 {
+    if s.len() > MAX_STR_LEN {
         return Err("v1.8 string over 32767 bytes");
     }
     w_len(w, s.len());
@@ -489,7 +491,11 @@ fn r_long(r: &mut Rd) -> R<i64> {
 }
 
 fn r_str(r: &mut Rd) -> R<String> {
-    gp_common::read_str::<Codec18>(r)
+    let n = r_len(r)?;
+    if n > MAX_STR_LEN {
+        return Err("v1.8 string over 32767 bytes");
+    }
+    String::from_utf8(r.take(n)?.to_vec()).map_err(|_| "string isn't UTF-8")
 }
 
 fn read_typed(r: &mut Rd, depth: usize) -> R<Value> {
@@ -888,5 +894,30 @@ mod depth_tests {
             assert!(write_value(&mut w, &v).is_ok());
             assert_eq!(read_value(&mut Rd::new(&w)).ok(), Some(v));
         }
+    }
+
+    #[test]
+    fn str_decode_enforces_32767_byte_cap() {
+        let mut ok_buf = vec![STR];
+        varint(&mut ok_buf, MAX_STR_LEN as u64);
+        ok_buf.resize(ok_buf.len() + MAX_STR_LEN, b'a');
+        assert_eq!(
+            read_value(&mut Rd::new(&ok_buf)).unwrap(),
+            Value::Str("a".repeat(MAX_STR_LEN))
+        );
+
+        let mut bad_buf = vec![STR];
+        varint(&mut bad_buf, (MAX_STR_LEN + 1) as u64);
+        bad_buf.resize(bad_buf.len() + MAX_STR_LEN + 1, b'a');
+        assert_eq!(
+            read_value(&mut Rd::new(&bad_buf)),
+            Err("v1.8 string over 32767 bytes")
+        );
+
+        // Byte arrays larger than 32767 bytes remain allowed.
+        let mut bytes_buf = vec![BYTES];
+        varint(&mut bytes_buf, (MAX_STR_LEN + 1) as u64);
+        bytes_buf.resize(bytes_buf.len() + MAX_STR_LEN + 1, 0xAB);
+        assert!(read_value(&mut Rd::new(&bytes_buf)).is_ok());
     }
 }

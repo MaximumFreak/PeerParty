@@ -239,6 +239,8 @@ const MAX_TOKENS: usize = 512;
 const MAX_NESTING: usize = 24;
 /// LIKE compares at most this many characters a side (its cost is one times the other).
 const MAX_LIKE: usize = 1024;
+/// Concatenation (`||`) refuses results longer than this to prevent quadratic allocations.
+const MAX_TEXT: usize = 4096;
 
 struct P {
     t: Vec<Tok>,
@@ -532,7 +534,14 @@ fn eval(e: &Expr, col: &dyn Fn(&str) -> V) -> V {
         },
         Expr::Concat(a, b) => match (eval(a, col), eval(b, col)) {
             (V::Null, _) | (_, V::Null) => V::Null,
-            (a, b) => V::Text(format!("{}{}", text(&a), text(&b))),
+            (a, b) => {
+                let (sa, sb) = (text(&a), text(&b));
+                if sa.len().saturating_add(sb.len()) > MAX_TEXT {
+                    V::Null
+                } else {
+                    V::Text(format!("{sa}{sb}"))
+                }
+            }
         },
         Expr::Like(a, p, negated) => match (eval(a, col), eval(p, col)) {
             (V::Null, _) | (_, V::Null) => V::Null,
@@ -968,5 +977,23 @@ mod tests {
             assert_eq!(Filter::parse(f).unwrap().matches(&r), want, "{f}");
         }
         assert!(Filter::parse("C0 IS MAYBE").is_err());
+    }
+
+    #[test]
+    fn concat_exceeding_max_text_returns_null() {
+        let half = "a".repeat(MAX_TEXT / 2);
+        let r = [("C0", Value::Str(half)), ("C1", Value::Str("b".into()))];
+        let r = room(&r);
+        assert!(Filter::parse("(C0 || C0) IS NOT NULL").unwrap().matches(&r));
+        assert!(
+            Filter::parse("(C0 || C0 || C1) IS NULL")
+                .unwrap()
+                .matches(&r)
+        );
+        assert!(
+            Filter::parse("(C0 || C0 || C0) IS NULL")
+                .unwrap()
+                .matches(&r)
+        );
     }
 }
