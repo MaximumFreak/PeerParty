@@ -408,9 +408,13 @@ jobs:
             start "Python types (mypy)" env MYPYPATH=tools "$HOME/.local/share/mypy-venv/bin/mypy" \
               --ignore-missing-imports --check-untyped-defs \
               tools/hygiene/common.py \
+              tools/hygiene/doc_checks.py \
               tools/hygiene/rust_checks.py \
               tools/hygiene/security_checks.py \
               tools/hygiene/workspace_checks.py \
+              tools/hygiene_check.py \
+              tools/new_sdk.py \
+              tools/vk_shaders.py \
               tools/workspace_graph \
               tools/verify \
               tools/check_notices.py \

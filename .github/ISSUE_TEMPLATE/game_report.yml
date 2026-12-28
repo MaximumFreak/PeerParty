@@ -7,7 +7,11 @@ body:
       value: |
         Thanks for reporting. Every game started through PeerParty writes a log of what PeerParty did in it, and a report can't be looked into without it.
 
-        **Getting the log:** in PeerParty, open **Settings** and press **Open logs**, or paste `%TEMP%\peerparty\logs` into File Explorer's address bar. There is one file per run, named after the game's exe and the time it started (for example `game-20261109-183005-4242.log`). Attach the newest one for the game **from each PC that played**. In split screen or with two copies on one PC, each copy writes its own log: attach one per copy.
+        **Getting the log:** in PeerParty, open **Settings** and press **Open logs**, or use:
+        - **Windows:** paste `%TEMP%\peerparty\logs` into File Explorer's address bar.
+        - **Linux / Steam Deck:** `$TMPDIR/peerparty/logs` (usually `/tmp/peerparty/logs`).
+
+        There is one file per run, named after the game's exe and the time it started (for example `game-20261109-183005-4242.log`). Attach the newest one for the game **from each PC that played** (in split screen or with two copies on one PC, attach one per copy), or use **Upload logs** in PeerParty (or `peerparty --upload-logs`) to upload redacted logs as a secret GitHub Gist and paste the link below.
   - type: input
     id: version
     attributes:
@@ -65,8 +69,8 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: In PeerParty, **Settings → Open logs** (or `%TEMP%\peerparty\logs`). Drag the newest log for the game from each PC (in split screen, one per copy) into this box. Please attach the files rather than pasting them.
-      placeholder: Drop the .log files here
+      description: In PeerParty, **Settings → Open logs** (Windows `%TEMP%\peerparty\logs`; Linux / Steam Deck `$TMPDIR/peerparty/logs` or `/tmp/peerparty/logs`), or **Upload logs** (`peerparty --upload-logs`) to create a secret GitHub Gist. Drag the newest log for the game from each PC (in split screen, one per copy) into this box, or paste the Gist link. Please attach the files rather than pasting their contents.
+      placeholder: Drop the .log files here (or paste the GitHub Gist link from Upload logs)
     validations:
       required: true
   - type: checkboxes
