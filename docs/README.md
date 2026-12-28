@@ -44,6 +44,7 @@ Guide to PeerParty's user guides, architecture notes, reference specs, and schem
   - [hygiene-json.schema.json](schemas/hygiene-json.schema.json) — Structured JSON output from `python3 tools/hygiene_check.py --json`.
   - [ipc.schema.json](schemas/ipc.schema.json) — Newline-delimited JSON messages between host/launcher and hook.
   - [libcurl-pattern.schema.json](schemas/libcurl-pattern.schema.json) — Pattern hooks file format.
+  - [new-sdk-json.schema.json](schemas/new-sdk-json.schema.json) — Structured JSON output from `python3 tools/new_sdk.py --json`.
   - [rallyhere-config.schema.json](schemas/rallyhere-config.schema.json) — RallyHere `config.json` and optional title-data files.
   - [verify-json.schema.json](schemas/verify-json.schema.json) — Structured JSON output from `python3 tools/verify.py --json`.
 - [examples/](examples/) — Example configuration files for patterns and RallyHere.

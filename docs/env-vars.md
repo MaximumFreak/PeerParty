@@ -93,25 +93,56 @@ Boolean values are parsed forgivingly (`1`/`on`/`yes`/`true` vs `0`/`off`/`no`/`
 | `RALLYHERE` | `PEERPARTY_RALLYHERE` | Enable/disable RallyHere stand-in. |
 | `RALLYHERE_HOSTS` | `PEERPARTY_RALLYHERE_HOSTS` | Comma-separated RallyHere API hosts (replaces `config.json`). |
 | `RALLYHERE_DIR` | `PEERPARTY_RALLYHERE_DIR` | Storage directory override for RallyHere. |
-| `NAKAMA` / `NAKAMA_HOSTS` / `NAKAMA_DIR` | `PEERPARTY_NAKAMA*` | Switch, extra hosts, and storage dir for Nakama. |
-| `ACCELBYTE` / `ACCELBYTE_HOSTS` / `ACCELBYTE_DIR` | `PEERPARTY_ACCELBYTE*` | Switch, extra hosts, and storage dir for AccelByte. |
-| `PROS` / `PROS_HOSTS` / `PROS_DIR` | `PEERPARTY_PROS*` | Switch, extra hosts, and storage dir for PROS. |
-| `COHERENCE` / `COHERENCE_HOSTS` / `COHERENCE_DIR` | `PEERPARTY_COHERENCE*` | Switch, extra hosts, and storage dir for coherence. |
-| `LOOTLOCKER` / `LOOTLOCKER_HOSTS` / `LOOTLOCKER_DIR` | `PEERPARTY_LOOTLOCKER*` | Switch, extra hosts, and storage dir for LootLocker. |
-| `BEAMABLE` / `BEAMABLE_HOSTS` / `BEAMABLE_DIR` | `PEERPARTY_BEAMABLE*` | Switch, extra hosts, and storage dir for Beamable. |
-| `NORMCORE` / `NORMCORE_HOSTS` / `NORMCORE_DIR` | `PEERPARTY_NORMCORE*` | Switch, extra hosts, and storage dir for Normcore. |
-| `COLYSEUS` / `COLYSEUS_HOSTS` / `COLYSEUS_DIR` | `PEERPARTY_COLYSEUS*` | Switch, extra hosts, and storage dir for Colyseus. |
-| `PRAGMA` / `PRAGMA_HOSTS` / `PRAGMA_DIR` | `PEERPARTY_PRAGMA*` | Switch, extra hosts, and storage dir for Pragma Engine. |
-| `BRAINCLOUD` / `BRAINCLOUD_HOSTS` / `BRAINCLOUD_DIR` | `PEERPARTY_BRAINCLOUD*` | Switch, extra hosts, and storage dir for brainCloud. |
-| `HYDRA` / `HYDRA_HOSTS` / `HYDRA_DIR` | `PEERPARTY_HYDRA*` | Switch, extra hosts, and storage dir for WB Games Hydra. |
+| `NAKAMA` | `PEERPARTY_NAKAMA` | Per-service switch for the Nakama stand-in. |
+| `NAKAMA_HOSTS` | `PEERPARTY_NAKAMA_HOSTS` | Custom Nakama API/WebSocket hosts, comma-separated, in addition to `config.json`. |
+| `NAKAMA_DIR` | `PEERPARTY_NAKAMA_DIR` | Storage directory override for Nakama. |
+| `ACCELBYTE` | `PEERPARTY_ACCELBYTE` | Per-service switch for the AccelByte stand-in. |
+| `ACCELBYTE_HOSTS` | `PEERPARTY_ACCELBYTE_HOSTS` | Custom AccelByte API/WebSocket hosts, comma-separated, in addition to `config.json`. |
+| `ACCELBYTE_DIR` | `PEERPARTY_ACCELBYTE_DIR` | Storage directory override for AccelByte. |
+| `PROS` | `PEERPARTY_PROS` | Per-service switch for the PROS stand-in. |
+| `PROS_HOSTS` | `PEERPARTY_PROS_HOSTS` | Custom PROS hosts, comma-separated, in addition to `config.json`. |
+| `PROS_DIR` | `PEERPARTY_PROS_DIR` | Storage directory override for PROS. |
+| `COHERENCE` | `PEERPARTY_COHERENCE` | Per-service switch for the coherence stand-in. |
+| `COHERENCE_HOSTS` | `PEERPARTY_COHERENCE_HOSTS` | Custom coherence Cloud hosts, comma-separated, in addition to `config.json`. |
+| `COHERENCE_DIR` | `PEERPARTY_COHERENCE_DIR` | Storage directory override for coherence. |
+| `LOOTLOCKER` | `PEERPARTY_LOOTLOCKER` | Per-service switch for the LootLocker stand-in. |
+| `LOOTLOCKER_HOSTS` | `PEERPARTY_LOOTLOCKER_HOSTS` | Custom LootLocker Game API hosts, comma-separated, in addition to `config.json`. |
+| `LOOTLOCKER_DIR` | `PEERPARTY_LOOTLOCKER_DIR` | Storage directory override for LootLocker. |
+| `BEAMABLE` | `PEERPARTY_BEAMABLE` | Per-service switch for the Beamable stand-in. |
+| `BEAMABLE_HOSTS` | `PEERPARTY_BEAMABLE_HOSTS` | Custom Beamable hosts, comma-separated, in addition to `config.json`. |
+| `BEAMABLE_DIR` | `PEERPARTY_BEAMABLE_DIR` | Storage directory override for Beamable. |
+| `NORMCORE` | `PEERPARTY_NORMCORE` | Per-service switch for the Normcore stand-in. |
+| `NORMCORE_HOSTS` | `PEERPARTY_NORMCORE_HOSTS` | Custom Normcore matcher hosts, comma-separated, in addition to `config.json`. |
+| `NORMCORE_DIR` | `PEERPARTY_NORMCORE_DIR` | Storage directory override for Normcore. |
+| `COLYSEUS` | `PEERPARTY_COLYSEUS` | Per-service switch for the Colyseus stand-in. |
+| `COLYSEUS_HOSTS` | `PEERPARTY_COLYSEUS_HOSTS` | Custom Colyseus matchmaking/WebSocket hosts, comma-separated, in addition to `config.json`. |
+| `COLYSEUS_DIR` | `PEERPARTY_COLYSEUS_DIR` | Storage directory override for Colyseus. |
+| `PRAGMA` | `PEERPARTY_PRAGMA` | Per-service switch for the Pragma Engine stand-in. |
+| `PRAGMA_HOSTS` | `PEERPARTY_PRAGMA_HOSTS` | Custom Pragma Engine hosts, comma-separated, in addition to `config.json`. |
+| `PRAGMA_DIR` | `PEERPARTY_PRAGMA_DIR` | Storage directory override for Pragma Engine. |
+| `BRAINCLOUD` | `PEERPARTY_BRAINCLOUD` | Per-service switch for the brainCloud stand-in. |
+| `BRAINCLOUD_HOSTS` | `PEERPARTY_BRAINCLOUD_HOSTS` | Custom brainCloud hosts, comma-separated, in addition to `config.json`. |
+| `BRAINCLOUD_DIR` | `PEERPARTY_BRAINCLOUD_DIR` | Storage directory override for brainCloud. |
+| `HYDRA` | `PEERPARTY_HYDRA` | Per-service switch for the WB Games Hydra stand-in. |
+| `HYDRA_HOSTS` | `PEERPARTY_HYDRA_HOSTS` | Custom WB Games Hydra hosts, comma-separated, in addition to `config.json`. |
+| `HYDRA_DIR` | `PEERPARTY_HYDRA_DIR` | Storage directory override for Hydra. |
 | `GALAXY_DIR` | `PEERPARTY_GALAXY_DIR` | Storage directory override for GOG Galaxy. |
-| `DEMONWARE` / `DEMONWARE_DIR` | `PEERPARTY_DEMONWARE*` | Switch and storage dir for Demonware. |
-| `SHIFT` / `SHIFT_TRACE` | `PEERPARTY_SHIFT*` | Switch and trace logging for SHiFT. |
-| `BLAZE` / `BLAZE_TRACE` | `PEERPARTY_BLAZE*` | Switch and trace logging for EA Blaze. |
-| `UBISOFT` / `UBISOFT_TRACE` | `PEERPARTY_UBISOFT*` | Switch and trace logging for Ubisoft Connect. |
-| `GAMESPY` / `GAMESPY_TRACE` | `PEERPARTY_GAMESPY*` | Switch and trace logging for GameSpy. |
-| `VIVOX` / `ODIN` / `AGORA` | `PEERPARTY_VIVOX` / `_ODIN` / `_AGORA` | Switches for Vivox, ODIN, and Agora voice stand-ins. |
-| `XBL` / `XBL_REAL` / `XBL_TRACE` | `PEERPARTY_XBL*` | Switch, real-service override, and trace logging for Xbox Live. |
+| `DEMONWARE` | `PEERPARTY_DEMONWARE` | Per-service switch for the Demonware stand-in. |
+| `DEMONWARE_DIR` | `PEERPARTY_DEMONWARE_DIR` | Storage directory override for Demonware. |
+| `SHIFT` | `PEERPARTY_SHIFT` | Per-service switch for the SHiFT stand-in. |
+| `SHIFT_TRACE` | `PEERPARTY_SHIFT_TRACE` | Enables SHiFT trace logging. |
+| `BLAZE` | `PEERPARTY_BLAZE` | Per-service switch for the EA Blaze stand-in. |
+| `BLAZE_TRACE` | `PEERPARTY_BLAZE_TRACE` | Enables EA Blaze trace logging. |
+| `UBISOFT` | `PEERPARTY_UBISOFT` | Per-service switch for the Ubisoft Connect stand-in. |
+| `UBISOFT_TRACE` | `PEERPARTY_UBISOFT_TRACE` | Enables Ubisoft Connect trace logging. |
+| `GAMESPY` | `PEERPARTY_GAMESPY` | Per-service switch for the GameSpy stand-in. |
+| `GAMESPY_TRACE` | `PEERPARTY_GAMESPY_TRACE` | Enables GameSpy trace logging. |
+| `VIVOX` | `PEERPARTY_VIVOX` | Per-service switch for the Vivox voice stand-in. |
+| `ODIN` | `PEERPARTY_ODIN` | Per-service switch for the ODIN voice stand-in. |
+| `AGORA` | `PEERPARTY_AGORA` | Per-service switch for the Agora voice stand-in. |
+| `XBL` | `PEERPARTY_XBL` | Per-service switch for the Xbox Live stand-in. |
+| `XBL_REAL` | `PEERPARTY_XBL_REAL` | Uses real Xbox Live instead of the stand-in when set. |
+| `XBL_TRACE` | `PEERPARTY_XBL_TRACE` | Enables Xbox Live HTTP/API trace logging. |
 | `HTTP_TRACE` | `PEERPARTY_HTTP_TRACE` | `1`: log HTTP calls and bodies to known services (curl, XCurl, WinHTTP). |
 | `PATTERNS_DIR` | `PEERPARTY_PATTERNS_DIR` | Folder of `<module>.json` libcurl pattern files (`crates/hooks/hook_rt/src/config/hooks.rs`). |
 | `STEAM_ACCOUNTS` | `PEERPARTY_STEAM_ACCOUNTS` | `1`: also swap 32-bit account IDs inside packets during SteamID clashes. |
