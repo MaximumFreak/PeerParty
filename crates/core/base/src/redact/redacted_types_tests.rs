@@ -21,6 +21,7 @@ fn redacted_addr_redacts_display_and_debug() {
         let wrapped = RedactedAddr::new(raw);
         let copied = wrapped;
         assert_eq!(wrapped.get(), raw);
+        assert_eq!(wrapped.raw(), raw);
         assert_eq!(wrapped.into_inner(), raw);
         assert_eq!(wrapped.addr(), raw);
         assert_eq!(wrapped.ip(), RedactedIp::new(raw.ip()));
@@ -100,6 +101,7 @@ fn redacted_ip_redacts_display_and_debug() {
         let wrapped = RedactedIp::new(raw);
         let copied = wrapped;
         assert_eq!(wrapped.get(), raw);
+        assert_eq!(wrapped.raw(), raw);
         assert_eq!(wrapped.into_inner(), raw);
         assert_eq!(RedactedIp::from(raw), copied);
         assert!(seen.insert(wrapped));

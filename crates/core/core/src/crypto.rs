@@ -118,7 +118,7 @@ impl Keys {
     /// `seal` with the packet built in one buffer: `out[ad_len..]` is sealed where it is,
     /// `out[..ad_len]` is the associated data, and the tag goes on the end. The same bytes
     /// as `seal`'s after the associated data.
-    pub fn seal_in_place(&self, counter: u64, out: &mut Vec<u8>, ad_len: usize) {
+    pub(crate) fn seal_in_place(&self, counter: u64, out: &mut Vec<u8>, ad_len: usize) {
         let (ad, msg) = out.split_at_mut(ad_len);
         let tag = self.seal_detached(counter, ad, msg);
         out.extend_from_slice(&tag);

@@ -167,12 +167,12 @@ impl RoomCode {
     }
 
     /// The pre-shared key the handshake is keyed with.
-    pub fn psk(&self) -> [u8; 32] {
+    pub(crate) fn psk(&self) -> [u8; 32] {
         self.key(b"psk")
     }
 
     /// The key a handshake's first packet is MACed with, so strangers get no reply.
-    pub fn init_key(&self) -> [u8; 32] {
+    pub(crate) fn init_key(&self) -> [u8; 32] {
         self.key(b"init-mac")
     }
 
@@ -222,7 +222,7 @@ impl RoomCode {
 
     /// The DHT info-hash a room's copies of `game` meet on in hour `slot`. Only someone
     /// with the code can work it out, and it changes every hour.
-    pub fn topic(&self, game: &str, slot: u64) -> [u8; 20] {
+    pub(crate) fn topic(&self, game: &str, slot: u64) -> [u8; 20] {
         let mut m = b"peerparty/1/room/".to_vec();
         m.extend_from_slice(&self.key(b"topic"));
         m.push(0);
