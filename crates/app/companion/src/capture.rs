@@ -806,13 +806,20 @@ mod win_d3d {
                 {
                     return None;
                 }
-                for y in 0..h {
-                    let src_off = y.checked_mul(pitch)?;
-                    let dst_off = y.checked_mul(row_bytes)?;
-                    // SAFETY: `src_off + row_bytes <= src_len` since `pitch >= row_bytes`.
-                    let row =
-                        unsafe { std::slice::from_raw_parts(mapped.data.add(src_off), row_bytes) };
-                    dst[dst_off..dst_off + row_bytes].copy_from_slice(row);
+                if pitch == row_bytes {
+                    // SAFETY: `mapped.data` is valid for `pitch * h == needed` bytes while mapped.
+                    let src = unsafe { std::slice::from_raw_parts(mapped.data, needed) };
+                    dst.copy_from_slice(src);
+                } else {
+                    for y in 0..h {
+                        let src_off = y.checked_mul(pitch)?;
+                        let dst_off = y.checked_mul(row_bytes)?;
+                        // SAFETY: `src_off + row_bytes <= src_len` since `pitch >= row_bytes`.
+                        let row = unsafe {
+                            std::slice::from_raw_parts(mapped.data.add(src_off), row_bytes)
+                        };
+                        dst[dst_off..dst_off + row_bytes].copy_from_slice(row);
+                    }
                 }
                 matches!(o.format, 87 | 91)
             };

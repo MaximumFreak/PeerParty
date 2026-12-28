@@ -309,15 +309,25 @@ pub fn handle_message(
     host: &str,
 ) -> Json {
     let svc = service.trim();
-    let op = operation.trim().to_ascii_uppercase();
-
     match svc {
-        "authenticationV2" => handle_authentication(&op, data, game_id),
-        "playerState" => handle_player_state(&op, data, session_id, game_id),
-        "identity" => handle_identity(&op, data),
+        "authenticationV2" => {
+            let op = operation.trim().to_ascii_uppercase();
+            handle_authentication(&op, data, game_id)
+        }
+        "playerState" => {
+            let op = operation.trim().to_ascii_uppercase();
+            handle_player_state(&op, data, session_id, game_id)
+        }
+        "identity" => {
+            let op = operation.trim().to_ascii_uppercase();
+            handle_identity(&op, data)
+        }
         "heartbeat" => ok_response(Json::obj(vec![])),
         "time" => ok_response(Json::obj(vec![("server_time", Json::int(now_ms()))])),
-        "rttRegistration" => handle_rtt_registration(&op, session_id, game_id, host),
+        "rttRegistration" => {
+            let op = operation.trim().to_ascii_uppercase();
+            handle_rtt_registration(&op, session_id, game_id, host)
+        }
         _ => err_response(404, REASON_NOT_FOUND, "unsupported auth service"),
     }
 }
@@ -380,16 +390,17 @@ fn handle_player_state(op: &str, data: &Json, session_id: &str, game_id: &str) -
                 .unwrap_or("")
                 .trim();
             let clean = truncate_utf8(name, 128).to_string();
-            {
+            let current = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.auth");
                 if !clean.is_empty() {
-                    st.player_name = Some(clean.clone());
+                    st.player_name = Some(clean);
                 }
-            }
-            ok_response(Json::obj(vec![(
-                "playerName",
-                Json::str(local_player_name()),
-            )]))
+                st.player_name.clone()
+            };
+            let player_name = current
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(local_player_name);
+            ok_response(Json::obj(vec![("playerName", Json::str(player_name))]))
         }
         "LOGOUT"
         | "PING"
@@ -417,10 +428,12 @@ fn handle_player_state(op: &str, data: &Json, session_id: &str, game_id: &str) -
             let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.auth");
             if let Json::Obj(entries) = data.get("attributes") {
                 for (k, v) in entries {
-                    let key = truncate_utf8(k, 128).to_string();
-                    if st.attributes.len() >= MAX_ATTRIBUTES && !st.attributes.contains_key(&key) {
+                    let key_str = truncate_utf8(k, 128);
+                    if st.attributes.len() >= MAX_ATTRIBUTES && !st.attributes.contains_key(key_str)
+                    {
                         break;
                     }
+                    let key = key_str.to_string();
                     let val = match v {
                         Json::Str(s) => truncate_utf8(s, MAX_STRING_LEN).to_string(),
                         other => truncate_utf8(&other.to_string(), MAX_STRING_LEN).to_string(),

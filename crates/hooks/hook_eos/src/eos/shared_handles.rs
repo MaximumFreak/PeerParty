@@ -98,12 +98,12 @@ impl InviteQueue {
         }
         // SAFETY: `o` was checked non-null and points to caller-provided `IndexOptions`.
         let i = unsafe { (*o).Index } as usize;
-        let Some(id) = self.invites.get(i).map(|(id, _, _)| id.clone()) else {
+        let Some((id, _, _)) = self.invites.get(i) else {
             return NOT_FOUND;
         };
         // SAFETY: `len` was checked non-null and caller guarantees `buf` holds at least `need`
         // writable bytes when non-null and `*len >= need`.
-        unsafe { super::ids::copy_cstr_i32(&id, buf, len) }
+        unsafe { super::ids::copy_cstr_i32(id, buf, len) }
     }
 }
 
