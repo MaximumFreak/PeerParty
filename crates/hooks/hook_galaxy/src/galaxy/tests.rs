@@ -814,3 +814,40 @@ fn fifo_insert_evicts_oldest_when_full() {
     assert_eq!(map.get(&2).copied(), Some("b"));
     assert_eq!(map.get(&3).copied(), Some("c"));
 }
+
+#[test]
+fn visible_attr_iter_matches_count_and_nth() {
+    let attrs = vec![
+        Attr {
+            key: KEY_TYPE.to_owned(),
+            value: Value::Str("2".to_owned()),
+            public: false,
+        },
+        Attr {
+            key: "mapname".to_owned(),
+            value: Value::Str("Arena".to_owned()),
+            public: true,
+        },
+        Attr {
+            key: "mode".to_owned(),
+            value: Value::Str("coop".to_owned()),
+            public: true,
+        },
+    ];
+    let vis = visible(&attrs);
+    assert_eq!(
+        attrs.iter().filter(|a| !is_hidden(&a.key)).count(),
+        vis.len()
+    );
+    for (i, expected) in vis.iter().enumerate() {
+        let got = attrs.iter().filter(|a| !is_hidden(&a.key)).nth(i);
+        assert_eq!(got.map(|a| a.key.as_str()), Some(expected.key.as_str()));
+    }
+    assert!(
+        attrs
+            .iter()
+            .filter(|a| !is_hidden(&a.key))
+            .nth(vis.len())
+            .is_none()
+    );
+}

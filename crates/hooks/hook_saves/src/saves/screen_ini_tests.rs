@@ -260,3 +260,20 @@ fn active_skips_when_no_target_rules_and_learning_inactive() {
         }
     ));
 }
+
+#[test]
+fn restore_keeps_first_seen_case_insensitive_value() {
+    let before = "[/Script/Engine.GameUserSettings]\nResolutionSizeX=1920\nresolutionsizex=1280\nResolutionSizeY=1080\n";
+    let written = "[/Script/Engine.GameUserSettings]\nRESOLUTIONSIZEX=800\nResolutionSizeY=600\nFullscreenMode=1\n";
+    let restored = restore(Kind::Unreal, written, before);
+    assert!(restored.contains("RESOLUTIONSIZEX=1920"), "got: {restored}");
+    assert!(restored.contains("ResolutionSizeY=1080"), "got: {restored}");
+    assert!(!restored.contains("FullscreenMode="), "got: {restored}");
+}
+
+#[test]
+fn encode_utf8_bom_prepends_bom_bytes() {
+    let encoded = encode(Enc::Utf8Bom, "abc");
+    assert_eq!(encoded, vec![0xEF, 0xBB, 0xBF, b'a', b'b', b'c']);
+    assert_eq!(encode(Enc::Utf8Bom, ""), vec![0xEF, 0xBB, 0xBF]);
+}

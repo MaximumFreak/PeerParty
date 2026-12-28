@@ -66,6 +66,15 @@ fn followed(h: isize) -> bool {
         && super::lock_sdk(&STATE.software, "saves.registry.software").contains(&h)
 }
 
+fn registry_prefix(rest: &str) -> String {
+    let mut it = rest.split('\\').filter(|c| !c.is_empty());
+    match (it.next(), it.next()) {
+        (Some(a), Some(b)) => format!("Software\\{a}\\{b}"),
+        (Some(a), None) => format!("Software\\{a}"),
+        (None, _) => "Software\\".to_owned(),
+    }
+}
+
 /// The key a call names (`key` and `sub`), as the player's own: (the key to call with,
 /// the subkey), or None to pass the game's. `write` notes it for player 1.
 pub fn route(key: isize, sub: &str, write: bool) -> Option<(isize, String)> {
@@ -80,11 +89,7 @@ pub fn route(key: isize, sub: &str, write: bool) -> Option<(isize, String)> {
     let rest = layout::game_registry_key(&path)?;
     if st.slot == 0 {
         if write {
-            let comps: Vec<&str> = rest.split('\\').filter(|c| !c.is_empty()).take(2).collect();
-            vfs::note(
-                &st,
-                Discovered::Registry(format!("Software\\{}", comps.join("\\"))),
-            );
+            vfs::note(&st, Discovered::Registry(registry_prefix(rest)));
         }
         return None;
     }
@@ -720,5 +725,27 @@ crate::sys::ffi::ffi_fn! {
         };
         // SAFETY: Forwards `key` to the armed `RegCloseKey` trampoline.
         unsafe { real.call(key) }
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::registry_prefix;
+
+    #[test]
+    fn registry_prefix_handles_zero_one_and_many_components() {
+        assert_eq!(registry_prefix(""), "Software\\");
+        assert_eq!(registry_prefix("\\\\\\"), "Software\\");
+        assert_eq!(registry_prefix("Vendor"), "Software\\Vendor");
+        assert_eq!(registry_prefix("\\Vendor\\"), "Software\\Vendor");
+        assert_eq!(registry_prefix("Vendor\\App"), "Software\\Vendor\\App");
+        assert_eq!(
+            registry_prefix("Vendor\\App\\Sub\\Leaf"),
+            "Software\\Vendor\\App"
+        );
+        assert_eq!(
+            registry_prefix("\\Vendor\\\\App\\Sub"),
+            "Software\\Vendor\\App"
+        );
     }
 }

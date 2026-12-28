@@ -128,6 +128,7 @@ pub(super) fn visible_text(l: &Lobby, key: &str) -> Option<String> {
         .flatten()
 }
 
+#[cfg(test)]
 pub(super) fn visible(attrs: &[Attr]) -> Vec<&Attr> {
     attrs.iter().filter(|a| !is_hidden(&a.key)).collect()
 }
@@ -612,21 +613,27 @@ vmethod! {
             if v.is_empty() {
                 peerparty_core::remove_attr(&mut l.attrs, &k);
             } else {
-                peerparty_core::set_attr(&mut l.attrs, Attr { key: k.clone(), value: Value::Str(v.clone()), public: true });
+                peerparty_core::set_attr(&mut l.attrs, Attr { key: k, value: Value::Str(v), public: true });
             }
         });
         data_updated(id, ok, listener);
     }
 }
 
-vmethod! { fn get_lobby_data_count(_this: usize, lobby: Gid) -> u32 { ours(); view(gid(lobby)).map_or(0, |l| visible(&l.attrs).len() as u32) } }
+vmethod! {
+    fn get_lobby_data_count(_this: usize, lobby: Gid) -> u32 {
+        ours();
+        view(gid(lobby)).map_or(0, |l| l.attrs.iter().filter(|a| !is_hidden(&a.key)).count() as u32)
+    }
+}
 
 vmethod! {
     fn get_lobby_data_by_index(_this: usize, lobby: Gid, index: u32, key: *mut c_char, klen: u32, value: *mut c_char, vlen: u32) -> bool {
         ours();
         let Some(l) = view(gid(lobby)) else { return false };
-        let attrs = visible(&l.attrs);
-        let Some(a) = attrs.get(index as usize) else { return false };
+        let Some(a) = l.attrs.iter().filter(|a| !is_hidden(&a.key)).nth(index as usize) else {
+            return false;
+        };
         copy_out(&a.key, key, klen);
         copy_out(&a.value.text(), value, vlen);
         true
@@ -660,21 +667,6 @@ pub(super) fn member_attr(lobby: u64, member: u64, key: &str) -> Option<String> 
         .iter()
         .find(|a| a.key.eq_ignore_ascii_case(key) && !is_hidden(&a.key))
         .map(|a| a.value.text())
-}
-
-pub(super) fn member_attrs(lobby: u64, member: u64) -> Vec<(String, String)> {
-    let (Some(l), Some(p)) = (view(lobby), peer_of(member)) else {
-        return Vec::new();
-    };
-    l.member(p)
-        .map(|m| {
-            m.attrs
-                .iter()
-                .filter(|a| !is_hidden(&a.key))
-                .map(|a| (a.key.clone(), a.value.text()))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 vmethod! {
@@ -723,7 +715,7 @@ vmethod! {
             if v.is_empty() {
                 lan.update(&core_id(id), None, &[], std::slice::from_ref(&k)).is_ok()
             } else {
-                lan.update(&core_id(id), None, &[Attr { key: k.clone(), value: Value::Str(v.clone()), public: false }], &[]).is_ok()
+                lan.update(&core_id(id), None, &[Attr { key: k, value: Value::Str(v), public: false }], &[]).is_ok()
             }
         });
         member_data_updated(id, ok, listener);
@@ -733,7 +725,9 @@ vmethod! {
 vmethod! {
     fn get_member_data_count(_this: usize, lobby: Gid, member: Gid) -> u32 {
         ours();
-        member_attrs(gid(lobby), gid(member)).len() as u32
+        let (Some(l), Some(p)) = (view(gid(lobby)), peer_of(gid(member))) else { return 0 };
+        l.member(p)
+            .map_or(0, |m| m.attrs.iter().filter(|a| !is_hidden(&a.key)).count() as u32)
     }
 }
 
@@ -749,10 +743,13 @@ vmethod! {
         vlen: u32,
     ) -> bool {
         ours();
-        let attrs = member_attrs(gid(lobby), gid(member));
-        let Some((k, v)) = attrs.get(index as usize) else { return false };
-        copy_out(k, key, klen);
-        copy_out(v, value, vlen);
+        let (Some(l), Some(p)) = (view(gid(lobby)), peer_of(gid(member))) else { return false };
+        let Some(m) = l.member(p) else { return false };
+        let Some(a) = m.attrs.iter().filter(|a| !is_hidden(&a.key)).nth(index as usize) else {
+            return false;
+        };
+        copy_out(&a.key, key, klen);
+        copy_out(&a.value.text(), value, vlen);
         true
     }
 }
@@ -792,8 +789,8 @@ vmethod! {
         if l.member(lan.me()).is_none() || size as usize > MESSAGE_MAX {
             return false;
         }
-        let body = if data.is_null() || size == 0 {
-            Vec::new()
+        let body: &[u8] = if data.is_null() || size == 0 {
+            &[]
         } else {
             let len = size as usize;
             if !crate::sys::read::readable(data as usize, len) {
@@ -801,12 +798,13 @@ vmethod! {
             }
             // SAFETY: `data` was checked non-null, readable, and `len <= MESSAGE_MAX` above.
             match unsafe { crate::sys::ffi::bounded_bytes(data, len, MESSAGE_MAX) } {
-                Some(slice) => slice.to_vec(),
+                Some(slice) => slice,
                 None => return false,
             }
         };
-        let mut packet = id.to_le_bytes().to_vec();
-        packet.extend_from_slice(&body);
+        let mut packet = Vec::with_capacity(8 + body.len());
+        packet.extend_from_slice(&id.to_le_bytes());
+        packet.extend_from_slice(body);
         for m in l.members.iter().filter(|m| m.id != lan.me()) {
             lan.send(
                 m.id,
@@ -817,7 +815,7 @@ vmethod! {
             );
         }
         // The sender hears its own message too.
-        received_message(id, my_id(), body);
+        received_message(id, my_id(), body.to_vec());
         true
     }
 }

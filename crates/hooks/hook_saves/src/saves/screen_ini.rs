@@ -164,7 +164,7 @@ enum Edit {
 
 /// `text` with each `key=value` line edited by `edit(key, value)`; line endings kept, and
 /// the spacing around `=` (`resolution                = 1024 768`).
-fn rewrite(text: &str, mut edit: impl FnMut(&str, &str) -> Edit) -> String {
+fn rewrite<'a>(text: &'a str, mut edit: impl FnMut(&'a str, &'a str) -> Edit) -> String {
     let mut out = String::with_capacity(text.len() + 32);
     for line in text.split_inclusive('\n') {
         let body = line.trim_end_matches(['\r', '\n']);
@@ -221,19 +221,18 @@ pub(crate) fn pane_view(kind: Kind, text: &str, w: u32, h: u32) -> (String, Vec<
 /// kept as written in an options.txt (that engine reads a missing resolution as its
 /// lowest default, and the next read in a pane is the pane's again anyway).
 pub(crate) fn restore(kind: Kind, written: &str, before: &str) -> String {
-    let mut saved: HashMap<String, String> = HashMap::new();
+    let mut saved: Vec<(&str, &str)> = Vec::new();
     rewrite(before, |k, v| {
-        if screen_key(kind, k).is_some() {
-            saved
-                .entry(k.to_ascii_lowercase())
-                .or_insert_with(|| v.to_owned());
+        if screen_key(kind, k).is_some() && !saved.iter().any(|(sk, _)| sk.eq_ignore_ascii_case(k))
+        {
+            saved.push((k, v));
         }
         Edit::Keep
     });
     rewrite(written, |k, _| match screen_key(kind, k) {
         None => Edit::Keep,
-        Some(_) => match saved.get(&k.to_ascii_lowercase()) {
-            Some(v) => Edit::Set(v.clone()),
+        Some(_) => match saved.iter().find(|(sk, _)| sk.eq_ignore_ascii_case(k)) {
+            Some((_, v)) => Edit::Set((*v).to_owned()),
             None if kind == Kind::Options => Edit::Keep,
             None => Edit::Drop,
         },
@@ -266,7 +265,12 @@ fn decode(b: &[u8]) -> Option<(Enc, String)> {
 fn encode(enc: Enc, s: &str) -> Vec<u8> {
     match enc {
         Enc::Utf16 => super::screen_learn::encode_utf16_le_bom(s),
-        Enc::Utf8Bom => [0xEF, 0xBB, 0xBF].into_iter().chain(s.bytes()).collect(),
+        Enc::Utf8Bom => {
+            let mut out = Vec::with_capacity(3 + s.len());
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(s.as_bytes());
+            out
+        }
         Enc::Plain => s.as_bytes().to_vec(),
     }
 }
