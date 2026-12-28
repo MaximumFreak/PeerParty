@@ -128,14 +128,17 @@ impl GpStore {
         if is_new {
             self.profile_order.push_back(rec.profileid);
         }
-        if let Some(existing) = self.profiles.get(&rec.profileid)
-            && rec.password.is_empty()
-            && !existing.password.is_empty()
-        {
-            rec.password = existing.password.clone();
+        let new_key = rec.uniquenick.to_ascii_lowercase();
+        if let Some(existing) = self.profiles.get(&rec.profileid) {
+            let old_key = existing.uniquenick.to_ascii_lowercase();
+            if old_key != new_key {
+                self.by_nick.remove(&old_key);
+            }
+            if rec.password.is_empty() && !existing.password.is_empty() {
+                rec.password = existing.password.clone();
+            }
         }
-        self.by_nick
-            .insert(rec.uniquenick.to_ascii_lowercase(), rec.profileid);
+        self.by_nick.insert(new_key, rec.profileid);
         self.profiles.insert(rec.profileid, rec.clone());
         rec
     }
@@ -667,12 +670,16 @@ pub fn handle_gstats_message(msg: &[(String, String)], sesskey: u32) -> Vec<u8> 
             let s = store().lock();
             let data = s.stats_pd.get(&(pid, lid)).map_or(&[][..], Vec::as_slice);
             let data_str = String::from_utf8_lossy(data);
+            let sanitized: String = data_str
+                .chars()
+                .filter(|&ch| ch != '\\' && ch != '\0')
+                .collect();
             kv.pair("getpdr", "1")
                 .pair("lid", &lid_str)
                 .pair("pid", &pid_str)
                 .pair("mod", &mod_str)
-                .pair("length", &data.len().to_string())
-                .pair("data", &data_str);
+                .pair("length", &sanitized.len().to_string())
+                .pair("data", &sanitized);
             kv.finish()
         }
         "setpd" => {
@@ -918,62 +925,5 @@ pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn contains_ascii_ci_matches_to_ascii_lowercase_contains() {
-        let cases = [
-            ("", "", true),
-            ("Alice", "", true),
-            ("", "a", false),
-            ("Alice_01", "aLiCe", true),
-            ("Alice_01", "01", true),
-            ("Alice_01", "alice_01_extra", false),
-            ("Alice_01", "bob", false),
-            ("Cafe_Éclair", "écl", false),
-            ("Cafe_Éclair", "ÉCL", true),
-            ("über-Player", "ÜBER", false),
-            ("über-Player", "über-p", true),
-            ("日本語Tag", "tag", true),
-            ("日本語Tag", "語t", true),
-        ];
-        for (haystack, needle, expected) in cases {
-            assert_eq!(
-                contains_ascii_ci(haystack, needle),
-                expected,
-                "haystack={haystack:?} needle={needle:?}"
-            );
-            let ref_match = haystack
-                .to_ascii_lowercase()
-                .contains(&needle.to_ascii_lowercase());
-            assert_eq!(
-                contains_ascii_ci(haystack, needle),
-                ref_match,
-                "parity mismatch for haystack={haystack:?} needle={needle:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn gp_store_search_matches_ascii_ci_across_fields() {
-        let mut s = GpStore::new();
-        let mut alice = ProfileRecord::for_nick("Alice_One", 10_001, 10_001);
-        alice.uniquenick = "UniqHero".to_string();
-        alice.email = "Alice@Example.ORG".to_string();
-        s.upsert_profile(alice);
-
-        let mut bob = ProfileRecord::for_nick("CaféBob", 10_002, 10_002);
-        bob.uniquenick = "Unique_Café".to_string();
-        bob.email = "bob@lan.peerparty".to_string();
-        s.upsert_profile(bob);
-
-        assert_eq!(s.search("", "", "").len(), 2);
-        assert_eq!(s.search("aLiCe", "", "").len(), 1);
-        assert_eq!(s.search("ALICE", "hero", "example.org").len(), 1);
-        assert_eq!(s.search("alice", "café", "").len(), 0);
-        assert_eq!(s.search("caféb", "unique_café", "PEERPARTY").len(), 1);
-        assert_eq!(s.search("CAFÉ", "", "").len(), 0);
-        assert_eq!(s.search("zzz", "", "").len(), 0);
-    }
-}
+#[path = "gp_tests.rs"]
+mod tests;

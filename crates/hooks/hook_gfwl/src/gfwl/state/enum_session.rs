@@ -34,15 +34,18 @@ pub enum EnumKind {
 const MAX_ENUMS: usize = 256;
 const MAX_SESSIONS: usize = 256;
 
-fn insert_bounded<V>(map: &mut HashMap<usize, V>, key: usize, val: V, max: usize) {
+fn insert_bounded<V>(map: &mut HashMap<usize, V>, key: usize, val: V, max: usize) -> Option<V> {
     // Handles from `alloc_handle()` are strictly monotonic, so the smallest key is oldest.
-    if map.len() >= max
+    let evicted = if map.len() >= max
         && !map.contains_key(&key)
         && let Some(&oldest) = map.keys().min()
     {
-        map.remove(&oldest);
-    }
+        map.remove(&oldest)
+    } else {
+        None
+    };
     map.insert(key, val);
+    evicted
 }
 
 pub(super) static ENUMS: LazyLock<traced::Mutex<HashMap<usize, EnumKind>>> =
@@ -309,12 +312,18 @@ pub unsafe fn session_create(
         }
     }
     let h = alloc_handle();
-    insert_bounded(
+    let evicted = insert_bounded(
         &mut lock_sdk(&SESSIONS, "gfwl.state.sessions"),
         h,
         SessionState { lobby_id },
         MAX_SESSIONS,
     );
+    if let Some(ev) = evicted
+        && let Some(lid) = ev.lobby_id
+        && let Some(lan) = net::lan()
+    {
+        let _ = lan.leave(&lid);
+    }
     if !out_handle.is_null() {
         // SAFETY: Caller guarantees non-null `out_handle` is writable for a `usize`.
         unsafe { out_handle.write_unaligned(h) };

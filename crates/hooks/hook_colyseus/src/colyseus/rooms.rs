@@ -483,6 +483,11 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
                 if let Some(r) = st.rooms.get_mut(&room_id) {
                     r.lan_lobby_id = Some(lan_id);
+                } else {
+                    drop(st);
+                    if let Some(lan) = crate::net::lan_if_started() {
+                        let _ = lan.leave(&lan_id);
+                    }
                 }
             }
             resp
@@ -510,6 +515,11 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
                 if let Some(r) = st.rooms.get_mut(&room_id) {
                     r.lan_lobby_id = Some(lan_id);
+                } else {
+                    drop(st);
+                    if let Some(lan) = crate::net::lan_if_started() {
+                        let _ = lan.leave(&lan_id);
+                    }
                 }
             }
             resp

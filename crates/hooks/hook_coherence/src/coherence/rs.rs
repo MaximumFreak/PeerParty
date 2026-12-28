@@ -247,7 +247,7 @@ fn handle_oob(
                 let _ = remove_client(&mut st, oldest);
             }
             if let Some(prev) = st.clients.get(&cid)
-                && prev.room_uid != room_uid
+                && (prev.room_uid != room_uid || (prev.is_simulator && !info.is_simulator))
             {
                 let _ = remove_client(&mut st, cid);
             }

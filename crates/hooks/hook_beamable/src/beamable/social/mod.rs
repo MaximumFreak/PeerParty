@@ -396,10 +396,11 @@ fn create_party(local_pid: &str, parsed: &Json) -> (u16, String) {
         );
     }
     let resp = rec.to_json().to_string();
-    {
+    let evicted = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-        st.insert_party(id.clone(), rec);
-    }
+        st.insert_party(id.clone(), rec)
+    };
+    party::leave_lan_parties(evicted);
     emit_party_event("PartyUpdated", &id);
     (200, resp)
 }
@@ -449,11 +450,12 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                 return (500, error_json(500, "ERR_LAN_SYNC_FAILED", &err));
             }
             let resp = rec.to_json().to_string();
-            {
+            let evicted = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
                 st.party_invites.retain(|(pid, _)| pid != *id);
-                st.insert_party((*id).to_string(), rec);
-            }
+                st.insert_party((*id).to_string(), rec)
+            };
+            party::leave_lan_parties(evicted);
             emit_party_event("PlayerJoined", id);
             (200, resp)
         }
@@ -481,8 +483,9 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             };
             if let Err(err) = publish_party_to_lan(&mut s) {
                 if let Some(prev) = prev_snap {
-                    lock_ordered(state(), LockLevel::SdkState, "beamable.social")
+                    let evicted = lock_ordered(state(), LockLevel::SdkState, "beamable.social")
                         .insert_party((*id).to_string(), prev);
+                    party::leave_lan_parties(evicted);
                 }
                 return (500, error_json(500, "ERR_LAN_SYNC_FAILED", &err));
             }
@@ -513,8 +516,9 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             };
             if let Err(err) = publish_party_to_lan(&mut s) {
                 if let Some(prev) = prev_snap {
-                    lock_ordered(state(), LockLevel::SdkState, "beamable.social")
+                    let evicted = lock_ordered(state(), LockLevel::SdkState, "beamable.social")
                         .insert_party((*id).to_string(), prev);
+                    party::leave_lan_parties(evicted);
                 }
                 return (500, error_json(500, "ERR_LAN_SYNC_FAILED", &err));
             }
