@@ -163,6 +163,7 @@ fn handle_remove_player(id: &str, target_pid: &str) -> (u16, String) {
     ])
     .to_string();
     let mut owner_push: Option<String> = None;
+    let is_local_leave = target_pid == local_pid;
     let destroy_lan_id = if lobby.players.is_empty() {
         st.remove_lobby(id).and_then(|l| l.lan_lobby_id)
     } else {
@@ -178,7 +179,19 @@ fn handle_remove_player(id: &str, target_pid: &str) -> (u16, String) {
         }
         let mut snap = lobby.clone();
         drop(st);
-        if let Err(err) = publish_lobby_to_lan(&mut snap) {
+        let non_owner_leave = is_local_leave
+            && snap
+                .lan_lobby_id
+                .as_deref()
+                .zip(crate::net::lan_if_started())
+                .is_some_and(|(lid, lan)| !lan.is_owner(lid));
+        if non_owner_leave {
+            if let Some(lid) = snap.lan_lobby_id.as_deref()
+                && let Some(lan) = crate::net::lan_if_started()
+            {
+                let _ = lan.leave(lid);
+            }
+        } else if let Err(err) = publish_lobby_to_lan(&mut snap) {
             lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
                 .insert_lobby(prev.id.clone(), prev);
             return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));

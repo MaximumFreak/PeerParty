@@ -414,6 +414,22 @@ pub fn handle_message(operation: &str, data: &Json, game_id: &str, host: &str) -
     }
 }
 
+fn join_or_publish_lobby(rec: &LobbyRecord) -> Result<Option<String>, LobbySyncError> {
+    if let Some(ref lan_id) = rec.lan_id
+        && let Some(lan) = crate::net::lan_if_started()
+        && !lan.is_owner(lan_id)
+    {
+        if lan.lobby(lan_id).is_some() {
+            return Ok(Some(lan_id.clone()));
+        }
+        return match lan.join_by_id(LOBBY_NS, lan_id) {
+            Ok(()) | Err(peerparty_core::LobbyError::AlreadyIn) => Ok(Some(lan_id.clone())),
+            Err(e) => Err(LobbySyncError::Join(format!("{e:?}"))),
+        };
+    }
+    publish_lobby_to_lan(rec)
+}
+
 fn handle_find_or_create(data: &Json, game_id: &str, allow_create: bool) -> Json {
     let remote = fetch_remote_lobbies();
     let lobby_type = truncate_utf8(data.get_str("lobbyType").unwrap_or("default"), 128).to_string();
@@ -451,17 +467,7 @@ fn handle_find_or_create(data: &Json, game_id: &str, allow_create: bool) -> Json
     };
 
     if let Some((prev, rec)) = existing {
-        let lan_res = if let Some(ref lan_id) = rec.lan_id
-            && let Some(lan) = crate::net::lan_if_started()
-            && !lan.is_owner(lan_id)
-        {
-            lan.join(&build_lan_lobby(&rec))
-                .map(|_| None)
-                .map_err(|e| LobbySyncError::Join(format!("{e:?}")))
-        } else {
-            publish_lobby_to_lan(&rec)
-        };
-        if let Err(err) = lan_res {
+        if let Err(err) = join_or_publish_lobby(&rec) {
             lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
                 .lobbies
                 .insert(rec.lobby_id.clone(), prev);
@@ -604,17 +610,7 @@ fn handle_join(data: &Json) -> Json {
         (prev, rec.clone())
     };
 
-    let lan_res = if let Some(ref lan_id) = joined.lan_id
-        && let Some(lan) = crate::net::lan_if_started()
-        && !lan.is_owner(lan_id)
-    {
-        lan.join(&build_lan_lobby(&joined))
-            .map(|_| None)
-            .map_err(|e| LobbySyncError::Join(format!("{e:?}")))
-    } else {
-        publish_lobby_to_lan(&joined)
-    };
-    if let Err(err) = lan_res {
+    if let Err(err) = join_or_publish_lobby(&joined) {
         lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
             .lobbies
             .insert(joined.lobby_id.clone(), prev);
@@ -634,35 +630,38 @@ fn handle_leave(data: &Json) -> Json {
     let lobby_id = data.get_str("lobbyId").unwrap_or("");
     let self_pid = local_profile_id();
 
-    let (lan_id_to_leave, updated_rec) = {
+    let (lan_id_to_leave, was_owner, updated_rec) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
         let Some(rec) = st.lobbies.get_mut(lobby_id) else {
             return ok_response(Json::obj(vec![]));
         };
+        let was_owner = rec.owner_profile_id == self_pid;
         rec.members.retain(|m| m.profile_id != self_pid);
         if rec.members.is_empty() {
             let lan_id = rec.lan_id.clone();
             st.lobbies.remove(lobby_id);
-            (lan_id, None)
+            (lan_id, was_owner, None)
         } else {
-            if rec.owner_profile_id == self_pid
-                && let Some(next_owner) = rec.members.first()
-            {
+            if was_owner && let Some(next_owner) = rec.members.first() {
                 rec.owner_profile_id = next_owner.profile_id.clone();
                 rec.owner_cx_id = next_owner.cx_id.clone();
             }
-            (rec.lan_id.clone(), Some(rec.clone()))
+            (rec.lan_id.clone(), was_owner, Some(rec.clone()))
         }
     };
 
     if let Some(rec) = updated_rec {
         if let Some(ref lan_id) = lan_id_to_leave
             && let Some(lan) = crate::net::lan_if_started()
-            && !lan.is_owner(lan_id)
         {
-            let _ = lan.leave(lan_id);
-        } else {
-            let _ = publish_lobby_to_lan(&rec);
+            if was_owner {
+                let _ = publish_lobby_to_lan(&rec);
+                let _ = lan.leave(lan_id);
+            } else if !lan.is_owner(lan_id) {
+                let _ = lan.leave(lan_id);
+            } else {
+                let _ = publish_lobby_to_lan(&rec);
+            }
         }
         push_lobby_rtt("MEMBER_LEFT", &rec);
     } else {

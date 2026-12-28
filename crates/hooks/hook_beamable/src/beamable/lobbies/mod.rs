@@ -767,13 +767,16 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
                 tickets: vec![ticket.clone()],
             };
             let ticket_json = ticket.to_json();
-            {
+            let evicted_ticket_lids = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+                let mut evicted = Vec::new();
                 while st.tickets.len() >= MAX_TICKETS {
                     let Some(oldest) = st.ticket_order.pop_front() else {
                         break;
                     };
-                    st.tickets.remove(&oldest);
+                    if let Some(lid) = st.tickets.remove(&oldest).and_then(|t| t.lan_id) {
+                        evicted.push(lid);
+                    }
                 }
                 while st.matches.len() >= MAX_MATCHES {
                     let Some(oldest) = st.match_order.pop_front() else {
@@ -785,6 +788,14 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
                 st.match_order.push_back(match_id.clone());
                 st.tickets.insert(ticket_id.clone(), ticket);
                 st.matches.insert(match_id.clone(), match_rec);
+                evicted
+            };
+            if !evicted_ticket_lids.is_empty()
+                && let Some(lan) = crate::net::lan_if_started()
+            {
+                for lid in evicted_ticket_lids {
+                    let _ = lan.destroy(&lid);
+                }
             }
 
             // Broadcast both Unreal/Unity matchmaking notification contexts.
@@ -825,7 +836,11 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
         ("DELETE", ["api", "matchmaking", "tickets", id]) => {
             let lan_id = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
-                st.tickets.remove(*id).and_then(|t| t.lan_id)
+                let removed = st.tickets.remove(*id);
+                if removed.is_some() {
+                    st.ticket_order.retain(|k| k != *id);
+                }
+                removed.and_then(|t| t.lan_id)
             };
             if let Some(lid) = lan_id
                 && let Some(lan) = crate::net::lan_if_started()
