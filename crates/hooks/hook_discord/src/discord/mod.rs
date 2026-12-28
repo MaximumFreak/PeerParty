@@ -401,8 +401,9 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
             }
             let local = LocalLobby::from_lan_lobby(&l, true, lan_ref);
             let lid = local.id;
-            st.insert_lobby_map(local.lan_id.clone(), lid);
+            let lan_id = local.lan_id.clone();
             st.insert_lobby(lid, local);
+            st.insert_lobby_map(lan_id, lid);
             let lobby_events = st.lobby_events();
             st.push_cb(move || {
                 if let Some(f) = lobby_events.and_then(|e| e.on_lobby_update) {
@@ -434,8 +435,10 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
                 && l.namespace == NS
             {
                 let local = LocalLobby::from_lan_lobby(&l, true, lan_ref);
-                st.insert_lobby_map(local.lan_id.clone(), local.id);
-                st.insert_lobby(local.id, local);
+                let local_id = local.id;
+                let lan_id = local.lan_id.clone();
+                st.insert_lobby(local_id, local);
+                st.insert_lobby_map(lan_id, local_id);
             }
             let lobby_events = st.lobby_events();
             st.push_cb(move || {
@@ -545,8 +548,10 @@ fn handle_join_done(st: &mut State, lobby: String, result: JoinResult) {
             if let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) {
                 let local = LocalLobby::from_lan_lobby(&l, true, lan_ref);
                 let c = local.to_c();
-                st.insert_lobby_map(local.lan_id.clone(), local.id);
-                st.insert_lobby(local.id, local);
+                let local_id = local.id;
+                let lan_id = local.lan_id.clone();
+                st.insert_lobby(local_id, local);
+                st.insert_lobby_map(lan_id, local_id);
                 (DISCORD_RESULT_OK, c)
             } else {
                 (DISCORD_RESULT_NOT_FOUND, DiscordLobby::default())
@@ -592,8 +597,9 @@ fn handle_member_status(st: &mut State, lobby: String, member: PeerId, status: M
     {
         let local = LocalLobby::from_lan_lobby(l, true, lan_ref);
         lid = local.id;
-        st.insert_lobby_map(local.lan_id.clone(), local.id);
-        st.insert_lobby(local.id, local);
+        let lan_id = local.lan_id.clone();
+        st.insert_lobby(lid, local);
+        st.insert_lobby_map(lan_id, lid);
     }
     let lobby_events = st.lobby_events();
     match status {

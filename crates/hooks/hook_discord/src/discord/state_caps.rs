@@ -411,4 +411,22 @@ mod tests {
         assert_eq!(st.lan_to_discord_lobby.len(), MAX_LOBBIES);
         assert!(!st.lan_to_discord_lobby.contains_key(&overflow.to_string()));
     }
+
+    #[test]
+    fn insert_connected_lobby_then_map_preserves_mapping_when_full() {
+        let mut st = State::new(3, 1);
+        for id in 1..=(MAX_LOBBIES as DiscordLobbyId) {
+            st.insert_lobby(id, make_lobby(id, true));
+            st.insert_lobby_map(id.to_string(), id);
+        }
+        let overflow = MAX_LOBBIES as DiscordLobbyId + 1;
+        st.insert_lobby(overflow, make_lobby(overflow, true));
+        st.insert_lobby_map(overflow.to_string(), overflow);
+        assert_eq!(st.lobbies.len(), MAX_LOBBIES + 1);
+        assert_eq!(
+            st.lan_to_discord_lobby.get(&overflow.to_string()),
+            Some(&overflow),
+            "connected lobby mapping must be kept when insert_lobby runs first"
+        );
+    }
 }
