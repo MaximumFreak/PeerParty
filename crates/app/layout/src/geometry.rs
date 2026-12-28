@@ -540,11 +540,20 @@ pub(super) fn keep_aspect(
     aspect: f32,
     screen: (u32, u32),
 ) -> NormRect {
-    if !aspect.is_finite() || aspect <= 0.0 || screen.0 == 0 || screen.1 == 0 {
+    if !aspect.is_finite()
+        || aspect <= 0.0
+        || screen.0 == 0
+        || screen.1 == 0
+        || next.w == 0
+        || next.h == 0
+    {
         return next;
     }
     // Width over height in the screen's units, which aren't square.
     let r = aspect * screen.1 as f32 / screen.0 as f32;
+    if !r.is_finite() || r <= 0.0 {
+        return next;
+    }
     let (sides, ends) = (edges.left || edges.right, edges.top || edges.bottom);
     let (mut w, mut h) = (f32::from(next.w), f32::from(next.h));
     if sides && !ends {
@@ -557,6 +566,9 @@ pub(super) fn keep_aspect(
         h = w / r;
     } else {
         w = h * r;
+    }
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return next;
     }
     let max = f32::from(NORM_SCALE);
     let (cx, cy) = (
