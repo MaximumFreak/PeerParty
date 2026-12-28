@@ -310,6 +310,12 @@ impl Plugin {
         let Some((timing, raw_opt)) = read_session_config(r, &self.protocol_version) else {
             return false;
         };
+        if self.sim_start_ms.is_some()
+            || !self.peers.contains_key(&sender)
+            || self.config_requested_from != Some(sender)
+        {
+            return true;
+        }
         if !requested && let Some((raw_bits, bit_len)) = raw_opt {
             self.timing = timing;
             log.push(format!(
@@ -341,6 +347,12 @@ impl Plugin {
         let Some(cfg) = r.read_bytes() else {
             return false;
         };
+        if self.sim_start_ms.is_some()
+            || !self.peers.contains_key(&sender)
+            || self.config_requested_from != Some(sender)
+        {
+            return true;
+        }
         if !requested {
             let len = cfg.as_ref().map_or(0, Vec::len);
             log.push(format!(
@@ -571,6 +583,9 @@ impl Plugin {
         let Some(data) = r.read_bytes() else {
             return false;
         };
+        if !self.peers.contains_key(&sender) {
+            return true;
+        }
         let payload = encode_frame_snapshot(tick, total_size, last, data.as_deref());
         if self.mode == ProtocolMode::V3 {
             let waiting: Vec<i32> = self
@@ -586,7 +601,18 @@ impl Plugin {
                     .filter(|&a| a != sender)
                     .collect()
             } else {
-                waiting
+                let matched: Vec<i32> = waiting
+                    .into_iter()
+                    .filter(|a| {
+                        self.peers
+                            .get(a)
+                            .is_some_and(|p| p.snapshot_source == Some(sender))
+                    })
+                    .collect();
+                if matched.is_empty() {
+                    return true;
+                }
+                matched
             };
             for actor in targets {
                 out.push(OutEvent {
