@@ -78,12 +78,20 @@ pub fn next_unassigned_pane(
 ) -> usize {
     let total = count.max(1);
     let cur_owner = owner_of_device(profiles, dev).map(|(i, _)| i);
-    let candidates: Vec<usize> = if !pane_rects.is_empty() {
-        pane_rects.iter().map(|&(i, _)| i).collect()
+    let len = if !pane_rects.is_empty() {
+        pane_rects.len()
     } else {
-        (0..total).collect()
+        total
     };
-    for &i in &candidates {
+    let pane_at = |pos: usize| {
+        if !pane_rects.is_empty() {
+            pane_rects[pos].0
+        } else {
+            pos
+        }
+    };
+    for pos in 0..len {
+        let i = pane_at(pos);
         if cur_owner == Some(i) {
             continue;
         }
@@ -104,11 +112,11 @@ pub fn next_unassigned_pane(
         }
     }
     if let Some(o) = cur_owner
-        && let Some(pos) = candidates.iter().position(|&i| i == o)
+        && let Some(pos) = (0..len).position(|pos| pane_at(pos) == o)
     {
-        return candidates[(pos + 1) % candidates.len()];
+        return pane_at((pos + 1) % len);
     }
-    candidates.first().copied().unwrap_or(0)
+    pane_at(0)
 }
 
 /// Moves the controller target highlight spatially across visible panes in `pane_rects`,
@@ -178,10 +186,10 @@ pub fn step_target_pane(
 
 /// Formats a short hex fallback name for an offline keyboard or mouse.
 pub fn kbm_fallback_label(key: u64, kind: KbmKind) -> String {
-    let short = &format!("{key:016x}")[..4];
+    let short = key >> 48;
     match kind {
-        KbmKind::Keyboard => format!("Keyboard #{short}"),
-        KbmKind::Mouse => format!("Mouse #{short}"),
+        KbmKind::Keyboard => format!("Keyboard #{short:04x}"),
+        KbmKind::Mouse => format!("Mouse #{short:04x}"),
     }
 }
 
@@ -195,15 +203,26 @@ pub fn kbm_label(
     if let Some(dev) = kbm.iter().find(|d| d.key == key && d.kind == kind) {
         return dev.label.clone();
     }
+    if names.is_empty() {
+        return kbm_fallback_label(key, kind);
+    }
     let prefix = match kind {
-        KbmKind::Keyboard => "kb",
-        KbmKind::Mouse => "mouse",
+        KbmKind::Keyboard => b"kb:".as_slice(),
+        KbmKind::Mouse => b"mouse:".as_slice(),
     };
-    let tok = format!("{prefix}:{key:016x}");
-    names
-        .get(&tok)
-        .cloned()
-        .unwrap_or_else(|| kbm_fallback_label(key, kind))
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut buf = [0u8; 24];
+    let plen = prefix.len();
+    buf[..plen].copy_from_slice(prefix);
+    for i in 0..16 {
+        buf[plen + i] = HEX[((key >> ((15 - i) * 4)) & 0xf) as usize];
+    }
+    if let Ok(tok) = std::str::from_utf8(&buf[..plen + 16])
+        && let Some(label) = names.get(tok)
+    {
+        return label.clone();
+    }
+    kbm_fallback_label(key, kind)
 }
 
 /// Resolves `(label, is_active)` for a keyboard or mouse from the live device list.

@@ -514,17 +514,26 @@ impl UnixAudioRouter {
     }
 }
 
+/// Returns whether `hay` contains the ASCII byte sequence `needle`, ignoring ASCII case.
+fn contains_ascii_ci(hay: &str, needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    hay.as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// Classifies one line of `pactl subscribe` output into `(dirty_sinks, dirty_streams)`.
 fn classify_pactl_event(line: &str) -> (bool, bool) {
-    let lower = line.to_ascii_lowercase();
-    let is_sink_input =
-        lower.contains("on sink-input") && (lower.contains("'new'") || lower.contains("'change'"));
-    let is_sink = lower.contains("on sink ")
-        && !lower.contains("on sink-input")
-        && (lower.contains("'new'") || lower.contains("'change'") || lower.contains("'remove'"));
-    let is_server = lower.contains("on server") && lower.contains("'change'");
-    let is_card = lower.contains("on card")
-        && (lower.contains("'new'") || lower.contains("'change'") || lower.contains("'remove'"));
+    let has_nc = contains_ascii_ci(line, b"'new'") || contains_ascii_ci(line, b"'change'");
+    let has_ncr = has_nc || contains_ascii_ci(line, b"'remove'");
+    let is_sink_input = has_nc && contains_ascii_ci(line, b"on sink-input");
+    let is_sink = has_ncr
+        && contains_ascii_ci(line, b"on sink ")
+        && !contains_ascii_ci(line, b"on sink-input");
+    let is_server = contains_ascii_ci(line, b"on server") && contains_ascii_ci(line, b"'change'");
+    let is_card = has_ncr && contains_ascii_ci(line, b"on card");
     let dirty_sinks = is_sink || is_server || is_card;
     let dirty_streams = dirty_sinks || is_sink_input;
     (dirty_sinks, dirty_streams)

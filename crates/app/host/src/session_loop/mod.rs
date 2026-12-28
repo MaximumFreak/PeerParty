@@ -392,12 +392,13 @@ impl SessionHost {
     }
 
     fn messages(&mut self) {
+        let mut msgs = Vec::new();
         for i in 0..self.instances.len() {
-            let msgs: Vec<HookMsg> = self.instances[i]
-                .pipe()
-                .map(|p| p.rx.try_iter().collect())
-                .unwrap_or_default();
-            for msg in msgs {
+            msgs.clear();
+            if let Some(p) = self.instances[i].pipe() {
+                msgs.extend(p.rx.try_iter());
+            }
+            for msg in msgs.drain(..) {
                 self.message(i, msg);
             }
         }
