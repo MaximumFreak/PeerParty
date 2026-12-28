@@ -218,6 +218,7 @@ fn fill_tls_read_buf<R: Read>(
     let mut ccs_count = 0usize;
     let mut skipped_records = 0usize;
     loop {
+        read_buf.clear();
         if *eof {
             return Ok(0);
         }
@@ -234,12 +235,17 @@ fn fill_tls_read_buf<R: Read>(
                 "tls13 record exceeds max size",
             ));
         }
-        let mut payload = vec![0u8; rec_len];
-        inner.read_exact(&mut payload)?;
+        read_buf.resize(rec_len, 0);
+        *read_pos = 0;
+        if let Err(e) = inner.read_exact(read_buf) {
+            read_buf.clear();
+            return Err(e);
+        }
 
         if rec_type == REC_CHANGE_CIPHER_SPEC {
             ccs_count += 1;
             if ccs_count > MAX_CCS_RECORDS {
+                read_buf.clear();
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "too many ChangeCipherSpec records",
@@ -248,21 +254,31 @@ fn fill_tls_read_buf<R: Read>(
             continue;
         }
         if rec_type == REC_ALERT {
+            read_buf.clear();
+            *read_pos = 0;
             *eof = true;
             return Ok(0);
         }
         if rec_type != REC_APP_DATA {
+            read_buf.clear();
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "unexpected non-appdata tls13 record",
             ));
         }
-        let (inner_type, plain_len) = cipher.decrypt_record(&hdr, &mut payload)?;
+        let (inner_type, plain_len) = match cipher.decrypt_record(&hdr, read_buf) {
+            Ok(v) => v,
+            Err(e) => {
+                read_buf.clear();
+                return Err(e);
+            }
+        };
         match inner_type {
             REC_APP_DATA => {
                 if plain_len == 0 {
                     skipped_records += 1;
                     if skipped_records > MAX_SKIPPED_RECORDS {
+                        read_buf.clear();
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "too many empty TLS application data records",
@@ -270,14 +286,14 @@ fn fill_tls_read_buf<R: Read>(
                     }
                     continue;
                 }
-                read_buf.clear();
-                read_buf.extend_from_slice(&payload[..plain_len]);
+                read_buf.truncate(plain_len);
                 *read_pos = 0;
                 return Ok(plain_len);
             }
             REC_HANDSHAKE => {
                 skipped_records += 1;
                 if skipped_records > MAX_SKIPPED_RECORDS {
+                    read_buf.clear();
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "too many post-handshake TLS records",
@@ -285,25 +301,33 @@ fn fill_tls_read_buf<R: Read>(
                 }
                 // Handle RFC 8446 §4.6.3 KeyUpdate by rotating the read traffic secret
                 // and flagging the writer to reciprocate when `update_requested == 1`.
-                if plain_len >= 1 && payload[0] == HS_KEY_UPDATE {
-                    if plain_len != 5 || payload[1..4] != [0x00, 0x00, 0x01] || payload[4] > 1 {
+                if plain_len >= 1 && read_buf[0] == HS_KEY_UPDATE {
+                    if plain_len != 5 || read_buf[1..4] != [0x00, 0x00, 0x01] || read_buf[4] > 1 {
+                        read_buf.clear();
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "invalid tls13 KeyUpdate message",
                         ));
                     }
-                    cipher.advance_key_update()?;
-                    if payload[4] == 1 {
+                    let update_requested = read_buf[4] == 1;
+                    if let Err(e) = cipher.advance_key_update() {
+                        read_buf.clear();
+                        return Err(e);
+                    }
+                    if update_requested {
                         key_update_requested.store(true, Ordering::Release);
                     }
                 }
                 continue;
             }
             REC_ALERT => {
+                read_buf.clear();
+                *read_pos = 0;
                 *eof = true;
                 return Ok(0);
             }
             _ => {
+                read_buf.clear();
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "unexpected inner tls13 content type",

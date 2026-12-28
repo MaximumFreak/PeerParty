@@ -559,22 +559,19 @@ impl Blitter {
         let cache_id = cache.id();
 
         // 1. Retire textures removed from this cache (leaving other caches warm in VRAM).
-        let stale: Vec<(u64, egui::TextureId)> = egui
-            .textures
-            .keys()
-            .copied()
-            .filter(|&(cid, id)| cid == cache_id && cache.get(&id).is_none())
-            .collect();
-        for key in stale {
-            if let Some(old) = egui.textures.remove(&key) {
+        egui.textures.retain(|&(cid, id), old| {
+            if cid == cache_id && cache.get(&id).is_none() {
                 egui.retired[slot].push(RetiredTex {
                     image: old.image,
                     mem: old.mem,
                     view: old.view,
                     set: old.set,
                 });
+                false
+            } else {
+                true
             }
-        }
+        });
 
         // 2. Identify new or updated textures and allocate/recreate VkImages as needed.
         egui.pending_uploads.clear();
@@ -586,16 +583,18 @@ impl Blitter {
             };
             let linear = c.uses_linear_filter();
             let tex_key = (cache_id, id);
-            let up_to_date = egui.textures.get(&tex_key).is_some_and(|t| {
-                t.rev == c.rev && t.width == c.width && t.height == c.height && t.linear == linear
-            });
-            if up_to_date {
-                continue;
-            }
-            let need_alloc = egui
-                .textures
-                .get(&tex_key)
-                .is_none_or(|t| t.width != c.width || t.height != c.height || t.linear != linear);
+            let need_alloc = match egui.textures.get(&tex_key) {
+                Some(t)
+                    if t.rev == c.rev
+                        && t.width == c.width
+                        && t.height == c.height
+                        && t.linear == linear =>
+                {
+                    continue;
+                }
+                Some(t) => t.width != c.width || t.height != c.height || t.linear != linear,
+                None => true,
+            };
             if need_alloc {
                 if let Some(old) = egui.textures.remove(&tex_key) {
                     egui.retired[slot].push(RetiredTex {

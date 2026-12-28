@@ -41,12 +41,14 @@ pub fn parse_client_route(path: &str) -> Option<ClientRoute> {
     }
     let clamp = |s: &str| s.chars().take(64).collect::<String>().to_ascii_lowercase();
     if segs.len() >= 6 {
+        let mut endpoint = segs[5..].join("/");
+        endpoint.make_ascii_lowercase();
         Some(ClientRoute {
             version,
             platform: clamp(segs[2]),
             store: clamp(segs[3]),
             title: clamp(segs[4]),
-            endpoint: segs[5..].join("/").to_ascii_lowercase(),
+            endpoint,
         })
     } else {
         Some(ClientRoute {
@@ -62,8 +64,6 @@ pub fn parse_client_route(path: &str) -> Option<ClientRoute> {
 /// Handles discovery, verification, service directory, and hotfix/CDN config requests.
 /// Returns `Some((handler_label, response))` when matched.
 pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str, HttpResponse)> {
-    let lower = path.to_ascii_lowercase();
-
     if matches!(sub, Subdomain::Discovery | Subdomain::Other)
         && let Some(route) = parse_client_route(path)
         && (matches!(sub, Subdomain::Discovery)
@@ -103,6 +103,7 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
         ));
     }
 
+    let lower = path.to_ascii_lowercase();
     match sub {
         Subdomain::Discovery => {
             if lower.contains("verification") {

@@ -448,7 +448,9 @@ fn discover_all_lobbies() -> Vec<LobbyRec> {
                 let is_owned = lan.is_owner(&l.id);
                 if let Some(rec) = LobbyRec::from_lan_lobby(&l) {
                     if is_owned {
-                        by_id.entry(rec.lobby_id.clone()).or_insert(rec);
+                        if !by_id.contains_key(&rec.lobby_id) {
+                            by_id.insert(rec.lobby_id.clone(), rec);
+                        }
                     } else {
                         by_id.insert(rec.lobby_id.clone(), rec);
                     }
@@ -594,7 +596,7 @@ fn remove_player_from_lobby(
                 error_json(403, "ERR_FORBIDDEN", "only lobby host can kick"),
             );
         }
-        let prev = lobby.clone();
+        let prev = kicked.then(|| lobby.clone());
         lobby.players.retain(|p| p.player_id != target_pid);
         if lobby.players.is_empty() {
             let removed = st.remove_lobby(id);
@@ -608,7 +610,7 @@ fn remove_player_from_lobby(
             {
                 lobby.host = first.player_id.clone();
             }
-            (false, None, None, Some(prev), Some(lobby.clone()))
+            (false, None, None, prev, Some(lobby.clone()))
         }
     };
 
@@ -787,7 +789,7 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
                 st.ticket_order.push_back(ticket_id.clone());
                 st.match_order.push_back(match_id.clone());
                 st.tickets.insert(ticket_id.clone(), ticket);
-                st.matches.insert(match_id.clone(), match_rec);
+                st.matches.insert(match_id, match_rec);
                 evicted
             };
             if !evicted_ticket_lids.is_empty()
