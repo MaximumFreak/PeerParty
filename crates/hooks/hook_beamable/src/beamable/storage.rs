@@ -156,7 +156,7 @@ fn lock_stats_loaded() -> crate::sys::lock_order::OrderedGuard<
 }
 
 fn snapshot_stats(st: &StorageState) -> String {
-    let mut top = Vec::new();
+    let mut top = Vec::with_capacity(st.stats.len());
     for (obj_id, map) in &st.stats {
         let pairs: Vec<(String, Json)> =
             map.iter().map(|(k, v)| (k.clone(), Json::str(v))).collect();
@@ -276,8 +276,8 @@ fn extract_tag_from_object_id(object_id: &str, fallback: i64) -> i64 {
         .unwrap_or(fallback)
 }
 
-fn filter_stats_map(map: &BTreeMap<String, String>, query: Option<&str>) -> Json {
-    let wanted: Vec<String> = query
+fn parse_wanted_stats(query: Option<&str>) -> Vec<String> {
+    query
         .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("stats=")))
         .map(|v| {
             v.split(',')
@@ -285,8 +285,10 @@ fn filter_stats_map(map: &BTreeMap<String, String>, query: Option<&str>) -> Json
                 .map(crate::util::http::url_decode)
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
 
+fn filter_stats_map(map: &BTreeMap<String, String>, wanted: &[String]) -> Json {
     let pairs: Vec<(String, Json)> = map
         .iter()
         .filter(|(k, _)| wanted.is_empty() || wanted.iter().any(|w| w == k.as_str()))
@@ -313,7 +315,8 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
             let tag = extract_tag_from_object_id(object_id, local_tag);
             let empty = BTreeMap::new();
             let map = st.stats.get(*object_id).unwrap_or(&empty);
-            let stats_json = filter_stats_map(map, query);
+            let wanted = parse_wanted_stats(query);
+            let stats_json = filter_stats_map(map, &wanted);
             (
                 200,
                 Json::obj(vec![("id", Json::int(tag)), ("stats", stats_json)]).to_string(),
@@ -329,7 +332,7 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                         error_json(429, "ERR_LIMIT_REACHED", "stat object limit reached"),
                     );
                 }
-                let prev_stats = st.stats.clone();
+                let prev_entry = st.stats.get(*object_id).cloned();
                 let prev_rev = st.stats_rev;
                 let map = st.stats.entry((*object_id).to_string()).or_default();
                 for (k, v) in parsed.get("set").as_obj() {
@@ -380,7 +383,14 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
                     if st.stats_rev == my_rev {
                         st.stats_rev = prev_rev;
-                        st.stats = prev_stats;
+                        match prev_entry {
+                            Some(entry) => {
+                                st.stats.insert((*object_id).to_string(), entry);
+                            }
+                            None => {
+                                st.stats.remove(*object_id);
+                            }
+                        }
                     }
                     return (
                         500,
@@ -397,7 +407,7 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
             let pending = if let Some(parsed) = Json::parse(body)
                 && st.stats.contains_key(*object_id)
             {
-                let prev_stats = st.stats.clone();
+                let prev_entry = st.stats.get(*object_id).cloned();
                 let prev_rev = st.stats_rev;
                 if let Some(map) = st.stats.get_mut(*object_id) {
                     for item in parsed.get("stats").as_arr() {
@@ -407,18 +417,20 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                     }
                 }
                 st.stats_rev = st.stats_rev.saturating_add(1);
-                Some((st.stats_rev, prev_rev, prev_stats, snapshot_stats(&st)))
+                Some((st.stats_rev, prev_rev, prev_entry, snapshot_stats(&st)))
             } else {
                 None
             };
             drop(st);
-            if let Some((my_rev, prev_rev, prev_stats, snap)) = pending
+            if let Some((my_rev, prev_rev, prev_entry, snap)) = pending
                 && let Err(e) = write_stats_snapshot(my_rev, &snap)
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
                 if st.stats_rev == my_rev {
                     st.stats_rev = prev_rev;
-                    st.stats = prev_stats;
+                    if let Some(entry) = prev_entry {
+                        st.stats.insert((*object_id).to_string(), entry);
+                    }
                 }
                 return (
                     500,
@@ -461,14 +473,15 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                     }
                 }
             }
-            let mut results = Vec::new();
+            let wanted = parse_wanted_stats(query);
+            let mut results = Vec::with_capacity(ids.len());
             for raw_id in &ids {
                 let tag = extract_tag_from_object_id(raw_id, local_tag);
                 let empty = BTreeMap::new();
                 let map = st.stats.get(raw_id.as_str()).unwrap_or(&empty);
                 results.push(Json::obj(vec![
                     ("id", Json::int(tag)),
-                    ("stats", filter_stats_map(map, query)),
+                    ("stats", filter_stats_map(map, &wanted)),
                 ]));
             }
             (
@@ -539,14 +552,15 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
             let mut to_remove = Vec::new();
             let parsed_opt = Json::parse(body);
             if let Some(parsed) = parsed_opt {
-                let prev_saves = st.saves.clone();
+                let mut prev_entries: Vec<(String, Option<SaveEntry>)> = Vec::new();
                 let prev_rev = st.saves_rev;
                 for req in parsed.get("request").as_arr().iter().take(MAX_SAVE_OBJECTS) {
                     if let Some(key) = req.get_str("objectKey")
                         && let Some(clean_key) = sanitize_object_key(key)
                     {
                         if req.get_bool("deleted") == Some(true) {
-                            st.saves.remove(&clean_key);
+                            let old = st.saves.remove(&clean_key);
+                            prev_entries.push((clean_key.clone(), old));
                             if let Some(p) = blob_path_for(&clean_key) {
                                 to_remove.push(p);
                             }
@@ -566,15 +580,16 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                             .get_str("checksum")
                             .map(String::from)
                             .unwrap_or_else(|| format!("etag-{lm}"));
-                        st.saves.insert(
+                        let old = st.saves.insert(
                             clean_key.clone(),
                             SaveEntry {
-                                key: clean_key,
+                                key: clean_key.clone(),
                                 size,
                                 last_modified: lm,
                                 etag,
                             },
                         );
+                        prev_entries.push((clean_key, old));
                     }
                 }
                 st.saves_rev = st.saves_rev.saturating_add(1);
@@ -585,7 +600,16 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
                     if st.saves_rev == my_rev {
                         st.saves_rev = prev_rev;
-                        st.saves = prev_saves;
+                        for (k, old) in prev_entries.into_iter().rev() {
+                            match old {
+                                Some(entry) => {
+                                    st.saves.insert(k, entry);
+                                }
+                                None => {
+                                    st.saves.remove(&k);
+                                }
+                            }
+                        }
                     }
                     return (
                         500,
@@ -607,13 +631,14 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
         ("DELETE", "/basic/cloudsaving/data") => {
             let mut to_remove = Vec::new();
             if let Some(parsed) = Json::parse(body) {
-                let prev_saves = st.saves.clone();
+                let mut prev_entries: Vec<(String, Option<SaveEntry>)> = Vec::new();
                 let prev_rev = st.saves_rev;
                 for req in parsed.get("request").as_arr().iter().take(MAX_SAVE_OBJECTS) {
                     if let Some(key) = req.get_str("objectKey")
                         && let Some(clean_key) = sanitize_object_key(key)
                     {
-                        st.saves.remove(&clean_key);
+                        let old = st.saves.remove(&clean_key);
+                        prev_entries.push((clean_key.clone(), old));
                         if let Some(p) = blob_path_for(&clean_key) {
                             to_remove.push(p);
                         }
@@ -627,7 +652,11 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
                     if st.saves_rev == my_rev {
                         st.saves_rev = prev_rev;
-                        st.saves = prev_saves;
+                        for (k, old) in prev_entries.into_iter().rev() {
+                            if let Some(entry) = old {
+                                st.saves.insert(k, entry);
+                            }
+                        }
                     }
                     return (
                         500,

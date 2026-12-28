@@ -640,7 +640,8 @@ impl Forwarder {
             let st = self.st.lock();
             if let Some((at, owned)) = &st.owned {
                 let found = owned.get(proto, port);
-                if (found.is_some() && at.elapsed() < OWNER_CACHE) || at.elapsed() < OWNER_REFRESH {
+                let age = at.elapsed();
+                if (found.is_some() && age < OWNER_CACHE) || age < OWNER_REFRESH {
                     return found;
                 }
             }
