@@ -545,7 +545,6 @@ fn handle_object_accounts(
 pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
     let (tag, default_name) = local_identity();
     let clean = path.split('?').next().unwrap_or(path).trim_end_matches('/');
-    let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
     let parsed = Json::parse(body);
 
     let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.auth");
@@ -553,8 +552,12 @@ pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
         st.alias = clamp_str(&default_name);
     }
 
-    if let ["object", "accounts", _, rest @ ..] = segs.as_slice() {
-        return handle_object_accounts(method, rest, parsed.as_ref(), st, tag, &default_name);
+    if let Some(after) = clean.strip_prefix("/object/accounts/") {
+        let mut parts = after.split('/').filter(|s| !s.is_empty());
+        if parts.next().is_some() {
+            let rest: Vec<&str> = parts.collect();
+            return handle_object_accounts(method, &rest, parsed.as_ref(), st, tag, &default_name);
+        }
     }
 
     match (method, clean) {

@@ -218,7 +218,6 @@ impl AtomicPaceState {
             return;
         }
         let interval = if hidden { HIDDEN_INTERVAL_US } else { cap_us };
-        let now = now_us();
         let prev_interval = self.last_interval_us.swap(interval, Ordering::AcqRel);
         let prev = if prev_interval == interval {
             self.next_frame_us.load(Ordering::Acquire)
@@ -232,6 +231,7 @@ impl AtomicPaceState {
             self.next_frame_us.store(now_us(), Ordering::Release);
             return;
         }
+        let now = now_us();
         let target = prev.saturating_add(interval);
         if now < target {
             loop {

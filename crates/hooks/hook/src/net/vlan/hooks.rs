@@ -470,9 +470,23 @@ pub(super) unsafe fn write_synthetic_hostname_a(synth: &str, name: *mut u8, name
 /// # Safety
 /// If `name` is non-null and `namelen > 0`, `name` must be writable for `namelen` `u16` code units.
 pub(super) unsafe fn write_synthetic_hostname_w(synth: &str, name: *mut u16, namelen: i32) -> i32 {
-    let w: Vec<u16> = synth.encode_utf16().collect();
-    // SAFETY: Caller upholds writability contract for `name` and `namelen`.
-    unsafe { write_synthetic_hostname(&w, name, namelen, 0u16) }
+    if !name.is_null() && namelen > 0 {
+        let cap = namelen as usize;
+        if synth.encode_utf16().count() < cap {
+            let mut n = 0usize;
+            for u in synth.encode_utf16() {
+                // SAFETY: Checked `name` is non-null and total UTF-16 length + NUL fits in `cap`.
+                unsafe { *name.add(n) = u };
+                n += 1;
+            }
+            // SAFETY: Checked `name` is non-null and `n < cap` (`namelen`).
+            unsafe { *name.add(n) = 0u16 };
+            return 0;
+        }
+    }
+    // SAFETY: `WSASetLastError` sets the calling thread's Winsock error code.
+    unsafe { WSASetLastError(WSAEFAULT) };
+    -1
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -558,12 +572,14 @@ pub fn attach_iphlpapi(exports: &[Export]) -> usize {
 }
 
 pub(super) fn write_ip_str(dst: &mut [i8; 16], ip: Ipv4Addr) {
-    let s = ip.to_string();
-    let b = s.as_bytes();
-    let n = b.len().min(15);
+    use std::io::Write;
+    let mut buf = [0u8; 15];
+    let mut cur = &mut buf[..];
+    let _ = write!(cur, "{ip}");
+    let n = 15 - cur.len();
     dst.fill(0);
     for i in 0..n {
-        dst[i] = b[i] as i8;
+        dst[i] = buf[i] as i8;
     }
 }
 

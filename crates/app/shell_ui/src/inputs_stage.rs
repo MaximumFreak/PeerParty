@@ -152,12 +152,13 @@ impl ShellUi {
             hovered_select_pane,
             drag_dev,
         };
-        let panes_snapshot = self.inputs_tab.pane_rects.clone();
+        let panes_snapshot = std::mem::take(&mut self.inputs_tab.pane_rects);
 
         // 3. Draw each dimmed live view pane as an interactive drop target & device overlay.
-        for (i, mapped) in panes_snapshot {
+        for &(i, mapped) in &panes_snapshot {
             self.draw_stage_pane(ctx, &p, &stage, i, mapped, actions);
         }
+        self.inputs_tab.pane_rects = panes_snapshot;
 
         // 4. Foreground FX layer: expanding drop ripples, snap-back ghosts, and active drag ghost card.
         self.paint_stage_fx(ctx, &stage);
@@ -296,11 +297,14 @@ impl ShellUi {
             return;
         }
         let col = PLAYER_COLORS[i % PLAYER_COLORS.len()];
-        let prof = stage
-            .profiles
-            .get(i)
-            .cloned()
-            .unwrap_or_else(InstanceInputs::auto);
+        let default_prof;
+        let prof = match stage.profiles.get(i) {
+            Some(p) => p,
+            None => {
+                default_prof = InstanceInputs::auto();
+                &default_prof
+            }
+        };
         let is_target_pane = stage.hovered_drag_pane == Some(i)
             || self.inputs_tab.pad_target_pane == Some(i)
             || stage.hovered_select_pane == Some(i);
@@ -384,8 +388,8 @@ impl ShellUi {
             is_auto: prof.is_auto(),
         };
 
-        let mut interactive_hit = self.draw_pane_header(ctx, &clip, stage, &pane, &prof, actions);
-        let chips = collect_pane_chips(stage.view, i, &prof, col);
+        let mut interactive_hit = self.draw_pane_header(ctx, &clip, stage, &pane, prof, actions);
+        let chips = collect_pane_chips(stage.view, i, prof, col);
         interactive_hit |= self.draw_pane_chips(ctx, &clip, stage, &pane, &chips, actions);
 
         // --- Bottom floating target callout ("+ Assign to P{n}" / "⇄ Move to P{n}") ---

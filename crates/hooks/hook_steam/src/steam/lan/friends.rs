@@ -1,4 +1,5 @@
 use std::ffi::c_char;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -34,21 +35,30 @@ pub(super) fn real_friend_by_index(this: usize, index: i32, flags: i32) -> u64 {
     out
 }
 
-/// LAN friends who aren't already Steam friends (who'd be listed twice).
-pub(super) fn extra_friends(this: usize) -> Vec<(PeerId, String)> {
+fn extra_friends_count(this: usize) -> usize {
     let real = real_friends(this);
     lan_friends()
         .into_iter()
         .filter(|(p, _)| !real.contains(&steam_id(*p)))
-        .collect()
+        .count()
 }
+
+fn extra_friend_at(this: usize, idx: usize) -> u64 {
+    let real = real_friends(this);
+    lan_friends()
+        .into_iter()
+        .filter(|(p, _)| !real.contains(&steam_id(*p)))
+        .nth(idx)
+        .map_or(0, |(p, _)| steam_id(p))
+}
+
+type RealFriendsCache = (usize, Instant, Arc<[u64]>);
 
 /// The real friend list (immediate friends), read through GetFriendByIndex and kept for
 /// a moment: games ask for the count every frame. Not HasFriend: some steam_api builds
 /// answer it yes for every SteamID, and one build's crashes on any call.
-pub(super) fn real_friends(this: usize) -> Vec<u64> {
-    static CACHE: Mutex<Option<(usize, Instant, Vec<u64>)>> =
-        Mutex::new("steam.lan.friends.cache", None);
+pub(super) fn real_friends(this: usize) -> Arc<[u64]> {
+    static CACHE: Mutex<Option<RealFriendsCache>> = Mutex::new("steam.lan.friends.cache", None);
     let n = real_call!(
         "SteamAPI_ISteamFriends_GetFriendCount",
         fn(usize, i32) -> i32,
@@ -64,14 +74,14 @@ pub(super) fn real_friends(this: usize) -> Vec<u64> {
             && ids.len() == n as usize
             && when.elapsed() < Duration::from_secs(2)
         {
-            return ids.clone();
+            return Arc::clone(ids);
         }
     }
-    let ids: Vec<u64> = (0..n)
+    let ids: Arc<[u64]> = (0..n)
         .map(|i| real_friend_by_index(this, i, FRIEND_FLAG_IMMEDIATE))
         .collect();
     *crate::steam::lock_sdk(&CACHE, "steam.lan.friends.cache") =
-        Some((this, Instant::now(), ids.clone()));
+        Some((this, Instant::now(), Arc::clone(&ids)));
     ids
 }
 
@@ -87,7 +97,7 @@ crate::sys::ffi::ffi_fn! {
             flags
         );
         if flags & FRIEND_FLAG_IMMEDIATE != 0 {
-            real.max(0).saturating_add(i32::try_from(extra_friends(this).len()).unwrap_or(i32::MAX))
+            real.max(0).saturating_add(i32::try_from(extra_friends_count(this)).unwrap_or(i32::MAX))
         } else {
             real
         }
@@ -128,9 +138,7 @@ crate::sys::ffi::ffi_fn! {
         if flags & FRIEND_FLAG_IMMEDIATE == 0 {
             return 0;
         }
-        extra_friends(this)
-            .get((index - n_real) as usize)
-            .map_or(0, |(p, _)| steam_id(*p))
+        extra_friend_at(this, (index - n_real) as usize)
     }
 }
 
@@ -284,33 +292,24 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-/// A LAN friend's rich presence, without PeerParty's own keys.
-pub(super) fn presence_of(id: u64) -> Option<Vec<(String, String)>> {
-    let peer = lan_peer(id)?;
-    let kv = net::lan().map(|l| l.presence(peer)).unwrap_or_default();
-    Some(
-        kv.into_iter()
-            .filter(|(k, _)| !k.starts_with(KEY_PREFIX))
-            .map(|(k, v)| (k, ids_in_text(peer, v)))
-            .collect(),
-    )
-}
-
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn get_friend_rich_presence(
         this: usize,
         id: u64,
         key: *const c_char,
     ) -> *const c_char {
-        match presence_of(id) {
-            Some(kv) => {
+        match lan_peer(id) {
+            Some(peer) => {
                 let k = crate::sys::read::cstr(key as usize).unwrap_or_default();
-                let v = kv
-                    .iter()
-                    .find(|(x, _)| x.eq_ignore_ascii_case(&k))
-                    .map(|(_, v)| v.as_str())
-                    .unwrap_or("");
-                c_str(v)
+                let v = net::lan()
+                    .and_then(|l| {
+                        l.presence(peer)
+                            .into_iter()
+                            .find(|(x, _)| !x.starts_with(KEY_PREFIX) && x.eq_ignore_ascii_case(&k))
+                            .map(|(_, v)| ids_in_text(peer, v))
+                    })
+                    .unwrap_or_default();
+                c_str(&v)
             }
             None => real_call!(
                 "SteamAPI_ISteamFriends_GetFriendRichPresence",
@@ -326,8 +325,15 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn rich_presence_key_count(this: usize, id: u64) -> i32 {
-        match presence_of(id) {
-            Some(kv) => kv.len() as i32,
+        match lan_peer(id) {
+            Some(peer) => net::lan()
+                .map(|l| {
+                    l.presence(peer)
+                        .into_iter()
+                        .filter(|(k, _)| !k.starts_with(KEY_PREFIX))
+                        .count() as i32
+                })
+                .unwrap_or(0),
             None => real_call!(
                 "SteamAPI_ISteamFriends_GetFriendRichPresenceKeyCount",
                 fn(usize, u64) -> i32,
@@ -341,13 +347,21 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn rich_presence_key_by_index(this: usize, id: u64, index: i32) -> *const c_char {
-        match presence_of(id) {
-            Some(kv) => c_str(
-                usize::try_from(index)
+        match lan_peer(id) {
+            Some(peer) => {
+                let k = usize::try_from(index)
                     .ok()
-                    .and_then(|i| kv.get(i))
-                    .map_or("", |(k, _)| k.as_str()),
-            ),
+                    .and_then(|i| {
+                        net::lan()?
+                            .presence(peer)
+                            .into_iter()
+                            .filter(|(k, _)| !k.starts_with(KEY_PREFIX))
+                            .nth(i)
+                            .map(|(k, _)| k)
+                    })
+                    .unwrap_or_default();
+                c_str(&k)
+            }
             None => real_call!(
                 "SteamAPI_ISteamFriends_GetFriendRichPresenceKeyByIndex",
                 fn(usize, u64, i32) -> *const c_char,
