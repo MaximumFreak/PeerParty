@@ -3,7 +3,8 @@
 Local LAN stand-in for Bethesda.net HTTPS/HTTP REST endpoints (`*.bethesda.net`) and RFC 6455 notification WebSockets, extracted from `peerparty_hook`.
 
 ## Key Modules
-- `crates/hooks/hook_bethesda/src/lib.rs`: top-level `handle`, `wanted`, `redirect`, and auxiliary non-commerce routes.
+- `crates/hooks/hook_bethesda/src/lib.rs`: thin crate facade re-exporting `handle`, `wanted`, `redirect`, `sdk_config`, and `ws`.
+- `crates/hooks/hook_bethesda/src/bethesda/mod.rs`: `handle`, `wanted`, `redirect`, HTTP body parsing, dispatch, and auxiliary non-commerce routes.
 - `crates/hooks/hook_bethesda/src/config.rs`: host rules, TLS SAN entries, and deterministic PeerId-backed account/GUID helpers.
 - `crates/hooks/hook_bethesda/src/auth.rs`: login, accounts, game-account, legal-document routes, and strict `503` commerce/entitlement refusal.
 - `crates/hooks/hook_bethesda/src/social.rs`: presence (`/presence/v1/*`) and LAN-peer friends (`/social/v3/friends/*`).

@@ -146,9 +146,39 @@ fn snapshot_json(st: &StorageState) -> String {
     .to_string()
 }
 
-fn persist_snapshot(player_id: &str, rev: u64, doc: &str) -> Result<(), String> {
+/// Error returned when persisting Coherence cloud storage to disk fails.
+#[derive(Debug)]
+enum StoragePersistError {
+    /// Serialized storage document exceeded `MAX_STORE_FILE_BYTES`.
+    TooLarge,
+    /// Failed to create the parent directory for the store file.
+    CreateDir(std::io::Error),
+    /// Atomic file write failed.
+    Write(std::io::Error),
+}
+
+impl std::fmt::Display for StoragePersistError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge => write!(f, "storage document exceeds size limit"),
+            Self::CreateDir(err) => write!(f, "create_dir_all: {err}"),
+            Self::Write(err) => write!(f, "write_atomic: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for StoragePersistError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TooLarge => None,
+            Self::CreateDir(err) | Self::Write(err) => Some(err),
+        }
+    }
+}
+
+fn persist_snapshot(player_id: &str, rev: u64, doc: &str) -> Result<(), StoragePersistError> {
     if doc.len() > MAX_STORE_FILE_BYTES {
-        return Err("storage document exceeds size limit".to_string());
+        return Err(StoragePersistError::TooLarge);
     }
     let Some(path) = store_path(player_id) else {
         return Ok(());
@@ -162,10 +192,10 @@ fn persist_snapshot(player_id: &str, rev: u64, doc: &str) -> Result<(), String> 
         return Ok(());
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(StoragePersistError::CreateDir)?;
     }
     crate::util::local_store::write_atomic(&path, doc.as_bytes())
-        .map_err(|e| format!("write_atomic: {e}"))?;
+        .map_err(StoragePersistError::Write)?;
     *last = (Some(player_id.to_string()), rev);
     Ok(())
 }

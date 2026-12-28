@@ -6,6 +6,7 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 
+use peerparty_base::vcall;
 use peerparty_rt::os::windows::{Guid, com_release as release};
 
 const CLSID_MM_DEVICE_ENUMERATOR: Guid = Guid(
