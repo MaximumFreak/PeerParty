@@ -27,6 +27,7 @@
 
 mod display;
 mod draw;
+mod pane;
 mod render_loop;
 mod renderer;
 #[cfg(test)]

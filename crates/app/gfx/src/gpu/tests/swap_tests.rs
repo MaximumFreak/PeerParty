@@ -1,3 +1,5 @@
+use crate::frame_plan::resolve_target_size;
+
 use super::*;
 
 #[test]

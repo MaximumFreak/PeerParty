@@ -15,16 +15,11 @@ use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::HWND;
 
 use super::display::*;
-use super::render_loop::{client_size, note_external_osd, resolve_target_size};
+use super::pane::{
+    PipelineStates, SwapFallbacks, client_size, create_pipeline_states, note_external_osd,
+};
 use super::*;
-
-/// Independent per-backend failure latches so a broken swap-chain path is not retried
-/// every frame (both may trip if both DirectComposition and HWND flip fail).
-#[derive(Default)]
-pub(super) struct SwapFallbacks {
-    pub(super) dcomp_failed: bool,
-    pub(super) hwnd_flip_failed: bool,
-}
+use crate::frame_plan::resolve_target_size;
 
 pub(super) struct Renderer {
     pub(super) hwnd: HWND,
@@ -181,47 +176,14 @@ impl Renderer {
         let cursor_ps = dev.create_pixel_shader(&cursor_ps_bc).ok()?;
         let cb = dev.create_buffer(&cb_desc).ok()?;
 
-        // D3D11_BLEND_DESC: opaque overwrite on render target 0, all colour channels on.
-        let mut blend_desc = [0u32; 2 + 8 * 8];
-        blend_desc[2] = 0; // BlendEnable = FALSE
-        blend_desc[3] = 2; // SrcBlend ONE
-        blend_desc[4] = 1; // DestBlend ZERO
-        blend_desc[5] = 1; // BlendOp ADD
-        blend_desc[6] = 2; // SrcBlendAlpha ONE
-        blend_desc[7] = 1; // DestBlendAlpha ZERO
-        blend_desc[8] = 1; // BlendOpAlpha ADD
-        blend_desc[9] = 0xf; // RenderTargetWriteMask ALL
-        // Premultiplied alpha blend for GPU virtual cursor quads.
-        let mut cursor_blend_desc = [0u32; 2 + 8 * 8];
-        cursor_blend_desc[2] = 1; // BlendEnable = TRUE
-        cursor_blend_desc[3] = 2; // SrcBlend ONE
-        cursor_blend_desc[4] = 6; // DestBlend INV_SRC_ALPHA
-        cursor_blend_desc[5] = 1; // BlendOp ADD
-        cursor_blend_desc[6] = 2; // SrcBlendAlpha ONE
-        cursor_blend_desc[7] = 6; // DestBlendAlpha INV_SRC_ALPHA
-        cursor_blend_desc[8] = 1; // BlendOpAlpha ADD
-        cursor_blend_desc[9] = 0xf; // RenderTargetWriteMask ALL
-        // D3D11_RASTERIZER_DESC: solid, no culling, depth clip on, scissor off.
-        let raster_desc: [u32; 10] = [3, 1, 0, 0, 0, 0, 1, 0, 0, 0];
-        let raster_scissor_desc: [u32; 10] = [3, 1, 0, 0, 0, 0, 1, 1, 0, 0];
-        // D3D11_DEPTH_STENCIL_DESC: depth and stencil off (valid comparison functions).
-        let depth_desc: [u32; 13] = [0, 0, 8, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8];
-        // D3D11_SAMPLER_DESC: bilinear, clamped.
-        let mut sampler_desc = [0u32; 13];
-        sampler_desc[0] = 0x15;
-        sampler_desc[1] = 3;
-        sampler_desc[2] = 3;
-        sampler_desc[3] = 3;
-        sampler_desc[5] = 1;
-        sampler_desc[6] = 1;
-        sampler_desc[12] = f32::MAX.to_bits();
-
-        let blend = dev.create_blend_state(&blend_desc).ok()?;
-        let cursor_blend = dev.create_blend_state(&cursor_blend_desc).ok()?;
-        let depth = dev.create_depth_stencil_state(&depth_desc).ok()?;
-        let raster = dev.create_rasterizer_state(&raster_desc).ok()?;
-        let raster_scissor = dev.create_rasterizer_state(&raster_scissor_desc).ok()?;
-        let sampler = dev.create_sampler_state(&sampler_desc).ok()?;
+        let PipelineStates {
+            depth,
+            raster,
+            raster_scissor,
+            cursor_blend,
+            blend,
+            sampler,
+        } = create_pipeline_states(&dev)?;
 
         note_external_osd();
         let egui = crate::gpu_egui::D3d11Egui::new(dev.as_raw());

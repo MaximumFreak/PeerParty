@@ -1,160 +1,101 @@
-//! Main frame lifecycle (`eframe::App`), raw-input preprocessing, shortcuts, and modals.
+//! Desktop frame body, background polling, modal chrome, and OSK helpers.
 
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, Key, Margin, Pos2, Rect, pos2, vec2};
 
-use crate::app::IdleShellUi;
-use crate::desktop::{DesktopState, SnackTone, fx, input_stage, nav, shell_chrome, widgets};
+use crate::desktop::{DesktopState, SnackTone, fx, input_stage, nav, widgets};
 #[cfg(not(windows))]
 use crate::desktop::{couch_physical_size, couch_target_ppp, couch_zoom_for_native};
+use crate::idle::IdleShortcutResult;
 use crate::types::ShellTab;
 use peerparty_input::pad;
 use peerparty_rt::t;
-use peerparty_ui_kit::theme::{self, ACCENT, SIDEBAR};
+use peerparty_ui_kit::theme::{self, ACCENT};
 
-impl IdleShellUi {
-    pub(crate) fn sync_desktop_tab_anim(&mut self) {
-        if let Some(next) = self.desktop_mut().views.pending_tab_switch.take() {
-            self.switch_tab(next, false);
+impl DesktopState {
+    pub(crate) fn finish_raw_input_controller(
+        &mut self,
+        ctx: &egui::Context,
+        raw: &mut egui::RawInput,
+        pad_mode: bool,
+    ) {
+        self.nav.pad_mode = pad_mode;
+        self.controller(ctx, raw);
+    }
+
+    pub(crate) fn frame_modal_and_pad_mode(&self) -> (bool, bool) {
+        let modal = self.modals.welcome.is_some()
+            || self.modals.input_stage.is_some()
+            || self.update_modal_open();
+        (modal, self.nav.pad_mode)
+    }
+
+    pub(crate) fn draw_frame_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        view_ease: f32,
+        view_slide: f32,
+        enter: bool,
+    ) {
+        self.draw_details_panel(ui, ctx, view_ease);
+        let (ambient, amb_strength) = self.compute_ambient_glow(ctx);
+        let content = self.draw_central_content(ui, ambient, amb_strength, view_ease, view_slide);
+
+        if self.modals.welcome.is_some() {
+            self.welcome_modal(ctx);
+        }
+        if self.modals.input_stage.is_some() {
+            self.draw_input_stage_modal(ctx);
+        }
+        if self.update_modal_open() {
+            self.update_modal(ctx);
+        }
+        self.finish_frame_haptics(ctx);
+        self.snackbar(ctx, content);
+        if enter && let Some(k) = self.lib.selected.clone() {
+            self.play(&k);
         }
     }
 
-    /// Preprocesses raw input events, updates pointer/pad mode, and polls controller navigation.
-    pub fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        // Complete post-`end_pass` focus-delta haptics from the previous frame before this
-        // frame's controller step can re-arm it.
-        let mut pad_mode = {
-            let d = self.desktop_mut();
-            if std::mem::take(&mut d.nav.reset_idle_pointer) {
-                self.reset_idle_pointer();
-            }
-            let d = self.desktop_mut();
-            if std::mem::take(&mut d.nav.nav_haptic_armed)
-                && d.settings.prefs.ui.haptics
-                && ctx.memory(|m| m.focused()) != d.nav.nav_prev_focus
-            {
-                d.nav.pads.pulse(pad::Haptic::Tick);
-            }
-            d.nav.pad_mode
-        };
-        // The pointer hides the focus ring; the keyboard and controller show it.
-        self.process_idle_raw_events(raw, &mut pad_mode);
-        let d = self.desktop_mut();
-        d.nav.pad_mode = pad_mode;
-        d.controller(ctx, raw);
-        self.sync_desktop_tab_anim();
-    }
-
-    /// Advances non-UI background state and syncs pending tab transition animations.
-    pub fn step_logic(&mut self, ctx: &egui::Context) {
-        self.desktop_mut().step_logic_inner(ctx);
-        self.sync_desktop_tab_anim();
-    }
-
-    /// Renders a single desktop/idle shell frame including top bar, active tab, and modals.
-    pub fn draw_frame(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let (modal_open, pad_mode) = {
-            let d = self.desktop();
-            let modal = d.modals.welcome.is_some()
-                || d.modals.input_stage.is_some()
-                || d.update_modal_open();
-            (modal, d.nav.pad_mode)
-        };
-        widgets::set_pad_mode(&ctx, pad_mode);
-        if !widgets::nav_mode() || ctx.memory(|m| m.focused()).is_none() {
-            widgets::reset_focus_scroll(&ctx);
-        }
-        let popup_open = egui::Popup::is_any_open(&ctx);
-        let enter = self.handle_frame_shortcuts(&ctx, modal_open, popup_open);
-
-        egui::Panel::top("unified-nav")
-            .resizable(false)
-            .exact_size(52.0)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
-            .show(ui, |ui| {
-                nav::scope(ui, "app-top-bar", |ui| self.unified_top_bar(ui));
-            });
-        let active_scope = match self.desktop().views.current {
-            ShellTab::Library => "app-library",
-            ShellTab::Players => "app-together",
-            _ => "app-settings",
-        };
-        nav::bridge_down(&ctx, "app-top-bar", active_scope);
-        egui::Panel::bottom("hints")
-            .exact_size(shell_chrome::BOTTOM_BAR_H)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
-            .show(ui, |ui| {
-                self.bottom_bar(ui);
-            });
-
-        let (view_ease, view_slide) = self.view_transition_state(&ctx);
-        let d = self.desktop_mut();
-        d.draw_details_panel(ui, &ctx, view_ease);
-        let (ambient, amb_strength) = d.compute_ambient_glow(&ctx);
-        let content = d.draw_central_content(ui, ambient, amb_strength, view_ease, view_slide);
-
-        if d.modals.welcome.is_some() {
-            d.welcome_modal(&ctx);
-        }
-        if d.modals.input_stage.is_some() {
-            d.draw_input_stage_modal(&ctx);
-        }
-        if d.update_modal_open() {
-            d.update_modal(&ctx);
-        }
-        d.finish_frame_haptics(&ctx);
-        d.snackbar(&ctx, content);
-        if enter && let Some(k) = d.lib.selected.clone() {
-            d.play(&k);
-        }
-        self.sync_desktop_tab_anim();
-    }
-
-    fn handle_frame_shortcuts(
+    pub(crate) fn apply_frame_shortcuts(
         &mut self,
         ctx: &egui::Context,
         modal_open: bool,
         popup_open: bool,
+        typing: bool,
+        shortcuts: IdleShortcutResult,
     ) -> bool {
-        let typing = widgets::focused_is_text_edit(ctx);
-        let (cur_tab, can_rescan) = {
-            let d = self.desktop();
-            (d.views.current, !d.lib.scanning)
-        };
-        self.tab = cur_tab;
-        let shortcuts = self.handle_idle_shortcuts(ctx, modal_open, popup_open, typing, can_rescan);
-        let d = self.desktop_mut();
         if let Some((tab, focus)) = shortcuts.switched_tab {
             if focus {
-                d.nav.pad_mode = false;
+                self.nav.pad_mode = false;
             }
-            d.open_view(tab, focus);
+            self.open_view(tab, focus);
         }
         if shortcuts.focus_search {
-            d.lib.focus_search = true;
+            self.lib.focus_search = true;
         }
         if shortcuts.rescan {
-            d.rescan();
+            self.rescan();
         }
         if shortcuts.esc_pressed {
             if let Some(focused) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(focused));
-            } else if d.views.current != ShellTab::Library {
-                d.open_view(ShellTab::Library, false);
-            } else if d.lib.selected.is_some() {
-                d.select_game(None);
+            } else if self.views.current != ShellTab::Library {
+                self.open_view(ShellTab::Library, false);
+            } else if self.lib.selected.is_some() {
+                self.select_game(None);
             } else {
-                d.lib.search.clear();
+                self.lib.search.clear();
             }
         }
         let enter = !modal_open
             && !typing
-            && d.views.current == ShellTab::Library
+            && self.views.current == ShellTab::Library
             && ctx.memory(|m| m.focused()).is_none()
             && ctx.input(|i| i.key_pressed(Key::Enter));
-        if d.views.current == ShellTab::Library && !modal_open {
+        if self.views.current == ShellTab::Library && !modal_open {
             if !typing && ctx.memory(|m| m.focused()).is_none() && !popup_open {
                 for (k, bit) in [
                     (Key::ArrowUp, pad::UP),
@@ -163,38 +104,31 @@ impl IdleShellUi {
                     (Key::ArrowRight, pad::RIGHT),
                 ] {
                     if ctx.input(|i| i.key_pressed(k)) {
-                        d.nav.pad_fire |= bit;
+                        self.nav.pad_fire |= bit;
                     }
                 }
                 let home = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Home));
                 let end =
                     !home && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::End));
                 if home || end {
-                    let visible = d.visible();
+                    let visible = self.visible();
                     if let Some(&idx) = if home {
                         visible.first()
                     } else {
                         visible.last()
                     } {
                         widgets::set_nav_mode(true);
-                        d.nav.pad_mode = false;
-                        d.select_game(Some(d.lib.entry_key(idx).to_string()));
-                        d.lib.scroll_to_selected = true;
+                        self.nav.pad_mode = false;
+                        self.select_game(Some(self.lib.entry_key(idx).to_string()));
+                        self.lib.scroll_to_selected = true;
                     }
                 }
             }
-            d.grid_pad(ctx);
+            self.grid_pad(ctx);
         }
-        self.sync_desktop_tab_anim();
         enter
     }
 
-    fn view_transition_state(&mut self, ctx: &egui::Context) -> (f32, f32) {
-        self.tab_transition(ctx, theme::effects())
-    }
-}
-
-impl DesktopState {
     pub(crate) fn step_logic_inner(&mut self, ctx: &egui::Context) {
         if self.lib.poll_scan(&self.settings) {
             self.rekey_moved_games();
@@ -527,32 +461,18 @@ impl DesktopState {
     }
 
     pub(super) fn can_open_osk(&self) -> bool {
-        IdleShellUi::can_open_osk_for(self.nav.pad_mode, self.steamos.on_steamos)
+        crate::osk::can_open_osk_for(self.nav.pad_mode, self.steamos.on_steamos)
     }
 
     /// Invokes Steam's native on-screen keyboard when the user explicitly presses `A` on a
     /// focused text field on Steam Deck / Gamescope. Returns `true` when OSK mode is active
     /// so callers suppress `Key::Enter` unfocus.
     pub(crate) fn trigger_osk_now(&mut self) -> bool {
-        IdleShellUi::trigger_osk_for_state(
+        crate::osk::trigger_osk_for_state(
             &mut self.nav.osk_last_at,
             self.nav.pad_mode,
             self.steamos.on_steamos,
         )
-    }
-}
-
-impl eframe::App for IdleShellUi {
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.prepare_raw_input(ctx, raw);
-    }
-
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.step_logic(ctx);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.draw_frame(ui);
     }
 }
 

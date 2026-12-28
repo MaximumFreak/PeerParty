@@ -5,7 +5,7 @@ use peerparty_base::com::d3d11::{
 };
 
 use super::display::*;
-use super::render_loop::Pane;
+use super::pane::{CursorTex, Pane, ToastTex, fallback_arrow_bgra};
 use super::renderer::Renderer;
 use super::*;
 
@@ -657,81 +657,3 @@ impl Renderer {
 }
 
 pub(super) use crate::geometry::project_cursor_pos;
-
-pub(super) struct CursorTex {
-    // Declared before `_tex` so the SRV releases before the texture it views.
-    pub(super) srv: ComPtr<ID3D11ShaderResourceView>,
-    pub(super) _tex: ComPtr<ID3D11Texture2D>,
-    pub(super) shape_gen: u32,
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) hot_x: i32,
-    pub(super) hot_y: i32,
-    pub(super) is_fallback: bool,
-    pub(super) accent: [u8; 4],
-}
-
-/// Crisp 24x24 BGRA8 pointer arrow with white fill and player-accent colored outline
-/// (`accent` is `[r, g, b, a]`), hotspot at `(1, 1)`.
-pub(super) fn fallback_arrow_bgra(accent: [u8; 4]) -> Vec<u8> {
-    const W: usize = 24;
-    const H: usize = 24;
-    const MASK: [&str; H] = [
-        "XX......................",
-        "XWX.....................",
-        "XWWX....................",
-        "XWWWX...................",
-        "XWWWWX..................",
-        "XWWWWWX.................",
-        "XWWWWWWX................",
-        "XWWWWWWWX...............",
-        "XWWWWWWWWX..............",
-        "XWWWWWWWWWX.............",
-        "XWWWWWWWWWWX............",
-        "XWWWWWWWWWWWX...........",
-        "XWWWWWWWWWWWWX..........",
-        "XWWWWWWWWWWWWWX.........",
-        "XWWWWWWXXXXXXXX.........",
-        "XWWWWWWX................",
-        "XWWXWWWX................",
-        "XWX.XWWWX...............",
-        "XX..XWWWX...............",
-        ".....XWWWX..............",
-        ".....XWWWX..............",
-        "......XWWX..............",
-        "......XXX...............",
-        "........................",
-    ];
-    let mut out = vec![0u8; W * H * 4];
-    for (y, row) in MASK.iter().enumerate() {
-        for (x, ch) in row.bytes().enumerate() {
-            let i = (y * W + x) * 4;
-            match ch {
-                b'W' => {
-                    out[i] = 255;
-                    out[i + 1] = 255;
-                    out[i + 2] = 255;
-                    out[i + 3] = 255;
-                }
-                b'X' => {
-                    out[i] = accent[2];
-                    out[i + 1] = accent[1];
-                    out[i + 2] = accent[0];
-                    out[i + 3] = 255;
-                }
-                _ => {}
-            }
-        }
-    }
-    out
-}
-
-/// Cached dynamic GPU texture for a pane's corner toast or performance HUD bitmap.
-pub(super) struct ToastTex {
-    // Declared before `tex` so the SRV releases before the texture it views.
-    pub(super) srv: ComPtr<ID3D11ShaderResourceView>,
-    pub(super) tex: ComPtr<ID3D11Texture2D>,
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) src: Arc<PaneToast>,
-}

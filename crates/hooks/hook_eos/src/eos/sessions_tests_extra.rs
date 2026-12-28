@@ -1,6 +1,7 @@
 //! Additional tests for EOS Sessions host addresses, invites, destroy cancellation, and search ops.
 
-use super::query_events::{drop_local_session, resolve_host_address, should_drop_session};
+use super::events::{drop_local_session, should_drop_session};
+use super::query_events::resolve_host_address;
 use super::*;
 
 #[test]
