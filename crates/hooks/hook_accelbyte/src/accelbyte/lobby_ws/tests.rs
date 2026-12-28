@@ -1,5 +1,7 @@
 use super::*;
 
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn parses_and_encodes_lobby_text_frames() {
     let raw = "type: setSessionAttributeRequest\nid: req-1\nkey: map\nvalue: arena\n";
@@ -18,6 +20,9 @@ fn parses_and_encodes_lobby_text_frames() {
 
 #[test]
 fn session_attribute_and_channel_requests_reply_with_code_zero() {
+    let _lock = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let set_reply =
         handle_lobby_message("type: setSessionAttributeRequest\nid: 42\nkey: region\nvalue: lan\n")
             .unwrap();
@@ -37,6 +42,9 @@ fn session_attribute_and_channel_requests_reply_with_code_zero() {
 
 #[test]
 fn waiters_clean_up_on_drop_and_deliver_early_search_results() {
+    let _lock = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let lobby_id = "waiter-drop-test-lobby";
     {
         let _w = register_join_waiter(lobby_id);
@@ -62,6 +70,9 @@ fn waiters_clean_up_on_drop_and_deliver_early_search_results() {
 
 #[test]
 fn insert_match_ticket_prunes_matched_tickets_when_full() {
+    let _lock = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let prefix = "prune-test-";
     for i in 0..MAX_TICKETS {
         let tid = format!("{prefix}{i}");
@@ -213,6 +224,9 @@ fn bracketed_helpers_match_join_for_empty_single_and_multiple() {
 
 #[test]
 fn friends_list_and_status_requests_return_bracketed_fields() {
+    let _lock = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(list_reply) = handle_lobby_message("type: listOfFriendsRequest\nid: fl-1\n") else {
         panic!("expected listOfFriendsResponse");
     };
@@ -413,6 +427,9 @@ fn pending_mm_leaves_gate_handles_empty_unexpired_boundary_partial_and_out_of_or
 
 #[test]
 fn register_join_waiter_same_lobby_evicts_oldest_waiter() {
+    let _lock = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
         st.join_waiters.clear();
@@ -443,6 +460,9 @@ fn register_join_waiter_same_lobby_evicts_oldest_waiter() {
 
 #[test]
 fn register_join_waiter_evicts_oldest_lobby_fifo() {
+    let _lock = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
         st.join_waiters.clear();
