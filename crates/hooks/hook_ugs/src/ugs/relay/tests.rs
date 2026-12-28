@@ -353,7 +353,8 @@ fn spoofed_client_hello_cannot_teardown_or_downgrade_dtls_session() {
     assert!(dtls::is_dtls(&out[0].1));
     assert_eq!(ca.recv(&out[0].1).1, vec![down]);
 
-    // Legitimate reconnect from the same address (echoing the cookie) succeeds.
+    // Legitimate reconnect from the same address (echoing the cookie) succeeds, and
+    // clears prior allocation bindings until the client re-binds and re-connects.
     let mut ca2 = dtls::client::Client::new(&a, &key(&a), true);
     let out = s.datagram(addr(2), &ca2.hello(), now);
     let (again, _) = ca2.recv(&out[0].1);
@@ -362,6 +363,12 @@ fn spoofed_client_hello_cannot_teardown_or_downgrade_dtls_session() {
     let out = s.datagram(addr(2), &f3.unwrap(), now);
     ca2.recv(&out[0].1);
     assert!(ca2.open);
+    assert!(!s.bound.contains_key(&a));
+    assert!(!s.links.contains_key(&a));
+    let out = s.datagram(addr(2), &ca2.seal(&bind(&a, false)), now);
+    assert_eq!(ca2.recv(&out[0].1).1, vec![header(BIND_RECEIVED).to_vec()]);
+    let out = s.datagram(addr(2), &ca2.seal(&connect(&a, &host)), now);
+    assert_eq!(ca2.recv(&out[0].1).1, vec![pair(ACCEPTED, &host, &a)]);
     let down2 = relay_msg(&host, &a, b"after reconnect");
     let out = s.datagram(addr(1), &h.seal(&down2), now);
     assert_eq!(ca2.recv(&out[0].1).1, vec![down2]);
@@ -376,6 +383,43 @@ fn spoofed_client_hello_cannot_teardown_or_downgrade_dtls_session() {
         out.iter().all(|(to, _)| *to != addr(2)),
         "must not send plaintext to closed DTLS peer"
     );
+    assert_eq!(h.recv(&out[0].1).1, vec![error(&host, ERR_NOT_CONNECTED)]);
+}
+
+#[test]
+fn dtls_reconnect_clears_prior_allocation_binding() {
+    let now = Instant::now();
+    let (host, a, b) = ([1u8; 16], [2u8; 16], [3u8; 16]);
+    let mut s = server(host, 4, &[a, b], now);
+    let mut h = dtls_bind(&mut s, 1, &host, true, now);
+    let mut ca = dtls_bind(&mut s, 2, &a, false, now);
+    let out = s.datagram(addr(2), &ca.seal(&connect(&a, &host)), now);
+    assert_eq!(ca.recv(&out[0].1).1, vec![pair(ACCEPTED, &host, &a)]);
+    assert!(s.bound.contains_key(&a));
+    assert_eq!(s.links.get(&a), Some(&host));
+
+    // Reconnect from the same address using a different allocation's PSK.
+    let mut cb = dtls::client::Client::new(&b, &key(&b), true);
+    let out = s.datagram(addr(2), &cb.hello(), now);
+    let (again, _) = cb.recv(&out[0].1);
+    let out = s.datagram(addr(2), &again.unwrap(), now);
+    assert!(
+        !s.bound.contains_key(&a),
+        "prior binding must be cleared on DTLS reconnect"
+    );
+    assert!(
+        !s.links.contains_key(&a),
+        "prior link must be cleared on DTLS reconnect"
+    );
+    let (f3, _) = cb.recv(&out[0].1);
+    let out = s.datagram(addr(2), &f3.unwrap(), now);
+    cb.recv(&out[0].1);
+    assert!(cb.open);
+
+    // Host traffic for the old allocation must not be sealed under the new session.
+    let stale = relay_msg(&host, &a, b"stale alloc");
+    let out = s.datagram(addr(1), &h.seal(&stale), now);
+    assert!(out.iter().all(|(to, _)| *to != addr(2)));
     assert_eq!(h.recv(&out[0].1).1, vec![error(&host, ERR_NOT_CONNECTED)]);
 }
 

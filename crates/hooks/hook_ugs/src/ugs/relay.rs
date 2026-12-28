@@ -338,6 +338,7 @@ impl Server {
             if self.cookie_secret.is_empty() {
                 self.cookie_secret = random_bytes(32);
             }
+            let mut reconnected = false;
             if let Some(s) = self.tls.get_mut(&from) {
                 // Any new ClientHello on an existing session must prove it came from
                 // `from` (echo our cookie) before it may replace the session; a
@@ -348,6 +349,7 @@ impl Server {
                     dtls::Hello::Verified if !s.is_own_hello(pkt) => {
                         log!("ugs relay: DTLS reconnect from {from}");
                         *s = dtls::Session::new(now);
+                        reconnected = true;
                     }
                     dtls::Hello::Verified if s.is_open() => return out,
                     dtls::Hello::Verified | dtls::Hello::Other => {}
@@ -363,6 +365,11 @@ impl Server {
                     dtls::Hello::Other => return out,
                     dtls::Hello::Verified => {}
                 }
+            }
+            if reconnected {
+                // Drop prior bindings from this address so a new DTLS session cannot
+                // inherit an allocation bound under the previous session.
+                self.unbind_addr(from);
             }
             let s = self.tls.entry(from).or_insert_with(|| {
                 log!("ugs relay: DTLS handshake from {from}");
