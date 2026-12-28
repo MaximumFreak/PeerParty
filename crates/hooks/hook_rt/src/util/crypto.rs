@@ -102,7 +102,7 @@ impl Aes {
         let nk = key.len() / 4;
         let rounds = nk + 6;
         let words = 4 * (rounds + 1);
-        let mut w = vec![[0u8; 4]; words];
+        let mut w = [[0u8; 4]; 60];
         for i in 0..nk {
             w[i].copy_from_slice(&key[i * 4..i * 4 + 4]);
         }
@@ -188,8 +188,10 @@ impl Aes {
     /// AES-256-CBC with a caller-provided IV and PKCS#7 padding.
     pub fn encrypt_cbc_iv(&self, iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
         let pad = 16 - data.len() % 16;
-        let mut buf = data.to_vec();
-        buf.extend(std::iter::repeat_n(pad as u8, pad));
+        let total = data.len() + pad;
+        let mut buf = Vec::with_capacity(total);
+        buf.extend_from_slice(data);
+        buf.resize(total, pad as u8);
         let mut prev = *iv;
         for chunk in buf.chunks_mut(16) {
             let mut b = [0u8; 16];
@@ -262,9 +264,10 @@ impl Aes {
 
     /// Counter mode from inc32(J0).
     fn gcm_ctr(&self, nonce: &[u8; 12], data: &mut [u8]) {
+        let mut ctr = [0u8; 16];
+        ctr[..12].copy_from_slice(nonce);
         for (i, chunk) in data.chunks_mut(16).enumerate() {
-            let mut ks = [0u8; 16];
-            ks[..12].copy_from_slice(nonce);
+            let mut ks = ctr;
             ks[12..].copy_from_slice(&(i as u32 + 2).to_be_bytes());
             self.encrypt_block(&mut ks);
             for (d, k) in chunk.iter_mut().zip(ks) {
@@ -279,9 +282,13 @@ impl Aes {
         let shoup = gf128_shoup_table(u128::from_be_bytes(h));
         let mut y = 0u128;
         for part in [aad, ct] {
-            for chunk in part.chunks(16) {
+            let (chunks, rem) = part.as_chunks::<16>();
+            for chunk in chunks {
+                y = gf128_mul_shoup(y ^ u128::from_be_bytes(*chunk), &shoup);
+            }
+            if !rem.is_empty() {
                 let mut b = [0u8; 16];
-                b[..chunk.len()].copy_from_slice(chunk);
+                b[..rem.len()].copy_from_slice(rem);
                 y = gf128_mul_shoup(y ^ u128::from_be_bytes(b), &shoup);
             }
         }

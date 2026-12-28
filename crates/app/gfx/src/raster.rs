@@ -36,7 +36,8 @@ impl Canvas {
         if self.w != w || self.h != h {
             self.w = w;
             self.h = h;
-            self.px = vec![0; w * h];
+            self.px.clear();
+            self.px.resize(w * h, 0);
         }
     }
 
@@ -284,22 +285,25 @@ impl Textures {
         {
             let egui::ImageData::Color(img) = &d.image;
             let (w, h) = (img.size[0], img.size[1]);
-            let pixels: Vec<[u8; 4]> = img.pixels.iter().map(|c| c.to_array()).collect();
             let linear = d.options.magnification == egui::TextureFilter::Linear;
             match d.pos {
                 Some([x0, y0]) => {
                     if let Some(t) = self.map.get_mut(id) {
-                        for y in 0..h {
-                            for x in 0..w {
-                                let (tx, ty) = (x0 + x, y0 + y);
-                                if tx < t.w && ty < t.h {
-                                    t.rgba[ty * t.w + tx] = pixels[y * w + x];
-                                }
+                        let x_end = (x0 + w).min(t.w);
+                        let y_end = (y0 + h).min(t.h);
+                        let cw = x_end.saturating_sub(x0);
+                        let ch = y_end.saturating_sub(y0);
+                        for y in 0..ch {
+                            let src_row = y * w;
+                            let dst_row = (y0 + y) * t.w + x0;
+                            for x in 0..cw {
+                                t.rgba[dst_row + x] = img.pixels[src_row + x].to_array();
                             }
                         }
                     }
                 }
                 None => {
+                    let pixels: Vec<[u8; 4]> = img.pixels.iter().map(|c| c.to_array()).collect();
                     self.map.insert(
                         *id,
                         Texture {
