@@ -327,7 +327,12 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
                     errors.append(
                         f"{rel}:{ln} pins peerparty-ci-linux:{tag}, expected {channel} (from rust-toolchain.toml)"
                     )
-                if digest is not None and not _CI_IMAGE_DIGEST_RE.match(digest):
+                if digest is None:
+                    errors.append(
+                        f"{rel}:{ln} pins peerparty-ci-linux:{tag} without a sha256 digest "
+                        "(expected @sha256:<64 hex chars>)"
+                    )
+                elif not _CI_IMAGE_DIGEST_RE.match(digest):
                     errors.append(
                         f"{rel}:{ln} pins peerparty-ci-linux:{tag} with invalid digest @{digest} "
                         "(expected @sha256:<64 hex chars>)"

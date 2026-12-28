@@ -57,9 +57,8 @@ jobs:
           fi
           if ! ACTIVE_CI="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=5" \
             --jq "[.workflow_runs[] | select(.head_sha == \"${TARGET_SHA}\" and (.status == \"in_progress\" or .status == \"queued\" or .status == \"waiting\" or .status == \"pending\"))] | length")"; then
-            echo "::warning::Failed to query active CI runs for ${TARGET_SHA:0:7}; skipping nightly build to avoid a duplicate run."
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::error::Failed to query active CI runs for ${TARGET_SHA:0:7}."
+            exit 1
           fi
           if [ "${ACTIVE_CI:-0}" != "0" ]; then
             echo "should_build=false" >> "$GITHUB_OUTPUT"
@@ -224,7 +223,7 @@ jobs:
     if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
