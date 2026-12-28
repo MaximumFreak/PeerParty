@@ -21,8 +21,10 @@ class HygieneCiTests(unittest.TestCase):
             )
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
+            digest = "0" * 64
             (wf / "ci.yml").write_text(
                 "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0\n"
+                f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0@sha256:{digest}\n"
                 "image: ghcr.io/maximumfreak/peerparty-ci-linux:latest\n"
                 "image: ghcr.io/maximumfreak/peerparty-ci-linux:${{ steps.rust.outputs.channel }}\n",
                 encoding="utf-8",
