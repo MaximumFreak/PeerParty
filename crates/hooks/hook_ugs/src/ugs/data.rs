@@ -136,11 +136,11 @@ fn validate_item(key: &str, value: &Json) -> Result<(), Reply> {
     Ok(())
 }
 
-fn validate_and_encode(items: &[(String, Json)]) -> Result<String, Reply> {
+fn validate_and_encode(items: Vec<(String, Json)>) -> Result<String, Reply> {
     if items.len() > MAX_STORE_ITEMS {
         return Err(payload_too_large("cloud save item limit exceeded"));
     }
-    let encoded = Json::Obj(items.to_vec()).to_string();
+    let encoded = Json::Obj(items).to_string();
     if encoded.len() as u64 > MAX_STORE_BYTES {
         return Err(payload_too_large("cloud save exceeds maximum size"));
     }
@@ -150,14 +150,6 @@ fn validate_and_encode(items: &[(String, Json)]) -> Result<String, Reply> {
 fn query_param(path: &str, name: &str) -> Option<String> {
     let (_, pairs) = http::split_path_query(path);
     http::query_one(&pairs, name).map(str::to_string)
-}
-
-fn query_params(path: &str, name: &str) -> Vec<String> {
-    let (_, pairs) = http::split_path_query(path);
-    http::query_all(&pairs, name)
-        .into_iter()
-        .map(str::to_string)
-        .collect()
 }
 
 fn item_json(key: &str, item: &Json, with_value: bool) -> Json {
@@ -177,10 +169,10 @@ fn item_json(key: &str, item: &Json, with_value: bool) -> Json {
     Json::obj(v)
 }
 
-fn listing(items: &[(String, Json)], keys: &[String], with_value: bool) -> Reply {
+fn listing(items: &[(String, Json)], keys: &[&str], with_value: bool) -> Reply {
     let results: Vec<Json> = items
         .iter()
-        .filter(|(k, _)| keys.is_empty() || keys.contains(k))
+        .filter(|(k, _)| keys.is_empty() || keys.contains(&k.as_str()))
         .map(|(k, i)| item_json(k, i, with_value))
         .collect();
     (
@@ -344,14 +336,10 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
         .as_deref()
         .map(|l| super::lock_sdk(l, "ugs.data.file"));
     let mut items = load(&path_buf);
-    let keys: Vec<String> = query_params(path, "keys")
+    let (_, query_pairs) = http::split_path_query(path);
+    let keys: Vec<&str> = http::query_all(&query_pairs, "keys")
         .into_iter()
-        .flat_map(|k| {
-            k.split(',')
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|k| k.split(',').filter(|s| !s.is_empty()))
         .collect();
     let writable = access != "protected" && access != "custom";
     let reply = match (method, op) {
@@ -363,15 +351,14 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
             if let Err(reply) = validate_item(&key, value) {
                 return reply;
             }
-            let mut next = items.clone();
             match set(
-                &mut next,
+                &mut items,
                 &key,
                 value.clone(),
                 body.get("writeLock").as_str(),
             ) {
                 Ok(lock) => {
-                    let encoded = match validate_and_encode(&next) {
+                    let encoded = match validate_and_encode(items) {
                         Ok(s) => s,
                         Err(reply) => return reply,
                     };
@@ -392,19 +379,18 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
                 return payload_too_large("cloud save item limit exceeded");
             }
             let mut results = Vec::new();
-            let mut next = items.clone();
             for d in arr {
                 let key = d.get("key").as_str().unwrap_or_default().to_string();
                 let value = d.get("value");
                 if let Err(reply) = validate_item(&key, value) {
                     return reply;
                 }
-                if next.len() > MAX_STORE_ITEMS
-                    || (next.len() == MAX_STORE_ITEMS && !next.iter().any(|(k, _)| k == &key))
+                if items.len() > MAX_STORE_ITEMS
+                    || (items.len() == MAX_STORE_ITEMS && !items.iter().any(|(k, _)| k == &key))
                 {
                     return payload_too_large("cloud save item limit exceeded");
                 }
-                match set(&mut next, &key, value.clone(), d.get("writeLock").as_str()) {
+                match set(&mut items, &key, value.clone(), d.get("writeLock").as_str()) {
                     Ok(lock) => results.push(Json::obj(vec![
                         ("key", Json::str(key)),
                         ("writeLock", Json::str(lock)),
@@ -412,7 +398,7 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
                     Err(k) => return conflict(&k.0),
                 }
             }
-            let encoded = match validate_and_encode(&next) {
+            let encoded = match validate_and_encode(items) {
                 Ok(s) => s,
                 Err(reply) => return reply,
             };
@@ -692,5 +678,18 @@ mod tests {
             Some("a,b")
         );
         assert_eq!(query_param("/x?keys=a", "y"), None);
+    }
+
+    #[test]
+    fn listing_filters_by_borrowed_keys() {
+        let mut items = Vec::new();
+        let _ = set(&mut items, "a", Json::str("1"), None);
+        let _ = set(&mut items, "b", Json::str("2"), None);
+        let (code, body) = listing(&items, &["b"], false);
+        assert_eq!(code, 200);
+        let results = json(&(code, body)).get("results").as_arr().to_vec();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].get("key").as_str(), Some("b"));
+        assert!(validate_and_encode(items).is_ok());
     }
 }

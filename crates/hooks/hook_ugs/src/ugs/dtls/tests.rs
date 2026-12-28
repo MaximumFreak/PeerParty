@@ -393,3 +393,20 @@ fn client_hello_with_overflowing_msg_seq_or_record_seq_is_handled_safely() {
         );
     }
 }
+
+#[test]
+fn aad_psk_and_prf_match_expected_layouts() {
+    let a = aad(0x0001_0000_0000_0005, CT_APP, DTLS12, 42);
+    assert_eq!(a.len(), 13);
+    assert_eq!(&a[..8], &0x0001_0000_0000_0005u64.to_be_bytes());
+    assert_eq!(a[8], CT_APP);
+    assert_eq!(&a[9..11], &DTLS12);
+    assert_eq!(&a[11..13], &42u16.to_be_bytes());
+
+    let pms = psk_premaster(&[1, 2, 3]);
+    assert_eq!(pms, vec![0, 3, 0, 0, 0, 0, 3, 1, 2, 3]);
+
+    let out = prf(b"secret", "label", b"seed", 80);
+    assert_eq!(out.len(), 80);
+    assert_eq!(&out[..40], &prf(b"secret", "label", b"seed", 40)[..]);
+}

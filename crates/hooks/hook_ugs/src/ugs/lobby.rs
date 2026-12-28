@@ -300,8 +300,8 @@ fn render_player(m: &Member, viewer_member: bool, is_self: bool) -> Json {
     for a in &m.attrs {
         if let Some(k) = a.key.strip_prefix("pd:") {
             let e = Json::parse(&a.value.text()).unwrap_or(Json::Null);
-            let vis = e.get("visibility").as_str().unwrap_or("public").to_string();
-            if visible(&vis, viewer_member, is_self) {
+            let vis = e.get("visibility").as_str().unwrap_or("public");
+            if visible(vis, viewer_member, is_self) {
                 data.push((k.to_string(), e));
             }
         }
@@ -331,8 +331,8 @@ pub fn render(l: &Lobby, viewer: PeerId) -> Json {
     for a in &l.attrs {
         if let Some(k) = a.key.strip_prefix("d:") {
             let e = Json::parse(&a.value.text()).unwrap_or(Json::Null);
-            let vis = e.get("visibility").as_str().unwrap_or("public").to_string();
-            if visible(&vis, member, host) {
+            let vis = e.get("visibility").as_str().unwrap_or("public");
+            if visible(vis, member, host) {
                 data.push((k.to_string(), e));
             }
         }
@@ -673,6 +673,7 @@ fn field_value_ref<'a>(view: &'a Json, field: &str) -> Option<&'a Json> {
     }
 }
 
+#[cfg(test)]
 fn field_value(view: &Json, field: &str) -> Option<Json> {
     field_value_ref(view, field).cloned()
 }
