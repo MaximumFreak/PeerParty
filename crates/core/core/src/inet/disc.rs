@@ -285,8 +285,13 @@ impl Disc {
     }
 
     pub(super) fn record_given_up(&mut self, addr: SocketAddr, until: Instant, now: Instant) {
+        if let Some(entry) = self.given_up.get_mut(&addr) {
+            *entry = until;
+            bump_min_expire(&mut self.next_given_up_expire, until);
+            return;
+        }
         let mut evicted = false;
-        if !self.given_up.contains_key(&addr) && self.given_up.len() >= MAX_GIVEN_UP {
+        if self.given_up.len() >= MAX_GIVEN_UP {
             self.prune_given_up(now);
             if self.given_up.len() >= MAX_GIVEN_UP
                 && let Some(oldest) = self
@@ -338,11 +343,16 @@ impl Disc {
     /// (pruning expired entries first) so remote public-session rejections cannot grow
     /// the table without bound.
     pub(super) fn ban(&mut self, addr: SocketAddr, now: Instant) {
-        if !self.banned.contains_key(&addr) && self.banned.len() >= MAX_BANNED {
+        let until = now + BAN_FOR;
+        if let Some(entry) = self.banned.get_mut(&addr) {
+            *entry = until;
+            bump_min_expire(&mut self.next_banned_expire, until);
+            return;
+        }
+        if self.banned.len() >= MAX_BANNED {
             self.prune_banned(now);
         }
-        if self.banned.contains_key(&addr) || self.banned.len() < MAX_BANNED {
-            let until = now + BAN_FOR;
+        if self.banned.len() < MAX_BANNED {
             self.banned.insert(addr, until);
             bump_min_expire(&mut self.next_banned_expire, until);
         }
@@ -577,11 +587,11 @@ fn resolve_if_due(sh: &Arc<Shared>, now: Instant) {
     };
     let stuns = resolve(&sh.cfg.stun);
     let statics = resolve_peers(&sh.cfg.peers, sh.sock6.is_some(), sh.cfg.allow_private);
-    let relay_addr = sh.cfg.relay.as_deref().and_then(|r| {
-        resolve(std::slice::from_ref(&r.to_string()))
-            .into_iter()
-            .next()
-    });
+    let relay_addr = sh
+        .cfg
+        .relay
+        .as_ref()
+        .and_then(|r| resolve(std::slice::from_ref(r)).into_iter().next());
     let mut d = sh.disc.lock();
     let ok = (seeds.is_empty() == sh.cfg.bootstrap.is_empty() || !sh.cfg.dht)
         && stuns.is_empty() == sh.cfg.stun.is_empty()

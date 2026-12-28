@@ -112,8 +112,10 @@ impl<'a> SessionRegistry<'a> {
     pub(super) fn remove_slot(&self, addr: SocketAddr, slot: &Arc<SessionSlot>) -> bool {
         let removed = {
             let mut ss = self.sh.sessions.write();
-            if ss.get(&addr).is_some_and(|cur| Arc::ptr_eq(cur, slot)) {
-                ss.remove(&addr);
+            if let std::collections::hash_map::Entry::Occupied(e) = ss.entry(addr)
+                && Arc::ptr_eq(e.get(), slot)
+            {
+                e.remove();
                 true
             } else {
                 false
@@ -132,8 +134,10 @@ impl<'a> SessionRegistry<'a> {
         {
             let mut ss = self.sh.sessions.write();
             for (addr, slot) in removed {
-                if ss.get(addr).is_some_and(|cur| Arc::ptr_eq(cur, slot)) {
-                    ss.remove(addr);
+                if let std::collections::hash_map::Entry::Occupied(e) = ss.entry(*addr)
+                    && Arc::ptr_eq(e.get(), slot)
+                {
+                    e.remove();
                 }
             }
         }
@@ -251,11 +255,10 @@ impl<'a> SessionRegistry<'a> {
         let (evicted_slot, slot) = {
             let mut ss = self.sh.sessions.write();
             let evicted_slot = if let Some((old_addr, old_slot)) = evicted
-                && ss
-                    .get(&old_addr)
-                    .is_some_and(|cur| Arc::ptr_eq(cur, &old_slot))
+                && let std::collections::hash_map::Entry::Occupied(e) = ss.entry(old_addr)
+                && Arc::ptr_eq(e.get(), &old_slot)
             {
-                ss.remove(&old_addr);
+                e.remove();
                 acts.push(Act::Ended(old_addr, false));
                 Some(old_slot)
             } else {
@@ -298,12 +301,15 @@ impl<'a> SessionRegistry<'a> {
     ) -> Option<crate::sync::MutexGuard<'s, Session>> {
         if key_addr != from {
             let mut ss = self.sh.sessions.write();
-            if !ss.get(&key_addr).is_some_and(|cur| Arc::ptr_eq(cur, slot))
-                || ss.contains_key(&from)
-            {
+            if ss.contains_key(&from) {
                 return None;
             }
-            ss.remove(&key_addr);
+            match ss.entry(key_addr) {
+                std::collections::hash_map::Entry::Occupied(e) if Arc::ptr_eq(e.get(), slot) => {
+                    e.remove();
+                }
+                _ => return None,
+            }
             ss.insert(from, slot.clone());
         }
         let mut s = slot.inner.lock();
@@ -319,8 +325,10 @@ impl<'a> SessionRegistry<'a> {
             drop(s);
             if key_addr != from && cur_addr != from {
                 let mut ss = self.sh.sessions.write();
-                if ss.get(&from).is_some_and(|cur| Arc::ptr_eq(cur, slot)) {
-                    ss.remove(&from);
+                if let std::collections::hash_map::Entry::Occupied(e) = ss.entry(from)
+                    && Arc::ptr_eq(e.get(), slot)
+                {
+                    e.remove();
                     ss.entry(cur_addr).or_insert_with(|| slot.clone());
                 }
             }
@@ -494,10 +502,14 @@ fn handle_init_packet(ctx: InitPacketCtx<'_>, d: &mut [u8], cx: &mut Ctx<'_>, ac
                 .is_some_and(|c| sh.cookie_jar.verify(from, &pkt.blob, &c, now))
         {
             if sh.allow_cookie(now) {
-                let mut p = head(T_COOKIE).to_vec();
+                let h = head(T_COOKIE);
+                let cookie = sh.cookie_jar.make(from, &pkt.blob, now);
+                let mut p =
+                    Vec::with_capacity(h.len() + cx.room_id.len() + pkt.blob.len() + cookie.len());
+                p.extend_from_slice(&h);
                 p.extend_from_slice(&cx.room_id);
                 p.extend_from_slice(&pkt.blob);
-                p.extend_from_slice(&sh.cookie_jar.make(from, &pkt.blob, now));
+                p.extend_from_slice(&cookie);
                 cx.send_session(from, relay_token, &p);
             }
             return;

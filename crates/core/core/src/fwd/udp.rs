@@ -408,14 +408,9 @@ fn sweep_udp_aliases(me: &Forwarder, idle_limit: Duration) {
             true
         }
     });
-    routes.by_addr.retain(|_, a| {
-        if a.dead.load(Ordering::Relaxed) || a.idle() > idle_limit {
-            a.dead.store(true, Ordering::Relaxed);
-            false
-        } else {
-            true
-        }
-    });
+    routes
+        .by_addr
+        .retain(|_, a| !a.dead.load(Ordering::Relaxed));
 }
 
 fn run_udp_reactor(

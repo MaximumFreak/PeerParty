@@ -106,15 +106,17 @@ pub fn rewrite_lan_beacon_host_ip(
             has_nul,
             ..
         } => {
-            let mut replacement = shown.to_string();
+            let mut tmp = [0u8; 32];
+            let mut cur = std::io::Cursor::new(&mut tmp[..]);
+            let _ = std::io::Write::write_fmt(&mut cur, format_args!("{shown}"));
             if let Some(p) = port {
-                use std::fmt::Write;
-                let _ = write!(replacement, ":{p}");
+                let _ = std::io::Write::write_fmt(&mut cur, format_args!(":{p}"));
             }
             if has_nul {
-                replacement.push('\0');
+                let _ = std::io::Write::write_all(&mut cur, b"\0");
             }
-            let new_str = replacement.as_bytes();
+            let new_len = cur.position() as usize;
+            let new_str = &tmp[..new_len];
             let old_str_end = len_offset.checked_add(4)?.checked_add(old_str_len)?;
             let tail = payload.get(old_str_end..)?;
             let new_str_end = len_offset.checked_add(4)?.checked_add(new_str.len())?;
