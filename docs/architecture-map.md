@@ -39,7 +39,7 @@ Modularized desktop, compositor, scan, input, layout, and UI crates.
 | `crates/app/ui_kit` | `peerparty_ui_kit` | `forbid` | `crates/app/input`, `crates/app/rt`, `crates/app/sys`, `crates/core/base` | 7 | `crates/app/ui_kit/AGENTS.md` |
 | `crates/app/display` | `peerparty_display` | `documented` | `crates/app/gfx`, `crates/app/input`, `crates/app/rt`, `crates/core/base`, `crates/core/protocol` | 5 | `crates/app/display/AGENTS.md` |
 | `crates/app/layout` | `peerparty_layout` | `forbid` | `crates/app/display`, `crates/app/gfx`, `crates/app/input`, `crates/app/rt`, `crates/app/ui_kit`, `crates/core/protocol` | 5 | `crates/app/layout/AGENTS.md` |
-| `crates/app/scan` | `peerparty_scan` | `forbid` | `crates/app/rt`, `crates/app/sys`, `crates/app/ui_kit`, `crates/core/core`, `crates/core/protocol` | 1 | `crates/app/scan/AGENTS.md` |
+| `crates/app/scan` | `peerparty_scan` | `forbid` | `crates/app/rt`, `crates/app/sys`, `crates/core/core`, `crates/core/protocol` | 1 | `crates/app/scan/AGENTS.md` |
 | `crates/app/perf` | `peerparty_perf` | `documented` | `crates/app/gfx`, `crates/app/layout`, `crates/app/rt`, `crates/app/sys`, `crates/app/ui_kit`, `crates/core/protocol` | 3 | `crates/app/perf/AGENTS.md` |
 | `crates/app/overlay` | `peerparty_overlay` | `forbid` | `crates/app/input`, `crates/app/layout`, `crates/app/rt`, `crates/app/ui_kit`, `crates/core/protocol` | 1 | `crates/app/overlay/AGENTS.md` |
 | `crates/app/steamos` | `peerparty_steamos` | `deny` | `crates/app/display`, `crates/app/rt`, `crates/app/sys`, `crates/core/base`, `crates/core/protocol` | 2 | `crates/app/steamos/AGENTS.md` |
