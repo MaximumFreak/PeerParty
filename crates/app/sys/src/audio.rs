@@ -144,12 +144,26 @@ impl AudioMixer {
     }
 
     /// Updates tracked PID when a starter process hands off to the real game process.
-    pub fn follow_pid(&mut self, old: u32, new: u32) {
-        if old != new && self.muted.remove(&old) && new != 0 {
+    /// Returns `true` when the handoff was accepted.
+    pub fn follow_pid(&mut self, old: u32, new: u32) -> bool {
+        if old == new || new == 0 {
+            return false;
+        }
+        if self.muted.remove(&old) {
             self.muted.insert(new);
             win::apply_pid_mute(new, true);
         }
+        true
     }
+}
+
+/// Returns `true` when `candidate` is `root_pid`, a descendant of `root_pid`, or shares
+/// its Linux process group (`PGID == root_pid`).
+#[cfg(unix)]
+pub fn in_same_process_tree(root_pid: u32, candidate: u32) -> bool {
+    root_pid != 0
+        && candidate != 0
+        && unix_audio::process_tree_and_pgid(root_pid).contains(&candidate)
 }
 
 #[cfg(unix)]
@@ -196,12 +210,19 @@ impl AudioMixer {
     }
 
     /// Updates tracked PID when a starter process hands off to the real game process.
-    pub fn follow_pid(&mut self, old: u32, new: u32) {
-        if old != new && new != 0 {
+    /// Returns `true` when `new` belongs to `old`'s Linux process tree/PGID and the
+    /// handoff was accepted.
+    pub fn follow_pid(&mut self, old: u32, new: u32) -> bool {
+        if old == new || new == 0 {
+            return false;
+        }
+        if self.router.follow_pid(old, new) {
             if self.muted.remove(&old) {
                 self.muted.insert(new);
             }
-            self.router.follow_pid(old, new);
+            true
+        } else {
+            false
         }
     }
 

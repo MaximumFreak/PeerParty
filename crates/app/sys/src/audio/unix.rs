@@ -326,32 +326,30 @@ impl UnixAudioRouter {
         self.state.1.notify_all();
     }
 
-    pub(in crate::audio) fn follow_pid(&mut self, old: u32, new: u32) {
-        // Guard slot launch_pid against virtual PIDs reported by compatibility layers
-        // (a non-host PID outside the slot's Linux process tree and PGID).
-        let has_slot = self
-            .state
-            .0
-            .lock()
-            .slots
-            .iter()
-            .any(|s| s.launch_pid == old);
-        let same_linux_tree = has_slot && process_tree_and_pgid(old).contains(&new);
+    pub(in crate::audio) fn follow_pid(&mut self, old: u32, new: u32) -> bool {
+        if old == 0 || new == 0 || old == new {
+            return false;
+        }
+        // Guard both slot launch_pid and legacy_muted_pids against virtual PIDs reported
+        // by compatibility layers (a non-host PID outside `old`'s Linux process tree and PGID).
+        let same_linux_tree = process_tree_and_pgid(old).contains(&new);
+        if !same_linux_tree {
+            self.wake();
+            return false;
+        }
         let mut updated = false;
         {
             let mut g = self.state.0.lock();
-            if same_linux_tree {
-                let mut slot_updated = false;
-                for s in &mut g.slots {
-                    if s.launch_pid == old {
-                        s.launch_pid = new;
-                        slot_updated = true;
-                    }
+            let mut slot_updated = false;
+            for s in &mut g.slots {
+                if s.launch_pid == old {
+                    s.launch_pid = new;
+                    slot_updated = true;
                 }
-                if slot_updated {
-                    g.dirty_streams = true;
-                    updated = true;
-                }
+            }
+            if slot_updated {
+                g.dirty_streams = true;
+                updated = true;
             }
             if g.legacy_muted_pids.remove(&old) {
                 g.legacy_muted_pids.insert(new);
@@ -367,6 +365,7 @@ impl UnixAudioRouter {
         } else {
             self.wake();
         }
+        true
     }
 
     pub(in crate::audio) fn per_display_enabled(&self) -> bool {

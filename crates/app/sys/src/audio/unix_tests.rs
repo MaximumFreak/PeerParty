@@ -23,22 +23,22 @@ fn unix_unmute_and_follow_pid_keep_stream_sync_active() {
         ));
     }
 
-    // Legacy PID handoff via follow_pid must migrate legacy_muted_pids,
-    // and unmuting must record legacy_unmute_pids so sync_streams_once unmutes it.
+    // Legacy PID handoff via follow_pid must reject a foreign PID outside old_pid's
+    // Linux process tree/PGID, and unmuting old_pid must record legacy_unmute_pids.
     let old_pid = 0x7FFF_FFFD;
     let new_pid = 0x7FFF_FFFC;
     m.set_muted(old_pid, true);
-    m.follow_pid(old_pid, new_pid);
+    assert!(!m.follow_pid(old_pid, new_pid));
+    {
+        let g = m.router.state.0.lock();
+        assert!(g.legacy_muted_pids.contains(&old_pid));
+        assert!(!g.legacy_muted_pids.contains(&new_pid));
+    }
+    m.set_muted(old_pid, false);
     {
         let g = m.router.state.0.lock();
         assert!(!g.legacy_muted_pids.contains(&old_pid));
-        assert!(g.legacy_muted_pids.contains(&new_pid));
-    }
-    m.set_muted(new_pid, false);
-    {
-        let g = m.router.state.0.lock();
-        assert!(!g.legacy_muted_pids.contains(&new_pid));
-        assert!(g.legacy_unmute_pids.contains(&new_pid));
+        assert!(g.legacy_unmute_pids.contains(&old_pid));
         assert!(needs_mute_sync(
             &g.slots,
             &g.legacy_muted_pids,
@@ -48,7 +48,7 @@ fn unix_unmute_and_follow_pid_keep_stream_sync_active() {
 }
 
 #[test]
-fn follow_pid_preserves_slot_launch_pid_for_foreign_pid() {
+fn follow_pid_preserves_slot_launch_pid_and_legacy_mute_for_foreign_pid() {
     let mut m = AudioMixer::new();
     let host_pid = std::process::id();
     let foreign_pid = 0x7FFF_FFFB;
@@ -56,9 +56,14 @@ fn follow_pid_preserves_slot_launch_pid_for_foreign_pid() {
         launch_pid: host_pid,
         ..SlotState::default()
     });
-    m.follow_pid(host_pid, foreign_pid);
+    m.set_muted(host_pid, true);
+    assert!(!m.follow_pid(host_pid, foreign_pid));
+    assert!(m.is_muted(host_pid));
+    assert!(!m.is_muted(foreign_pid));
     let g = m.router.state.0.lock();
     assert_eq!(g.slots[0].launch_pid, host_pid);
+    assert!(g.legacy_muted_pids.contains(&host_pid));
+    assert!(!g.legacy_muted_pids.contains(&foreign_pid));
 }
 
 #[test]
