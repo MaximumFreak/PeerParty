@@ -150,8 +150,7 @@ static KEYS: LazyLock<Mutex<KeyCache>> =
 
 static EMPTY_KEY: EntityKey = EntityKey { id: 0, ty: 0 };
 
-fn key_ref(id: &str, ty: &str) -> &'static EntityKey {
-    let mut keys = crate::sys::lock(&KEYS);
+fn key_with(keys: &mut KeyCache, id: &str, ty: &str) -> &'static EntityKey {
     if let Some(store) = keys.by_id.get(id).and_then(|tys| tys.get(ty)) {
         return &store.key;
     }
@@ -178,6 +177,11 @@ fn key_ref(id: &str, ty: &str) -> &'static EntityKey {
     }
     keys.count += 1;
     &leaked.key
+}
+
+fn key_ref(id: &str, ty: &str) -> &'static EntityKey {
+    let mut keys = crate::sys::lock(&KEYS);
+    key_with(&mut keys, id, ty)
 }
 
 fn key(id: &str, ty: &str) -> EntityKey {
@@ -447,7 +451,13 @@ impl View {
                 })
             })
             .collect();
-        let member_keys = members.iter().map(|m| key(&m.entity, &m.ty)).collect();
+        let member_keys = {
+            let mut keys = crate::sys::lock(&KEYS);
+            members
+                .iter()
+                .map(|m| *key_with(&mut keys, &m.entity, &m.ty))
+                .collect()
+        };
         let owner = members
             .iter()
             .find(|m| m.peer == l.owner)
@@ -655,7 +665,8 @@ impl Batches {
         let batch = std::mem::take(&mut self.queue);
         self.forget_in_flight
             .extend(std::mem::take(&mut self.forget));
-        self.in_flight_ptrs = batch.iter().map(|c| c.ptr).collect();
+        self.in_flight_ptrs.clear();
+        self.in_flight_ptrs.extend(batch.iter().map(|c| c.ptr));
         self.in_flight = batch;
         (
             self.in_flight_ptrs.len() as u32,

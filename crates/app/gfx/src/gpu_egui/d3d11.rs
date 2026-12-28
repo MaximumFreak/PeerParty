@@ -306,30 +306,29 @@ impl D3d11Egui {
         let map = &mut self.textures[ns];
         map.retain(|id, _| cache.get(id).is_some());
         for (&id, c) in cache.iter() {
-            if map.get(&id).is_some_and(|g| g.rev == c.rev) {
-                continue;
-            }
             if c.byte_len().is_none() {
                 continue;
             }
             // Update DEFAULT texture in place when dimensions match (avoids destroying
             // and recreating the entire font atlas texture + SRV on glyph patches).
-            if let Some(existing) = map.get_mut(&id)
-                && existing.width == c.width
-                && existing.height == c.height
-            {
-                // SAFETY: `c.byte_len().is_some()` verified `c.rgba` contains at least `c.width * c.height * 4` bytes matching `existing.tex`.
-                unsafe {
-                    ctx.update_subresource(
-                        &existing.tex,
-                        0,
-                        c.rgba.as_ptr().cast(),
-                        c.width * 4,
-                        0,
-                    );
+            if let Some(existing) = map.get_mut(&id) {
+                if existing.rev == c.rev {
+                    continue;
                 }
-                existing.rev = c.rev;
-                continue;
+                if existing.width == c.width && existing.height == c.height {
+                    // SAFETY: `c.byte_len().is_some()` verified `c.rgba` contains at least `c.width * c.height * 4` bytes matching `existing.tex`.
+                    unsafe {
+                        ctx.update_subresource(
+                            &existing.tex,
+                            0,
+                            c.rgba.as_ptr().cast(),
+                            c.width * 4,
+                            0,
+                        );
+                    }
+                    existing.rev = c.rev;
+                    continue;
+                }
             }
             // DXGI_FORMAT_R8G8B8A8_UNORM = 28, DEFAULT = 0, SHADER_RESOURCE = 0x8.
             let desc = Texture2dDesc {
