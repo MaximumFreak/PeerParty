@@ -10,6 +10,7 @@
 
 pub mod auth;
 pub mod config;
+mod errors;
 pub mod lobbies;
 pub mod social;
 pub(crate) mod storage;

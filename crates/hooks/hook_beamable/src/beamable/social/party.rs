@@ -3,8 +3,40 @@ use crate::sys::lock_order::{LockLevel, lock_ordered};
 use super::super::auth::error_json;
 use super::{
     ChatRoomRec, MAX_CHAT_ROOMS, MAX_PARTIES, MAX_PRESENCE, PartyRec, PresenceRec, SocialState,
-    emit_party_event, publish_party_to_lan, state, sync_party_lan_id,
+    emit_party_event, publish_party_to_lan, state,
 };
+
+/// Error returned when synchronizing a Beamable party with LAN discovery.
+#[derive(Debug, Clone)]
+pub(super) enum PartySyncError {
+    /// Updating the backing LAN lobby failed.
+    Update(String),
+    /// Creating the backing LAN lobby failed.
+    Create(String),
+}
+
+impl std::fmt::Display for PartySyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Update(detail) => write!(f, "lan.update failed: {detail}"),
+            Self::Create(detail) => write!(f, "lan.create_lobby failed: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for PartySyncError {}
+
+pub(super) fn sync_party_lan_id(party_id: &str, lan_id: Option<&str>) {
+    let Some(lid) = lan_id else {
+        return;
+    };
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+    if let Some(party) = st.parties.get_mut(party_id)
+        && party.lan_id.is_none()
+    {
+        party.lan_id = Some(lid.to_string());
+    }
+}
 
 pub(super) fn leave_lan_parties(ids: Vec<String>) {
     if ids.is_empty() {

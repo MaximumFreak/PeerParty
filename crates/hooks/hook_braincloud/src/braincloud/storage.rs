@@ -22,7 +22,7 @@ const MAX_LEADERBOARDS: usize = 64;
 const MAX_SCORES_PER_LB: usize = 128;
 const MAX_STATS: usize = 256;
 const MAX_ENTITY_BYTES: usize = 64 * 1024;
-const MAX_DISK_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_DISK_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 struct StoredEntity {
@@ -161,14 +161,13 @@ fn lock_loaded() -> crate::sys::lock_order::OrderedGuard<
     st
 }
 
-fn persist_snapshot(rev: u64, snapshot: String) -> Result<(), String> {
+use super::errors::StoragePersistError;
+
+fn persist_snapshot(rev: u64, snapshot: String) -> Result<(), StoragePersistError> {
     if snapshot.len() > MAX_DISK_BYTES {
-        let msg = format!(
-            "storage snapshot exceeds max size ({} > {MAX_DISK_BYTES})",
-            snapshot.len()
-        );
-        peerparty_hook_rt::log!("braincloud storage: {msg}");
-        return Err(msg);
+        let err = StoragePersistError::TooLarge(snapshot.len());
+        peerparty_hook_rt::log!("braincloud storage: {err}");
+        return Err(err);
     }
     let mut last_rev = lock_ordered(disk_lock(), LockLevel::SdkState, "braincloud.storage.disk");
     if rev <= *last_rev {
@@ -176,9 +175,9 @@ fn persist_snapshot(rev: u64, snapshot: String) -> Result<(), String> {
     }
     let path = disk_path();
     crate::util::local_store::write_atomic(&path, snapshot.as_bytes()).map_err(|e| {
-        let msg = format!("storage write failed: {e}");
-        peerparty_hook_rt::log!("braincloud storage: {msg}");
-        msg
+        let err = StoragePersistError::Write(e);
+        peerparty_hook_rt::log!("braincloud storage: {err}");
+        err
     })?;
     *last_rev = rev;
     Ok(())
@@ -333,7 +332,7 @@ fn handle_entity(op: &str, data: &Json, global: bool) -> Json {
         if st.rev == my_rev {
             *st = prev;
         }
-        return err_response(500, REASON_BAD_REQUEST, &e);
+        return err_response(500, REASON_BAD_REQUEST, &e.to_string());
     }
     resp
 }
@@ -818,7 +817,7 @@ fn handle_leaderboard(op: &str, data: &Json) -> Json {
         if st.rev == my_rev {
             *st = prev;
         }
-        return err_response(500, REASON_BAD_REQUEST, &e);
+        return err_response(500, REASON_BAD_REQUEST, &e.to_string());
     }
     resp
 }
@@ -909,7 +908,7 @@ fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
         if st.rev == my_rev {
             *st = prev;
         }
-        return err_response(500, REASON_BAD_REQUEST, &e);
+        return err_response(500, REASON_BAD_REQUEST, &e.to_string());
     }
     resp
 }

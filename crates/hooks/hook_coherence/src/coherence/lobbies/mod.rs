@@ -258,7 +258,27 @@ pub fn local_lobby_ids() -> Vec<String> {
         .collect()
 }
 
-fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), String> {
+/// Error returned when synchronizing a Coherence lobby with LAN discovery.
+#[derive(Debug, Clone)]
+enum LobbySyncError {
+    /// Updating the backing LAN lobby failed.
+    Update(String),
+    /// Creating the backing LAN lobby failed.
+    Create(String),
+}
+
+impl std::fmt::Display for LobbySyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Update(detail) => write!(f, "lan.update failed: {detail}"),
+            Self::Create(detail) => write!(f, "lan.create_lobby failed: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for LobbySyncError {}
+
+fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), LobbySyncError> {
     let Some(lan) = crate::net::lan_if_started() else {
         return Ok(());
     };
@@ -285,14 +305,14 @@ fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), String> {
     if let Some(existing_id) = rec.lan_lobby_id.as_deref() {
         if let Err(err) = lan.update(existing_id, Some(&lob), &[], &[]) {
             crate::log!("coherence lobbies: lan.update({existing_id}) failed: {err:?}");
-            return Err(format!("lan.update failed: {err:?}"));
+            return Err(LobbySyncError::Update(format!("{err:?}")));
         }
     } else {
         match lan.create_lobby(lob) {
             Ok(created) => rec.lan_lobby_id = Some(created.id),
             Err(err) => {
                 crate::log!("coherence lobbies: lan.create_lobby failed: {err:?}");
-                return Err(format!("lan.create_lobby failed: {err:?}"));
+                return Err(LobbySyncError::Create(format!("{err:?}")));
             }
         }
     }
@@ -590,7 +610,7 @@ fn apply_attr_patch(existing: &mut Vec<CloudAttr>, updates: &[Json]) {
     }
 }
 
-fn create_lobby_internal(req: &Json) -> Result<LobbyRec, String> {
+fn create_lobby_internal(req: &Json) -> Result<LobbyRec, LobbySyncError> {
     let (pid, display_name) = local_identity();
     let id = uuid();
     let region = req
@@ -747,7 +767,7 @@ fn join_lobby_internal(lobby_id: &str, req: &Json) -> (u16, String) {
         if let Err(err) = publish_lobby_to_lan(&mut snapshot) {
             lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
                 .insert_lobby(prev.id.clone(), prev);
-            return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
+            return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));
         }
         ws::broadcast_push("/lobbies/player/join", &push_body);
         return (200, resp);

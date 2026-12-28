@@ -15,6 +15,14 @@ use crate::compositor::CompositorWindow;
 use crate::instance::InstanceConn;
 use peerparty_shell_ui::ShellCompanionView;
 
+/// Error returned when starting the Companion Screen server fails.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CompanionStartError {
+    /// Binding or starting the underlying [`CompanionServer`] failed.
+    #[error("failed to start Companion Screen server: {0}")]
+    Server(#[source] std::io::Error),
+}
+
 /// Owns the running [`CompanionServer`] for a split-screen session and synchronizes it
 /// with [`CompositorWindow`] and [`InstanceConn`].
 #[derive(Default)]
@@ -78,7 +86,7 @@ impl CompanionHostState {
         compositor: Option<&mut CompositorWindow>,
         game_title: &str,
         auto_place_p2: bool,
-    ) -> Result<CompanionStatus, String> {
+    ) -> Result<CompanionStatus, CompanionStartError> {
         if let Some(srv) = self.server.as_ref() {
             return Ok(srv.status());
         }
@@ -88,8 +96,7 @@ impl CompanionHostState {
             default_size,
             ..Default::default()
         };
-        let srv = CompanionServer::start(cfg)
-            .map_err(|e| format!("failed to start Companion Screen server: {e}"))?;
+        let srv = CompanionServer::start(cfg).map_err(CompanionStartError::Server)?;
         srv.set_input_wake(Some(Arc::new(peerparty_display::desktop::notify_input)));
         srv.set_logger(Some(Arc::new(peerparty_rt::logging::shell_note)));
         let status = srv.status();
@@ -517,7 +524,9 @@ pub(crate) fn apply_shell_action(
                         );
                     }
                     Err(err) => {
-                        host.shell.ui.show_toast(err, peerparty_ui_kit::theme::WARN);
+                        host.shell
+                            .ui
+                            .show_toast(err.to_string(), peerparty_ui_kit::theme::WARN);
                     }
                 }
             } else {

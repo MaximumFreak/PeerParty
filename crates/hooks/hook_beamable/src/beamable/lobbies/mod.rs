@@ -375,7 +375,27 @@ fn lobby_to_lan_attrs(rec: &LobbyRec) -> Vec<Attr> {
     ]
 }
 
-fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), String> {
+/// Error returned when synchronizing a Beamable lobby with LAN discovery.
+#[derive(Debug, Clone)]
+enum LobbySyncError {
+    /// Updating the backing LAN lobby failed.
+    Update(String),
+    /// Creating the backing LAN lobby failed.
+    Create(String),
+}
+
+impl std::fmt::Display for LobbySyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Update(detail) => write!(f, "lan.update failed: {detail}"),
+            Self::Create(detail) => write!(f, "lan.create_lobby failed: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for LobbySyncError {}
+
+fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), LobbySyncError> {
     let Some(lan) = crate::net::lan_if_started() else {
         return Ok(());
     };
@@ -389,14 +409,14 @@ fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), String> {
             && let Err(err) = lan.update(lan_id, Some(&lob), &[], &[])
         {
             crate::log!("beamable lobbies: lan.update({lan_id}) failed: {err:?}");
-            return Err(format!("lan.update failed: {err:?}"));
+            return Err(LobbySyncError::Update(format!("{err:?}")));
         }
     } else {
         match lan.create_lobby(lob) {
             Ok(created) => rec.lan_id = Some(created.id),
             Err(err) => {
                 crate::log!("beamable lobbies: lan.create_lobby failed: {err:?}");
-                return Err(format!("lan.create_lobby failed: {err:?}"));
+                return Err(LobbySyncError::Create(format!("{err:?}")));
             }
         }
     }
@@ -541,7 +561,7 @@ fn join_lobby_by_rec(
         }
     }
     if let Err(err) = publish_lobby_to_lan(&mut rec) {
-        return (500, error_json(500, "ERR_LAN_SYNC", &err));
+        return (500, error_json(500, "ERR_LAN_SYNC", &err.to_string()));
     }
     let lobby_id = rec.lobby_id.clone();
     let resp = rec.to_json().to_string();

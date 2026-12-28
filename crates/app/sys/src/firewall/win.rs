@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use peerparty_base::vcall;
 use peerparty_rt::os::windows::{Guid, owner_and, wide};
 
 use super::{

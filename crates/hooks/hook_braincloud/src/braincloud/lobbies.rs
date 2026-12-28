@@ -230,7 +230,9 @@ fn merge_remote_lobbies(st: &mut LobbiesState, remote: Vec<LobbyRecord>) {
     }
 }
 
-fn publish_lobby_to_lan(rec: &LobbyRecord) -> Result<Option<String>, String> {
+use super::errors::LobbySyncError;
+
+fn publish_lobby_to_lan(rec: &LobbyRecord) -> Result<Option<String>, LobbySyncError> {
     let Some(lan) = crate::net::lan_if_started() else {
         return Ok(None);
     };
@@ -240,7 +242,7 @@ fn publish_lobby_to_lan(rec: &LobbyRecord) -> Result<Option<String>, String> {
             && let Err(err) = lan.update(lan_id, Some(&lob), &[], &[])
         {
             crate::log!("braincloud lobbies: lan.update({lan_id}) failed: {err:?}");
-            return Err(format!("lan.update failed: {err:?}"));
+            return Err(LobbySyncError::Update(format!("{err:?}")));
         }
         return Ok(Some(lan_id.clone()));
     }
@@ -248,7 +250,7 @@ fn publish_lobby_to_lan(rec: &LobbyRecord) -> Result<Option<String>, String> {
         .map(|created| Some(created.id))
         .map_err(|err| {
             crate::log!("braincloud lobbies: lan.create_lobby failed: {err:?}");
-            format!("lan.create_lobby failed: {err:?}")
+            LobbySyncError::Create(format!("{err:?}"))
         })
 }
 
@@ -455,7 +457,7 @@ fn handle_find_or_create(data: &Json, game_id: &str, allow_create: bool) -> Json
         {
             lan.join(&build_lan_lobby(&rec))
                 .map(|_| None)
-                .map_err(|e| format!("lan.join failed: {e:?}"))
+                .map_err(|e| LobbySyncError::Join(format!("{e:?}")))
         } else {
             publish_lobby_to_lan(&rec)
         };
@@ -463,7 +465,7 @@ fn handle_find_or_create(data: &Json, game_id: &str, allow_create: bool) -> Json
             lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
                 .lobbies
                 .insert(rec.lobby_id.clone(), prev);
-            return err_response(500, REASON_BAD_REQUEST, &err);
+            return err_response(500, REASON_BAD_REQUEST, &err.to_string());
         }
         push_lobby_rtt("MEMBER_JOIN", &rec);
         push_lobby_rtt("ROOM_ASSIGNED", &rec);
@@ -559,7 +561,7 @@ fn handle_create(data: &Json, game_id: &str) -> Json {
             lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
                 .lobbies
                 .remove(&lobby_id);
-            return err_response(500, REASON_BAD_REQUEST, &err);
+            return err_response(500, REASON_BAD_REQUEST, &err.to_string());
         }
     }
 
@@ -608,7 +610,7 @@ fn handle_join(data: &Json) -> Json {
     {
         lan.join(&build_lan_lobby(&joined))
             .map(|_| None)
-            .map_err(|e| format!("lan.join failed: {e:?}"))
+            .map_err(|e| LobbySyncError::Join(format!("{e:?}")))
     } else {
         publish_lobby_to_lan(&joined)
     };
@@ -616,7 +618,7 @@ fn handle_join(data: &Json) -> Json {
         lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
             .lobbies
             .insert(joined.lobby_id.clone(), prev);
-        return err_response(500, REASON_BAD_REQUEST, &err);
+        return err_response(500, REASON_BAD_REQUEST, &err.to_string());
     }
     push_lobby_rtt("MEMBER_JOIN", &joined);
     push_lobby_rtt("ROOM_ASSIGNED", &joined);
@@ -738,7 +740,7 @@ fn handle_update_ready(data: &Json) -> Json {
         lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
             .lobbies
             .insert(updated.lobby_id.clone(), prev);
-        return err_response(500, REASON_BAD_REQUEST, &err);
+        return err_response(500, REASON_BAD_REQUEST, &err.to_string());
     }
     push_lobby_rtt("MEMBER_UPDATE", &updated);
     if updated.members.iter().all(|m| m.is_ready) {
@@ -770,7 +772,7 @@ fn handle_update_settings(data: &Json) -> Json {
         lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
             .lobbies
             .insert(updated.lobby_id.clone(), prev);
-        return err_response(500, REASON_BAD_REQUEST, &err);
+        return err_response(500, REASON_BAD_REQUEST, &err.to_string());
     }
     push_lobby_rtt("SETTINGS_UPDATE", &updated);
     ok_response(Json::obj(vec![]))
@@ -796,7 +798,7 @@ fn handle_switch_team(data: &Json) -> Json {
         lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
             .lobbies
             .insert(updated.lobby_id.clone(), prev);
-        return err_response(500, REASON_BAD_REQUEST, &err);
+        return err_response(500, REASON_BAD_REQUEST, &err.to_string());
     }
     push_lobby_rtt("MEMBER_UPDATE", &updated);
     ok_response(Json::obj(vec![]))

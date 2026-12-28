@@ -107,7 +107,7 @@ fn create_lobby(local_pid: String, parsed: &Json) -> (u16, String) {
         data,
     };
     if let Err(err) = publish_lobby_to_lan(&mut rec) {
-        return (500, error_json(500, "ERR_LAN_SYNC", &err));
+        return (500, error_json(500, "ERR_LAN_SYNC", &err.to_string()));
     }
     let resp = rec.to_json().to_string();
     let evicted = {
@@ -191,7 +191,7 @@ fn update_lobby_metadata(id: &str, local_pid: &str, parsed: &Json) -> (u16, Stri
     if let Err(err) = publish_lobby_to_lan(&mut snap) {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
         st.lobbies.insert(id.to_string(), prev);
-        return (500, error_json(500, "ERR_LAN_SYNC", &err));
+        return (500, error_json(500, "ERR_LAN_SYNC", &err.to_string()));
     }
     sync_lobby_lan_id(id, snap.lan_id.as_deref());
     let resp = snap.to_json().to_string();
@@ -253,7 +253,7 @@ fn update_lobby_tags(id: &str, local_pid: &str, parsed: &Json, delete: bool) -> 
     if let Err(err) = publish_lobby_to_lan(&mut snap) {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
         st.lobbies.insert(id.to_string(), prev);
-        return (500, error_json(500, "ERR_LAN_SYNC", &err));
+        return (500, error_json(500, "ERR_LAN_SYNC", &err.to_string()));
     }
     sync_lobby_lan_id(id, snap.lan_id.as_deref());
     let resp = snap.to_json().to_string();
