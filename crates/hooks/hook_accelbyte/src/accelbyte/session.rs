@@ -799,6 +799,8 @@ pub fn create_match_ticket(ns: &str, req: &Request) -> (u16, String) {
         }];
         if let Err(e) = lan.create_lobby(lobby) {
             crate::log!("accelbyte session: lan.create_lobby match ticket failed: {e:?}");
+            remove_match_ticket(&ticket_id);
+            return json_error(500, 20000, "match ticket creation failed");
         }
     }
 

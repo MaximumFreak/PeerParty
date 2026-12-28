@@ -196,9 +196,9 @@ fn state() -> &'static Mutex<SocialState> {
     STATE.get_or_init(|| Mutex::new("beamable.social", SocialState::default()))
 }
 
-fn publish_party_to_lan(rec: &mut PartyRec) {
+fn publish_party_to_lan(rec: &mut PartyRec) -> Result<(), String> {
     let Some(lan) = crate::net::lan_if_started() else {
-        return;
+        return Ok(());
     };
     let members_json = Json::Arr(rec.members.iter().map(Json::str).collect()).to_string();
     let mut lob = Lobby::new(PARTY_NS);
@@ -212,12 +212,22 @@ fn publish_party_to_lan(rec: &mut PartyRec) {
         pub_attr("beam_party_members", members_json.as_str()),
     ];
     if let Some(lan_id) = rec.lan_id.as_deref() {
-        if lan.is_owner(lan_id) {
-            let _ = lan.update(lan_id, Some(&lob), &[], &[]);
+        if lan.is_owner(lan_id)
+            && let Err(err) = lan.update(lan_id, Some(&lob), &[], &[])
+        {
+            crate::log!("beamable social: lan.update({lan_id}) failed: {err:?}");
+            return Err(format!("lan.update failed: {err:?}"));
         }
-    } else if let Ok(created) = lan.create_lobby(lob) {
-        rec.lan_id = Some(created.id);
+    } else {
+        match lan.create_lobby(lob) {
+            Ok(created) => rec.lan_id = Some(created.id),
+            Err(err) => {
+                crate::log!("beamable social: lan.create_lobby party failed: {err:?}");
+                return Err(format!("lan.create_lobby failed: {err:?}"));
+            }
+        }
     }
+    Ok(())
 }
 
 fn sync_party_lan_id(party_id: &str, lan_id: Option<&str>) {
@@ -375,7 +385,16 @@ fn create_party(local_pid: &str, parsed: &Json) -> (u16, String) {
         max_size,
         pending_invites: Vec::new(),
     };
-    publish_party_to_lan(&mut rec);
+    if let Err(err) = publish_party_to_lan(&mut rec) {
+        return (
+            500,
+            error_json(
+                500,
+                "ERR_LAN_SYNC_FAILED",
+                &format!("failed to create party: {err}"),
+            ),
+        );
+    }
     let resp = rec.to_json().to_string();
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
@@ -426,7 +445,9 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                     }
                 }
             }
-            publish_party_to_lan(&mut rec);
+            if let Err(err) = publish_party_to_lan(&mut rec) {
+                return (500, error_json(500, "ERR_LAN_SYNC_FAILED", &err));
+            }
             let resp = rec.to_json().to_string();
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
@@ -437,20 +458,15 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             (200, resp)
         }
         ("PUT", ["api", "parties", id, "metadata"]) => {
-            let mut snap = None;
+            let (mut prev_snap, mut snap) = (None, None);
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
                 if let Some(p) = st.parties.get_mut(*id) {
                     if p.leader != local_pid {
-                        return (
-                            403,
-                            error_json(
-                                403,
-                                "ERR_FORBIDDEN",
-                                "only party leader can update metadata",
-                            ),
-                        );
+                        let msg = "only party leader can update metadata";
+                        return (403, error_json(403, "ERR_FORBIDDEN", msg));
                     }
+                    prev_snap = Some(p.clone());
                     if let Some(r) = parsed.get_str("restriction") {
                         p.restriction = r.chars().take(64).collect();
                     }
@@ -461,12 +477,15 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                 }
             }
             let Some(mut s) = snap else {
-                return (
-                    404,
-                    error_json(404, "ERR_PARTY_NOT_FOUND", "party not found"),
-                );
+                return (404, error_json(404, "ERR_PARTY_NOT_FOUND", "not found"));
             };
-            publish_party_to_lan(&mut s);
+            if let Err(err) = publish_party_to_lan(&mut s) {
+                if let Some(prev) = prev_snap {
+                    lock_ordered(state(), LockLevel::SdkState, "beamable.social")
+                        .insert_party((*id).to_string(), prev);
+                }
+                return (500, error_json(500, "ERR_LAN_SYNC_FAILED", &err));
+            }
             sync_party_lan_id(id, s.lan_id.as_deref());
             let resp = s.to_json().to_string();
             emit_party_event("PartyUpdated", id);
@@ -474,16 +493,15 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
         }
         ("PUT", ["api", "parties", id, "promote"]) => {
             let target = parsed.get_str("playerId").unwrap_or("").to_string();
-            let mut snap = None;
+            let (mut prev_snap, mut snap) = (None, None);
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
                 if let Some(p) = st.parties.get_mut(*id) {
                     if p.leader != local_pid {
-                        return (
-                            403,
-                            error_json(403, "ERR_FORBIDDEN", "only party leader can promote"),
-                        );
+                        let msg = "only party leader can promote";
+                        return (403, error_json(403, "ERR_FORBIDDEN", msg));
                     }
+                    prev_snap = Some(p.clone());
                     if !target.is_empty() && p.members.iter().any(|m| m == &target) {
                         p.leader = target;
                     }
@@ -491,12 +509,15 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                 }
             }
             let Some(mut s) = snap else {
-                return (
-                    404,
-                    error_json(404, "ERR_PARTY_NOT_FOUND", "party not found"),
-                );
+                return (404, error_json(404, "ERR_PARTY_NOT_FOUND", "not found"));
             };
-            publish_party_to_lan(&mut s);
+            if let Err(err) = publish_party_to_lan(&mut s) {
+                if let Some(prev) = prev_snap {
+                    lock_ordered(state(), LockLevel::SdkState, "beamable.social")
+                        .insert_party((*id).to_string(), prev);
+                }
+                return (500, error_json(500, "ERR_LAN_SYNC_FAILED", &err));
+            }
             sync_party_lan_id(id, s.lan_id.as_deref());
             let resp = s.to_json().to_string();
             emit_party_event("PlayerPromotedToLeader", id);

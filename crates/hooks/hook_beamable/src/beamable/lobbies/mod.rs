@@ -544,7 +544,7 @@ fn remove_player_from_lobby(
     target_pid: &str,
     kicked: bool,
 ) -> (u16, String) {
-    let (disbanded, left_lan_id, destroy_lan_id, snap) = {
+    let (disbanded, left_lan_id, destroy_lan_id, prev_snap, snap) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
         let Some(lobby) = st.lobbies.get_mut(id) else {
             return (
@@ -558,20 +558,21 @@ fn remove_player_from_lobby(
                 error_json(403, "ERR_FORBIDDEN", "only lobby host can kick"),
             );
         }
+        let prev = lobby.clone();
         lobby.players.retain(|p| p.player_id != target_pid);
         if lobby.players.is_empty() {
             let removed = st.remove_lobby(id);
-            (true, None, removed.and_then(|r| r.lan_id), None)
+            (true, None, removed.and_then(|r| r.lan_id), None, None)
         } else if !kicked {
             let removed = st.remove_lobby(id);
-            (false, removed.and_then(|r| r.lan_id), None, None)
+            (false, removed.and_then(|r| r.lan_id), None, None, None)
         } else {
             if lobby.host == target_pid
                 && let Some(first) = lobby.players.first()
             {
                 lobby.host = first.player_id.clone();
             }
-            (false, None, None, Some(lobby.clone()))
+            (false, None, None, Some(prev), Some(lobby.clone()))
         }
     };
 
@@ -590,6 +591,14 @@ fn remove_player_from_lobby(
     } else if let Some(mut s) = snap {
         if let Err(err) = publish_lobby_to_lan(&mut s) {
             crate::log!("beamable lobbies: kick publish failed for {id}: {err}");
+            if let Some(prev) = prev_snap {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+                st.insert_lobby(id.to_string(), prev);
+            }
+            return (
+                500,
+                error_json(500, "ERR_LAN_SYNC_FAILED", "failed to sync kick to LAN"),
+            );
         }
         sync_lobby_lan_id(id, s.lan_id.as_deref());
         emit_lobby_event("PlayerKicked", id);
@@ -675,8 +684,15 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
                     pub_attr("beam_match_type", match_type.as_str()),
                     pub_attr("beam_lobby_id", lobby_id.as_str()),
                 ];
-                if let Ok(created_lan) = lan.create_lobby(lob) {
-                    lan_id = Some(created_lan.id);
+                match lan.create_lobby(lob) {
+                    Ok(created_lan) => lan_id = Some(created_lan.id),
+                    Err(err) => {
+                        crate::log!("beamable matchmaking: lan.create_lobby failed: {err:?}");
+                        return (
+                            500,
+                            error_json(500, "ERR_LAN_SYNC_FAILED", "failed to create match lobby"),
+                        );
+                    }
                 }
             }
 

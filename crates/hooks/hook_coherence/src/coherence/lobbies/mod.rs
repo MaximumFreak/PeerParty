@@ -258,9 +258,9 @@ pub fn local_lobby_ids() -> Vec<String> {
         .collect()
 }
 
-fn publish_lobby_to_lan(rec: &mut LobbyRec) {
+fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), String> {
     let Some(lan) = crate::net::lan_if_started() else {
-        return;
+        return Ok(());
     };
     let mut lob = Lobby::new(LOBBY_NS);
     lob.id = rec.id.clone();
@@ -285,13 +285,18 @@ fn publish_lobby_to_lan(rec: &mut LobbyRec) {
     if let Some(existing_id) = rec.lan_lobby_id.as_deref() {
         if let Err(err) = lan.update(existing_id, Some(&lob), &[], &[]) {
             crate::log!("coherence lobbies: lan.update({existing_id}) failed: {err:?}");
+            return Err(format!("lan.update failed: {err:?}"));
         }
     } else {
         match lan.create_lobby(lob) {
             Ok(created) => rec.lan_lobby_id = Some(created.id),
-            Err(err) => crate::log!("coherence lobbies: lan.create_lobby failed: {err:?}"),
+            Err(err) => {
+                crate::log!("coherence lobbies: lan.create_lobby failed: {err:?}");
+                return Err(format!("lan.create_lobby failed: {err:?}"));
+            }
         }
     }
+    Ok(())
 }
 
 fn lobby_from_lan(lobby: &Lobby) -> Option<LobbyRec> {
@@ -585,7 +590,7 @@ fn apply_attr_patch(existing: &mut Vec<CloudAttr>, updates: &[Json]) {
     }
 }
 
-fn create_lobby_internal(req: &Json) -> LobbyRec {
+fn create_lobby_internal(req: &Json) -> Result<LobbyRec, String> {
     let (pid, display_name) = local_identity();
     let id = uuid();
     let region = req
@@ -675,10 +680,10 @@ fn create_lobby_internal(req: &Json) -> LobbyRec {
         lan_lobby_id: None,
     };
 
-    publish_lobby_to_lan(&mut rec);
+    publish_lobby_to_lan(&mut rec)?;
     let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
     st.insert_lobby(id, rec.clone());
-    rec
+    Ok(rec)
 }
 
 fn join_lobby_internal(lobby_id: &str, req: &Json) -> (u16, String) {
@@ -734,11 +739,16 @@ fn join_lobby_internal(lobby_id: &str, req: &Json) -> (u16, String) {
             ("player", joined.to_json()),
         ])
         .to_string();
+        let prev = lobby.clone();
         lobby.players.push(joined);
         let mut snapshot = lobby.clone();
         drop(st);
         let resp = snapshot.to_json(true).to_string();
-        publish_lobby_to_lan(&mut snapshot);
+        if let Err(err) = publish_lobby_to_lan(&mut snapshot) {
+            lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                .insert_lobby(prev.id.clone(), prev);
+            return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
+        }
         ws::broadcast_push("/lobbies/player/join", &push_body);
         return (200, resp);
     }

@@ -40,7 +40,11 @@ pub(super) fn handle_game_manager(
 
     match req.command {
         CMD_GM_CREATE_GAME => {
-            handle_gm_create_game(me, local_uid, &local_name, fields, &mut w, &mut notifs);
+            if let Some(err) =
+                handle_gm_create_game(req, me, local_uid, &local_name, fields, &mut w, &mut notifs)
+            {
+                return (err, Vec::new());
+            }
         }
         CMD_GM_DESTROY_GAME => {
             if let Some(err) = handle_gm_destroy_game(req, local_uid, fields, &mut w, &mut notifs) {
@@ -67,7 +71,11 @@ pub(super) fn handle_game_manager(
                 return (err, Vec::new());
             }
         }
-        CMD_GM_SET_PLAYER_ATTRIBUTES => handle_gm_set_player_attrs(fields),
+        CMD_GM_SET_PLAYER_ATTRIBUTES => {
+            if let Some(err) = handle_gm_set_player_attrs(req, fields) {
+                return (err, Vec::new());
+            }
+        }
         CMD_GM_JOIN_GAME | CMD_GM_CREATE_OR_JOIN_GAME => {
             if let Some(err) = handle_gm_join_or_create(
                 req,
@@ -85,7 +93,17 @@ pub(super) fn handle_game_manager(
             handle_gm_remove_player(req.command, local_uid, fields, &mut notifs);
         }
         CMD_GM_START_MATCHMAKING => {
-            handle_gm_start_matchmaking(me, local_uid, &local_name, fields, &mut w, &mut notifs);
+            if let Some(err) = handle_gm_start_matchmaking(
+                req,
+                me,
+                local_uid,
+                &local_name,
+                fields,
+                &mut w,
+                &mut notifs,
+            ) {
+                return (err, Vec::new());
+            }
         }
         CMD_GM_UPDATE_MESH_CONNECTION => {
             let gid = find_field(fields, "GID")
@@ -124,14 +142,17 @@ pub(super) fn handle_game_manager(
 }
 
 fn handle_gm_create_game(
+    req: &FireFrame,
     me: PeerId,
     local_uid: i64,
     local_name: &str,
     fields: &[(TdfTag, TdfValue)],
     w: &mut TdfWriter,
     notifs: &mut Vec<FireFrame>,
-) {
-    let game = create_local_game(me, local_uid, fields);
+) -> Option<FireFrame> {
+    let Ok(game) = create_local_game(me, local_uid, fields) else {
+        return Some(FireFrame::error_reply(req, 0x0002, Vec::new()));
+    };
     let gid = game.gid;
     w.int("GID", gid);
     notifs.push(FireFrame::notify(
@@ -144,6 +165,7 @@ fn handle_gm_create_game(
         NOTIFY_GM_PLATFORM_HOST_INITIALIZED,
         build_gid_payload(gid),
     ));
+    None
 }
 
 fn handle_gm_destroy_game(
@@ -305,7 +327,7 @@ fn handle_gm_set_game_attrs(
     })
 }
 
-fn handle_gm_set_player_attrs(fields: &[(TdfTag, TdfValue)]) {
+fn handle_gm_set_player_attrs(req: &FireFrame, fields: &[(TdfTag, TdfValue)]) -> Option<FireFrame> {
     const MAX_GAME_ATTRS: usize = 64;
     let gid = find_field(fields, "GID")
         .and_then(TdfValue::as_i64)
@@ -323,8 +345,12 @@ fn handle_gm_set_player_attrs(fields: &[(TdfTag, TdfValue)]) {
                 public: true,
             })
             .collect();
-        let _ = lan.update(&lobby_id, None, &member_attrs, &[]);
+        if let Err(err) = lan.update(&lobby_id, None, &member_attrs, &[]) {
+            crate::log!("blaze: lan.update player attrs failed for game {gid}: {err:?}");
+            return Some(FireFrame::error_reply(req, 0x0002, Vec::new()));
+        }
     }
+    None
 }
 
 fn handle_gm_join_or_create(
@@ -341,7 +367,10 @@ fn handle_gm_join_or_create(
     let game = match joined {
         Some(g) => g,
         None if req.command == CMD_GM_CREATE_OR_JOIN_GAME => {
-            create_local_game(me, local_uid, fields)
+            let Ok(g) = create_local_game(me, local_uid, fields) else {
+                return Some(FireFrame::error_reply(req, 0x0002, Vec::new()));
+            };
+            g
         }
         None => {
             return Some(FireFrame::error_reply(req, 0x0002, Vec::new()));
@@ -399,19 +428,25 @@ fn handle_gm_remove_player(
 }
 
 fn handle_gm_start_matchmaking(
+    req: &FireFrame,
     me: PeerId,
     local_uid: i64,
     local_name: &str,
     fields: &[(TdfTag, TdfValue)],
     w: &mut TdfWriter,
     notifs: &mut Vec<FireFrame>,
-) {
+) -> Option<FireFrame> {
     let msid = NEXT_MM_ID.fetch_add(1, Ordering::Relaxed) as i64;
-    w.int("MSID", msid);
     let (game, mm_result) = match join_existing_lan_game(None) {
         Some(g) => (g, MM_SUCCESS_JOINED),
-        None => (create_local_game(me, local_uid, fields), MM_SUCCESS_CREATED),
+        None => {
+            let Ok(g) = create_local_game(me, local_uid, fields) else {
+                return Some(FireFrame::error_reply(req, 0x0002, Vec::new()));
+            };
+            (g, MM_SUCCESS_CREATED)
+        }
     };
+    w.int("MSID", msid);
     let gid = game.gid;
     let mut mm = TdfWriter::new();
     mm.int("FIT", 100);
@@ -440,9 +475,14 @@ fn handle_gm_start_matchmaking(
         NOTIFY_GM_PLAYER_JOIN_COMPLETED,
         build_notify_player_join_completed(gid, local_uid),
     ));
+    None
 }
 
-fn create_local_game(me: PeerId, local_uid: i64, fields: &[(TdfTag, TdfValue)]) -> LocalGame {
+fn create_local_game(
+    me: PeerId,
+    local_uid: i64,
+    fields: &[(TdfTag, TdfValue)],
+) -> Result<LocalGame, ()> {
     let name = find_field(fields, "GNAM")
         .and_then(TdfValue::as_str)
         .filter(|s| !s.is_empty())
@@ -485,6 +525,7 @@ fn create_local_game(me: PeerId, local_uid: i64, fields: &[(TdfTag, TdfValue)]) 
         let lobby = lobby_from_game(&game, me);
         if let Err(err) = lan.create_lobby(lobby) {
             crate::log!("blaze: create_lobby failed for game {gid}: {err:?}");
+            return Err(());
         }
     }
 
@@ -493,7 +534,7 @@ fn create_local_game(me: PeerId, local_uid: i64, fields: &[(TdfTag, TdfValue)]) 
     if games.contains_key(&gid) || games.len() < MAX_GAMES {
         games.insert(gid, game.clone());
     }
-    game
+    Ok(game)
 }
 
 fn lobby_from_game(game: &LocalGame, owner: PeerId) -> Lobby {

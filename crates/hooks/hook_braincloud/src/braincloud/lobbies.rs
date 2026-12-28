@@ -227,18 +227,26 @@ fn merge_remote_lobbies(st: &mut LobbiesState, remote: Vec<LobbyRecord>) {
     }
 }
 
-fn publish_lobby_to_lan(rec: &LobbyRecord) -> Option<String> {
-    let lan = crate::net::lan_if_started()?;
+fn publish_lobby_to_lan(rec: &LobbyRecord) -> Result<Option<String>, String> {
+    let Some(lan) = crate::net::lan_if_started() else {
+        return Ok(None);
+    };
     let lob = build_lan_lobby(rec);
     if let Some(ref lan_id) = rec.lan_id {
         if lan.is_owner(lan_id)
             && let Err(err) = lan.update(lan_id, Some(&lob), &[], &[])
         {
             crate::log!("braincloud lobbies: lan.update({lan_id}) failed: {err:?}");
+            return Err(format!("lan.update failed: {err:?}"));
         }
-        return Some(lan_id.clone());
+        return Ok(Some(lan_id.clone()));
     }
-    lan.create_lobby(lob).ok().map(|created| created.id)
+    lan.create_lobby(lob)
+        .map(|created| Some(created.id))
+        .map_err(|err| {
+            crate::log!("braincloud lobbies: lan.create_lobby failed: {err:?}");
+            format!("lan.create_lobby failed: {err:?}")
+        })
 }
 
 fn push_lobby_rtt(operation: &str, rec: &LobbyRecord) {
@@ -423,6 +431,7 @@ fn handle_find_or_create(data: &Json, game_id: &str, allow_create: bool) -> Json
         if let Some(lid) = found_id
             && let Some(rec) = st.lobbies.get_mut(&lid)
         {
+            let prev = rec.clone();
             if !rec
                 .members
                 .iter()
@@ -430,21 +439,28 @@ fn handle_find_or_create(data: &Json, game_id: &str, allow_create: bool) -> Json
             {
                 rec.members.push(member);
             }
-            Some(rec.clone())
+            Some((prev, rec.clone()))
         } else {
             None
         }
     };
 
-    if let Some(rec) = existing {
-        if let Some(ref lan_id) = rec.lan_id
+    if let Some((prev, rec)) = existing {
+        let lan_res = if let Some(ref lan_id) = rec.lan_id
             && let Some(lan) = crate::net::lan_if_started()
             && !lan.is_owner(lan_id)
         {
-            let lob = build_lan_lobby(&rec);
-            let _ = lan.join(&lob);
+            lan.join(&build_lan_lobby(&rec))
+                .map(|_| None)
+                .map_err(|e| format!("lan.join failed: {e:?}"))
         } else {
-            let _ = publish_lobby_to_lan(&rec);
+            publish_lobby_to_lan(&rec)
+        };
+        if let Err(err) = lan_res {
+            lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
+                .lobbies
+                .insert(rec.lobby_id.clone(), prev);
+            return err_response(500, REASON_BAD_REQUEST, &err);
         }
         push_lobby_rtt("MEMBER_JOIN", &rec);
         push_lobby_rtt("ROOM_ASSIGNED", &rec);
@@ -527,11 +543,20 @@ fn handle_create(data: &Json, game_id: &str) -> Json {
         return err_response(400, REASON_BAD_REQUEST, "lobby limit reached");
     }
 
-    if let Some(lan_id) = publish_lobby_to_lan(&rec) {
-        rec.lan_id = Some(lan_id.clone());
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
-        if let Some(stored) = st.lobbies.get_mut(&lobby_id) {
-            stored.lan_id = Some(lan_id);
+    match publish_lobby_to_lan(&rec) {
+        Ok(Some(lan_id)) => {
+            rec.lan_id = Some(lan_id.clone());
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
+            if let Some(stored) = st.lobbies.get_mut(&lobby_id) {
+                stored.lan_id = Some(lan_id);
+            }
+        }
+        Ok(None) => {}
+        Err(err) => {
+            lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
+                .lobbies
+                .remove(&lobby_id);
+            return err_response(500, REASON_BAD_REQUEST, &err);
         }
     }
 
@@ -551,12 +576,13 @@ fn handle_join(data: &Json) -> Json {
     let lobby_id = data.get_str("lobbyId").unwrap_or("");
     let member = local_member_from_data(data);
 
-    let joined = {
+    let (prev, joined) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
         merge_remote_lobbies(&mut st, remote);
         let Some(rec) = st.lobbies.get_mut(lobby_id) else {
             return err_response(404, REASON_NOT_FOUND, "lobby not found");
         };
+        let prev = rec.clone();
         if !rec
             .members
             .iter()
@@ -570,17 +596,24 @@ fn handle_join(data: &Json) -> Json {
             }
             rec.members.push(member);
         }
-        rec.clone()
+        (prev, rec.clone())
     };
 
-    if let Some(ref lan_id) = joined.lan_id
+    let lan_res = if let Some(ref lan_id) = joined.lan_id
         && let Some(lan) = crate::net::lan_if_started()
         && !lan.is_owner(lan_id)
     {
-        let lob = build_lan_lobby(&joined);
-        let _ = lan.join(&lob);
+        lan.join(&build_lan_lobby(&joined))
+            .map(|_| None)
+            .map_err(|e| format!("lan.join failed: {e:?}"))
     } else {
-        let _ = publish_lobby_to_lan(&joined);
+        publish_lobby_to_lan(&joined)
+    };
+    if let Err(err) = lan_res {
+        lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
+            .lobbies
+            .insert(joined.lobby_id.clone(), prev);
+        return err_response(500, REASON_BAD_REQUEST, &err);
     }
     push_lobby_rtt("MEMBER_JOIN", &joined);
     push_lobby_rtt("ROOM_ASSIGNED", &joined);
@@ -683,11 +716,12 @@ fn handle_update_ready(data: &Json) -> Json {
     let is_ready = data.get("isReady").as_bool().unwrap_or(true);
     let self_pid = local_profile_id();
 
-    let updated = {
+    let (prev, updated) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
         let Some(rec) = st.lobbies.get_mut(lobby_id) else {
             return err_response(404, REASON_NOT_FOUND, "lobby not found");
         };
+        let prev = rec.clone();
         let Some(m) = rec.members.iter_mut().find(|m| m.profile_id == self_pid) else {
             return err_response(403, REASON_BAD_REQUEST, "not a member of this lobby");
         };
@@ -695,10 +729,14 @@ fn handle_update_ready(data: &Json) -> Json {
         if !matches!(data.get("extraJson"), Json::Null) {
             m.extra = data.get("extraJson").clone();
         }
-        rec.clone()
+        (prev, rec.clone())
     };
-
-    let _ = publish_lobby_to_lan(&updated);
+    if let Err(err) = publish_lobby_to_lan(&updated) {
+        lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
+            .lobbies
+            .insert(updated.lobby_id.clone(), prev);
+        return err_response(500, REASON_BAD_REQUEST, &err);
+    }
     push_lobby_rtt("MEMBER_UPDATE", &updated);
     if updated.members.iter().all(|m| m.is_ready) {
         push_lobby_rtt("ROOM_READY", &updated);
@@ -709,7 +747,7 @@ fn handle_update_ready(data: &Json) -> Json {
 fn handle_update_settings(data: &Json) -> Json {
     let lobby_id = data.get_str("lobbyId").unwrap_or("");
     let self_pid = local_profile_id();
-    let updated = {
+    let (prev, updated) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
         let Some(rec) = st.lobbies.get_mut(lobby_id) else {
             return err_response(404, REASON_NOT_FOUND, "lobby not found");
@@ -721,10 +759,16 @@ fn handle_update_settings(data: &Json) -> Json {
                 "only lobby owner can update settings",
             );
         }
+        let prev = rec.clone();
         rec.settings = data.get("settings").clone();
-        rec.clone()
+        (prev, rec.clone())
     };
-    let _ = publish_lobby_to_lan(&updated);
+    if let Err(err) = publish_lobby_to_lan(&updated) {
+        lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
+            .lobbies
+            .insert(updated.lobby_id.clone(), prev);
+        return err_response(500, REASON_BAD_REQUEST, &err);
+    }
     push_lobby_rtt("SETTINGS_UPDATE", &updated);
     ok_response(Json::obj(vec![]))
 }
@@ -733,19 +777,24 @@ fn handle_switch_team(data: &Json) -> Json {
     let lobby_id = data.get_str("lobbyId").unwrap_or("");
     let to_team = truncate_utf8(data.get_str("toTeamCode").unwrap_or("all"), 64).to_string();
     let self_pid = local_profile_id();
-
-    let updated = {
+    let (prev, updated) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
         let Some(rec) = st.lobbies.get_mut(lobby_id) else {
             return err_response(404, REASON_NOT_FOUND, "lobby not found");
         };
+        let prev = rec.clone();
         let Some(m) = rec.members.iter_mut().find(|m| m.profile_id == self_pid) else {
             return err_response(403, REASON_BAD_REQUEST, "not a member of this lobby");
         };
         m.team = to_team;
-        rec.clone()
+        (prev, rec.clone())
     };
-    let _ = publish_lobby_to_lan(&updated);
+    if let Err(err) = publish_lobby_to_lan(&updated) {
+        lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
+            .lobbies
+            .insert(updated.lobby_id.clone(), prev);
+        return err_response(500, REASON_BAD_REQUEST, &err);
+    }
     push_lobby_rtt("MEMBER_UPDATE", &updated);
     ok_response(Json::obj(vec![]))
 }
