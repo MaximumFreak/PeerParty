@@ -632,6 +632,26 @@ pub(super) fn push_audio_frame_inner(frame: *mut IrisAudioFrame) -> c_int {
     if !crate::sys::read::readable(f.buffer as usize, byte_len) {
         return -2;
     }
+    enum Rooms {
+        None,
+        One(String),
+        Many(Vec<String>),
+    }
+    let rooms = {
+        let st = crate::sys::lock(&STATE);
+        match st.channels.len() {
+            0 => Rooms::None,
+            1 => st
+                .channels
+                .values()
+                .next()
+                .map_or(Rooms::None, |c| Rooms::One(c.room_name.clone())),
+            _ => Rooms::Many(st.channels.values().map(|c| c.room_name.clone()).collect()),
+        }
+    };
+    if matches!(rooms, Rooms::None) {
+        return 0;
+    }
     let mut samples = vec![0i16; sample_count];
     // SAFETY: `f.buffer` was verified readable for `byte_len` bytes; copying as
     // raw bytes avoids UB if `f.buffer` is not 2-byte aligned.
@@ -642,21 +662,46 @@ pub(super) fn push_audio_frame_inner(frame: *mut IrisAudioFrame) -> c_int {
             byte_len,
         );
     }
-    let rooms: Vec<String> = {
-        let st = crate::sys::lock(&STATE);
-        st.channels.values().map(|c| c.room_name.clone()).collect()
-    };
     let voice_frame = Frame {
         rate: f.samples_per_sec as u32,
         channels: f.channels as u32,
         samples,
     };
-    for room in rooms {
-        if let Some(lan) = crate::net::lan() {
-            voice::send_audio(lan, &room, &voice_frame);
+    match rooms {
+        Rooms::None => {}
+        Rooms::One(room) => {
+            if let Some(lan) = crate::net::lan() {
+                voice::send_audio(lan, &room, &voice_frame);
+            }
+        }
+        Rooms::Many(rooms) => {
+            for room in rooms {
+                if let Some(lan) = crate::net::lan() {
+                    voice::send_audio(lan, &room, &voice_frame);
+                }
+            }
         }
     }
     0
+}
+
+pub(super) fn drain_pull_ring(
+    ring: &mut std::collections::VecDeque<i16>,
+    out: &mut [i16],
+) -> usize {
+    let avail = ring.len().min(out.len());
+    if avail > 0 {
+        let (s1, s2) = ring.as_slices();
+        let n1 = s1.len().min(avail);
+        out[..n1].copy_from_slice(&s1[..n1]);
+        let n2 = avail - n1;
+        if n2 > 0 {
+            out[n1..avail].copy_from_slice(&s2[..n2]);
+        }
+        ring.drain(..avail);
+    }
+    out[avail..].fill(0);
+    avail
 }
 
 pub(super) fn pull_audio_frame_inner(frame: *mut IrisAudioFrame) -> c_int {
@@ -686,17 +731,24 @@ pub(super) fn pull_audio_frame_inner(frame: *mut IrisAudioFrame) -> c_int {
     if !crate::sys::win::writable(f.buffer as usize, byte_len) {
         return -2;
     }
-    let mut out = vec![0i16; sample_count];
-    {
-        let mut st = crate::sys::lock(&STATE);
-        for slot in out.iter_mut() {
-            *slot = st.pull_ring.pop_front().unwrap_or(0);
-        }
+    let mut st = crate::sys::lock(&STATE);
+    let super::state::AgoraState {
+        pull_ring,
+        pull_scratch,
+        ..
+    } = &mut *st;
+    if pull_scratch.len() < sample_count {
+        pull_scratch.resize(sample_count, 0);
     }
+    drain_pull_ring(pull_ring, &mut pull_scratch[..sample_count]);
     // SAFETY: `f.buffer` was verified writable for `byte_len` bytes; copying as
     // raw bytes avoids UB if `f.buffer` is not 2-byte aligned.
     unsafe {
-        std::ptr::copy_nonoverlapping(out.as_ptr() as *const u8, f.buffer as *mut u8, byte_len);
+        std::ptr::copy_nonoverlapping(
+            pull_scratch.as_ptr() as *const u8,
+            f.buffer as *mut u8,
+            byte_len,
+        );
     }
     0
 }
