@@ -262,6 +262,17 @@ pub fn create(world: &World, id: &str, body: &Json) -> Reply {
     Reply::ok(visible(instance))
 }
 
+fn take_obj(pairs: &mut [(String, Json)], key: &str) -> Vec<(String, Json)> {
+    pairs
+        .iter_mut()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| match std::mem::replace(v, Json::Null) {
+            Json::Obj(p) => Some(p),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 /// The instance `old` with a PATCH `body` merged in: status, version and match id, and the
 /// join parameters (connection strings replaced, custom data merged by key). `locals` are
 /// the host's own addresses: each connection string given is marked as the host's own, or
@@ -275,12 +286,7 @@ pub fn patched(old: Vec<(String, Json)>, body: &Json, locals: &[Ipv4Addr]) -> Js
     }
     if let Json::Obj(_) = body.get("join_params") {
         let given = body.get("join_params");
-        let before = pairs
-            .iter()
-            .find(|(k, _)| k == "join_params")
-            .map(|(_, v)| v.clone())
-            .unwrap_or(Json::Null);
-        let mut params: Vec<(String, Json)> = before.as_obj().to_vec();
+        let mut params = take_obj(&mut pairs, "join_params");
         let mut own: Vec<String> = pairs
             .iter()
             .find(|(k, _)| k == MARK)
@@ -301,7 +307,7 @@ pub fn patched(old: Vec<(String, Json)>, body: &Json, locals: &[Ipv4Addr]) -> Js
             }
         }
         if let Json::Obj(custom) = given.get("custom_data") {
-            let mut merged: Vec<(String, Json)> = before.get("custom_data").as_obj().to_vec();
+            let mut merged = take_obj(&mut params, "custom_data");
             for (k, v) in custom {
                 put(&mut merged, k, v.clone());
             }
@@ -399,15 +405,14 @@ pub fn health(world: &World, id: &str, body: &Json) -> Reply {
     let Some(Json::Obj(mut pairs)) = Session::from_lobby(&l).instance else {
         return instance_not_found();
     };
-    let ours = pairs
-        .iter()
-        .find(|(k, _)| k == "instance_id")
-        .and_then(|(_, v)| v.as_str())
-        .map(str::to_string);
-    if let Some(given) = body.get("instance_id").as_str()
-        && ours.as_deref() != Some(given)
-    {
-        return instance_not_found();
+    if let Some(given) = body.get("instance_id").as_str() {
+        let ours = pairs
+            .iter()
+            .find(|(k, _)| k == "instance_id")
+            .and_then(|(_, v)| v.as_str());
+        if ours != Some(given) {
+            return instance_not_found();
+        }
     }
     let Some(health) = text_field(body.get("instance_health")).filter(|h| !h.is_empty()) else {
         return Reply::err(400, "invalid_request", "instance_health is missing.", true);
@@ -447,10 +452,11 @@ fn address_in(conn: &str) -> Option<(std::ops::Range<usize>, Ipv4Addr)> {
     let rest = &conn[start..];
     let colon = rest.find(':')?;
     let ip = rest[..colon].parse::<Ipv4Addr>().ok()?;
-    let port: String = rest[colon + 1..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
+    let port_end = rest[colon + 1..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    let port = &rest[colon + 1..colon + 1 + port_end];
     if port.is_empty() || port.len() > 5 || port.parse::<u32>().is_ok_and(|p| p > 65535) {
         return None;
     }

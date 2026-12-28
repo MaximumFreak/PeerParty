@@ -669,12 +669,12 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
                 launch_lobby_match(rec, &mode);
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
                 let doc = if let Some(cur) = st.lobbies.get_mut(&lobby_id) {
-                    cur.match_id = rec.match_id.clone();
-                    cur.match_key = rec.match_key.clone();
-                    cur.server_host = rec.server_host.clone();
+                    cur.match_id = rec.match_id.take();
+                    cur.match_key = rec.match_key.take();
+                    cur.server_host = rec.server_host.take();
                     cur.server_port = rec.server_port;
                     if rec.lan_lobby_id.is_some() {
-                        cur.lan_lobby_id = rec.lan_lobby_id.clone();
+                        cur.lan_lobby_id = rec.lan_lobby_id.take();
                     }
                     cur.to_document()
                 } else {
