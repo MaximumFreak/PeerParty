@@ -1,6 +1,7 @@
 //! AccelByte Session v1 (Game Sessions & Parties), Match2 v1 (Matchmaking Tickets),
 //! and Friends/Presence/Notification REST handlers backed by PeerParty's LAN core.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use peerparty_core::{Attr, JoinResult, Lobby, Member, Permission, Query, Value};
@@ -50,8 +51,11 @@ fn joinability_from_permission(p: Permission) -> &'static str {
     }
 }
 
-fn lobby_attr_str(lobby: &Lobby, key: &str) -> String {
-    lobby.attr(key).map(|a| a.value.text()).unwrap_or_default()
+fn lobby_attr_str<'a>(lobby: &'a Lobby, key: &str) -> Option<Cow<'a, str>> {
+    lobby.attr(key).map(|a| match &a.value {
+        Value::Str(s) => Cow::Borrowed(s.as_str()),
+        other => Cow::Owned(other.text()),
+    })
 }
 
 fn set_lobby_attr(lobby: &mut Lobby, key: &str, val: String, public: bool) {
@@ -87,14 +91,10 @@ fn members_json(lobby: &Lobby, now: &str) -> Vec<Json> {
 
 fn configuration_json(lobby: &Lobby, kind: &str) -> Json {
     let name = lobby_attr_str(lobby, "config_name");
-    let cfg_name = if name.is_empty() {
-        if kind == "PARTY" {
-            "default-party"
-        } else {
-            "default-session"
-        }
-    } else {
-        name.as_str()
+    let cfg_name = match name.as_deref() {
+        Some(s) if !s.is_empty() => s,
+        _ if kind == "PARTY" => "default-party",
+        _ => "default-session",
     };
     let joinability = joinability_from_permission(lobby.permission);
     Json::obj(vec![
@@ -119,9 +119,15 @@ pub fn lobby_to_game_session_json(ns: &str, lobby: &Lobby) -> Json {
     let leader = peer_user_id(lobby.owner);
     let code = lobby_attr_str(lobby, "code");
     let match_pool = lobby_attr_str(lobby, "match_pool");
-    let version = lobby_attr_str(lobby, "version").parse::<i64>().unwrap_or(1);
+    let version = lobby_attr_str(lobby, "version")
+        .as_deref()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(1);
     let attrs_raw = lobby_attr_str(lobby, "attributes_json");
-    let attributes = Json::parse(&attrs_raw).unwrap_or_else(|| Json::obj(vec![]));
+    let attributes = attrs_raw
+        .as_deref()
+        .and_then(Json::parse)
+        .unwrap_or_else(|| Json::obj(vec![]));
     let is_full = lobby.members.len() as u32 >= lobby.max_members;
 
     let ds_info = Json::obj(vec![
@@ -140,9 +146,9 @@ pub fn lobby_to_game_session_json(ns: &str, lobby: &Lobby) -> Json {
         ("leaderID", Json::str(&leader)),
         ("isActive", Json::Bool(true)),
         ("isFull", Json::Bool(is_full)),
-        ("code", Json::str(&code)),
+        ("code", Json::str(code.as_deref().unwrap_or(""))),
         ("version", Json::int(version)),
-        ("matchPool", Json::str(&match_pool)),
+        ("matchPool", Json::str(match_pool.as_deref().unwrap_or(""))),
         ("backfillTicketID", Json::str("")),
         ("attributes", attributes),
         ("configuration", configuration_json(lobby, "GAME")),
@@ -158,9 +164,15 @@ pub fn lobby_to_party_json(ns: &str, lobby: &Lobby) -> Json {
     let now = now_iso();
     let leader = peer_user_id(lobby.owner);
     let code = lobby_attr_str(lobby, "code");
-    let version = lobby_attr_str(lobby, "version").parse::<i64>().unwrap_or(1);
+    let version = lobby_attr_str(lobby, "version")
+        .as_deref()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(1);
     let attrs_raw = lobby_attr_str(lobby, "attributes_json");
-    let attributes = Json::parse(&attrs_raw).unwrap_or_else(|| Json::obj(vec![]));
+    let attributes = attrs_raw
+        .as_deref()
+        .and_then(Json::parse)
+        .unwrap_or_else(|| Json::obj(vec![]));
     let is_full = lobby.members.len() as u32 >= lobby.max_members;
 
     Json::obj(vec![
@@ -172,7 +184,7 @@ pub fn lobby_to_party_json(ns: &str, lobby: &Lobby) -> Json {
         ("leaderID", Json::str(&leader)),
         ("isActive", Json::Bool(true)),
         ("isFull", Json::Bool(is_full)),
-        ("code", Json::str(&code)),
+        ("code", Json::str(code.as_deref().unwrap_or(""))),
         ("version", Json::int(version)),
         ("attributes", attributes),
         ("configuration", configuration_json(lobby, "PARTY")),
@@ -333,7 +345,8 @@ fn update_lan_session(
         let new_attrs = json.get("attributes");
         if !new_attrs.is_null() {
             let merged = if patch_merge {
-                merge_json_objects(&lobby_attr_str(&lobby, "attributes_json"), new_attrs)
+                let existing = lobby_attr_str(&lobby, "attributes_json");
+                merge_json_objects(existing.as_deref().unwrap_or(""), new_attrs)
             } else {
                 new_attrs.to_string()
             };
@@ -341,7 +354,8 @@ fn update_lan_session(
         }
     }
     let next_ver = lobby_attr_str(&lobby, "version")
-        .parse::<i64>()
+        .as_deref()
+        .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(1)
         + 1;
     set_lobby_attr(&mut lobby, "version", next_ver.to_string(), true);
@@ -512,7 +526,7 @@ fn join_by_code(ns: &str, lan_ns: &str, is_party: bool, req: &Request) -> (u16, 
     let found = search_lan_sync(lan_ns);
     let target = found
         .into_iter()
-        .find(|l| lobby_attr_str(l, "code").eq_ignore_ascii_case(&code));
+        .find(|l| lobby_attr_str(l, "code").is_some_and(|c| c.eq_ignore_ascii_case(&code)));
     match target.and_then(|l| join_lan_sync(lan_ns, &l.id)) {
         Some(lobby) => (200, session_resp_json(ns, &lobby, is_party)),
         None => json_error(404, 20041, "join code not found"),
