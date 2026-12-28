@@ -65,21 +65,22 @@ impl ShellUi {
             &view.session.copies,
             active_copy,
         );
-        let local_servers: Vec<&peerparty_rt::game_state::Peer> = game
-            .peers
-            .iter()
-            .filter(|p| p.server && (p.this_pc || p.via.is_empty() || p.via == "lan"))
-            .collect();
-        let online_players: Vec<&peerparty_rt::game_state::Peer> = game
-            .peers
-            .iter()
-            .filter(|p| !p.this_pc && !p.server && (p.via == "room" || p.public()))
-            .collect();
-        let online_servers: Vec<&peerparty_rt::game_state::Peer> = game
-            .peers
-            .iter()
-            .filter(|p| p.server && !p.this_pc && (p.via == "room" || p.public()))
-            .collect();
+        let mut local_servers: Vec<&peerparty_rt::game_state::Peer> = Vec::new();
+        let mut online_players: Vec<&peerparty_rt::game_state::Peer> = Vec::new();
+        let mut online_servers: Vec<&peerparty_rt::game_state::Peer> = Vec::new();
+        for p in &game.peers {
+            let is_online = !p.this_pc && (p.via == "room" || p.public());
+            if p.server {
+                if p.this_pc || p.via.is_empty() || p.via == "lan" {
+                    local_servers.push(p);
+                }
+                if is_online {
+                    online_servers.push(p);
+                }
+            } else if is_online {
+                online_players.push(p);
+            }
+        }
 
         // 4a. Local Players (Command Centre: unified P1..PN + any extra this-PC / LAN players; hidden if empty).
         self.draw_local_players_section(
@@ -267,7 +268,8 @@ impl ShellUi {
                                 max = l.max.max(l.members.len() as u32)
                             );
                             if let Some(kind) = peerparty_rt::game_state::lobby_kind(&l.kind) {
-                                s.push_str(&format!(" · {kind}"));
+                                s.push_str(" · ");
+                                s.push_str(kind);
                             }
                             s
                         } else if let Some(l) =
@@ -390,15 +392,16 @@ impl ShellUi {
                 ui.add_space(8.0);
             }
 
-            if let Some((ci, id, name, at)) = self.players_tab.blocked_undo.clone() {
+            if let Some((ci, _, name, at)) = self.players_tab.blocked_undo.as_ref() {
                 if at.elapsed() < Duration::from_secs(30) {
+                    let ci = *ci;
+                    let mut undo = false;
                     ui.push_id("players-blocked-undo", |ui| {
-                        let mut undo = false;
                         draw_warn_card(
                             ui,
                             Icon::Shield,
                             WARN,
-                            &t!("overlay.blocked_now", name = name),
+                            &t!("overlay.blocked_now", name = name.as_str()),
                             t!("overlay.blocked_now_detail"),
                             |ui| {
                                 if shell_chrome::pill_button(ui, t!("overlay.undo"), true) {
@@ -406,15 +409,14 @@ impl ShellUi {
                                 }
                             },
                         );
-                        if undo {
-                            actions.push(ShellAction::UnblockPeer {
-                                copy_idx: ci,
-                                peer_id: id,
-                            });
-                            self.players_tab.blocked_undo = None;
-                            self.show_toast(t!("shell.peer_unblocked", name = name), GOOD);
-                        }
                     });
+                    if undo && let Some((_, id, name, _)) = self.players_tab.blocked_undo.take() {
+                        actions.push(ShellAction::UnblockPeer {
+                            copy_idx: ci,
+                            peer_id: id,
+                        });
+                        self.show_toast(t!("shell.peer_unblocked", name = name), GOOD);
+                    }
                     ui.add_space(8.0);
                 } else {
                     self.players_tab.blocked_undo = None;
@@ -839,7 +841,7 @@ pub(super) fn partition_local_peers<'a>(
     Vec<Option<&'a peerparty_rt::game_state::Peer>>,
     Vec<&'a peerparty_rt::game_state::Peer>,
 ) {
-    let mut matched_peer_ids: Vec<String> = Vec::new();
+    let mut matched_peer_ids: Vec<&'a str> = Vec::new();
     let mut player_peers: Vec<Option<&'a peerparty_rt::game_state::Peer>> =
         Vec::with_capacity(players.len());
     for pl in players {
@@ -850,7 +852,7 @@ pub(super) fn partition_local_peers<'a>(
         let cs = copies.get(pl.index);
         let found = game.peers.iter().find(|p| {
             !p.server
-                && !matched_peer_ids.contains(&p.id)
+                && !matched_peer_ids.contains(&p.id.as_str())
                 && (cs.is_some_and(|c| !c.me_id.is_empty() && p.id == c.me_id)
                     || (p.this_pc
                         && (cs.is_some_and(|c| !c.me_ip.is_empty() && p.ip == c.me_ip)
@@ -858,7 +860,7 @@ pub(super) fn partition_local_peers<'a>(
                             || p.name == pl.name)))
         });
         if let Some(p) = found {
-            matched_peer_ids.push(p.id.clone());
+            matched_peer_ids.push(p.id.as_str());
         }
         player_peers.push(found);
     }
@@ -867,7 +869,7 @@ pub(super) fn partition_local_peers<'a>(
         .iter()
         .filter(|p| {
             !p.server
-                && !matched_peer_ids.contains(&p.id)
+                && !matched_peer_ids.contains(&p.id.as_str())
                 && (p.this_pc || p.via.is_empty() || p.via == "lan")
         })
         .collect();

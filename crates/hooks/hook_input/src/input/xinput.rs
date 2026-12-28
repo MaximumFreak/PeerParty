@@ -546,12 +546,19 @@ fn get_state_virtual_real(i: usize, pad: u32, k: u32, out: *mut u8, snap: &Input
             GLOBALS.xinput.real_pkt[port].store(raw_pkt, Ordering::Relaxed);
             GLOBALS.xinput.last_pkt[port].store(pkt, Ordering::Relaxed);
             if (port != 0 || SEAT.opening.load(Ordering::Relaxed) == 0)
-                && should_latch_shm_fallback(
-                    real_active,
-                    virtual_pad_active(&vp, is_ex),
-                    since_start_ms(),
-                    &GLOBALS.xinput.dead_since_ms[port],
-                )
+                && if !real_active && virtual_pad_active(&vp, is_ex) {
+                    should_latch_shm_fallback(
+                        real_active,
+                        true,
+                        since_start_ms(),
+                        &GLOBALS.xinput.dead_since_ms[port],
+                    )
+                } else {
+                    if GLOBALS.xinput.dead_since_ms[port].load(Ordering::Relaxed) != 0 {
+                        GLOBALS.xinput.dead_since_ms[port].store(0, Ordering::Relaxed);
+                    }
+                    false
+                }
             {
                 let off = raw_pkt.wrapping_add(1).wrapping_sub(vp.packet_number);
                 GLOBALS.xinput.shm_pkt_offset[port].store(off, Ordering::Relaxed);

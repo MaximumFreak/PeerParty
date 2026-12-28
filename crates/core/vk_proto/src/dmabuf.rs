@@ -294,9 +294,28 @@ impl DmabufMsg {
         }
     }
 
+    fn encoded_len(&self) -> usize {
+        let payload = match self {
+            DmabufMsg::Hello(_) => 8,
+            DmabufMsg::Surface(_) => 67,
+            DmabufMsg::Frame(_) => 10,
+            DmabufMsg::Release(_) => 5,
+            DmabufMsg::HostCaps(c) => {
+                let mut len = 16 + 16 + 1 + 1;
+                for f in c.formats.iter().take(MAX_HOST_FORMATS) {
+                    len += 4 + 2 + f.modifiers.len().min(MAX_MODIFIERS_PER_FORMAT) * 8;
+                }
+                len
+            }
+            DmabufMsg::SurfaceReject(_) => 5,
+            DmabufMsg::PaceRing => 0,
+        };
+        HEADER_LEN + payload
+    }
+
     /// Encodes this message into its fixed little-endian binary wire representation.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER_LEN + 67);
+        let mut out = Vec::with_capacity(self.encoded_len());
         self.encode_into(&mut out);
         out
     }

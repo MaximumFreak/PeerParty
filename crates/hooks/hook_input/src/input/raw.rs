@@ -116,6 +116,7 @@ pub(super) unsafe fn call_real_raw_device_info_w(
 
 /// Picks the best `&IG_` Raw Input anchor handle for Standby mode, preferring the lowest
 /// `&IG_NN` index (`&IG_00` first so engines map it to XInput slot 0).
+#[cfg(test)]
 pub(super) fn pick_standby_ig_anchor(candidates: &[(isize, Option<u8>)]) -> Option<isize> {
     candidates
         .iter()
@@ -247,7 +248,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: Forwards caller arguments when querying device count fails.
                 return unsafe { real.call(list, count, size) };
             }
-            all = vec![RawDevice { handle: 0, kind: 0 }; n as usize + 4];
+            all.resize(n as usize + 4, RawDevice { handle: 0, kind: 0 });
             let mut room = all.len() as u32;
             // SAFETY: `all` has capacity `room` `RawDevice` entries.
             let got = unsafe { real.call(all.as_mut_ptr(), &mut room, size) };
@@ -263,47 +264,50 @@ crate::sys::ffi::ffi_fn! {
             return unsafe { real.call(list, count, size) };
         }
         let standby_anchor = if device::needs_carrier_anchor(&snap) {
-            let ig_candidates: Vec<(isize, Option<u8>)> = all
-                .iter()
-                .filter(|d| d.kind == RIM_TYPEHID)
-                .filter_map(|d| {
-                    let h = device::of_raw(d.handle)?;
-                    if !h.controller {
-                        return None;
-                    }
-                    let ig = device::raw_ig_index(d.handle)?;
-                    Some((d.handle, ig))
-                })
-                .collect();
-            let wine_fallback = if ig_candidates.is_empty() && crate::sys::wine::is_wine() {
-                all.iter()
-                    .filter(|d| d.kind == RIM_TYPEHID)
-                    .find(|d| device::of_raw(d.handle).is_some_and(|h| h.controller))
-                    .map(|d| d.handle)
-            } else {
-                None
-            };
+            let is_wine = crate::sys::wine::is_wine();
             let latched = device::standby_anchor();
-            let chosen = latched
-                .and_then(|a| {
-                    all.iter()
-                        .filter(|d| d.kind == RIM_TYPEHID)
-                        .find_map(|d| {
-                            let h = device::of_raw(d.handle)?;
-                            if !h.controller {
-                                return None;
-                            }
-                            if !crate::sys::wine::is_wine() && device::raw_ig_index(d.handle).is_none() {
-                                return None;
-                            }
-                            ((a.inst != 0 && h.inst == a.inst) || (a.key != 0 && h.key == a.key)).then_some(d.handle)
-                        })
-                })
-                .or_else(|| pick_standby_ig_anchor(&ig_candidates))
-                .or(wine_fallback)
-                .unwrap_or(0);
-            GLOBALS.raw_counters.standby_raw_handle.store(chosen, Ordering::Relaxed);
-            if let Some(h) = (chosen != 0).then(|| device::of_raw(chosen)).flatten() {
+            let mut latched_match = None;
+            let mut best_ig: Option<(isize, Option<u8>, device::Hid)> = None;
+            let mut wine_first: Option<(isize, device::Hid)> = None;
+            for d in all.iter().filter(|d| d.kind == RIM_TYPEHID) {
+                let (Some(h), ig) = device::of_raw_with_ig(d.handle) else {
+                    continue;
+                };
+                if !h.controller {
+                    continue;
+                }
+                if let Some(a) = latched
+                    && latched_match.is_none()
+                    && (is_wine || ig.is_some())
+                    && ((a.inst != 0 && h.inst == a.inst) || (a.key != 0 && h.key == a.key))
+                {
+                    latched_match = Some((d.handle, h));
+                }
+                if let Some(ig_idx) = ig {
+                    let take = match &best_ig {
+                        None => true,
+                        Some((_, cur_ig, _)) => match (cur_ig, ig_idx) {
+                            (Some(c), Some(n)) => n < *c,
+                            (None, Some(_)) => true,
+                            _ => false,
+                        },
+                    };
+                    if take {
+                        best_ig = Some((d.handle, ig_idx, h));
+                    }
+                } else if is_wine && wine_first.is_none() {
+                    wine_first = Some((d.handle, h));
+                }
+            }
+            let picked = latched_match
+                .or_else(|| best_ig.map(|(handle, _, h)| (handle, h)))
+                .or(wine_first);
+            let chosen = picked.as_ref().map_or(0, |(handle, _)| *handle);
+            GLOBALS
+                .raw_counters
+                .standby_raw_handle
+                .store(chosen, Ordering::Relaxed);
+            if let Some((_, h)) = picked {
                 let _ = device::latch_standby_anchor(h);
             }
             if chosen != 0 {

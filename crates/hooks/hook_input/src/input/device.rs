@@ -763,7 +763,7 @@ pub(super) fn record_path(path: Vec<u16>, d: Option<Hid>) {
     paths.push_back((path, d, None));
 }
 
-fn of_raw_with_ig(dev: isize) -> (Option<Hid>, Option<Option<u8>>) {
+pub(super) fn of_raw_with_ig(dev: isize) -> (Option<Hid>, Option<Option<u8>>) {
     if let Some(&(_, d, ig)) = super::lock_state(&STATE.raw, "device::raw")
         .iter()
         .find(|(r, _, _)| *r == dev)
@@ -798,12 +798,6 @@ fn of_raw_with_ig(dev: isize) -> (Option<Hid>, Option<Option<u8>>) {
 /// (not remembered, so the outer lookup decides).
 pub(super) fn of_raw(dev: isize) -> Option<Hid> {
     of_raw_with_ig(dev).0
-}
-
-/// Whether Raw Input device `dev` is an `&IG_` XInput HID interface, returning its
-/// optional `&IG_NN` index (`Some(Some(0))` for `&IG_00`).
-pub(super) fn raw_ig_index(dev: isize) -> Option<Option<u8>> {
-    of_raw_with_ig(dev).1
 }
 
 /// Cached Raw Input `hDevice` handle matching `hid_key`, if seen by `of_raw` (prefers
