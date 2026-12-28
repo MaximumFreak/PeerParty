@@ -283,6 +283,7 @@ struct State {
     swap: usize,
     epoch: u64,
     resize_gen: u64,
+    in_present: u32,
     window: usize,
     kind: Kind,
     /// Made the first time the overlay is drawn.
@@ -551,6 +552,7 @@ fn state_for<'a>(
                 swap,
                 epoch,
                 resize_gen: 0,
+                in_present: 0,
                 window,
                 kind,
                 drawer: None,
@@ -577,6 +579,7 @@ fn state_for<'a>(
                     swap,
                     epoch,
                     resize_gen: 0,
+                    in_present: 0,
                     window,
                     kind,
                     drawer: None,
@@ -701,7 +704,7 @@ fn on_present(swap: usize, lower: bool) {
     let hdr10 = space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
     let mut need_d3d12_install = false;
     let mut register_notifier = None;
-    let (epoch, kind, resize_gen, mut my_drawer, mut my_cap11, mut my_cap12) = {
+    let (kind, mut restore) = {
         let mut evicted = Vec::new();
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
         let s = state_for(
@@ -711,20 +714,23 @@ fn on_present(swap: usize, lower: bool) {
             &mut evicted,
             &mut register_notifier,
         );
-        let out = (
+        s.in_present = s.in_present.saturating_add(1);
+        let guard = dxgi_tables::PresentRestoreGuard::new(
+            &STATE,
+            swap,
             s.epoch,
-            s.kind,
             s.resize_gen,
             s.drawer.take(),
             std::mem::take(&mut s.capture11),
             std::mem::take(&mut s.capture12),
         );
+        let kind = s.kind;
         drop(st);
         if !evicted.is_empty() {
             capture::clear_surface_for(&collect_generations(&evicted));
             drop(evicted);
         }
-        out
+        (kind, guard)
     };
     match kind {
         Kind::D3d11(dev) => {
@@ -733,7 +739,7 @@ fn on_present(swap: usize, lower: bool) {
             if let Some(tex) = swap_ref.get_buffer_d3d11(0) {
                 if let Some(f) = f
                     && let Some(Drawer::D3d11(r)) =
-                        drawer(kind, swap, &mut my_drawer, &mut need_d3d12_install)
+                        drawer(kind, swap, &mut restore.drawer, &mut need_d3d12_install)
                     && let Some(rtv) = r.rtv_for_tex(&tex)
                 {
                     r.hdr10 = hdr10;
@@ -742,7 +748,7 @@ fn on_present(swap: usize, lower: bool) {
                 }
                 // After the overlay: the session shows the frame as the window would.
                 if cap {
-                    my_cap11.capture(dev, tex.as_raw(), space);
+                    restore.cap11.capture(dev, tex.as_raw(), space);
                 }
             }
         }
@@ -751,7 +757,7 @@ fn on_present(swap: usize, lower: bool) {
             super::report_viewport(desc.width, desc.height, desc.window, "d3d12");
             if let Some(f) = f
                 && let Some(Drawer::D3d12(r)) =
-                    drawer(kind, swap, &mut my_drawer, &mut need_d3d12_install)
+                    drawer(kind, swap, &mut restore.drawer, &mut need_d3d12_install)
                 && r.draw(swap, desc.width, desc.height, &f, hdr10)
             {
                 super::drew("Direct3D 12");
@@ -762,7 +768,7 @@ fn on_present(swap: usize, lower: bool) {
                 ));
             } else if cap {
                 match d3d12::swap_queue(swap).or_else(|| d3d12::queue_of(dev)) {
-                    Some(queue) => my_cap12.capture(dev, queue.raw(), swap, space),
+                    Some(queue) => restore.cap12.capture(dev, queue.raw(), swap, space),
                     None => {
                         need_d3d12_install = true;
                         crate::log_throttled!(1, |_| log!(
@@ -776,9 +782,7 @@ fn on_present(swap: usize, lower: bool) {
             super::report_viewport(desc.width, desc.height, desc.window, "dxgi");
         }
     }
-    dxgi_tables::restore_present_state(
-        &STATE, swap, epoch, resize_gen, my_drawer, my_cap11, my_cap12,
-    );
+    drop(restore);
     if let Some(epoch) = register_notifier {
         register_swap_destruction_notifier(&swap_ref, epoch);
     }
@@ -795,13 +799,7 @@ fn before_resize(swap: usize, w: u32, h: u32) {
     crate::log_throttled!(3, |n| log!(
         "video: the game resizes its swap chain's buffers to {w}x{h} (0: its window's size) (call {n})"
     ));
-    let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
-    if let Some(s) = st.peek_mut(swap) {
-        s.resize_gen = s.resize_gen.wrapping_add(1);
-        if let Some(Drawer::D3d12(r)) = &mut s.drawer {
-            r.release_buffers();
-        }
-    }
+    dxgi_tables::prepare_resize(&STATE, swap);
 }
 
 /// Records the outcome of a `ResizeBuffers` / `ResizeBuffers1` call only once DXGI accepts
