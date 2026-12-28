@@ -25,7 +25,40 @@ fn current_tid() -> u32 {
         // SAFETY: `GetCurrentThreadId` has no preconditions and cannot fail.
         unsafe { GetCurrentThreadId() }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(
+        target_os = "linux",
+        not(miri),
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86")
+    ))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        const SYS_GETTID: core::ffi::c_long = 186;
+        #[cfg(target_arch = "aarch64")]
+        const SYS_GETTID: core::ffi::c_long = 178;
+        #[cfg(target_arch = "x86")]
+        const SYS_GETTID: core::ffi::c_long = 224;
+
+        // SAFETY: glibc/musl export `syscall(long, ...)` with the C variadic ABI on Linux.
+        unsafe extern "C" {
+            fn syscall(num: core::ffi::c_long, ...) -> core::ffi::c_long;
+        }
+        // SAFETY: `SYS_gettid` takes no arguments, has no memory preconditions, and
+        // returns the calling thread's kernel thread ID (or a negative error code).
+        let tid = unsafe { syscall(SYS_GETTID) };
+        if tid > 0 {
+            return tid as u32;
+        }
+        let id = hash_key(&std::thread::current().id()) as u32;
+        if id == 0 { 1 } else { id }
+    }
+    #[cfg(not(any(
+        windows,
+        all(
+            target_os = "linux",
+            not(miri),
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86")
+        )
+    )))]
     {
         let id = hash_key(&std::thread::current().id()) as u32;
         if id == 0 { 1 } else { id }
