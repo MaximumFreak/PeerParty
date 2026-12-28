@@ -55,20 +55,10 @@ pub fn client_id_of(peer: PeerId) -> i32 {
     ((h & 0x3FFF_FFFF) as i32).max(1)
 }
 
-/// Returns `(local_peer_id, local_client_id, display_name)`.
-pub fn local_identity() -> (PeerId, i32, String) {
-    let (peer, name) = if let Some(lan) = crate::net::lan() {
-        (lan.me(), lan.name().to_string())
-    } else {
-        (PeerId([0x4e; 16]), "Player".to_string())
-    };
-    let cid = client_id_of(peer);
-    let display = if name.trim().is_empty() {
-        format!("Player{}", cid % 10_000)
-    } else {
-        name
-    };
-    (peer, cid, display)
+/// Returns the local client ID without allocating a display name.
+pub(super) fn local_client_id() -> i32 {
+    let peer = crate::net::lan().map_or(PeerId([0x4e; 16]), |lan| lan.me());
+    client_id_of(peer)
 }
 
 /// Validates a Normcore Quickmatch room group name:
@@ -314,7 +304,6 @@ pub fn discover_rooms() -> Vec<RoomRec> {
             let mut live_ids: HashSet<String> = HashSet::with_capacity(found.len());
             let mut refreshed = Vec::new();
             for lobby in found {
-                live_ids.insert(lobby.id.clone());
                 if let Some(rec) = RoomRec::from_lan_lobby(&lobby) {
                     let is_owned = lan.is_owner(&lobby.id);
                     if !is_owned || !by_name.contains_key(&rec.room_name) {
@@ -322,6 +311,7 @@ pub fn discover_rooms() -> Vec<RoomRec> {
                         by_name.insert(rec.room_name.clone(), rec);
                     }
                 }
+                live_ids.insert(lobby.id);
             }
             prune_stale_remote_rooms(&mut by_name, &live_ids, |id| lan.is_owner(id));
             let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.room");
@@ -387,7 +377,7 @@ fn connect_to_room_in(
     if !valid_room_name(room_name) {
         return Err(("InvalidRoomName", "Room name must be 1 to 511 characters."));
     }
-    let (_, local_cid, _) = local_identity();
+    let local_cid = local_client_id();
 
     let mut rec = if let Some(existing) = discovered.into_iter().find(|r| r.room_name == room_name)
     {
@@ -558,7 +548,7 @@ fn remove_room_if_unchanged(
 
 /// Leaves a room and departs its backing PeerParty LAN lobby if still present.
 pub fn leave_room(room_name: &str) -> bool {
-    let (_, local_cid, _) = local_identity();
+    let local_cid = local_client_id();
     let removed = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.room");
         let Some(rec) = st.rooms.get_mut(room_name) else {
