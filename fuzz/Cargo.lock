@@ -1254,7 +1254,6 @@ dependencies = [
  "peerparty_protocol",
  "peerparty_rt",
  "peerparty_sys",
- "peerparty_ui_kit",
  "serde",
  "serde_json",
 ]
@@ -1272,17 +1271,6 @@ dependencies = [
  "sha2",
  "thiserror",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "peerparty_ui_kit"
-version = "2.0.0-beta.1"
-dependencies = [
- "egui",
- "peerparty_base",
- "peerparty_input",
- "peerparty_rt",
- "peerparty_sys",
 ]
 
 [[package]]

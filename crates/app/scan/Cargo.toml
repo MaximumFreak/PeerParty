@@ -11,7 +11,6 @@ publish = false
 peerparty_core = { path = "../../core/core" }
 peerparty_rt = { path = "../rt" }
 peerparty_sys = { path = "../sys" }
-peerparty_ui_kit = { path = "../ui_kit" }
 peerparty_protocol = { path = "../../core/protocol" }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -20,6 +19,7 @@ serde_json = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
+peerparty_ui_kit = { path = "../ui_kit" }
 regex = { workspace = true }
 
 [lints]
