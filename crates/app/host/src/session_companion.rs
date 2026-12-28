@@ -38,6 +38,15 @@ pub(crate) struct CompanionHostState {
     status_rev: u64,
 }
 
+fn first_live_companion_pane(
+    compositor: &CompositorWindow,
+    instances: &[InstanceConn],
+) -> Option<usize> {
+    let cm = compositor.companion_monitor()?;
+    (0..compositor.slots().len().min(instances.len()))
+        .find(|&i| compositor.pane_monitor(i) == cm && !instances[i].is_gone())
+}
+
 impl CompanionHostState {
     /// Returns a monotonic counter bumped on every remote Companion gamepad / touch-pad update
     /// so `SessionHost::step()` wakes directly into `pad_tick()` without waiting for a full tick.
@@ -62,10 +71,7 @@ impl CompanionHostState {
         let Some(prev) = self.last_pane else {
             return;
         };
-        let target_pane = compositor
-            .companion_panes()
-            .into_iter()
-            .find(|&i| instances.get(i).is_some_and(|inst| !inst.is_gone()));
+        let target_pane = first_live_companion_pane(compositor, instances);
         if target_pane != Some(prev) {
             srv.set_source(None);
             self.last_pane = None;
@@ -312,10 +318,7 @@ impl CompanionHostState {
         // Keep the encoder's frame source synced to the first live pane on the Companion monitor.
         // Always release a stale pane immediately even if the new target pane is not yet ready.
         if let Some(c) = compositor.as_deref() {
-            let target_pane = c
-                .companion_panes()
-                .into_iter()
-                .find(|&i| instances.get(i).is_some_and(|inst| !inst.is_gone()));
+            let target_pane = first_live_companion_pane(c, instances);
             if self.last_pane.is_some() && target_pane != self.last_pane {
                 srv.set_source(None);
                 self.last_pane = None;
@@ -367,10 +370,7 @@ impl CompanionHostState {
             return None;
         }
         let c = compositor?;
-        let target_pane = c
-            .companion_panes()
-            .into_iter()
-            .find(|&i| instances.get(i).is_some_and(|inst| !inst.is_gone()))?;
+        let target_pane = first_live_companion_pane(c, instances)?;
         Some(RemoteInputOverlay {
             instance: target_pane,
             pad: remote.pad,
@@ -394,11 +394,7 @@ impl CompanionHostState {
             self.active_rumble_pane = None;
             return;
         };
-        let target_pane = compositor.and_then(|c| {
-            c.companion_panes()
-                .into_iter()
-                .find(|&i| instances.get(i).is_some_and(|inst| !inst.is_gone()))
-        });
+        let target_pane = compositor.and_then(|c| first_live_companion_pane(c, instances));
         let blocked = target_pane.is_some_and(|p| ui_blocked.get(p).copied().unwrap_or(false));
         let stop_needed = self.active_rumble != (0, 0)
             && (target_pane.is_none() || blocked || target_pane != self.active_rumble_pane);
