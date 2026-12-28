@@ -1,8 +1,9 @@
 //! Crate-internal non-poisoning [`Mutex`] matching `peerparty_base::sync::Mutex`.
 //!
-//! `peerparty_shell_ui` does not depend directly on `peerparty_base`, and this keeps
-//! the crate free of `.unwrap_or_else(|e| e.into_inner())` boilerplate without modifying
-//! `Cargo.toml` or `Cargo.lock`.
+//! `peerparty_shell_ui` intentionally avoids a direct dependency on `peerparty_base`
+//! (keeping its dependency graph scoped to UI/runtime crates and `peerparty_protocol`),
+//! so this minimal wrapper stays local rather than pulling in `peerparty_base` or
+//! repeating `.unwrap_or_else(|e| e.into_inner())` at each lock site.
 
 use std::fmt;
 use std::sync::MutexGuard;

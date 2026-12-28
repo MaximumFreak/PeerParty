@@ -12,11 +12,11 @@ pub(crate) fn parse_maps_line(line: &str, p: usize) -> Option<(usize, usize, [u8
     let (start_s, end_s) = range.split_once('-')?;
     let start = usize::from_str_radix(start_s, 16).ok()?;
     let end = usize::from_str_radix(end_s, 16).ok()?;
-    if p >= start && p < end {
-        let b = perms.as_bytes();
-        if b.len() >= 4 {
-            return Some((start, end.saturating_sub(start), [b[0], b[1], b[2], b[3]]));
-        }
+    if p >= start
+        && p < end
+        && let Some(&b) = perms.as_bytes().first_chunk::<4>()
+    {
+        return Some((start, end.saturating_sub(start), b));
     }
     None
 }

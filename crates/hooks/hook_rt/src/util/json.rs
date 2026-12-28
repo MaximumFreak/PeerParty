@@ -23,8 +23,10 @@ pub fn push_json_str(out: &mut String, s: &str) {
             0..=0x1f => None,
             _ => continue,
         };
-        if start < i {
-            out.push_str(&s[start..i]);
+        if start < i
+            && let Some(seg) = s.get(start..i)
+        {
+            out.push_str(seg);
         }
         if let Some(e) = esc {
             out.push_str(e);
@@ -33,8 +35,10 @@ pub fn push_json_str(out: &mut String, s: &str) {
         }
         start = i + 1;
     }
-    if start < s.len() {
-        out.push_str(&s[start..]);
+    if start < s.len()
+        && let Some(seg) = s.get(start..)
+    {
+        out.push_str(seg);
     }
     out.push('"');
 }

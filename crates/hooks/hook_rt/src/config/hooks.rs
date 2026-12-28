@@ -158,15 +158,18 @@ fn for_module_in(dir: &Path, name: &str, base: usize, path: &str) -> Option<Modu
     let shown = |h: Option<String>| h.map(|h| format!(", sha256 {h}")).unwrap_or_default();
     match found {
         Some(i) => {
-            let by =
-                ["for any build", "by its version", "by its sha256"][entries[i].rank() as usize];
+            let entry = entries.get(i)?;
+            let by = ["for any build", "by its version", "by its sha256"]
+                .get(entry.rank() as usize)
+                .copied()
+                .unwrap_or("for any build");
             log!(
                 "hooks: {name} (version {}): entry {} of {} applies, {by}",
                 version.as_deref().unwrap_or("none"),
                 i + 1,
                 file.display()
             );
-            Some(entries[i].clone())
+            Some(entry.clone())
         }
         None => {
             log!(
@@ -202,7 +205,7 @@ pub fn choose(
         {
             continue;
         }
-        if best.is_none_or(|b| e.rank() > entries[b].rank()) {
+        if best.is_none_or(|b| entries.get(b).is_none_or(|be| e.rank() > be.rank())) {
             best = Some(i);
         }
     }
@@ -219,7 +222,7 @@ fn sha256_of(path: &Path) -> Option<String> {
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
+        hasher.update(buf.get(..n)?);
     }
     Some(crate::util::encoding::hex(&hasher.finalize()))
 }

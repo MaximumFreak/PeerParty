@@ -83,8 +83,13 @@ pub fn ctime(secs: i64) -> String {
     // 1970-01-01 was a Thursday.
     format!(
         "{} {} {day:2} {:02}:{:02}:{:02} {year}",
-        DAYS[(days + 4).rem_euclid(7) as usize],
-        MONTHS[(month - 1) as usize],
+        DAYS.get((days + 4).rem_euclid(7) as usize)
+            .copied()
+            .unwrap_or("Thu"),
+        MONTHS
+            .get(month.saturating_sub(1) as usize)
+            .copied()
+            .unwrap_or("Jan"),
         rem / 3600,
         rem / 60 % 60,
         rem % 60

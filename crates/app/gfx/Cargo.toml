@@ -30,7 +30,7 @@ windows-sys = { workspace = true, features = [
 libc = { workspace = true }
 
 [dev-dependencies]
-criterion = { version = "0.8", default-features = false }
+criterion = { workspace = true }
 
 [[bench]]
 name = "frame_ring"

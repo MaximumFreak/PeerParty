@@ -313,7 +313,7 @@ pub unsafe fn read_unaligned_utf16(ptr: *const u16, max_units: usize) -> Option<
 /// splitting a multi-byte character.
 #[inline]
 pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
-    &s[..s.floor_char_boundary(max_bytes)]
+    s.get(..s.floor_char_boundary(max_bytes)).unwrap_or("")
 }
 
 /// Copies `src` into a caller-provided C buffer of `cap` bytes, truncating at a UTF-8
@@ -348,8 +348,12 @@ pub fn copy_cstr_slice(dst: &mut [u8], src: &str) -> usize {
         return 0;
     };
     let bytes = truncate_utf8(src, max_bytes).as_bytes();
-    dst[..bytes.len()].copy_from_slice(bytes);
-    dst[bytes.len()] = 0;
+    if let Some(target) = dst.get_mut(..bytes.len()) {
+        target.copy_from_slice(bytes);
+    }
+    if let Some(nul) = dst.get_mut(bytes.len()) {
+        *nul = 0;
+    }
     bytes.len()
 }
 

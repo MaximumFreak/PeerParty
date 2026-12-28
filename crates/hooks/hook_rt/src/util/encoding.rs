@@ -20,29 +20,25 @@ fn encode_base64(data: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
             }
         };
     let mut out = Vec::with_capacity(cap);
+    let b64 = |idx: u32| alphabet.get((idx & 63) as usize).copied().unwrap_or(b'A');
     for &[a, b, c] in chunks {
         let n = (u32::from(a) << 16) | (u32::from(b) << 8) | u32::from(c);
-        out.extend_from_slice(&[
-            alphabet[(n >> 18) as usize & 63],
-            alphabet[(n >> 12) as usize & 63],
-            alphabet[(n >> 6) as usize & 63],
-            alphabet[n as usize & 63],
-        ]);
+        out.extend_from_slice(&[b64(n >> 18), b64(n >> 12), b64(n >> 6), b64(n)]);
     }
     match *rem {
         [a] => {
             let n = u32::from(a) << 16;
-            out.push(alphabet[(n >> 18) as usize & 63]);
-            out.push(alphabet[(n >> 12) as usize & 63]);
+            out.push(b64(n >> 18));
+            out.push(b64(n >> 12));
             if pad {
                 out.extend_from_slice(b"==");
             }
         }
         [a, b] => {
             let n = (u32::from(a) << 16) | (u32::from(b) << 8);
-            out.push(alphabet[(n >> 18) as usize & 63]);
-            out.push(alphabet[(n >> 12) as usize & 63]);
-            out.push(alphabet[(n >> 6) as usize & 63]);
+            out.push(b64(n >> 18));
+            out.push(b64(n >> 12));
+            out.push(b64(n >> 6));
             if pad {
                 out.push(b'=');
             }
@@ -91,8 +87,8 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 pub fn hex(data: &[u8]) -> String {
     let mut out = Vec::with_capacity(data.len() * 2);
     for &b in data {
-        out.push(HEX[(b >> 4) as usize]);
-        out.push(HEX[(b & 0x0f) as usize]);
+        out.push(HEX.get((b >> 4) as usize).copied().unwrap_or(b'0'));
+        out.push(HEX.get((b & 0x0f) as usize).copied().unwrap_or(b'0'));
     }
     String::from_utf8(out).unwrap_or_default()
 }
@@ -124,11 +120,17 @@ pub fn guid(id: &[u8; 16]) -> String {
     let mut pos = 0;
     for (i, &b) in id.iter().enumerate() {
         if matches!(i, 4 | 6 | 8 | 10) {
-            buf[pos] = b'-';
+            if let Some(slot) = buf.get_mut(pos) {
+                *slot = b'-';
+            }
             pos += 1;
         }
-        buf[pos] = HEX[(b >> 4) as usize];
-        buf[pos + 1] = HEX[(b & 0x0f) as usize];
+        if let Some(hi) = buf.get_mut(pos) {
+            *hi = HEX.get((b >> 4) as usize).copied().unwrap_or(b'0');
+        }
+        if let Some(lo) = buf.get_mut(pos + 1) {
+            *lo = HEX.get((b & 0x0f) as usize).copied().unwrap_or(b'0');
+        }
         pos += 2;
     }
     std::str::from_utf8(&buf).unwrap_or_default().to_owned()
@@ -137,7 +139,7 @@ pub fn guid(id: &[u8; 16]) -> String {
 /// A random GUID-shaped id.
 pub fn uuid() -> String {
     let bytes = random_bytes(16);
-    guid(&std::array::from_fn(|i| bytes[i]))
+    guid(&std::array::from_fn(|i| bytes.get(i).copied().unwrap_or(0)))
 }
 
 /// Parses a 32-hex-digit id (with optional `-` separators and surrounding whitespace)
@@ -156,10 +158,12 @@ pub fn peer_from_hex(raw: &str) -> Option<peerparty_core::PeerId> {
         if nibbles >= 32 {
             return None;
         }
-        if nibbles & 1 == 0 {
-            out[nibbles >> 1] = nibble << 4;
-        } else {
-            out[nibbles >> 1] |= nibble;
+        if let Some(slot) = out.get_mut(nibbles >> 1) {
+            if nibbles & 1 == 0 {
+                *slot = nibble << 4;
+            } else {
+                *slot |= nibble;
+            }
         }
         nibbles += 1;
     }
@@ -173,10 +177,15 @@ pub fn peer_from_hex(raw: &str) -> Option<peerparty_core::PeerId> {
 /// Random text from `alphabet`.
 pub fn random_text(len: usize, alphabet: &[u8]) -> String {
     let mut out = String::with_capacity(len);
+    if alphabet.is_empty() {
+        return out;
+    }
     while out.len() < len {
         for b in random_bytes(16) {
-            if out.len() < len {
-                out.push(alphabet[b as usize % alphabet.len()] as char);
+            if out.len() < len
+                && let Some(&ch) = alphabet.get(b as usize % alphabet.len())
+            {
+                out.push(ch as char);
             }
         }
     }

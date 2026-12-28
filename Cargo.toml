@@ -39,6 +39,7 @@ inefficient_to_string = "deny"
 
 [workspace.dependencies]
 chacha20poly1305 = "0.10"
+criterion = { version = "0.8", default-features = false }
 des = "0.8"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 eframe = { version = "0.37", default-features = false, features = ["x11", "wayland"] }
@@ -48,8 +49,10 @@ hkdf = "0.12"
 hmac = "0.12"
 image = { version = "0.25", default-features = false }
 libc = "0.2"
+loom = "0.7"
 miniz_oxide = "0.9"
 png = "0.18"
+proptest = { version = "1", default-features = false, features = ["std"] }
 # Only used in dev-dependencies (rt/scan/ui_kit unit tests).
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 retour = "0.3.1"

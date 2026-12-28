@@ -11,11 +11,7 @@
 //! - [`random`] / [`random_array`] / [`mac16`] / [`mac16_ok`]: OS CSPRNG and HMAC-SHA256 helpers
 //! - [`loopback_only`] and [`wide_str`]
 
-#![deny(
-    missing_docs,
-    clippy::undocumented_unsafe_blocks,
-    clippy::missing_safety_doc
-)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;

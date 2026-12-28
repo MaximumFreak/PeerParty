@@ -116,8 +116,10 @@ pub fn ipv6(b: &[u8]) -> String {
     let Some(bytes) = b.first_chunk::<16>() else {
         return "0:0:0:0:0:0:0:0".into();
     };
-    (0..8)
-        .map(|i| format!("{:x}", u16::from_be_bytes([bytes[i * 2], bytes[i * 2 + 1]])))
+    let (groups, _) = bytes.as_chunks::<2>();
+    groups
+        .iter()
+        .map(|&g| format!("{:x}", u16::from_be_bytes(g)))
         .collect::<Vec<_>>()
         .join(":")
 }
