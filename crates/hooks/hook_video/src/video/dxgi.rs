@@ -282,6 +282,7 @@ impl HeldDevice {
 struct State {
     swap: usize,
     epoch: u64,
+    resize_gen: u64,
     window: usize,
     kind: Kind,
     /// Made the first time the overlay is drawn.
@@ -549,6 +550,7 @@ fn state_for<'a>(
             State {
                 swap,
                 epoch,
+                resize_gen: 0,
                 window,
                 kind,
                 drawer: None,
@@ -574,6 +576,7 @@ fn state_for<'a>(
                 State {
                     swap,
                     epoch,
+                    resize_gen: 0,
                     window,
                     kind,
                     drawer: None,
@@ -595,11 +598,15 @@ fn state_for<'a>(
 /// queue isn't known: neither the one its swap chain was made on nor one it submitted on
 /// (its ExecuteCommandLists hook is deferred via `need_d3d12_install` so detour arming
 /// runs after `STATE.states` is dropped).
-fn drawer<'a>(s: &'a mut State, need_d3d12_install: &mut bool) -> Option<&'a mut Drawer> {
-    let (kind, swap) = (s.kind, s.swap);
+fn drawer<'a>(
+    kind: Kind,
+    swap: usize,
+    slot: &'a mut Option<Drawer>,
+    need_d3d12_install: &mut bool,
+) -> Option<&'a mut Drawer> {
     // The swap chain moved to another queue (ResizeBuffers1) or a presenting direct queue
     // was later observed during `IN_PRESENT`: redraw on that one now.
-    if let Some(Drawer::D3d12(r)) = &s.drawer
+    if let Some(Drawer::D3d12(r)) = slot.as_ref()
         && d3d12::swap_queue(swap)
             .or_else(|| match kind {
                 Kind::D3d12(dev) => d3d12::queue_of(dev),
@@ -607,9 +614,9 @@ fn drawer<'a>(s: &'a mut State, need_d3d12_install: &mut bool) -> Option<&'a mut
             })
             .is_some_and(|q| q.raw() != r.queue)
     {
-        s.drawer = None;
+        *slot = None;
     }
-    if s.drawer.is_none()
+    if slot.is_none()
         && let Kind::D3d12(dev) = kind
         && d3d12::swap_queue(swap).is_none()
         && !d3d12::queue_known(dev)
@@ -617,7 +624,7 @@ fn drawer<'a>(s: &'a mut State, need_d3d12_install: &mut bool) -> Option<&'a mut
         *need_d3d12_install = true;
         return None;
     }
-    Some(s.drawer.get_or_insert_with(|| {
+    Some(slot.get_or_insert_with(|| {
         match kind {
             Kind::D3d11(dev) => d3d11::Renderer::new(dev)
                 .map(Drawer::D3d11)
@@ -694,7 +701,7 @@ fn on_present(swap: usize, lower: bool) {
     let hdr10 = space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
     let mut need_d3d12_install = false;
     let mut register_notifier = None;
-    {
+    let (epoch, kind, resize_gen, mut my_drawer, mut my_cap11, mut my_cap12) = {
         let mut evicted = Vec::new();
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
         let s = state_for(
@@ -704,60 +711,74 @@ fn on_present(swap: usize, lower: bool) {
             &mut evicted,
             &mut register_notifier,
         );
-        match s.kind {
-            Kind::D3d11(dev) => {
-                super::note_higher_layer_present(desc.window, "d3d11");
-                super::report_viewport(desc.width, desc.height, desc.window, "d3d11");
-                if let Some(tex) = swap_ref.get_buffer_d3d11(0) {
-                    if let Some(f) = f
-                        && let Some(Drawer::D3d11(r)) = drawer(s, &mut need_d3d12_install)
-                        && let Some(rtv) = r.rtv_for_tex(&tex)
-                    {
-                        r.hdr10 = hdr10;
-                        r.draw_rtv(&rtv, desc.width, desc.height, &f);
-                        super::drew("Direct3D 11");
-                    }
-                    // After the overlay: the session shows the frame as the window would.
-                    if cap {
-                        s.capture11.capture(dev, tex.as_raw(), space);
-                    }
-                }
-            }
-            Kind::D3d12(dev) => {
-                super::note_higher_layer_present(desc.window, "d3d12");
-                super::report_viewport(desc.width, desc.height, desc.window, "d3d12");
+        let out = (
+            s.epoch,
+            s.kind,
+            s.resize_gen,
+            s.drawer.take(),
+            std::mem::take(&mut s.capture11),
+            std::mem::take(&mut s.capture12),
+        );
+        drop(st);
+        if !evicted.is_empty() {
+            capture::clear_surface_for(&collect_generations(&evicted));
+            drop(evicted);
+        }
+        out
+    };
+    match kind {
+        Kind::D3d11(dev) => {
+            super::note_higher_layer_present(desc.window, "d3d11");
+            super::report_viewport(desc.width, desc.height, desc.window, "d3d11");
+            if let Some(tex) = swap_ref.get_buffer_d3d11(0) {
                 if let Some(f) = f
-                    && let Some(Drawer::D3d12(r)) = drawer(s, &mut need_d3d12_install)
-                    && r.draw(swap, desc.width, desc.height, &f, hdr10)
+                    && let Some(Drawer::D3d11(r)) =
+                        drawer(kind, swap, &mut my_drawer, &mut need_d3d12_install)
+                    && let Some(rtv) = r.rtv_for_tex(&tex)
                 {
-                    super::drew("Direct3D 12");
+                    r.hdr10 = hdr10;
+                    r.draw_rtv(&rtv, desc.width, desc.height, &f);
+                    super::drew("Direct3D 11");
                 }
-                if cap && capture::pixels() {
-                    // Under Wine a Direct3D 12 game draws through VKD3D, whose Vulkan frames are
-                    // read back; Direct3D 12's own aren't (yet).
-                    crate::log_throttled!(1, |_| log!(
-                        "video: this Direct3D 12 game's frames can't be read back as pixels; the session doesn't show them"
-                    ));
-                } else if cap {
-                    // The copy goes on the queue the swap chain presents on, after the frame:
-                    // the one it was made on, else the first direct queue the game used (its
-                    // ExecuteCommandLists hook goes in after `STATE.states` drops).
-                    match d3d12::swap_queue(swap).or_else(|| d3d12::queue_of(dev)) {
-                        Some(queue) => s.capture12.capture(dev, queue.raw(), swap, space),
-                        None => {
-                            need_d3d12_install = true;
-                            crate::log_throttled!(1, |_| log!(
-                                "video: waiting to see the Direct3D 12 game's command queue before copying its frames"
-                            ));
-                        }
-                    }
+                // After the overlay: the session shows the frame as the window would.
+                if cap {
+                    my_cap11.capture(dev, tex.as_raw(), space);
                 }
-            }
-            Kind::Other => {
-                super::report_viewport(desc.width, desc.height, desc.window, "dxgi");
             }
         }
+        Kind::D3d12(dev) => {
+            super::note_higher_layer_present(desc.window, "d3d12");
+            super::report_viewport(desc.width, desc.height, desc.window, "d3d12");
+            if let Some(f) = f
+                && let Some(Drawer::D3d12(r)) =
+                    drawer(kind, swap, &mut my_drawer, &mut need_d3d12_install)
+                && r.draw(swap, desc.width, desc.height, &f, hdr10)
+            {
+                super::drew("Direct3D 12");
+            }
+            if cap && capture::pixels() {
+                crate::log_throttled!(1, |_| log!(
+                    "video: this Direct3D 12 game's frames can't be read back as pixels; the session doesn't show them"
+                ));
+            } else if cap {
+                match d3d12::swap_queue(swap).or_else(|| d3d12::queue_of(dev)) {
+                    Some(queue) => my_cap12.capture(dev, queue.raw(), swap, space),
+                    None => {
+                        need_d3d12_install = true;
+                        crate::log_throttled!(1, |_| log!(
+                            "video: waiting to see the Direct3D 12 game's command queue before copying its frames"
+                        ));
+                    }
+                }
+            }
+        }
+        Kind::Other => {
+            super::report_viewport(desc.width, desc.height, desc.window, "dxgi");
+        }
     }
+    dxgi_tables::restore_present_state(
+        &STATE, swap, epoch, resize_gen, my_drawer, my_cap11, my_cap12,
+    );
     if let Some(epoch) = register_notifier {
         register_swap_destruction_notifier(&swap_ref, epoch);
     }
@@ -775,10 +796,11 @@ fn before_resize(swap: usize, w: u32, h: u32) {
         "video: the game resizes its swap chain's buffers to {w}x{h} (0: its window's size) (call {n})"
     ));
     let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
-    if let Some(s) = st.peek_mut(swap)
-        && let Some(Drawer::D3d12(r)) = &mut s.drawer
-    {
-        r.release_buffers();
+    if let Some(s) = st.peek_mut(swap) {
+        s.resize_gen = s.resize_gen.wrapping_add(1);
+        if let Some(Drawer::D3d12(r)) = &mut s.drawer {
+            r.release_buffers();
+        }
     }
 }
 
