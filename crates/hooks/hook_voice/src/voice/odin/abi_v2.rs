@@ -538,20 +538,23 @@ fn pump_once(lan: &Lan) {
 }
 
 fn write_u32_c_string(text: &str, out: *mut c_char, out_len: *mut u32) -> OdinError {
-    if out_len.is_null() {
-        return err(OdinError::ArgumentNull, "length pointer is null");
+    if !writable_ptr(out_len) {
+        return err(
+            OdinError::ArgumentNull,
+            "length pointer is null or unwritable",
+        );
     }
-    // SAFETY: `out_len` was checked non-null and is caller-allocated for a `u32`.
-    let cap = unsafe { *out_len } as usize;
+    // SAFETY: `out_len` was checked non-null and writable for `size_of::<u32>()` bytes.
+    let cap = unsafe { out_len.read_unaligned() } as usize;
     match write_c_string(text, out as *mut u8, cap) {
         Ok(written) => {
-            // SAFETY: `out_len` was checked non-null and is caller-allocated for a `u32`.
-            unsafe { out_len.write(written as u32) };
+            // SAFETY: `out_len` was checked non-null and writable for `size_of::<u32>()` bytes.
+            unsafe { out_len.write_unaligned(written as u32) };
             OdinError::Success
         }
         Err(required) => {
-            // SAFETY: `out_len` was checked non-null and is caller-allocated for a `u32`.
-            unsafe { out_len.write(required as u32) };
+            // SAFETY: `out_len` was checked non-null and writable for `size_of::<u32>()` bytes.
+            unsafe { out_len.write_unaligned(required as u32) };
             err(OdinError::ArgumentTooSmall, "output buffer too small")
         }
     }
@@ -815,5 +818,129 @@ mod tests {
         let ptrs: Vec<usize> = s.sockets.drain().map(|(_, sk)| sk.ptr).collect();
         s.inbound_sockets.clear();
         free_v2_resources(0, ptrs, 0);
+    }
+
+    #[test]
+    fn v2_handle_caps_reject_excess_rooms_codecs_and_outbound_sockets() {
+        let mut s = V2State::default();
+        assert!(s.can_add_room());
+        assert!(s.can_add_decoder());
+        assert!(s.can_add_encoder());
+        assert!(s.can_add_outbound_socket());
+
+        for _ in 0..MAX_ROOMS {
+            assert!(s.can_add_room());
+            let id = s.alloc_id();
+            s.rooms.insert(
+                id,
+                RoomV2 {
+                    ptr: 0x1000 + id,
+                    closed: false,
+                    room_name: "cap-room".to_string(),
+                    voice_room: "odin:cap-room".to_string(),
+                    connection_id: 1,
+                    own_peer_id: 1,
+                    own_user_id: "me".to_string(),
+                    own_user_data: Vec::new(),
+                    room_user_data: Vec::new(),
+                    own_pos: [0.0; 3],
+                    callbacks: RoomCallbacks {
+                        on_datagram: None,
+                        on_rpc: None,
+                        on_socket: None,
+                        user_data: 0,
+                    },
+                    cipher_ptr: 0,
+                    peers: std::collections::HashMap::new(),
+                    stats: OdinConnectionStats::default(),
+                    ssrc_id: 1,
+                },
+            );
+        }
+        assert!(!s.can_add_room());
+
+        for _ in 0..MAX_CODECS {
+            assert!(s.can_add_decoder());
+            let id = s.alloc_id();
+            s.decoders.insert(
+                id,
+                DecoderState {
+                    ptr: 0x2000 + id,
+                    pipeline_ptr: 0,
+                    sample_rate: 48_000,
+                    channels: 1,
+                    pcm_out: std::collections::VecDeque::new(),
+                    active_channels: 0,
+                    positions: std::collections::BTreeMap::new(),
+                    is_silent: true,
+                    stats: OdinDecoderStats::default(),
+                    event_filter: 0,
+                    event_cb: None,
+                    opus: None,
+                },
+            );
+
+            assert!(s.can_add_encoder());
+            let eid = s.alloc_id();
+            s.encoders.insert(
+                eid,
+                EncoderState {
+                    ptr: 0x3000 + eid,
+                    pipeline_ptr: 0,
+                    peer_id: 1,
+                    sample_rate: 48_000,
+                    channels: 1,
+                    pcm_acc: std::collections::VecDeque::new(),
+                    out_queue: std::collections::VecDeque::new(),
+                    positions: std::collections::BTreeMap::new(),
+                    is_silent: true,
+                    event_filter: 0,
+                    event_cb: None,
+                    opus: None,
+                },
+            );
+        }
+        assert!(!s.can_add_decoder());
+        assert!(!s.can_add_encoder());
+
+        // Inbound sockets do not count against MAX_OUTBOUND_SOCKETS.
+        for i in 0..16 {
+            let id = s.alloc_id();
+            s.sockets.insert(
+                id,
+                SocketState {
+                    ptr: 0x4000 + id,
+                    room_id: 1,
+                    room_ptr: 0x1001,
+                    kind: OdinSocketKind::Reliable,
+                    is_inbound: true,
+                    remote_peer_id: 1,
+                    label: i,
+                    priority: 0,
+                    send_closed: false,
+                },
+            );
+        }
+        assert!(s.can_add_outbound_socket());
+
+        for i in 0..MAX_OUTBOUND_SOCKETS {
+            assert!(s.can_add_outbound_socket());
+            let id = s.alloc_id();
+            s.sockets.insert(
+                id,
+                SocketState {
+                    ptr: 0x5000 + id,
+                    room_id: 1,
+                    room_ptr: 0x1001,
+                    kind: OdinSocketKind::Reliable,
+                    is_inbound: false,
+                    remote_peer_id: 1,
+                    label: i as i32,
+                    priority: 0,
+                    send_closed: false,
+                },
+            );
+        }
+        assert!(!s.can_add_outbound_socket());
     }
 }

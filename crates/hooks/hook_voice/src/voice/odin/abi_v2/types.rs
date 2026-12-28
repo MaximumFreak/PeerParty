@@ -11,6 +11,28 @@ use peerparty_core::PeerId;
 pub(super) const DATAGRAM_MAGIC: &[u8; 4] = b"ODN2";
 pub(super) const OPUS_RATE: u32 = 48_000;
 pub(super) const OPUS_FRAME_SAMPLES: usize = 960; // 20 ms @ 48 kHz
+pub(super) const MAX_ROOMS: usize = 64;
+pub(super) const MAX_CODECS: usize = 1024;
+pub(super) const MAX_OUTBOUND_SOCKETS: usize = 256;
+
+#[inline]
+pub(super) fn readable_ptr<T>(ptr: *const T) -> bool {
+    !ptr.is_null() && crate::sys::read::readable(ptr as usize, std::mem::size_of::<T>())
+}
+
+#[inline]
+pub(super) fn writable_ptr<T>(ptr: *mut T) -> bool {
+    !ptr.is_null() && crate::sys::win::writable(ptr as usize, std::mem::size_of::<T>())
+}
+
+#[inline]
+pub(super) fn writable_slice<T>(ptr: *mut T, len: usize) -> bool {
+    len == 0
+        || (!ptr.is_null()
+            && len
+                .checked_mul(std::mem::size_of::<T>())
+                .is_some_and(|bytes| crate::sys::win::writable(ptr as usize, bytes)))
+}
 
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,6 +460,22 @@ impl V2State {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         id
+    }
+
+    pub(super) fn can_add_room(&self) -> bool {
+        self.rooms.len() < MAX_ROOMS
+    }
+
+    pub(super) fn can_add_decoder(&self) -> bool {
+        self.decoders.len() < MAX_CODECS
+    }
+
+    pub(super) fn can_add_encoder(&self) -> bool {
+        self.encoders.len() < MAX_CODECS
+    }
+
+    pub(super) fn can_add_outbound_socket(&self) -> bool {
+        self.sockets.values().filter(|sk| !sk.is_inbound).count() < MAX_OUTBOUND_SOCKETS
     }
 }
 

@@ -12,7 +12,7 @@ use super::types::{
     DecoderState, EffectKind, EncoderState, OPUS_FRAME_SAMPLES, OPUS_RATE, OdinAudioEvents,
     OdinCustomEffectCallback, OdinDecoder, OdinDecoderEventCallback, OdinDecoderStats, OdinEncoder,
     OdinEncoderEventCallback, OdinError, OdinPipeline, OdinPosition, PipelineState, err,
-    pack_v2_audio_datagram, unpack_v2_audio_datagram,
+    pack_v2_audio_datagram, readable_ptr, unpack_v2_audio_datagram, writable_ptr, writable_slice,
 };
 
 // ---- Decoder (10 exports) ----
@@ -27,13 +27,14 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_decoder_create, unsafe extern "C" fn(u32, bool, *mut *mut OdinDecoder) -> OdinError, sample_rate, stereo, out_decoder);
             return OdinError::InitializationFailed;
         }
-        if out_decoder.is_null() {
-            return err(OdinError::ArgumentNull, "out_decoder is null");
+        if !writable_ptr(out_decoder) {
+            return err(OdinError::ArgumentNull, "out_decoder is null or unwritable");
         }
         if !(8_000..=192_000).contains(&sample_rate) {
             return err(OdinError::ArgumentOutOfBounds, "sample_rate out of bounds");
         }
         let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+        if !s.can_add_decoder() { return err(OdinError::ArgumentOutOfBounds, "decoder limit reached"); }
         let id = s.alloc_id();
         let pipe_id = s.alloc_id();
         let raw_dec = Box::into_raw(Box::new(OdinDecoder { id }));
@@ -56,8 +57,8 @@ crate::sys::ffi::ffi_fn! {
                 opus: None,
             },
         );
-        // SAFETY: `out_decoder` was verified non-null above.
-        unsafe { out_decoder.write(raw_dec) };
+        // SAFETY: `out_decoder` was verified non-null and writable above.
+        unsafe { out_decoder.write_unaligned(raw_dec) };
         OdinError::Success
     }
 }
@@ -263,12 +264,12 @@ fn write_matching_positions(
     cap: usize,
 ) -> (usize, bool) {
     let mut count = 0usize;
-    let mut fits = !out_positions.is_null();
+    let mut fits = !out_positions.is_null() && writable_slice(out_positions, cap);
     for (&mask, &pos) in positions {
         if (mask & channel_mask) != 0 {
             if fits && count < cap {
-                // SAFETY: Caller guarantees `out_positions` is writable for `cap` elements when non-null.
-                unsafe { out_positions.add(count).write(pos) };
+                // SAFETY: `out_positions` was checked non-null and writable for `cap` elements above.
+                unsafe { out_positions.add(count).write_unaligned(pos) };
             } else {
                 fits = false;
             }
@@ -296,13 +297,8 @@ crate::sys::ffi::ffi_fn! {
         if count > MAX_RING_SAMPLES {
             return err(OdinError::ArgumentTooLarge, "out_samples_count too large");
         }
-        if count > 0 {
-            let Some(out_bytes) = count.checked_mul(size_of::<f32>()) else {
-                return err(OdinError::ArgumentTooLarge, "out_samples_count overflow");
-            };
-            if !crate::sys::win::writable(out_samples as usize, out_bytes) {
-                return err(OdinError::ArgumentOutOfBounds, "out_samples unwritable");
-            }
+        if count > 0 && !writable_slice(out_samples, count) {
+            return err(OdinError::ArgumentOutOfBounds, "out_samples unwritable");
         }
         // SAFETY: `decoder` was verified non-null above and created by `odin_decoder_create`.
         let id = unsafe { (*decoder).id };
@@ -318,9 +314,9 @@ crate::sys::ffi::ffi_fn! {
         };
         let avail = read_ring_into(&mut dec.pcm_out, out);
         let silent = avail == 0 || dec.is_silent;
-        if !out_is_silent.is_null() {
-            // SAFETY: `out_is_silent` was verified non-null above.
-            unsafe { out_is_silent.write(silent) };
+        if !out_is_silent.is_null() && writable_ptr(out_is_silent) {
+            // SAFETY: `out_is_silent` was verified non-null and writable above.
+            unsafe { out_is_silent.write_unaligned(silent) };
         }
         OdinError::Success
     }
@@ -335,8 +331,8 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_decoder_get_stats, unsafe extern "C" fn(*mut OdinDecoder, *mut OdinDecoderStats) -> OdinError, decoder, out_stats);
             return OdinError::InitializationFailed;
         }
-        if decoder.is_null() || out_stats.is_null() {
-            return err(OdinError::ArgumentNull, "decoder or out_stats is null");
+        if decoder.is_null() || !writable_ptr(out_stats) {
+            return err(OdinError::ArgumentNull, "decoder or out_stats is null or unwritable");
         }
         // SAFETY: `decoder` was verified non-null above and created by `odin_decoder_create`.
         let id = unsafe { (*decoder).id };
@@ -344,8 +340,8 @@ crate::sys::ffi::ffi_fn! {
         let Some(dec) = s.decoders.get(&id) else {
             return err(OdinError::ArgumentInvalidHandle, "invalid decoder handle");
         };
-        // SAFETY: `out_stats` was verified non-null above.
-        unsafe { out_stats.write(dec.stats) };
+        // SAFETY: `out_stats` was verified non-null and writable above.
+        unsafe { out_stats.write_unaligned(dec.stats) };
         OdinError::Success
     }
 }
@@ -377,8 +373,8 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_decoder_get_positions, unsafe extern "C" fn(*mut OdinDecoder, u64, *mut OdinPosition, *mut u32) -> OdinError, decoder, channel_mask, out_positions, out_positions_length);
             return OdinError::InitializationFailed;
         }
-        if decoder.is_null() || out_positions_length.is_null() {
-            return err(OdinError::ArgumentNull, "decoder or out_positions_length is null");
+        if decoder.is_null() || !writable_ptr(out_positions_length) {
+            return err(OdinError::ArgumentNull, "decoder or out_positions_length is null or unwritable");
         }
         // SAFETY: `decoder` was verified non-null above and created by `odin_decoder_create`.
         let id = unsafe { (*decoder).id };
@@ -386,12 +382,12 @@ crate::sys::ffi::ffi_fn! {
         let Some(dec) = s.decoders.get(&id) else {
             return err(OdinError::ArgumentInvalidHandle, "invalid decoder handle");
         };
-        // SAFETY: `out_positions_length` was verified non-null above.
-        let cap = unsafe { *out_positions_length } as usize;
+        // SAFETY: `out_positions_length` was verified non-null and writable above.
+        let cap = unsafe { out_positions_length.read_unaligned() } as usize;
         let (count, fits) =
             write_matching_positions(&dec.positions, channel_mask, out_positions, cap);
-        // SAFETY: `out_positions_length` was verified non-null above.
-        unsafe { out_positions_length.write(count as u32) };
+        // SAFETY: `out_positions_length` was verified non-null and writable above.
+        unsafe { out_positions_length.write_unaligned(count as u32) };
         if !fits {
             return err(OdinError::ArgumentTooSmall, "positions buffer too small");
         }
@@ -480,8 +476,8 @@ fn create_encoder_impl(
     bitrate_kbps: u32,
     out_encoder: *mut *mut OdinEncoder,
 ) -> OdinError {
-    if out_encoder.is_null() {
-        return err(OdinError::ArgumentNull, "out_encoder is null");
+    if !writable_ptr(out_encoder) {
+        return err(OdinError::ArgumentNull, "out_encoder is null or unwritable");
     }
     if !(8_000..=192_000).contains(&sample_rate) {
         return err(OdinError::ArgumentOutOfBounds, "sample_rate out of bounds");
@@ -500,6 +496,9 @@ fn create_encoder_impl(
         });
 
     let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+    if !s.can_add_encoder() {
+        return err(OdinError::ArgumentOutOfBounds, "encoder limit reached");
+    }
     let id = s.alloc_id();
     let pipe_id = s.alloc_id();
     let raw_enc = Box::into_raw(Box::new(OdinEncoder { id }));
@@ -522,8 +521,8 @@ fn create_encoder_impl(
             opus,
         },
     );
-    // SAFETY: `out_encoder` was verified non-null above.
-    unsafe { out_encoder.write(raw_enc) };
+    // SAFETY: `out_encoder` was verified non-null and writable above.
+    unsafe { out_encoder.write_unaligned(raw_enc) };
     OdinError::Success
 }
 
@@ -740,8 +739,8 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_encoder_pop, unsafe extern "C" fn(*mut OdinEncoder, *mut u8, *mut u32) -> OdinError, encoder, out_datagram, out_datagram_length);
             return OdinError::InitializationFailed;
         }
-        if encoder.is_null() || out_datagram_length.is_null() {
-            return err(OdinError::ArgumentNull, "encoder or out_datagram_length is null");
+        if encoder.is_null() || !writable_ptr(out_datagram_length) {
+            return err(OdinError::ArgumentNull, "encoder or out_datagram_length is null or unwritable");
         }
         // SAFETY: `encoder` was verified non-null above and created by `odin_encoder_create(_ex)`.
         let id = unsafe { (*encoder).id };
@@ -750,22 +749,22 @@ crate::sys::ffi::ffi_fn! {
             return err(OdinError::ArgumentInvalidHandle, "invalid encoder handle");
         };
         let Some(front) = enc.out_queue.front() else {
-            // SAFETY: `out_datagram_length` was verified non-null above.
-            unsafe { out_datagram_length.write(0) };
+            // SAFETY: `out_datagram_length` was verified non-null and writable above.
+            unsafe { out_datagram_length.write_unaligned(0) };
             return OdinError::NoData;
         };
-        // SAFETY: `out_datagram_length` was verified non-null above.
-        let cap = unsafe { *out_datagram_length } as usize;
-        if out_datagram.is_null() || cap < front.len() {
-            // SAFETY: `out_datagram_length` was verified non-null above.
-            unsafe { out_datagram_length.write(front.len() as u32) };
-            return err(OdinError::ArgumentTooSmall, "datagram buffer too small");
+        // SAFETY: `out_datagram_length` was verified non-null and writable above.
+        let cap = unsafe { out_datagram_length.read_unaligned() } as usize;
+        if out_datagram.is_null() || cap < front.len() || !writable_slice(out_datagram, front.len()) {
+            // SAFETY: `out_datagram_length` was verified non-null and writable above.
+            unsafe { out_datagram_length.write_unaligned(front.len() as u32) };
+            return err(OdinError::ArgumentTooSmall, "datagram buffer too small or unwritable");
         }
         if let Some(pkt) = enc.out_queue.pop_front() {
-            // SAFETY: `out_datagram` is non-null with capacity >= `pkt.len()` and `out_datagram_length` is non-null.
+            // SAFETY: `out_datagram` is non-null and writable for `pkt.len()` bytes; `out_datagram_length` is writable.
             unsafe {
                 std::ptr::copy_nonoverlapping(pkt.as_ptr(), out_datagram, pkt.len());
-                out_datagram_length.write(pkt.len() as u32);
+                out_datagram_length.write_unaligned(pkt.len() as u32);
             }
         }
         OdinError::Success
@@ -782,11 +781,11 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_encoder_set_position, unsafe extern "C" fn(*mut OdinEncoder, u64, *const OdinPosition) -> OdinError, encoder, channel_mask, position);
             return OdinError::InitializationFailed;
         }
-        if encoder.is_null() || position.is_null() {
-            return err(OdinError::ArgumentNull, "encoder or position is null");
+        if encoder.is_null() || !readable_ptr(position) {
+            return err(OdinError::ArgumentNull, "encoder or position is null or unreadable");
         }
-        // SAFETY: `position` was verified non-null above.
-        let pos = unsafe { *position };
+        // SAFETY: `position` was verified non-null and readable above.
+        let pos = unsafe { position.read_unaligned() };
         if !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() {
             return err(OdinError::ArgumentOutOfBounds, "position contains NaN/Inf");
         }

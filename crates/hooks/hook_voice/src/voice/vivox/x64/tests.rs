@@ -202,7 +202,7 @@ fn only_peerparty_allocated_requests_are_freed_with_responses() {
     // A request PeerParty allocated transfers ownership to the response once.
     let mine = alloc_req(req::CONNECTOR_INITIATE_SHUTDOWN);
     assert_ne!(mine, 0);
-    let (outs, _) = s.handle(mine, req::CONNECTOR_INITIATE_SHUTDOWN);
+    let (outs, _) = s.handle(mine, req::CONNECTOR_INITIATE_SHUTDOWN, None);
     assert_eq!(outs.len(), 1);
     // SAFETY: `outs[0].p` is a live response buffer returned by `State::handle`.
     assert_eq!(unsafe { rd_ptr(outs[0].p, RESP_REQUEST) }, mine);
@@ -216,7 +216,7 @@ fn only_peerparty_allocated_requests_are_freed_with_responses() {
     // stays referenced on the response without being added to `Out::owned`.
     let mut foreign = [0u8; REQ_SIZE];
     let fp = foreign.as_mut_ptr() as usize;
-    let (outs, _) = s.handle(fp, 999);
+    let (outs, _) = s.handle(fp, 999, None);
     assert_eq!(outs.len(), 1);
     // SAFETY: `outs[0].p` is a live response buffer returned by `State::handle`.
     assert_eq!(unsafe { rd_ptr(outs[0].p, RESP_REQUEST) }, fp);
@@ -247,7 +247,7 @@ fn join_without_account_returns_error_and_volume_and_3d_position_guards_hold() {
         wr_ptr(req, ADD_SESSION, sess_h);
         wr_ptr(req, ADD_URI, uri);
     }
-    let (outs, _) = s.handle(req, req::SESSIONGROUP_ADD_SESSION);
+    let (outs, _) = s.handle(req, req::SESSIONGROUP_ADD_SESSION, None);
     assert_eq!(outs.len(), 1);
     // SAFETY: `outs[0].p` is a live response buffer returned by `State::handle`.
     assert_eq!(unsafe { rd_i32(outs[0].p, RESP_RETURN_CODE) }, 1);
@@ -303,7 +303,7 @@ fn join_without_account_returns_error_and_volume_and_3d_position_guards_hold() {
         wr_f64(pos_req, POS_SPEAKER, f64::NAN);
         wr_f64(pos_req, POS_LISTENER, f64::INFINITY);
     }
-    for o in s.handle(pos_req, req::SESSION_SET_3D_POSITION).0 {
+    for o in s.handle(pos_req, req::SESSION_SET_3D_POSITION, None).0 {
         o.free();
     }
     let sess = s.sessions.get("sess-1").expect("session present");
@@ -320,7 +320,7 @@ fn join_without_account_returns_error_and_volume_and_3d_position_guards_hold() {
         wr_ptr(vol_req, VOLUME_FOR_ME_URI, peer_uri);
         wr_i32(vol_req, VOLUME_FOR_ME_VOLUME, 75);
     }
-    let (outs, _) = s.handle(vol_req, req::SESSION_SET_PARTICIPANT_VOLUME_FOR_ME);
+    let (outs, _) = s.handle(vol_req, req::SESSION_SET_PARTICIPANT_VOLUME_FOR_ME, None);
     assert_eq!(outs.len(), 2);
     assert_eq!(
         // SAFETY: `outs[1].p` is a live event buffer returned by `State::handle`.
@@ -358,7 +358,7 @@ fn parse_hello_and_block_matching_normalize_account_names() {
             wr_i32(req, COMMS_OPERATION, COMMS_BLOCK);
             wr_ptr(req, COMMS_USER_URIS, uri_c);
         }
-        for o in s.handle(req, req::ACCOUNT_CONTROL_COMMUNICATIONS).0 {
+        for o in s.handle(req, req::ACCOUNT_CONTROL_COMMUNICATIONS, None).0 {
             o.free();
         }
         heap_free(uri_c);
@@ -504,7 +504,7 @@ fn block_unblock_and_clear_communications_update_state() {
             wr_i32(req, COMMS_OPERATION, op);
             wr_ptr(req, COMMS_USER_URIS, uri_c);
         }
-        for o in st.handle(req, req::ACCOUNT_CONTROL_COMMUNICATIONS).0 {
+        for o in st.handle(req, req::ACCOUNT_CONTROL_COMMUNICATIONS, None).0 {
             o.free();
         }
         heap_free(uri_c);

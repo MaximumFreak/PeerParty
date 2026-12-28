@@ -569,10 +569,10 @@ pub fn sign_local_jwt(access_key: &str, payload_json: &str) -> String {
 pub fn write_c_string(text: &str, buf: *mut u8, buf_len: usize) -> Result<usize, usize> {
     let bytes = text.as_bytes();
     let required = bytes.len() + 1;
-    if buf.is_null() || buf_len < required {
+    if buf.is_null() || buf_len < required || !crate::sys::win::writable(buf as usize, required) {
         return Err(required);
     }
-    // SAFETY: caller validated `buf` is non-null and has capacity `buf_len >= required`.
+    // SAFETY: caller validated `buf` is non-null and writable for `required <= buf_len` bytes.
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len());
         *buf.add(bytes.len()) = 0;

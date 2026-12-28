@@ -6,7 +6,7 @@ use super::super::x64::{active, real};
 use super::STATE;
 use super::types::{
     EffectEntry, EffectKind, OdinApmConfig, OdinCustomEffectCallback, OdinEffectType, OdinError,
-    OdinPipeline, OdinVadConfig, OdinViConfig, err,
+    OdinPipeline, OdinVadConfig, OdinViConfig, err, readable_ptr, writable_ptr,
 };
 
 fn insert_effect(
@@ -15,8 +15,11 @@ fn insert_effect(
     kind: EffectKind,
     out_effect_id: *mut u32,
 ) -> OdinError {
-    if pipeline.is_null() || out_effect_id.is_null() {
-        return err(OdinError::ArgumentNull, "pipeline or out_effect_id is null");
+    if pipeline.is_null() || !writable_ptr(out_effect_id) {
+        return err(
+            OdinError::ArgumentNull,
+            "pipeline or out_effect_id is null or unwritable",
+        );
     }
     // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
     let pid = unsafe { (*pipeline).id };
@@ -31,8 +34,8 @@ fn insert_effect(
     let eid = pipe.next_effect_id;
     pipe.next_effect_id = pipe.next_effect_id.wrapping_add(1).max(1);
     pipe.effects.insert(idx, EffectEntry { id: eid, kind });
-    // SAFETY: `out_effect_id` was checked non-null and is caller-allocated for a `u32`.
-    unsafe { out_effect_id.write(eid) };
+    // SAFETY: `out_effect_id` was verified non-null and writable for a `u32`.
+    unsafe { out_effect_id.write_unaligned(eid) };
     OdinError::Success
 }
 
@@ -43,8 +46,11 @@ fn get_effect_config<T: Copy>(
     expected: &'static str,
     extract: impl FnOnce(&EffectKind) -> Option<T>,
 ) -> OdinError {
-    if pipeline.is_null() || out_config.is_null() {
-        return err(OdinError::ArgumentNull, "pipeline or out_config is null");
+    if pipeline.is_null() || !writable_ptr(out_config) {
+        return err(
+            OdinError::ArgumentNull,
+            "pipeline or out_config is null or unwritable",
+        );
     }
     // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
     let pid = unsafe { (*pipeline).id };
@@ -57,8 +63,8 @@ fn get_effect_config<T: Copy>(
     };
     match extract(&eff.kind) {
         Some(cfg) => {
-            // SAFETY: `out_config` was checked non-null and is caller-allocated for `T`.
-            unsafe { out_config.write(cfg) };
+            // SAFETY: `out_config` was verified non-null and writable for `size_of::<T>()` bytes.
+            unsafe { out_config.write_unaligned(cfg) };
             OdinError::Success
         }
         None => err(OdinError::InvalidEffect, expected),
@@ -72,8 +78,11 @@ fn set_effect_config<T: Copy>(
     expected: &'static str,
     extract_mut: impl FnOnce(&mut EffectKind) -> Option<&mut T>,
 ) -> OdinError {
-    if pipeline.is_null() || config.is_null() {
-        return err(OdinError::ArgumentNull, "pipeline or config is null");
+    if pipeline.is_null() || !readable_ptr(config) {
+        return err(
+            OdinError::ArgumentNull,
+            "pipeline or config is null or unreadable",
+        );
     }
     // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
     let pid = unsafe { (*pipeline).id };
@@ -86,8 +95,8 @@ fn set_effect_config<T: Copy>(
     };
     match extract_mut(&mut eff.kind) {
         Some(cfg) => {
-            // SAFETY: `config` was checked non-null and points to a valid `T`.
-            *cfg = unsafe { *config };
+            // SAFETY: `config` was verified non-null and readable for `size_of::<T>()` bytes.
+            *cfg = unsafe { config.read_unaligned() };
             OdinError::Success
         }
         None => err(OdinError::InvalidEffect, expected),
@@ -310,8 +319,8 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_pipeline_get_effect_id, unsafe extern "C" fn(*const OdinPipeline, u32, *mut u32) -> OdinError, pipeline, index, out_effect_id);
             return OdinError::InitializationFailed;
         }
-        if pipeline.is_null() || out_effect_id.is_null() {
-            return err(OdinError::ArgumentNull, "pipeline or out_effect_id is null");
+        if pipeline.is_null() || !writable_ptr(out_effect_id) {
+            return err(OdinError::ArgumentNull, "pipeline or out_effect_id is null or unwritable");
         }
         // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
         let pid = unsafe { (*pipeline).id };
@@ -322,8 +331,8 @@ crate::sys::ffi::ffi_fn! {
         let Some(eff) = pipe.effects.get(index as usize) else {
             return err(OdinError::ArgumentOutOfBounds, "effect index out of bounds");
         };
-        // SAFETY: `out_effect_id` was checked non-null and is caller-allocated for a `u32`.
-        unsafe { out_effect_id.write(eff.id) };
+        // SAFETY: `out_effect_id` was verified non-null and writable for a `u32`.
+        unsafe { out_effect_id.write_unaligned(eff.id) };
         OdinError::Success
     }
 }
@@ -338,8 +347,8 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_pipeline_get_effect_index, unsafe extern "C" fn(*const OdinPipeline, u32, *mut u32) -> OdinError, pipeline, effect_id, out_index);
             return OdinError::InitializationFailed;
         }
-        if pipeline.is_null() || out_index.is_null() {
-            return err(OdinError::ArgumentNull, "pipeline or out_index is null");
+        if pipeline.is_null() || !writable_ptr(out_index) {
+            return err(OdinError::ArgumentNull, "pipeline or out_index is null or unwritable");
         }
         // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
         let pid = unsafe { (*pipeline).id };
@@ -350,8 +359,8 @@ crate::sys::ffi::ffi_fn! {
         let Some(idx) = pipe.effects.iter().position(|e| e.id == effect_id) else {
             return err(OdinError::ArgumentInvalidId, "unknown effect id");
         };
-        // SAFETY: `out_index` was checked non-null and is caller-allocated for a `u32`.
-        unsafe { out_index.write(idx as u32) };
+        // SAFETY: `out_index` was verified non-null and writable for a `u32`.
+        unsafe { out_index.write_unaligned(idx as u32) };
         OdinError::Success
     }
 }
@@ -366,8 +375,8 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_pipeline_get_effect_type, unsafe extern "C" fn(*const OdinPipeline, u32, *mut OdinEffectType) -> OdinError, pipeline, effect_id, out_effect_type);
             return OdinError::InitializationFailed;
         }
-        if pipeline.is_null() || out_effect_type.is_null() {
-            return err(OdinError::ArgumentNull, "pipeline or out_effect_type is null");
+        if pipeline.is_null() || !writable_ptr(out_effect_type) {
+            return err(OdinError::ArgumentNull, "pipeline or out_effect_type is null or unwritable");
         }
         // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
         let pid = unsafe { (*pipeline).id };
@@ -384,8 +393,8 @@ crate::sys::ffi::ffi_fn! {
             EffectKind::Vi(_) => OdinEffectType::Vi,
             EffectKind::Custom { .. } => OdinEffectType::Custom,
         };
-        // SAFETY: `out_effect_type` was checked non-null and is caller-allocated for `OdinEffectType`.
-        unsafe { out_effect_type.write(ty) };
+        // SAFETY: `out_effect_type` was verified non-null and writable for `OdinEffectType`.
+        unsafe { out_effect_type.write_unaligned(ty) };
         OdinError::Success
     }
 }
