@@ -56,6 +56,38 @@ pub fn install(ctx: &egui::Context) {
     ctx.add_image_loader(Arc::new(FileImages::default()));
 }
 
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes valid `%XX` escapes in a `file://` URI path into UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    if !s.as_bytes().contains(&b'%') {
+        return Some(s.to_owned());
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(hi), Some(lo)) = (hex_digit(b[i + 1]), hex_digit(b[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// The file a `file://` URI names (`file:///C:/...` on Windows).
 fn path_of(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
@@ -65,7 +97,7 @@ fn path_of(uri: &str) -> Option<PathBuf> {
     } else {
         rest
     };
-    Some(PathBuf::from(rest))
+    Some(PathBuf::from(percent_decode(rest)?))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -215,6 +247,23 @@ mod tests {
             Some(PathBuf::from("/home/kim/cover.png"))
         );
         assert_eq!(path_of("https://example.com/a.png"), None);
+    }
+
+    #[test]
+    fn file_uris_percent_decode_reserved_and_utf8() {
+        assert_eq!(
+            path_of("file:///home/kim/100%25%20%231%3F/cover.png"),
+            Some(PathBuf::from("/home/kim/100% #1?/cover.png"))
+        );
+        assert_eq!(
+            path_of("file:///home/kim/caf%C3%A9.png"),
+            Some(PathBuf::from("/home/kim/café.png"))
+        );
+        assert_eq!(
+            path_of("file:///home/kim/raw%ZZ%2.png"),
+            Some(PathBuf::from("/home/kim/raw%ZZ%2.png"))
+        );
+        assert_eq!(path_of("file:///home/kim/bad%FF.png"), None);
     }
 
     /// A big picture comes back scaled to `MAX_SIDE`, its shape kept.
