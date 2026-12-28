@@ -152,11 +152,12 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
     for y in 0..h {
         let fy = y as f32 + 0.5;
         let ny = (fy - cy) / (height as f32 * 0.52);
+        let ny_sq = ny * ny;
         for x in 0..w {
             let fx = x as f32 + 0.5;
             let nx = (fx - cx) / (width as f32 * 0.52);
             // Soft centered radial glow over deep OLED-friendly slate (#0b0e15 -> #151e34).
-            let r2 = nx * nx + ny * ny;
+            let r2 = nx * nx + ny_sq;
             let glow = (-r2 * 1.9).exp();
             let r = 11.0 + glow * 13.0;
             let g = 14.0 + glow * 19.0;
