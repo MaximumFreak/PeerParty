@@ -560,6 +560,23 @@ fn write_u32_c_string(text: &str, out: *mut c_char, out_len: *mut u32) -> OdinEr
     }
 }
 
+/// # Safety
+///
+/// `pipe_ptr` and `handle` must come from `Box::into_raw` after removal from `STATE`.
+unsafe fn drain_and_free<T>(pipe_ptr: usize, handle: *mut T) {
+    if !IN_DISPATCH.get() {
+        drop(crate::voice::lock_sdk(
+            &DISPATCH_LOCK,
+            "voice.odin.v2.dispatch",
+        ));
+    }
+    // SAFETY: Caller removed both pointers from `STATE` and verified ownership.
+    unsafe {
+        drop(Box::from_raw(pipe_ptr as *mut OdinPipeline));
+        drop(Box::from_raw(handle));
+    }
+}
+
 pub fn resolve(name: &str) -> Option<usize> {
     match name {
         "odin_initialize" => Some(room::odin_initialize as *const () as usize),

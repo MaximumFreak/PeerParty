@@ -57,7 +57,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use peerparty_core::sync::traced::Mutex;
 
@@ -73,7 +73,36 @@ mod session;
 mod tests;
 
 use abi::*;
-use session::{State, flush_ops, flush_sends, pump};
+use session::{FREE_AFTER, MAX_QUEUE_LEN, State, flush_ops, flush_sends, pump};
+
+impl State {
+    pub(super) fn push_queue(&mut self, out: Out) {
+        while self.queue.len() >= MAX_QUEUE_LEN {
+            if let Some(old) = self.queue.pop_front() {
+                old.free();
+            }
+        }
+        self.queue.push_back(out);
+    }
+
+    pub(super) fn extend_queue(&mut self, outs: impl IntoIterator<Item = Out>) {
+        for out in outs {
+            self.push_queue(out);
+        }
+    }
+
+    pub(super) fn prune_taken(&mut self, now: Instant) {
+        while self
+            .taken
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > FREE_AFTER)
+        {
+            if let Some((_, o)) = self.taken.pop_front() {
+                o.free();
+            }
+        }
+    }
+}
 
 /// Single source of truth for Vivox `vx_request_type` IDs, log names, and `vx_req_*_create` hooks.
 macro_rules! vivox_requests {
@@ -128,9 +157,6 @@ vivox_requests! {
     ACCOUNT_ANONYMOUS_LOGIN = 131 => vx_req_account_anonymous_login_create : "account_anonymous_login",
     ACCOUNT_CONTROL_COMMUNICATIONS = 136 => vx_req_account_control_communications_create : "account_control_communications",
 }
-
-/// A message the game took is freed this long after.
-const FREE_AFTER: Duration = Duration::from_secs(30);
 
 static STATE: LazyLock<Mutex<State>> =
     LazyLock::new(|| Mutex::new("voice.vivox.x64.state", Default::default()));
@@ -325,15 +351,24 @@ vivox_exports! {
     vx_issue_request(req: usize) -> i32 => call1(req) { issue(req) }
     vx_issue_request2(req: usize) -> i32 => call1(req) { issue(req) }
     vx_issue_request3(req: usize, count: *mut i32) -> i32 => call2(req, count as usize) {
+        if !count.is_null() && !crate::sys::win::writable(count as usize, size_of::<i32>()) {
+            return E_INVALID_ARGUMENT;
+        }
         let r = issue(req);
         if !count.is_null() {
-            // SAFETY: `count` was checked non-null and is caller-allocated for an `i32`.
-            unsafe { count.write(crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state").queue.len() as i32) };
+            // SAFETY: `count` was verified non-null and writable for `size_of::<i32>()` bytes.
+            unsafe {
+                count.write_unaligned(
+                    crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state")
+                        .queue
+                        .len() as i32,
+                );
+            }
         }
         r
     }
     vx_get_message(out: *mut usize) -> i32 => call1(out as usize) {
-        if out.is_null() {
+        if out.is_null() || !crate::sys::win::writable(out as usize, size_of::<usize>()) {
             return E_INVALID_ARGUMENT;
         }
         let (initialized, need_pump) = {
@@ -365,21 +400,17 @@ vivox_exports! {
             return E_NOT_INITIALIZED;
         }
         let now = Instant::now();
-        while s.taken.front().is_some_and(|(t, _)| now.duration_since(*t) > FREE_AFTER) {
-            if let Some((_, o)) = s.taken.pop_front() {
-                o.free();
-            }
-        }
+        s.prune_taken(now);
         match s.queue.pop_front() {
             Some(o) => {
-                // SAFETY: `out` was checked non-null and is caller-allocated for a pointer.
-                unsafe { out.write(o.p) };
+                // SAFETY: `out` was verified non-null and writable for `size_of::<usize>()` bytes.
+                unsafe { out.write_unaligned(o.p) };
                 s.taken.push_back((now, o));
                 GET_MESSAGE_AVAILABLE
             }
             None => {
-                // SAFETY: `out` was checked non-null and is caller-allocated for a pointer.
-                unsafe { out.write(0) };
+                // SAFETY: `out` was verified non-null and writable for `size_of::<usize>()` bytes.
+                unsafe { out.write_unaligned(0) };
                 GET_MESSAGE_NO_MESSAGE
             }
         }
@@ -400,15 +431,15 @@ unsafe fn create(name: &str, kind: i32, out: *mut usize) -> i32 {
         // SAFETY: Forwarding unchanged `out` pointer to the real SDK creator `name`.
         return unsafe { call1(name, out as usize) };
     }
-    if out.is_null() {
+    if out.is_null() || !crate::sys::win::writable(out as usize, size_of::<usize>()) {
         return E_INVALID_ARGUMENT;
     }
     let p = alloc_req(kind);
     if p == 0 {
         return abi::E_INVALID_ARGUMENT;
     }
-    // SAFETY: `out` was checked non-null and is caller-allocated for a `usize` pointer.
-    unsafe { out.write(p) };
+    // SAFETY: `out` was verified non-null and writable for `size_of::<usize>()` bytes.
+    unsafe { out.write_unaligned(p) };
     E_SUCCESS
 }
 
@@ -473,8 +504,9 @@ fn issue(req: usize) -> i32 {
     if !s.initialized {
         return E_NOT_INITIALIZED;
     }
+    s.prune_taken(Instant::now());
     let (outs, ops) = s.handle(req, kind, dev);
-    s.queue.extend(outs);
+    s.extend_queue(outs);
     drop(s);
     flush_ops(net::lan(), ops);
     E_SUCCESS

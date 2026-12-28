@@ -34,6 +34,39 @@ pub(super) fn writable_slice<T>(ptr: *mut T, len: usize) -> bool {
                 .is_some_and(|bytes| crate::sys::win::writable(ptr as usize, bytes)))
 }
 
+/// Copies `count` `f32` samples from a verified-readable pointer, handling unaligned addresses.
+///
+/// # Safety
+///
+/// `ptr` must be non-null and readable for `count * size_of::<f32>()` bytes.
+pub(super) unsafe fn read_f32_samples(ptr: *const f32, count: usize) -> Vec<f32> {
+    if ptr.is_aligned() {
+        // SAFETY: Caller guarantees `ptr` is non-null and readable; branch checked alignment.
+        unsafe { std::slice::from_raw_parts(ptr, count) }.to_vec()
+    } else {
+        // SAFETY: Caller guarantees `ptr` is non-null and readable for `count` `f32` values.
+        (0..count)
+            .map(|i| unsafe { ptr.add(i).read_unaligned() })
+            .collect()
+    }
+}
+
+pub(super) fn read_ring_into(ring: &mut VecDeque<f32>, out: &mut [f32]) -> usize {
+    let n = ring.len().min(out.len());
+    if n > 0 {
+        let (s1, s2) = ring.as_slices();
+        let c1 = s1.len().min(n);
+        out[..c1].copy_from_slice(&s1[..c1]);
+        let c2 = n - c1;
+        if c2 > 0 {
+            out[c1..n].copy_from_slice(&s2[..c2]);
+        }
+        ring.drain(..n);
+    }
+    out[n..].fill(0.0);
+    n
+}
+
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(dead_code, reason = "mirrors vendor C ABI declarations")]

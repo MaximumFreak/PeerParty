@@ -570,3 +570,37 @@ fn pump_handles_zero_one_and_multiple_sessions() {
         .insert("s2".into(), mk_session("s2", "a1", "vivox:r1"));
     assert!(pump(&mut s).is_empty());
 }
+
+#[test]
+fn queue_cap_drops_oldest_and_prune_taken_frees_expired() {
+    use std::time::{Duration, Instant};
+
+    use super::session::{FREE_AFTER, MAX_QUEUE_LEN};
+
+    let mut s = State::default();
+    let total = MAX_QUEUE_LEN + 5;
+    for _ in 0..total {
+        s.push_queue(Out::event(evt::AUDIO_DEVICE_HOT_SWAP));
+    }
+    assert_eq!(s.queue.len(), MAX_QUEUE_LEN);
+
+    let now = Instant::now();
+    let expired = now
+        .checked_sub(FREE_AFTER + Duration::from_secs(1))
+        .unwrap_or(now);
+    s.taken
+        .push_back((expired, Out::event(evt::AUDIO_DEVICE_HOT_SWAP)));
+    s.taken
+        .push_back((now, Out::event(evt::AUDIO_DEVICE_HOT_SWAP)));
+    s.prune_taken(now);
+    if expired != now {
+        assert_eq!(s.taken.len(), 1);
+    }
+
+    for o in s.queue.drain(..) {
+        o.free();
+    }
+    for (_, o) in s.taken.drain(..) {
+        o.free();
+    }
+}
