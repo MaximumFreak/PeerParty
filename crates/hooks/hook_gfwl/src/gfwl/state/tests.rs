@@ -15,6 +15,9 @@ fn peer_xuid_is_deterministic_and_preserves_high_prefix() {
 
 #[test]
 fn user_context_and_property_round_trip_and_reject_oversized() {
+    let _guard = USER_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let ctx_id = 0x7100_0001;
     set_user_context(ctx_id, 42);
     assert_eq!(get_user_context(ctx_id), Some(42));
