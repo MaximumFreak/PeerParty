@@ -111,6 +111,9 @@ struct NotifyState {
 #[cfg(test)]
 pub(super) static NOTIFY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(test)]
+pub(super) static USER_STATE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 static NOTIFY: LazyLock<traced::Mutex<NotifyState>> = LazyLock::new(|| {
     traced::Mutex::new(
         "gfwl.state.notify",
