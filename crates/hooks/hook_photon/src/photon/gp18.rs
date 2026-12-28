@@ -144,15 +144,13 @@ fn write_typed(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
             w.push(SHORT);
             w.extend_from_slice(&x.to_le_bytes());
         }
-        Value::Int(x) => compressed(w, *x as i64, [INT0, INT1, INT1N, INT2, INT2N], || {
-            let mut t = vec![CINT];
-            varint(&mut t, zz32(*x));
-            t
+        Value::Int(x) => compressed(w, *x as i64, [INT0, INT1, INT1N, INT2, INT2N], |w| {
+            w.push(CINT);
+            varint(w, zz32(*x));
         }),
-        Value::Long(x) => compressed(w, *x, [LONG0, L1, L1N, L2, L2N], || {
-            let mut t = vec![CLONG];
-            varint(&mut t, zz64(*x));
-            t
+        Value::Long(x) => compressed(w, *x, [LONG0, L1, L1N, L2, L2N], |w| {
+            w.push(CLONG);
+            varint(w, zz64(*x));
         }),
         Value::Float(x) => {
             w.push(FLOAT);
@@ -217,7 +215,7 @@ fn write_typed(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
 }
 
 /// Ints and longs: zero, one or two magnitude bytes, else the zigzag varint.
-fn compressed(w: &mut Vec<u8>, x: i64, codes: [u8; 5], general: impl FnOnce() -> Vec<u8>) {
+fn compressed(w: &mut Vec<u8>, x: i64, codes: [u8; 5], general: impl FnOnce(&mut Vec<u8>)) {
     let [zero, p1, n1, p2, n2] = codes;
     match x {
         0 => w.push(zero),
@@ -231,7 +229,7 @@ fn compressed(w: &mut Vec<u8>, x: i64, codes: [u8; 5], general: impl FnOnce() ->
             w.push(n2);
             w.extend_from_slice(&((-x) as u16).to_le_bytes());
         }
-        _ => w.extend_from_slice(&general()),
+        _ => general(w),
     }
 }
 
@@ -540,7 +538,8 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
         }
         DICT => {
             let ty = read_header(r)?;
-            Value::Dict(ty.clone(), read_dict_body(r, &ty, depth)?)
+            let body = read_dict_body(r, &ty, depth)?;
+            Value::Dict(ty, body)
         }
         TABLE => Value::Hashtable(gp_common::read_table::<Codec18>(r, depth)?),
         OBJECTS => {
@@ -590,8 +589,11 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
             let n = r_len(r)?;
             let b = r.take(n.checked_mul(2).ok_or("truncated")?)?;
             Value::Shorts(
-                b.chunks(2)
-                    .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                b.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(i16::from_le_bytes)
                     .collect(),
             )
         }
@@ -867,5 +869,24 @@ mod depth_tests {
         write_value(&mut w2, &d_dicts).unwrap();
         assert_eq!(&w2[..3], &[DICT, STR, DICTS]);
         assert_eq!(read_value(&mut Rd::new(&w2)).unwrap(), d_dicts);
+    }
+
+    #[test]
+    fn compressed_varints_and_shorts_round_trip() {
+        let values = [
+            Value::Int(0),
+            Value::Int(42),
+            Value::Int(-42),
+            Value::Int(70_000),
+            Value::Int(-70_000),
+            Value::Long(1_000_000_000_000),
+            Value::Long(-1_000_000_000_000),
+            Value::Shorts(vec![i16::MIN, -1, 0, 1, i16::MAX]),
+        ];
+        for v in values {
+            let mut w = Vec::new();
+            assert!(write_value(&mut w, &v).is_ok());
+            assert_eq!(read_value(&mut Rd::new(&w)).ok(), Some(v));
+        }
     }
 }

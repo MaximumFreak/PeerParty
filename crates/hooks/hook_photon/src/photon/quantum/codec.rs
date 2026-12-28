@@ -76,7 +76,10 @@ impl<'a> BitReader<'a> {
         for _ in 0..len {
             buf.push(self.read_u8()?);
         }
-        Some(Some(String::from_utf8_lossy(&buf).into_owned()))
+        Some(Some(match String::from_utf8(buf) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        }))
     }
 
     /// `BitStream.Serialize(ref byte[])`: 1-bit `has_value` (`1` = present), `u16` len, bytes.
