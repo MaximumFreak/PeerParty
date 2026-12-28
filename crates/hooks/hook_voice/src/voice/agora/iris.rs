@@ -632,6 +632,9 @@ pub(super) fn push_audio_frame_inner(frame: *mut IrisAudioFrame) -> c_int {
     if !crate::sys::read::readable(f.buffer as usize, byte_len) {
         return -2;
     }
+    let Some(lan) = crate::net::lan() else {
+        return 0;
+    };
     enum Rooms {
         None,
         One(String),
@@ -670,15 +673,11 @@ pub(super) fn push_audio_frame_inner(frame: *mut IrisAudioFrame) -> c_int {
     match rooms {
         Rooms::None => {}
         Rooms::One(room) => {
-            if let Some(lan) = crate::net::lan() {
-                voice::send_audio(lan, &room, &voice_frame);
-            }
+            voice::send_audio(lan, &room, &voice_frame);
         }
         Rooms::Many(rooms) => {
             for room in rooms {
-                if let Some(lan) = crate::net::lan() {
-                    voice::send_audio(lan, &room, &voice_frame);
-                }
+                voice::send_audio(lan, &room, &voice_frame);
             }
         }
     }
