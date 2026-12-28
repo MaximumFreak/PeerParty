@@ -129,15 +129,15 @@ impl MpsdState {
         template: &str,
         name: &str,
         branch: &str,
-        view: Json,
+        view: &Json,
     ) -> (u64, String, bool) {
         let mut t = super::lock_sdk(&self.track, "xboxlive.mpsd.track");
         match t.map.get_mut(id) {
             Some(entry) => {
-                let changed = entry.last_view != view;
+                let changed = entry.last_view != *view;
                 if changed {
                     entry.change_number += 1;
-                    entry.last_view = view;
+                    entry.last_view = view.clone();
                 }
                 let etag = format!("{}:{}", entry.branch, entry.change_number);
                 (entry.change_number, etag, changed)
@@ -156,7 +156,7 @@ impl MpsdState {
                         name: name.to_string(),
                         branch: branch.to_string(),
                         change_number,
-                        last_view: view,
+                        last_view: view.clone(),
                     },
                     MAX_TRACKED_SESSIONS,
                     true,
@@ -233,7 +233,7 @@ pub(crate) fn on_lobby_change(id: &str) {
     let view = render_session_body(&lobby, 0);
     let (change_number, _, changed) = super::state()
         .mpsd
-        .record_view(id, &scid, &template, &name, &branch, view);
+        .record_view(id, &scid, &template, &name, &branch, &view);
     if changed {
         super::rta::push_shoulder_tap(&scid, &template, &name, &branch, change_number);
     }
@@ -428,16 +428,18 @@ fn lobby_has_any_xuid(lobby: &Lobby, xuids: &HashSet<u64>) -> bool {
 }
 
 fn lobby_has_xuid(lobby: &Lobby, xuid: u64) -> bool {
-    let xstr = xuid.to_string();
     lobby.members.iter().any(|m| {
-        jattr(&m.attrs, "m").get("xuid").as_str() == Some(xstr.as_str())
-            || super::xuid_of(m.id) == xuid
+        super::xuid_of(m.id) == xuid
+            || jattr(&m.attrs, "m")
+                .get("xuid")
+                .as_str()
+                .and_then(is_canonical_u64)
+                == Some(xuid)
     })
 }
 
-fn lobby_has_keyword(lobby: &Lobby, keyword: &str) -> bool {
-    meta(lobby)
-        .get("properties")
+fn meta_has_keyword(m: &Json, keyword: &str) -> bool {
+    m.get("properties")
         .get("system")
         .get("keywords")
         .as_arr()
@@ -649,19 +651,18 @@ fn precondition_failed(id: &str, lobby: &Lobby) -> HttpResponse {
 
 fn respond_session(status: u16, id: &str, lobby: &Lobby) -> HttpResponse {
     let m = meta(lobby);
-    let scid = text(&m, "scid");
-    let template = text(&m, "template");
-    let name = text(&m, "name");
-    let branch = text(&m, "branch");
-    let view = render_session_body(lobby, 0);
+    let (scid, template, name, branch) = (
+        text(&m, "scid"),
+        text(&m, "template"),
+        text(&m, "name"),
+        text(&m, "branch"),
+    );
+    let mut view = render_session_body(lobby, 0);
     let (change_number, etag, _) = super::state()
         .mpsd
-        .record_view(id, &scid, &template, &name, &branch, view);
-    HttpResponse::json(
-        status,
-        render_session_body(lobby, change_number).to_string(),
-    )
-    .with_header("ETag", format!("\"{etag}\""))
+        .record_view(id, &scid, &template, &name, &branch, &view);
+    set_field(&mut view, "changeNumber", Json::u64(change_number));
+    HttpResponse::json(status, view.to_string()).with_header("ETag", format!("\"{etag}\""))
 }
 
 fn get_session(scid: &str, template: &str, name: &str) -> HttpResponse {
@@ -706,8 +707,11 @@ fn query_sessions(
     let results: Vec<Json> = search_scid(Some(scid))
         .iter()
         .filter(|l| {
+            let m = (template.is_some() || keyword_q.is_some()).then(|| meta(l));
             if let Some(t) = template
-                && !text(&meta(l), "template").eq_ignore_ascii_case(t)
+                && !m
+                    .as_ref()
+                    .is_some_and(|m| text(m, "template").eq_ignore_ascii_case(t))
             {
                 return false;
             }
@@ -722,7 +726,7 @@ fn query_sessions(
                 return false;
             }
             if let Some(ref kw) = keyword_q
-                && !lobby_has_keyword(l, kw)
+                && !m.as_ref().is_some_and(|m| meta_has_keyword(m, kw))
             {
                 return false;
             }
@@ -895,25 +899,12 @@ mod token_tests {
         let st = super::MpsdState::new();
         assert_eq!(st.peek_view("s1", "b1"), (1, "b1:1".into()));
         assert!(st.tracked_ids().is_empty());
-
-        let (cn, etag, _) = st.record_view(
-            "s1",
-            "scid",
-            "tmpl",
-            "name",
-            "b1",
-            crate::util::json::Json::Num(1.0),
-        );
+        let v1 = crate::util::json::Json::Num(1.0);
+        let (cn, etag, _) = st.record_view("s1", "scid", "tmpl", "name", "b1", &v1);
         assert_eq!((cn, etag), (1, "b1:1".into()));
         assert_eq!(st.peek_view("s1", "other"), (1, "b1:1".into()));
-        let (cn2, etag2, changed) = st.record_view(
-            "s1",
-            "scid",
-            "tmpl",
-            "name",
-            "b1",
-            crate::util::json::Json::Num(2.0),
-        );
+        let v2 = crate::util::json::Json::Num(2.0);
+        let (cn2, etag2, changed) = st.record_view("s1", "scid", "tmpl", "name", "b1", &v2);
         assert!(changed);
         assert_eq!((cn2, etag2), (2, "b1:2".into()));
         assert_eq!(st.peek_view("s1", "other"), (2, "b1:2".into()));
