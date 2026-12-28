@@ -301,15 +301,18 @@ fn dispatch(service: u8, task: u8, args: &[u8]) -> Dispatch {
 
 /// An encrypted message with `body` (a type byte and data are already in it).
 pub fn seal(keys: &Keys, count: u32, body: &[u8]) -> Vec<u8> {
-    let mut plain = (body.len().saturating_sub(1) as u32).to_le_bytes().to_vec();
+    let padded = (4 + body.len()).div_ceil(16) * 16;
+    let mut plain = Vec::with_capacity(padded);
+    plain.extend_from_slice(&(body.len().saturating_sub(1) as u32).to_le_bytes());
     plain.extend_from_slice(body);
-    plain.resize(plain.len().div_ceil(16) * 16, 0);
+    plain.resize(padded, 0);
     let mut iv = [0u8; 16];
     let rand = crate::util::crypto::random_bytes(16);
     let n = rand.len().min(iv.len());
     iv[..n].copy_from_slice(&rand[..n]);
     let enc = crypto::cbc_encrypt(&keys.server_to_client, &iv, &plain);
-    let mut msg = ((30 + enc.len()) as i32).to_le_bytes().to_vec();
+    let mut msg = Vec::with_capacity(34 + enc.len());
+    msg.extend_from_slice(&((30 + enc.len()) as i32).to_le_bytes());
     msg.extend_from_slice(&[MARK, ENCRYPTED]);
     msg.extend_from_slice(&count.to_le_bytes());
     msg.extend_from_slice(&iv);
@@ -397,8 +400,8 @@ fn read_burst(conn: &mut TcpStream) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Reads one length-prefixed message: (its length bytes and all, its body).
-fn read_message(conn: &mut impl Read) -> io::Result<(Vec<u8>, Vec<u8>)> {
+/// Reads one length-prefixed message: (its 4-byte length prefix, its body).
+fn read_message(conn: &mut impl Read) -> io::Result<([u8; 4], Vec<u8>)> {
     let mut len = [0u8; 4];
     conn.read_exact(&mut len)?;
     let n = i32::from_le_bytes(len);
@@ -409,7 +412,7 @@ fn read_message(conn: &mut impl Read) -> io::Result<(Vec<u8>, Vec<u8>)> {
         ));
     }
     if n == 0 {
-        return Ok((len.to_vec(), Vec::new()));
+        return Ok((len, Vec::new()));
     }
     if n as usize > MAX_MESSAGE {
         return Err(io::Error::new(
@@ -419,9 +422,7 @@ fn read_message(conn: &mut impl Read) -> io::Result<(Vec<u8>, Vec<u8>)> {
     }
     let mut body = vec![0u8; n as usize];
     conn.read_exact(&mut body)?;
-    let mut whole = len.to_vec();
-    whole.extend_from_slice(&body);
-    Ok((whole, body))
+    Ok((len, body))
 }
 
 fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
@@ -444,15 +445,18 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
     c.transcript.extend_from_slice(&header[8..]);
 
     // 2. The server's header.
-    let mut challenge = vec![0x16, 0, 0, 0, MARK, SERVER_HEADER];
-    challenge.extend_from_slice(&SERVER_CHALLENGE.to_le_bytes());
-    challenge.extend_from_slice(&crate::util::crypto::random_bytes(16));
+    let mut challenge = [0u8; 26];
+    challenge[..6].copy_from_slice(&[0x16, 0, 0, 0, MARK, SERVER_HEADER]);
+    challenge[6..10].copy_from_slice(&SERVER_CHALLENGE.to_le_bytes());
+    let rand = crate::util::crypto::random_bytes(16);
+    let n = rand.len().min(16);
+    challenge[10..10 + n].copy_from_slice(&rand[..n]);
     c.transcript.extend_from_slice(&challenge);
     conn.write_all(&challenge)?;
 
     let mut reader = io::BufReader::new(conn.try_clone()?);
     loop {
-        let (whole, body) = read_message(&mut reader)?;
+        let (len, body) = read_message(&mut reader)?;
         if body.is_empty() {
             // A keep-alive: answered with one.
             conn.write_all(&[0, 0, 0, 0])?;
@@ -473,10 +477,11 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
                     continue;
                 }
                 // 2-byte header (AB 82) + at least 1 payload byte + 8-byte trailer.
-                if body.len() <= 10 || whole.len() < 15 {
+                if body.len() <= 10 {
                     continue;
                 }
-                c.transcript.extend_from_slice(&whole[..whole.len() - 8]);
+                c.transcript.extend_from_slice(&len);
+                c.transcript.extend_from_slice(&body[..body.len() - 8]);
                 let Some(key) = session_key_in(&body) else {
                     log!("demonware lobby: client auth without a sign-in first; closing");
                     return Ok(());
@@ -484,8 +489,9 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
                 let keys = crypto::derive(&key, &c.transcript);
                 c.transcript.clear();
                 c.transcript.shrink_to_fit();
-                let mut done = vec![0x0A, 0, 0, 0, MARK, SERVER_AUTH_DONE];
-                done.extend_from_slice(&keys.response);
+                let mut done = [0u8; 14];
+                done[..6].copy_from_slice(&[0x0A, 0, 0, 0, MARK, SERVER_AUTH_DONE]);
+                done[6..].copy_from_slice(&keys.response);
                 conn.write_all(&done)?;
                 log!(
                     "demonware lobby: client auth ({} bytes): signed in, keys derived",
@@ -494,18 +500,18 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
                 c.keys = Some(keys);
             }
             ENCRYPTED => {
-                let Some(keys) = c.keys.clone() else {
+                let Some(keys) = c.keys.as_ref() else {
                     log!("demonware lobby: an encrypted message before the client auth");
                     continue;
                 };
-                let Some(plain) = open(&keys, &body) else {
+                let Some(plain) = open(keys, &body) else {
                     log!(
                         "demonware lobby: an encrypted message that doesn't decrypt ({} bytes)",
                         body.len()
                     );
                     continue;
                 };
-                call(conn, c, &keys, &plain)?;
+                call(conn, &mut c.sent, keys, &plain)?;
             }
             other => log!(
                 "demonware lobby: unknown message type {other:#x} ({} bytes): {}",
@@ -517,7 +523,7 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
 }
 
 /// One decrypted call: u32 length, 0x86, service id, then the typed task id and args.
-fn call(conn: &mut TcpStream, c: &mut Conn, keys: &Keys, plain: &[u8]) -> io::Result<()> {
+fn call(conn: &mut TcpStream, sent: &mut u32, keys: &Keys, plain: &[u8]) -> io::Result<()> {
     if plain.len() < 6 || plain[4] != CALL {
         log!(
             "demonware lobby: a message that isn't a call: {}",
@@ -577,10 +583,11 @@ fn call(conn: &mut TcpStream, c: &mut Conn, keys: &Keys, plain: &[u8]) -> io::Re
             hex(&args[..args.len().min(if service == 21 { 400 } else { 96 })])
         )
     });
-    let mut body = vec![TASK_REPLY];
+    let mut body = Vec::with_capacity(1 + reply_body.len());
+    body.push(TASK_REPLY);
     body.extend_from_slice(&reply_body);
-    c.sent = c.sent.wrapping_add(1);
-    conn.write_all(&seal(keys, c.sent, &body))
+    *sent = sent.wrapping_add(1);
+    conn.write_all(&seal(keys, *sent, &body))
 }
 
 #[cfg(test)]
@@ -794,17 +801,17 @@ mod tests {
         wire.extend_from_slice(&frame(&[MARK, ENCRYPTED, 1, 2, 3]));
         let mut reader = io::BufReader::new(io::Cursor::new(wire));
 
-        let (whole1, body1) = read_message(&mut reader)?;
+        let (len1, body1) = read_message(&mut reader)?;
         assert_eq!(body1, b"hello");
-        assert_eq!(whole1, frame(b"hello"));
+        assert_eq!(len1, 5i32.to_le_bytes());
 
-        let (whole2, body2) = read_message(&mut reader)?;
+        let (len2, body2) = read_message(&mut reader)?;
         assert!(body2.is_empty());
-        assert_eq!(whole2, vec![0, 0, 0, 0]);
+        assert_eq!(len2, [0, 0, 0, 0]);
 
-        let (whole3, body3) = read_message(&mut reader)?;
+        let (len3, body3) = read_message(&mut reader)?;
         assert_eq!(body3, &[MARK, ENCRYPTED, 1, 2, 3]);
-        assert_eq!(whole3, frame(&[MARK, ENCRYPTED, 1, 2, 3]));
+        assert_eq!(len3, 5i32.to_le_bytes());
 
         let eof = read_message(&mut reader);
         assert_eq!(
@@ -823,13 +830,13 @@ mod tests {
             pos: 0,
         });
 
-        let (whole1, body1) = read_message(&mut reader)?;
+        let (len1, body1) = read_message(&mut reader)?;
         assert_eq!(body1, b"abc");
-        assert_eq!(whole1, frame(b"abc"));
+        assert_eq!(len1, 3i32.to_le_bytes());
 
-        let (whole2, body2) = read_message(&mut reader)?;
+        let (len2, body2) = read_message(&mut reader)?;
         assert_eq!(body2, b"defg");
-        assert_eq!(whole2, frame(b"defg"));
+        assert_eq!(len2, 4i32.to_le_bytes());
         Ok(())
     }
 

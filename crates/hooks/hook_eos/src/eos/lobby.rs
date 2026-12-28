@@ -373,15 +373,15 @@ fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(
                     }
                     h.joins_order.retain(|k| k != &evicted);
                 }
-                let is_new_join = !h.joins.contains_key(&id);
-                h.joins.entry(id.clone()).or_default().push((cb, cd));
-                if is_new_join {
+                if let Some(waiting) = h.joins.get_mut(&id) {
+                    waiting.push((cb, cd));
+                } else {
                     h.joins_order.push_back(id.clone());
+                    h.joins.insert(id.clone(), vec![(cb, cd)]);
                 }
-                let is_new_held = !h.held.contains_key(&id);
-                h.held.entry(id.clone()).or_default();
-                if is_new_held {
-                    h.held_order.push_back(id);
+                if !h.held.contains_key(&id) {
+                    h.held_order.push_back(id.clone());
+                    h.held.insert(id, VecDeque::new());
                 }
                 evicted_cbs
             };

@@ -171,7 +171,7 @@ eos_fn! {
         let user = ids::peer_of_puid(unsafe { (*o).TargetUserId });
         let l = session_id(&name).and_then(|id| lan()?.lobby(&id));
         match (l, user) {
-            (Some(l), Some(u)) if l.member(u).is_some() || players_of(&l).contains(&u) => SUCCESS,
+            (Some(l), Some(u)) if l.member(u).is_some() || with_players(&l, |ps| ps.contains(&u)) => SUCCESS,
             (None, _) => SESSION_INVALID,
             _ => NOT_FOUND,
         }
@@ -324,6 +324,14 @@ fn with_details<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
     }
 }
 
+fn with_details_ref<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
+    let guard = super::super::lock_sdk(&H, "eos.sessions.h");
+    match guard.details.get(&h) {
+        Some(l) => f(l),
+        None => missing,
+    }
+}
+
 pub(super) fn resolve_host_address(
     configured: Option<String>,
     remote: bool,
@@ -395,7 +403,7 @@ fn hand_out_info(l: &Lobby) -> (DetailsInfo, Settings, Vec<CString>) {
         AllowedPlatformIds: std::ptr::null(),
         AllowedPlatformIdsCount: 0,
     };
-    let taken = players_of(l).len().max(1) as u32;
+    let taken = with_players(l, |ps| ps.len()).max(1) as u32;
     let info = DetailsInfo {
         ApiVersion: 2,
         SessionId: owned_str(&mut keep, &l.id),
@@ -423,6 +431,7 @@ fn hand_out_details_info(l: &Lobby) -> usize {
     }
 }
 
+#[cfg(test)]
 pub(super) fn visible(l: &Lobby) -> Vec<Attr> {
     l.attrs
         .iter()
@@ -445,6 +454,7 @@ fn active(h: usize) -> Option<(String, Lobby)> {
     Some((name, l))
 }
 
+#[cfg(test)]
 pub(super) fn resolve_players(
     l: &Lobby,
     is_owner: bool,
@@ -456,17 +466,26 @@ pub(super) fn resolve_players(
     local_shadow.cloned().unwrap_or_else(|| registered(l))
 }
 
-fn players_of(l: &Lobby) -> Vec<peerparty_core::PeerId> {
+fn with_players<R>(l: &Lobby, f: impl FnOnce(&[peerparty_core::PeerId]) -> R) -> R {
     let is_owner = lan().is_some_and(|lan| lan.is_owner(&l.id));
+    if is_owner {
+        return f(&registered(l));
+    }
     let h = super::super::lock_sdk(&H, "eos.sessions.h");
-    resolve_players(l, is_owner, h.registered.get(&l.id))
+    match h.registered.get(&l.id) {
+        Some(shadow) => f(shadow),
+        None => {
+            drop(h);
+            f(&registered(l))
+        }
+    }
 }
 
 eos_count_fn! {
     pub(super) invite_count(_h, _o) -> u32 => super::super::lock_sdk(&H, "eos.sessions.h").invites.count();
     pub(super) search_count(h, _o) -> u32 => super::super::lock_sdk(&H, "eos.sessions.h").search.count(h);
-    pub(super) details_attr_count(h, _o) -> u32 => with_details(h, 0, |l| visible(l).len() as u32);
-    pub(super) active_player_count(h, _o) -> u32 => active(h).map_or(0, |(_, l)| players_of(&l).len() as u32);
+    pub(super) details_attr_count(h, _o) -> u32 => with_details_ref(h, 0, |l| l.attrs.iter().filter(|a| !is_hidden(&a.key)).count() as u32);
+    pub(super) active_player_count(h, _o) -> u32 => active(h).map_or(0, |(_, l)| with_players(&l, |ps| ps.len()) as u32);
 }
 
 eos_fn! {
@@ -486,10 +505,10 @@ eos_fn! {
         unsafe { *out = 0 };
         // SAFETY: `o` is checked non-null above.
         let i = unsafe { (*o).Value } as usize;
-        match with_details(h, None, |l| visible(l).get(i).cloned()) {
-            Some(a) => {
+        match with_details_ref(h, None, |l| l.attrs.iter().filter(|a| !is_hidden(&a.key)).nth(i).map(hand_out_attr)) {
+            Some(p) => {
                 // SAFETY: `out` is checked non-null above.
-                unsafe { *out = hand_out_attr(&a) };
+                unsafe { *out = p };
                 SUCCESS
             }
             None => NOT_FOUND,
@@ -501,10 +520,10 @@ eos_fn! {
         unsafe { *out = 0 };
         // SAFETY: `o` is checked non-null above; `Key` is read as an optional C string.
         let Some(k) = (unsafe { text((*o).Key) }) else { return INVALID_PARAMETERS; };
-        match with_details(h, None, |l| visible(l).into_iter().find(|a| a.key.eq_ignore_ascii_case(&k))) {
-            Some(a) => {
+        match with_details_ref(h, None, |l| l.attrs.iter().find(|a| !is_hidden(&a.key) && a.key.eq_ignore_ascii_case(&k)).map(hand_out_attr)) {
+            Some(p) => {
                 // SAFETY: `out` is checked non-null above.
-                unsafe { *out = hand_out_attr(&a) };
+                unsafe { *out = p };
                 SUCCESS
             }
             None => NOT_FOUND,
@@ -565,7 +584,7 @@ eos_fn! {
         if o.is_null() { return 0; }
         // SAFETY: `o` is checked non-null above.
         let i = unsafe { (*o).Value } as usize;
-        active(h).and_then(|(_, l)| players_of(&l).get(i).copied()).map_or(0, ids::puid)
+        active(h).and_then(|(_, l)| with_players(&l, |ps| ps.get(i).copied())).map_or(0, ids::puid)
     };
 }
 
