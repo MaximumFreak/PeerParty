@@ -383,6 +383,9 @@ mod tests {
 
     #[test]
     fn reassembles_fragmented_binary_frames_and_handles_leave_room() {
+        let _guard = crate::colyseus::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let room_id = "frag_test_room_932";
         let (peer_tx, peer_rx) = mpsc::sync_channel::<Vec<u8>>(OUT_QUEUE_CAP);
         let peer_conn_id = {
