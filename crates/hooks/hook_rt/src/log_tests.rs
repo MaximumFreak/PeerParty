@@ -200,6 +200,67 @@ fn jsonl_format_escapes_and_redacts_ips() {
 }
 
 #[test]
+fn current_tid_is_nonzero_and_deterministic() {
+    let tid = current_tid();
+    assert_ne!(tid, 0);
+    assert_eq!(current_tid(), tid);
+}
+
+#[test]
+fn infer_level_classifies_error_warn_and_info_without_false_positives() {
+    for sample in [
+        "panic on thread main (tid 1) at foo.rs:1:1: boom",
+        "  Panic on thread worker: boom",
+        "crash details (Windows Event Log): module=mod.dll+0x1",
+        "crash: access violation",
+        "fatal error initializing hook",
+        "fatal: aborting",
+        "error: failed to bind socket",
+        "Error failed to open handle",
+        "err: invalid state",
+        "game exited with exit code 1, crash: access violation",
+        "[shell] fatal signal SIGSEGV (11) pid=123",
+        "playfab: error: token expired",
+        "xboxlive: Error: invalid response",
+    ] {
+        assert_eq!(
+            infer_level(sample),
+            "error",
+            "expected error for {sample:?}"
+        );
+    }
+
+    for sample in [
+        "gap: steam/FileShare",
+        "  gap: xboxlive/query",
+        "warn: buffer nearly full",
+        "warn fallback active",
+        "warning: slow path",
+        "warning unexpected field",
+        "net: warn: packet dropped",
+        "peerparty didn't answer 2 kind(s) of call this run:",
+        "xboxlive: request timed out",
+        "ipc: request timeout",
+        "ipc: timeout (5s)",
+        "rallyhere: retry 2/3 after disconnect",
+        "ipc: retrying connection",
+    ] {
+        assert_eq!(infer_level(sample), "warn", "expected warn for {sample:?}");
+    }
+
+    for sample in [
+        "hook initialized",
+        "steam: no error",
+        "config: error_mode=off",
+        "net: timeout_ms=5000",
+        "config: retry_count=3",
+        "game exited after 2.5 s with exit code 0 (0x00000000), normal exit",
+    ] {
+        assert_eq!(infer_level(sample), "info", "expected info for {sample:?}");
+    }
+}
+
+#[test]
 fn throttle_evicts_one_shots_without_resetting_hot_keys() {
     let map: Mutex<HashMap<u64, u64>> = Mutex::new(HashMap::new());
     // Make one hot key with count = 3 (next power of two is 4).
