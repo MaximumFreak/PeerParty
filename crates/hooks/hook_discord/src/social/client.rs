@@ -225,6 +225,7 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
                     &mut pending_evicted_lan,
                 );
             }
+            pending_evicted_lan.retain(|id| !st.lan_to_social_lobby.contains_key(id));
         }
         if !pending_evicted_lan.is_empty()
             && let Some(ln) = lan()
@@ -405,7 +406,9 @@ pub(crate) fn handle_lan_event(
                 st.push_cb(move || unsafe { f(uid, cb.user_data()) });
             }
         }
-        Event::SearchDone { search, results } => handle_search_done(st, search, results),
+        Event::SearchDone { search, results } => {
+            handle_search_done(st, search, results, pending_evicted_lan)
+        }
         Event::JoinDone { lobby, result } => {
             handle_join_done(st, lobby, result, pending_meta_updates, pending_evicted_lan)
         }
@@ -427,7 +430,12 @@ pub(crate) fn handle_lan_event(
     }
 }
 
-fn handle_search_done(st: &mut SocialState, search: u64, results: Vec<peerparty_core::Lobby>) {
+fn handle_search_done(
+    st: &mut SocialState,
+    search: u64,
+    results: Vec<peerparty_core::Lobby>,
+    pending_evicted_lan: &mut Vec<String>,
+) {
     let Some(op) = st.pending_lobby_searches.remove(&search) else {
         return;
     };
@@ -494,7 +502,13 @@ fn handle_search_done(st: &mut SocialState, search: u64, results: Vec<peerparty_
     }
     // No existing lobby with this secret: create one.
     let lid = op.lobby_id;
-    st.create_local_lobby(op.secret, lid, op.lobby_metadata, op.member_metadata);
+    st.create_local_lobby(
+        op.secret,
+        lid,
+        op.lobby_metadata,
+        op.member_metadata,
+        pending_evicted_lan,
+    );
     if let Some(cb) = st.on_lobby_created.clone()
         && let Some(f) = cb.func
     {
