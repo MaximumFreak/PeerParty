@@ -381,7 +381,10 @@ impl FrameTap {
         let plane = s.planes[0];
         let stride = plane.stride as usize;
         let offset = plane.offset as usize;
-        let map_len = offset.checked_add(stride.checked_mul(h)?)?;
+        let Some(map_len) = stride.checked_mul(h).and_then(|n| offset.checked_add(n)) else {
+            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+            return None;
+        };
         let Some(bpp) = peerparty_protocol::frame_ring::bytes_per_pixel(s.dxgi_format)
             .and_then(|b| usize::try_from(b).ok())
         else {
