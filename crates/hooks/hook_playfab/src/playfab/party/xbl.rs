@@ -372,6 +372,9 @@ crate::sys::ffi::ffi_fn! {
             s.handles.push(h);
             h
         });
+        if h == 0 {
+            return BAD;
+        }
         if !out.is_null() {
             // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
             unsafe { *out = h };
@@ -405,6 +408,9 @@ crate::sys::ffi::ffi_fn! {
             s.handles.push(h);
             h
         });
+        if h == 0 {
+            return BAD;
+        }
         if !out.is_null() {
             // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
             unsafe { *out = h };

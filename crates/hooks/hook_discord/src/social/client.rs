@@ -214,10 +214,23 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
     let events = crate::events::take(crate::events::Consumer::Social);
     if !events.is_empty() {
         let mut pending_meta_updates = Vec::new();
+        let mut pending_evicted_lan = Vec::new();
         {
             let mut st = lock_social(state, "discord.social.pump");
             for ev in events {
-                handle_lan_event(&mut st, ev, &mut pending_meta_updates);
+                handle_lan_event(
+                    &mut st,
+                    ev,
+                    &mut pending_meta_updates,
+                    &mut pending_evicted_lan,
+                );
+            }
+        }
+        if !pending_evicted_lan.is_empty()
+            && let Some(ln) = lan()
+        {
+            for evicted_id in pending_evicted_lan {
+                let _ = ln.leave(&evicted_id);
             }
         }
         if !pending_meta_updates.is_empty() {
@@ -347,6 +360,7 @@ pub(crate) fn handle_lan_event(
     st: &mut SocialState,
     ev: Event,
     pending_meta_updates: &mut Vec<PendingJoinMetaUpdate>,
+    pending_evicted_lan: &mut Vec<String>,
 ) {
     match ev {
         Event::PeerJoined(peer) => {
@@ -393,15 +407,17 @@ pub(crate) fn handle_lan_event(
         }
         Event::SearchDone { search, results } => handle_search_done(st, search, results),
         Event::JoinDone { lobby, result } => {
-            handle_join_done(st, lobby, result, pending_meta_updates)
+            handle_join_done(st, lobby, result, pending_meta_updates, pending_evicted_lan)
         }
-        Event::LobbyUpdated { lobby } => handle_lobby_updated(st, lobby),
+        Event::LobbyUpdated { lobby } => handle_lobby_updated(st, lobby, pending_evicted_lan),
         Event::MemberStatus {
             lobby,
             member,
             status,
-        } => handle_member_status(st, lobby, member, status),
-        Event::MemberUpdated { lobby, member } => handle_member_updated(st, lobby, member),
+        } => handle_member_status(st, lobby, member, status, pending_evicted_lan),
+        Event::MemberUpdated { lobby, member } => {
+            handle_member_updated(st, lobby, member, pending_evicted_lan)
+        }
         Event::Invite {
             from,
             connect,
@@ -494,6 +510,7 @@ fn handle_join_done(
     lobby: String,
     result: JoinResult,
     pending_meta_updates: &mut Vec<PendingJoinMetaUpdate>,
+    pending_evicted_lan: &mut Vec<String>,
 ) {
     let Some(ops) = st.pending_lobby_joins.remove(&lobby) else {
         return;
@@ -506,8 +523,12 @@ fn handle_join_done(
             if let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) {
                 let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, app_id);
                 let lid = local.id;
-                st.insert_lobby_map(local.lan_id.clone(), lid);
-                st.insert_lobby(lid, local);
+                if let Some(ev) = st.insert_lobby_map(local.lan_id.clone(), lid) {
+                    pending_evicted_lan.push(ev);
+                }
+                if let Some(ev) = st.insert_lobby(lid, local) {
+                    pending_evicted_lan.push(ev);
+                }
                 if let Some(cb) = st.on_lobby_created.clone()
                     && let Some(f) = cb.func
                 {
@@ -567,7 +588,11 @@ fn handle_join_done(
     }
 }
 
-fn handle_lobby_updated(st: &mut SocialState, lobby: String) {
+fn handle_lobby_updated(
+    st: &mut SocialState,
+    lobby: String,
+    pending_evicted_lan: &mut Vec<String>,
+) {
     let lan_ref = lan();
     let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) else {
         return;
@@ -577,8 +602,12 @@ fn handle_lobby_updated(st: &mut SocialState, lobby: String) {
     }
     let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
     let lid = local.id;
-    st.insert_lobby_map(local.lan_id.clone(), lid);
-    st.insert_lobby(lid, local);
+    if let Some(ev) = st.insert_lobby_map(local.lan_id.clone(), lid) {
+        pending_evicted_lan.push(ev);
+    }
+    if let Some(ev) = st.insert_lobby(lid, local) {
+        pending_evicted_lan.push(ev);
+    }
     if let Some(cb) = st.on_lobby_updated.clone()
         && let Some(f) = cb.func
     {
@@ -592,6 +621,7 @@ fn handle_member_status(
     lobby: String,
     member: peerparty_core::PeerId,
     status: MemberStatus,
+    pending_evicted_lan: &mut Vec<String>,
 ) {
     let lan_ref = lan();
     let lan_lobby = lan_ref.and_then(|ln| ln.lobby(&lobby));
@@ -606,8 +636,12 @@ fn handle_member_status(
     {
         let local = SocialLobbyData::from_lan_lobby(l, lan_ref, st.application_id);
         let id = local.id;
-        st.insert_lobby_map(local.lan_id.clone(), id);
-        st.insert_lobby(id, local);
+        if let Some(ev) = st.insert_lobby_map(local.lan_id.clone(), id) {
+            pending_evicted_lan.push(ev);
+        }
+        if let Some(ev) = st.insert_lobby(id, local) {
+            pending_evicted_lan.push(ev);
+        }
         id
     } else {
         st.lan_to_social_lobby
@@ -660,7 +694,12 @@ fn handle_member_status(
     }
 }
 
-fn handle_member_updated(st: &mut SocialState, lobby: String, member: peerparty_core::PeerId) {
+fn handle_member_updated(
+    st: &mut SocialState,
+    lobby: String,
+    member: peerparty_core::PeerId,
+    pending_evicted_lan: &mut Vec<String>,
+) {
     let lan_ref = lan();
     let lan_lobby = lan_ref.and_then(|ln| ln.lobby(&lobby));
     if !st.lan_to_social_lobby.contains_key(&lobby)
@@ -674,8 +713,12 @@ fn handle_member_updated(st: &mut SocialState, lobby: String, member: peerparty_
     {
         let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
         let id = local.id;
-        st.insert_lobby_map(local.lan_id.clone(), id);
-        st.insert_lobby(id, local);
+        if let Some(ev) = st.insert_lobby_map(local.lan_id.clone(), id) {
+            pending_evicted_lan.push(ev);
+        }
+        if let Some(ev) = st.insert_lobby(id, local) {
+            pending_evicted_lan.push(ev);
+        }
         id
     } else {
         st.lan_to_social_lobby
