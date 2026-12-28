@@ -53,7 +53,16 @@ const PEER_SYNC_EVERY: Duration = Duration::from_secs(2);
 
 static SERVER_PORT: OnceLock<Option<u16>> = OnceLock::new();
 static STUN_PORT: OnceLock<Option<u16>> = OnceLock::new();
+static NEXT_CONN_GEN: AtomicU64 = AtomicU64::new(0);
 static PRIMARY_CONN_GEN: AtomicU64 = AtomicU64::new(0);
+
+struct PrimaryConnGuard(u64);
+
+impl Drop for PrimaryConnGuard {
+    fn drop(&mut self) {
+        let _ = PRIMARY_CONN_GEN.compare_exchange(self.0, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
 
 /// Starts the local XMPP server (once) on this process's loopback address and returns its
 /// bound port so Discovery can advertise it in `Chat.EndpointPort`.
@@ -308,7 +317,9 @@ impl SessionState {
 }
 
 fn serve_tcp(sock: TcpStream) {
-    let conn_gen = PRIMARY_CONN_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let conn_gen = NEXT_CONN_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let _primary_guard = PrimaryConnGuard(conn_gen);
+    let mut claimed_primary = false;
     let _ = sock.set_nodelay(true);
     let _ = sock.set_read_timeout(Some(READ_POLL));
     let mut transport = XmppTransport::Plain(sock);
@@ -397,7 +408,21 @@ fn serve_tcp(sock: TcpStream) {
         }
 
         // Drain relayed XMPP stanzas arriving from PeerParty LAN peers only on the
-        // newest active connection so overlapping reconnects cannot steal stanzas.
+        // newest active bound connection so unbound probes or failed reconnects cannot
+        // steal stanzas or permanently stall an existing bound session.
+        if state.stage == Stage::Bound {
+            if !claimed_primary {
+                claimed_primary = true;
+                PRIMARY_CONN_GEN.store(conn_gen, Ordering::Relaxed);
+            } else {
+                let _ = PRIMARY_CONN_GEN.compare_exchange(
+                    0,
+                    conn_gen,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
+            }
+        }
         if state.stage == Stage::Bound
             && PRIMARY_CONN_GEN.load(Ordering::Relaxed) == conn_gen
             && let Some(lan) = crate::host::net::lan()
