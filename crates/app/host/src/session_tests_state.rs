@@ -518,12 +518,18 @@ fn platform_boundary_close_phase_transitions_via_shell_action() {
 fn handle_state_resets_sent_hotkeys_on_first_state_and_pid_handoff() {
     let mut host = multi_monitor_session();
     host.overlay.panes[0].sent_hotkeys = Some(vec![0x09]);
+    let initial_pid = std::process::id();
 
     // First state from a newly-connected hook must clear cached hotkeys so the
     // live pipe receives HostMsg::Hotkeys on the next tick.
     host.message(
         0,
-        HookMsg::State(Json::parse(r#"{"t":"state","me":"Alice","pid":1001}"#).expect("json")),
+        HookMsg::State(
+            Json::parse(&format!(
+                r#"{{"t":"state","me":"Alice","pid":{initial_pid}}}"#
+            ))
+            .expect("json"),
+        ),
     );
     assert!(
         host.overlay.panes[0].sent_hotkeys.is_none(),
@@ -534,18 +540,67 @@ fn handle_state_resets_sent_hotkeys_on_first_state_and_pid_handoff() {
     host.overlay.panes[0].sent_hotkeys = Some(vec![0x09]);
     host.message(
         0,
-        HookMsg::State(Json::parse(r#"{"t":"state","me":"Alice","pid":1001}"#).expect("json")),
+        HookMsg::State(
+            Json::parse(&format!(
+                r#"{{"t":"state","me":"Alice","pid":{initial_pid}}}"#
+            ))
+            .expect("json"),
+        ),
     );
     assert_eq!(
         host.overlay.panes[0].sent_hotkeys.as_deref(),
         Some(&[0x09][..])
     );
 
-    // A bootstrapper -> game PID handoff must also clear cached hotkeys for the new process.
+    // On Unix, a foreign PID outside the process tree/PGID must be rejected.
+    #[cfg(unix)]
+    {
+        host.message(
+            0,
+            HookMsg::State(
+                Json::parse(r#"{"t":"state","me":"Alice","pid":2147483643}"#).expect("json"),
+            ),
+        );
+        assert_eq!(
+            host.instances[0].pid, initial_pid,
+            "foreign PID must not overwrite instance pid on Unix"
+        );
+        assert_eq!(
+            host.overlay.panes[0].sent_hotkeys.as_deref(),
+            Some(&[0x09][..]),
+            "rejected foreign PID must keep cached hotkeys"
+        );
+    }
+
+    // A bootstrapper -> child game PID handoff must clear cached hotkeys for the new process.
+    #[cfg(unix)]
+    let (handoff_pid, _child_guard) = {
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .expect("spawn child process");
+        (child.id(), KillOnDrop(child))
+    };
+    #[cfg(windows)]
+    let handoff_pid = 2002u32;
+
     host.message(
         0,
-        HookMsg::State(Json::parse(r#"{"t":"state","me":"Alice","pid":2002}"#).expect("json")),
+        HookMsg::State(
+            Json::parse(&format!(
+                r#"{{"t":"state","me":"Alice","pid":{handoff_pid}}}"#
+            ))
+            .expect("json"),
+        ),
     );
+    assert_eq!(host.instances[0].pid, handoff_pid);
     assert!(
         host.overlay.panes[0].sent_hotkeys.is_none(),
         "PID handoff must clear sent_hotkeys cache for the new process"

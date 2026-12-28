@@ -432,6 +432,10 @@ impl InstanceConn {
         if pid == 0 || pid == self.pid {
             return false;
         }
+        #[cfg(unix)]
+        if self.pid != 0 && !peerparty_sys::audio::in_same_process_tree(self.pid, pid) {
+            return false;
+        }
         self.pid = pid;
         self.front = Front::Never;
         self.viewport.set(None);

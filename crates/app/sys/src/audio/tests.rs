@@ -9,11 +9,22 @@ fn mixer_tracks_mute_and_pid_handoff() {
     let dummy = 0x7FFF_FFFE;
     assert!(m.toggle(dummy));
     assert!(m.is_muted(dummy));
-    m.follow_pid(dummy, dummy - 1);
-    assert!(!m.is_muted(dummy));
-    assert!(m.is_muted(dummy - 1));
-    assert!(!m.toggle(dummy - 1));
-    assert!(!m.is_muted(dummy - 1));
+    #[cfg(windows)]
+    {
+        assert!(m.follow_pid(dummy, dummy - 1));
+        assert!(!m.is_muted(dummy));
+        assert!(m.is_muted(dummy - 1));
+        assert!(!m.toggle(dummy - 1));
+        assert!(!m.is_muted(dummy - 1));
+    }
+    #[cfg(unix)]
+    {
+        assert!(!m.follow_pid(dummy, dummy - 1));
+        assert!(m.is_muted(dummy));
+        assert!(!m.is_muted(dummy - 1));
+        assert!(!m.toggle(dummy));
+        assert!(!m.is_muted(dummy));
+    }
 }
 
 #[test]
