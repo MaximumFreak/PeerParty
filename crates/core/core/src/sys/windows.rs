@@ -116,18 +116,18 @@ pub fn has_visible_window(pid: u32) -> bool {
 ///
 /// # Safety
 /// `R` is the table's row type, and plain data: any bytes make a valid `R`.
-unsafe fn table_rows<R: Copy>(buf: &[u64], len: usize, rows_at: usize) -> Vec<R> {
+unsafe fn table_rows<R: Copy>(buf: &[u64], len: usize, rows_at: usize) -> &[R] {
     let len = len.min(buf.len() * 8);
     debug_assert!(align_of::<R>() <= align_of::<u64>() && rows_at.is_multiple_of(align_of::<R>()));
     if len < 4 || rows_at > len {
-        return Vec::new();
+        return &[];
     }
     let base = buf.as_ptr().cast::<u8>();
     // SAFETY: `buf` is non-empty, `len >= 4`, and `u64` alignment covers `u32`.
     let count = unsafe { base.cast::<u32>().read() } as usize;
     let fits = (len - rows_at) / size_of::<R>();
     // SAFETY: At most `fits` rows from `rows_at`, all within `len <= buf.len() * 8` bytes.
-    unsafe { std::slice::from_raw_parts(base.add(rows_at).cast::<R>(), count.min(fits)) }.to_vec()
+    unsafe { std::slice::from_raw_parts(base.add(rows_at).cast::<R>(), count.min(fits)) }
 }
 
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
@@ -163,7 +163,7 @@ pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
         // SAFETY: `buf` and `len` come from `read_table` with matching writable capacity.
         read_table(|buf, len| unsafe { GetIpAddrTable(buf.cast(), len, 0) }).unwrap_or_default();
     // SAFETY: the table's own row type, all integers.
-    let rows: Vec<MIB_IPADDRROW_XP> =
+    let rows: &[MIB_IPADDRROW_XP] =
         unsafe { table_rows(&buf, len, offset_of!(MIB_IPADDRTABLE, table)) };
     rows.iter()
         .map(|r| (r.dwAddr.to_ne_bytes(), r.dwMask.to_ne_bytes()))
@@ -229,9 +229,9 @@ pub fn sockets_of(pid: u32, tcp: bool) -> Option<Vec<SocketAddr>> {
 macro_rules! owner_rows {
     ($v4t:expr, $v6t:expr, $pid:expr, $t4:ty, $r4:ty, $t6:ty, $r6:ty) => {{
         // SAFETY: the tables' own row types, all integers and byte arrays.
-        let r4: Vec<$r4> = unsafe { table_rows(&$v4t.0, $v4t.1, offset_of!($t4, table)) };
+        let r4: &[$r4] = unsafe { table_rows(&$v4t.0, $v4t.1, offset_of!($t4, table)) };
         // SAFETY: the tables' own row types, all integers and byte arrays.
-        let r6: Vec<$r6> = unsafe { table_rows(&$v6t.0, $v6t.1, offset_of!($t6, table)) };
+        let r6: &[$r6] = unsafe { table_rows(&$v6t.0, $v6t.1, offset_of!($t6, table)) };
         let mut out: Vec<SocketAddr> = r4
             .iter()
             .filter(|r| r.dwOwningPid == $pid)

@@ -76,8 +76,8 @@ unsafe fn lobby_add_member_impl(
     if !set.is_empty() {
         if lan.update(&id, None, &set, &[]).is_ok() {
             if let Some(obj) = s.lobbies.get_mut(&lobby) {
-                for a in &set {
-                    peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
+                for a in set {
+                    peerparty_core::set_attr(&mut obj.member_attrs, a);
                 }
                 obj.dirty = true;
             }
@@ -208,11 +208,11 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
         apply(&mut now.attrs, "s:", true, &u.search);
         apply(&mut now.attrs, "l:", false, &u.props);
         if let Some(owner) = &u.owner {
-            promote = View::of(&now)
+            promote = now
                 .members
                 .iter()
-                .find(|m| m.entity.eq_ignore_ascii_case(owner))
-                .map(|m| m.peer);
+                .find(|m| member_entity(m).is_some_and(|(e, _)| e.eq_ignore_ascii_case(owner)))
+                .map(|m| m.id);
         }
         trace("UpdateLobby (web API)", || {
             format!("{id} search={:?} props={:?}", u.search, u.props)
@@ -233,8 +233,8 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
     lan.update(id, edited.as_ref(), &set, &remove)
         .map_err(|_| "LobbyNotFound")?;
     if let Some(obj) = h.and_then(|h| s.lobbies.get_mut(&h)) {
-        for a in &set {
-            peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
+        for a in set {
+            peerparty_core::set_attr(&mut obj.member_attrs, a);
         }
         for k in &remove {
             peerparty_core::remove_attr(&mut obj.member_attrs, k);
@@ -569,7 +569,7 @@ unsafe fn lobby_post_update_impl(
         return E_INVALIDARG;
     }
     let id = l.id.clone();
-    let me = who.unwrap_or((l.entity.clone(), l.ty.clone()));
+    let me = who.unwrap_or_else(|| (l.entity.clone(), l.ty.clone()));
     let member_changes = if member_update.is_null() {
         Vec::new()
     } else {
@@ -617,11 +617,11 @@ unsafe fn lobby_post_update_impl(
             apply(&mut lobby_now.attrs, "l:", false, &props);
             // SAFETY: Caller guarantees `u.new_owner` is null or a readable `EntityKey`.
             if let Some((owner, _)) = unsafe { entity_in(u.new_owner as *const EntityKey) } {
-                promote = View::of(&lobby_now)
+                promote = lobby_now
                     .members
                     .iter()
-                    .find(|m| m.entity.eq_ignore_ascii_case(&owner))
-                    .map(|m| m.peer);
+                    .find(|m| member_entity(m).is_some_and(|(e, _)| e.eq_ignore_ascii_case(&owner)))
+                    .map(|m| m.id);
             }
             trace("PFLobbyPostUpdate lobby", || {
                 format!("{id} search={search:?} props={props:?}")
@@ -646,8 +646,8 @@ unsafe fn lobby_post_update_impl(
         }
         if lan.update(&id, edited.as_ref(), &set, &remove).is_ok() {
             if let Some(obj) = s.lobbies.get_mut(&lobby) {
-                for a in &set {
-                    peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
+                for a in set {
+                    peerparty_core::set_attr(&mut obj.member_attrs, a);
                 }
                 for k in &remove {
                     peerparty_core::remove_attr(&mut obj.member_attrs, k);

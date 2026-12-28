@@ -325,8 +325,13 @@ fn find_running_steam() -> Option<(u32, PathBuf)> {
                 .iter()
                 .position(|&c| c == 0)
                 .unwrap_or(entry.szExeFile.len());
-            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
-            if name.eq_ignore_ascii_case("steam.exe")
+            let slice = &entry.szExeFile[..end];
+            let is_steam = slice.len() == b"steam.exe".len()
+                && slice
+                    .iter()
+                    .zip(b"steam.exe")
+                    .all(|(&w, &b)| w < 128 && (w as u8).eq_ignore_ascii_case(&b));
+            if is_steam
                 && let Some(dir) = process_dir(entry.th32ProcessID)
                 && dir.join(ARCH_DLL).is_file()
             {
@@ -625,13 +630,13 @@ impl Drop for BusyGuard {
 
 fn active_process_override(
     key: isize,
-    name: Option<String>,
+    read_name: impl FnOnce() -> Option<String>,
 ) -> Option<(&'static ActiveOverride, Field)> {
     if BUSY.with(|b| b.get()) {
         return None;
     }
     let ov = HOOKS.override_cfg.get()?.as_ref()?;
-    let field = field_of(&name?)?;
+    let field = field_of(&read_name()?)?;
     BUSY.with(|b| b.set(true));
     let _guard = BusyGuard;
     key_is_active_process(key).then_some((ov, field))
@@ -640,7 +645,7 @@ fn active_process_override(
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_query_w(key: isize, name: *const u16, reserved: *const u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
         if !name.is_null()
-            && let Some((ov, field)) = active_process_override(key, read::wstr(name as usize))
+            && let Some((ov, field)) = active_process_override(key, || read::wstr(name as usize))
         {
             return match field {
                 // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
@@ -669,7 +674,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_query_a(key: isize, name: *const u8, reserved: *const u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
         if !name.is_null()
-            && let Some((ov, field)) = active_process_override(key, read::cstr(name as usize))
+            && let Some((ov, field)) = active_process_override(key, || read::cstr(name as usize))
         {
             return match field {
                 // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExA` invocation.
