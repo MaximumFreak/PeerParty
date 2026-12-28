@@ -406,9 +406,9 @@ def compute_sanitizer_plan(
         }
     else:
         norm_files = [normalize_path(f) for f in changed_files if f.strip()]
-        # Full workspace coverage (~3m+ containerized) runs on main/schedule by default
-        # so PRs don't saturate the 20-runner queue; PRs can still opt in via `coverage` label.
-        coverage = "coverage" in labels
+        # Auto-enable coverage on PRs touching `crates/core/*` while keeping the
+        # `coverage` label opt-in for other PRs so unrelated PRs don't saturate runners.
+        coverage = ("coverage" in labels) or any(f.startswith("crates/core/") for f in norm_files)
         full = any(SANITIZER_FULL_RE.match(f) for f in norm_files)
 
     changed_members: set[str] = set()
