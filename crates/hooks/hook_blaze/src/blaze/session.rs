@@ -225,13 +225,27 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
                         w.into_bytes(),
                     ));
                 }
-                MemberStatus::Promoted => {}
+                MemberStatus::Promoted => {
+                    let net = peer_net_info(lan, member);
+                    apply_host_promotion(gid, uid, net);
+                }
             }
         }
         Event::ChanRequest { peer, socket } if socket == MSG_SOCK => {
             lan.accept(peer, MSG_SOCK);
         }
         _ => {}
+    }
+}
+
+fn apply_host_promotion(gid: i64, new_host_uid: i64, new_host_net: state::NetInfo) -> bool {
+    let mut games = hub().games.lock();
+    if let Some(game) = games.get_mut(&gid) {
+        game.host_uid = new_host_uid;
+        game.host_net = new_host_net;
+        true
+    } else {
+        false
     }
 }
 
