@@ -937,18 +937,19 @@ crate::sys::ffi::ffi_fn! {
         cb_size: u32,
     ) -> i32 {
         let Some(hook) = REGISTER_RAW_INPUT.get() else { return 0 };
-        if !wants_hooks()
-            || sinks_skipped()
-            || devices.is_null()
-            || count == 0
-            || count > 64
+        if !wants_hooks() || sinks_skipped() || devices.is_null() || count == 0 || count > 64
             || cb_size as usize != std::mem::size_of::<RawInputDevice>()
+            || !crate::sys::win::readable(devices as usize, count as usize * std::mem::size_of::<RawInputDevice>())
         {
             // SAFETY: Forwards caller arguments to original `RegisterRawInputDevices`.
             return unsafe { hook.call(devices, count, cb_size) };
         }
-        // SAFETY: `devices` is non-null, `count <= 64`, and `cb_size == size_of::<RawInputDevice>()`.
-        let slice = unsafe { std::slice::from_raw_parts(devices, count as usize) };
+        // SAFETY: `devices` is non-null, `count` is in `1..=64`, `cb_size` matches, and the
+        // full byte span is readable. `bounded_slice` checks alignment and span bounds.
+        let Some(slice) = (unsafe { crate::sys::ffi::bounded_slice(devices, count as usize, 64) }) else {
+            // SAFETY: Forwards caller arguments to original `RegisterRawInputDevices`.
+            return unsafe { hook.call(devices, count, cb_size) };
+        };
         let mut patched_buf = [RawInputDevice {
             usage_page: 0,
             usage: 0,
