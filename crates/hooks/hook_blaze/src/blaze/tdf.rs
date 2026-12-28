@@ -334,6 +334,9 @@ pub fn decode_varint(buf: &[u8], pos: &mut usize) -> Option<i64> {
         let b = *buf.get(*pos)?;
         *pos += 1;
         count += 1;
+        if shift == 62 && (b & 0xFC) != 0 {
+            return None;
+        }
         mag |= u64::from(b & 0x7F).checked_shl(shift)?;
         shift += 7;
         cont = (b & 0x80) != 0;

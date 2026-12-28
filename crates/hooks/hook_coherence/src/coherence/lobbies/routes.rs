@@ -292,6 +292,7 @@ fn handle_play(id: &str) -> (u16, String) {
         Ok(r) => r,
         Err(err) => return (500, error_json("ERR_LAN_SYNC_FAILED", &err)),
     };
+    let room_uid = room.unique_id;
     let room_json = room_to_json(&room, true);
     let public_room_json = room_to_json(&room, false);
     let push = Json::obj(vec![
@@ -301,16 +302,20 @@ fn handle_play(id: &str) -> (u16, String) {
     .to_string();
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
-        if let Some(lobby) = st.lobbies.get_mut(id) {
-            let prev = lobby.clone();
-            lobby.room = Some(room);
-            let mut snap = lobby.clone();
+        let Some(lobby) = st.lobbies.get_mut(id) else {
             drop(st);
-            if let Err(err) = publish_lobby_to_lan(&mut snap) {
-                lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
-                    .insert_lobby(prev.id.clone(), prev);
-                return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
-            }
+            rooms::remove_room_for_lobby(room_uid);
+            return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
+        };
+        let prev = lobby.clone();
+        lobby.room = Some(room);
+        let mut snap = lobby.clone();
+        drop(st);
+        if let Err(err) = publish_lobby_to_lan(&mut snap) {
+            rooms::remove_room_for_lobby(room_uid);
+            lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                .insert_lobby(prev.id.clone(), prev);
+            return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
         }
     }
     ws::broadcast_push("/lobbies/play", &push);

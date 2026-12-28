@@ -110,10 +110,11 @@ fn create_lobby(local_pid: String, parsed: &Json) -> (u16, String) {
         return (500, error_json(500, "ERR_LAN_SYNC", &err));
     }
     let resp = rec.to_json().to_string();
-    {
+    let evicted = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
-        st.insert_lobby(lobby_id.clone(), rec);
-    }
+        st.insert_lobby(lobby_id.clone(), rec)
+    };
+    super::leave_lan_lobbies(evicted);
     emit_lobby_event("LobbyCreated", &lobby_id);
     (200, resp)
 }
