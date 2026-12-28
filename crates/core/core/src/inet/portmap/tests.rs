@@ -54,8 +54,8 @@ fn pcp_maps_renews_and_deletes() {
         let r = &s[0];
         assert_eq!(&r[8..24], &LO.to_ipv6_mapped().octets());
         assert_eq!(r[36], 17);
-        assert_eq!(be16(&r[40..]), 1234);
-        assert_eq!(be16(&r[42..]), 1234, "asks for the same port outside");
+        assert_eq!(be16(&r[40..]), Some(1234));
+        assert_eq!(be16(&r[42..]), Some(1234), "asks for the same port outside");
     }
     m.renew().unwrap();
     assert_eq!(m.external_port, 40000);
@@ -70,7 +70,7 @@ fn pcp_maps_renews_and_deletes() {
     let s = seen.lock();
     assert_eq!(
         be32(&s.last().unwrap()[4..]),
-        0,
+        Some(0),
         "deleting asks for no lifetime"
     );
 }
@@ -171,7 +171,7 @@ fn fake_router(foreign_control: bool) -> (String, Arc<Mutex<Vec<String>>>) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => raw.extend_from_slice(&buf[..n]),
                 }
-                if find(&raw, b"\r\n\r\n").is_some() && raw.starts_with(b"GET") {
+                if chunked::find(&raw, b"\r\n\r\n").is_some() && raw.starts_with(b"GET") {
                     break;
                 }
             }

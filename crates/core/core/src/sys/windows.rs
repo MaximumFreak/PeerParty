@@ -76,7 +76,7 @@ pub fn process_exe(pid: u32) -> Option<String> {
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0;
         CloseHandle(h);
-        (alive && ok).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+        (alive && ok).then(|| String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&buf)))
     }
 }
 
@@ -515,11 +515,13 @@ pub fn poll_tcp_pair(
     let mut count = 0usize;
     let idx_a = if ev_a != 0 {
         let i = count;
-        pfds[i] = WSAPOLLFD {
-            fd: a.as_raw_socket() as SOCKET,
-            events: ev_a,
-            revents: 0,
-        };
+        if let Some(pfd) = pfds.get_mut(i) {
+            *pfd = WSAPOLLFD {
+                fd: a.as_raw_socket() as SOCKET,
+                events: ev_a,
+                revents: 0,
+            };
+        }
         count += 1;
         Some(i)
     } else {
@@ -527,11 +529,13 @@ pub fn poll_tcp_pair(
     };
     let idx_b = if ev_b != 0 {
         let i = count;
-        pfds[i] = WSAPOLLFD {
-            fd: b.as_raw_socket() as SOCKET,
-            events: ev_b,
-            revents: 0,
-        };
+        if let Some(pfd) = pfds.get_mut(i) {
+            *pfd = WSAPOLLFD {
+                fd: b.as_raw_socket() as SOCKET,
+                events: ev_b,
+                revents: 0,
+            };
+        }
         count += 1;
         Some(i)
     } else {
@@ -558,18 +562,22 @@ pub fn poll_tcp_pair(
             }
             (Some(_), None) => i32::MAX,
         };
-        for pfd in &mut pfds[..count] {
+        for pfd in pfds.iter_mut().take(count) {
             pfd.revents = 0;
         }
         // SAFETY: `pfds[..count]` holds `count` valid initialized `WSAPOLLFD` entries.
         let rc = unsafe { WSAPoll(pfds.as_mut_ptr(), count as u32, ms) };
         if rc > 0 {
-            let ready_a = idx_a.map_or(super::PollReady::default(), |i| {
-                decode(pfds[i].revents, want_a)
-            });
-            let ready_b = idx_b.map_or(super::PollReady::default(), |i| {
-                decode(pfds[i].revents, want_b)
-            });
+            let ready_a = idx_a
+                .and_then(|i| pfds.get(i))
+                .map_or(super::PollReady::default(), |pfd| {
+                    decode(pfd.revents, want_a)
+                });
+            let ready_b = idx_b
+                .and_then(|i| pfds.get(i))
+                .map_or(super::PollReady::default(), |pfd| {
+                    decode(pfd.revents, want_b)
+                });
             return Ok((ready_a, ready_b));
         }
         if rc == 0 {

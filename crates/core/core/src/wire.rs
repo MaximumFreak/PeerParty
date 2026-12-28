@@ -212,7 +212,7 @@ macro_rules! define_wire_msgs {
                     // Exactly one message that counts: never a number around a number. That is
                     // checked before decoding what is inside, so a frame of numbers nested a
                     // million deep is turned away at once instead of recursing off the stack.
-                    let inner = &b[r.p..];
+                    let inner = b.get(r.p..)?;
                     if inner.first() == Some(&25) {
                         return None;
                     }
@@ -334,8 +334,8 @@ pub fn encode_numbered_chan_data_unnumbered(
 /// Stamps the sequence number `n` into a frame produced by
 /// `encode_numbered_chan_data_unnumbered` or `encode_numbered_state_unnumbered`.
 pub fn stamp_numbered_frame(frame: &mut [u8], n: u64) {
-    if frame.len() >= 9 {
-        frame[1..9].copy_from_slice(&n.to_le_bytes());
+    if let Some(dst) = frame.get_mut(1..9) {
+        dst.copy_from_slice(&n.to_le_bytes());
     }
 }
 
@@ -397,7 +397,7 @@ impl Beacon {
         if b.get(..4)? != BEACON_MAGIC {
             return None;
         }
-        let mut r = R::new(&b[4..]);
+        let mut r = R::new(b.get(4..)?);
         Some((r.u16()?, r.str()?, r.id()?))
     }
 
@@ -405,7 +405,7 @@ impl Beacon {
         if b.get(..4)? != BEACON_MAGIC {
             return None;
         }
-        let mut r = R::new(&b[4..]);
+        let mut r = R::new(b.get(4..)?);
         if r.u16()? != VERSION {
             return None;
         }

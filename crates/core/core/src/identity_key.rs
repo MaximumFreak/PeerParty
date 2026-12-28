@@ -261,7 +261,7 @@ pub fn fingerprint(key: &[u8; KEY_LEN]) -> String {
         .chain_update(b"peerparty public id")
         .chain_update(key)
         .finalize();
-    let s = hex(&h[..8]);
+    let s = hex(h.get(..8).unwrap_or_default());
     format!("{}-{}-{}-{}", &s[..4], &s[4..8], &s[8..12], &s[12..16])
 }
 

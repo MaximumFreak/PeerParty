@@ -731,7 +731,7 @@ impl Forwarder {
                                 ));
                             }
                         }
-                        &rewritten[..n]
+                        rewritten.get(..n).unwrap_or(payload)
                     }
                     None => {
                         if !lan_beacon::is_lan_beacon_already_shown(payload, a.shown) {
@@ -796,7 +796,10 @@ impl Forwarder {
                 t.cv.notify_all();
             }
             (CONTROL, Some(&ACK)) if p.data.len() == 9 => {
-                let Ok(bytes) = p.data[1..9].try_into() else {
+                let Some(slice) = p.data.get(1..9) else {
+                    return;
+                };
+                let Ok(bytes) = slice.try_into() else {
                     return;
                 };
                 let n = u64::from_be_bytes(bytes);

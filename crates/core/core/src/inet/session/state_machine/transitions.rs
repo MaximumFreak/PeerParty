@@ -113,7 +113,9 @@ impl Session {
             };
             (plain.len(), Some(k))
         };
-        let plain = &sealed[..plain_len];
+        let Some(plain) = sealed.get(..plain_len) else {
+            return ConfirmVerify::Ignore;
+        };
         // The body is signed with the player's own key, over both sides' fresh
         // keys, so it can't be replayed or moved to another session.
         let Some((body, signed_by)) = public::open_advert(plain, room_id, &sender, &self.eph.blob)
@@ -211,7 +213,9 @@ impl Session {
         else {
             return DataOutcome::NotMatched;
         };
-        let plain = &pkt.sealed[..plain_len];
+        let Some(plain) = pkt.sealed.get(..plain_len) else {
+            return DataOutcome::NotMatched;
+        };
         self.replay.commit(pkt.c);
         self.last_rx = pkt.now;
         if pkt.from == self.path {

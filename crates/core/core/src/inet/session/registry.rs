@@ -449,7 +449,8 @@ pub(in crate::inet) fn on_packet_relayed_into(
 ) {
     let reg = SessionRegistry::new(sh);
     let mut cx = sh.cx_batched(tx);
-    match d[2] {
+    let Some(&msg_type) = d.get(2) else { return };
+    match msg_type {
         T_INIT => handle_init_packet(
             InitPacketCtx {
                 sh,

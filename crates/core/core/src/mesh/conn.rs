@@ -163,8 +163,9 @@ impl Conn {
     /// this connection requires it and the frame is a `Msg::State` (tag 6).
     pub(crate) fn replay_raw(&self, n: u64, frame: &Arc<Vec<u8>>) -> bool {
         if self.scrub.get().is_some()
-            && frame.get(9) == Some(&6)
-            && let Some(msg) = Msg::decode(&frame[9..])
+            && let Some(body) = frame.get(9..)
+            && body.first() == Some(&6)
+            && let Some(msg) = Msg::decode(body)
         {
             return self.send_numbered(n, &msg);
         }
@@ -253,7 +254,7 @@ impl Conn {
         if self.udp_ok.load(Ordering::Acquire) {
             let seq = self.peer_seq.load(Ordering::Acquire);
             let mut buf = [0u8; MAX_DATAGRAM];
-            if let Some(len) = encode_unreliable_chan(
+            if let Some(pkt) = encode_unreliable_chan(
                 self.local,
                 seq.then_some(self.epoch),
                 socket,
@@ -261,19 +262,21 @@ impl Conn {
                 reliable,
                 data,
                 &mut buf,
-            ) {
+            )
+            .and_then(|len| buf.get_mut(..len))
+            {
                 if let Some(tx) = &self.dgram_tx {
                     if seq {
-                        set_seq(&mut buf[..len], self.seq.fetch_add(1, Ordering::Relaxed));
+                        set_seq(pkt, self.seq.fetch_add(1, Ordering::Relaxed));
                     }
-                    tx(&buf[..len]);
+                    tx(pkt);
                     return;
                 }
                 if let Some(to) = self.udp_addr() {
                     if seq {
-                        set_seq(&mut buf[..len], self.seq.fetch_add(1, Ordering::Relaxed));
+                        set_seq(pkt, self.seq.fetch_add(1, Ordering::Relaxed));
                     }
-                    if self.data.send_to(&buf[..len], to).is_ok() {
+                    if self.data.send_to(pkt, to).is_ok() {
                         return;
                     }
                 }

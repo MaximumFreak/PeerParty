@@ -58,26 +58,22 @@ pub(super) fn seq_body(epoch: u32, seq: u32, msg: &[u8]) -> Vec<u8> {
 
 /// (epoch, seq, message) of a sequenced datagram's body.
 pub(super) fn parse_seq(body: &[u8]) -> Option<(u32, u32, &[u8])> {
-    if body.len() < SEQ_HEADER {
-        return None;
-    }
-    let epoch = u32::from_le_bytes(body[..4].try_into().ok()?);
-    let seq = u32::from_le_bytes(body[4..8].try_into().ok()?);
-    Some((epoch, seq, &body[SEQ_HEADER..]))
+    let (head, rest) = body.split_at_checked(SEQ_HEADER)?;
+    let epoch = u32::from_le_bytes(head.get(..4)?.try_into().ok()?);
+    let seq = u32::from_le_bytes(head.get(4..8)?.try_into().ok()?);
+    Some((epoch, seq, rest))
 }
 
 /// (capabilities, epoch, echoed epoch) from a ping or pong body; None for an older
 /// copy's empty body.
 pub(super) fn parse_caps(body: &[u8]) -> Option<(u8, u32, Option<u32>)> {
-    if body.len() < 5 {
-        return None;
-    }
-    let epoch = u32::from_le_bytes(body[1..5].try_into().ok()?);
-    let echo = body
-        .get(5..9)
+    let (&caps, rest) = body.split_first()?;
+    let epoch = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?);
+    let echo = rest
+        .get(4..8)
         .and_then(|e| e.try_into().ok())
         .map(u32::from_le_bytes);
-    Some((body[0], epoch, echo))
+    Some((caps, epoch, echo))
 }
 
 /// A channel message as one datagram, built in one buffer: sequenced (with our `epoch`
@@ -104,11 +100,13 @@ pub(crate) fn datagram_is_from(d: &[u8], peer: PeerId) -> bool {
 
 /// (kind, sender, body) of one of our datagrams.
 pub(super) fn parse_datagram(d: &[u8]) -> Option<(u8, PeerId, &[u8])> {
-    if d.len() < DGRAM_HEADER || &d[..2] != b"PP" || d[2..4] != VERSION.to_le_bytes() {
+    let (head, body) = d.split_at_checked(DGRAM_HEADER)?;
+    if head.get(..2) != Some(b"PP") || head.get(2..4) != Some(&VERSION.to_le_bytes()) {
         return None;
     }
-    let id = PeerId(d[5..21].try_into().ok()?);
-    Some((d[4], id, &d[DGRAM_HEADER..]))
+    let kind = *head.get(4)?;
+    let id = PeerId(head.get(5..21)?.try_into().ok()?);
+    Some((kind, id, body))
 }
 
 pub(super) struct IncomingDgram<'a> {
@@ -334,29 +332,17 @@ pub(super) fn pump_udp_once(
     }
     let mut out = Vec::with_capacity(1 + bufs.batch.len());
     let mut last_conn: Option<(PeerId, Arc<Conn>)> = None;
-    process_udp_datagram(
-        &bufs.first[..n],
-        from,
-        data,
-        sink,
-        foreign,
-        &mut last_conn,
-        &mut out,
-    );
+    if let Some(first) = bufs.first.get(..n) {
+        process_udp_datagram(first, from, data, sink, foreign, &mut last_conn, &mut out);
+    }
     let mut read = 1;
     for &(idx, len, from) in &bufs.batch {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        process_udp_datagram(
-            &bufs.extra[idx][..len],
-            from,
-            data,
-            sink,
-            foreign,
-            &mut last_conn,
-            &mut out,
-        );
+        if let Some(pkt) = bufs.extra.get(idx).and_then(|b| b.get(..len)) {
+            process_udp_datagram(pkt, from, data, sink, foreign, &mut last_conn, &mut out);
+        }
         read += 1;
     }
     if !out.is_empty() {

@@ -118,9 +118,9 @@ pub(super) fn write_frame(w: &mut impl Write, body: &[u8]) -> io::Result<()> {
     while !head.is_empty() {
         match w.write_vectored(&[io::IoSlice::new(head), io::IoSlice::new(rest)]) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) if n < head.len() => head = &head[n..],
+            Ok(n) if n < head.len() => head = head.get(n..).unwrap_or(&[]),
             Ok(n) => {
-                rest = &rest[n - head.len()..];
+                rest = rest.get(n - head.len()..).unwrap_or(&[]);
                 head = &[];
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}

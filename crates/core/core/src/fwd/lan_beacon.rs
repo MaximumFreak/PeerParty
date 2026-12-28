@@ -39,21 +39,22 @@ pub fn may_be_lan_beacon_reply(payload: &[u8]) -> bool {
 /// body begins.
 #[inline]
 fn parse_beacon_body_offset(payload: &[u8]) -> Option<usize> {
-    if payload.len() < MIN_BEACON_LEN
-        || payload.len() > MAX_LAN_BEACON_BYTES
-        || payload[0] == 0
-        || payload[0] > MAX_VERSION
-        || payload[1] > MAX_PLATFORM
-    {
+    if payload.len() < MIN_BEACON_LEN || payload.len() > MAX_LAN_BEACON_BYTES {
         return None;
     }
-    if payload[6] == b'S' && payload[7] == b'R' {
+    let [ver, plat, b2, b3, b4, b5, b6, b7, ..] = payload else {
+        return None;
+    };
+    if *ver == 0 || *ver > MAX_VERSION || *plat > MAX_PLATFORM {
+        return None;
+    }
+    if *b6 == b'S' && *b7 == b'R' {
         return Some(HEADER_LEN);
     }
-    if payload[2] != 0 || payload[3] != 0 || payload[4] != 0 {
+    if *b2 != 0 || *b3 != 0 || *b4 != 0 {
         return None;
     }
-    let subsys_len = usize::from(payload[5]);
+    let subsys_len = usize::from(*b5);
     if subsys_len > MAX_SUBSYS_LEN {
         return None;
     }
@@ -61,10 +62,10 @@ fn parse_beacon_body_offset(payload: &[u8]) -> Option<usize> {
     if payload.len() < header_len + 8 {
         return None;
     }
-    if payload[10 + subsys_len] != b'S' || payload[11 + subsys_len] != b'R' {
+    if payload.get(10 + subsys_len..12 + subsys_len) != Some(b"SR".as_slice()) {
         return None;
     }
-    let subsys = &payload[6..6 + subsys_len];
+    let subsys = payload.get(6..6 + subsys_len)?;
     if !subsys.is_empty() {
         let trimmed = subsys.strip_suffix(&[0]).unwrap_or(subsys);
         if trimmed.is_empty() || !trimmed.iter().all(|b| b.is_ascii_graphic()) {
@@ -95,8 +96,9 @@ pub fn rewrite_lan_beacon_host_ip(
             ip_offset, port, ..
         } => {
             let n = payload.len();
-            out[..n].copy_from_slice(payload);
-            out[ip_offset..ip_offset + 4].copy_from_slice(&shown.octets());
+            out.get_mut(..n)?.copy_from_slice(payload);
+            out.get_mut(ip_offset..ip_offset.checked_add(4)?)?
+                .copy_from_slice(&shown.octets());
             Some((n, Some(port)))
         }
         BeaconMatch::NboStrIp {
@@ -116,19 +118,22 @@ pub fn rewrite_lan_beacon_host_ip(
                 let _ = std::io::Write::write_all(&mut cur, b"\0");
             }
             let new_len = cur.position() as usize;
-            let new_str = &tmp[..new_len];
+            let new_str = tmp.get(..new_len)?;
             let old_str_end = len_offset.checked_add(4)?.checked_add(old_str_len)?;
             let tail = payload.get(old_str_end..)?;
-            let new_str_end = len_offset.checked_add(4)?.checked_add(new_str.len())?;
+            let len_end = len_offset.checked_add(4)?;
+            let new_str_end = len_end.checked_add(new_str.len())?;
             let new_total = new_str_end.checked_add(tail.len())?;
             if new_total > MAX_LAN_BEACON_BYTES {
                 return None;
             }
             let new_len_i32 = i32::try_from(new_str.len()).ok()?;
-            out[..len_offset].copy_from_slice(&payload[..len_offset]);
-            out[len_offset..len_offset + 4].copy_from_slice(&new_len_i32.to_be_bytes());
-            out[len_offset + 4..new_str_end].copy_from_slice(new_str);
-            out[new_str_end..new_total].copy_from_slice(tail);
+            out.get_mut(..len_offset)?
+                .copy_from_slice(payload.get(..len_offset)?);
+            out.get_mut(len_offset..len_end)?
+                .copy_from_slice(&new_len_i32.to_be_bytes());
+            out.get_mut(len_end..new_str_end)?.copy_from_slice(new_str);
+            out.get_mut(new_str_end..new_total)?.copy_from_slice(tail);
             Some((new_total, port))
         }
     }
@@ -204,8 +209,8 @@ pub fn describe_unrewritten_lan_beacon(payload: &[u8], shown: Ipv4Addr) -> Optio
     };
 
     let subsys_tag = if body_start > HEADER_LEN {
-        let subsys_len = usize::from(payload[5]);
-        let raw = &payload[6..6 + subsys_len];
+        let subsys_len = usize::from(payload.get(5).copied().unwrap_or(0));
+        let raw = payload.get(6..6 + subsys_len).unwrap_or(&[]);
         let trimmed = raw.strip_suffix(&[0]).unwrap_or(raw);
         if trimmed.is_empty() {
             "-"
@@ -395,8 +400,9 @@ fn scan_session_info_fallback(payload: &[u8], body_start: usize, shown: Ipv4Addr
     }
     let end = payload.len() - min_tail;
     for i in body_start..=end {
+        let Some(tail) = payload.get(i..) else { break };
         if let Some((ip_offset, ip, port)) =
-            match_addr_then_sid(&payload[i..], i).or_else(|| match_sid_then_addr(&payload[i..], i))
+            match_addr_then_sid(tail, i).or_else(|| match_sid_then_addr(tail, i))
         {
             if ip == shown {
                 return StandardReply::AlreadyShown;
@@ -414,56 +420,61 @@ fn scan_session_info_fallback(payload: &[u8], body_start: usize, shown: Ipv4Addr
 }
 
 fn match_addr_then_sid(slice: &[u8], base_offset: usize) -> Option<(usize, Ipv4Addr, u16)> {
-    if slice.len() < 12 + 16 || slice[4] != 0 || slice[5] != 0 {
+    let [
+        ip0,
+        ip1,
+        ip2,
+        ip3,
+        0,
+        0,
+        p0,
+        p1,
+        0,
+        0,
+        0,
+        sid_len_b,
+        rest @ ..,
+    ] = slice
+    else {
         return None;
-    }
-    let port = u16::from_be_bytes([slice[6], slice[7]]);
+    };
+    let port = u16::from_be_bytes([*p0, *p1]);
     if port < MIN_GAME_PORT {
         return None;
     }
-    if slice[8] != 0 || slice[9] != 0 || slice[10] != 0 {
-        return None;
-    }
-    let sid_len = usize::from(slice[11]);
+    let sid_len = usize::from(*sid_len_b);
     if !(16..=65).contains(&sid_len) {
         return None;
     }
-    let sid_start: usize = 12;
-    let sid_end = sid_start.checked_add(sid_len)?;
-    if sid_end > slice.len() || !is_hex_or_uuid_session_id(&slice[sid_start..sid_end]) {
+    let sid = rest.get(..sid_len)?;
+    if !is_hex_or_uuid_session_id(sid) {
         return None;
     }
-    let ip = Ipv4Addr::new(slice[0], slice[1], slice[2], slice[3]);
+    let ip = Ipv4Addr::new(*ip0, *ip1, *ip2, *ip3);
     Some((base_offset, ip, port))
 }
 
 fn match_sid_then_addr(slice: &[u8], base_offset: usize) -> Option<(usize, Ipv4Addr, u16)> {
-    if slice.len() < 4 + 16 + 8 || slice[0] != 0 || slice[1] != 0 || slice[2] != 0 {
+    let [0, 0, 0, sid_len_b, rest @ ..] = slice else {
         return None;
-    }
-    let sid_len = usize::from(slice[3]);
+    };
+    let sid_len = usize::from(*sid_len_b);
     if !(16..=65).contains(&sid_len) {
         return None;
     }
-    let sid_start: usize = 4;
-    let sid_end = sid_start.checked_add(sid_len)?;
-    let addr_end = sid_end.checked_add(8)?;
-    if addr_end > slice.len() || !is_hex_or_uuid_session_id(&slice[sid_start..sid_end]) {
+    let sid_end = 4usize.checked_add(sid_len)?;
+    let (sid, after_sid) = rest.split_at_checked(sid_len)?;
+    if !is_hex_or_uuid_session_id(sid) {
         return None;
     }
-    if slice[sid_end + 4] != 0 || slice[sid_end + 5] != 0 {
+    let [ip0, ip1, ip2, ip3, 0, 0, p0, p1, ..] = after_sid else {
         return None;
-    }
-    let port = u16::from_be_bytes([slice[sid_end + 6], slice[sid_end + 7]]);
+    };
+    let port = u16::from_be_bytes([*p0, *p1]);
     if port < MIN_GAME_PORT {
         return None;
     }
-    let ip = Ipv4Addr::new(
-        slice[sid_end],
-        slice[sid_end + 1],
-        slice[sid_end + 2],
-        slice[sid_end + 3],
-    );
+    let ip = Ipv4Addr::new(*ip0, *ip1, *ip2, *ip3);
     Some((base_offset + sid_end, ip, port))
 }
 
@@ -481,9 +492,11 @@ fn read_be_i32(buf: &[u8], cur: &mut usize) -> Option<i32> {
 
 fn read_be_ipv4(buf: &[u8], cur: &mut usize) -> Option<Ipv4Addr> {
     let end = cur.checked_add(4)?;
-    let b = buf.get(*cur..end)?;
+    let [b0, b1, b2, b3] = *buf.get(*cur..end)? else {
+        return None;
+    };
     *cur = end;
-    Some(Ipv4Addr::new(b[0], b[1], b[2], b[3]))
+    Some(Ipv4Addr::new(b0, b1, b2, b3))
 }
 
 fn read_be_game_port(buf: &[u8], cur: &mut usize) -> Option<u16> {

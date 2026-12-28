@@ -283,13 +283,18 @@ pub fn recv_batch_nonblocking(
     let mut iovs: [libc::iovec; MAX_BATCH] = unsafe { std::mem::zeroed() };
     // SAFETY: `mmsghdr` is a plain C struct; entries are populated before `recvmmsg`.
     let mut msgs: [libc::mmsghdr; MAX_BATCH] = unsafe { std::mem::zeroed() };
-    for i in 0..cap {
-        iovs[i].iov_base = bufs[i].as_mut_ptr().cast();
-        iovs[i].iov_len = bufs[i].len();
-        msgs[i].msg_hdr.msg_name = (&mut addrs[i] as *mut libc::sockaddr_storage).cast();
-        msgs[i].msg_hdr.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-        msgs[i].msg_hdr.msg_iov = &mut iovs[i];
-        msgs[i].msg_hdr.msg_iovlen = 1 as _;
+    for ((buf, addr), (iov, msg)) in bufs
+        .iter_mut()
+        .zip(addrs.iter_mut())
+        .zip(iovs.iter_mut().zip(msgs.iter_mut()))
+        .take(cap)
+    {
+        iov.iov_base = buf.as_mut_ptr().cast();
+        iov.iov_len = buf.len();
+        msg.msg_hdr.msg_name = (addr as *mut libc::sockaddr_storage).cast();
+        msg.msg_hdr.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        msg.msg_hdr.msg_iov = iov;
+        msg.msg_hdr.msg_iovlen = 1 as _;
     }
     // SAFETY: `msgs`, `iovs`, `addrs`, and `bufs` live across `recvmmsg` with valid lengths.
     let n = unsafe {
@@ -304,9 +309,15 @@ pub fn recv_batch_nonblocking(
     if n <= 0 {
         return;
     }
-    for i in 0..(n as usize).min(cap) {
-        let len = (msgs[i].msg_len as usize).min(bufs[i].len());
-        if let Some(addr) = sockaddr_from_storage(&addrs[i], msgs[i].msg_hdr.msg_namelen) {
+    for (i, ((msg, addr), buf)) in msgs
+        .iter()
+        .zip(addrs.iter())
+        .zip(bufs.iter())
+        .take((n as usize).min(cap))
+        .enumerate()
+    {
+        let len = (msg.msg_len as usize).min(buf.len());
+        if let Some(addr) = sockaddr_from_storage(addr, msg.msg_hdr.msg_namelen) {
             out.push((base_idx + i, len, addr));
         }
     }
@@ -392,8 +403,8 @@ pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
     if pkts.is_empty() {
         return 0;
     }
-    if pkts.len() == 1 {
-        return usize::from(sock.send_to(pkts[0].0, pkts[0].1).is_ok());
+    if let [pkt] = pkts {
+        return usize::from(sock.send_to(pkt.0, pkt.1).is_ok());
     }
     const MAX_BATCH: usize = 64;
     let fd = sock.as_raw_fd();
@@ -407,20 +418,25 @@ pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
 
     for chunk in pkts.chunks(MAX_BATCH) {
         let len = chunk.len();
-        for (i, &(data, dst)) in chunk.iter().enumerate() {
+        for (((&(data, dst), addr), iov), msg) in chunk
+            .iter()
+            .zip(addrs.iter_mut())
+            .zip(iovs.iter_mut())
+            .zip(msgs.iter_mut())
+        {
             let (storage, addr_len) = sockaddr_into_storage(dst);
-            addrs[i] = storage;
-            iovs[i].iov_base = data.as_ptr() as *mut libc::c_void;
-            iovs[i].iov_len = data.len();
+            *addr = storage;
+            iov.iov_base = data.as_ptr() as *mut libc::c_void;
+            iov.iov_len = data.len();
             // SAFETY: `libc::msghdr` is a plain C struct where zero is valid.
-            msgs[i].msg_hdr = unsafe { std::mem::zeroed() };
-            msgs[i].msg_hdr.msg_namelen = addr_len;
-            msgs[i].msg_hdr.msg_iovlen = 1 as _;
-            msgs[i].msg_len = 0;
+            msg.msg_hdr = unsafe { std::mem::zeroed() };
+            msg.msg_hdr.msg_namelen = addr_len;
+            msg.msg_hdr.msg_iovlen = 1 as _;
+            msg.msg_len = 0;
         }
         let addrs_ptr = addrs.as_mut_ptr();
         let iovs_ptr = iovs.as_mut_ptr();
-        for (i, msg) in msgs[..len].iter_mut().enumerate() {
+        for (i, msg) in msgs.iter_mut().take(len).enumerate() {
             // SAFETY: `i < len <= MAX_BATCH`, so `addrs_ptr.add(i)` is in bounds.
             msg.msg_hdr.msg_name = unsafe { addrs_ptr.add(i).cast() };
             // SAFETY: `i < len <= MAX_BATCH`, so `iovs_ptr.add(i)` is in bounds.
@@ -644,15 +660,14 @@ pub fn poll_tcp_pair(
             }
             (Some(_), None) => libc::c_int::MAX,
         };
-        pfds[0].revents = 0;
-        pfds[1].revents = 0;
+        let [pfd0, pfd1] = &mut pfds;
+        pfd0.revents = 0;
+        pfd1.revents = 0;
         // SAFETY: `pfds` is a valid stack-allocated array of 2 `libc::pollfd` structs.
         let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, ms) };
         if rc > 0 {
-            return Ok((
-                decode(pfds[0].revents, want_a),
-                decode(pfds[1].revents, want_b),
-            ));
+            let [pfd0, pfd1] = pfds;
+            return Ok((decode(pfd0.revents, want_a), decode(pfd1.revents, want_b)));
         }
         if rc == 0 {
             return Ok((super::PollReady::default(), super::PollReady::default()));
