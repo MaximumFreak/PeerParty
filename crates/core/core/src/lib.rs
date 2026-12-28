@@ -1,4 +1,4 @@
-//! PeerParty's shared LAN core. SDK front ends translate their APIs onto these
+﻿//! PeerParty's shared LAN core. SDK front ends translate their APIs onto these
 //! primitives:
 //!
 //! - identity: a stable per-slot `PeerId` and a display name
@@ -20,6 +20,8 @@ pub mod crypto;
 pub(crate) use peerparty_protocol::env;
 #[cfg(test)]
 mod fuzz_tests;
+#[cfg(test)]
+mod proptest_wire;
 pub mod fwd;
 mod hello;
 mod id;

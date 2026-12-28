@@ -16,6 +16,7 @@ license = "MIT"
 unsafe_op_in_unsafe_fn = "deny"
 unused_lifetimes = "deny"
 missing_docs = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 
 [workspace.lints.clippy]
 # Enforce explicit Src/Dst type annotations on all mem::transmute calls.

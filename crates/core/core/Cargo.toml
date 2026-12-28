@@ -47,6 +47,7 @@ libc = { workspace = true }
 # The integration tests (tests/) link the library without cfg(test).
 peerparty_core = { path = ".", features = ["test-util"] }
 criterion = { version = "0.8", default-features = false }
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 [[bench]]
 name = "core_hot_paths"
