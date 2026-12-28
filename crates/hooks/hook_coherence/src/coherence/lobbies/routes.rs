@@ -191,10 +191,18 @@ fn handle_remove_player(id: &str, target_pid: &str) -> (u16, String) {
             {
                 let _ = lan.leave(lid);
             }
-        } else if let Err(err) = publish_lobby_to_lan(&mut snap) {
-            lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
-                .insert_lobby(prev.id.clone(), prev);
-            return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));
+        } else {
+            if let Err(err) = publish_lobby_to_lan(&mut snap) {
+                lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                    .insert_lobby(prev.id.clone(), prev);
+                return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));
+            }
+            if is_local_leave
+                && let Some(lid) = snap.lan_lobby_id.as_deref()
+                && let Some(lan) = crate::net::lan_if_started()
+            {
+                let _ = lan.leave(lid);
+            }
         }
         ws::broadcast_push("/lobbies/player/leave", &leave_push);
         if let Some(op) = owner_push {

@@ -181,29 +181,32 @@ fn evict_swap_nonblocking(swap: usize, epoch: u64) {
     if swap == 0 {
         return;
     }
-    let (removed, dead_dev, skip_side_tables) = if let Some(mut st) = STATE.states.try_lock() {
+    let (removed, dead_dev, skip_side_tables, max_cs_gen) = if let Some(mut st) =
+        STATE.states.try_lock()
+    {
         if epoch != 0 && st.peek_mut(swap).is_some_and(|s| s.epoch != epoch) {
-            (None, None, true)
+            (None, None, true, 0)
         } else {
+            let max_cs_gen = STATE.current_cs_gen();
             let removed = st.remove(swap);
             let dead_dev = removed.as_ref().and_then(|s| match s.kind {
                 Kind::D3d12(dev) if !st.any(|other| other.kind == Kind::D3d12(dev)) => Some(dev),
                 _ => None,
             });
-            (removed, dead_dev, false)
+            (removed, dead_dev, false, max_cs_gen)
         }
     } else {
         STATE.queue_pending_evict(swap, epoch);
-        (None, None, true)
+        (None, None, true, 0)
     };
     if skip_side_tables {
         return;
     }
     if STATE.has_color_spaces.load(Ordering::Acquire) {
-        let max_cs_gen = STATE.current_cs_gen();
         if let Some(mut table) = STATE.color_spaces.try_lock() {
-            table.forget(swap);
-            if STATE.cs_last_swap.load(Ordering::Relaxed) == swap {
+            if table.forget_if_older(swap, max_cs_gen)
+                && STATE.cs_last_swap.load(Ordering::Relaxed) == swap
+            {
                 STATE.write_cs_cache(0, 0);
             }
             STATE
