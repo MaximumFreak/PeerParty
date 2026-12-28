@@ -1,7 +1,11 @@
 //! Unit tests for `video::vkcapture`.
 
+use std::ffi::CStr;
+
+use super::super::super::com;
 use super::super::test_vk::{QueueInfo, TestInstance};
 use super::super::{AllocInfo, Dev, Flagged, ImageBarrier, Swap, funcs_with};
+use super::vkcapture_ext::{WIN32, has};
 use super::*;
 
 /// A device of the PC's own (skipped without a Vulkan driver that imports shared
