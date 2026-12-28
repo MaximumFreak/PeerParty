@@ -539,7 +539,7 @@ impl Pads {
                     }),
                 Some(s @ Seat::Device { .. }) => hid
                     .iter()
-                    .find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s))
+                    .find(|h| h.alive.load(Ordering::Relaxed) && same_device_seat(h, &hid, s))
                     .map(|h| Reading {
                         name: if with_names {
                             format!("HID {:04x}:{:04x}", h.vid, h.pid)
@@ -701,19 +701,17 @@ impl Pads {
                 x_count += 1;
                 let active = is_active(&self.x_state[i]);
                 any_x_active |= active;
-                let product = if let Some(p) = self.x_products[i].as_deref() {
-                    p.to_string()
-                } else {
+                if self.x_products[i].is_none() {
                     #[cfg(windows)]
                     let resolved = self.xinput_slot_product(slot);
                     #[cfg(not(windows))]
                     let resolved = String::new();
-                    self.x_products[i] = Some(resolved.clone());
-                    resolved
-                };
+                    self.x_products[i] = Some(resolved);
+                }
+                let product = self.x_products[i].as_deref().unwrap_or("");
                 out.push(DeviceInfo {
                     id: DevicePin::XInput(slot).to_token(),
-                    label: friendly_name_for(&product, Style::Xbox, DeviceKind::Gamepad),
+                    label: friendly_name_for(product, Style::Xbox, DeviceKind::Gamepad),
                     badge: format!("XInput {}", slot + 1),
                     kind: DeviceKind::Gamepad,
                     style: Style::Xbox,
@@ -825,10 +823,13 @@ impl Pads {
         let mut rt = 0.0f32;
         let mut rx = 0.0f32;
         let mut ry = 0.0f32;
+        let mut best_sq = 0.0f32;
         let mut merge = |s: State| {
             lt = lt.max(s.lt);
             rt = rt.max(s.rt);
-            if s.rx.hypot(s.ry) > rx.hypot(ry) {
+            let sq = s.rx * s.rx + s.ry * s.ry;
+            if sq > best_sq {
+                best_sq = sq;
                 rx = s.rx;
                 ry = s.ry;
             }
@@ -853,14 +854,14 @@ impl Pads {
                 s @ Seat::Device { .. } => {
                     if let Some(h) = hid
                         .iter()
-                        .find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s))
+                        .find(|h| h.alive.load(Ordering::Relaxed) && same_device_seat(h, &hid, s))
                     {
                         merge(*h.state.lock());
                     }
                 }
             }
         }
-        if rx.hypot(ry) < 0.22 {
+        if best_sq < 0.22 * 0.22 {
             (rx, ry) = (0.0, 0.0);
         }
         (lt, rt, rx, ry)
