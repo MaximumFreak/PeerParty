@@ -207,6 +207,8 @@ def _eval_cfg_for_target(tokens: list[tuple[str, str]], target: dict[str, str]) 
             return target["target_family"] == "windows"
         if ident == "unix":
             return target["target_family"] == "unix"
+        if ident in ("loom", "miri", "fuzzing", "kani"):
+            return False
         return None
 
     try:

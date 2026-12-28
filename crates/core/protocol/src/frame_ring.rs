@@ -53,10 +53,10 @@
 //! reads `reading` before choosing. So the hook never picks the slot the compositor is
 //! about to sample.
 
-#[cfg(not(loom))]
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 #[cfg(loom)]
 use loom::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+#[cfg(not(loom))]
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Number of shared texture slots in the frame ring.
 pub const SLOTS: usize = 3;
