@@ -115,7 +115,7 @@ pub fn first_instance(after_update: bool) -> bool {
             // to open over it.
             None => return true,
             Some(false) if i + 1 < tries => {
-                std::thread::sleep(std::time::Duration::from_millis(100))
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
             Some(false) => {}
         }
