@@ -572,3 +572,51 @@ fn nonblocking_evict_drains_color_space_when_only_color_spaces_contended() {
     drain_pending_evicts();
     assert_eq!(color_space(swap_d, 24), COLOR_SPACE_SRGB);
 }
+
+#[test]
+fn deferred_evict_preserves_recycled_swapchain_color_space() {
+    use peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
+    let _turn = capture::tests::scoped_capture_test();
+    let swap_e = 0x7100_5550usize;
+    note_color_space(swap_e, COLOR_SPACE_HDR10);
+    {
+        let mut evicted = Vec::new();
+        let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
+        st.insert(
+            swap_e,
+            State {
+                swap: swap_e,
+                epoch: 105,
+                resize_gen: 0,
+                in_present: 0,
+                window: 0,
+                kind: Kind::Other,
+                drawer: None,
+                capture11: D3d11Capture::default(),
+                capture12: D3d12Frames::default(),
+                _device: HeldDevice::Other,
+            },
+            &mut evicted,
+        );
+    }
+    {
+        let _cs_guard = lock_ordered(
+            &STATE.color_spaces,
+            LockLevel::Video,
+            "video.dxgi.color_spaces",
+        );
+        // Old swap chain A is removed from `states`; color-space cleanup is deferred.
+        evict_swap_nonblocking(swap_e, 105);
+        assert!(!crate::sys::lock(&STATE.states).any(|s| s.swap == swap_e));
+    }
+    // New swap chain B is created at recycled address `swap_e` and sets HDR10 before its first on_present.
+    note_color_space(swap_e, COLOR_SPACE_HDR10);
+    drain_pending_evicts();
+    assert_eq!(color_space(swap_e, 24), COLOR_SPACE_HDR10);
+
+    // A deferred full-state evict for a recycled epoch not present in `states` must not wipe B's color space.
+    STATE.queue_pending_evict(swap_e, 105);
+    drain_pending_evicts();
+    assert_eq!(color_space(swap_e, 24), COLOR_SPACE_HDR10);
+    STATE.forget_color_space(swap_e);
+}
