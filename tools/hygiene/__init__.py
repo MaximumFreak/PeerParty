@@ -90,6 +90,7 @@ from .security_checks import (
 )
 from .doc_checks import (
     check_agents_symbols,
+    check_doc_index_completeness,
     check_doc_links,
     check_doc_paths,
     check_env_vars_doc,
@@ -166,6 +167,7 @@ __all__ = [
     "check_catalog_sync",
     "check_ci_image_tags",
     "check_cross_crate_reaches",
+    "check_doc_index_completeness",
     "check_doc_links",
     "check_doc_paths",
     "check_empty_src_dirs",

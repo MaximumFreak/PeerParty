@@ -75,6 +75,7 @@ from hygiene import (  # noqa: E402, F401
     check_catalog_sync,
     check_ci_image_tags,
     check_cross_crate_reaches,
+    check_doc_index_completeness,
     check_doc_links,
     check_doc_paths,
     check_empty_src_dirs,
@@ -361,6 +362,12 @@ def check_repo(
                 "Broken relative links or heading anchors in Markdown docs",
                 check_doc_links(root, members),
                 "Fix or remove broken relative link or #heading anchor in Markdown documentation",
+            )
+            record(
+                "doc-index",
+                "Unindexed schemas or ADRs in docs/README.md / docs/adr/README.md",
+                check_doc_index_completeness(root),
+                "Link every docs/schemas/*.json in docs/README.md and every docs/adr/*.md in docs/adr/README.md",
             )
             record(
                 "env-vars-doc",

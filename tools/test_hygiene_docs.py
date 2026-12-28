@@ -474,6 +474,68 @@ class HygieneDocsTests(unittest.TestCase):
                 ],
             )
 
+    def test_check_doc_index_completeness_passes_when_all_indexed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            schemas = root / "docs" / "schemas"
+            schemas.mkdir(parents=True)
+            (schemas / "a.schema.json").write_text("{}\n", encoding="utf-8")
+            (root / "docs" / "README.md").write_text(
+                "- [a.schema.json](schemas/a.schema.json)\n", encoding="utf-8"
+            )
+            adrs = root / "docs" / "adr"
+            adrs.mkdir(parents=True)
+            (adrs / "0001-first.md").write_text("# First\n", encoding="utf-8")
+            (adrs / "README.md").write_text(
+                "| [0001](0001-first.md) | First | Accepted |\n", encoding="utf-8"
+            )
+            self.assertEqual(hc.check_doc_index_completeness(root), [])
+
+    def test_check_doc_index_completeness_flags_unindexed_and_missing_readmes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            schemas = root / "docs" / "schemas"
+            schemas.mkdir(parents=True)
+            (schemas / "a.schema.json").write_text("{}\n", encoding="utf-8")
+            (schemas / "b.schema.json").write_text("{}\n", encoding="utf-8")
+            (root / "docs" / "README.md").write_text(
+                "- [a.schema.json](schemas/a.schema.json)\n"
+                "`[b.schema.json](schemas/b.schema.json)`\n",
+                encoding="utf-8",
+            )
+            adrs = root / "docs" / "adr"
+            adrs.mkdir(parents=True)
+            (adrs / "0001-first.md").write_text("# First\n", encoding="utf-8")
+            (adrs / "0002-second.md").write_text("# Second\n", encoding="utf-8")
+            (adrs / "README.md").write_text(
+                "| [0001](0001-first.md) | First | Accepted |\n", encoding="utf-8"
+            )
+            errs = hc.check_doc_index_completeness(root)
+            self.assertEqual(
+                errs,
+                [
+                    "docs/README.md: unindexed schema `docs/schemas/b.schema.json`",
+                    "docs/adr/README.md: unindexed ADR `docs/adr/0002-second.md`",
+                ],
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            schemas = root / "docs" / "schemas"
+            schemas.mkdir(parents=True)
+            (schemas / "only.schema.json").write_text("{}\n", encoding="utf-8")
+            adrs = root / "docs" / "adr"
+            adrs.mkdir(parents=True)
+            (adrs / "0001-only.md").write_text("# Only\n", encoding="utf-8")
+            errs = hc.check_doc_index_completeness(root)
+            self.assertEqual(
+                errs,
+                [
+                    "docs/README.md: missing docs index for docs/schemas/*.json",
+                    "docs/adr/README.md: missing ADR index for docs/adr/*.md",
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,6 +42,10 @@ hygiene:
 map:
     {{python}} tools/workspace_graph.py map --write
 
+# Check workspace crate DAG and intra-crate module import cycles
+check-cycles:
+    {{python}} tools/workspace_graph.py cycles
+
 # Install opt-in git hooks from .githooks/ (runs hygiene + tools tests on push)
 install-hooks:
     git config core.hooksPath .githooks
