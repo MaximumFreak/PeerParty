@@ -54,8 +54,10 @@ thread_local! {
 fn free_v2_resources(cipher_ptr: usize, sockets: Vec<usize>, room_ptr: usize) {
     if cipher_ptr != 0 {
         let cp = cipher_ptr as *mut OdinCipher;
-        // SAFETY: `cp` is a non-null `OdinCipher` pointer owned exclusively during teardown under `DISPATCH_LOCK`.
-        if let Some(free_fn) = unsafe { (*cp).free } {
+        if readable_ptr(cp)
+            // SAFETY: `readable_ptr` verifies `cp` is readable for `OdinCipher`; `DISPATCH_LOCK` guards teardown.
+            && let Some(free_fn) = unsafe { cp.read_unaligned().free }
+        {
             // SAFETY: `free_fn` is the host-provided cipher destructor matching `OdinCipher::free`.
             unsafe { free_fn(cp) };
         }
@@ -115,8 +117,10 @@ fn dispatch_calls(calls: Vec<PendingV2Call>) {
             } => {
                 if cipher_ptr != 0 {
                     let cipher = cipher_ptr as *mut OdinCipher;
-                    // SAFETY: `DISPATCH_LOCK` keeps `cipher` alive for the duration of dispatch.
-                    if let Some(decrypt) = unsafe { (*cipher).decrypt_datagram } {
+                    if readable_ptr(cipher)
+                        // SAFETY: `readable_ptr` verifies `cipher` is readable; `DISPATCH_LOCK` keeps it alive.
+                        && let Some(decrypt) = unsafe { cipher.read_unaligned().decrypt_datagram }
+                    {
                         let mut plain = vec![0u8; bytes.len().max(1)];
                         // SAFETY: `cipher`, `bytes`, and `plain` are valid for the stated lengths.
                         let n = unsafe {
@@ -302,6 +306,9 @@ fn handle_room_data(
             if let Some(r) = s.rooms.get_mut(&rid)
                 && !r.peers.contains_key(&peer)
             {
+                if r.peers.len() >= MAX_PEERS_PER_ROOM {
+                    return;
+                }
                 let ud_b64 = encoding::base64(&hello.user_data);
                 r.peers.insert(
                     peer,

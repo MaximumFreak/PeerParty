@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_core::PeerId;
@@ -53,6 +53,7 @@ const PEER_SYNC_EVERY: Duration = Duration::from_secs(2);
 
 static SERVER_PORT: OnceLock<Option<u16>> = OnceLock::new();
 static STUN_PORT: OnceLock<Option<u16>> = OnceLock::new();
+static PRIMARY_CONN_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// Starts the local XMPP server (once) on this process's loopback address and returns its
 /// bound port so Discovery can advertise it in `Chat.EndpointPort`.
@@ -307,6 +308,7 @@ impl SessionState {
 }
 
 fn serve_tcp(sock: TcpStream) {
+    let conn_gen = PRIMARY_CONN_GEN.fetch_add(1, Ordering::Relaxed) + 1;
     let _ = sock.set_nodelay(true);
     let _ = sock.set_read_timeout(Some(READ_POLL));
     let mut transport = XmppTransport::Plain(sock);
@@ -394,8 +396,10 @@ fn serve_tcp(sock: TcpStream) {
             return;
         }
 
-        // Drain relayed XMPP stanzas arriving from PeerParty LAN peers.
+        // Drain relayed XMPP stanzas arriving from PeerParty LAN peers only on the
+        // newest active connection so overlapping reconnects cannot steal stanzas.
         if state.stage == Stage::Bound
+            && PRIMARY_CONN_GEN.load(Ordering::Relaxed) == conn_gen
             && let Some(lan) = crate::host::net::lan()
         {
             while let Some(pkt) = lan.receive_where(None, |s| s == XMPP_SOCKET) {

@@ -18,9 +18,9 @@ use super::super::state::{
 };
 use super::super::x64::{active, real};
 use super::types::{
-    DeferredFree, LAST_ERROR, OdinCipher, OdinConnectionStats, OdinError, OdinRoom, OdinRoomEvents,
-    PendingV2Call, RoomCallbacks, RoomV2, clear_last_error, err, readable_ptr,
-    unpack_v2_audio_datagram, writable_ptr,
+    DeferredFree, LAST_ERROR, OdinCipher, OdinConnectionStats, OdinDecoder, OdinEncoder, OdinError,
+    OdinPipeline, OdinRoom, OdinRoomEvents, PendingV2Call, RoomCallbacks, RoomV2, clear_last_error,
+    err, readable_ptr, unpack_v2_audio_datagram, writable_ptr,
 };
 use super::{
     DISPATCH_LOCK, IN_DISPATCH, STATE, dispatch_calls, free_v2_resources, read_cstr,
@@ -60,8 +60,11 @@ crate::sys::ffi::ffi_fn! {
             return;
         }
         let rooms_to_leave: Vec<String>;
+        let rooms_to_free: Vec<usize>;
         let ciphers_to_free: Vec<usize>;
         let sockets_to_free: Vec<usize>;
+        let decoders_to_free: Vec<(usize, usize)>;
+        let encoders_to_free: Vec<(usize, usize)>;
         let deferred: Vec<DeferredFree>;
         let pump_thread: Option<std::thread::JoinHandle<()>>;
         {
@@ -80,16 +83,30 @@ crate::sys::ffi::ffi_fn! {
                 .filter(|r| !r.closed)
                 .map(|r| r.voice_room.clone())
                 .collect();
+            rooms_to_free = s.rooms.values().map(|r| r.ptr).collect();
             ciphers_to_free = s
                 .rooms
                 .values()
                 .filter_map(|r| (r.cipher_ptr != 0).then_some(r.cipher_ptr))
                 .collect();
             sockets_to_free = s.sockets.values().map(|sk| sk.ptr).collect();
+            decoders_to_free = s
+                .decoders
+                .values()
+                .map(|d| (d.ptr, d.pipeline_ptr))
+                .collect();
+            encoders_to_free = s
+                .encoders
+                .values()
+                .map(|e| (e.ptr, e.pipeline_ptr))
+                .collect();
             deferred = std::mem::take(&mut s.deferred_frees);
             s.rooms.clear();
             s.sockets.clear();
             s.inbound_sockets.clear();
+            s.decoders.clear();
+            s.encoders.clear();
+            s.pipelines.clear();
         }
         if let Some(handle) = pump_thread
             && handle.thread().id() != std::thread::current().id()
@@ -108,6 +125,31 @@ crate::sys::ffi::ffi_fn! {
             free_v2_resources(c, Vec::new(), 0);
         }
         free_v2_resources(0, sockets_to_free, 0);
+        for rp in rooms_to_free {
+            free_v2_resources(0, Vec::new(), rp);
+        }
+        for (ptr, pipe_ptr) in decoders_to_free {
+            // SAFETY: Both pointers were allocated via `Box::into_raw` and removed from `STATE` under `DISPATCH_LOCK`.
+            unsafe {
+                if pipe_ptr != 0 {
+                    drop(Box::from_raw(pipe_ptr as *mut OdinPipeline));
+                }
+                if ptr != 0 {
+                    drop(Box::from_raw(ptr as *mut OdinDecoder));
+                }
+            }
+        }
+        for (ptr, pipe_ptr) in encoders_to_free {
+            // SAFETY: Both pointers were allocated via `Box::into_raw` and removed from `STATE` under `DISPATCH_LOCK`.
+            unsafe {
+                if pipe_ptr != 0 {
+                    drop(Box::from_raw(pipe_ptr as *mut OdinPipeline));
+                }
+                if ptr != 0 {
+                    drop(Box::from_raw(ptr as *mut OdinEncoder));
+                }
+            }
+        }
         for item in deferred {
             free_v2_resources(item.cipher_ptr, item.sockets, item.room_ptr);
         }
@@ -192,7 +234,16 @@ crate::sys::ffi::ffi_fn! {
             }
         };
 
-        let (room_ptr, hello_msg, initial_calls) = {
+        let cipher_init = if cipher.is_null() {
+            None
+        } else if !readable_ptr(cipher) {
+            return err(OdinError::ArgumentInvalidCipher, "cipher is unreadable");
+        } else {
+            // SAFETY: `cipher` was verified non-null and readable for `size_of::<OdinCipher>()`.
+            unsafe { cipher.read_unaligned().init }
+        };
+
+        let (id, conn_id, raw_room) = {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
             if !s.initialized {
                 return err(OdinError::UnexpectedState, "ODIN runtime not initialized");
@@ -204,10 +255,30 @@ crate::sys::ffi::ffi_fn! {
             let conn_id = s.next_conn_id;
             s.next_conn_id = s.next_conn_id.wrapping_add(1).max(1);
             let raw_room = Box::into_raw(Box::new(OdinRoom { id }));
-            let ptr = raw_room as usize;
-            let ud = parsed.initial_user_data.unwrap_or_default();
-            let pos = parsed.initial_position.unwrap_or([0.0, 0.0, 0.0]);
-            let hello = encode_hello(own_peer_id, &parsed.user_id, &ud, parsed.initial_position);
+            (id, conn_id, raw_room)
+        };
+
+        if let Some(init_fn) = cipher_init {
+            // SAFETY: `cipher` and `raw_room` are valid live pointers.
+            let rc = unsafe { init_fn(cipher, raw_room) };
+            if rc < 0 {
+                // SAFETY: `raw_room` was allocated via `Box::into_raw` above and never inserted into `STATE`.
+                drop(unsafe { Box::from_raw(raw_room) });
+                return err(OdinError::ArgumentInvalidCipher, "cipher init failed");
+            }
+        }
+
+        let ptr = raw_room as usize;
+        let ud = parsed.initial_user_data.unwrap_or_default();
+        let pos = parsed.initial_position.unwrap_or([0.0, 0.0, 0.0]);
+        let hello_msg = encode_hello(own_peer_id, &parsed.user_id, &ud, parsed.initial_position);
+        let initial_calls = {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            if !s.initialized || !s.can_add_room() {
+                drop(s);
+                free_v2_resources(cipher as usize, Vec::new(), ptr);
+                return err(OdinError::UnexpectedState, "ODIN runtime state changed during room create");
+            }
             s.rooms.insert(
                 id,
                 RoomV2 {
@@ -262,18 +333,11 @@ crate::sys::ffi::ffi_fn! {
                     ),
                 });
             }
-            (raw_room, hello, evs)
+            evs
         };
 
-        if !cipher.is_null() {
-            // SAFETY: `cipher` is non-null and its `init` callback matches `OdinCipher`.
-            if let Some(init_fn) = unsafe { (*cipher).init } {
-                // SAFETY: `cipher` and `room_ptr` are valid live pointers.
-                let _ = unsafe { init_fn(cipher, room_ptr) };
-            }
-        }
         // SAFETY: `out_room` was verified non-null and writable for `*mut OdinRoom`.
-        unsafe { out_room.write_unaligned(room_ptr) };
+        unsafe { out_room.write_unaligned(raw_room) };
         if let Some(lan) = net::lan() {
             voice::join(lan, &vr, false, false);
             voice::send_data(lan, &vr, &hello_msg);
