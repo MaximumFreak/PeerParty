@@ -110,8 +110,10 @@ fn handle_match(parsed: &Json) -> (u16, String) {
         } else {
             parsed
         };
-        let rec = create_lobby_internal(opts);
-        return (200, rec.to_json(true).to_string());
+        return match create_lobby_internal(opts) {
+            Ok(rec) => (200, rec.to_json(true).to_string()),
+            Err(err) => (500, error_json("ERR_LAN_SYNC_FAILED", &err)),
+        };
     }
     (404, error_json("ERR_LOBBY_NOT_FOUND", "no matching lobby"))
 }
@@ -153,6 +155,7 @@ fn handle_remove_player(id: &str, target_pid: &str) -> (u16, String) {
             error_json("ERR_LOBBY_ACTION_NOT_ALLOWED", "only owner can kick"),
         );
     }
+    let prev = lobby.clone();
     lobby.players.retain(|p| p.player_id != target_pid);
     let leave_push = Json::obj(vec![
         ("lobby_id", Json::str(&lobby.id)),
@@ -175,7 +178,11 @@ fn handle_remove_player(id: &str, target_pid: &str) -> (u16, String) {
         }
         let mut snap = lobby.clone();
         drop(st);
-        publish_lobby_to_lan(&mut snap);
+        if let Err(err) = publish_lobby_to_lan(&mut snap) {
+            lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                .insert_lobby(prev.id.clone(), prev);
+            return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
+        }
         ws::broadcast_push("/lobbies/player/leave", &leave_push);
         if let Some(op) = owner_push {
             ws::broadcast_push("/lobbies/owner", &op);
@@ -207,6 +214,7 @@ fn handle_reservations(id: &str, parsed: &Json) -> (u16, String) {
             ),
         );
     }
+    let prev = lobby.clone();
     lobby.prune_expired_reservations();
     let now = unix_secs();
     let timeout = parsed
@@ -246,7 +254,11 @@ fn handle_reservations(id: &str, parsed: &Json) -> (u16, String) {
     .to_string();
     let mut snap = lobby.clone();
     drop(st);
-    publish_lobby_to_lan(&mut snap);
+    if let Err(err) = publish_lobby_to_lan(&mut snap) {
+        lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+            .insert_lobby(prev.id.clone(), prev);
+        return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
+    }
     ws::broadcast_push("/lobbies/reservations", &push);
     (200, push)
 }
@@ -276,7 +288,10 @@ fn handle_play(id: &str) -> (u16, String) {
             pids,
         )
     };
-    let room = rooms::create_room_for_lobby(&region, max_players, &sim_slug, &name);
+    let room = match rooms::create_room_for_lobby(&region, max_players, &sim_slug, &name) {
+        Ok(r) => r,
+        Err(err) => return (500, error_json("ERR_LAN_SYNC_FAILED", &err)),
+    };
     let room_json = room_to_json(&room, true);
     let public_room_json = room_to_json(&room, false);
     let push = Json::obj(vec![
@@ -287,10 +302,15 @@ fn handle_play(id: &str) -> (u16, String) {
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
         if let Some(lobby) = st.lobbies.get_mut(id) {
+            let prev = lobby.clone();
             lobby.room = Some(room);
             let mut snap = lobby.clone();
             drop(st);
-            publish_lobby_to_lan(&mut snap);
+            if let Err(err) = publish_lobby_to_lan(&mut snap) {
+                lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                    .insert_lobby(prev.id.clone(), prev);
+                return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
+            }
         }
     }
     ws::broadcast_push("/lobbies/play", &push);
@@ -454,6 +474,7 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
                     ),
                 );
             }
+            let prev = lobby.clone();
             match action {
                 "list" => lobby.unlisted = false,
                 "unlist" => lobby.unlisted = true,
@@ -463,7 +484,11 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
             }
             let mut snap = lobby.clone();
             drop(st);
-            publish_lobby_to_lan(&mut snap);
+            if let Err(err) = publish_lobby_to_lan(&mut snap) {
+                lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                    .insert_lobby(prev.id.clone(), prev);
+                return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
+            }
             (200, "{}".to_string())
         }
         "owner" => {
@@ -494,6 +519,7 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
                     error_json("ERR_INVALID_INPUT", "new owner must be in lobby"),
                 );
             }
+            let prev = lobby.clone();
             lobby.owner_id = new_owner.to_string();
             let push = Json::obj(vec![
                 ("lobby_id", Json::str(&lobby.id)),
@@ -502,7 +528,11 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
             .to_string();
             let mut snap = lobby.clone();
             drop(st);
-            publish_lobby_to_lan(&mut snap);
+            if let Err(err) = publish_lobby_to_lan(&mut snap) {
+                lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                    .insert_lobby(prev.id.clone(), prev);
+                return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
+            }
             ws::broadcast_push("/lobbies/owner", &push);
             (200, "{}".to_string())
         }
@@ -522,10 +552,10 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
     let parsed = Json::parse(body).unwrap_or(Json::Null);
 
     match (method, segs.as_slice()) {
-        ("POST", ["lobbies"]) => (
-            200,
-            create_lobby_internal(&parsed).to_json(true).to_string(),
-        ),
+        ("POST", ["lobbies"]) => match create_lobby_internal(&parsed) {
+            Ok(rec) => (200, rec.to_json(true).to_string()),
+            Err(err) => (500, error_json("ERR_LAN_SYNC_FAILED", &err)),
+        },
         ("POST", ["lobbies", "search"]) => handle_search_or_stats(false, &parsed),
         ("POST", ["lobbies", "stats"]) => handle_search_or_stats(true, &parsed),
         ("POST", ["lobbies", "match"]) => handle_match(&parsed),
@@ -597,6 +627,7 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
             let Some(lobby) = st.lobbies.get_mut(*id) else {
                 return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
             };
+            let prev = lobby.clone();
             let Some(player) = lobby
                 .players
                 .iter_mut()
@@ -616,7 +647,11 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
             .to_string();
             let mut snap = lobby.clone();
             drop(st);
-            publish_lobby_to_lan(&mut snap);
+            if let Err(err) = publish_lobby_to_lan(&mut snap) {
+                lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                    .insert_lobby(prev.id.clone(), prev);
+                return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
+            }
             ws::broadcast_push("/lobbies/players/attrs", &push);
             (200, "{}".to_string())
         }
@@ -632,6 +667,7 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
                     error_json("ERR_FORBIDDEN", "only lobby owner can modify lobby attrs"),
                 );
             }
+            let prev = lobby.clone();
             apply_attr_patch(&mut lobby.attributes, parsed.get("attributes").as_arr());
             let push = Json::obj(vec![
                 ("lobby_id", Json::str(&lobby.id)),
@@ -643,7 +679,11 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
             .to_string();
             let mut snap = lobby.clone();
             drop(st);
-            publish_lobby_to_lan(&mut snap);
+            if let Err(err) = publish_lobby_to_lan(&mut snap) {
+                lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                    .insert_lobby(prev.id.clone(), prev);
+                return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
+            }
             ws::broadcast_push("/lobbies/attrs", &push);
             (200, "{}".to_string())
         }

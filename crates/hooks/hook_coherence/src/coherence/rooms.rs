@@ -210,9 +210,9 @@ fn room_from_lan_lobby(lobby: &Lobby) -> Option<RoomRecord> {
     })
 }
 
-fn publish_room_to_lan(room: &mut RoomRecord) {
+fn publish_room_to_lan(room: &mut RoomRecord) -> Result<(), String> {
     let Some(lan) = crate::net::lan_if_started() else {
-        return;
+        return Ok(());
     };
     let mut lobby = Lobby::new(ROOM_NS);
     lobby.max_members = room.max_players.clamp(1, 100) as u32;
@@ -271,8 +271,15 @@ fn publish_room_to_lan(room: &mut RoomRecord) {
             public: true,
         },
     ];
-    if let Ok(created) = lan.create_lobby(lobby) {
-        room.lan_lobby_id = Some(created.id);
+    match lan.create_lobby(lobby) {
+        Ok(created) => {
+            room.lan_lobby_id = Some(created.id);
+            Ok(())
+        }
+        Err(err) => {
+            crate::log!("coherence rooms: lan.create_lobby failed: {err:?}");
+            Err(format!("lan.create_lobby failed: {err:?}"))
+        }
     }
 }
 
@@ -327,7 +334,7 @@ pub fn create_room_for_lobby(
     max_players: i32,
     sim_slug: &str,
     lobby_name: &str,
-) -> RoomRecord {
+) -> Result<RoomRecord, String> {
     let (rs_ip, rs_port) = rs::rs_endpoint();
     let uid = rs::next_room_uid();
     let mut kv = HashMap::new();
@@ -354,10 +361,10 @@ pub fn create_room_for_lobby(
         unlisted: false,
         lan_lobby_id: None,
     };
-    publish_room_to_lan(&mut room);
+    publish_room_to_lan(&mut room)?;
     let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
     st.insert_room(room.unique_id, room.clone());
-    room
+    Ok(room)
 }
 
 /// Handles `GET /regions`.
@@ -620,7 +627,9 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
                 unlisted: false,
                 lan_lobby_id: None,
             };
-            publish_room_to_lan(&mut room);
+            if let Err(err) = publish_room_to_lan(&mut room) {
+                return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
+            }
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
                 st.insert_room(room.unique_id, room.clone());

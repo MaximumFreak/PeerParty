@@ -82,7 +82,7 @@ pub(super) fn remove_member_from_party(
     actor: &str,
     kicked: bool,
 ) -> (u16, String) {
-    let (left_lan_id, destroy_lan_id, snap) = {
+    let (left_lan_id, destroy_lan_id, prev_snap, snap) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
         let Some(p) = st.parties.get_mut(id) else {
             return (
@@ -96,20 +96,21 @@ pub(super) fn remove_member_from_party(
                 error_json(403, "ERR_FORBIDDEN", "only party leader can kick members"),
             );
         }
+        let prev = p.clone();
         p.members.retain(|m| m != target);
         if p.members.is_empty() {
             let removed = st.remove_party(id);
-            (None, removed.and_then(|r| r.lan_id), None)
+            (None, removed.and_then(|r| r.lan_id), None, None)
         } else if !kicked {
             let removed = st.remove_party(id);
-            (removed.and_then(|r| r.lan_id), None, None)
+            (removed.and_then(|r| r.lan_id), None, None, None)
         } else {
             if p.leader == target
                 && let Some(first) = p.members.first()
             {
                 p.leader = first.clone();
             }
-            (None, None, Some(p.clone()))
+            (None, None, Some(prev), Some(p.clone()))
         }
     };
     if let Some(lid) = destroy_lan_id
@@ -121,7 +122,20 @@ pub(super) fn remove_member_from_party(
     {
         let _ = lan.leave(&lid);
     } else if let Some(mut s) = snap {
-        publish_party_to_lan(&mut s);
+        if let Err(err) = publish_party_to_lan(&mut s) {
+            if let Some(prev) = prev_snap {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+                st.insert_party(id.to_string(), prev);
+            }
+            return (
+                500,
+                error_json(
+                    500,
+                    "ERR_LAN_SYNC_FAILED",
+                    &format!("failed to sync kick: {err}"),
+                ),
+            );
+        }
         sync_party_lan_id(id, s.lan_id.as_deref());
     }
     emit_party_event(if kicked { "PlayerKicked" } else { "PlayerLeft" }, id);
