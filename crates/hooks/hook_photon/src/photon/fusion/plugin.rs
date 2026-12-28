@@ -435,7 +435,7 @@ impl Plugin {
                 "photon: Fusion NetworkConfig from actor {sender} (Fusion {a}.{b}.{c}, plugin '{}', {} chars): {flat}{}",
                 self.plugin_name(),
                 cfg.len(),
-                if cfg.chars().count() > 4096 {
+                if cfg.chars().nth(4096).is_some() {
                     " ..."
                 } else {
                     ""

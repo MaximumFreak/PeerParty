@@ -172,8 +172,9 @@ impl OverlayRenderer {
         if ingame {
             inst.frame_for(self.render.canvas.w * self.render.canvas.h);
             if let Some(f) = inst.frame.as_mut() {
-                let rects = overlay.panel_px(self.ppp).into_iter().collect::<Vec<_>>();
-                f.write(&self.render.canvas, 0, 0, true, &rects, Some(dirty));
+                let panel = overlay.panel_px(self.ppp);
+                let rects = panel.as_slice();
+                f.write(&self.render.canvas, 0, 0, true, rects, Some(dirty));
                 self.hide_window();
                 inst.unseen.handed(inst.ingame, Instant::now());
                 return;

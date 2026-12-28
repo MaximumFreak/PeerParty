@@ -526,8 +526,13 @@ fn words(name: &str) -> Vec<String> {
 /// folder's with more after them ("SomeGameClient"), or an abbreviation of them (each
 /// letter in order, from the first: "SG2" for "Some Game II"). Build words
 /// ("-Win64-Shipping") don't count.
+#[cfg(test)]
 fn names_folder(stem: &str, folder: &str) -> bool {
-    let folder: String = words(&crate::scan::clean_name(folder)).concat();
+    let folder_key: String = words(&crate::scan::clean_name(folder)).concat();
+    names_folder_key(stem, &folder_key)
+}
+
+fn names_folder_key(stem: &str, folder: &str) -> bool {
     let stem: String = words(stem)
         .into_iter()
         .filter(|w| !BUILD_WORDS.contains(&w.as_str()))
@@ -535,7 +540,7 @@ fn names_folder(stem: &str, folder: &str) -> bool {
     if stem.chars().count() < 2 || folder.is_empty() {
         return false;
     }
-    if stem.starts_with(&folder) {
+    if stem.starts_with(folder) {
         return true;
     }
     if stem.chars().next() != folder.chars().next() {
@@ -707,6 +712,7 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
+    let folder_key: String = words(&crate::scan::clean_name(&folder_name)).concat();
     let mut candidates = Vec::new();
     for exe in exes {
         let Ok(rel) = exe.strip_prefix(folder) else {
@@ -752,7 +758,7 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
                 x64: b.is_some_and(|b| b.machine == IMAGE_FILE_MACHINE_AMD64),
                 unity: dir.join(format!("{stem}_Data")).is_dir(),
                 old_renderer: has_old_renderer_tag(&stem),
-                named: names_folder(&stem, &folder_name),
+                named: names_folder_key(&stem, &folder_key),
             },
             dir,
         });

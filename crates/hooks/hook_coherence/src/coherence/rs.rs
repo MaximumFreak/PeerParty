@@ -410,30 +410,25 @@ fn handle_normal_mode(tend: TendHeader, normal_payload: &[u8], sender_cid: Optio
 
         // Collect all other local clients in the same room (split-screen / multi-instance).
         let mut targets: Vec<(ClientSink, Vec<u8>)> = Vec::new();
-        let peer_cids: Vec<u32> = st
-            .clients
-            .iter()
-            .filter(|(k, c)| **k != cid && c.room_uid == room_uid)
-            .map(|(k, _)| *k)
-            .collect();
-        for other_cid in peer_cids {
-            if let Some(other) = st.clients.get_mut(&other_cid) {
-                let hdr = if tend.is_reliable {
-                    other.next_reliable_header()
-                } else {
-                    TendHeader {
-                        is_reliable: false,
-                        packet_id: 0,
-                        received_id: 0,
-                        receive_mask: 0,
-                    }
-                };
-                let mut pkt = Vec::with_capacity(8 + normal_payload.len());
-                hdr.encode(&mut pkt);
-                pkt.push(BRISK_MODE_NORMAL);
-                pkt.extend_from_slice(normal_payload);
-                targets.push((other.sink.clone(), pkt));
+        for (&other_cid, other) in &mut st.clients {
+            if other_cid == cid || other.room_uid != room_uid {
+                continue;
             }
+            let hdr = if tend.is_reliable {
+                other.next_reliable_header()
+            } else {
+                TendHeader {
+                    is_reliable: false,
+                    packet_id: 0,
+                    received_id: 0,
+                    receive_mask: 0,
+                }
+            };
+            let mut pkt = Vec::with_capacity(8 + normal_payload.len());
+            hdr.encode(&mut pkt);
+            pkt.push(BRISK_MODE_NORMAL);
+            pkt.extend_from_slice(normal_payload);
+            targets.push((other.sink.clone(), pkt));
         }
         let udp = st.udp_socket.clone();
         drop(st);
@@ -497,31 +492,26 @@ pub fn ingest_lan_rs_packet(from: PeerId, data: &[u8]) {
     }
 
     let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
-    let matching: Vec<u32> = st
-        .clients
-        .iter()
-        .filter(|(_, c)| c.room_uid == room_uid)
-        .map(|(k, _)| *k)
-        .collect();
     let mut outbound: Vec<(ClientSink, Vec<u8>)> = Vec::new();
-    for cid in matching {
-        if let Some(c) = st.clients.get_mut(&cid) {
-            let hdr = if is_reliable {
-                c.next_reliable_header()
-            } else {
-                TendHeader {
-                    is_reliable: false,
-                    packet_id: 0,
-                    received_id: 0,
-                    receive_mask: 0,
-                }
-            };
-            let mut pkt = Vec::with_capacity(8 + payload.len());
-            hdr.encode(&mut pkt);
-            pkt.push(BRISK_MODE_NORMAL);
-            pkt.extend_from_slice(payload);
-            outbound.push((c.sink.clone(), pkt));
+    for c in st.clients.values_mut() {
+        if c.room_uid != room_uid {
+            continue;
         }
+        let hdr = if is_reliable {
+            c.next_reliable_header()
+        } else {
+            TendHeader {
+                is_reliable: false,
+                packet_id: 0,
+                received_id: 0,
+                receive_mask: 0,
+            }
+        };
+        let mut pkt = Vec::with_capacity(8 + payload.len());
+        hdr.encode(&mut pkt);
+        pkt.push(BRISK_MODE_NORMAL);
+        pkt.extend_from_slice(payload);
+        outbound.push((c.sink.clone(), pkt));
     }
     let udp = st.udp_socket.clone();
     drop(st);

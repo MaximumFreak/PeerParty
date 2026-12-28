@@ -528,7 +528,12 @@ crate::sys::ffi::ffi_fn! {
         };
         let (want_fs, factory) = {
             let inner = crate::sys::lock(&com.inner);
-            (inner.want_fullscreen, inner.factory.clone())
+            let fac = if inner.want_fullscreen && !target.is_null() {
+                inner.factory.clone()
+            } else {
+                None
+            };
+            (inner.want_fullscreen, fac)
         };
         if !fullscreen.is_null() {
             // SAFETY: `fullscreen` is checked non-null.
