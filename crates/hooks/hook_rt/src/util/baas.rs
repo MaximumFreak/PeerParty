@@ -35,7 +35,7 @@ pub fn normalize_host(raw: &str) -> String {
 
 /// Validates and normalizes a configured host pattern (exact hostname or `*.suffix`).
 pub fn sanitize_pattern(raw: &str) -> Option<String> {
-    let mut s = normalize_host(raw);
+    let s = normalize_host(raw);
     if s.is_empty() || s.len() > MAX_HOST_LEN {
         return None;
     }
@@ -49,7 +49,6 @@ pub fn sanitize_pattern(raw: &str) -> Option<String> {
         {
             return None;
         }
-        s = format!("*.{rest}");
     } else {
         if s.contains('*') {
             return None;
