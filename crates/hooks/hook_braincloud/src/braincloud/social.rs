@@ -201,7 +201,7 @@ pub fn on_lan_chat_packet(peer: peerparty_core::PeerId, bytes: &[u8]) {
         return;
     }
     if let Some(lan) = crate::net::lan_if_started()
-        && !lan.peers().iter().any(|(p, _)| *p == peer)
+        && lan.find_peer_with_name(|p| p == peer).is_none()
     {
         return;
     }
@@ -306,9 +306,10 @@ fn handle_friend(op: &str, data: &Json) -> Json {
                     matches.push(friend_json(&pid, &name, true));
                 }
             }
+            let count = matches.len() as i64;
             ok_response(Json::obj(vec![
-                ("matches", Json::Arr(matches.clone())),
-                ("matchesFound", Json::int(matches.len() as i64)),
+                ("matches", Json::Arr(matches)),
+                ("matchesFound", Json::int(count)),
             ]))
         }
         "FIND_USER_BY_UNIVERSAL_ID" | "GET_PROFILE_INFO_FOR_CREDENTIAL" => {
@@ -346,11 +347,12 @@ fn handle_friend(op: &str, data: &Json) -> Json {
             ok_response(Json::obj(vec![]))
         }
         "GET_USERS_ONLINE_STATUS" => {
+            let local_id = local_profile_id();
             let online_set: HashSet<String> = lan_peers().into_iter().map(|(id, _)| id).collect();
             let mut statuses = Vec::new();
             for item in data.get("profileIds").as_arr() {
                 if let Some(pid) = item.as_str() {
-                    let is_online = pid == local_profile_id() || online_set.contains(pid);
+                    let is_online = pid == local_id || online_set.contains(pid);
                     statuses.push(Json::obj(vec![
                         ("profileId", Json::str(pid)),
                         ("online", Json::Bool(is_online)),
@@ -433,14 +435,8 @@ fn handle_chat(op: &str, data: &Json) -> Json {
                 st.channel_messages
                     .get(&ch_id)
                     .map(|q| {
-                        q.iter()
-                            .rev()
-                            .take(max_return)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .map(chat_msg_json)
-                            .collect()
+                        let skip = q.len().saturating_sub(max_return);
+                        q.iter().skip(skip).map(chat_msg_json).collect()
                     })
                     .unwrap_or_default()
             };
@@ -497,14 +493,8 @@ fn handle_chat(op: &str, data: &Json) -> Json {
                     .channel_messages
                     .get(ch_id)
                     .map(|q| {
-                        q.iter()
-                            .rev()
-                            .take(max_return)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .map(chat_msg_json)
-                            .collect()
+                        let skip = q.len().saturating_sub(max_return);
+                        q.iter().skip(skip).map(chat_msg_json).collect()
                     })
                     .unwrap_or_default();
             ok_response(Json::obj(vec![("messages", Json::Arr(messages))]))
@@ -546,7 +536,7 @@ fn handle_chat(op: &str, data: &Json) -> Json {
                     q.push_back(msg);
                 }
             }
-            ws::broadcast_rtt("chat", "INCOMING", msg_json.clone());
+            ws::broadcast_rtt("chat", "INCOMING", msg_json);
             // Relay chat message to LAN peers outside lock.
             if let Some(lan) = crate::net::lan_if_started() {
                 let self_id = lan.me();

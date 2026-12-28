@@ -57,10 +57,9 @@ pub(crate) struct GameServer {
 impl GameServer {
     /// Looks up a server browser field value (case-insensitively).
     pub(crate) fn field_value(&self, field: &str) -> Option<&str> {
-        let lower = field.to_ascii_lowercase();
         self.keys
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
+            .find(|(k, _)| k.eq_ignore_ascii_case(field))
             .map(|(_, v)| v.as_str())
     }
 }
@@ -188,6 +187,9 @@ impl ServerRegistry {
             lobby_id: Some(lobby_id.clone()),
         };
 
+        let lan_lobby =
+            crate::net::lan_if_started().map(|lan| (lan, lobby_from_server(&srv, lan.me())));
+
         {
             let mut inner = self.inner.lock();
             inner.sweep_local(now);
@@ -201,12 +203,11 @@ impl ServerRegistry {
             {
                 inner.local.remove(&oldest);
             }
-            inner.local.insert(key, srv.clone());
+            inner.local.insert(key, srv);
             inner.note_local_expiry(now);
         }
 
-        if let Some(lan) = crate::net::lan_if_started() {
-            let lobby = lobby_from_server(&srv, lan.me());
+        if let Some((lan, lobby)) = lan_lobby {
             if lan.is_owner(&lobby.id) {
                 let _ = lan.update(&lobby.id, Some(&lobby), &[], &[]);
             } else {
@@ -373,21 +374,30 @@ impl ServerRegistry {
                     let mut inner = self.inner.lock();
                     let now = Instant::now();
                     inner.sweep_challenged(now);
-                    let is_new = !inner.challenged.contains_key(&key);
-                    if is_new {
-                        if inner.challenged.len() >= MAX_LOCAL_SERVERS
-                            && let Some(oldest) = inner
-                                .challenged
-                                .iter()
-                                .min_by_key(|(_, ts)| **ts)
-                                .map(|(k, _)| *k)
+                    if inner.challenged.len() < MAX_LOCAL_SERVERS {
+                        match inner.challenged.entry(key) {
+                            std::collections::hash_map::Entry::Occupied(_) => false,
+                            std::collections::hash_map::Entry::Vacant(v) => {
+                                v.insert(now);
+                                inner.note_challenged_expiry(now);
+                                true
+                            }
+                        }
+                    } else if inner.challenged.contains_key(&key) {
+                        false
+                    } else {
+                        if let Some(oldest) = inner
+                            .challenged
+                            .iter()
+                            .min_by_key(|(_, ts)| **ts)
+                            .map(|(k, _)| *k)
                         {
                             inner.challenged.remove(&oldest);
                         }
                         inner.challenged.insert(key, now);
                         inner.note_challenged_expiry(now);
+                        true
                     }
-                    is_new
                 };
 
                 let mut replies = Vec::with_capacity(2);
