@@ -284,6 +284,8 @@ pub unsafe fn register_xnaddr(pxna: *const u8, pxnkid: *const u8, pina: *mut u32
             map.insert(ina, (raw, xnkid));
         } else if let Some(slot) = map.get_mut(&ina) {
             *slot = (raw, xnkid);
+        } else {
+            return WSAEINVAL;
         }
     }
     // SAFETY: Caller guarantees non-null `pina` is writable for a `u32`.
