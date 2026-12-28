@@ -214,10 +214,10 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], args: ResizePaneStepArgs<
             for &i in &d.neg {
                 match axis {
                     Axis::Vertical => {
-                        slots[i].rect.w = target.saturating_sub(slots[i].rect.x).max(NORM_MIN)
+                        slots[i].rect.w = target.saturating_sub(slots[i].rect.x).max(NORM_MIN);
                     }
                     Axis::Horizontal => {
-                        slots[i].rect.h = target.saturating_sub(slots[i].rect.y).max(NORM_MIN)
+                        slots[i].rect.h = target.saturating_sub(slots[i].rect.y).max(NORM_MIN);
                     }
                 }
             }

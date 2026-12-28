@@ -35,7 +35,7 @@ fn stored(listener: usize, reset: bool) {
         crate::ipc::note_notice(peerparty_protocol::ipc::Notice::achievement(a));
     }
     notify(STATS_AND_ACHIEVEMENTS_STORE, listener, |l| {
-        virt!(l, 1, fn())
+        virt!(l, 1, fn());
     });
     if !unlocked.is_empty() {
         let names: Vec<CString> = unlocked.iter().map(|a| owned(a)).collect();
@@ -63,7 +63,7 @@ fn leaderboard_fail(
 
 fn entries_failed(name: *const c_char, listener: usize) {
     leaderboard_fail(name, LEADERBOARD_ENTRIES_RETRIEVE, listener, |l, p| {
-        virt!(l, 2, fn(*const c_char, u32), p, ENTRIES_CONNECTION_FAILURE)
+        virt!(l, 2, fn(*const c_char, u32), p, ENTRIES_CONNECTION_FAILURE);
     });
 }
 
@@ -76,13 +76,13 @@ fn score_failed(name: *const c_char, score: i32, listener: usize) {
             p,
             score,
             SCORE_CONNECTION_FAILURE
-        )
+        );
     });
 }
 
 fn leaderboard_failed(name: *const c_char, listener: usize) {
     leaderboard_fail(name, LEADERBOARD_RETRIEVE, listener, |l, p| {
-        virt!(l, 2, fn(*const c_char, u32), p, STATS_CONNECTION_FAILURE)
+        virt!(l, 2, fn(*const c_char, u32), p, STATS_CONNECTION_FAILURE);
     });
 }
 
@@ -223,11 +223,11 @@ vtable_group! {
         }
         "SetLeaderboardScore" fn set_score(_this: usize, name: *const c_char, score: i32, _force: bool, listener: usize) { score_failed(name, score, listener) }
         "SetLeaderboardScoreWithDetails" fn set_score_details(_this: usize, name: *const c_char, score: i32, _details: *const u8, _size: u32, _force: bool, listener: usize) {
-            score_failed(name, score, listener)
+            score_failed(name, score, listener);
         }
         "FindLeaderboard" fn find_leaderboard(_this: usize, name: *const c_char, listener: usize) { leaderboard_failed(name, listener) }
         "FindOrCreateLeaderboard" fn find_or_create_leaderboard(_this: usize, name: *const c_char, _display: *const c_char, _sort: *const u32, _kind: *const u32, listener: usize) {
-            leaderboard_failed(name, listener)
+            leaderboard_failed(name, listener);
         }
         "RequestUserTimePlayed" fn request_time_played(_this: usize, user: Gid, listener: usize) {
             ours();

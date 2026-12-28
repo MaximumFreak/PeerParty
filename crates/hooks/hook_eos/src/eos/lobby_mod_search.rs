@@ -343,7 +343,7 @@ eos_fn! {
                             call(
                                 ecb,
                                 &abi::Completion { ResultCode: LIMIT_EXCEEDED, ClientData: ecd },
-                            )
+                            );
                         }
                     });
                 }

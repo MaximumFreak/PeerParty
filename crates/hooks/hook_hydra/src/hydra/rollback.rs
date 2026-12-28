@@ -516,9 +516,8 @@ pub fn ensure_started() -> u16 {
 fn serve_loop(sock: UdpSocket) {
     let mut buf = [0u8; 2048];
     loop {
-        let (n, src) = match sock.recv_from(&mut buf) {
-            Ok(v) => v,
-            Err(_) => continue,
+        let Ok((n, src)) = sock.recv_from(&mut buf) else {
+            continue;
         };
         let Some((_seq, pkt)) = parse_client_packet(&buf[..n]) else {
             continue;

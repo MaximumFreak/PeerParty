@@ -316,14 +316,11 @@ vmethod! {
             lan().is_some_and(|l| peer == l.me() || l.peers().iter().any(|(p, _)| *p == peer))
                 || crate::net::vlan::vlan_ip_for_peer(peer).is_some()
         };
-        let user = match resolve_connect_user(blob, is_known, || player_at(ip)) {
-            Ok(user) => user,
-            Err(()) => {
-                crate::log_throttled!(2, |n| {
-                    log!("steam-lan game server: rejected invalid or unknown PeerParty game-connection auth blob (len={len}, n={n})");
-                });
-                return false;
-            }
+        let Ok(user) = resolve_connect_user(blob, is_known, || player_at(ip)) else {
+            crate::log_throttled!(2, |n| {
+                log!("steam-lan game server: rejected invalid or unknown PeerParty game-connection auth blob (len={len}, n={n})");
+            });
+            return false;
         };
         let Some(user) = user else {
             let r = call_real!(this, "SendUserConnectAndAuthenticate", fn(u32, *const u8, u32, *mut u64) -> bool, false, ip, data, len, out);

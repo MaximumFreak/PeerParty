@@ -182,7 +182,7 @@ fn xuser_get_property_uses_pointer_layout_for_short_unicode_and_binary() {
             unicode_id,
             utf16_hi.len() as u32,
             utf16_hi.as_ptr().cast(),
-        )
+        );
     };
 
     let mut buf = [0u8; 32];

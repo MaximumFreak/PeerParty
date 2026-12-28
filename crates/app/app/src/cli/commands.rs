@@ -40,7 +40,7 @@ pub(super) fn save_command(op: SaveOp, game: &std::path::Path) -> Result<u32, Cl
             } else {
                 format!("; {}", r.notes.join("; "))
             }
-        )
+        );
     };
     match op {
         SaveOp::List => {

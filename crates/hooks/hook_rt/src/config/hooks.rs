@@ -248,7 +248,7 @@ pub fn parse(text: &str) -> (Vec<ModuleHooks>, Vec<String>) {
             if key == "sha256" {
                 match value.as_str().map(|s| s.trim().to_ascii_lowercase()) {
                     Some(h) if h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                        hooks.sha256 = Some(h)
+                        hooks.sha256 = Some(h);
                     }
                     _ => {
                         problems.push(format!("{at}: sha256 isn't 64 hex digits"));
@@ -451,7 +451,7 @@ mod tests {
                 dir.join("KERNEL32.DLL.json"),
                 format!("{{\"versions\": [{}]}}", entries.join(",")),
             )
-            .unwrap()
+            .unwrap();
         };
         let e = |cond: String, byte: &str| {
             format!(r#"{{ {cond} "curl_easy_setopt_patterns": [ "{byte} 01 02 03 04 05" ] }}"#)

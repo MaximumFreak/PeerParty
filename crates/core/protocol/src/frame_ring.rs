@@ -275,12 +275,20 @@ impl RingHeader {
     pub fn init(&self) {
         self.published.store(0, Ordering::SeqCst);
         self.reading.store(NONE, Ordering::SeqCst);
-        for i in 0..4 {
-            self.ready[i].store(0, Ordering::SeqCst);
-            self.released[i].store(0, Ordering::SeqCst);
-            self.released_gen[i].store(0, Ordering::SeqCst);
-            self.slot_frame[i].store(0, Ordering::SeqCst);
-            self.reserved[i].store(0, Ordering::SeqCst);
+        for slot in &self.ready {
+            slot.store(0, Ordering::SeqCst);
+        }
+        for slot in &self.released {
+            slot.store(0, Ordering::SeqCst);
+        }
+        for slot in &self.released_gen {
+            slot.store(0, Ordering::SeqCst);
+        }
+        for slot in &self.slot_frame {
+            slot.store(0, Ordering::SeqCst);
+        }
+        for slot in &self.reserved {
+            slot.store(0, Ordering::SeqCst);
         }
         for p in &self._pad_hook0 {
             p.store(0, Ordering::SeqCst);
@@ -375,7 +383,7 @@ impl RingHeader {
             generation,
             seq,
             slot,
-            ready: self.ready[slot].load(Ordering::SeqCst),
+            ready: self.ready.get(slot)?.load(Ordering::SeqCst),
         })
     }
 
@@ -442,8 +450,9 @@ impl RingHeader {
         loop {
             let s =
                 self.find_free_slot(generation, &released_done, &content_done, &taken, skip_mask)?;
-            if self.slot_frame[s].load(Ordering::SeqCst) != 0 {
-                self.slot_frame[s].store(0, Ordering::SeqCst);
+            let sf = self.slot_frame.get(s)?;
+            if sf.load(Ordering::SeqCst) != 0 {
+                sf.store(0, Ordering::SeqCst);
                 let r = self.reading.load(Ordering::SeqCst);
                 if r != NONE && (r >> 32) as u32 == generation && (r & 0xff) as usize == s {
                     skip_mask |= 1 << s;
@@ -470,14 +479,20 @@ impl RingHeader {
             .then_some((reading & 0xff) as usize);
         let mut in_flight = [false; SLOTS];
         let mut newest_completed: Option<(usize, u32)> = None;
-        for s in 0..SLOTS {
-            let raw = self.slot_frame[s].load(Ordering::SeqCst);
+        for (s, ((sf, rdy_atom), flight)) in self
+            .slot_frame
+            .iter()
+            .zip(&self.ready)
+            .zip(&mut in_flight)
+            .enumerate()
+        {
+            let raw = sf.load(Ordering::SeqCst);
             let Some((_, seq, _)) = unpack(raw).filter(|p| p.0 == generation && p.2 == s) else {
                 continue;
             };
-            let rdy = self.ready[s].load(Ordering::SeqCst);
+            let rdy = rdy_atom.load(Ordering::SeqCst);
             if rdy > 0 && !content_done(rdy) {
-                in_flight[s] = true;
+                *flight = true;
             } else if newest_completed.is_none_or(|(_, bseq)| seq_newer(seq, bseq)) {
                 newest_completed = Some((s, seq));
             }
@@ -485,15 +500,20 @@ impl RingHeader {
         let protected_completed = newest_completed.map(|(s, _)| s);
         let start = newest.map_or(0, |n| n + 1);
         let free = |s: usize| {
-            self.released_gen[s].load(Ordering::SeqCst) != generation
-                || released_done(self.released[s].load(Ordering::SeqCst))
+            self.released_gen
+                .get(s)
+                .is_none_or(|rg| rg.load(Ordering::SeqCst) != generation)
+                || self
+                    .released
+                    .get(s)
+                    .is_some_and(|r| released_done(r.load(Ordering::SeqCst)))
         };
         (0..SLOTS).map(|i| (start + i) % SLOTS).find(|&s| {
             (skip_mask & (1 << s)) == 0
                 && Some(s) != newest
                 && Some(s) != sampled
                 && Some(s) != protected_completed
-                && !in_flight[s]
+                && !in_flight.get(s).copied().unwrap_or(false)
                 && !taken(s)
                 && free(s)
         })
@@ -505,8 +525,12 @@ impl RingHeader {
         let s = slot % SLOTS;
         let seq = unpack(self.published.load(Ordering::SeqCst)).map_or(0, |p| p.1.wrapping_add(1));
         let packed = pack(generation, seq, s);
-        self.ready[s].store(ready, Ordering::SeqCst);
-        self.slot_frame[s].store(packed, Ordering::SeqCst);
+        if let Some(rdy) = self.ready.get(s) {
+            rdy.store(ready, Ordering::SeqCst);
+        }
+        if let Some(sf) = self.slot_frame.get(s) {
+            sf.store(packed, Ordering::SeqCst);
+        }
         self.published.store(packed, Ordering::SeqCst);
         seq & 0xff_ffff
     }
@@ -530,13 +554,13 @@ impl RingHeader {
     ) -> (Option<ReadySlot>, Option<u64>) {
         let mut best: Option<ReadySlot> = None;
         let mut earliest_pending: Option<u64> = None;
-        for s in 0..SLOTS {
-            let raw = self.slot_frame[s].load(Ordering::SeqCst);
+        for (s, (sf, rdy_atom)) in self.slot_frame.iter().zip(&self.ready).enumerate() {
+            let raw = sf.load(Ordering::SeqCst);
             let Some((_, seq, slot)) = unpack(raw).filter(|p| p.0 == generation && p.2 == s) else {
                 continue;
             };
-            let ready = self.ready[s].load(Ordering::SeqCst);
-            if self.slot_frame[s].load(Ordering::SeqCst) != raw {
+            let ready = rdy_atom.load(Ordering::SeqCst);
+            if sf.load(Ordering::SeqCst) != raw {
                 continue;
             }
             if is_ready(ready) {
@@ -635,7 +659,12 @@ impl RingHeader {
             }
             self.reading.store(want, Ordering::SeqCst);
             touched = true;
-            if self.slot_frame[slot].load(Ordering::SeqCst) == raw {
+            if self
+                .slot_frame
+                .get(slot)
+                .map(|sf| sf.load(Ordering::SeqCst))
+                == Some(raw)
+            {
                 return Some(Published {
                     generation,
                     seq,
@@ -650,8 +679,13 @@ impl RingHeader {
     /// release fence reaches `value`. (The slot is still `reading` while both words are
     /// written, so the hook never acts on half of them.)
     pub fn release(&self, generation: u32, slot: usize, value: u64) {
-        self.released[slot % SLOTS].store(value, Ordering::SeqCst);
-        self.released_gen[slot % SLOTS].store(generation, Ordering::SeqCst);
+        let s = slot % SLOTS;
+        if let Some(r) = self.released.get(s) {
+            r.store(value, Ordering::SeqCst);
+        }
+        if let Some(rg) = self.released_gen.get(s) {
+            rg.store(generation, Ordering::SeqCst);
+        }
     }
 
     /// The compositor samples nothing of this copy any more.

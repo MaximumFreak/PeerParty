@@ -198,9 +198,8 @@ fn storage_files_iterate_in_ascending_id_order() {
     assert_eq!(iter_ids, vec![1, 3, 19, 42, 100]);
 
     let doc = serialize_store(&st);
-    let parsed = match Json::parse(&doc) {
-        Some(v) => v,
-        None => panic!("serialize_store must emit valid JSON"),
+    let Some(parsed) = Json::parse(&doc) else {
+        panic!("serialize_store must emit valid JSON")
     };
     let serialized_ids: Vec<u64> = parsed
         .get("files")

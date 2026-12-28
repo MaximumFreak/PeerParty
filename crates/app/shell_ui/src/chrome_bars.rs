@@ -473,7 +473,7 @@ impl ShellUi {
                                         actions,
                                     ),
                                     ShellTab::Performance => {
-                                        this.draw_performance_panel(ui, view, perf, actions)
+                                        this.draw_performance_panel(ui, view, perf, actions);
                                     }
                                     _ => {}
                                 },

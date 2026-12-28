@@ -164,7 +164,7 @@ impl Server {
     }
 
     fn log(&self, s: &str) {
-        (self.cfg.log)(s)
+        (self.cfg.log)(s);
     }
 
     /// Tells the overlay who is in this room now (an empty room is gone).

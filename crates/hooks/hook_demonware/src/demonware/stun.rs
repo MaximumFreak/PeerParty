@@ -66,7 +66,7 @@ pub fn serve(sock: UdpSocket) {
                         hex(&reply),
                         super::lan_address(),
                         from.port()
-                    )
+                    );
                 });
                 let _ = sock.send_to(&reply, from);
             }
@@ -74,7 +74,7 @@ pub fn serve(sock: UdpSocket) {
                 log!(
                     "demonware stun: unknown packet from {from}: {} n={c}",
                     hex(packet)
-                )
+                );
             }),
         }
     }

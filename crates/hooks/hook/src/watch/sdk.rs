@@ -71,7 +71,7 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
         }
         match name {
             "SteamAPI_Init" | "SteamAPI_InitSafe" | "SteamInternal_SteamAPI_Init" => {
-                steam_api = true
+                steam_api = true;
             }
             "CreateInterface" => create_interface = true,
             "Steam_BGetCallback" => bget = true,

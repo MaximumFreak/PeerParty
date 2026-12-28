@@ -196,8 +196,8 @@ impl PixelFile {
             let src_y = h - 1 - y;
             // SAFETY: `src_y` and `y` are both in `0..h`; caller guarantees `bits` holds `h` rows.
             unsafe {
-                std::ptr::copy_nonoverlapping(bits.add(src_y * pitch), base.add(y * row), row)
-            };
+                std::ptr::copy_nonoverlapping(bits.add(src_y * pitch), base.add(y * row), row);
+            }
         }
     }
 
@@ -511,8 +511,8 @@ impl CpuFrames {
                             bits.add(src_y * pitch),
                             scratch.as_mut_ptr().add(y * row),
                             row,
-                        )
-                    };
+                        );
+                    }
                 }
                 // SAFETY: `scratch` holds `h` rows of `row` bytes matching `r.textures[slot]`.
                 unsafe {

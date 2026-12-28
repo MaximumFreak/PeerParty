@@ -277,7 +277,7 @@ crate::sys::ffi::ffi_fn! {
                     game_port: 0,
                     query_port: 0,
                     lobby,
-                })
+                });
             };
         }
         true

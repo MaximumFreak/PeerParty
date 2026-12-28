@@ -264,7 +264,7 @@ crate::sys::ffi::ffi_fn! {
         if in_run_callbacks() {
             // Once: log::throttled would go on at every power of two.
             STATE.logged_nested_manual.call_once(|| {
-                log!("steam: steam_api's SteamAPI_RunCallbacks runs its own ManualDispatch; the game's dispatch stays the classic one, and PeerParty's callbacks go out after SteamAPI_RunCallbacks")
+                log!("steam: steam_api's SteamAPI_RunCallbacks runs its own ManualDispatch; the game's dispatch stays the classic one, and PeerParty's callbacks go out after SteamAPI_RunCallbacks");
             });
             if let Some(hook) = DETOURS.run_frame.get() {
                 // SAFETY: forwarding `pipe` to the detoured Steam `RunFrame`.
@@ -317,7 +317,7 @@ fn after_run_callbacks() {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_run_callbacks() {
         STATE.logged_run_callbacks.call_once(|| {
-            log!("steam: the game dispatches Steam callbacks with SteamAPI_RunCallbacks")
+            log!("steam: the game dispatches Steam callbacks with SteamAPI_RunCallbacks");
         });
         if let Some(hook) = DETOURS.run_callbacks.get() {
             // SAFETY: forwarding to the detoured Steam `SteamAPI_RunCallbacks`.
@@ -377,7 +377,7 @@ pub fn dispatch_swap(name: &str) -> Option<usize> {
     log::throttled_key(("steam dispatch swap", name), 1, |_| {
         log!(
             "steam: {name} is taken by name (its code has no hook of PeerParty's): PeerParty's callbacks go out after steam_api's own"
-        )
+        );
     });
     Some(f)
 }

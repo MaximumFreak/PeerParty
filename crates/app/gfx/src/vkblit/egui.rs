@@ -653,8 +653,8 @@ impl Blitter {
                 {
                     // SAFETY: `upload_stage[slot]` is sized for `total_bytes`, `off + bytes <= total_bytes`, and `c.rgba` has at least `bytes`.
                     unsafe {
-                        std::ptr::copy_nonoverlapping(c.rgba.as_ptr(), dst_base.add(off), bytes)
-                    };
+                        std::ptr::copy_nonoverlapping(c.rgba.as_ptr(), dst_base.add(off), bytes);
+                    }
                     t.rev = c.rev;
                     egui.pending_uploads.push(PendingUpload {
                         cache_id,

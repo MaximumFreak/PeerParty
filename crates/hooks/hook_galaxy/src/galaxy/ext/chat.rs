@@ -96,7 +96,7 @@ vtable_group! {
             let (count, long) = (msgs.len() as u32, longest(&msgs));
             notify(CHAT_ROOM_MESSAGES_RETRIEVE, listener, move |l| {
                 showing(room, &msgs);
-                virt!(l, 1, fn(u64, u32, u32), room, count, long)
+                virt!(l, 1, fn(u64, u32, u32), room, count, long);
             });
         }
         "SendChatRoomMessage" fn chat_send(_this: usize, room: u64, msg: *const c_char, listener: usize) -> u32 {
@@ -211,7 +211,7 @@ pub fn pump() {
         let long = longest(&msgs);
         notify(CHAT_ROOM_MESSAGES, 0, move |l| {
             showing(room, &msgs);
-            virt!(l, 1, fn(u64, u32, u32), room, 1, long)
+            virt!(l, 1, fn(u64, u32, u32), room, 1, long);
         });
     }
 }

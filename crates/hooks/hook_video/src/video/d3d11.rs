@@ -646,7 +646,7 @@ mod tests {
                         px.as_ptr().add(y * w as usize) as *const u8,
                         m.data.add(y * m.row_pitch as usize),
                         w as usize * 4,
-                    )
+                    );
                 };
             }
             ctx.unmap(tex, 0);
@@ -852,7 +852,7 @@ mod tests {
                         px.as_ptr().add(y * w as usize) as *const u8,
                         mp.data.add(y * mp.row_pitch as usize),
                         w as usize * 4,
-                    )
+                    );
                 };
             }
             ctx.unmap(tex, 0);

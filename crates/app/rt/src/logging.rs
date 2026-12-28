@@ -867,9 +867,8 @@ mod tests {
             pid,
             r"launched from C:\Users\Bob\Games\SampleGame.exe",
         );
-        let path = match find_log(&dir, pid) {
-            Some(p) => p,
-            None => panic!("expected log_exit to create a log file for pid {pid}"),
+        let Some(path) = find_log(&dir, pid) else {
+            panic!("expected log_exit to create a log file for pid {pid}");
         };
         let text = fs::read_to_string(&path)?;
         assert!(text.contains("SampleGame.exe"));

@@ -113,7 +113,7 @@ pub fn handle(req: &Request) -> (u16, String) {
     let (norm, has_nul) = peerparty_hook_rt::util::http::normalize_refusal_path(&req.path);
     if has_nul || store_call(&norm) || store_call(&path) {
         crate::log::throttled_key(("playfab store", &path), 3, |n| {
-            log!("playfab {path} n={n}: a store call, answered as unavailable")
+            log!("playfab {path} n={n}: a store call, answered as unavailable");
         });
         return error(503, "ServiceUnavailable", 1123, "The store isn't reachable");
     }

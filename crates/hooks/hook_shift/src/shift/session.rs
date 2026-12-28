@@ -221,9 +221,8 @@ fn presence_entry(peer: peerparty_core::PeerId, name: &str, kv: &[(String, Strin
 fn parse_presence_kv(body: &[u8]) -> Option<Vec<(String, String)>> {
     let text = std::str::from_utf8(body).ok()?;
     let val = Json::parse(text)?;
-    let pairs = match val {
-        Json::Obj(p) => p,
-        _ => return None,
+    let Json::Obj(pairs) = val else {
+        return None;
     };
     let mut out = Vec::new();
     for (k, v) in pairs.into_iter().take(MAX_ATTRS) {

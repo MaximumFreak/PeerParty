@@ -115,9 +115,8 @@ pub(super) fn run_tcp_writer<W: Write>(
     let (mut done, mut acked) = (0u64, 0u64);
     loop {
         batch.clear();
-        let first = match rx.recv() {
-            Ok(buf) => buf,
-            Err(_) => return TcpWriteOutcome::Disconnected,
+        let Ok(first) = rx.recv() else {
+            return TcpWriteOutcome::Disconnected;
         };
         if first.is_empty() {
             return TcpWriteOutcome::Eof;
@@ -267,9 +266,8 @@ impl Forwarder {
             return None;
         }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
-        let addr = match listener.local_addr().ok()? {
-            SocketAddr::V4(a) => a,
-            _ => return None,
+        let SocketAddr::V4(addr) = listener.local_addr().ok()? else {
+            return None;
         };
         let n = self.next.fetch_add(1, Ordering::Relaxed);
         let socket = format!("{TCP_PREFIX}{}:{n}", dest.port());

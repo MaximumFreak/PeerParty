@@ -317,7 +317,7 @@ fn row() -> Option<usize> {
                 log!("galaxy SDK {a}.{b}.{c}: layouts of SDK {x}.{y}.{z}");
             }
             None => {
-                log!("galaxy SDK {a}.{b}.{c} is older than any layout peerparty has: left alone")
+                log!("galaxy SDK {a}.{b}.{c} is older than any layout peerparty has: left alone");
             }
         }
         row

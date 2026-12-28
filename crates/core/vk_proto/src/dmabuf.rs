@@ -412,8 +412,9 @@ impl DmabufMsg {
                     plane.stride = r.u32()?;
                 }
                 let y_flip = r.bool()?;
-                if !planes[..usize::from(plane_count)]
+                if !planes
                     .iter()
+                    .take(usize::from(plane_count))
                     .all(|p| p.stride > 0)
                 {
                     return None;

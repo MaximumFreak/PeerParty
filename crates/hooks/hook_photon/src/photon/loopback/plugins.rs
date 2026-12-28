@@ -77,7 +77,7 @@ fn fusion_host_and_client_meet_through_the_plugin() {
             Value::Bytes(fusion::encode(&Message::new(v, body))),
             &[0],
             true,
-        )
+        );
     };
     let recv = |c: &mut Client| -> Vec<Body> {
         let e = c.event(100);
@@ -203,7 +203,7 @@ fn fusion_shared_peers_connect_to_the_plugin_server() {
             Value::Bytes(fusion::encode(&Message::new(v, body))),
             &[0],
             true,
-        )
+        );
     };
     let recv = |c: &mut Client| -> Vec<Body> {
         let e = c.event(100);
@@ -312,7 +312,7 @@ fn fusion_2_1_master_client_requests_change_the_rooms_master_client() {
             Value::Bytes(fusion::encode(&Message::new(v, body))),
             &[0],
             true,
-        )
+        );
     };
     let join = || Body::Join {
         kind: 1,

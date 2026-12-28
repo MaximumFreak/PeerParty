@@ -463,7 +463,7 @@ crate::sys::ffi::ffi_fn! {
                 unsafe { windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(cert) };
                 if matched {
                     crate::log_throttled!(2, |n| {
-                        log!("xgameui: the pin check met PeerParty's certificate n={n}, passed")
+                        log!("xgameui: the pin check met PeerParty's certificate n={n}, passed");
                     });
                 }
                 matched

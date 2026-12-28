@@ -448,7 +448,7 @@ pub fn dispatch_rpc(
                 crate::log!(
                     "blaze unhandled component 0x{other:04x} cmd 0x{:04x} (n={n}); replying empty OK",
                     req.command
-                )
+                );
             });
             (FireFrame::response(req, Vec::new()), Vec::new())
         }

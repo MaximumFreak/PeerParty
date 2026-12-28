@@ -126,7 +126,7 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
                 from: me,
                 to: far,
             },
-        )
+        );
     };
     let (Some((blob, from_nonce, to_nonce, sig)), Some(p)) =
         (parse_offer(&data), s.peers.get(&far))
@@ -268,7 +268,7 @@ fn carry(inner: &Inner, s: &mut State, from: PeerId, to: PeerId, stream: u64, da
                 from: to,
                 to: from,
             },
-        )
+        );
     };
     if !s.relay.hops.contains(&key) {
         let up = |p: PeerId| s.peers.get(&p).is_some_and(|p| p.phase.is_live());

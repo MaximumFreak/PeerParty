@@ -232,7 +232,7 @@ impl IdleShellUi {
                     .ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Maximized(!d.window.maximized)),
                 shell_chrome::WindowChromeAction::Close => {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         }

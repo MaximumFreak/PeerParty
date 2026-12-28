@@ -186,7 +186,7 @@ impl DesktopState {
                         })
                         .inner_margin(Margin::ZERO)
                         .show(ui, |ui| {
-                            nav::scope(ui, "shell-details", |ui| self.details(ui, key))
+                            nav::scope(ui, "shell-details", |ui| self.details(ui, key));
                         });
                     let pr = card_out.response.rect;
                     let phi = Rect::from_min_size(

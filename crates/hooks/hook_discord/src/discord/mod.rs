@@ -472,7 +472,7 @@ fn handle_presence_changed(st: &mut State, peer: PeerId) {
                         f(
                             event_data as *mut c_void,
                             (&mut c as *mut abi::DiscordRelationshipV3).cast(),
-                        )
+                        );
                     };
                 } else {
                     let mut c = rel.to_v2(app_id);
@@ -481,7 +481,7 @@ fn handle_presence_changed(st: &mut State, peer: PeerId) {
                         f(
                             event_data as *mut c_void,
                             (&mut c as *mut abi::DiscordRelationshipV2).cast(),
-                        )
+                        );
                     };
                 }
             }

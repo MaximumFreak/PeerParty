@@ -41,7 +41,7 @@ fn each_change_gives_its_notification() {
                     version: Some("9".into()),
                     ..Default::default()
                 },
-            )]
+            )];
         },
     ];
     for (i, e) in edits.iter().enumerate() {
@@ -87,7 +87,7 @@ fn each_change_gives_its_notification() {
                 version: Some("9".into()),
                 ..Default::default()
             },
-        )]
+        )];
     });
     let mut gone = base.clone();
     gone.members.truncate(1);

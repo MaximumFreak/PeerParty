@@ -243,7 +243,7 @@ fn handle_sparkline_scrub(ui: &egui::Ui, resp: &Response, scrub_id: egui::Id, n:
                     horizontal_arrows: true,
                     ..Default::default()
                 },
-            )
+            );
         });
         let (left, right, home, end) = ui.input(|i| {
             (

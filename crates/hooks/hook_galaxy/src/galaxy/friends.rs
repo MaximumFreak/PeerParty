@@ -165,7 +165,7 @@ vmethod! {
         match name_of(gid(user)) {
             Some(n) => {
                 ours();
-                copy_out(&n, buf, len)
+                copy_out(&n, buf, len);
             }
             None => real!(this, "GetFriendPersonaNameCopy", fn(Gid, *mut c_char, u32) -> (), (), user, buf, len),
         }

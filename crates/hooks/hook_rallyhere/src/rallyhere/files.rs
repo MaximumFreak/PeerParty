@@ -320,7 +320,7 @@ pub fn instance_value(v: &Json) -> Result<InstanceDefaults, ConfigError> {
             match field(p, key) {
                 None => {}
                 Some(x) if key == "custom_data" => {
-                    d.join.push((key.to_string(), string_map_json(x, &what)?))
+                    d.join.push((key.to_string(), string_map_json(x, &what)?));
                 }
                 Some(x) => d.join.push((key.to_string(), Json::str(string(x, &what)?))),
             }

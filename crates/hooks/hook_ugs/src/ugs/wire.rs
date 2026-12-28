@@ -166,7 +166,7 @@ impl WireState {
                     crate::log::throttled_key(("ugs wire full", &channel), 5, |c| {
                         log!(
                             "ugs wire: subscriber {conn} on {channel} outbox full, closing for reconnect n={c}"
-                        )
+                        );
                     });
                     false
                 }
@@ -183,7 +183,7 @@ impl WireState {
         }
         drop(subs);
         crate::log::throttled_key(("ugs wire", &channel), 5, |c| {
-            log!("ugs wire: lobby event on {channel} to {n} subscriber(s) n={c}")
+            log!("ugs wire: lobby event on {channel} to {n} subscriber(s) n={c}");
         });
     }
 
@@ -214,7 +214,7 @@ impl WireState {
                         crate::log::throttled_key(("ugs wire full", &channel), 5, |c| {
                             log!(
                                 "ugs wire: subscriber {conn} on {channel} outbox full during kick, closing for reconnect n={c}"
-                            )
+                            );
                         });
                     }
                 }

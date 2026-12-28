@@ -313,7 +313,7 @@ pub fn noted(name: &str, handler: usize) -> usize {
     // SAFETY: `write` is the writable view of an allocation of `THUNKS * THUNK` bytes,
     // `id < THUNKS`, and `code.len() <= THUNK`.
     unsafe {
-        std::ptr::copy_nonoverlapping(code.as_ptr(), (write + id * THUNK) as *mut u8, code.len())
+        std::ptr::copy_nonoverlapping(code.as_ptr(), (write + id * THUNK) as *mut u8, code.len());
     };
     names.push(Box::leak(name.to_string().into_boxed_str()));
     base + id * THUNK

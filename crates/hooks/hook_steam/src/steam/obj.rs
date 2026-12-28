@@ -421,7 +421,7 @@ pub(super) fn wrap_as_if(real: usize, version: &str, server: bool, active: bool)
     }
     let Some((version, names)) = layout(version) else {
         log::throttled_key(("steam-lan unknown", &version), 1, |_| {
-            log!("steam-lan {version}: no layout known, left as is")
+            log!("steam-lan {version}: no layout known, left as is");
         });
         return real;
     };

@@ -154,7 +154,7 @@ impl App {
                     self.say(msg, ok);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    self.ctx.request_repaint_after(Duration::from_millis(300))
+                    self.ctx.request_repaint_after(Duration::from_millis(300));
                 }
                 Err(_) => self.checks.fixing = None,
             }
@@ -173,7 +173,7 @@ impl App {
                     );
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    self.ctx.request_repaint_after(Duration::from_millis(100))
+                    self.ctx.request_repaint_after(Duration::from_millis(100));
                 }
                 Err(_) => self.checks.inviting = None,
             }

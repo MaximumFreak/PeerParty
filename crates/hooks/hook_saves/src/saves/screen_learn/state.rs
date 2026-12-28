@@ -185,7 +185,7 @@ pub(super) fn parse_cache(text: &str) -> Learned {
                 }
             }
             (Some("tried"), Some(id), None, None, None) => {
-                *l.tried.entry(id.to_owned()).or_default() += 1
+                *l.tried.entry(id.to_owned()).or_default() += 1;
             }
             (Some("confirmed"), Some(id), None, None, None) => {
                 l.confirmed.insert(id.to_owned());

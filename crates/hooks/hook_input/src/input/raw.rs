@@ -143,8 +143,8 @@ fn raw_device_info_blocked(dev: isize) -> bool {
             unsafe {
                 windows_sys::Win32::Foundation::SetLastError(
                     windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE,
-                )
-            };
+                );
+            }
             return true;
         }
     }
@@ -423,8 +423,8 @@ crate::sys::ffi::ffi_fn! {
             unsafe {
                 windows_sys::Win32::Foundation::SetLastError(
                     windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE,
-                )
-            };
+                );
+            }
         }
         res
     }

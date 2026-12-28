@@ -301,7 +301,7 @@ pub(super) fn take_over(generation: u32) -> bool {
             "video: the game presents set {generation} ({}x{}) again and set {cur} had no frame for {quiet} ms: the session's window draws set {generation} (switch {n})",
             m.width,
             m.height
-        )
+        );
     });
     send_surface(m);
     true

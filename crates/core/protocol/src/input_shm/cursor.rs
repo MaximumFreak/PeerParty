@@ -334,7 +334,7 @@ impl CursorBitmapSlot {
             put(&self.hotspot_x, hotspot_x as u32);
             put(&self.hotspot_y, hotspot_y as u32);
             put(&self.flags, CURSOR_BMP_VALID);
-            for (dst, chunk) in self.pixels[..count].iter().zip(bgra.as_chunks::<4>().0) {
+            for (dst, chunk) in self.pixels.iter().take(count).zip(bgra.as_chunks::<4>().0) {
                 let word = u32::from_le_bytes(*chunk);
                 dst.store(word, Ordering::Relaxed);
             }
@@ -373,7 +373,7 @@ impl CursorBitmapSlot {
             let count = (meta.width as usize) * (meta.height as usize);
             out.clear();
             out.reserve(count * 4);
-            for src in &self.pixels[..count] {
+            for src in self.pixels.iter().take(count) {
                 out.extend_from_slice(&src.load(Ordering::Relaxed).to_le_bytes());
             }
             Some(meta)

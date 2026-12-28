@@ -562,7 +562,7 @@ fn check_version(lan: &Lan, peer: peerparty_core::PeerId) {
         Some(t) if t == mine => log!("lan: {peer} runs the same peerparty ({t})"),
         Some(t) => log!("lan: {peer} runs a different peerparty: {t} (this copy: {mine})"),
         None => {
-            log!("lan: {peer} doesn't say its peerparty version (older than this copy: {mine})")
+            log!("lan: {peer} doesn't say its peerparty version (older than this copy: {mine})");
         }
     }
 }

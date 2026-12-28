@@ -518,7 +518,7 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
                 "window: the game saves its {} ({full}) to {}: they go to its own file once it's written, {kept} as they were there (call {n})",
                 snap.kind.what(),
                 ours.display()
-            )
+            );
         });
     }
     start_merger();
@@ -556,7 +556,7 @@ fn view(key: &str, e: &Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
                     "window: the game's {} ({}) aren't there yet ({err}): it starts from its defaults",
                     e.kind.what(),
                     e.real.display()
-                )
+                );
             });
             return None;
         }

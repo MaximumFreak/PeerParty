@@ -270,7 +270,7 @@ pub(super) unsafe fn dispatch_udp_send(
                         if let Some(err) = ret_err {
                             // SAFETY: Restores the preserved target's Winsock error code.
                             unsafe {
-                                windows_sys::Win32::Networking::WinSock::WSASetLastError(err)
+                                windows_sys::Win32::Networking::WinSock::WSASetLastError(err);
                             };
                         }
                         return ret_rc;
@@ -308,7 +308,7 @@ pub(super) unsafe fn dispatch_udp_send(
                             unsafe {
                                 windows_sys::Win32::Networking::WinSock::WSASetLastError(
                                     e.raw_os_error().unwrap_or(10051),
-                                )
+                                );
                             };
                             -1
                         }

@@ -121,7 +121,9 @@ impl FrameInfo {
 
     /// The opaque rectangles, at most `MAX_RECTS`.
     pub fn opaque(&self) -> &[[u32; 4]] {
-        &self.rects[..(self.rect_count as usize).min(MAX_RECTS)]
+        self.rects
+            .get(..(self.rect_count as usize).min(MAX_RECTS))
+            .unwrap_or(&self.rects)
     }
 }
 

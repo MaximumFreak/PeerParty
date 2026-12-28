@@ -201,7 +201,7 @@ crate::sys::ffi::ffi_fn! {
             return store;
         };
         crate::log_throttled!(2, |n| {
-            log!("tls: the game read the ROOT certificate store n={n}; PeerParty's Root CA listed in this process only")
+            log!("tls: the game read the ROOT certificate store n={n}; PeerParty's Root CA listed in this process only");
         });
         with_our_root(store, ca)
     }

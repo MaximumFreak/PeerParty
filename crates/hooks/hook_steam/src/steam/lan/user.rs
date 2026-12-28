@@ -317,7 +317,7 @@ pub unsafe fn encrypted_ticket(ticket: *mut u8, max: i32, len: *mut u32) -> Opti
         log!(
             "steam-lan encrypted app ticket handed to the game ({} bytes) n={n}",
             t.len()
-        )
+        );
     });
     Some(true)
 }

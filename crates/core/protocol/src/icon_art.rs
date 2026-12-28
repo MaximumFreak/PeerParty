@@ -193,12 +193,14 @@ pub fn icon_rgba(n: usize) -> Vec<u8> {
             }
             if a > 0.0 {
                 let i = (y * n + x) * 4;
-                rgba[i..i + 4].copy_from_slice(&[
-                    (r / a).round() as u8,
-                    (g / a).round() as u8,
-                    (b / a).round() as u8,
-                    (255.0 * a / K).round() as u8,
-                ]);
+                if let Some(dst) = rgba.get_mut(i..i + 4) {
+                    dst.copy_from_slice(&[
+                        (r / a).round() as u8,
+                        (g / a).round() as u8,
+                        (b / a).round() as u8,
+                        (255.0 * a / K).round() as u8,
+                    ]);
+                }
             }
         }
     }
@@ -220,32 +222,31 @@ fn sample(
     }
     // The tile: deep navy to deep violet, top left to bottom right.
     let bg = mix(BG_START, BG_END, (x + row.fy) * (1.0 / 128.0));
-    for i in 0..3 {
-        let nx = x - d.at[i].0;
-        let d2 = nx * nx + row.node_dy2[i];
+    for ((&at, &dy2), &col) in d.at.iter().zip(&row.node_dy2).zip(&NODE_COLORS) {
+        let nx = x - at.0;
+        let d2 = nx * nx + dy2;
         if d2 <= node_sq {
             // A soft highlight in the middle.
             let dn = d2.sqrt();
-            return Some(mix(NODE_COLORS[i], WHITE, (1.0 - dn * inv_node) * 0.35));
+            return Some(mix(col, WHITE, (1.0 - dn * inv_node) * 0.35));
         }
         if d2 <= gap_sq {
             return Some(bg);
         }
     }
-    for i in 0..3 {
-        let s = &segs[i];
+    for ((s, &proj_y), &ay_dy) in segs.iter().zip(&row.seg_proj_y).zip(&row.seg_ay_dy) {
         let pax = x - s.ax;
-        let t = ((pax * s.dx + row.seg_proj_y[i]) * s.inv_len2).clamp(0.0, 1.0);
+        let t = ((pax * s.dx + proj_y) * s.inv_len2).clamp(0.0, 1.0);
         let ex = pax - t * s.dx;
-        let ey = row.seg_ay_dy[i] - t * s.dy;
+        let ey = ay_dy - t * s.dy;
         if ex * ex + ey * ey <= link_sq {
             return Some(LINK_COLOR);
         }
     }
     if d.confetti {
-        for (i, &(c, rad_sq, col)) in CONFETTI.iter().enumerate() {
+        for (&(c, rad_sq, col), &dy2) in CONFETTI.iter().zip(&row.confetti_dy2) {
             let dx = x - c.0;
-            if dx * dx + row.confetti_dy2[i] <= rad_sq {
+            if dx * dx + dy2 <= rad_sq {
                 return Some(col);
             }
         }

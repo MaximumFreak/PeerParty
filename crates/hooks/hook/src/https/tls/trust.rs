@@ -152,7 +152,7 @@ crate::sys::ffi::ffi_fn! {
             match is_ours(context) {
                 Some(ours) => {
                     crate::log_throttled!(2, |n| {
-                        log!("https tls: game checked PeerParty's certificate n={n}, trusted")
+                        log!("https tls: game checked PeerParty's certificate n={n}, trusted");
                     });
                     ours
                 }

@@ -246,10 +246,9 @@ pub fn pick_virtual_slot(
 ) -> Option<usize> {
     let check_busy = compositor_live && !allow_busy_fallback;
     pick_round_robin_slot(slots.len(), next_idx, |i| {
-        !slots[i].acquired
-            && !slots[i].gpu_pending
-            && !slots[i].host_busy
-            && (!check_busy || !is_busy(i))
+        slots.get(i).is_some_and(|s| {
+            !s.acquired && !s.gpu_pending && !s.host_busy && (!check_busy || !is_busy(i))
+        })
     })
 }
 
@@ -363,7 +362,9 @@ impl VirtualSlotRing {
         }
         let num_slots = self.slots.len();
         let idx = pick_round_robin_slot(num_slots, self.next_idx, |i| {
-            let slot = &mut self.slots[i];
+            let Some(slot) = self.slots.get_mut(i) else {
+                return false;
+            };
             if slot.acquired || slot.host_busy {
                 return false;
             }
@@ -378,7 +379,7 @@ impl VirtualSlotRing {
             }
             true
         })?;
-        self.slots[idx].acquired = true;
+        self.slots.get_mut(idx)?.acquired = true;
         self.next_idx = (idx + 1) % num_slots;
         Some(idx)
     }

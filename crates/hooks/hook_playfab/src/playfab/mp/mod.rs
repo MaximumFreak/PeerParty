@@ -406,7 +406,7 @@ fn member_entity(m: &Member) -> Option<(String, String)> {
                 log!(
                     "pfmp-lan member {} says it is entity {id}; it is {real}",
                     m.id
-                )
+                );
             });
         }
         return Some((real, ENTITY_TYPE.into()));

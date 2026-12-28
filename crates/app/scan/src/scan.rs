@@ -661,7 +661,7 @@ mod tests {
         .unwrap();
         let found = std::cell::RefCell::new(Vec::new());
         steam_games(&shown, &steam_libraries(&shown), &|g| {
-            found.borrow_mut().push(g)
+            found.borrow_mut().push(g);
         });
         let mut found = found.into_inner();
         found.sort_by(|a, b| a.name.cmp(&b.name));

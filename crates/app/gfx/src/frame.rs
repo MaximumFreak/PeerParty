@@ -120,12 +120,9 @@ impl Shared {
             size as u64,
         )
         .ok()?;
-        let map = match peerparty_rt::mmap::Mmap::shared(&file.file, size) {
-            Ok(m) => m,
-            Err(_) => {
-                let _ = file.remove();
-                return None;
-            }
+        let Ok(map) = peerparty_rt::mmap::Mmap::shared(&file.file, size) else {
+            let _ = file.remove();
+            return None;
         };
         let name = ShmBacking::FileMmap {
             path: file.path.to_string_lossy().into_owned(),
@@ -231,8 +228,8 @@ impl Shared {
                                     c.px.as_ptr().add(at) as *const u8,
                                     view.add(HEADER_SIZE + at * 4),
                                     (x1 - x0) * 4,
-                                )
-                            };
+                                );
+                            }
                         }
                     }
                 }
@@ -243,7 +240,7 @@ impl Shared {
                         c.px.as_ptr() as *const u8,
                         view.add(HEADER_SIZE),
                         n * 4,
-                    )
+                    );
                 },
             });
         self.last = (c.w, c.h);

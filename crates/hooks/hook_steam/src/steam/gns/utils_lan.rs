@@ -311,7 +311,7 @@ pub fn tick() {
 pub fn on_event(ev: &Event) {
     match ev {
         Event::ChanRequest { peer, socket } if socket.starts_with(PREFIX) => {
-            incoming(*peer, socket)
+            incoming(*peer, socket);
         }
         Event::ChanOpen { peer, socket } if socket.starts_with(PREFIX) => {
             let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");

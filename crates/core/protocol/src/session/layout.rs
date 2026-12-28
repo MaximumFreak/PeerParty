@@ -232,8 +232,10 @@ impl LayoutPreset {
                             }
                         };
                         for (idx, tile) in on_zero.into_iter().zip(tiled) {
-                            out[idx].rect = tile.rect;
-                            out[idx].z = tile.z;
+                            if let Some(slot) = out.get_mut(idx) {
+                                slot.rect = tile.rect;
+                                slot.z = tile.z;
+                            }
                         }
                     }
                 }

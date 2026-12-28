@@ -266,7 +266,7 @@ pub fn stepper(
                     horizontal_arrows: true,
                     ..Default::default()
                 },
-            )
+            );
         });
         let (l, r) = ui.input(|i| {
             (

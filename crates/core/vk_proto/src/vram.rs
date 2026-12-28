@@ -99,15 +99,19 @@ pub unsafe fn clamp_vulkan_budget_with(
             }
             if (*cur).s_type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT {
                 let budget = &mut *cur.cast::<VkPhysicalDeviceMemoryBudgetPropertiesEXT>();
-                for i in 0..heap_count {
-                    let heap = mem.memory_heaps[i];
+                for (heap, slot) in mem
+                    .memory_heaps
+                    .iter()
+                    .zip(&mut budget.heap_budget)
+                    .take(heap_count)
+                {
                     if heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT == 0 {
                         continue;
                     }
-                    let before = budget.heap_budget[i];
+                    let before = *slot;
                     let capped = fair_budget(heap.size, before, share);
                     if capped < before {
-                        budget.heap_budget[i] = capped;
+                        *slot = capped;
                         if first_clamped.is_none() {
                             first_clamped = Some(VulkanBudgetClamp {
                                 before,

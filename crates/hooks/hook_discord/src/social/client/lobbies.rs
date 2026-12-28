@@ -27,7 +27,7 @@ pub(super) fn create_or_join_lobby_impl(
     if secret_str.is_empty() {
         let mut st = lock_social(&state, "discord.social.lobby");
         st.push_cb(move || {
-            call_result_u64_cb(boxed, ClientResultData::validation("empty lobby secret"), 0)
+            call_result_u64_cb(boxed, ClientResultData::validation("empty lobby secret"), 0);
         });
         return;
     }

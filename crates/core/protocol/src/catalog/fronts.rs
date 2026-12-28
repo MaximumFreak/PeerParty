@@ -233,7 +233,10 @@ impl NamePattern {
                 .is_some_and(|p| p.eq_ignore_ascii_case(s.as_bytes())),
             NamePattern::EndsWith(s) => {
                 let n = name.as_bytes();
-                n.len() >= s.len() && n[n.len() - s.len()..].eq_ignore_ascii_case(s.as_bytes())
+                n.len()
+                    .checked_sub(s.len())
+                    .and_then(|start| n.get(start..))
+                    .is_some_and(|t| t.eq_ignore_ascii_case(s.as_bytes()))
             }
         }
     }

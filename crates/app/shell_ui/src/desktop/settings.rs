@@ -714,7 +714,7 @@ impl App {
                 ),
             },
             Err(SwitchError::InUse(program)) => {
-                self.say(t!("settings.portable_in_use", program = program), false)
+                self.say(t!("settings.portable_in_use", program = program), false);
             }
             Err(SwitchError::Failed(dir, error)) => self.say(
                 t!(

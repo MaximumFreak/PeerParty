@@ -705,7 +705,7 @@ unsafe fn open_sync(
                     fb_err
                 } else {
                     err
-                })
+                });
             };
             return 0;
         }
@@ -816,7 +816,7 @@ fn note_found(api: &str, name: *const u16, open: bool) {
             } else {
                 "already there"
             }
-        )
+        );
     });
 }
 

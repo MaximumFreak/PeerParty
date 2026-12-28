@@ -344,7 +344,7 @@ fn resolve(name: &str) -> Option<usize> {
         }
     };
     log::throttled_key(("steam-lan resolve", &name), 1, |_| {
-        log!("steam-lan {name}: lan")
+        log!("steam-lan {name}: lan");
     });
     Some(f)
 }

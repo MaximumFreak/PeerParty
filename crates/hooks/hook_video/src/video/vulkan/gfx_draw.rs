@@ -59,7 +59,7 @@ fn prepare_draw_wait(
         crate::log_throttled!(1, |_| {
             log!(
                 "video: the game presents on a Vulkan queue without graphics (family {family}, flags {flags:#x}); the overlay isn't drawn into its frames"
-            )
+            );
         });
         return None;
     }

@@ -239,9 +239,8 @@ pub(super) unsafe fn materialize_deferred_tcp(
     s: usize,
     backing_ip: Ipv4Addr,
 ) -> Option<Result<u16, i32>> {
-    let v6 = match RUNTIME.sockets.read().get(&s).copied() {
-        Some(SockKind::DeferredTcp { v6 }) => v6,
-        _ => return None,
+    let Some(SockKind::DeferredTcp { v6 }) = RUNTIME.sockets.read().get(&s).copied() else {
+        return None;
     };
     // SAFETY: Caller guarantees `s` is a valid Winsock socket handle.
     let rc = unsafe { real_bind_addr(s, SocketAddrV4::new(backing_ip, 0), v6) };

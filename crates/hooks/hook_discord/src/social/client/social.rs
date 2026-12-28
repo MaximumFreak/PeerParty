@@ -365,7 +365,7 @@ ffi_fn! {
                 call_result_cb(
                     boxed,
                     ClientResultData::err(ERROR_TYPE_CLIENT_NOT_READY, 400, "no activity secret"),
-                )
+                );
             });
             return;
         }
@@ -374,7 +374,7 @@ ffi_fn! {
                 call_result_cb(
                     boxed,
                     ClientResultData::err(ERROR_TYPE_CLIENT_NOT_READY, 404, "peer not found"),
-                )
+                );
             });
             return;
         };
@@ -383,7 +383,7 @@ ffi_fn! {
                 call_result_cb(
                     boxed,
                     ClientResultData::err(ERROR_TYPE_CLIENT_NOT_READY, 503, "lan unavailable"),
-                )
+                );
             });
             return;
         };

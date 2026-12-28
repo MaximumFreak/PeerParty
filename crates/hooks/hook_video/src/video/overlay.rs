@@ -318,8 +318,8 @@ impl Frame {
         if pitch == row {
             // SAFETY: Caller guarantees `dst` holds `h` rows of `row` bytes and `px.len() >= need`.
             unsafe {
-                std::ptr::copy_nonoverlapping(px.as_ptr() as *const u8, dst, row * self.h as usize)
-            };
+                std::ptr::copy_nonoverlapping(px.as_ptr() as *const u8, dst, row * self.h as usize);
+            }
             return;
         }
         for y in 0..self.h as usize {
@@ -329,8 +329,8 @@ impl Frame {
                     (px.as_ptr() as *const u8).add(y * row),
                     dst.add(y * pitch),
                     row,
-                )
-            };
+                );
+            }
         }
     }
 }

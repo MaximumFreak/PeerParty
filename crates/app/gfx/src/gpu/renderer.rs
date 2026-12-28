@@ -632,8 +632,8 @@ impl Renderer {
                 // SAFETY: `valid` ensures `mapped.data` is non-null, `n <= stride`, `n <= pitch`,
                 // and `rows.len() >= height * stride`, so each row copy is in bounds and disjoint.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(from.as_ptr(), mapped.data.add(y * pitch), n)
-                };
+                    std::ptr::copy_nonoverlapping(from.as_ptr(), mapped.data.add(y * pitch), n);
+                }
             }
         }
         self.ctx.unmap(tex, 0);

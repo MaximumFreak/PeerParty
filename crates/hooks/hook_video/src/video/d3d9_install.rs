@@ -22,8 +22,8 @@ impl FpuGuard {
         // SAFETY: `fnstcw` writes the calling thread's 16-bit x87 control word to the
         // valid, aligned stack local `cw`.
         unsafe {
-            core::arch::asm!("fnstcw [{}]", in(reg) &mut cw, options(nostack, preserves_flags))
-        };
+            core::arch::asm!("fnstcw [{}]", in(reg) &mut cw, options(nostack, preserves_flags));
+        }
         Self(cw)
     }
 }
@@ -33,8 +33,8 @@ impl Drop for FpuGuard {
     fn drop(&mut self) {
         // SAFETY: `self.0` was captured by `fnstcw` on this thread in `FpuGuard::enter`.
         unsafe {
-            core::arch::asm!("fldcw [{}]", in(reg) &self.0, options(nostack, preserves_flags))
-        };
+            core::arch::asm!("fldcw [{}]", in(reg) &self.0, options(nostack, preserves_flags));
+        }
     }
 }
 

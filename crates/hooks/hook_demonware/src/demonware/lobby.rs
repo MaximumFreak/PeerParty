@@ -581,7 +581,7 @@ fn call(conn: &mut TcpStream, sent: &mut u32, keys: &Keys, plain: &[u8]) -> io::
             "demonware lobby: {} ({service}) task {task}{how}: args {} n={n}",
             service_name(service),
             hex(&args[..args.len().min(if service == 21 { 400 } else { 96 })])
-        )
+        );
     });
     let mut body = Vec::with_capacity(1 + reply_body.len());
     body.push(TASK_REPLY);

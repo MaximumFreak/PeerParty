@@ -591,7 +591,7 @@ pub fn diff(old: &Json, new: &Json, updated: &str) -> Vec<Json> {
                 if po.get(field) != pn.get(field) {
                     match pn.get(field) {
                         Json::Null => {
-                            out.push(patch("remove", &format!("/players/{j}/{field}"), None))
+                            out.push(patch("remove", &format!("/players/{j}/{field}"), None));
                         }
                         v => out.push(patch(
                             "replace",

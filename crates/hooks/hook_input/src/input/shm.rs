@@ -911,7 +911,7 @@ mod tests {
                 1,
                 [VirtualPad::default(); MAX_PADS_PER_INSTANCE],
                 0,
-            )))
+            )));
         });
         assert_eq!(snap_stamp(), (0x2000, 12, 0));
 
@@ -922,7 +922,7 @@ mod tests {
                 1,
                 [VirtualPad::default(); MAX_PADS_PER_INSTANCE],
                 0,
-            )))
+            )));
         });
         assert_eq!(snap_stamp(), (0x2000, 12, 42));
 

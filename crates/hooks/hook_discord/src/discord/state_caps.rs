@@ -148,7 +148,7 @@ impl State {
                                         data as *mut std::ffi::c_void,
                                         super::abi::DISCORD_RESULT_INTERNAL_ERROR,
                                         &mut out,
-                                    )
+                                    );
                                 };
                             }
                         });
@@ -174,7 +174,7 @@ impl State {
                             data as *mut std::ffi::c_void,
                             super::abi::DISCORD_RESULT_INTERNAL_ERROR,
                             &mut out,
-                        )
+                        );
                     };
                 }
             });

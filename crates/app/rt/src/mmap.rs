@@ -95,9 +95,8 @@ mod tests {
     #[test]
     fn shared_rejects_zero_length_with_invalid_input() -> std::io::Result<()> {
         let dev_null = std::fs::File::open("/dev/null")?;
-        let err = match Mmap::shared(&dev_null, 0) {
-            Ok(_) => panic!("zero-length mapping must fail"),
-            Err(e) => e,
+        let Err(err) = Mmap::shared(&dev_null, 0) else {
+            panic!("zero-length mapping must fail");
         };
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         Ok(())

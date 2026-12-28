@@ -547,7 +547,7 @@ fn copies_on(d: &mut super::super::Dev, family: u32) -> bool {
         crate::log_throttled!(1, |_| {
             log!(
                 "video: the game presents on a Vulkan queue that can't copy (family {family}, flags {flags:#x}); its frames aren't copied for the session"
-            )
+            );
         });
         return false;
     }

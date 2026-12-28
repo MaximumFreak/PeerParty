@@ -75,11 +75,11 @@ pub fn game_id(key: &str) -> String {
         h = h.wrapping_mul(0x0100_0193);
     }
     let file = match last_sep {
-        Some(i) => &bytes[i + 1..],
+        Some(i) => bytes.get(i + 1..).unwrap_or(bytes),
         None => bytes,
     };
     let stem = match file.iter().rposition(|&b| b == b'.') {
-        Some(dot) => &file[..dot],
+        Some(dot) => file.get(..dot).unwrap_or(file),
         None => file,
     };
     let mut out = String::with_capacity(41);
@@ -106,7 +106,9 @@ pub fn game_id(key: &str) -> String {
     }
     out.push('-');
     for shift in (0..32).step_by(4).rev() {
-        out.push(crate::HEX_LOWER[((h >> shift) & 0xf) as usize] as char);
+        if let Some(&c) = crate::HEX_LOWER.get(((h >> shift) & 0xf) as usize) {
+            out.push(c as char);
+        }
     }
     out
 }
@@ -294,20 +296,24 @@ fn is_clean_rest(rest: &str) -> bool {
     if b.is_empty() {
         return true;
     }
-    if b[0] == b'\\' || b[b.len() - 1] == b'\\' {
+    if b.first() == Some(&b'\\') || b.last() == Some(&b'\\') {
         return false;
     }
     let mut seg_start = 0usize;
     for (i, c) in b.iter().enumerate() {
         if *c == b'\\' {
-            let seg = &b[seg_start..i];
+            let Some(seg) = b.get(seg_start..i) else {
+                return false;
+            };
             if seg.is_empty() || seg == b"." || seg == b".." {
                 return false;
             }
             seg_start = i + 1;
         }
     }
-    let last = &b[seg_start..];
+    let Some(last) = b.get(seg_start..) else {
+        return false;
+    };
     !last.is_empty() && last != b"." && last != b".."
 }
 
@@ -327,7 +333,10 @@ fn normalize_slow(path: &str) -> String {
         return p.to_string();
     }
     let bytes = p.as_bytes();
-    let (prefix, rest) = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+    let (prefix, rest) = if let (Some(&b0), Some(&b1)) = (bytes.first(), bytes.get(1))
+        && b0.is_ascii_alphabetic()
+        && b1 == b':'
+    {
         if bytes.get(2) == Some(&b'\\') {
             (&p[..3], &p[3..])
         } else {
@@ -374,16 +383,18 @@ pub fn normalize_cow(path: &str) -> Cow<'_, str> {
             return Cow::Borrowed(p);
         }
         let bytes = p.as_bytes();
-        let (prefix, rest) =
-            if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-                if bytes.get(2) == Some(&b'\\') {
-                    (&p[..3], &p[3..])
-                } else {
-                    (&p[..2], &p[2..])
-                }
+        let (prefix, rest) = if let (Some(&b0), Some(&b1)) = (bytes.first(), bytes.get(1))
+            && b0.is_ascii_alphabetic()
+            && b1 == b':'
+        {
+            if bytes.get(2) == Some(&b'\\') {
+                (&p[..3], &p[3..])
             } else {
-                ("", p)
-            };
+                (&p[..2], &p[2..])
+            }
+        } else {
+            ("", p)
+        };
         if (rest.is_empty() || prefix.is_empty() || prefix.ends_with('\\')) && is_clean_rest(rest) {
             return Cow::Borrowed(p);
         }
@@ -570,7 +581,7 @@ fn steam_userdata_ref(p: &str) -> Option<&str> {
     let digits = |c: &str| !c.is_empty() && c.len() <= 20 && c.bytes().all(|b| b.is_ascii_digit());
     let mut end = bytes.len();
     loop {
-        let sep = bytes[..end].iter().rposition(|b| *b == b'\\')?;
+        let sep = bytes.get(..end)?.iter().rposition(|b| *b == b'\\')?;
         let comp = &p[sep + 1..end];
         if comp.eq_ignore_ascii_case("userdata") {
             let tail = p.get(end + 1..).unwrap_or("");
@@ -678,7 +689,7 @@ pub fn sandbox_path(fs: &Path, zone: Zone, rel: &str) -> PathBuf {
 pub fn seed_root(zone: Zone, rel: &str) -> Option<String> {
     let comps: Vec<&str> = rel.split('\\').filter(|c| !c.is_empty()).collect();
     let n = zone.seed_depth(rel);
-    (comps.len() >= n).then(|| comps[..n].join("\\"))
+    comps.get(..n).map(|s| s.join("\\"))
 }
 
 /// Whether a path in the game's folder is in a folder of saves (`STRICT_GAME_DIR`): a

@@ -83,12 +83,9 @@ impl Opus {
         self.enc_pcm.clear();
         self.enc_pcm
             .extend(f.samples.iter().map(|&s| f32::from(s) * INV_I16_SCALE));
-        let len = match e.encode(&self.enc_pcm, n, &mut out[8..]) {
-            Ok(len) => len,
-            Err(_) => {
-                self.enc = None;
-                return None;
-            }
+        let Ok(len) = e.encode(&self.enc_pcm, n, &mut out[8..]) else {
+            self.enc = None;
+            return None;
         };
         out.truncate(8 + len);
         Some(out)

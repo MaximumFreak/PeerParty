@@ -165,7 +165,7 @@ pub(crate) fn apply_divider_drag(
         match d.axis {
             Axis::Vertical => next[i].rect.w = target.saturating_sub(next[i].rect.x).max(NORM_MIN),
             Axis::Horizontal => {
-                next[i].rect.h = target.saturating_sub(next[i].rect.y).max(NORM_MIN)
+                next[i].rect.h = target.saturating_sub(next[i].rect.y).max(NORM_MIN);
             }
         }
     }

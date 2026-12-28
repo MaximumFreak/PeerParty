@@ -366,7 +366,7 @@ unsafe fn mp_join_arranged_impl(
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
         match created {
             Ok(_) | Err(peerparty_core::LobbyError::AlreadyIn) => {
-                s.joined(lan, h, JoinKind::Arranged, ctx)
+                s.joined(lan, h, JoinKind::Arranged, ctx);
             }
             Err(e) => {
                 log!("pfmp-lan could not create arranged lobby: {e:?}");

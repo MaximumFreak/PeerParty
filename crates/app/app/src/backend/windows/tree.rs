@@ -363,7 +363,7 @@ impl peerparty_host::StopCopy for Closer {
     }
 
     fn force(&self) {
-        Closer::force(self)
+        Closer::force(self);
     }
 }
 

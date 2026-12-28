@@ -74,7 +74,7 @@ impl IdleShellUi {
             .exact_size(52.0)
             .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
             .show(ui, |ui| {
-                nav::scope(ui, "app-top-bar", |ui| self.unified_top_bar(ui))
+                nav::scope(ui, "app-top-bar", |ui| self.unified_top_bar(ui));
             });
         let active_scope = match self.desktop().views.current {
             ShellTab::Library => "app-library",
@@ -364,7 +364,7 @@ impl DesktopState {
                     })
                     .inner_margin(Margin::ZERO)
                     .show(ui, |ui| {
-                        nav::scope_trapped(ui, "app-details", |ui| self.details(ui, key))
+                        nav::scope_trapped(ui, "app-details", |ui| self.details(ui, key));
                     });
                 let pr = card_out.response.rect;
                 let phi = Rect::from_min_size(
@@ -450,7 +450,7 @@ impl DesktopState {
                 match self.views.current {
                     ShellTab::Library => nav::scope(ui, "app-library", |ui| self.library(ui)),
                     ShellTab::Players => {
-                        nav::scope_trapped(ui, "app-together", |ui| self.together_page(ui))
+                        nav::scope_trapped(ui, "app-together", |ui| self.together_page(ui));
                     }
                     _ => nav::scope_trapped(ui, "app-settings", |ui| self.settings_page(ui)),
                 }

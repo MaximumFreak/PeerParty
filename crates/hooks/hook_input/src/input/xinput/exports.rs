@@ -292,8 +292,8 @@ pub(super) fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out
                         // SAFETY: Non-null `out` points to a writable 32-byte
                         // `XINPUT_CAPABILITIES_EX` buffer supplied by the caller.
                         unsafe {
-                            std::ptr::copy_nonoverlapping(caps_ex.as_ptr(), out, caps_ex.len())
-                        };
+                            std::ptr::copy_nonoverlapping(caps_ex.as_ptr(), out, caps_ex.len());
+                        }
                     }
                     0
                 }

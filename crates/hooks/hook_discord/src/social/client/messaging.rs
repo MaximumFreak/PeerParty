@@ -35,7 +35,7 @@ pub(super) fn send_lobby_message_impl(
                     "lobby not found",
                 ),
                 0,
-            )
+            );
         });
         return;
     };

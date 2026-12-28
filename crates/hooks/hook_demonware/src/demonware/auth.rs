@@ -312,7 +312,7 @@ pub fn handle(req: &Request) -> (u16, String) {
         .to_ascii_lowercase();
     let path = req.path.split('?').next().unwrap_or_default().to_string();
     crate::log::throttled_key(("demonware https", &req.method, &host, &path), 3, |n| {
-        log!("demonware {} https://{host}{path} n={n}", req.method)
+        log!("demonware {} https://{host}{path} n={n}", req.method);
     });
     if req.method == "POST" && path.trim_end_matches('/') == "/v1.0/tokens/lsg" {
         return umbrella_tokens(req);

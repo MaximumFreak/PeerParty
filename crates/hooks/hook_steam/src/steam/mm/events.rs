@@ -49,7 +49,7 @@ fn chat_update(lobby: u64, changed: u64, making_change: u64, state: u32) {
         |n| {
             log!(
                 "steam-lan LobbyChatUpdate lobby {lobby}: {changed} (by {making_change}) state {state:#x} n={n}"
-            )
+            );
         },
     );
     crate::steam::inject(

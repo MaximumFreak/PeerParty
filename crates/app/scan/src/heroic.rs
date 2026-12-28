@@ -716,10 +716,10 @@ mod tests {
         let found = std::cell::RefCell::new(Vec::new());
         // Scan twice to verify cross-scan deduplication as well as intra-scan deduplication.
         scan_heroic_dir(&heroic_dir, Some(&fake_home), &mut seen, &|g| {
-            found.borrow_mut().push(g)
+            found.borrow_mut().push(g);
         });
         scan_heroic_dir(&heroic_dir, Some(&fake_home), &mut seen, &|g| {
-            found.borrow_mut().push(g)
+            found.borrow_mut().push(g);
         });
 
         let mut games = found.into_inner();

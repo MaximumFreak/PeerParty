@@ -168,7 +168,7 @@ fn note_public_values() {
         peerparty_core::allow_longer_public_values(
             session::NS,
             peerparty_core::PUBLIC_VALUE_BYTES_LONG,
-        )
+        );
     });
 }
 
@@ -180,7 +180,7 @@ pub fn redirect(host: &str) -> Option<String> {
     let h = config::normalize(host);
     let ip = crate::https::server()?;
     crate::log::throttled_key(("rallyhere redirect", &h), 2, |n| {
-        log!("rallyhere {h} -> {ip} (PeerParty's RallyHere) n={n}")
+        log!("rallyhere {h} -> {ip} (PeerParty's RallyHere) n={n}");
     });
     Some(ip.to_string())
 }
@@ -471,7 +471,7 @@ pub fn handle(req: &Request) -> crate::https::server::HttpResponse {
     let host = config::normalize(req.header("Host").unwrap_or_default());
     let path = req.path.split('?').next().unwrap_or_default().to_string();
     crate::log::throttled_key(("rallyhere", &req.method, &host, &path), 3, |n| {
-        log!("rallyhere {} {host}{path} n={n}", req.method)
+        log!("rallyhere {} {host}{path} n={n}", req.method);
     });
     let Some(world) = World::current() else {
         let msg = error_body(true, "service_unavailable", "PeerParty's LAN isn't running");

@@ -245,7 +245,7 @@ impl VirtualAspect {
             .iter()
             .position(|&a| a == self)
             .map_or(0, |i| (i + 1) % Self::PRESETS.len());
-        Self::PRESETS[i]
+        Self::PRESETS.get(i).copied().unwrap_or(self)
     }
 
     /// Computes the `(width, height)` the game is told to render at for a physical `pane`

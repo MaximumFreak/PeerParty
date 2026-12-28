@@ -104,7 +104,7 @@ fn dispatch_calls(calls: Vec<PendingV2Call>) {
                         room_ptr as *mut OdinRoom,
                         json.as_ptr(),
                         user_data as *mut c_void,
-                    )
+                    );
                 };
             }
             PendingV2Call::Datagram {
@@ -148,7 +148,7 @@ fn dispatch_calls(calls: Vec<PendingV2Call>) {
                         bytes.as_ptr(),
                         bytes.len() as u32,
                         user_data as *mut c_void,
-                    )
+                    );
                 };
             }
             PendingV2Call::Socket {
@@ -164,7 +164,7 @@ fn dispatch_calls(calls: Vec<PendingV2Call>) {
                         bytes.as_ptr(),
                         bytes.len() as u32,
                         user_data as *mut c_void,
-                    )
+                    );
                 };
             }
         }
@@ -252,7 +252,7 @@ fn handle_socket_data(
             crate::log::throttled_key(("odin v2 inbound socket cap", &odin_id), 10, |n| {
                 crate::log!(
                     "odin(v2): dropping inbound socket label={label} peer={odin_id} room={rid} (peer={peer_count}/{MAX_INBOUND_SOCKETS_PER_PEER}, room={room_count}/{MAX_INBOUND_SOCKETS_PER_ROOM}) n={n}"
-                )
+                );
             });
             return;
         }
