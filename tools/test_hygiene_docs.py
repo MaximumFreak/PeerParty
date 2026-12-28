@@ -420,6 +420,30 @@ class HygieneDocsTests(unittest.TestCase):
                 ],
             )
 
+    def test_check_agents_symbols_validates_nested_intermediate_segments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sub_dir = root / "crates" / "core" / "base" / "src" / "transport" / "detail"
+            sub_dir.mkdir(parents=True)
+            (root / "crates" / "core" / "base" / "Cargo.toml").write_text(
+                '[package]\nname = "peerparty_base"\n', encoding="utf-8"
+            )
+            (sub_dir / "wire.rs").write_text(
+                "pub struct Packet;\npub enum Kind { Ping }\n", encoding="utf-8"
+            )
+            (root / "AGENTS.md").write_text(
+                "Valid nested `transport::detail::wire::Packet` and enum `transport::detail::Kind`.\n"
+                "Stale intermediate `transport::removed_sub::wire::Packet`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_agents_symbols(root, ["crates/core/base"])
+            self.assertEqual(
+                errs,
+                [
+                    "AGENTS.md:2: stale or unknown symbol `transport::removed_sub::wire::Packet`",
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

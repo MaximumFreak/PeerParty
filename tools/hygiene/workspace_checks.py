@@ -133,6 +133,7 @@ def check_empty_src_dirs(root: pathlib.Path, members: list[str]) -> list[str]:
 
 
 _NEXTEST_DOCKERFILE_RE = re.compile(r'NEXTEST_VERSION\s*=\s*"([^"]+)"')
+_NEXTEST_SHA_DOCKERFILE_RE = re.compile(r'NEXTEST_SHA256\s*=\s*"([0-9a-fA-F]{64})"')
 _NEXTEST_INSTALL_RE = re.compile(r"nextest@([0-9]+\.[0-9]+\.[0-9]+[^\s\"']*)")
 _NEXTEST_CACHE_KEY_RE = re.compile(r"tool-cargo-nextest-([0-9]+\.[0-9]+\.[0-9]+[^-\s\"']*)")
 _APPIMAGETOOL_URL_RE = re.compile(r"appimagetool/releases/download/([^/\s\"']+)/appimagetool")
@@ -152,6 +153,143 @@ _ACTIONLINT_ARCHIVE_RE = re.compile(r"actionlint_([0-9]+\.[0-9]+\.[0-9]+[^_\s\"'
 _ACTIONLINT_CACHE_KEY_RE = re.compile(
     r"^\s*key:\s*tool-actionlint-([0-9]+\.[0-9]+\.[0-9]+[^-\s\"']*)(?:-|\s|$)"
 )
+_ACTIONLINT_SHA_RE = re.compile(r'^\s*sha\s*=\s*"([0-9a-fA-F]{64})"')
+
+
+def _check_tool_versions_toml(
+    root: pathlib.Path,
+    df_text: str,
+    scan_files: list[pathlib.Path],
+) -> list[str]:
+    """Verify `.github/tool-versions.toml` pins match Dockerfile, workflows, and actions."""
+    tv_path = root / ".github" / "tool-versions.toml"
+    if not tv_path.is_file():
+        return []
+    try:
+        tv_data = tomllib.loads(tv_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        return [f".github/tool-versions.toml: failed to parse TOML ({exc})"]
+    tools_tbl = tv_data.get("tools")
+    if not isinstance(tools_tbl, dict):
+        return [".github/tool-versions.toml: missing [tools] table"]
+
+    errors: list[str] = []
+    alias_to_tool: dict[str, str] = {}
+    expected_versions: dict[str, str] = {}
+    expected_shas: dict[str, str] = {}
+    seen_in_file: set[tuple[str, str]] = set()
+
+    for tool_name, entry in tools_tbl.items():
+        if not isinstance(entry, dict):
+            errors.append(f".github/tool-versions.toml: [tools.{tool_name}] must be a table")
+            continue
+        ver = entry.get("version")
+        if isinstance(ver, str) and ver:
+            expected_versions[tool_name] = ver
+            alias_to_tool[tool_name] = tool_name
+            if tool_name.startswith("cargo-"):
+                alias_to_tool.setdefault(tool_name.removeprefix("cargo-"), tool_name)
+        else:
+            errors.append(f".github/tool-versions.toml: [tools.{tool_name}] missing version")
+        sha = entry.get("sha256_linux_x86_64")
+        if isinstance(sha, str) and sha:
+            expected_shas[tool_name] = sha.lower()
+
+    def _record_ver(tool_key: str, rel: str, ln: int, actual: str) -> None:
+        exp = expected_versions.get(tool_key)
+        if exp is None:
+            return
+        seen_in_file.add((tool_key, rel))
+        if actual != exp:
+            errors.append(
+                f"{rel}:{ln} pins {tool_key} {actual}, "
+                f"expected {exp} (from .github/tool-versions.toml)"
+            )
+
+    def _record_sha(tool_key: str, rel: str, ln: int, actual: str) -> None:
+        exp = expected_shas.get(tool_key)
+        if exp is None:
+            return
+        seen_in_file.add((tool_key, rel))
+        if actual.lower() != exp:
+            errors.append(
+                f"{rel}:{ln} pins {tool_key} SHA-256 {actual.lower()}, "
+                f"expected {exp} (from .github/tool-versions.toml)"
+            )
+
+    if df_text:
+        df_rel = ".github/ci/Dockerfile.linux"
+        for ln, line in enumerate(df_text.splitlines(), 1):
+            m = _NEXTEST_DOCKERFILE_RE.search(line)
+            if m:
+                _record_ver("cargo-nextest", df_rel, ln, m.group(1))
+            m = _NEXTEST_SHA_DOCKERFILE_RE.search(line)
+            if m:
+                _record_sha("cargo-nextest", df_rel, ln, m.group(1))
+            for m in _APPIMAGETOOL_URL_RE.finditer(line):
+                _record_ver("appimagetool", df_rel, ln, m.group(1))
+            for m in _APPIMAGETOOL_SHA_RE.finditer(line):
+                _record_sha("appimagetool", df_rel, ln, m.group(1))
+
+    for wf in scan_files:
+        rel = wf.relative_to(root).as_posix()
+        in_actionlint_step = False
+        for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+            tm = _INSTALL_ACTION_TOOL_RE.match(line)
+            if tm:
+                tool_key = alias_to_tool.get(tm.group(1))
+                if tool_key is not None:
+                    _record_ver(tool_key, rel, ln, tm.group(2))
+            km = _INSTALL_ACTION_CACHE_KEY_RE.match(line)
+            if km:
+                tool_key = alias_to_tool.get(km.group(1))
+                if tool_key is not None:
+                    _record_ver(tool_key, rel, ln, km.group(2))
+            for m in _APPIMAGETOOL_URL_RE.finditer(line):
+                _record_ver("appimagetool", rel, ln, m.group(1))
+            for m in _APPIMAGETOOL_SHA_RE.finditer(line):
+                _record_sha("appimagetool", rel, ln, m.group(1))
+            for m in _APPIMAGETOOL_CACHE_KEY_RE.finditer(line):
+                _record_ver("appimagetool", rel, ln, m.group(1))
+                _record_sha("appimagetool", rel, ln, m.group(2))
+            al_hit = False
+            for pat in (_ACTIONLINT_URL_RE, _ACTIONLINT_ARCHIVE_RE):
+                for m in pat.finditer(line):
+                    _record_ver("actionlint", rel, ln, m.group(1))
+                    al_hit = True
+            cm = _ACTIONLINT_CACHE_KEY_RE.match(line)
+            if cm:
+                _record_ver("actionlint", rel, ln, cm.group(1))
+            if al_hit:
+                in_actionlint_step = True
+            elif in_actionlint_step:
+                sm = _ACTIONLINT_SHA_RE.match(line)
+                if sm:
+                    _record_sha("actionlint", rel, ln, sm.group(1))
+                    in_actionlint_step = False
+                elif re.match(r"^\s*-\s+name:", line):
+                    in_actionlint_step = False
+
+    for tool_name, entry in tools_tbl.items():
+        if not isinstance(entry, dict):
+            continue
+        locations = entry.get("locations", [])
+        if not isinstance(locations, list):
+            continue
+        for loc in locations:
+            if not isinstance(loc, str) or not loc:
+                continue
+            if not (root / loc).is_file():
+                errors.append(
+                    f".github/tool-versions.toml: [tools.{tool_name}] lists missing location '{loc}'"
+                )
+            elif (tool_name, loc) not in seen_in_file:
+                errors.append(
+                    f".github/tool-versions.toml: [tools.{tool_name}] lists '{loc}', "
+                    "but no matching pin was found there"
+                )
+
+    return errors
 
 
 def check_ci_image_tags(root: pathlib.Path) -> list[str]:
@@ -394,6 +532,8 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
                         f"{rel}:{ln} uses cache key tool-actionlint-{ver}, "
                         f"expected {expected_al} (from actionlint download URL)"
                     )
+
+    errors.extend(_check_tool_versions_toml(root, df_text, scan_files))
 
     return errors
 

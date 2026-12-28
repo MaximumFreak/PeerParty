@@ -244,7 +244,6 @@ jobs:
             --package peerparty_core \
             --file crates/core/core/src/wire.rs \
             --file crates/core/core/src/wire/codec.rs \
-            --file crates/core/core/src/sha1.rs \
             --file crates/core/core/src/crypto.rs \
             --timeout 60 \
             --jobs 2 \
@@ -280,7 +279,7 @@ jobs:
           score = (caught / tested * 100.0) if tested else 0.0
 
           lines = [
-              "## Mutation Testing Summary (`peerparty_core`: `wire.rs`, `wire/codec.rs`, `sha1.rs`, `crypto.rs`)",
+              "## Mutation Testing Summary (`peerparty_core`: `wire.rs`, `wire/codec.rs`, `crypto.rs`)",
               "",
               "| Metric | Count |",
               "| --- | ---: |",

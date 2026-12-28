@@ -553,6 +553,143 @@ class HygieneCiTests(unittest.TestCase):
             self.assertIn("nightly-2026-11-15", errs[0])
             self.assertIn("nightly-2026-12-01", errs[0])
 
+    def test_ci_image_tag_enforces_tool_versions_toml_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            ci_dir = root / ".github" / "ci"
+            ci_dir.mkdir(parents=True)
+            nx_sha = "1" * 64
+            ai_sha = "2" * 64
+            al_sha = "3" * 64
+            (root / ".github" / "tool-versions.toml").write_text(
+                "[tools.cargo-nextest]\n"
+                'version = "0.9.154"\n'
+                f'sha256_linux_x86_64 = "{nx_sha}"\n'
+                'locations = [".github/ci/Dockerfile.linux", ".github/workflows/ci.yml"]\n\n'
+                "[tools.ruff]\n"
+                'version = "0.17.8"\n'
+                'locations = [".github/workflows/ci.yml"]\n\n'
+                "[tools.actionlint]\n"
+                'version = "1.7.12"\n'
+                f'sha256_linux_x86_64 = "{al_sha}"\n'
+                'locations = [".github/workflows/ci.yml"]\n\n'
+                "[tools.appimagetool]\n"
+                'version = "1.9.1"\n'
+                f'sha256_linux_x86_64 = "{ai_sha}"\n'
+                'locations = [".github/ci/Dockerfile.linux", ".github/actions/package-appimage/action.yml"]\n',
+                encoding="utf-8",
+            )
+            (ci_dir / "Dockerfile.linux").write_text(
+                "ARG RUST_CHANNEL=1.101.0\n"
+                'NEXTEST_VERSION="0.9.154"\n'
+                f'NEXTEST_SHA256="{nx_sha}"\n'
+                'APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"\n'
+                f'APPIMAGETOOL_SHA256="{ai_sha}"\n',
+                encoding="utf-8",
+            )
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "      - name: Install cargo-nextest\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: nextest@0.9.154\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Install actionlint\n"
+                "        run: |\n"
+                '          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
+                f'          sha="{al_sha}"\n',
+                encoding="utf-8",
+            )
+            act_dir = root / ".github" / "actions" / "package-appimage"
+            act_dir.mkdir(parents=True)
+            (act_dir / "action.yml").write_text(
+                f"key: appimagetool-1.9.1-{ai_sha}\n"
+                'APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"\n'
+                f'APPIMAGETOOL_SHA256="{ai_sha}"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            bad_sha = "f" * 64
+            (ci_dir / "Dockerfile.linux").write_text(
+                "ARG RUST_CHANNEL=1.101.0\n"
+                'NEXTEST_VERSION="0.9.153"\n'
+                f'NEXTEST_SHA256="{bad_sha}"\n'
+                'APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"\n'
+                f'APPIMAGETOOL_SHA256="{ai_sha}"\n',
+                encoding="utf-8",
+            )
+            (wf / "ci.yml").write_text(
+                "      - name: Install cargo-nextest\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: nextest@0.9.153\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.7\n"
+                "      - name: Install actionlint\n"
+                "        run: |\n"
+                '          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
+                f'          sha="{bad_sha}"\n',
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any("cargo-nextest 0.9.153" in e and "tool-versions.toml" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any(
+                    f"cargo-nextest SHA-256 {bad_sha}" in e and "tool-versions.toml" in e
+                    for e in errs
+                ),
+                errs,
+            )
+            self.assertTrue(
+                any(
+                    "ruff 0.17.7" in e and "0.17.8" in e and "tool-versions.toml" in e for e in errs
+                ),
+                errs,
+            )
+            self.assertTrue(
+                any(
+                    f"actionlint SHA-256 {bad_sha}" in e and "tool-versions.toml" in e for e in errs
+                ),
+                errs,
+            )
+
+    def test_ci_image_tag_flags_missing_tool_versions_location(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            gh_dir = root / ".github"
+            wf_dir = gh_dir / "workflows"
+            wf_dir.mkdir(parents=True)
+            (wf_dir / "empty.yml").write_text("name: empty\n", encoding="utf-8")
+            (gh_dir / "tool-versions.toml").write_text(
+                "[tools.ruff]\n"
+                'version = "0.17.8"\n'
+                'locations = [".github/workflows/missing.yml", ".github/workflows/empty.yml"]\n',
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any("missing location '.github/workflows/missing.yml'" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("empty.yml" in e and "no matching pin was found" in e for e in errs), errs
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
