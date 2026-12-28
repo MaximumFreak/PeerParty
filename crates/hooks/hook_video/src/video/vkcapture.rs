@@ -476,6 +476,34 @@ impl VkCapture {
         self.can_import && self.can_timeline
     }
 
+    /// Returns `Some(luid)` if `ensure` will need to create a private D3D11 device.
+    pub(super) fn needs_private(&self, target: &SwapchainTarget) -> Option<Option<(u32, i32)>> {
+        let want = (
+            target.swap,
+            target.w,
+            target.h,
+            target.format,
+            target.color_space,
+            capture::epoch(),
+        );
+        (self.private.is_none() && self.made_for != want && twin(target.format).is_some())
+            .then_some(self.luid)
+    }
+
+    /// Installs a private D3D11 device created outside `STATE.world`, returning any raced
+    /// duplicate so the caller can drop it after releasing the lock.
+    pub(super) fn install_private(
+        &mut self,
+        pair: (ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>),
+    ) -> Option<(ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>)> {
+        if self.private.is_none() {
+            self.private = Some(pair);
+            None
+        } else {
+            Some(pair)
+        }
+    }
+
     /// Returns PeerParty's private D3D11 device on this adapter, creating it lazily.
     pub(super) fn ensure_private(&mut self) -> Option<usize> {
         if self.private.is_none() {

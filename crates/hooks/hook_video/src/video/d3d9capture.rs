@@ -520,6 +520,8 @@ impl CaptureKey {
 struct CaptureSlot {
     active: Option<D3d9Capture>,
     failed_for: Option<CaptureKey>,
+    seq: u64,
+    in_use: bool,
 }
 
 impl CaptureSlot {
@@ -527,6 +529,8 @@ impl CaptureSlot {
         Self {
             active: None,
             failed_for: None,
+            seq: 0,
+            in_use: false,
         }
     }
 
@@ -552,6 +556,7 @@ impl CaptureSlot {
 
     fn clear_active_gen(&mut self) -> Option<D3d9Capture> {
         self.failed_for = None;
+        self.seq = self.seq.wrapping_add(1);
         self.active.take()
     }
 
@@ -578,15 +583,8 @@ impl D3d9CaptureHooks {
 
 /// Consolidated Direct3D 9 capture, DXVK redirect, and D3D9On12 upgrade state.
 ///
-/// Lock discipline:
-/// - `slot` (`video.d3d9.capture`) is a leaf `traced::Mutex` combining the active
-///   `D3d9Capture` and its `failed_for` suppression key under one lock (eliminating
-///   nested locks). Intentionally left outside `lock_order::LockLevel::Video`
-///   because `D3d9Capture::new` and `CpuFrames::deliver` call `capture::private_device`
-///   (`D3D11CreateDevice`), which in split-screen mode can trigger `dxgi::early_hooks` ->
-///   `detour::try_arm` (`assert_no_locks_held`).
-/// - `system_d3d9`, `early_done`, and `told_on12_*` are lock-free atomics.
-/// - `dxvk_path` and `dxvk` are write-once `OnceLock`s.
+/// Lock discipline: `slot` (`video.d3d9.capture`) is a leaf `traced::Mutex` released before
+/// `D3d9Capture::new` (`private_device`), `collect`/`start` (`CpuFrames::deliver`), and drops.
 struct D3d9CaptureState {
     slot: peerparty_base::sync::traced::Mutex<CaptureSlot>,
     /// Handle of system `d3d9.dll` for looking up `Direct3DCreate9On12`.
@@ -636,57 +634,99 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
         return;
     };
     // IDirect3DSurface9::GetDesc is slot 12.
-    let Some(d) = back.get_desc() else {
-        return;
-    };
-    // Declared before `slot` so any stale capture drops after `STATE.slot` is released.
-    let stale_capture;
-    let mut slot = crate::sys::lock(&STATE.slot);
+    let Some(d) = back.get_desc() else { return };
     let key = CaptureKey {
         device,
         size: (d.width, d.height),
         pixels: super::super::capture::pixels(),
         epoch: super::super::capture::epoch(),
     };
-    stale_capture = slot.invalidate_if_stale(key);
-    let prev_gen = stale_capture.as_ref().and_then(D3d9Capture::generation);
-    if slot.active.is_none() && d.width > 0 && d.height > 0 {
-        if slot.is_failed(key) {
+    let (stale, need_new) = {
+        let mut slot = crate::sys::lock(&STATE.slot);
+        if slot.in_use {
             return;
         }
-        slot.active = D3d9Capture::new(&dev_ref, d.width, d.height, prev_gen);
-        if slot.active.is_none() {
-            log!(
-                "video: no capture for this Direct3D 9 device at {}x{}; not tried again until it or its size changes",
-                d.width,
-                d.height
-            );
-            slot.mark_failed(key);
+        let stale = slot.invalidate_if_stale(key);
+        let need_new = slot.active.is_none() && d.width > 0 && d.height > 0;
+        if need_new && slot.is_failed(key) {
+            drop(slot);
+            drop(stale);
             return;
         }
+        (stale, need_new)
+    };
+    let prev_gen = stale.as_ref().and_then(D3d9Capture::generation);
+    drop(stale);
+    let created = need_new
+        .then(|| D3d9Capture::new(&dev_ref, d.width, d.height, prev_gen))
+        .flatten();
+    let (taken, removed, drop_after, log_fail) = {
+        let mut slot = crate::sys::lock(&STATE.slot);
+        if slot.in_use {
+            (None, None, (None, created), false)
+        } else {
+            let stale2 = slot.invalidate_if_stale(key);
+            let mut raced = None;
+            let mut log_fail = false;
+            if need_new {
+                if let Some(c) = created {
+                    if slot.active.is_none() && !slot.is_failed(key) {
+                        slot.active = Some(c);
+                    } else {
+                        raced = Some(c);
+                    }
+                } else if slot.active.is_none() && !slot.is_failed(key) {
+                    slot.mark_failed(key);
+                    log_fail = true;
+                }
+            }
+            if slot
+                .active
+                .as_ref()
+                .is_some_and(D3d9Capture::is_device_removed)
+            {
+                (None, slot.clear_active_gen(), (stale2, raced), log_fail)
+            } else {
+                let t = slot.active.take().map(|c| {
+                    slot.in_use = true;
+                    (c, slot.seq)
+                });
+                (t, None, (stale2, raced), log_fail)
+            }
+        }
+    };
+    drop(drop_after);
+    if log_fail {
+        log!(
+            "video: no capture for this Direct3D 9 device at {}x{}; not tried again until it or its size changes",
+            d.width,
+            d.height
+        );
     }
-    if slot
-        .active
-        .as_ref()
-        .is_some_and(D3d9Capture::is_device_removed)
-    {
+    if let Some(removed) = removed {
         log!("video: Direct3D 9 capture's sharing device was removed; recreating");
-        let removed = slot.clear_active_gen();
-        let stale_gen = removed.as_ref().and_then(D3d9Capture::generation);
-        drop(slot);
-        drop(stale_capture);
+        let stale_gen = removed.generation();
         drop(removed);
         if let Some(g) = stale_gen {
             super::super::capture::clear_surface_for(&[g]);
         }
         return;
     }
-    if let Some(c) = slot.active.as_mut() {
+    if let Some((mut c, seq)) = taken {
         if matches!(c.way, Way::On12 { .. }) {
             c.capture_on12(&back);
         } else {
             c.collect();
             c.start(&back);
+        }
+        let mut slot = crate::sys::lock(&STATE.slot);
+        slot.in_use = false;
+        if slot.seq == seq && slot.active.is_none() {
+            slot.active = Some(c);
+            drop(slot);
+        } else {
+            drop(slot);
+            drop(c);
         }
     }
 }
@@ -772,29 +812,9 @@ fn create9_on12(version: u32) -> usize {
     d3d
 }
 
-/// Where DXVK's d3d9.dll is for this process, from `PEERPARTY_DXVK`: a DXVK release's
-/// folder (its x64 and x32 folders inside), one of those folders, or `1` for
-/// PeerParty's folder's `dxvk` (`%LOCALAPPDATA%\peerparty\dxvk`).
-fn dxvk_dll(setting: &str, peerparty_dir: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
-    let s = setting.trim();
-    if s.is_empty() || s == "0" || s.eq_ignore_ascii_case("off") {
-        return Vec::new();
-    }
-    let dir = if s == "1" || s.eq_ignore_ascii_case("on") {
-        match peerparty_dir {
-            Some(l) => l.join("dxvk"),
-            None => return Vec::new(),
-        }
-    } else {
-        std::path::PathBuf::from(s)
-    };
-    let arch = if cfg!(target_pointer_width = "64") {
-        "x64"
-    } else {
-        "x32"
-    };
-    vec![dir.join(arch).join("d3d9.dll"), dir.join("d3d9.dll")]
-}
+#[path = "d3d9capture_dxvk.rs"]
+mod d3d9capture_dxvk;
+use d3d9capture_dxvk::{dxvk_dll, load_dxvk};
 
 pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
     if !crate::window::compositor_capture() || STATE.early_done.load(Ordering::Acquire) {
@@ -888,43 +908,8 @@ fn early_hooks() {
 /// (outside the loader lock). None when it didn't load: the game's own d3d9.dll is used.
 fn dxvk() -> Option<(usize, usize)> {
     *STATE.dxvk.get_or_init(|| {
-        use windows_sys::Win32::System::LibraryLoader::{
-            LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
-        };
         let (path, system) = STATE.dxvk_path.get()?;
-        let wide: Vec<u16> = path
-            .as_os_str()
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        // SAFETY: `wide` is a NUL-terminated UTF-16 path to DXVK's `d3d9.dll`.
-        let dxvk = unsafe {
-            LoadLibraryExW(
-                wide.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_WITH_ALTERED_SEARCH_PATH,
-            )
-        };
-        if dxvk.is_null() || dxvk as usize == *system {
-            log!(
-                "video: DXVK's d3d9.dll ({}) didn't load; Direct3D 9 is drawn as it is",
-                path.display()
-            );
-            return None;
-        }
-        let (Some(c9), Some(c9ex)) = (
-            com::proc(dxvk, c"Direct3DCreate9"),
-            com::proc(dxvk, c"Direct3DCreate9Ex"),
-        ) else {
-            log!(
-                "video: DXVK's d3d9.dll ({}) has no Direct3DCreate9; Direct3D 9 is drawn as it is",
-                path.display()
-            );
-            return None;
-        };
-        log!("video: Direct3D 9 drawn through DXVK ({})", path.display());
-        Some((c9, c9ex))
+        load_dxvk(path, *system)
     })
 }
 

@@ -559,6 +559,7 @@ fn own<'a>(
     dc: usize,
     hwnd: usize,
     need_private_ctx: bool,
+    to_retire: &mut Vec<Ctx>,
 ) -> Option<&'a mut Ctx> {
     let key = CtxKey::of(dc, hwnd);
     if all.contains(key) {
@@ -607,10 +608,10 @@ fn own<'a>(
         },
     );
     if let Some(evicted) = evicted {
-        retire(g, evicted);
+        to_retire.push(evicted);
     }
     if let Some(replaced) = replaced {
-        retire(g, replaced);
+        to_retire.push(replaced);
     }
     STATE.has_ctx.store(true, Ordering::Release);
     all.peek_mut(key)
@@ -745,20 +746,17 @@ fn swap_turn(
     // SAFETY: `wglGetCurrentDC` / `wglGetCurrentContext` have no preconditions.
     let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
     let need_private_ctx = f.is_some() || old_ctx == 0;
-    let mut captured_gpu = false;
+    let mut to_retire = Vec::new();
+    let mut deferred_copy: Option<(usize, u32, u32)> = None;
+    let mut restore_after_draw = false;
+    let mut ensure_failed = false;
 
     if need_private_ctx {
         let mut current = false;
         for attempt in 0..2 {
-            let Some(c) = own(g, &mut all, dc, hwnd, true) else {
-                if old_ctx != 0 {
-                    // SAFETY: `wglGetCurrentContext` has no preconditions.
-                    if unsafe { (g.get_context)() } != old_ctx {
-                        // SAFETY: Restoring caller's previous DC and context.
-                        unsafe { (g.make_current)(old_dc, old_ctx) };
-                    }
-                }
-                return false;
+            let Some(c) = own(g, &mut all, dc, hwnd, true, &mut to_retire) else {
+                ensure_failed = true;
+                break;
             };
             // SAFETY: `dc` is live and `c.ctx` is PeerParty's private context.
             if unsafe { (g.make_current)(dc, c.ctx) } != 0 {
@@ -769,7 +767,14 @@ fn swap_turn(
             // pixel format): a new one, once.
             if let Some(c) = all.remove(key) {
                 STATE.has_ctx.store(!all.is_empty(), Ordering::Release);
-                retire(g, c);
+                to_retire.push(c);
+            }
+            if !to_retire.is_empty() {
+                drop(all);
+                for c in to_retire.drain(..) {
+                    retire(g, c);
+                }
+                all = crate::sys::lock(&STATE.ctx);
             }
             if attempt == 1 {
                 crate::log_throttled!(2, |n| log!(
@@ -777,7 +782,11 @@ fn swap_turn(
                 ));
             }
         }
-        if !current {
+        if !current || ensure_failed {
+            drop(all);
+            for c in to_retire {
+                retire(g, c);
+            }
             if old_ctx != 0 {
                 // SAFETY: `wglGetCurrentContext` has no preconditions.
                 if unsafe { (g.get_context)() } != old_ctx {
@@ -794,29 +803,9 @@ fn swap_turn(
                     draw(g, c, &f, w, h);
                 }
             }
-            if old_ctx == 0 {
-                let priv_ctx = c.ctx;
-                sync_capture_ctx(c, priv_ctx);
-                if drop_readback {
-                    c.readback = None;
-                }
-                if cap
-                    && let Some((w, h, _)) = size
-                    && w > 0
-                    && h > 0
-                {
-                    captured_gpu = copy(c, w, h);
-                }
-            }
-        }
-        // SAFETY: Restoring caller's previous DC and context.
-        unsafe { (g.make_current)(old_dc, old_ctx) };
-        if old_ctx != 0
-            && (cap || drop_readback)
-            && let Some(c) = all.peek_mut(key)
-        {
-            sync_capture_ctx(c, old_ctx);
+            let active_ctx = if old_ctx == 0 { c.ctx } else { old_ctx };
             if drop_readback {
+                sync_capture_ctx(c, active_ctx);
                 c.readback = None;
             }
             if cap
@@ -824,12 +813,13 @@ fn swap_turn(
                 && w > 0
                 && h > 0
             {
-                captured_gpu = copy(c, w, h);
+                deferred_copy = Some((active_ctx, w, h));
             }
         }
-    } else if let Some(c) = own(g, &mut all, dc, hwnd, false) {
-        sync_capture_ctx(c, old_ctx);
+        restore_after_draw = true;
+    } else if let Some(c) = own(g, &mut all, dc, hwnd, false, &mut to_retire) {
         if drop_readback {
+            sync_capture_ctx(c, old_ctx);
             c.readback = None;
         }
         if cap
@@ -837,9 +827,28 @@ fn swap_turn(
             && w > 0
             && h > 0
         {
-            captured_gpu = copy(c, w, h);
+            deferred_copy = Some((old_ctx, w, h));
         }
     }
+    drop(all);
+    for c in to_retire {
+        retire(g, c);
+    }
+    let captured_gpu = if let Some((active_ctx, w, h)) = deferred_copy {
+        if restore_after_draw && old_ctx != 0 {
+            // SAFETY: Restoring caller's previous DC and context.
+            unsafe { (g.make_current)(old_dc, old_ctx) };
+            restore_after_draw = false;
+        }
+        copy_for_key(key, active_ctx, w, h, drop_readback)
+    } else {
+        false
+    };
+    if restore_after_draw {
+        // SAFETY: Restoring caller's previous DC and context.
+        unsafe { (g.make_current)(old_dc, old_ctx) };
+    }
+    let mut all = crate::sys::lock(&STATE.ctx);
     let skip_real = if let Some(c) = all.peek_mut(key) {
         let dims = size.map(|(w, h, _)| (w, h));
         let obs_active = captured_gpu && obs_loaded;
@@ -889,13 +898,53 @@ fn swap_turn(
     skip_real
 }
 
+/// Ensures `GlCapture` is initialized outside `STATE.ctx` (so `private_device` never runs
+/// under the lock), re-validates context ownership, and copies the frame.
+fn copy_for_key(key: CtxKey, active_ctx: usize, w: u32, h: u32, drop_readback: bool) -> bool {
+    let need_new_cap = {
+        let mut all = crate::sys::lock(&STATE.ctx);
+        let Some(c) = all.peek_mut(key) else {
+            return false;
+        };
+        sync_capture_ctx(c, active_ctx);
+        if drop_readback {
+            c.readback = None;
+        }
+        !super::capture::pixels() && c.capture.is_none()
+    };
+    let created_cap = need_new_cap.then(glcapture::GlCapture::new);
+    let mut raced = None;
+    let mut all = crate::sys::lock(&STATE.ctx);
+    let Some(c) = all.peek_mut(key) else {
+        drop(all);
+        if let Some(Some(cap)) = created_cap {
+            cap.abandon();
+        }
+        return false;
+    };
+    sync_capture_ctx(c, active_ctx);
+    if let Some(new_cap) = created_cap {
+        if c.capture.is_none() && c.capture_ctx == active_ctx {
+            c.capture = Some(new_cap);
+        } else {
+            raced = new_cap;
+        }
+    }
+    let captured = copy(c, w, h);
+    drop(all);
+    if let Some(cap) = raced {
+        cap.abandon();
+    }
+    captured
+}
+
 /// Copies the frame for the session's window: into shared textures, or read back in pixel
 /// mode or where the driver can't share them (and from then on, if they fail). Returns
 /// `true` only when GPU-shared `WGL_NV_DX_interop2` capture succeeded for this frame.
 fn copy(c: &mut Ctx, w: u32, h: u32) -> bool {
     if !super::capture::pixels() {
-        if let Some(cap) = c.capture.get_or_insert_with(glcapture::GlCapture::new) {
-            match cap.capture(w, h) {
+        match c.capture.as_mut() {
+            Some(Some(cap)) => match cap.capture(w, h) {
                 glcapture::CaptureOutcome::Captured => return true,
                 glcapture::CaptureOutcome::Skipped => return false,
                 glcapture::CaptureOutcome::Failed => {
@@ -904,9 +953,13 @@ fn copy(c: &mut Ctx, w: u32, h: u32) -> bool {
                     );
                     c.capture = Some(None);
                 }
+            },
+            Some(None) => {
+                if c.readback.is_none() {
+                    log!("video: OpenGL frames read back for the session (no shared textures)");
+                }
             }
-        } else if c.readback.is_none() {
-            log!("video: OpenGL frames read back for the session (no shared textures)");
+            None => return false,
         }
     }
     if let Some(r) = c.readback.get_or_insert_with(glcapture::GlReadback::new) {
