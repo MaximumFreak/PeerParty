@@ -60,8 +60,6 @@ pub fn handle_leaderboards(
     }
 
     let me = local_identity();
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-    ensure_loaded(&mut st, &me.player_ulid);
 
     match (method, parts.get(1).copied(), parts.get(2).copied()) {
         ("POST", Some("submit"), None) => {
@@ -92,40 +90,50 @@ pub fn handle_leaderboards(
                 public_uid: me.public_uid.clone(),
                 player_name: me.player_name.clone(),
             };
-            let (board_existed, prev, rank) =
-                if let Some(board) = st.leaderboards.get_mut(&board_key) {
-                    let prev = if let Some(slot) = board.get_mut(&member_id) {
-                        Some(std::mem::replace(slot, make_entry()))
+            // Hold `persist_lock` across mutation, disk write, and rollback (strict order:
+            // `lootlocker.storage.persist` -> `lootlocker.storage`) while dropping `state()`
+            // across disk I/O so readers never block on persistence. Note: `persist_lock()`
+            // uses `.lock()` directly rather than `lock_ordered(SdkState)` because
+            // `lock_order` rejects two nested `SdkState` guards on the same thread.
+            let mut revs = persist_lock().lock();
+            let (board_existed, prev, rev, doc, resp) = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                ensure_loaded(&mut st, &me.player_ulid);
+                let (board_existed, prev, rank) =
+                    if let Some(board) = st.leaderboards.get_mut(&board_key) {
+                        let prev = if let Some(slot) = board.get_mut(&member_id) {
+                            Some(std::mem::replace(slot, make_entry()))
+                        } else {
+                            if board.len() >= MAX_SCORES_PER_BOARD {
+                                return (400, error_json("leaderboard entry limit reached"));
+                            }
+                            board.insert(member_id.clone(), make_entry());
+                            None
+                        };
+                        let rank = member_rank(board, score, &member_id);
+                        (true, prev, rank)
                     } else {
-                        if board.len() >= MAX_SCORES_PER_BOARD {
-                            return (400, error_json("leaderboard entry limit reached"));
+                        if st.leaderboards.len() >= MAX_LEADERBOARDS {
+                            return (400, error_json("leaderboard limit reached"));
                         }
+                        let mut board = HashMap::new();
                         board.insert(member_id.clone(), make_entry());
-                        None
+                        st.leaderboards.insert(board_key.clone(), board);
+                        (false, None, 1)
                     };
-                    let rank = member_rank(board, score, &member_id);
-                    (true, prev, rank)
-                } else {
-                    if st.leaderboards.len() >= MAX_LEADERBOARDS {
-                        return (400, error_json("leaderboard limit reached"));
-                    }
-                    let mut board = HashMap::new();
-                    board.insert(member_id.clone(), make_entry());
-                    st.leaderboards.insert(board_key.clone(), board);
-                    (false, None, 1)
-                };
-            let resp = Json::obj(vec![
-                ("member_id", Json::str(&member_id)),
-                ("rank", Json::u64(rank as u64)),
-                ("score", Json::int(score)),
-                ("metadata", Json::str(&metadata)),
-            ])
-            .to_string();
-            st.rev = st.rev.saturating_add(1);
-            let rev = st.rev;
-            let doc = serialize_store(&st);
-            drop(st);
-            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
+                let resp = Json::obj(vec![
+                    ("member_id", Json::str(&member_id)),
+                    ("rank", Json::u64(rank as u64)),
+                    ("score", Json::int(score)),
+                    ("metadata", Json::str(&metadata)),
+                ])
+                .to_string();
+                st.rev = st.rev.saturating_add(1);
+                let rev = st.rev;
+                let doc = serialize_store(&st);
+                (board_existed, prev, rev, doc, resp)
+            };
+            if let Err(code) = persist_doc_rev_locked(&mut revs, &me.player_ulid, rev, &doc) {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 if st.rev == rev
                     && st.loaded_for.as_deref() == Some(&me.player_ulid)
@@ -148,6 +156,8 @@ pub fn handle_leaderboards(
             (200, resp)
         }
         ("GET", Some("list"), None) => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+            ensure_loaded(&mut st, &me.player_ulid);
             let count = query_param(raw_path, "count")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(10)
@@ -201,6 +211,8 @@ pub fn handle_leaderboards(
             )
         }
         ("GET", Some("member"), Some(member_id)) => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+            ensure_loaded(&mut st, &me.player_ulid);
             let Some(board) = st.leaderboards.get(&board_key) else {
                 return (404, error_json("member not found"));
             };
@@ -211,6 +223,8 @@ pub fn handle_leaderboards(
             (200, score_item_json(rank, row).to_string())
         }
         ("GET", Some("members"), None) => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+            ensure_loaded(&mut st, &me.player_ulid);
             let wanted = query_params_all(raw_path, "members");
             let members = st
                 .leaderboards
@@ -289,10 +303,10 @@ pub(super) fn progressions_list_json(st: &StoreState) -> (u16, String) {
 /// Handles `/game/player/progressions*`, `/game/v1/player/progressions*`, and `/game/progressions`.
 pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, String) {
     let me = local_identity();
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-    ensure_loaded(&mut st, &me.player_ulid);
 
     if clean_path == "/game/progressions" || clean_path == "/game/v1/progressions" {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+        ensure_loaded(&mut st, &me.player_ulid);
         return progressions_list_json(&st);
     }
 
@@ -308,9 +322,15 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
         parts.get(1).copied(),
         parts.get(2).copied(),
     ) {
-        ("GET", None, None, None) => progressions_list_json(&st),
+        ("GET", None, None, None) => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+            ensure_loaded(&mut st, &me.player_ulid);
+            progressions_list_json(&st)
+        }
         ("GET", Some(raw_key), None, None) => {
             let key = clamp_key(raw_key);
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+            ensure_loaded(&mut st, &me.player_ulid);
             match st.progressions.get(&key) {
                 Some(p) => (200, progression_json(p).to_string()),
                 None => (404, error_json("progression not found")),
@@ -320,29 +340,34 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
             let key = clamp_key(raw_key);
             let req = Json::parse(body).unwrap_or(Json::Null);
             let amount = req.get_u64("amount").unwrap_or(0);
-            let prev = st.progressions.get(&key).cloned();
-            let out = if let Some(entry) = st.progressions.get_mut(&key) {
-                apply_progression_points(entry, amount)
-            } else {
-                if st.progressions.len() >= MAX_PROGRESSIONS {
-                    return (400, error_json("progression limit reached"));
-                }
-                let mut entry = ProgressionEntry {
-                    key: key.clone(),
-                    points: 0,
-                    step: 1,
-                    previous_threshold: 0,
-                    next_threshold: PROGRESSION_STEP_SIZE,
+            let mut revs = persist_lock().lock();
+            let (prev, rev, doc, out) = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                ensure_loaded(&mut st, &me.player_ulid);
+                let prev = st.progressions.get(&key).cloned();
+                let out = if let Some(entry) = st.progressions.get_mut(&key) {
+                    apply_progression_points(entry, amount)
+                } else {
+                    if st.progressions.len() >= MAX_PROGRESSIONS {
+                        return (400, error_json("progression limit reached"));
+                    }
+                    let mut entry = ProgressionEntry {
+                        key: key.clone(),
+                        points: 0,
+                        step: 1,
+                        previous_threshold: 0,
+                        next_threshold: PROGRESSION_STEP_SIZE,
+                    };
+                    let out = apply_progression_points(&mut entry, amount);
+                    st.progressions.insert(key.clone(), entry);
+                    out
                 };
-                let out = apply_progression_points(&mut entry, amount);
-                st.progressions.insert(key.clone(), entry);
-                out
+                st.rev = st.rev.saturating_add(1);
+                let rev = st.rev;
+                let doc = serialize_store(&st);
+                (prev, rev, doc, out)
             };
-            st.rev = st.rev.saturating_add(1);
-            let rev = st.rev;
-            let doc = serialize_store(&st);
-            drop(st);
-            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
+            if let Err(code) = persist_doc_rev_locked(&mut revs, &me.player_ulid, rev, &doc) {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
                     match prev {
@@ -362,21 +387,26 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
             let key = clamp_key(raw_key);
             let req = Json::parse(body).unwrap_or(Json::Null);
             let amount = req.get_u64("amount").unwrap_or(0);
-            let prev = st.progressions.get(&key).cloned();
-            let Some(entry) = st.progressions.get_mut(&key) else {
-                return (404, error_json("progression not found"));
+            let mut revs = persist_lock().lock();
+            let (prev, rev, doc, out) = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                ensure_loaded(&mut st, &me.player_ulid);
+                let prev = st.progressions.get(&key).cloned();
+                let Some(entry) = st.progressions.get_mut(&key) else {
+                    return (404, error_json("progression not found"));
+                };
+                // LootLocker rule: players cannot drop below their current step's previous_threshold.
+                entry.points = entry
+                    .points
+                    .saturating_sub(amount)
+                    .max(entry.previous_threshold);
+                let out = progression_json(entry).to_string();
+                st.rev = st.rev.saturating_add(1);
+                let rev = st.rev;
+                let doc = serialize_store(&st);
+                (prev, rev, doc, out)
             };
-            // LootLocker rule: players cannot drop below their current step's previous_threshold.
-            entry.points = entry
-                .points
-                .saturating_sub(amount)
-                .max(entry.previous_threshold);
-            let out = progression_json(entry).to_string();
-            st.rev = st.rev.saturating_add(1);
-            let rev = st.rev;
-            let doc = serialize_store(&st);
-            drop(st);
-            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
+            if let Err(code) = persist_doc_rev_locked(&mut revs, &me.player_ulid, rev, &doc) {
                 if let Some(old) = prev {
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                     if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
@@ -389,12 +419,17 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
         }
         ("DELETE", Some(raw_key), None, None) => {
             let key = clamp_key(raw_key);
-            let prev = st.progressions.remove(&key);
-            st.rev = st.rev.saturating_add(1);
-            let rev = st.rev;
-            let doc = serialize_store(&st);
-            drop(st);
-            if let Err(code) = persist_doc_rev(&me.player_ulid, rev, &doc) {
+            let mut revs = persist_lock().lock();
+            let (prev, rev, doc) = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                ensure_loaded(&mut st, &me.player_ulid);
+                let prev = st.progressions.remove(&key);
+                st.rev = st.rev.saturating_add(1);
+                let rev = st.rev;
+                let doc = serialize_store(&st);
+                (prev, rev, doc)
+            };
+            if let Err(code) = persist_doc_rev_locked(&mut revs, &me.player_ulid, rev, &doc) {
                 if let Some(old) = prev {
                     let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                     if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
