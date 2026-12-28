@@ -713,21 +713,40 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
         return;
     }
     if let Some((mut c, seq)) = taken {
+        struct InUseGuard {
+            seq: u64,
+            armed: bool,
+        }
+        impl InUseGuard {
+            fn finish(mut self, c: D3d9Capture) {
+                self.armed = false;
+                let mut slot = crate::sys::lock(&STATE.slot);
+                slot.in_use = false;
+                if slot.seq == self.seq && slot.active.is_none() {
+                    slot.active = Some(c);
+                    drop(slot);
+                } else {
+                    drop(slot);
+                    drop(c);
+                }
+            }
+        }
+        impl Drop for InUseGuard {
+            fn drop(&mut self) {
+                if self.armed {
+                    crate::sys::lock(&STATE.slot).in_use = false;
+                }
+            }
+        }
+
+        let guard = InUseGuard { seq, armed: true };
         if matches!(c.way, Way::On12 { .. }) {
             c.capture_on12(&back);
         } else {
             c.collect();
             c.start(&back);
         }
-        let mut slot = crate::sys::lock(&STATE.slot);
-        slot.in_use = false;
-        if slot.seq == seq && slot.active.is_none() {
-            slot.active = Some(c);
-            drop(slot);
-        } else {
-            drop(slot);
-            drop(c);
-        }
+        guard.finish(c);
     }
 }
 
