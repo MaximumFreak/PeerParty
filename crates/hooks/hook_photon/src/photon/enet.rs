@@ -432,13 +432,15 @@ impl Peer {
         }
         // Acks first: the client puts them first anyway, and the VerifyConnect ack
         // must land before the Init that follows it.
-        let (acks, rest): (Vec<Cmd>, Vec<Cmd>) = cmds
-            .into_iter()
-            .partition(|c| c.ty == ct::ACK || c.ty == ct::ACK_UNSEQUENCED);
-        for c in acks {
-            self.on_ack(&c, now);
+        for c in &cmds {
+            if c.ty == ct::ACK || c.ty == ct::ACK_UNSEQUENCED {
+                self.on_ack(c, now);
+            }
         }
-        for c in rest {
+        for c in cmds {
+            if c.ty == ct::ACK || c.ty == ct::ACK_UNSEQUENCED {
+                continue;
+            }
             if (c.ch != CONTROL && c.ch >= self.channel_count) || !c.flags_match_type() {
                 continue;
             }
@@ -572,13 +574,16 @@ impl Peer {
             return false;
         };
         if reliable && unseq {
-            if !seq_in_window(c.seq, ch.unseq_done) || ch.unseq_seen.contains(&c.seq) {
+            if !seq_in_window(c.seq, ch.unseq_done) {
                 return false;
             }
             if c.seq == ch.unseq_done.wrapping_add(1) {
+                if ch.unseq_seen.contains(&c.seq) {
+                    return false;
+                }
                 ch.unseq_done = ch.unseq_done.wrapping_add(1);
-            } else {
-                ch.unseq_seen.insert(c.seq);
+            } else if !ch.unseq_seen.insert(c.seq) {
+                return false;
             }
             while ch.unseq_seen.remove(&ch.unseq_done.wrapping_add(1)) {
                 ch.unseq_done = ch.unseq_done.wrapping_add(1);
@@ -611,11 +616,13 @@ impl Peer {
         if seq_diff(c.seq, ch.in_rel_seq) < 0 || !seq_in_window(c.unrel_seq, ch.in_unrel_seq) {
             return false;
         }
-        if ch.in_unreliable.contains_key(&c.unrel_seq) {
-            return false;
+        match ch.in_unreliable.entry(c.unrel_seq) {
+            std::collections::btree_map::Entry::Occupied(_) => false,
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert(c);
+                true
+            }
         }
-        ch.in_unreliable.insert(c.unrel_seq, c);
-        true
     }
 
     fn try_assemble(&mut self, chn: u8, start: u32, count: u32, total: u32, sequenced: bool) {
@@ -709,19 +716,18 @@ impl Peer {
                 break;
             }
             let next = ch.in_rel_seq.wrapping_add(1);
-            if let Some(c) = ch.in_reliable.get(&next) {
-                if c.ty == ct::FRAGMENT {
+            if let std::collections::btree_map::Entry::Occupied(e) = ch.in_reliable.entry(next) {
+                if e.get().ty == ct::FRAGMENT {
                     continue;
                 }
-                if let Some(c) = ch.in_reliable.remove(&next) {
-                    ch.in_rel_seq = c.seq;
-                    if c.ty == ct::RELIABLE {
-                        return Some(Delivery {
-                            channel: k,
-                            reliable: true,
-                            payload: c.payload,
-                        });
-                    }
+                let c = e.remove();
+                ch.in_rel_seq = c.seq;
+                if c.ty == ct::RELIABLE {
+                    return Some(Delivery {
+                        channel: k,
+                        reliable: true,
+                        payload: c.payload,
+                    });
                 }
             }
         }

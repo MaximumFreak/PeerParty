@@ -399,15 +399,11 @@ impl Server {
             self.command(actor, data, now, &mut out);
             return out;
         }
-        if !self.conns.contains_key(&actor) {
+        let Some(c) = self.conns.get_mut(&actor) else {
             self.log_unknown(actor, "before Connect", data);
             return out;
-        }
-        if let Some(c) = self.conns.get_mut(&actor) {
-            c.last_recv_ms = now;
-        } else {
-            return out;
-        }
+        };
+        c.last_recv_ms = now;
         match kind {
             packet::NOTIFY_DATA | packet::NOTIFY_RELIABLE => {
                 self.notify(actor, data, now, master, &mut out)

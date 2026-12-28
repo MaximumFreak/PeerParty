@@ -633,23 +633,27 @@ impl Server {
                 if actor_filter.as_ref().is_some_and(|l| !l.contains(&a.nr)) {
                     continue;
                 }
-                let mut full = a.props.clone();
-                if a.inactive_until.is_some() {
-                    table_set(
-                        &mut full,
-                        Value::Byte(prop::ACTOR_INACTIVE),
-                        Value::Bool(true),
-                    );
-                }
                 let ap = if let Some(keys) = &key_filter {
                     let mut t = Vec::new();
                     for k in keys {
-                        if let Some(v) = table_get(&full, k) {
+                        if matches!(k, Value::Byte(b) if *b == prop::ACTOR_INACTIVE)
+                            && a.inactive_until.is_some()
+                        {
+                            table_set(&mut t, k.clone(), Value::Bool(true));
+                        } else if let Some(v) = table_get(&a.props, k) {
                             table_set(&mut t, k.clone(), v.clone());
                         }
                     }
                     t
                 } else {
+                    let mut full = a.props.clone();
+                    if a.inactive_until.is_some() {
+                        table_set(
+                            &mut full,
+                            Value::Byte(prop::ACTOR_INACTIVE),
+                            Value::Bool(true),
+                        );
+                    }
                     full
                 };
                 actors.push((Value::Int(a.nr), Value::Hashtable(ap)));
@@ -710,23 +714,17 @@ impl Server {
         reliable: bool,
     ) {
         let Some(g) = self.games.get(gk) else { return };
-        let conns: Vec<u64> = g
-            .actors
-            .iter()
-            .filter(|a| match &to {
-                Receivers::All => true,
-                Receivers::Others => a.nr != sender,
-                Receivers::Master => a.nr == g.master,
-                Receivers::Actors(l) => l.contains(&a.nr),
-            })
-            .map(|a| a.conn)
-            .collect();
         let msg = Msg::Event(e.clone());
         // None: the event can't be put in that protocol (an older one lacks a type it
         // holds); its clients miss it, the others still get it.
         let mut encoded: HashMap<Proto, Option<Vec<u8>>> = HashMap::new();
-        for id in conns {
-            let Some(c) = self.conns.get_mut(&id) else {
+        for a in g.actors.iter().filter(|a| match &to {
+            Receivers::All => true,
+            Receivers::Others => a.nr != sender,
+            Receivers::Master => a.nr == g.master,
+            Receivers::Actors(l) => l.contains(&a.nr),
+        }) {
+            let Some(c) = self.conns.get_mut(&a.conn) else {
                 continue;
             };
             let Some(p) = c.proto else { continue };
