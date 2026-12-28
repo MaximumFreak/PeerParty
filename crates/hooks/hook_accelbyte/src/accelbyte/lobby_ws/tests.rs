@@ -1,3 +1,7 @@
+use peerparty_core::{Lobby, Member};
+
+use super::super::GAME_SESSION_NS;
+use super::pump::bind_notif_sender;
 use super::*;
 
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

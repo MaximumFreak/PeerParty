@@ -6,7 +6,7 @@ Xbox Live / Microsoft Store (GDK) interception layer: social/profile/presence/pr
 - `crates/hooks/hook_xboxlive/src/lib.rs`: crate root exposing the `xboxlive` module.
 - `crates/hooks/hook_xboxlive/src/xboxlive/mod.rs` & `state.rs`: host rules, XUID clash handling, and traced session state.
 - `crates/hooks/hook_xboxlive/src/xboxlive/api.rs` & `winhttp.rs`: HTTPS/HTTP REST router and WinHTTP interception hooks.
-- `crates/hooks/hook_xboxlive/src/xboxlive/mpsd.rs`, `mpsd/handles.rs`, `mpsd/render.rs`: MPSD session/handle management mapped onto LAN lobbies.
+- `crates/hooks/hook_xboxlive/src/xboxlive/mpsd.rs`, `mpsd/crud.rs`, `mpsd/handles.rs`, `mpsd/render.rs`, `mpsd/token_tests.rs`: MPSD session/handle management mapped onto LAN lobbies.
 - `crates/hooks/hook_xboxlive/src/xboxlive/rta.rs`: `wss://rta.xboxlive.com/connect` (`rta.xboxlive.com.V2`) subscriptions and MPSD shoulder taps.
 - `crates/hooks/hook_xboxlive/src/xboxlive/mpa.rs`: Multiplayer Activity and invites mapped onto LAN presence.
 - `crates/hooks/hook_xboxlive/src/xboxlive/real.rs`: strict-TLS pass-through to the real Xbox Live privacy service (stricter answer wins; disabled by `PEERPARTY_XBL_REAL=0`).
