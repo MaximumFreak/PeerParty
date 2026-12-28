@@ -54,6 +54,23 @@ fn current_tid() -> u32 {
     }
 }
 
+fn has_exit_code_zero(s: &str) -> bool {
+    const NEEDLE: &str = "with exit code 0";
+    let mut rest = s;
+    while let Some(pos) = rest.find(NEEDLE) {
+        let after = &rest[pos + NEEDLE.len()..];
+        if after
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric())
+        {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
 fn infer_level(body: &str) -> &'static str {
     let trimmed = body.trim_start();
     if trimmed.starts_with("panic ")
@@ -62,7 +79,7 @@ fn infer_level(body: &str) -> &'static str {
         || trimmed.contains("fatal signal ")
         || (trimmed.starts_with("game exited")
             && trimmed.contains("with exit code ")
-            && !trimmed.contains("with exit code 0 "))
+            && !has_exit_code_zero(trimmed))
     {
         "error"
     } else if trimmed.starts_with("gap: ")
@@ -903,6 +920,11 @@ mod tests {
                 "game exited after 2.5 s with exit code 0 (0x00000000), normal exit",
                 "info",
             ),
+            ("game exited with exit code 0", "info"),
+            ("game exited with exit code 0.", "info"),
+            ("game exited with exit code 0, clean shutdown", "info"),
+            ("game exited with exit code 01", "error"),
+            ("game exited with exit code 0x1", "error"),
         ] {
             let formatted = format_log_line("peerparty", "12:34:57", sample, true);
             let value: serde_json::Value = serde_json::from_str(&formatted).expect("valid jsonl");

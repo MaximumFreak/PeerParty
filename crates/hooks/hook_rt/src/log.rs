@@ -27,7 +27,8 @@ fn current_tid() -> u32 {
     }
     #[cfg(not(windows))]
     {
-        0
+        let id = hash_key(&std::thread::current().id()) as u32;
+        if id == 0 { 1 } else { id }
     }
 }
 
@@ -57,10 +58,59 @@ fn push_json_escaped(out: &mut String, s: &str) {
     }
 }
 
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn contains_word(s: &str, needle: &str) -> bool {
+    let mut rest = s;
+    while let Some(pos) = rest.find(needle) {
+        let before_ok = rest[..pos]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let after_idx = pos + needle.len();
+        let after_ok = rest[after_idx..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if before_ok && after_ok {
+            return true;
+        }
+        rest = &rest[after_idx..];
+    }
+    false
+}
+
 fn infer_level(body: &str) -> &'static str {
-    if body.starts_with("panic ") {
+    let trimmed = body.trim_start();
+    if starts_with_ignore_ascii_case(trimmed, "panic ")
+        || starts_with_ignore_ascii_case(trimmed, "crash ")
+        || starts_with_ignore_ascii_case(trimmed, "crash:")
+        || starts_with_ignore_ascii_case(trimmed, "fatal ")
+        || starts_with_ignore_ascii_case(trimmed, "fatal:")
+        || starts_with_ignore_ascii_case(trimmed, "error ")
+        || starts_with_ignore_ascii_case(trimmed, "error:")
+        || starts_with_ignore_ascii_case(trimmed, "err:")
+        || trimmed.contains(", crash:")
+        || trimmed.contains("fatal signal ")
+        || trimmed.contains(" error: ")
+        || trimmed.contains(" Error: ")
+    {
         "error"
-    } else if body.starts_with("gap: ") {
+    } else if starts_with_ignore_ascii_case(trimmed, "gap: ")
+        || starts_with_ignore_ascii_case(trimmed, "warn ")
+        || starts_with_ignore_ascii_case(trimmed, "warn:")
+        || starts_with_ignore_ascii_case(trimmed, "warning ")
+        || starts_with_ignore_ascii_case(trimmed, "warning:")
+        || trimmed.contains(" warn: ")
+        || trimmed.contains("peerparty didn't answer ")
+        || contains_word(trimmed, "timed out")
+        || contains_word(trimmed, "timeout")
+        || contains_word(trimmed, "retry")
+        || contains_word(trimmed, "retrying")
+    {
         "warn"
     } else {
         "info"
