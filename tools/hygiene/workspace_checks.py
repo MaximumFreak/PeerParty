@@ -267,7 +267,7 @@ def _check_tool_versions_toml(
                 if sm:
                     _record_sha("actionlint", rel, ln, sm.group(1))
                     in_actionlint_step = False
-                elif re.match(r"^\s*-\s+name:", line):
+                elif re.match(r"^\s*-\s+(?:name|uses):", line):
                     in_actionlint_step = False
 
     for tool_name, entry in tools_tbl.items():

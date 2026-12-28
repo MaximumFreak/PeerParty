@@ -444,6 +444,36 @@ class HygieneDocsTests(unittest.TestCase):
                 ],
             )
 
+    def test_check_agents_symbols_rejects_non_adjacent_cross_crate_module(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            transport_dir = root / "crates" / "core" / "base" / "src" / "transport" / "detail"
+            transport_dir.mkdir(parents=True)
+            (root / "crates" / "core" / "base" / "Cargo.toml").write_text(
+                '[package]\nname = "peerparty_base"\n', encoding="utf-8"
+            )
+            (transport_dir / "wire.rs").write_text(
+                "pub struct Packet;\npub enum Kind { Ping }\n", encoding="utf-8"
+            )
+            other_dir = root / "crates" / "core" / "other" / "src"
+            other_dir.mkdir(parents=True)
+            (root / "crates" / "core" / "other" / "Cargo.toml").write_text(
+                '[package]\nname = "peerparty_other"\n', encoding="utf-8"
+            )
+            (other_dir / "unrelated_mod.rs").write_text("pub struct Kind;\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text(
+                "Valid `transport::detail::wire::Packet` and `transport::detail::Kind`.\n"
+                "Bogus `transport::unrelated_mod::Kind`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_agents_symbols(root, ["crates/core/base", "crates/core/other"])
+            self.assertEqual(
+                errs,
+                [
+                    "AGENTS.md:2: stale or unknown symbol `transport::unrelated_mod::Kind`",
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

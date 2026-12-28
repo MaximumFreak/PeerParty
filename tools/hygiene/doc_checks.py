@@ -467,12 +467,14 @@ def _build_workspace_symbol_index(
     dict[str, set[str]],
     dict[str, set[str]],
     dict[str, set[str]],
+    dict[str, set[str]],
 ]:
     """Build cached regex symbol/module index across workspace crates."""
     crate_to_member: dict[str, str] = {}
     crate_modules: dict[str, set[str]] = {}
     crate_symbols: dict[str, set[str]] = {}
     global_mod_symbols: dict[str, set[str]] = {}
+    mod_children: dict[str, set[str]] = {}
 
     for member in members:
         member_dir = root / member
@@ -496,15 +498,18 @@ def _build_workspace_symbol_index(
                 if not rs_file.is_file():
                     continue
                 rel_src = rs_file.relative_to(src_dir)
-                file_mods: set[str] = set()
-                for part in rel_src.parts[:-1]:
-                    if part != "tests":
-                        mods.add(part)
-                        file_mods.add(part)
+                dir_mods = [part for part in rel_src.parts[:-1] if part != "tests"]
+                file_mods: set[str] = set(dir_mods)
+                mods.update(dir_mods)
                 stem = rs_file.stem
                 if stem not in ("lib", "main", "mod", "tests"):
                     mods.add(stem)
                     file_mods.add(stem)
+                    mod_chain = [*dir_mods, stem]
+                else:
+                    mod_chain = list(dir_mods)
+                for parent_mod, child_mod in zip(mod_chain, mod_chain[1:], strict=False):
+                    mod_children.setdefault(parent_mod, set()).add(child_mod)
                 text = read_cached_text(rs_file)
                 file_syms: set[str] = set()
                 for m in _RUST_PUB_ITEM_RE.finditer(text):
@@ -519,6 +524,8 @@ def _build_workspace_symbol_index(
                     for name in _extract_pub_use_names(m.group(1)):
                         syms.add(name)
                         file_syms.add(name)
+                if mod_chain:
+                    mod_children.setdefault(mod_chain[-1], set()).update(file_syms)
                 if stem not in ("lib", "main", "mod", "tests"):
                     global_mod_symbols.setdefault(stem, set()).update(file_syms)
                 elif len(rel_src.parts) >= 2 and rel_src.parts[-2] != "tests":
@@ -529,7 +536,7 @@ def _build_workspace_symbol_index(
         crate_modules[member] = mods
         crate_symbols[member] = syms
 
-    return crate_to_member, crate_modules, crate_symbols, global_mod_symbols
+    return crate_to_member, crate_modules, crate_symbols, global_mod_symbols, mod_children
 
 
 def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
@@ -545,7 +552,7 @@ def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
     if not agents_files:
         return []
 
-    crate_to_member, crate_modules, crate_symbols, global_mod_symbols = (
+    crate_to_member, crate_modules, crate_symbols, global_mod_symbols, mod_children = (
         _build_workspace_symbol_index(root, members)
     )
     errors: list[str] = []
@@ -596,10 +603,15 @@ def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
                     continue
                 if head.islower() and head in global_mod_symbols:
                     inter_ok = all(
-                        (s in global_mod_symbols or s in global_mod_symbols[head])
-                        for s in segs[1:-1]
+                        segs[i + 1] in mod_children.get(segs[i], set())
+                        for i in range(len(segs) - 2)
                     )
-                    if not inter_ok or segs[-1] not in global_mod_symbols[head]:
+                    parent = segs[-2]
+                    leaf_ok = segs[-1] in global_mod_symbols.get(parent, set()) or (
+                        parent in mod_children.get(head, set())
+                        and segs[-1] in global_mod_symbols[head]
+                    )
+                    if not (inter_ok and leaf_ok):
                         errors.append(f"{rel_doc}:{ln}: stale or unknown symbol `{raw}`")
 
     return errors

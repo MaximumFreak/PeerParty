@@ -112,9 +112,9 @@ runs:
         if "GNU_RELRO" not in phdrs:
             raise SystemExit(f"ELF hardening check failed: {elf} is missing GNU_RELRO")
         dyn = subprocess.check_output([readelf, "-dW", str(elf)], text=True)
-        if not re.search(r"\b(?:BIND_NOW|DF_1_NOW)\b", dyn):
+        if not re.search(r"\(BIND_NOW\)|\bDF_1_NOW\b|FLAGS_1[^\n]*\bNOW\b", dyn):
             raise SystemExit(
-                f"ELF hardening check failed: {elf} is missing Full RELRO (BIND_NOW / DF_1_NOW)"
+                f"ELF hardening check failed: {elf} is missing Full RELRO (BIND_NOW / FLAGS_1 NOW)"
             )
         stack_match = re.search(r"^\s*GNU_STACK\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S+)", phdrs, re.MULTILINE)
         if not stack_match:
