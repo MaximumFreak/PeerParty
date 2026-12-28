@@ -455,3 +455,110 @@ fn drain_pull_ring_handles_empty_partial_full_and_wrapped() {
     assert_eq!(out3, [70, 0, 0]);
     assert!(wrapped.is_empty());
 }
+
+#[cfg(target_arch = "x86_64")]
+static DISPATCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn destroy_event_handler_waits_for_in_flight_dispatch() {
+    let _test_guard = DISPATCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::iris::destroy_event_handler;
+    use super::state::{IrisRtcCEventParam, PendingEvent, STATE, begin_dispatch, dispatch_event};
+
+    unsafe extern "C" fn noop_cb(_param: *const IrisRtcCEventParam) {}
+
+    let handle = 0x7777_0001usize;
+    let ev = PendingEvent {
+        name: events::ON_USER_JOINED,
+        data: "{}".to_string(),
+        pinned_bytes: None,
+    };
+    let guard = {
+        let mut st = crate::sys::lock(&STATE);
+        st.event_handler_handles.insert(handle, noop_cb);
+        st.active_event_handlers.insert(handle);
+        let cbs = st.active_callbacks();
+        begin_dispatch(&mut st, &cbs, std::slice::from_ref(&ev)).expect("dispatch guard")
+    };
+
+    let finished = Arc::new(AtomicBool::new(false));
+    let finished_bg = Arc::clone(&finished);
+    let waiter = std::thread::spawn(move || {
+        destroy_event_handler(handle);
+        finished_bg.store(true, Ordering::Release);
+    });
+
+    // While the dispatch guard is still held, teardown must remain blocked.
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!finished.load(Ordering::Acquire));
+
+    // Dropping the guard decrements the counter to zero and wakes the waiter.
+    drop(guard);
+    waiter.join().expect("waiter thread panicked");
+    assert!(finished.load(Ordering::Acquire));
+
+    let st = crate::sys::lock(&STATE);
+    assert!(!st.event_handler_handles.contains_key(&handle));
+    assert!(!st.active_event_handlers.contains(&handle));
+    assert_eq!(st.in_flight_dispatches, 0);
+    drop(st);
+
+    // Ensure dispatch_event itself succeeds with no panic and leaves depth at zero.
+    dispatch_event(&[noop_cb], ev);
+    assert!(!super::state::in_callback());
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn destroy_event_handler_inside_callback_does_not_deadlock() {
+    let _test_guard = DISPATCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use super::iris::destroy_event_handler;
+    use super::state::{IrisRtcCEventParam, PendingEvent, STATE, begin_dispatch, dispatch_event};
+
+    static SELF_HANDLE: AtomicUsize = AtomicUsize::new(0);
+    static CALLED: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn self_destroying_cb(_param: *const IrisRtcCEventParam) {
+        CALLED.store(true, Ordering::Release);
+        let h = SELF_HANDLE.load(Ordering::Acquire);
+        destroy_event_handler(h);
+    }
+
+    let handle = 0x7777_0002usize;
+    SELF_HANDLE.store(handle, Ordering::Release);
+    CALLED.store(false, Ordering::Release);
+
+    let ev = PendingEvent {
+        name: events::ON_USER_OFFLINE,
+        data: "{}".to_string(),
+        pinned_bytes: None,
+    };
+    let guard = {
+        let mut st = crate::sys::lock(&STATE);
+        st.event_handler_handles.insert(handle, self_destroying_cb);
+        st.active_event_handlers.insert(handle);
+        let cbs = st.active_callbacks();
+        begin_dispatch(&mut st, &cbs, std::slice::from_ref(&ev)).expect("dispatch guard")
+    };
+
+    dispatch_event(&[self_destroying_cb], ev);
+    drop(guard);
+
+    assert!(CALLED.load(Ordering::Acquire));
+    assert!(!super::state::in_callback());
+    let st = crate::sys::lock(&STATE);
+    assert!(!st.event_handler_handles.contains_key(&handle));
+    assert!(!st.active_event_handlers.contains(&handle));
+    assert_eq!(st.in_flight_dispatches, 0);
+}

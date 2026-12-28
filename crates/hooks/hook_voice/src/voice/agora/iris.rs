@@ -202,9 +202,22 @@ crate::sys::ffi::ffi_fn! {
         if !active() {
             fwd_iris!(DestroyIrisEventHandler, unsafe extern "C" fn(*mut c_void), (handle));
         }
-        let mut st = crate::sys::lock(&STATE);
-        st.event_handler_handles.remove(&(handle as usize));
-        st.active_event_handlers.remove(&(handle as usize));
+        destroy_event_handler(handle as usize);
+    }
+}
+
+pub(super) fn destroy_event_handler(handle: usize) {
+    let mut st = crate::sys::lock(&STATE);
+    st.event_handler_handles.remove(&handle);
+    st.active_event_handlers.remove(&handle);
+    if super::state::in_callback() {
+        return;
+    }
+    while st.in_flight_dispatches > 0 {
+        st = st.wait_timeout(
+            &super::state::DISPATCH_CV,
+            std::time::Duration::from_secs(1),
+        );
     }
 }
 
@@ -261,7 +274,7 @@ pub(super) fn call_iris_api_inner(
         return ret;
     }
 
-    let (ret, result_json, callbacks, pending, ops) = {
+    let (ret, result_json, callbacks, pending, ops, _dispatch_guard) = {
         let mut st = crate::sys::lock(&STATE);
         let (ret, res, evs, ops) = handle_call(
             &mut st,
@@ -271,7 +284,9 @@ pub(super) fn call_iris_api_inner(
             buffers,
             lengths,
         );
-        (ret, res, st.active_callbacks(), evs, ops)
+        let callbacks = st.active_callbacks();
+        let guard = super::state::begin_dispatch(&mut st, &callbacks, &evs);
+        (ret, res, callbacks, evs, ops, guard)
     };
 
     ops.flush();

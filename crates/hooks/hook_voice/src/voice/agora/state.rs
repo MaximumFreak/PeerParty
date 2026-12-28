@@ -1,6 +1,7 @@
 //! Shared state, LAN wire framing, 3D spatial audio math, and background pump for the
 //! Agora RTC Iris stand-in.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CString, c_char, c_void};
 use std::sync::LazyLock;
@@ -8,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_core::PeerId;
-use peerparty_core::sync::traced::Mutex;
+use peerparty_core::sync::{Condvar, traced::Mutex};
 use peerparty_hook_rt::util::json::Json;
 
 use crate::net::Front;
@@ -374,6 +375,7 @@ pub struct AgoraState {
     pub active_engines: HashSet<usize>,
     pub event_handler_handles: HashMap<usize, IrisEventCallback>,
     pub active_event_handlers: HashSet<usize>,
+    pub in_flight_dispatches: usize,
     pub pull_ring: VecDeque<i16>,
     #[cfg(target_arch = "x86_64")]
     pub pull_scratch: Vec<i16>,
@@ -406,6 +408,7 @@ impl Default for AgoraState {
             active_engines: HashSet::new(),
             event_handler_handles: HashMap::new(),
             active_event_handlers: HashSet::new(),
+            in_flight_dispatches: 0,
             pull_ring: VecDeque::new(),
             #[cfg(target_arch = "x86_64")]
             pull_scratch: Vec::new(),
@@ -523,6 +526,47 @@ impl AgoraState {
 pub static STATE: LazyLock<Mutex<AgoraState>> =
     LazyLock::new(|| Mutex::new("voice.agora.state", AgoraState::default()));
 
+/// Condition variable notified when `AgoraState::in_flight_dispatches` reaches zero.
+pub(super) static DISPATCH_CV: LazyLock<Condvar> = LazyLock::new(Condvar::new);
+
+thread_local! {
+    static IN_CALLBACK_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Returns `true` when the calling thread is currently executing an Iris event callback.
+#[cfg(target_arch = "x86_64")]
+pub(super) fn in_callback() -> bool {
+    IN_CALLBACK_DEPTH.with(Cell::get) > 0
+}
+
+/// RAII token keeping `AgoraState::in_flight_dispatches` incremented across unlocked
+/// callback delivery so `DestroyIrisEventHandler` waits for in-flight dispatches to drain.
+pub(super) struct DispatchGuard;
+
+impl Drop for DispatchGuard {
+    fn drop(&mut self) {
+        let mut st = crate::sys::lock(&STATE);
+        st.in_flight_dispatches = st.in_flight_dispatches.saturating_sub(1);
+        if st.in_flight_dispatches == 0 {
+            DISPATCH_CV.notify_all();
+        }
+    }
+}
+
+/// Increments `in_flight_dispatches` while `STATE` is still held if there are both
+/// callbacks and pending events to deliver.
+pub(super) fn begin_dispatch(
+    st: &mut AgoraState,
+    callbacks: &[IrisEventCallback],
+    pending: &[PendingEvent],
+) -> Option<DispatchGuard> {
+    if callbacks.is_empty() || pending.is_empty() {
+        return None;
+    }
+    st.in_flight_dispatches = st.in_flight_dispatches.saturating_add(1);
+    Some(DispatchGuard)
+}
+
 static PUMP_RUNNING: AtomicBool = AtomicBool::new(false);
 static PUMP_GEN: AtomicU64 = AtomicU64::new(0);
 
@@ -551,16 +595,21 @@ pub fn stop_pump() {
 fn pump_loop(generation: u64) {
     crate::net::subscribe(Front::Agora);
     while PUMP_RUNNING.load(Ordering::Acquire) && PUMP_GEN.load(Ordering::Acquire) == generation {
-        let (callbacks, events) = pump_once();
+        let (callbacks, events, dispatch_guard) = pump_once();
         for ev in events {
             dispatch_event(&callbacks, ev);
         }
+        drop(dispatch_guard);
         crate::net::wait_events(Front::Agora, Duration::from_millis(20));
     }
 }
 
 /// Executes one poll iteration against PeerParty's LAN voice rooms.
-pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
+pub(super) fn pump_once() -> (
+    Vec<IrisEventCallback>,
+    Vec<PendingEvent>,
+    Option<DispatchGuard>,
+) {
     let lan = crate::net::lan();
     if let Some(lan) = lan {
         for ev in crate::net::take(Front::Agora) {
@@ -574,7 +623,7 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
     let mut guard = crate::sys::lock(&STATE);
     let callbacks = guard.active_callbacks();
     if !guard.initialized || guard.channels.is_empty() {
-        return (callbacks, pending);
+        return (callbacks, pending, None);
     }
 
     let mut rooms_to_sync = Vec::new();
@@ -710,6 +759,7 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
         }
     }
 
+    let dispatch_guard = begin_dispatch(st, &callbacks, &pending);
     drop(guard);
     if let Some(lan) = lan {
         for (room, peer, hello) in pending_hellos {
@@ -717,7 +767,7 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
         }
     }
 
-    (callbacks, pending)
+    (callbacks, pending, dispatch_guard)
 }
 
 fn handle_room_data(
@@ -898,6 +948,15 @@ pub fn dispatch_event(callbacks: &[IrisEventCallback], ev: PendingEvent) {
         length: std::ptr::null_mut(),
         buffer_count: 0,
     };
+
+    struct DepthGuard;
+    impl Drop for DepthGuard {
+        fn drop(&mut self) {
+            IN_CALLBACK_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        }
+    }
+    IN_CALLBACK_DEPTH.with(|d| d.set(d.get().saturating_add(1)));
+    let _depth = DepthGuard;
 
     for &cb in callbacks {
         // SAFETY: `cb` was registered by the game via `CreateIrisEventHandler` +
