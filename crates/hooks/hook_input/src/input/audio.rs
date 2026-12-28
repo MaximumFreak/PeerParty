@@ -19,6 +19,7 @@
 //! numbers them as Windows does.
 
 use peerparty_base::sync::traced::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{arm_detour as arm, device, lock_state, module, proc_addr, slot};
@@ -86,7 +87,7 @@ fn bypassed() -> bool {
 
 /// The device containers looked up last, for a moment for the same seat (looking means
 /// opening every HID device).
-type Cached = Option<(std::time::Instant, (bool, u64), Vec<[u8; 16]>)>;
+type Cached = Option<(std::time::Instant, (bool, u64), Arc<[[u8; 16]]>)>;
 
 /// Consolidated runtime state for split-screen audio endpoint filtering.
 ///
@@ -365,24 +366,29 @@ fn separable(c: &[u8; 16]) -> bool {
     *c != [0; 16] && *c != BUILT_IN
 }
 
+fn empty_containers() -> Arc<[[u8; 16]]> {
+    static EMPTY: std::sync::OnceLock<Arc<[[u8; 16]]>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
+}
+
 /// The device containers of the HID game controllers that aren't this copy's (none
 /// outside split screen; all of them before the copy has a controller). XInput
 /// controllers' HID sides are left out (see the module's note).
-fn others_containers() -> Vec<[u8; 16]> {
+fn others_containers() -> Arc<[[u8; 16]]> {
     let seat = match super::topology() {
         super::Policy::Virtual(snap) => Some(snap),
         // Not told its seat yet: a copy in a pane has none.
         _ if !super::shm::attached() && crate::window::in_pane() => None,
-        _ => return Vec::new(),
+        _ => return empty_containers(),
     };
     let who = (seat.is_some(), super::seat_stamp());
     if let Some((at, w, c)) = lock_state(&STATE.cache, "input.audio.cache").as_ref()
         && *w == who
         && at.elapsed() < std::time::Duration::from_secs(2)
     {
-        return c.clone();
+        return Arc::clone(c);
     }
-    let found: Vec<[u8; 16]> = device::hid_interface_paths()
+    let found: Arc<[[u8; 16]]> = device::hid_interface_paths()
         .into_iter()
         .filter(|p| !device::is_xinput_path(p))
         .filter_map(|p| {
@@ -399,9 +405,10 @@ fn others_containers() -> Vec<[u8; 16]> {
             }
             keep
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     *lock_state(&STATE.cache, "input.audio.cache") =
-        Some((std::time::Instant::now(), who, found.clone()));
+        Some((std::time::Instant::now(), who, Arc::clone(&found)));
     found
 }
 
@@ -617,62 +624,62 @@ crate::sys::ffi::ffi_fn! {
         let mut n = 0u32;
         // SAFETY: `coll` is a live `IMMDeviceCollection` and `n` is a writable out-pointer.
         unsafe { count.call(coll, &mut n) };
-        let has_pulse_default = if steer_wine {
-            let mut found = false;
+        let mut kept = Vec::with_capacity(n as usize);
+        if steer_wine {
+            let mut has_pulse_default = false;
+            let mut candidates = Vec::with_capacity(n as usize);
             for i in 0..n {
                 let mut dev = 0usize;
                 // SAFETY: `coll` is live and `dev` is a writable out-pointer.
                 if unsafe { item.call(coll, i, &mut dev) } < 0 || dev == 0 {
+                    candidates.push((i, false));
                     continue;
                 }
-                let is_render = flow == 0
-                    || endpoint_id(dev)
-                        .as_deref()
-                        .is_some_and(is_render_endpoint_id);
-                if is_render
+                let is_hidden = hidden(dev, &containers);
+                let is_render = (!is_hidden || !has_pulse_default)
+                    && (flow == 0
+                        || endpoint_id(dev)
+                            .as_deref()
+                            .is_some_and(is_render_endpoint_id));
+                let is_default = is_render
                     && endpoint_prop(dev, &FRIENDLY_NAME)
                         .1
                         .as_deref()
-                        .is_some_and(is_winepulse_default_render)
-                {
-                    found = true;
+                        .is_some_and(is_winepulse_default_render);
+                if is_default {
+                    has_pulse_default = true;
+                }
+                if is_hidden {
+                    left_out(dev);
+                } else {
+                    candidates.push((i, is_render && !is_default));
                 }
                 release(dev);
-                if found {
-                    break;
+            }
+            for (i, non_default_render) in candidates {
+                if has_pulse_default && non_default_render {
+                    crate::log_throttled!(1, |_| {
+                        log!("input: sound devices: hiding non-default winepulse render endpoints so per-slot PULSE_SINK/PIPEWIRE_NODE routing and runtime sink moves work");
+                    });
+                } else {
+                    kept.push(i);
                 }
             }
-            found
         } else {
-            false
-        };
-        let mut kept = Vec::with_capacity(n as usize);
-        for i in 0..n {
-            let mut dev = 0usize;
-            // SAFETY: `coll` is live and `dev` is a writable out-pointer.
-            if unsafe { item.call(coll, i, &mut dev) } < 0 || dev == 0 {
-                kept.push(i);
-                continue;
+            for i in 0..n {
+                let mut dev = 0usize;
+                // SAFETY: `coll` is live and `dev` is a writable out-pointer.
+                if unsafe { item.call(coll, i, &mut dev) } < 0 || dev == 0 {
+                    kept.push(i);
+                    continue;
+                }
+                if hidden(dev, &containers) {
+                    left_out(dev);
+                } else {
+                    kept.push(i);
+                }
+                release(dev);
             }
-            if hidden(dev, &containers) {
-                left_out(dev);
-            } else if has_pulse_default
-                && (flow == 0
-                    || endpoint_id(dev)
-                        .as_deref()
-                        .is_some_and(is_render_endpoint_id))
-                && !endpoint_prop(dev, &FRIENDLY_NAME)
-                    .1
-                    .as_deref()
-                    .is_some_and(is_winepulse_default_render)
-            {
-                crate::log_throttled!(1, |_| {
-                    log!("input: sound devices: hiding non-default winepulse render endpoints so per-slot PULSE_SINK/PIPEWIRE_NODE routing and runtime sink moves work");
-                });
-            } else {
-                kept.push(i);
-            }
-            release(dev);
         }
         if kept.len() < n as usize {
             let mut filtered = lock_state(&STATE.filtered, "input.audio.filtered");

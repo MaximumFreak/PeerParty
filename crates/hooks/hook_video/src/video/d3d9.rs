@@ -525,14 +525,19 @@ fn presenting_swap(
         let _ = std::panic::catch_unwind(|| report_size(dev_ref, wnd, secondary));
     }
     // Drawn with Vulkan underneath (DXVK): drawn into and copied there.
+    let mut cached_hwnd = None;
     let lower = outer
         && !lost
-        && super::lower_layer_presents(|| dev_ref.as_ref().map_or(wnd, |d| device_hwnd(d, wnd)));
+        && super::lower_layer_presents(|| {
+            *cached_hwnd
+                .get_or_insert_with(|| dev_ref.as_ref().map_or(wnd, |d| device_hwnd(d, wnd)))
+        });
     if lower {
         d3d9capture::lower_layer_took_over();
     }
     if outer && !lost && !lower {
-        let hwnd = dev_ref.as_ref().map_or(wnd, |d| device_hwnd(d, wnd));
+        let hwnd =
+            cached_hwnd.unwrap_or_else(|| dev_ref.as_ref().map_or(wnd, |d| device_hwnd(d, wnd)));
         super::note_higher_layer_present(hwnd, "d3d9");
         super::presented();
         if let Some(dev_ref) = dev_ref.as_ref() {
@@ -630,10 +635,13 @@ crate::sys::ffi::ffi_fn! {
         let implicit = dev
             .get_swap_chain(0)
             .is_some_and(|first| first.as_raw() == sc);
-        if implicit {
+        let present = if implicit {
             STATE.mark_implicit_presented(dev_raw);
-        }
-        if should_present_swapchain(implicit, STATE.has_implicit_presented(dev_raw)) {
+            true
+        } else {
+            should_present_swapchain(false, STATE.has_implicit_presented(dev_raw))
+        };
+        if present {
             let secondary = (!implicit).then_some(&*sc_ref);
             presenting_swap(dev_raw, wnd, secondary, real)
         } else {
