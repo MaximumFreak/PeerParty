@@ -7,7 +7,7 @@ Shared app runtime, persistent settings, localization, OS primitives, display di
 - `crates/app/rt/src/store/`: settings store (`mod.rs`, `options.rs`, `tests.rs`) including `UpdateChannel` and `take_resettable`.
 - `crates/app/rt/src/i18n.rs`: localization loader across all 15 `crates/app/rt/locales/*.txt` files.
 - `crates/app/rt/src/display.rs` & `crates/app/rt/src/linux_display/`: monitor discovery (`drm.rs`, `wayland_outputs.rs`, `xrandr.rs`, `scale.rs`).
-- `crates/app/rt/src/`: `os.rs`, `portable.rs`, `logging.rs`, `crash_report.rs`, `game_state.rs`, `launch_types.rs`, `mmap.rs` (Unix), `pin.rs`, `shell_state.rs`, `steamos.rs`.
+- `crates/app/rt/src/`: `os.rs`, `portable.rs`, `logging.rs`, `logging_crash.rs` (Unix), `logging_tests.rs`, `crash_report.rs`, `game_state.rs`, `launch_types.rs`, `mmap.rs` (Unix), `pin.rs`, `shell_state.rs`, `steamos.rs`.
 
 ## Invariants
 - Keep all public items documented and every `unsafe` block/fn backed by a `// SAFETY:` or `# Safety` note.

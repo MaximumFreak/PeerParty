@@ -99,7 +99,7 @@ FFI_ALLOWLIST = frozenset(
         ("crates/app/rt/src/display.rs", "each"),
         ("crates/app/rt/src/linux_display/xrandr.rs", "ignore_x11_error"),
         ("crates/app/rt/src/linux_display/xrandr.rs", "log_x11_io_error"),
-        ("crates/app/rt/src/logging.rs", "handle_fatal_signal"),
+        ("crates/app/rt/src/logging_crash.rs", "handle_fatal_signal"),
         ("crates/core/core/src/sys/windows.rs", "each"),
     }
 )
