@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Key, Margin, Pos2, Rect, pos2, vec2};
 
+use crate::app::IdleShellUi;
 use crate::desktop::{DesktopState, SnackTone, fx, input_stage, nav, shell_chrome, widgets};
 #[cfg(not(windows))]
 use crate::desktop::{couch_physical_size, couch_target_ppp, couch_zoom_for_native};
-use crate::{IdleShellUi, ShellTab};
+use crate::types::ShellTab;
 use peerparty_input::pad;
 use peerparty_rt::t;
 use peerparty_ui_kit::theme::{self, ACCENT, SIDEBAR};

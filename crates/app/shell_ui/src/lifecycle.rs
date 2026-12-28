@@ -7,10 +7,14 @@ use eframe::egui::{self, Key, Modifiers, Pos2, Rect, pos2, vec2};
 use peerparty_protocol::session::PaneSlot;
 
 use super::inputs::{owner_of_device, step_target_pane};
-use super::{
-    ShellAction, ShellMode, ShellPhase, ShellSessionView, ShellTab, ShellUi, ZOOM_IN_MS,
-    ZOOM_OUT_MS, compute_stage_rect, compute_stage_rect_for_aspect, input,
-};
+use crate::app::{ShellUi, ZOOM_IN_MS, ZOOM_OUT_MS};
+use crate::geometry::{compute_stage_rect, compute_stage_rect_for_aspect};
+use crate::state::ShellPhase;
+use crate::types::{ShellAction, ShellMode, ShellSessionView, ShellTab};
+#[cfg(unix)]
+use peerparty_display::unix::input;
+#[cfg(windows)]
+use peerparty_input::input;
 use peerparty_layout::{StudioInfo, StudioPad, StudioSync};
 use peerparty_rt::t;
 use peerparty_ui_kit::theme::ACCENT_HI;

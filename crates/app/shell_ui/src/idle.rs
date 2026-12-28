@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Key, Margin, Rect, Sense, vec2};
 
+use crate::app::{IdleShellUi, ShellUi};
 use crate::backend::{AppBackend, NoopAppBackend};
 use crate::desktop::{DesktopSlot, DesktopState};
-use crate::types::SnackTone;
-use crate::{ShellMode, ShellTab, ShellUi};
+use crate::state::ShellToast;
+use crate::types::{ShellMode, ShellTab, SnackTone};
 use peerparty_input::pad::Style;
 use peerparty_rt::store::Settings;
 use peerparty_rt::t;
@@ -189,7 +190,7 @@ impl ShellUi {
     }
 }
 
-impl crate::IdleShellUi {
+impl IdleShellUi {
     /// Creates a `Send`-safe desktop Idle-mode shell (without a session `LayoutStudio`).
     pub fn new_desktop() -> Self {
         Self::init_idle((), Arc::new(NoopAppBackend))
@@ -546,7 +547,7 @@ impl<S> ShellUi<S> {
     /// pad connect/disconnect, persistent + dismissible for `Error`).
     pub fn show_snack(&mut self, text: impl Into<String>, tone: SnackTone) {
         let (color, icon, duration) = snack_style(tone);
-        self.toast = Some(crate::ShellToast {
+        self.toast = Some(ShellToast {
             text: text.into(),
             color,
             icon,
