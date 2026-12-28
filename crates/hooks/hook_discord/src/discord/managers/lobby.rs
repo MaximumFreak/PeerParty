@@ -272,6 +272,7 @@ ffi_fn! {
             let prev_locked = local.locked;
             let prev_owner = local.owner_id;
             let prev_metadata = local.metadata.clone();
+            let prev_attrs = local.build_lan_attrs();
             if let Some(t) = txn.lobby_type {
                 local.r#type = t;
             }
@@ -300,6 +301,7 @@ ffi_fn! {
             let attrs = local.build_lan_attrs();
             drop(st);
             if let Some(lan) = lan() {
+                let mut updated_lan = false;
                 if let Some(mut cur) = lan.lobby(&lan_id) {
                     cur.max_members = capacity;
                     cur.permission = if lobby_type == DISCORD_LOBBY_TYPE_PUBLIC {
@@ -323,15 +325,34 @@ ffi_fn! {
                         });
                         return;
                     }
+                    updated_lan = true;
                 }
                 if let Some(owner_peer) = new_owner_peer
                     && owner_peer != lan.me()
                     && let Err(e) = lan.promote(&lan_id, owner_peer)
                 {
                     log!("discord: lobby_update lan.promote failed for {lan_id}: {e:?}");
+                    if updated_lan && let Some(mut prev_cur) = lan.lobby(&lan_id) {
+                        prev_cur.max_members = prev_capacity;
+                        prev_cur.permission = if prev_type == DISCORD_LOBBY_TYPE_PUBLIC {
+                            Permission::Public
+                        } else {
+                            Permission::InviteOnly
+                        };
+                        prev_cur.attrs = prev_attrs;
+                        if let Err(e2) = lan.update(&lan_id, Some(&prev_cur), &[], &[]) {
+                            log!(
+                                "discord: lobby_update rollback lan.update failed for {lan_id}: {e2:?}"
+                            );
+                        }
+                    }
                     let mut st = lock_sdk(&core.state, "discord.lobby");
                     if let Some(local) = st.lobbies.get_mut(&lobby_id) {
+                        local.r#type = prev_type;
+                        local.capacity = prev_capacity;
+                        local.locked = prev_locked;
                         local.owner_id = prev_owner;
+                        local.metadata = prev_metadata;
                     }
                     st.push_cb(move || {
                         invoke_result(callback, data, DISCORD_RESULT_INTERNAL_ERROR)

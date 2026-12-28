@@ -360,13 +360,12 @@ ffi_fn! {
         if let Some(lan) = lan() {
             // Always over-fetch before local filtering (which also drops locked/non-public lobbies)
             // and sorting, then truncate to `q.limit` in `Event::SearchDone`.
-            let max_results = q.limit.unwrap_or(50).clamp(1, 256);
             let sid = lan.search(Query {
                 namespace: NS.into(),
                 lobby_id: None,
                 member: None,
                 filters: Vec::new(),
-                max_results,
+                max_results: 256,
             });
             lock_sdk(&core.state, "discord.lobby").insert_pending_search(
                 sid,

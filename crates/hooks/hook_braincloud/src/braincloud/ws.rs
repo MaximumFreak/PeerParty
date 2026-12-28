@@ -69,8 +69,11 @@ pub fn broadcast_rtt(service: &str, operation: &str, data: Json) {
     };
     let mut stalled = Vec::new();
     for (id, tx) in txs {
-        if tx.try_send(text.clone()).is_err() {
-            stalled.push(id);
+        match tx.try_send(text.clone()) {
+            Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                stalled.push(id);
+            }
         }
     }
     if !stalled.is_empty() {
@@ -390,5 +393,32 @@ mod tests {
         assert!(searches().has_waiter(999_001));
         drop(waiter);
         assert!(!searches().has_waiter(999_001));
+    }
+
+    #[test]
+    fn broadcast_rtt_keeps_full_sockets_and_removes_disconnected() {
+        let full_id = 900_001;
+        let dead_id = 900_002;
+        let (full_tx, full_rx) = mpsc::sync_channel::<String>(1);
+        full_tx.try_send("already-full".to_string()).expect("fill");
+        let (dead_tx, dead_rx) = mpsc::sync_channel::<String>(1);
+        drop(dead_rx);
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
+            st.sockets.insert(full_id, full_tx);
+            st.sockets.insert(dead_id, dead_tx);
+        }
+
+        broadcast_rtt("test", "PING", Json::Null);
+
+        let (has_full, has_dead) = {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
+            let has_full = st.sockets.remove(&full_id).is_some();
+            let has_dead = st.sockets.remove(&dead_id).is_some();
+            (has_full, has_dead)
+        };
+        drop(full_rx);
+        assert!(has_full, "Full socket must stay registered on burst");
+        assert!(!has_dead, "Disconnected socket must be removed");
     }
 }

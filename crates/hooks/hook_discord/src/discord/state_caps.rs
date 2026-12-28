@@ -107,14 +107,26 @@ impl State {
     }
 
     pub(crate) fn insert_lobby(&mut self, lobby_id: DiscordLobbyId, lobby: LocalLobby) {
-        bounded_fifo_insert(
-            &mut self.lobbies,
-            &mut self.order.lobbies,
-            lobby_id,
-            lobby,
-            MAX_LOBBIES,
-            false,
-        );
+        if !self.lobbies.contains_key(&lobby_id) {
+            while self.lobbies.len() >= MAX_LOBBIES {
+                let Some(idx) = self
+                    .order
+                    .lobbies
+                    .iter()
+                    .position(|id| self.lobbies.get(id).is_none_or(|l| !l.connected))
+                else {
+                    break;
+                };
+                if let Some(oldest) = self.order.lobbies.remove(idx) {
+                    self.lobbies.remove(&oldest);
+                }
+            }
+            if self.lobbies.len() >= MAX_LOBBIES && !lobby.connected {
+                return;
+            }
+            self.order.lobbies.push_back(lobby_id);
+        }
+        self.lobbies.insert(lobby_id, lobby);
     }
 
     pub(crate) fn push_pending_join(&mut self, lan_id: String, join: PendingJoin) {
@@ -267,5 +279,63 @@ impl State {
             MAX_VOICE_USERS,
             false,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn make_lobby(id: DiscordLobbyId, connected: bool) -> LocalLobby {
+        LocalLobby {
+            id,
+            lan_id: id.to_string(),
+            r#type: 1,
+            owner_id: 1,
+            secret: String::new(),
+            capacity: 4,
+            locked: false,
+            metadata: BTreeMap::new(),
+            members: Vec::new(),
+            member_names: HashMap::new(),
+            member_metadata: HashMap::new(),
+            connected,
+        }
+    }
+
+    #[test]
+    fn insert_lobby_skips_connected_entries_on_eviction() {
+        let mut st = State::new(3, 1);
+        st.insert_lobby(1, make_lobby(1, true));
+        st.insert_lobby(2, make_lobby(2, false));
+        for id in 3..=(MAX_LOBBIES as DiscordLobbyId) {
+            st.insert_lobby(id, make_lobby(id, false));
+        }
+        assert_eq!(st.lobbies.len(), MAX_LOBBIES);
+
+        let overflow = MAX_LOBBIES as DiscordLobbyId + 1;
+        st.insert_lobby(overflow, make_lobby(overflow, false));
+        assert_eq!(st.lobbies.len(), MAX_LOBBIES);
+        assert!(
+            st.lobbies.contains_key(&1),
+            "connected lobby must not be evicted"
+        );
+        assert!(
+            !st.lobbies.contains_key(&2),
+            "oldest disconnected lobby should be evicted"
+        );
+    }
+
+    #[test]
+    fn insert_lobby_drops_search_entry_when_all_slots_connected() {
+        let mut st = State::new(3, 1);
+        for id in 1..=(MAX_LOBBIES as DiscordLobbyId) {
+            st.insert_lobby(id, make_lobby(id, true));
+        }
+        let overflow = MAX_LOBBIES as DiscordLobbyId + 1;
+        st.insert_lobby(overflow, make_lobby(overflow, false));
+        assert_eq!(st.lobbies.len(), MAX_LOBBIES);
+        assert!(!st.lobbies.contains_key(&overflow));
     }
 }
