@@ -319,7 +319,7 @@ pub fn create_session_with_host(
     let lan_ip = super::super::reachable_lan_ip(Ipv4Addr::LOCALHOST);
     let sanitized_url = super::super::sanitize_host_url(&host_url, lan_ip);
 
-    let rec = SessionRecord {
+    let mut rec = SessionRecord {
         session_id,
         session_uuid,
         type_id,
@@ -334,7 +334,17 @@ pub fn create_session_with_host(
 
     if let Some(lan) = crate::net::lan_if_started() {
         let lobby = lobby_from_session(&rec, lan.me());
-        let _ = lan.create_lobby(lobby);
+        match lan.create_lobby(lobby) {
+            Ok(created) => {
+                rec.lobby_id = Some(created.id);
+            }
+            Err(e) => {
+                crate::log!(
+                    "ubisoft quazal: create_session lan.create_lobby failed for {session_id}: {e:?}"
+                );
+                rec.lobby_id = None;
+            }
+        }
     }
 
     store().lock().upsert_session(rec.clone());
@@ -410,8 +420,14 @@ pub fn join_session(session_id: u32, pid: u32) -> Option<SessionRecord> {
             .unwrap_or_else(|| pid_from_peer(l.owner))
             == session_id
     })?;
-    if target.owner != lan.me() {
-        let _ = lan.join(&target);
+    if target.owner != lan.me()
+        && let Err(e) = lan.join(&target)
+    {
+        crate::log!(
+            "ubisoft quazal: join_session lan.join failed for {} (session {session_id}): {e:?}",
+            target.id
+        );
+        return None;
     }
     let mut rec = session_from_lobby(&target);
     if !rec.participants.contains(&pid) && (rec.participants.len() as u32) < rec.max_players {
