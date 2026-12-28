@@ -311,15 +311,6 @@ fn persist_doc_rev_locked(
     Ok(())
 }
 
-fn persist_doc_rev(player_ulid: &str, rev: u64, doc: &str) -> Result<(), u16> {
-    let mut revs = lock_ordered(
-        persist_lock(),
-        LockLevel::SdkState,
-        "lootlocker.storage.persist",
-    );
-    persist_doc_rev_locked(&mut revs, player_ulid, rev, doc)
-}
-
 fn serialize_store(st: &StoreState) -> String {
     let kv_arr: Vec<Json> = st
         .kv
@@ -615,33 +606,35 @@ fn file_entry_json(f: &PlayerFileEntry) -> Json {
     ])
 }
 
-fn persist_file_change(
+enum FileBlobOp<'a> {
+    Write {
+        bytes: &'a [u8],
+        prev_b64: Option<&'a str>,
+    },
+    Delete,
+}
+
+fn persist_file_change_locked(
+    revs: &mut HashMap<String, u64>,
     player_ulid: &str,
     rev: u64,
     doc: &str,
     file_id: u64,
-    write_blob: Option<&[u8]>,
-    prev_b64: Option<&str>,
-    delete_blob: bool,
+    blob_op: FileBlobOp<'_>,
 ) -> Result<(), u16> {
     let Some(dir) = config::store_dir() else {
         return Ok(());
     };
-    let mut revs = lock_ordered(
-        persist_lock(),
-        LockLevel::SdkState,
-        "lootlocker.storage.persist",
-    );
     if revs.get(player_ulid).copied().unwrap_or(0) >= rev {
         return Ok(());
     }
-    if let Some(bytes) = write_blob
+    if let FileBlobOp::Write { bytes, .. } = blob_op
         && write_file_blob(&dir, player_ulid, file_id, bytes).is_err()
     {
         return Err(500);
     }
     if let Err(code) = persist_doc(&dir, player_ulid, doc) {
-        if write_blob.is_some() {
+        if let FileBlobOp::Write { prev_b64, .. } = blob_op {
             if let Some(old_bytes) = prev_b64.and_then(crate::util::encoding::base64_decode) {
                 let _ = write_file_blob(&dir, player_ulid, file_id, &old_bytes);
             } else if prev_b64.is_none() {
@@ -650,7 +643,7 @@ fn persist_file_change(
         }
         return Err(code);
     }
-    if delete_blob {
+    if matches!(blob_op, FileBlobOp::Delete) {
         remove_file_blob(&dir, player_ulid, file_id);
     }
     revs.insert(player_ulid.to_string(), rev);
@@ -664,11 +657,11 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
         .or_else(|| clean_path.strip_prefix("/game/player/files"))
         .unwrap_or("");
     let me = local_identity();
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-    ensure_loaded(&mut st, &me.player_ulid);
 
     match (method, tail) {
         ("GET", "" | "/") => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+            ensure_loaded(&mut st, &me.player_ulid);
             let items: Vec<Json> = st.files.values().map(file_entry_json).collect();
             (
                 200,
@@ -679,6 +672,8 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             let Ok(id) = rest.trim_start_matches('/').parse::<u64>() else {
                 return (400, error_json("invalid file id"));
             };
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+            ensure_loaded(&mut st, &me.player_ulid);
             match st.files.get(&id) {
                 Some(f) => (200, file_entry_json(f).to_string()),
                 None => (404, error_json("file not found")),
@@ -688,53 +683,60 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             if body_bytes.len() > MAX_FILE_BYTES {
                 return (413, error_json("file exceeds maximum size"));
             }
-            if st.files.len() >= MAX_FILES {
-                return (400, error_json("file limit reached"));
-            }
-            let id = st.next_file_id;
-            st.next_file_id = st.next_file_id.saturating_add(1);
-            let body_str = std::str::from_utf8(body_bytes).unwrap_or("");
-            let parsed = Json::parse(body_str);
-            let name = parsed
-                .as_ref()
-                .and_then(|j| j.get_str("name"))
-                .map(clamp_key)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("file_{id}.bin"));
-            let purpose = parsed
-                .as_ref()
-                .and_then(|j| j.get_str("purpose"))
-                .map(clamp_key)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "save_game".to_string());
-            let public = parsed
-                .as_ref()
-                .and_then(|j| j.get_bool("public"))
-                .unwrap_or(false);
-            let entry = PlayerFileEntry {
-                id,
-                name,
-                purpose,
-                public,
-                revision: 1,
-                revision_id: format!("rev-{id}-1"),
-                size: body_bytes.len(),
-                content_b64: base64(body_bytes),
+            let mut revs = persist_lock().lock();
+            let (id, rev, doc, out) = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                ensure_loaded(&mut st, &me.player_ulid);
+                if st.files.len() >= MAX_FILES {
+                    return (400, error_json("file limit reached"));
+                }
+                let id = st.next_file_id;
+                st.next_file_id = st.next_file_id.saturating_add(1);
+                let body_str = std::str::from_utf8(body_bytes).unwrap_or("");
+                let parsed = Json::parse(body_str);
+                let name = parsed
+                    .as_ref()
+                    .and_then(|j| j.get_str("name"))
+                    .map(clamp_key)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("file_{id}.bin"));
+                let purpose = parsed
+                    .as_ref()
+                    .and_then(|j| j.get_str("purpose"))
+                    .map(clamp_key)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "save_game".to_string());
+                let public = parsed
+                    .as_ref()
+                    .and_then(|j| j.get_bool("public"))
+                    .unwrap_or(false);
+                let entry = PlayerFileEntry {
+                    id,
+                    name,
+                    purpose,
+                    public,
+                    revision: 1,
+                    revision_id: format!("rev-{id}-1"),
+                    size: body_bytes.len(),
+                    content_b64: base64(body_bytes),
+                };
+                let out = file_entry_json(&entry).to_string();
+                st.files.insert(id, entry);
+                st.rev = st.rev.saturating_add(1);
+                let rev = st.rev;
+                let doc = serialize_store(&st);
+                (id, rev, doc, out)
             };
-            let out = file_entry_json(&entry).to_string();
-            st.files.insert(id, entry);
-            st.rev = st.rev.saturating_add(1);
-            let rev = st.rev;
-            let doc = serialize_store(&st);
-            drop(st);
-            if let Err(code) = persist_file_change(
+            if let Err(code) = persist_file_change_locked(
+                &mut revs,
                 &me.player_ulid,
                 rev,
                 &doc,
                 id,
-                Some(body_bytes),
-                None,
-                false,
+                FileBlobOp::Write {
+                    bytes: body_bytes,
+                    prev_b64: None,
+                },
             ) {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
@@ -756,30 +758,37 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             let Ok(id) = rest.trim_start_matches('/').parse::<u64>() else {
                 return (400, error_json("invalid file id"));
             };
-            let prev = st.files.get(&id).cloned();
-            let out = {
-                let Some(existing) = st.files.get_mut(&id) else {
-                    return (404, error_json("file not found"));
+            let mut revs = persist_lock().lock();
+            let (prev, rev, doc, out) = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                ensure_loaded(&mut st, &me.player_ulid);
+                let prev = st.files.get(&id).cloned();
+                let out = {
+                    let Some(existing) = st.files.get_mut(&id) else {
+                        return (404, error_json("file not found"));
+                    };
+                    existing.size = body_bytes.len();
+                    existing.content_b64 = base64(body_bytes);
+                    existing.revision = existing.revision.saturating_add(1);
+                    existing.revision_id = format!("rev-{id}-{}", existing.revision);
+                    file_entry_json(existing).to_string()
                 };
-                existing.size = body_bytes.len();
-                existing.content_b64 = base64(body_bytes);
-                existing.revision = existing.revision.saturating_add(1);
-                existing.revision_id = format!("rev-{id}-{}", existing.revision);
-                file_entry_json(existing).to_string()
+                st.rev = st.rev.saturating_add(1);
+                let rev = st.rev;
+                let doc = serialize_store(&st);
+                (prev, rev, doc, out)
             };
-            st.rev = st.rev.saturating_add(1);
-            let rev = st.rev;
-            let doc = serialize_store(&st);
-            drop(st);
             let prev_b64 = prev.as_ref().map(|p| p.content_b64.as_str());
-            if let Err(code) = persist_file_change(
+            if let Err(code) = persist_file_change_locked(
+                &mut revs,
                 &me.player_ulid,
                 rev,
                 &doc,
                 id,
-                Some(body_bytes),
-                prev_b64,
-                false,
+                FileBlobOp::Write {
+                    bytes: body_bytes,
+                    prev_b64,
+                },
             ) {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 if st.rev == rev
@@ -801,20 +810,32 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             let Ok(id) = rest.trim_start_matches('/').parse::<u64>() else {
                 return (400, error_json("invalid file id"));
             };
-            if let Some(old) = st.files.remove(&id) {
-                st.rev = st.rev.saturating_add(1);
-                let rev = st.rev;
-                let doc = serialize_store(&st);
-                drop(st);
-                if let Err(code) =
-                    persist_file_change(&me.player_ulid, rev, &doc, id, None, None, true)
-                {
-                    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                    if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
-                        st.files.insert(id, old);
-                    }
-                    return (code, error_json("failed to persist player files"));
+            let mut revs = persist_lock().lock();
+            let pending = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                ensure_loaded(&mut st, &me.player_ulid);
+                st.files.remove(&id).map(|old| {
+                    st.rev = st.rev.saturating_add(1);
+                    let rev = st.rev;
+                    let doc = serialize_store(&st);
+                    (old, rev, doc)
+                })
+            };
+            if let Some((old, rev, doc)) = pending
+                && let Err(code) = persist_file_change_locked(
+                    &mut revs,
+                    &me.player_ulid,
+                    rev,
+                    &doc,
+                    id,
+                    FileBlobOp::Delete,
+                )
+            {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
+                    st.files.insert(id, old);
                 }
+                return (code, error_json("failed to persist player files"));
             }
             (204, String::new())
         }

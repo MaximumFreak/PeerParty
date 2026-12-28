@@ -370,6 +370,10 @@ fn create_or_join(id: &str, body: &Json) -> Reply {
 
 // ---- changes ----
 
+fn forbidden(msg: &str) -> Reply {
+    err(403, FORBIDDEN, "Forbidden", msg)
+}
+
 fn update(id: &str, body: &Json) -> Reply {
     let Some(lan) = net::lan() else {
         return not_found();
@@ -378,12 +382,7 @@ fn update(id: &str, body: &Json) -> Reply {
         return not_found();
     };
     if !lan.is_owner(id) {
-        return err(
-            403,
-            FORBIDDEN,
-            "Forbidden",
-            "only the host changes the lobby",
-        );
+        return forbidden("only the host changes the lobby");
     }
     let mut m = meta(&l);
     if let Some(n) = body.get("name").as_str().filter(|n| !n.trim().is_empty()) {
@@ -465,6 +464,9 @@ fn update(id: &str, body: &Json) -> Reply {
     if lan.update(id, Some(&l), &[], &[]).is_err() {
         return not_found();
     }
+    if !lan.is_owner(id) {
+        return forbidden("only the host changes the lobby");
+    }
     if let Some((host, peer)) = new_host {
         if lan.promote(id, peer).is_err() {
             return err(
@@ -490,12 +492,7 @@ fn update_player(id: &str, player: &str, body: &Json) -> Reply {
         return not_found();
     };
     if !player.eq_ignore_ascii_case(&player_id(lan.me())) {
-        return err(
-            403,
-            FORBIDDEN,
-            "Forbidden",
-            "players change only their own data",
-        );
+        return forbidden("players change only their own data");
     }
     let Some(me) = l.member(lan.me()) else {
         return not_found();
@@ -558,12 +555,7 @@ fn remove_player(id: &str, player: &str) -> Reply {
         return (204, String::new());
     }
     if !lan.is_owner(id) {
-        return err(
-            403,
-            FORBIDDEN,
-            "Forbidden",
-            "only the host removes other players",
-        );
+        return forbidden("only the host removes other players");
     }
     match peer_of(player).map(|p| lan.kick(id, p)) {
         Some(Ok(())) => {
@@ -588,12 +580,7 @@ fn delete(id: &str) -> Reply {
         return not_found();
     }
     if !lan.is_owner(id) {
-        return err(
-            403,
-            FORBIDDEN,
-            "Forbidden",
-            "only the host deletes the lobby",
-        );
+        return forbidden("only the host deletes the lobby");
     }
     forget(id);
     let _ = lan.destroy(id);
