@@ -643,12 +643,16 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
             ..
         } => return handle_new_connection(&mut st, src, player_index, match_id, key),
         ClientPacket::ReadyToStartMatch { ready } => {
-            let Some(mid) = st.addr_to_match.get(&src).cloned() else {
-                return out;
-            };
             let now = Instant::now();
             let mut touched = false;
-            if let Some(m) = st.matches.get_mut(&mid) {
+            let RollbackState {
+                matches,
+                addr_to_match,
+                ..
+            } = &mut *st;
+            if let Some(mid) = addr_to_match.get(&src)
+                && let Some(m) = matches.get_mut(mid.as_str())
+            {
                 m.last_activity = now;
                 touched = true;
                 if let Some(p) = m.players.iter_mut().find(|p| p.addr == src) {
@@ -658,14 +662,19 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                 if all_ready && !m.started {
                     m.started = true;
                     let num_players = (m.players.len() as u8).clamp(1, MAX_SLOTS as u8);
-                    let addrs: Vec<SocketAddr> = m.players.iter().map(|p| p.addr).collect();
+                    let len = m.players.len();
                     let cfg_seq = m.next_seq();
                     let cfg_pkt = encode_players_config(cfg_seq, num_players);
                     let start_seq = m.next_seq();
                     let start_pkt = encode_start_game(start_seq);
-                    for dst in addrs {
-                        out.push((dst, cfg_pkt.clone()));
-                        out.push((dst, start_pkt.clone()));
+                    for (i, p) in m.players.iter().enumerate() {
+                        if i + 1 == len {
+                            out.push((p.addr, cfg_pkt));
+                            out.push((p.addr, start_pkt));
+                            break;
+                        }
+                        out.push((p.addr, cfg_pkt.clone()));
+                        out.push((p.addr, start_pkt.clone()));
                     }
                 }
             }
@@ -678,12 +687,16 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
             inputs,
             ..
         } => {
-            let Some(mid) = st.addr_to_match.get(&src).cloned() else {
-                return out;
-            };
             let now = Instant::now();
             let mut touched = false;
-            if let Some(m) = st.matches.get_mut(&mid) {
+            let RollbackState {
+                matches,
+                addr_to_match,
+                ..
+            } = &mut *st;
+            if let Some(mid) = addr_to_match.get(&src)
+                && let Some(m) = matches.get_mut(mid.as_str())
+            {
                 m.last_activity = now;
                 touched = true;
                 let mut ack_frame = start_frame;
@@ -697,9 +710,7 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                         ack_frame = f;
                     }
                     while p.frames.len() > MAX_INPUT_HISTORY {
-                        if let Some(first_key) = p.frames.keys().next().copied() {
-                            p.frames.remove(&first_key);
-                        } else {
+                        if p.frames.pop_first().is_none() {
                             break;
                         }
                     }
@@ -716,11 +727,12 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                 let mp = (m.players.len() as u8)
                     .max(max_idx_count)
                     .clamp(1, MAX_SLOTS as u8);
-                let mut start_frames = vec![0u32; usize::from(mp)];
-                let mut slots: Vec<Vec<u32>> = vec![Vec::new(); usize::from(mp)];
+                let mp_usize = usize::from(mp);
+                let mut start_frames = [0u32; MAX_SLOTS];
+                let mut slots: [Vec<u32>; MAX_SLOTS] = [const { Vec::new() }; MAX_SLOTS];
                 for p in &m.players {
                     let slot = usize::from(p.player_index);
-                    if slot < usize::from(mp) {
+                    if slot < mp_usize {
                         let tail_start = p
                             .frames
                             .keys()
@@ -741,11 +753,21 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                         start_frames[slot] = first_f.unwrap_or(0);
                     }
                 }
-                let addrs: Vec<SocketAddr> = m.players.iter().map(|p| p.addr).collect();
+                let len = m.players.len();
                 let bcast_seq = m.next_seq();
-                let bcast = encode_player_input(bcast_seq, mp, &start_frames, &slots, ack_frame);
-                for dst in addrs {
-                    out.push((dst, bcast.clone()));
+                let bcast = encode_player_input(
+                    bcast_seq,
+                    mp,
+                    &start_frames[..mp_usize],
+                    &slots[..mp_usize],
+                    ack_frame,
+                );
+                for (i, p) in m.players.iter().enumerate() {
+                    if i + 1 == len {
+                        out.push((p.addr, bcast));
+                        break;
+                    }
+                    out.push((p.addr, bcast.clone()));
                 }
             }
             if touched {
@@ -753,12 +775,16 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
             }
         }
         ClientPacket::QualityData { .. } => {
-            let Some(mid) = st.addr_to_match.get(&src).cloned() else {
-                return out;
-            };
             let now = Instant::now();
             let mut touched = false;
-            if let Some(m) = st.matches.get_mut(&mid) {
+            let RollbackState {
+                matches,
+                addr_to_match,
+                ..
+            } = &mut *st;
+            if let Some(mid) = addr_to_match.get(&src)
+                && let Some(m) = matches.get_mut(mid.as_str())
+            {
                 m.last_activity = now;
                 touched = true;
                 let num_players = (m.players.len() as u8).clamp(1, MAX_SLOTS as u8);
@@ -770,12 +796,16 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
             }
         }
         ClientPacket::MatchResult { .. } => {
-            let Some(mid) = st.addr_to_match.get(&src).cloned() else {
-                return out;
-            };
             let now = Instant::now();
             let mut touched = false;
-            if let Some(m) = st.matches.get_mut(&mid) {
+            let RollbackState {
+                matches,
+                addr_to_match,
+                ..
+            } = &mut *st;
+            if let Some(mid) = addr_to_match.get(&src)
+                && let Some(m) = matches.get_mut(mid.as_str())
+            {
                 m.last_activity = now;
                 touched = true;
                 let seq = m.next_seq();
@@ -791,11 +821,15 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                 && let Some(pos) = m.players.iter().position(|p| p.addr == src)
             {
                 let leaving = m.players.remove(pos);
-                let addrs: Vec<SocketAddr> = m.players.iter().map(|p| p.addr).collect();
+                let len = m.players.len();
                 let seq = m.next_seq();
                 let pkt = encode_player_disconnected(seq, leaving.player_index, leaving.last_frame);
-                for dst in addrs {
-                    out.push((dst, pkt.clone()));
+                for (i, p) in m.players.iter().enumerate() {
+                    if i + 1 == len {
+                        out.push((p.addr, pkt));
+                        break;
+                    }
+                    out.push((p.addr, pkt.clone()));
                 }
                 if m.players.is_empty() {
                     st.matches.remove(&mid);
