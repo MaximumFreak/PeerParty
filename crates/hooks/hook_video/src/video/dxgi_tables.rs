@@ -273,6 +273,76 @@ pub(super) fn register_swap_destruction_notifier(swap_ref: &ComPtr<IDXGISwapChai
     }
 }
 
+/// RAII guard that restores resources taken out of `states` during `on_present` and
+/// decrements `State::in_present` even if drawing or capture panics.
+pub(super) struct PresentRestoreGuard<'a> {
+    state: &'a DxgiState,
+    swap: usize,
+    epoch: u64,
+    resize_gen: u64,
+    pub(super) drawer: Option<super::Drawer>,
+    pub(super) cap11: super::D3d11Capture,
+    pub(super) cap12: super::D3d12Frames,
+}
+
+impl<'a> PresentRestoreGuard<'a> {
+    pub(super) fn new(
+        state: &'a DxgiState,
+        swap: usize,
+        epoch: u64,
+        resize_gen: u64,
+        drawer: Option<super::Drawer>,
+        cap11: super::D3d11Capture,
+        cap12: super::D3d12Frames,
+    ) -> Self {
+        Self {
+            state,
+            swap,
+            epoch,
+            resize_gen,
+            drawer,
+            cap11,
+            cap12,
+        }
+    }
+}
+
+impl Drop for PresentRestoreGuard<'_> {
+    fn drop(&mut self) {
+        restore_present_state(
+            self.state,
+            self.swap,
+            self.epoch,
+            self.resize_gen,
+            self.drawer.take(),
+            std::mem::take(&mut self.cap11),
+            std::mem::take(&mut self.cap12),
+        );
+    }
+}
+
+/// Waits briefly for any in-flight `on_present` call on `swap` to return its resources
+/// (and drop any borrowed back-buffer refs), bumps `resize_gen`, and releases D3D12
+/// back-buffer references before DXGI runs `ResizeBuffers` / `ResizeBuffers1`.
+pub(super) fn prepare_resize(state: &DxgiState, swap: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    loop {
+        let mut st = lock_ordered(&state.states, LockLevel::Video, "video.dxgi.states");
+        let Some(s) = st.peek_mut(swap) else {
+            return;
+        };
+        if s.in_present == 0 || std::time::Instant::now() >= deadline {
+            s.resize_gen = s.resize_gen.wrapping_add(1);
+            if let Some(super::Drawer::D3d12(r)) = &mut s.drawer {
+                r.release_buffers();
+            }
+            return;
+        }
+        drop(st);
+        std::thread::yield_now();
+    }
+}
+
 /// Restores resources taken out of `states` during `on_present`, dropping any stale or
 /// evicted resources (and clearing their capture surface generations) outside the lock.
 pub(super) fn restore_present_state(
@@ -289,6 +359,7 @@ pub(super) fn restore_present_state(
         if let Some(s) = st.peek_mut(swap)
             && s.epoch == epoch
         {
+            s.in_present = s.in_present.saturating_sub(1);
             let sd = if s.drawer.is_none() && s.resize_gen == resize_gen {
                 s.drawer = my_drawer.take();
                 None
