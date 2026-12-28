@@ -406,7 +406,7 @@ impl Server {
         c.last_recv_ms = now;
         match kind {
             packet::NOTIFY_DATA | packet::NOTIFY_RELIABLE => {
-                self.notify(actor, data, now, master, &mut out)
+                self.notify(actor, data, now, master, &mut out);
             }
             packet::NOTIFY_ACKS => {
                 if let Some(h) = Notify::read(data) {

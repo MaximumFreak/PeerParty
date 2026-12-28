@@ -386,7 +386,7 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn arcade_reading(this: usize, out: *mut u8) -> i32 {
         // SAFETY: `o` is a non-null writable `ArcadeStickReading` buffer of at least 12 bytes.
         at_rest(&STATE.detours.arcade, this, out, false, |o| unsafe {
-            std::ptr::write_bytes(o.add(8), 0, 4)
+            std::ptr::write_bytes(o.add(8), 0, 4);
         })
     }
 }
@@ -397,7 +397,7 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn flight_reading(this: usize, out: *mut u8) -> i32 {
         // SAFETY: `o` is a non-null writable `FlightStickReading` buffer of at least 48 bytes.
         at_rest(&STATE.detours.flight, this, out, false, |o| unsafe {
-            std::ptr::write_bytes(o.add(8), 0, 40)
+            std::ptr::write_bytes(o.add(8), 0, 40);
         })
     }
 }

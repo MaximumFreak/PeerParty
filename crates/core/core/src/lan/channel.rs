@@ -52,7 +52,7 @@ impl<'a, T: Copy + 'a> Borrow<dyn StrKey<T> + 'a> for (T, Arc<str>) {
 // Hashes as `(T, String)` does: a `String` hashes as its `str`.
 impl<T: Hash> Hash for dyn StrKey<T> + '_ {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        self.parts().hash(h)
+        self.parts().hash(h);
     }
 }
 

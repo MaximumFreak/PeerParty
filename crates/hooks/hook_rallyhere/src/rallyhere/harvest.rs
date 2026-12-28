@@ -239,7 +239,7 @@ fn observe(official: bool, dir: Option<&Path>, method: &str, path: &str, answer:
             ),
             Ok(false) => {}
             Err(e) => crate::log::throttled_key(("rallyhere harvest write", r.name()), 1, |_| {
-                log!("rallyhere: harvested {} not written: {e}", r.name())
+                log!("rallyhere: harvested {} not written: {e}", r.name());
             }),
         },
         Err((r, why)) => crate::log::throttled_key(("rallyhere harvest drop", r.name()), 2, |n| {
@@ -462,7 +462,7 @@ fn instance(inst: &Json) -> Result<Json, HarvestError> {
             match (key, join.get(key)) {
                 ("custom_data", Json::Obj(m)) => d.join.push((key.to_string(), blank_map(m)?)),
                 (_, Json::Str(_)) if key != "custom_data" => {
-                    d.join.push((key.to_string(), Json::str("")))
+                    d.join.push((key.to_string(), Json::str("")));
                 }
                 _ => {}
             }

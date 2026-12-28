@@ -291,7 +291,7 @@ crate::sys::ffi::ffi_fn! {
                     super::rtc::lobby_voice_for(&l.id, rtc_options);
                 }
                 trace("EOS_Lobby_CreateLobby", || format!("v={v} id={} bucket={} max={}", l.id, l.bucket, l.max_members));
-                complete(cb, cd, SUCCESS, &l.id)
+                complete(cb, cd, SUCCESS, &l.id);
             }
             Err(e) => complete(cb, cd, lobby_error(e), ""),
         }

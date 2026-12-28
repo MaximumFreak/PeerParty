@@ -464,9 +464,9 @@ impl Translate {
             (EV_KEY, code @ (BTN_TL2 | BTN_TR2)) => {
                 let v = if e.value != 0 { 1.0 } else { 0.0 };
                 if code == BTN_TL2 {
-                    self.lt = v
+                    self.lt = v;
                 } else {
-                    self.rt = v
+                    self.rt = v;
                 }
                 None
             }
@@ -474,9 +474,9 @@ impl Translate {
                 if let Some(b) = button_for(code, self.xbox_labels) {
                     // 1 down, 2 autorepeat (still down), 0 up.
                     if e.value != 0 {
-                        self.buttons |= b
+                        self.buttons |= b;
                     } else {
-                        self.buttons &= !b
+                        self.buttons &= !b;
                     }
                 }
                 None

@@ -218,7 +218,7 @@ impl LinuxWindow {
                         out_owned.as_deref(),
                         &title_owned,
                         &tx,
-                    )
+                    );
                 })
             {
                 if rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false) {

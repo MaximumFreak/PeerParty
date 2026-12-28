@@ -251,8 +251,8 @@ pub(super) fn replay_device_callbacks(own_id: usize) {
                         0,
                         old_status & !DEVICE_CONNECTED,
                         old_status,
-                    )
-                };
+                    );
+                }
             }
             release(old_dev);
         }
@@ -281,8 +281,8 @@ pub(super) fn replay_device_callbacks(own_id: usize) {
                         ts,
                         status,
                         status & !DEVICE_CONNECTED,
-                    )
-                };
+                    );
+                }
             }
         }
     }

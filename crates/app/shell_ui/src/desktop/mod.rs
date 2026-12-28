@@ -191,7 +191,7 @@ impl DesktopState {
                 self.save_settings();
             }
             Some((place, _)) if place == now => {
-                ctx.request_repaint_after(Duration::from_millis(200))
+                ctx.request_repaint_after(Duration::from_millis(200));
             }
             _ => {
                 self.window.settling = Some((now, Instant::now()));

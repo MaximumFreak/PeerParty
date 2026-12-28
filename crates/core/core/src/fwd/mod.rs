@@ -482,7 +482,7 @@ impl Forwarder {
     pub fn event(&self, ev: &Event) {
         match ev {
             Event::ChanRequest { peer, socket } if socket.starts_with(PREFIX) => {
-                self.request(*peer, socket)
+                self.request(*peer, socket);
             }
             Event::ChanOpen { peer, socket } => {
                 if let Some(t) = self.find_tcp(*peer, socket) {

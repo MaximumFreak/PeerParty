@@ -655,7 +655,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
 
 fn trace(name: &str, detail: impl FnOnce() -> String) {
     crate::log::throttled(name, 4, |n| {
-        log!("party-lan call {name} n={n} {}", detail())
+        log!("party-lan call {name} n={n} {}", detail());
     });
 }
 
@@ -775,7 +775,7 @@ impl State {
         fix: impl FnOnce(&mut T, usize, usize, usize),
     ) {
         self.push_full(c, bytes, ptrs, text.into_iter().collect(), |c, b, p, t| {
-            fix(c, b, p, t.first().copied().unwrap_or(0))
+            fix(c, b, p, t.first().copied().unwrap_or(0));
         });
     }
 

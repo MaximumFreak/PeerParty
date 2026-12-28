@@ -215,8 +215,8 @@ impl Layered {
                         canvas.px.as_ptr().add(at),
                         self.bits.add(at),
                         x1 - x0,
-                    )
-                };
+                    );
+                }
             }
         }
         // Windows takes one rectangle: the one around them all.

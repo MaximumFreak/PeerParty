@@ -81,7 +81,7 @@ impl RealPrivacyState {
                 crate::log_throttled!(1, |_| {
                     log!(
                         "xboxlive: the real privacy service didn't answer ({why}): the LAN's answers stand alone for now (real block lists and account limits unknown)"
-                    )
+                    );
                 });
                 None
             }
@@ -198,9 +198,9 @@ fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: 
                 .filter_map(|u| xuid_of(u.get("xuid")))
                 .collect();
             if *list == "avoid" {
-                l.blocked = set
+                l.blocked = set;
             } else {
-                l.muted = set
+                l.muted = set;
             }
         }
         ["users", _, "permission", "validate"] if method.eq_ignore_ascii_case("GET") => {

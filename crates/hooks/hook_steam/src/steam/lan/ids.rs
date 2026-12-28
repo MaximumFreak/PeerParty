@@ -243,7 +243,7 @@ pub(super) fn ids_in_with(from: PeerId, data: &mut [u8], accounts: bool) {
         crate::log_throttled!(3, |k| {
             log!(
                 "steam-lan SteamID clash: swapped {ids} SteamID(s) and {accounts} account ID(s) in what a LAN player sent (n={k})"
-            )
+            );
         });
     }
 }

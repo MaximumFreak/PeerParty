@@ -243,11 +243,11 @@ vmethod! {
             let name = name_of(file).unwrap_or_default();
             if !ok {
                 crate::log_throttled!(6, |n| {
-                    log!("steam-remote: player 1 FileWrite({name}, {len} bytes) failed (n={n})")
+                    log!("steam-remote: player 1 FileWrite({name}, {len} bytes) failed (n={n})");
                 });
             } else {
                 crate::log_throttled!(6, |_| {
-                    log!("steam-remote: player 1 FileWrite({name}, {len} bytes) ok")
+                    log!("steam-remote: player 1 FileWrite({name}, {len} bytes) ok");
                 });
             }
             return ok;
@@ -269,7 +269,7 @@ vmethod! {
             if got == 0 && len > 0 {
                 let name = name_of(file).unwrap_or_default();
                 crate::log_throttled!(6, |n| {
-                    log!("steam-remote: player 1 FileRead({name}, {len} bytes) returned 0 (n={n})")
+                    log!("steam-remote: player 1 FileRead({name}, {len} bytes) returned 0 (n={n})");
                 });
             }
             return got;
@@ -281,7 +281,7 @@ vmethod! {
         let Some(data) = read_file(&d, &name) else {
             if n > 0 {
                 crate::log_throttled!(6, |c| {
-                    log!("steam-remote: FileRead({name}, {n} bytes) not found (n={c})")
+                    log!("steam-remote: FileRead({name}, {n} bytes) not found (n={c})");
                 });
             }
             return 0;
@@ -303,7 +303,7 @@ vmethod! {
             if call == 0 {
                 let name = name_of(file).unwrap_or_default();
                 crate::log_throttled!(6, |n| {
-                    log!("steam-remote: player 1 FileWriteAsync({name}, {len} bytes) returned 0 (n={n})")
+                    log!("steam-remote: player 1 FileWriteAsync({name}, {len} bytes) returned 0 (n={n})");
                 });
             }
             return call;
@@ -557,7 +557,7 @@ vmethod! {
             }
         };
         crate::log::throttled_key(("steam-remote count", &n), 2, |_| {
-            log!("steam-remote: GetFileCount -> {n}")
+            log!("steam-remote: GetFileCount -> {n}");
         });
         n
     }

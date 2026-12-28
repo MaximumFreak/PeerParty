@@ -214,7 +214,7 @@ impl Pipe {
         let endpoint = IpcEndpoint::WinPipe { name: name.clone() };
         let wakeup = PipeWakeup::WinPipe(name.clone());
         Pipe::start(endpoint, wakeup, move |tx, writer, shutdown| {
-            listen(name, first, tx, writer, shutdown)
+            listen(name, first, tx, writer, shutdown);
         })
     }
 }

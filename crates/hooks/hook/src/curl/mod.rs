@@ -918,7 +918,7 @@ unsafe extern "C" fn reset<const I: usize>(h: usize) {
             // SAFETY: `hook` is the real `curl_easy_reset` function for this library copy.
             unsafe { hook.call(h) }
         }
-    })
+    });
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -950,7 +950,7 @@ unsafe extern "C" fn cleanup<const I: usize>(h: usize) {
             // SAFETY: `hook` is the real `curl_easy_cleanup` function for this library copy.
             unsafe { hook.call(h) }
         }
-    })
+    });
 }
 
 /// A call that is over: logged when traced, its answer handed to the harvest when held for it.

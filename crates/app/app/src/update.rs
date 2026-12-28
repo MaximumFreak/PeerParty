@@ -266,7 +266,7 @@ fn latest(channel: Channel) -> Result<Option<Release>, UpdateError> {
                     r.expected = Some(Expected {
                         sha256,
                         size: size.or(listed),
-                    })
+                    });
                 }
                 _ => r.why = Some(t!("update.err_sum_bad").to_string()),
             },

@@ -249,11 +249,14 @@ impl<const M: usize> DispatchSlot<M> {
 
     #[inline]
     fn set_fn_locked(&self, key: usize, idx: usize, pfn: usize) {
+        let Some(slot_fn) = self.fns.get(idx) else {
+            return;
+        };
         let s = self.seq.load(Ordering::Relaxed);
         self.seq.store(s.wrapping_add(1), Ordering::Relaxed);
         fence(Ordering::Release);
         self.key.store(key, Ordering::Relaxed);
-        self.fns[idx].store(pfn, Ordering::Relaxed);
+        slot_fn.store(pfn, Ordering::Relaxed);
         self.seq.store(s.wrapping_add(2), Ordering::Release);
     }
 
@@ -304,13 +307,17 @@ impl<const N: usize, const M: usize> FastDispatchTable<N, M> {
     /// Loads the global/loader fallback function pointer at `idx`.
     #[inline]
     pub fn get_global(&self, idx: usize) -> usize {
-        self.global[idx].load(Ordering::Acquire)
+        self.global
+            .get(idx)
+            .map_or(0, |a| a.load(Ordering::Acquire))
     }
 
     /// Stores the global/loader fallback function pointer at `idx`.
     #[inline]
     pub fn set_global(&self, idx: usize, pfn: usize) {
-        self.global[idx].store(pfn, Ordering::Release);
+        if let Some(a) = self.global.get(idx) {
+            a.store(pfn, Ordering::Release);
+        }
     }
 
     /// Records `pfn` as the global fallback at `idx`, and when `dev` is `Some(d)`, also
@@ -327,7 +334,9 @@ impl<const N: usize, const M: usize> FastDispatchTable<N, M> {
                 }
             }
             if let Some(entry) = map.get_mut(&d) {
-                entry[idx] = pfn;
+                if let Some(cell) = entry.get_mut(idx) {
+                    *cell = pfn;
+                }
                 return;
             }
             for slot in &self.slots {
@@ -338,7 +347,9 @@ impl<const N: usize, const M: usize> FastDispatchTable<N, M> {
             }
         }
         let entry = map.entry(d).or_insert([0; M]);
-        entry[idx] = pfn;
+        if let Some(cell) = entry.get_mut(idx) {
+            *cell = pfn;
+        }
         self.overflow_len.store(map.len(), Ordering::Release);
     }
 
@@ -356,7 +367,7 @@ impl<const N: usize, const M: usize> FastDispatchTable<N, M> {
                         continue;
                     }
                     let k = slot.key.load(Ordering::Relaxed);
-                    let pfn = slot.fns[idx].load(Ordering::Relaxed);
+                    let pfn = slot.fns.get(idx).map_or(0, |f| f.load(Ordering::Relaxed));
                     fence(Ordering::Acquire);
                     let s2 = slot.seq.load(Ordering::Relaxed);
                     if s1 != s2 {
@@ -381,15 +392,15 @@ impl<const N: usize, const M: usize> FastDispatchTable<N, M> {
         if d != 0 {
             for slot in &self.slots {
                 if slot.key.load(Ordering::Relaxed) == d {
-                    let pfn = slot.fns[idx].load(Ordering::Relaxed);
+                    let pfn = slot.fns.get(idx).map_or(0, |f| f.load(Ordering::Relaxed));
                     return if pfn != 0 { pfn } else { self.get_global(idx) };
                 }
             }
         }
-        if let Some(entry) = map.get(&d)
-            && entry[idx] != 0
+        if let Some(&pfn) = map.get(&d).and_then(|entry| entry.get(idx))
+            && pfn != 0
         {
-            return entry[idx];
+            return pfn;
         }
         self.get_global(idx)
     }

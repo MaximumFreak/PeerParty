@@ -819,7 +819,7 @@ impl VkCapture {
             crate::log_throttled!(1, |_| {
                 log!(
                     "video: the game presents on Vulkan queues of more than one family; frames presented on family {family} aren't copied for the session"
-                )
+                );
             });
             return false;
         }

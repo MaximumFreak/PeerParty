@@ -47,7 +47,7 @@ pub(super) fn take_packets() {
                 log!(
                     "galaxy: {P2P_HELD_PACKETS} packets / {} MiB unread; channel {channel}'s oldest dropped (n={n})",
                     P2P_HELD_BYTES >> 20
-                )
+                );
             });
         }
     }

@@ -360,7 +360,7 @@ pub fn find_memory_type_with_flags(
     required_flags: VkFlags,
 ) -> Option<u32> {
     let count = (mem_props.memory_type_count as usize).min(VK_MAX_MEMORY_TYPES);
-    for (i, mem_type) in mem_props.memory_types[..count].iter().enumerate() {
+    for (i, mem_type) in mem_props.memory_types.iter().take(count).enumerate() {
         if (type_bits & (1u32 << i)) != 0
             && (mem_type.property_flags & required_flags) == required_flags
         {
@@ -784,7 +784,7 @@ impl PresentWaitStages {
         } else if !self.heap.is_empty() {
             &self.heap
         } else {
-            &self.stack[..self.count as usize]
+            self.stack.get(..self.count as usize).unwrap_or(&self.stack)
         }
     }
 

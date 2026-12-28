@@ -119,7 +119,7 @@ pub fn parse(id: &str, text: &str, policy: bool, expand: &dyn Fn(&str) -> String
                 || k.starts_with("RA")
                 || k.starts_with("Security") =>
             {
-                r.narrowed = true
+                r.narrowed = true;
             }
             _ => {}
         }

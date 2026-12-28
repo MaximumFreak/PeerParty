@@ -745,7 +745,7 @@ fn telemetry_header_pill_colors_and_renders() {
     };
     let mut cmds = Vec::new();
     let out = ctx.run_ui(narrow_input, |ui| {
-        o.frame(ui, Nav::default(), &mut prefs, &mut cmds)
+        o.frame(ui, Nav::default(), &mut prefs, &mut cmds);
     });
     tex.apply(out.textures_delta);
     assert!(!out.shapes.is_empty());

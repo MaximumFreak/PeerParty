@@ -192,8 +192,8 @@ where
                         addr as *const u8,
                         bytes.as_mut_ptr(),
                         bytes.len(),
-                    )
-                };
+                    );
+                }
                 let _ = self.prologue.set(bytes);
             }
         }

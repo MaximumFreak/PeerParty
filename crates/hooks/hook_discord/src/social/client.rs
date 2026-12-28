@@ -407,10 +407,10 @@ pub(crate) fn handle_lan_event(
             }
         }
         Event::SearchDone { search, results } => {
-            handle_search_done(st, search, results, pending_evicted_lan)
+            handle_search_done(st, search, results, pending_evicted_lan);
         }
         Event::JoinDone { lobby, result } => {
-            handle_join_done(st, lobby, result, pending_meta_updates, pending_evicted_lan)
+            handle_join_done(st, lobby, result, pending_meta_updates, pending_evicted_lan);
         }
         Event::LobbyUpdated { lobby } => handle_lobby_updated(st, lobby, pending_evicted_lan),
         Event::MemberStatus {
@@ -419,7 +419,7 @@ pub(crate) fn handle_lan_event(
             status,
         } => handle_member_status(st, lobby, member, status, pending_evicted_lan),
         Event::MemberUpdated { lobby, member } => {
-            handle_member_updated(st, lobby, member, pending_evicted_lan)
+            handle_member_updated(st, lobby, member, pending_evicted_lan);
         }
         Event::Invite {
             from,

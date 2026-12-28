@@ -544,7 +544,7 @@ fn updates_status_section(
                     TEXT,
                 ),
                 Some(Status::Failed(why)) => {
-                    widgets::note(ui, Icon::Warning, theme::WARN, why.as_str())
+                    widgets::note(ui, Icon::Warning, theme::WARN, why.as_str());
                 }
                 _ => status_row(ui, None, t!("update.never"), TEXT2),
             }

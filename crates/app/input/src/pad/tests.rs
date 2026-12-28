@@ -400,7 +400,7 @@ unsafe extern "system" fn fake_two(pad: u32, s: *mut [u8; STATE_LEN]) -> u32 {
             // SAFETY: Caller passes a valid writable `STATE_LEN`-byte buffer for XInputGetState.
             unsafe {
                 (&mut *s)[4..6]
-                    .copy_from_slice(&FAKE_SLOT0_BUTTONS.load(Ordering::Relaxed).to_le_bytes())
+                    .copy_from_slice(&FAKE_SLOT0_BUTTONS.load(Ordering::Relaxed).to_le_bytes());
             };
             0
         }

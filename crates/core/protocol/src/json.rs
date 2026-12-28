@@ -407,13 +407,17 @@ struct Parser<'a> {
 
 impl Parser<'_> {
     fn ws(&mut self) {
-        while self.i < self.s.len() && self.s[self.i].is_ascii_whitespace() {
+        while self.s.get(self.i).is_some_and(u8::is_ascii_whitespace) {
             self.i += 1;
         }
     }
 
     fn eat(&mut self, lit: &str) -> bool {
-        if self.s[self.i..].starts_with(lit.as_bytes()) {
+        if self
+            .s
+            .get(self.i..)
+            .is_some_and(|rest| rest.starts_with(lit.as_bytes()))
+        {
             self.i += lit.len();
             true
         } else {
@@ -484,15 +488,14 @@ impl Parser<'_> {
                     // Scan contiguous unescaped bytes up to `"`, `\`, or a control byte (< 0x20).
                     // Because all three are ASCII (< 0x80), they cannot appear inside a multi-byte
                     // UTF-8 sequence, so each run can be validated and copied in one pass.
-                    while self.i < self.s.len() {
-                        let b = self.s[self.i];
+                    while let Some(&b) = self.s.get(self.i) {
                         if b == b'"' || b == b'\\' || b < 0x20 {
                             break;
                         }
                         self.i += 1;
                     }
                     let b = *self.s.get(self.i)?;
-                    let run = std::str::from_utf8(&self.s[start..self.i]).ok()?;
+                    let run = std::str::from_utf8(self.s.get(start..self.i)?).ok()?;
                     match b {
                         b'"' => {
                             self.i += 1;
@@ -548,15 +551,14 @@ impl Parser<'_> {
             b'n' => self.eat("null").then_some(Json::Null),
             _ => {
                 let start = self.i;
-                while self.i < self.s.len()
-                    && matches!(
-                        self.s[self.i],
-                        b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
-                    )
+                while self
+                    .s
+                    .get(self.i)
+                    .is_some_and(|b| matches!(b, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'))
                 {
                     self.i += 1;
                 }
-                let text = std::str::from_utf8(&self.s[start..self.i]).ok()?;
+                let text = std::str::from_utf8(self.s.get(start..self.i)?).ok()?;
                 number(text)
             }
         }

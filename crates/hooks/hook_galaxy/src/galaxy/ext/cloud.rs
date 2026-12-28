@@ -125,7 +125,7 @@ fn get_succeeded(container: &str, name: &str, size: u32, listener: usize) {
                 n.as_ptr(),
                 size,
                 0
-            )
+            );
         } else {
             virt!(
                 l,
@@ -136,7 +136,7 @@ fn get_succeeded(container: &str, name: &str, size: u32, listener: usize) {
                 size,
                 0,
                 id.as_ptr()
-            )
+            );
         }
     });
 }
@@ -151,7 +151,7 @@ fn get_failed(container: &str, name: &str, reason: u32, listener: usize) {
             c.as_ptr(),
             n.as_ptr(),
             reason
-        )
+        );
     });
 }
 
@@ -181,7 +181,7 @@ fn put_done(container: &str, name: &str, data: Option<&[u8]>, listener: usize) {
                 fn(*const c_char, *const c_char),
                 c.as_ptr(),
                 n.as_ptr()
-            )
+            );
         } else {
             virt!(
                 l,
@@ -190,7 +190,7 @@ fn put_done(container: &str, name: &str, data: Option<&[u8]>, listener: usize) {
                 c.as_ptr(),
                 n.as_ptr(),
                 reason
-            )
+            );
         }
     });
 }
@@ -278,7 +278,7 @@ vtable_group! {
             match cloud_read(&c, &n) {
                 None => get_failed(&c, &n, CLOUD_NOT_FOUND, listener),
                 Some(d) if d.len() > len as usize || (!d.is_empty() && buf.is_null()) => {
-                    get_failed(&c, &n, CLOUD_BUFFER_TOO_SMALL, listener)
+                    get_failed(&c, &n, CLOUD_BUFFER_TOO_SMALL, listener);
                 }
                 Some(d) => {
                     if !d.is_empty() {
@@ -352,9 +352,9 @@ vtable_group! {
             let (cc, nn) = (owned(&c), owned(&n));
             notify(CLOUD_STORAGE_DELETE_FILE, listener, move |l| {
                 if ok {
-                    virt!(l, 1, fn(*const c_char, *const c_char), cc.as_ptr(), nn.as_ptr())
+                    virt!(l, 1, fn(*const c_char, *const c_char), cc.as_ptr(), nn.as_ptr());
                 } else {
-                    virt!(l, 2, fn(*const c_char, *const c_char, u32), cc.as_ptr(), nn.as_ptr(), CLOUD_NOT_FOUND)
+                    virt!(l, 2, fn(*const c_char, *const c_char, u32), cc.as_ptr(), nn.as_ptr(), CLOUD_NOT_FOUND);
                 }
             });
         }

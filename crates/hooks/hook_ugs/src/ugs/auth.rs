@@ -87,7 +87,7 @@ fn signed_in(provider: &str, external: Option<&str>) -> (u16, String) {
         ("user", user(&player, external)),
     ]);
     crate::log::throttled_key(("ugs signed in", &provider), 2, |n| {
-        log!("ugs signed in ({provider}) as player {player} n={n}")
+        log!("ugs signed in ({provider}) as player {player} n={n}");
     });
     (200, body.to_string())
 }

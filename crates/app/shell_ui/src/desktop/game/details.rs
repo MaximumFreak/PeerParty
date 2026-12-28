@@ -98,7 +98,7 @@ impl App {
                                     fallback_focus: net_focus,
                                     actions: &mut actions,
                                 },
-                            )
+                            );
                         });
                         if running.is_empty() {
                             self.details_diag_banner(ui, &key, &mut actions);
@@ -133,7 +133,7 @@ impl App {
                             self.details_steam_id_warning(ui, &g, &key, &mut actions);
                         });
                         ui.push_id("game-root-hint", |ui| {
-                            self.root_program_hint(ui, &g, &key, &mut o)
+                            self.root_program_hint(ui, &g, &key, &mut o);
                         });
                         ui.add_space(12.0);
                         // With players on this PC the panel is about them: who can join shrinks to
@@ -428,11 +428,11 @@ impl App {
                             t!("game.own_auto_accept"),
                             &mut o.auto_accept,
                             p.auto_accept,
-                        )
+                        );
                     });
                     tri(ui, t!("game.own_overlay"), &mut o.overlay, p.overlay);
                     ui.add_enabled_ui(net, |ui| {
-                        tri(ui, t!("game.own_voice"), &mut o.voice, p.voice)
+                        tri(ui, t!("game.own_voice"), &mut o.voice, p.voice);
                     });
                     tri(ui, t!("game.own_saves"), &mut o.steam_saves, p.steam_saves);
                 },

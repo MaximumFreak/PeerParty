@@ -511,7 +511,7 @@ impl DmabufClient {
                     Some(DmabufMsg::Release(rel)) => on_event(DmabufEvent::Release(rel)),
                     Some(DmabufMsg::HostCaps(caps)) => self.state = ClientState::Ready(caps),
                     Some(DmabufMsg::SurfaceReject(rej)) => {
-                        on_event(DmabufEvent::SurfaceReject(rej))
+                        on_event(DmabufEvent::SurfaceReject(rej));
                     }
                     Some(DmabufMsg::PaceRing) => {
                         let Some(ring_fd) = self.pending_fds.pop_front() else {

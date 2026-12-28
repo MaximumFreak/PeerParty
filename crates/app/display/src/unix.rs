@@ -146,13 +146,13 @@ pub mod input {
         // Mirror L/R modifiers onto generic Shift/Ctrl/Alt VKs expected by `host/mod.rs`.
         match vk {
             0xA0 | 0xA1 => {
-                KEYS_DOWN[0x10].store(key_down(0xA0) || key_down(0xA1), Ordering::Release)
+                KEYS_DOWN[0x10].store(key_down(0xA0) || key_down(0xA1), Ordering::Release);
             }
             0xA2 | 0xA3 => {
-                KEYS_DOWN[0x11].store(key_down(0xA2) || key_down(0xA3), Ordering::Release)
+                KEYS_DOWN[0x11].store(key_down(0xA2) || key_down(0xA3), Ordering::Release);
             }
             0xA4 | 0xA5 => {
-                KEYS_DOWN[0x12].store(key_down(0xA4) || key_down(0xA5), Ordering::Release)
+                KEYS_DOWN[0x12].store(key_down(0xA4) || key_down(0xA5), Ordering::Release);
             }
             _ => {}
         }

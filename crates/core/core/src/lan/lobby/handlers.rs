@@ -460,7 +460,7 @@ impl State {
         match self.stranger_casts.get_mut(&id) {
             // Sent for a stranger a moment ago: this one waits for `tick`.
             Some((at, owed)) if stranger && now.duration_since(*at) < STRANGER_CAST_EVERY => {
-                *owed = true
+                *owed = true;
             }
             _ => {
                 if stranger {

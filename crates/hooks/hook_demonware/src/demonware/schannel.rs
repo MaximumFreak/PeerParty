@@ -411,7 +411,7 @@ fn credential_for(cred: *mut SecHandle, ctx: *mut SecHandle, target: &str) -> Op
                 crate::log::throttled_key(("schannel tls", &target), 2, |n| {
                     log!(
                         "schannel tls: {target} is PeerParty's own server; the game's certificate check for it is PeerParty's n={n}"
-                    )
+                    );
                 });
             }
             Some(t)

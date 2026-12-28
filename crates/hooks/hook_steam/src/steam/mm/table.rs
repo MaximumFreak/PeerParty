@@ -187,7 +187,7 @@ vtable_group! {
                     let mapped = crate::steam::lan::ids_in_text(l.owner, v.clone());
                     if mapped != v {
                         crate::log::throttled_key(("steam-lan lobby data mapped", &k), 3, |n| {
-                            log!("steam-lan GetLobbyData {k}: {v} is {mapped} here (SteamIDs as this copy knows them) n={n}")
+                            log!("steam-lan GetLobbyData {k}: {v} is {mapped} here (SteamIDs as this copy knows them) n={n}");
                         });
                     }
                     Some(mapped)
@@ -199,13 +199,13 @@ vtable_group! {
             let (k, v) = (s(key), s(value));
             crate::steam::lan::dump("set-lobby-data", None, format!("{k}={v}").as_bytes());
             crate::log::throttled_key(("steam-lan set lobby data", &k), 3, |n| {
-                log!("steam-lan SetLobbyData {k}={} n={n}", v.chars().take(120).collect::<String>())
+                log!("steam-lan SetLobbyData {k}={} n={n}", v.chars().take(120).collect::<String>());
             });
             if k.is_empty() || is_hidden(&k) {
                 return false;
             }
             edit(lobby, |l| {
-                peerparty_core::set_attr(&mut l.attrs, Attr { key: k, value: Value::Str(v), public: true })
+                peerparty_core::set_attr(&mut l.attrs, Attr { key: k, value: Value::Str(v), public: true });
             })
         }
         "GetLobbyDataCount" fn get_lobby_data_count(_this: usize, lobby: u64) -> i32 {
@@ -270,7 +270,7 @@ vtable_group! {
                 .and_then(|l| l.member(lan.me()).and_then(|m| m.attrs.iter().find(|a| a.key.eq_ignore_ascii_case(&k)).map(|a| a.value.text() == v)))
                 .unwrap_or(false);
             crate::log_throttled!(4, |n| {
-                log!("steam-lan SetLobbyMemberData n={n} {k}{}", if same { " (unchanged: no update)" } else { "" })
+                log!("steam-lan SetLobbyMemberData n={n} {k}{}", if same { " (unchanged: no update)" } else { "" });
             });
             if same {
                 return;
@@ -353,7 +353,7 @@ vtable_group! {
                     due
                 };
                 crate::log_throttled!(4, |n| {
-                    log!("steam-lan RequestLobbyData n={n} for a lobby we're in{}", if answer { "" } else { " (answered within the last second: not again)" })
+                    log!("steam-lan RequestLobbyData n={n} for a lobby we're in{}", if answer { "" } else { " (answered within the last second: not again)" });
                 });
                 if answer {
                     data_update(lobby, lobby, true);

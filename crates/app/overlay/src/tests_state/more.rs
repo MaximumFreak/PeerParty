@@ -61,7 +61,7 @@ fn pages_render() {
             };
             let mut out_cmds = Vec::new();
             let out = ctx.run_ui(input, |ui| {
-                o.frame(ui, Nav::default(), &mut prefs, &mut out_cmds)
+                o.frame(ui, Nav::default(), &mut prefs, &mut out_cmds);
             });
             tex.apply(out.textures_delta);
             let prims = ctx.tessellate(out.shapes, out.pixels_per_point);

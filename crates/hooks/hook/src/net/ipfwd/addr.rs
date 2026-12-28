@@ -370,7 +370,7 @@ pub(super) unsafe fn fix_accepted_peer(s: usize, sa: *mut u8, salen: *mut i32) {
                     SocketAddrV4::new(f.display_address_of(peer), src.port()),
                     v6,
                     len,
-                )
+                );
             };
             return;
         }
@@ -425,7 +425,7 @@ pub(super) unsafe fn fix_peer_name(s: usize, name: *mut u8, namelen: *mut i32) {
                             SocketAddrV4::new(f.display_address_of(peer), src.port()),
                             v6,
                             len,
-                        )
+                        );
                     };
                     return;
                 }

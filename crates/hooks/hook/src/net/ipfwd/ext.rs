@@ -340,7 +340,7 @@ crate::sys::ffi::ffi_fn! {
                 local_sa_len,
                 remote_sa,
                 remote_sa_len,
-            )
+            );
         };
         let _err = LastErrorGuard::new();
         if crate::net::vlan::active() && !local_sa.is_null() && !local_sa_len.is_null() {

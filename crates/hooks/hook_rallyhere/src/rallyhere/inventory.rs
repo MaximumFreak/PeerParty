@@ -111,7 +111,7 @@ fn handle_in(inv: &mut Inventory, method: &str, path: &str, body: &Json) -> (u16
         _ => {
             // A write the store owns. Refused, and said so in the log: not a gap.
             crate::log::throttled_key(("rallyhere store", &method, &bare), 3, |n| {
-                log!("rallyhere {method} {bare} n={n}: a store call, refused")
+                log!("rallyhere {method} {bare} n={n}: a store call, refused");
             });
             (
                 403,

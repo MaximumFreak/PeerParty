@@ -491,7 +491,7 @@ fn build_sa_and_write_sa_preserve_ipv6_unspecified_wildcard() {
             SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0),
             true,
             28,
-        )
+        );
     };
     assert_eq!(&overwritten[8..24], &[0u8; 16]);
     assert_eq!(&overwritten[2..4], &[0, 0]);

@@ -461,7 +461,7 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
         log!(
             "ugs cloud-save {method} {access} {route} n={n} -> {}",
             reply.0
-        )
+        );
     });
     reply
 }

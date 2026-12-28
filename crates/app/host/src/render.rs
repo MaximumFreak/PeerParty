@@ -135,7 +135,7 @@ mod tests {
             fast.pointer_off(&mut rects);
             let mut cmds = Vec::new();
             let out = ctx.run_ui(input(events.clone()), |ui| {
-                o.frame(ui, nav, &mut prefs, &mut cmds)
+                o.frame(ui, nav, &mut prefs, &mut cmds);
             });
             let icon = out.platform_output.cursor_icon;
             fast.draw(&ctx, out, |s| ui::background(ui::panel_rect(s)), &mut rects);
@@ -151,7 +151,7 @@ mod tests {
             whole.invalidate();
             let mut cmds = Vec::new();
             let out = whole_ctx.run_ui(input(events), |ui| {
-                o2.frame(ui, nav, &mut prefs2, &mut cmds)
+                o2.frame(ui, nav, &mut prefs2, &mut cmds);
             });
             let icon2 = out.platform_output.cursor_icon;
             let mut r2 = Vec::new();

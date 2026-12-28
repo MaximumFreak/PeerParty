@@ -343,7 +343,7 @@ impl App {
                                             ui.push_id("together-home", |ui| self.home_card(ui));
                                             ui.add_space(14.0);
                                             ui.push_id("together-public", |ui| {
-                                                self.public_card(ui)
+                                                self.public_card(ui);
                                             });
                                         },
                                     );
@@ -354,7 +354,7 @@ impl App {
                                             ui.push_id("together-room", |ui| self.room_card(ui));
                                             ui.add_space(14.0);
                                             ui.push_id("together-invites", |ui| {
-                                                self.invites_card(ui)
+                                                self.invites_card(ui);
                                             });
                                         },
                                     );

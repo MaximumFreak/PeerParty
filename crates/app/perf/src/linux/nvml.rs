@@ -56,13 +56,10 @@ impl NvmlHandle {
             let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
             (!p.is_null()).then_some(p)
         };
-        let init_p = match sym(c"nvmlInit_v2").or_else(|| sym(c"nvmlInit")) {
-            Some(p) => p,
-            None => {
-                // SAFETY: `lib` is a valid handle from `dlopen` and is not used after closing.
-                unsafe { libc::dlclose(lib) };
-                return None;
-            }
+        let Some(init_p) = sym(c"nvmlInit_v2").or_else(|| sym(c"nvmlInit")) else {
+            // SAFETY: `lib` is a valid handle from `dlopen` and is not used after closing.
+            unsafe { libc::dlclose(lib) };
+            return None;
         };
         // SAFETY: `nvmlInit_v2`/`nvmlInit` has C ABI `fn() -> i32`.
         let init: unsafe extern "C" fn() -> i32 = unsafe { std::mem::transmute(init_p) };
@@ -84,14 +81,11 @@ impl NvmlHandle {
             // SAFETY: `lib` is a valid handle from `dlopen` and is not used after closing.
             unsafe { libc::dlclose(lib) };
         };
-        let get_dev_p = match sym(c"nvmlDeviceGetHandleByIndex_v2")
-            .or_else(|| sym(c"nvmlDeviceGetHandleByIndex"))
-        {
-            Some(p) => p,
-            None => {
-                close_nvml(lib, shutdown_p);
-                return None;
-            }
+        let Some(get_dev_p) =
+            sym(c"nvmlDeviceGetHandleByIndex_v2").or_else(|| sym(c"nvmlDeviceGetHandleByIndex"))
+        else {
+            close_nvml(lib, shutdown_p);
+            return None;
         };
         // SAFETY: `nvmlDeviceGetHandleByIndex[_v2]` has C ABI `fn(u32, *mut nvmlDevice_t) -> i32`.
         let get_dev: unsafe extern "C" fn(u32, *mut *mut libc::c_void) -> i32 =

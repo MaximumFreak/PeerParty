@@ -550,7 +550,7 @@ fn companion_env_strips_ui_and_injects_server_vars() {
     // SAFETY: `all_stripped` is a double-NUL-terminated ANSI environment block.
     let out_empty = unsafe {
         companion_block(all_stripped.as_ptr(), &[], |s, o| {
-            o.extend_from_slice(s.as_bytes())
+            o.extend_from_slice(s.as_bytes());
         })
     };
     assert_eq!(out_empty, b"\0\0");

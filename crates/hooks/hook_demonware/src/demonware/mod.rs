@@ -91,7 +91,7 @@ pub fn redirect(host: &str) -> Option<String> {
     start(ip);
     state().set_active();
     crate::log::throttled_key(("demonware redirect", &h), 2, |n| {
-        log!("demonware {h} -> {ip} (PeerParty's Demonware service) n={n}")
+        log!("demonware {h} -> {ip} (PeerParty's Demonware service) n={n}");
     });
     Some(ip.to_string())
 }

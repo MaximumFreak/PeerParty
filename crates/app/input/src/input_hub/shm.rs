@@ -278,12 +278,9 @@ impl InputBlock {
         initial: InputMode,
     ) -> Option<InputBlock> {
         let file = FileShm::create(&block_path_tagged(dir, tag), MAPPED as u64).ok()?;
-        let map = match peerparty_rt::mmap::Mmap::shared(&file.file, MAPPED) {
-            Ok(m) => m,
-            Err(_) => {
-                let _ = file.remove();
-                return None;
-            }
+        let Ok(map) = peerparty_rt::mmap::Mmap::shared(&file.file, MAPPED) else {
+            let _ = file.remove();
+            return None;
         };
         let name = ShmBacking::FileMmap {
             path: file.path.to_string_lossy().into_owned(),

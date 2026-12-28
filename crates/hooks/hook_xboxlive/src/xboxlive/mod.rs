@@ -100,7 +100,7 @@ pub fn redirect(host: &str) -> Option<String> {
     let ip = crate::https::server()?;
     let h = host.trim_end_matches('.').to_ascii_lowercase();
     crate::log::throttled_key(("xboxlive redirect", &h), 2, |n| {
-        log!("xboxlive {h} -> {ip} (PeerParty's Xbox Live friends, from the LAN) n={n}")
+        log!("xboxlive {h} -> {ip} (PeerParty's Xbox Live friends, from the LAN) n={n}");
     });
     Some(ip.to_string())
 }
@@ -306,7 +306,7 @@ fn log_xuid_clash(peer: PeerId, published: Option<u64>, shared: bool) {
                 "this copy"
             },
             stand_in(peer)
-        )
+        );
     });
 }
 

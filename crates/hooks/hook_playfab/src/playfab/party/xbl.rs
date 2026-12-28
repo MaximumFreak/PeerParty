@@ -152,7 +152,7 @@ fn push<T: Send + 'static>(change: T) {
             ptr: ptr as *const u32,
             // SAFETY: `addr` came from `Box::into_raw(b)` for the same `T` and this closure runs once.
             free: Box::new(move || drop(unsafe { Box::from_raw(addr as *mut T) })),
-        })
+        });
     });
 }
 

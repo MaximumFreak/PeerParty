@@ -324,8 +324,8 @@ unsafe fn dev_data_mouse(
         unsafe {
             *count = keep_events(buf.data, buf.sz, n, |ofs, v| {
                 (12..20).contains(&ofs) && v & 0x80 == 0
-            })
-        };
+            });
+        }
     }
 }
 

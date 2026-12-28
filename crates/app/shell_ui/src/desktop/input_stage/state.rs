@@ -192,10 +192,10 @@ pub fn profile_chips(
     for port in &profile.pads {
         match port {
             PadPortBinding::Auto => {
-                chips.push((Icon::Gamepad, t!("game.input_auto").to_string(), TEXT2))
+                chips.push((Icon::Gamepad, t!("game.input_auto").to_string(), TEXT2));
             }
             PadPortBinding::AnyPad => {
-                chips.push((Icon::Gamepad, t!("game.input_any_pad").to_string(), TEXT2))
+                chips.push((Icon::Gamepad, t!("game.input_any_pad").to_string(), TEXT2));
             }
             PadPortBinding::Pinned(pin) => {
                 let tok = pin.to_token();

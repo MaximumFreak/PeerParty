@@ -123,7 +123,7 @@ unsafe fn handle_app_msg(
                 let gpu = params.gpu.take();
                 // SAFETY: Called on `hwnd`'s owning thread with valid `st`.
                 unsafe {
-                    restore_to_shell(hwnd, st, params.keep_fullscreen, params.defer_geometry, gpu)
+                    restore_to_shell(hwnd, st, params.keep_fullscreen, params.defer_geometry, gpu);
                 };
             }
             Some(0)

@@ -636,7 +636,7 @@ fn studio_renders_to_software_canvas_in_mouse_and_controller_modes() {
         let ctx = s.ctx.clone();
         ctx.set_pixels_per_point(s.ppp);
         let out = ctx.run_ui(raw, |ui| {
-            s.draw_ui(ui, screen, &info, false, false, &mut actions)
+            s.draw_ui(ui, screen, &info, false, false, &mut actions);
         });
         let mut rects = Vec::new();
         s.render.draw(&ctx, out, |_| Vec::new(), &mut rects);

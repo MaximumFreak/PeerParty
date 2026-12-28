@@ -310,7 +310,7 @@ vmethod! {
         }
         // SAFETY: `vtable` is the original `CCallbackBase` vtable with slot 1 readable.
         let f = unsafe { *((vtable + W) as *const usize) };
-        crate::steam::obj::call_vmethod!(f, this, fn(*mut u8), param)
+        crate::steam::obj::call_vmethod!(f, this, fn(*mut u8), param);
     }
 }
 
@@ -325,7 +325,7 @@ vmethod! {
         }
         // SAFETY: `vtable` is the original `CCallbackBase` vtable with slot 0 readable.
         let f = unsafe { *(vtable as *const usize) };
-        crate::steam::obj::call_vmethod!(f, this, fn(*mut u8, bool, u64), param, failed, call)
+        crate::steam::obj::call_vmethod!(f, this, fn(*mut u8, bool, u64), param, failed, call);
     }
 }
 

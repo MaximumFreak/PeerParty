@@ -159,7 +159,9 @@ impl RtaState {
         }
         if sent > 0 {
             crate::log::throttled_key(("xboxlive rta tap", &resource), 5, |n| {
-                log!("xboxlive rta: shoulderTap {resource} #{change_number} -> {sent} sub(s) n={n}")
+                log!(
+                    "xboxlive rta: shoulderTap {resource} #{change_number} -> {sent} sub(s) n={n}"
+                );
             });
         }
     }

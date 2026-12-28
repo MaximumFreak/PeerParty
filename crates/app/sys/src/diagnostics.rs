@@ -235,7 +235,7 @@ fn parse_log_text(text: &str, acc: &mut LogSignals) {
                 "eos" => acc.push_sdk("EOS"),
                 "gog-galaxy" => acc.push_sdk("GOG Galaxy"),
                 "playfab-party" | "playfab-party-xbl" | "playfab-multiplayer" | "playfab-core" => {
-                    acc.push_sdk("PlayFab")
+                    acc.push_sdk("PlayFab");
                 }
                 "vivox" => acc.push_sdk("Vivox"),
                 _ => {}

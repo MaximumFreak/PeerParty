@@ -124,7 +124,7 @@ pub fn redirect(host: &str) -> Option<String> {
         crate::log_throttled!(1, |_| {
             log!(
                 "steam-web: the game looks up {HOST}, which goes to Steam as it is: {why}. A game that checks Steam is up this way may drop out of its match when Steam is slow to answer or the PC is offline"
-            )
+            );
         });
         return None;
     }
@@ -132,7 +132,7 @@ pub fn redirect(host: &str) -> Option<String> {
     crate::log_throttled!(2, |n| {
         log!(
             "steam-web {HOST} -> {ip} (PeerParty answers whether Steam is up; other Web API requests go on to Steam) n={n}"
-        )
+        );
     });
     Some(ip.to_string())
 }
@@ -177,7 +177,7 @@ pub fn handle(req: &Request) -> (u16, String) {
             log!(
                 "steam-web {} {path}: answered here, Steam is up (as BLoggedOn says) n={n}",
                 req.method
-            )
+            );
         });
         return (200, server_info(crate::util::time::unix_now()));
     }
@@ -205,7 +205,7 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
                 "steam-web {} {path}: 503 at once, Steam didn't answer {} s ago ({why}) n={n}",
                 req.method,
                 at.elapsed().as_secs()
-            )
+            );
         });
         return unavailable(&why);
     }
@@ -219,7 +219,7 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
                     req.method,
                     body.len(),
                     started.elapsed().as_millis()
-                )
+                );
             });
             (status, body)
         }

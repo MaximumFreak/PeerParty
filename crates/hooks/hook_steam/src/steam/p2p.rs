@@ -360,7 +360,7 @@ fn p2p_send<const SERVER: bool>(
     let (Some(lan), Some((peer, socket))) = (lan(), routed) else {
         if !SERVER {
             crate::log::throttled_key(("steam-lan p2p unknown", &remote), 2, |_| {
-                log!("steam-lan SendP2PPacket to {remote}, who isn't on the LAN")
+                log!("steam-lan SendP2PPacket to {remote}, who isn't on the LAN");
             });
         }
         return false;
@@ -389,9 +389,9 @@ fn p2p_send<const SERVER: bool>(
         if SERVER {
             log!(
                 "steam-lan game server SendP2PPacket n={n} to {remote} {len} bytes ch={chan} -> {r:?}"
-            )
+            );
         } else {
-            log!("steam-lan SendP2PPacket n={n} to {remote} {len} bytes ch={chan} -> {r:?}")
+            log!("steam-lan SendP2PPacket n={n} to {remote} {len} bytes ch={chan} -> {r:?}");
         }
     });
     !matches!(r, SendResult::Dropped | SendResult::NoChannel)

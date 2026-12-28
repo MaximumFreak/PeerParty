@@ -68,7 +68,7 @@ fn listen_in(
     let listener = UnixListener::bind(&path).ok()?;
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = stop.clone();
-    let thread = match std::thread::Builder::new()
+    let Ok(thread) = std::thread::Builder::new()
         .name("peerparty-control".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -92,12 +92,10 @@ fn listen_in(
                 };
                 let _ = (&stream).write_all(if answer { b"1\n" } else { b"0\n" });
             }
-        }) {
-        Ok(handle) => handle,
-        Err(_) => {
-            let _ = std::fs::remove_file(&path);
-            return None;
-        }
+        })
+    else {
+        let _ = std::fs::remove_file(&path);
+        return None;
     };
     Some(Control {
         path,

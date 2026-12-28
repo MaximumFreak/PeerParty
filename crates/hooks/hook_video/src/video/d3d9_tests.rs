@@ -116,7 +116,7 @@ fn fpu_guard_restores_x87_precision_control() {
         // SAFETY: `fnstcw` writes the calling thread's 16-bit x87 control word to the
         // valid, aligned stack local `cw`.
         unsafe {
-            core::arch::asm!("fnstcw [{}]", in(reg) &mut cw, options(nostack, preserves_flags))
+            core::arch::asm!("fnstcw [{}]", in(reg) &mut cw, options(nostack, preserves_flags));
         };
         cw
     }
@@ -129,7 +129,7 @@ fn fpu_guard_restores_x87_precision_control() {
         // SAFETY: `fldcw` loads a valid x87 control word derived from `read_cw()` while
         // `_guard` restores the original control word on scope exit.
         unsafe {
-            core::arch::asm!("fldcw [{}]", in(reg) &single, options(nostack, preserves_flags))
+            core::arch::asm!("fldcw [{}]", in(reg) &single, options(nostack, preserves_flags));
         };
         assert_eq!(read_cw() & 0x0300, 0);
     }

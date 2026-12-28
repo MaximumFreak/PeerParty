@@ -137,7 +137,7 @@ crate::sys::ffi::ffi_fn! {
                         info.pid
                     ),
                     Follow::HandOver => {
-                        log!("child: peerparty goes into {image} (pid {}){console}", info.pid)
+                        log!("child: peerparty goes into {image} (pid {}){console}", info.pid);
                     }
                 }
                 if let Some(event) = event {
@@ -157,7 +157,7 @@ crate::sys::ffi::ffi_fn! {
                         unsafe { windows_sys::Win32::Foundation::CloseHandle(g as _) };
                     }
                 }
-                log!("child: {image} (pid {}) started without peerparty: {e} (flags {flags:#x}, token {token:#x}){console}", info.pid)
+                log!("child: {image} (pid {}) started without peerparty: {e} (flags {flags:#x}, token {token:#x}){console}", info.pid);
             }
         }
         if !asked_suspended {

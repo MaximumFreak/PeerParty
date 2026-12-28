@@ -228,8 +228,8 @@ impl Blitter {
                                 src.as_ptr().add(y * stride),
                                 dst_ptr.add(y * row),
                                 row,
-                            )
-                        };
+                            );
+                        }
                     }
                 }
             } else {

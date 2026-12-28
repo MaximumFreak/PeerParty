@@ -118,7 +118,7 @@ fn store(lan: &Lan, l: &Lobby, instance: Option<Json>) -> Result<(), Reply> {
                     "rallyhere: instance of session {} refused (413): {} bytes, more than the {PUBLIC_VALUE_BYTES_LONG} a public session's players take n={n}",
                     l.id,
                     text.len()
-                )
+                );
             });
             return Err(too_large_for_public());
         }

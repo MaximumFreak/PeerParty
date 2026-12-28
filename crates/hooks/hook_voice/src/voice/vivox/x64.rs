@@ -482,7 +482,7 @@ fn issue(req: usize) -> i32 {
         return E_INVALID_ARGUMENT;
     }
     crate::log::throttled_key(("vivox request", &kind), 3, |n| {
-        log!("vivox request {} n={n}", request_name(kind))
+        log!("vivox request {} n={n}", request_name(kind));
     });
     // Fetch device snapshot/choice outside `STATE` so FIRST_SNAPSHOT wait never stalls other calls.
     let dev = match kind {

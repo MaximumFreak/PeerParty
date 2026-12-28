@@ -258,7 +258,9 @@ impl FastKeyboardBlock {
 
     /// Lock-free hot-path single-key update directly from the Raw Input thread.
     pub fn set_key(&self, vk: u8, down: bool) {
-        let word = &self.keys[usize::from(vk >> 5)];
+        let Some(word) = self.keys.get(usize::from(vk >> 5)) else {
+            return;
+        };
         let bit = 1u32 << (vk & 31);
         if down {
             word.fetch_or(bit, Ordering::Release);
@@ -343,15 +345,12 @@ impl MultiPadsBlock {
         SeqLock(&self.pad_seq).write(|| {
             put(&self.pad_count, n as u32);
             put(&self.claim_mask, claim_mask);
-            for (i, dst) in self.pads.iter().enumerate() {
+            for (i, (dst, slot_dst)) in self.pads.iter().zip(&self.non_xinput_slots).enumerate() {
                 let p = pads.get(i).copied().unwrap_or_default();
                 dst.base.write(&p);
                 put(&dst.wgi_id_lo, p.wgi_id as u32);
                 put(&dst.wgi_id_hi, (p.wgi_id >> 32) as u32);
-                put(
-                    &self.non_xinput_slots[i],
-                    p.non_xinput_slot.map_or(0, |k| u32::from(k) + 1),
-                );
+                put(slot_dst, p.non_xinput_slot.map_or(0, |k| u32::from(k) + 1));
             }
         });
     }
@@ -363,15 +362,15 @@ impl MultiPadsBlock {
             let count = (get(&self.pad_count) as usize).min(MAX_PADS_PER_INSTANCE) as u8;
             let claim_mask = get(&self.claim_mask);
             let mut out = [VirtualPad::default(); MAX_PADS_PER_INSTANCE];
-            for (i, (dst, src)) in out
+            for ((dst, src), slot_src) in out
                 .iter_mut()
                 .take(usize::from(count))
                 .zip(&self.pads)
-                .enumerate()
+                .zip(&self.non_xinput_slots)
             {
                 let wgi_id =
                     u64::from(get(&src.wgi_id_lo)) | (u64::from(get(&src.wgi_id_hi)) << 32);
-                let non_xinput_slot = get(&self.non_xinput_slots[i])
+                let non_xinput_slot = get(slot_src)
                     .checked_sub(1)
                     .and_then(|k| u8::try_from(k).ok());
                 let mut pad = src.base.read(wgi_id);

@@ -588,7 +588,7 @@ crate::sys::ffi::ffi_fn! {
             let bytes: [u8; INVITATION_ID_BUFFER] = fixed(&invitation_id);
             // SAFETY: Caller guarantees `applied_invitation` has room for `INVITATION_ID_BUFFER` bytes.
             unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), applied_invitation.cast(), bytes.len())
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), applied_invitation.cast(), bytes.len());
             };
         }
         log!(

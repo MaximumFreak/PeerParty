@@ -314,7 +314,7 @@ fn watch_undelivered() {
                     _ => format!("call result {id} ({call:#x}, no CCallResult registered for it with SteamAPI_RegisterCallResult)"),
                 };
                 crate::log_throttled!(1, |k| {
-                    log!("steam-lan: {n} callback(s) wait undelivered, the oldest {what} for {}s: {how} (n={k})", age.as_secs())
+                    log!("steam-lan: {n} callback(s) wait undelivered, the oldest {what} for {}s: {how} (n={k})", age.as_secs());
                 });
             }
         }) {
@@ -415,7 +415,7 @@ fn push(call: u64, id: i32, data: Vec<u8>, server: bool) {
                 log!(
                     "steam-lan: 256 callbacks wait undelivered: the oldest {kind} {} was dropped (n={n})",
                     gone.id
-                )
+                );
             });
         }
     }

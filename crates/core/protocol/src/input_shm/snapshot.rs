@@ -257,12 +257,17 @@ pub struct VirtualKeyboard {
 impl VirtualKeyboard {
     /// Returns `true` if Win32 virtual-key code `vk` is currently pressed.
     pub fn is_down(&self, vk: u8) -> bool {
-        self.keys[usize::from(vk >> 5)] & (1 << (vk & 31)) != 0
+        self.keys
+            .get(usize::from(vk >> 5))
+            .is_some_and(|w| w & (1 << (vk & 31)) != 0)
     }
 
     /// Sets or clears the pressed bit for Win32 virtual-key code `vk`.
     pub fn set(&mut self, vk: u8, down: bool) {
-        let (word, bit) = (&mut self.keys[usize::from(vk >> 5)], 1u32 << (vk & 31));
+        let Some(word) = self.keys.get_mut(usize::from(vk >> 5)) else {
+            return;
+        };
+        let bit = 1u32 << (vk & 31);
         if down {
             *word |= bit;
         } else {
@@ -529,7 +534,7 @@ impl InputSnapshot {
         }
         let n = usize::from(self.pad_count).min(MAX_PADS_PER_INSTANCE);
         if n > 0 {
-            (port < n).then_some(&self.pads[port])
+            (port < n).then(|| self.pads.get(port)).flatten()
         } else if port == 0 && self.pad.connected {
             Some(&self.pad)
         } else {

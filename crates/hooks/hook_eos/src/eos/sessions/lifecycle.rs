@@ -198,7 +198,7 @@ eos_fn! {
                         );
                         h.sessions.insert(name.clone(), Session { id: l.id.clone(), presence });
                     }
-                    finish(SUCCESS, name, l.id)
+                    finish(SUCCESS, name, l.id);
                 }
                 Err(e) => finish(lobby_error(e), name, String::new()),
             }
@@ -209,7 +209,7 @@ eos_fn! {
             }
             let r = lan.update(&id, Some(&edited), &[], &[]);
             trace("EOS_Sessions_UpdateSession", || format!("updated {name} -> {r:?}"));
-            finish(r.map_or_else(lobby_error, |_| SUCCESS), name, id)
+            finish(r.map_or_else(lobby_error, |_| SUCCESS), name, id);
         }
     };
     pub(super) destroy_session(_h: usize, o: *const abi::PtrOptions, cd: usize, cb: usize) => {

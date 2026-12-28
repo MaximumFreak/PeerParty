@@ -634,7 +634,7 @@ mod tests {
         let (mut kb_releases, mut mouse_releases) = (0u32, 0u32);
         let changed =
             engine.sync_session_generation(0, &mut |_, _| kb_releases += 1, &mut |_, _, _| {
-                mouse_releases += 1
+                mouse_releases += 1;
             });
         assert!(!changed);
         assert_eq!((kb_releases, mouse_releases), (0, 0));
@@ -645,7 +645,7 @@ mod tests {
         // Advancing to generation 1 clears stale per-session keyboard/mouse caches.
         let changed =
             engine.sync_session_generation(1, &mut |_, _| kb_releases += 1, &mut |_, _, _| {
-                mouse_releases += 1
+                mouse_releases += 1;
             });
         assert!(changed);
         assert!(engine.kb_states.is_empty());
@@ -656,7 +656,7 @@ mod tests {
         engine.mouse_pos.insert(20, (640, 360));
         let changed =
             engine.sync_session_generation(1, &mut |_, _| kb_releases += 1, &mut |_, _, _| {
-                mouse_releases += 1
+                mouse_releases += 1;
             });
         assert!(!changed);
         assert_eq!(engine.mouse_pos.get(&20), Some(&(640, 360)));

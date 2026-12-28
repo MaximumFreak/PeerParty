@@ -203,15 +203,12 @@ mod imp {
                 wake: Mutex::new(None),
             });
             let bg = inner.clone();
-            let thread = match std::thread::Builder::new()
+            let Ok(thread) = std::thread::Builder::new()
                 .name(format!("peerparty-dmabuf-{slot}"))
                 .spawn(move || run_listener(listener, bg))
-            {
-                Ok(t) => t,
-                Err(_) => {
-                    let _ = std::fs::remove_file(&path);
-                    return None;
-                }
+            else {
+                let _ = std::fs::remove_file(&path);
+                return None;
             };
             Some(Arc::new(DmabufReceiver {
                 sock_path,

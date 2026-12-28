@@ -133,7 +133,7 @@ impl Server {
                 self.transport(actor, data, now, &mut out);
             }
             Some(_) if !self.conns.contains_key(&actor) => {
-                self.log_unknown(actor, "before Connect", data)
+                self.log_unknown(actor, "before Connect", data);
             }
             Some(_) => self.log_unknown(actor, "unknown packet type", data),
             None => {}

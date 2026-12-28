@@ -523,7 +523,7 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                             "gap: saves: {real} is {} MB, too big to copy for player {}: it writes the game's own",
                             m.len() >> 20,
                             st.slot + 1
-                        )
+                        );
                     });
                     Route::Same
                 }

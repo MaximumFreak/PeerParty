@@ -488,7 +488,7 @@ pub(super) fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -
     crate::log_throttled!(3, |_| {
         log!(
             "steam-lan flat API: a CSteamID function neither wrote into the decoy nor called it; tried again on the next call"
-        )
+        );
     });
     None
 }
@@ -569,7 +569,7 @@ pub(super) fn public_ip_returns_struct<'a>(mut names: impl Iterator<Item = &'a s
 pub fn flat_swap(name: &str) -> Option<usize> {
     if let Some(f) = accessor_swap(name) {
         log::throttled_key(("steam-lan resolve", name), 1, |_| {
-            log!("steam-lan {name}: hands out PeerParty's stand-in")
+            log!("steam-lan {name}: hands out PeerParty's stand-in");
         });
         return Some(f);
     }

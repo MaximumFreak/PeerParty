@@ -165,7 +165,7 @@ pub fn redirect(host: &str) -> Option<String> {
     let ip = crate::https::server()?;
     start_pump();
     crate::log::throttled_key(("ugs redirect", &h), 2, |n| {
-        log!("ugs {h} -> {ip} (PeerParty's Unity Gaming Services) n={n}")
+        log!("ugs {h} -> {ip} (PeerParty's Unity Gaming Services) n={n}");
     });
     Some(ip.to_string())
 }
@@ -175,7 +175,7 @@ pub fn handle(req: &Request) -> (u16, String) {
     let host = crate::util::baas::normalize_host(req.header("Host").unwrap_or_default());
     let path = req.path.split('?').next().unwrap_or_default().to_string();
     crate::log::throttled_key(("ugs", &req.method, &host, &path), 3, |n| {
-        log!("ugs {} {host}{path} n={n}", req.method)
+        log!("ugs {} {host}{path} n={n}", req.method);
     });
     if net::lan().is_none() {
         return (
@@ -335,7 +335,7 @@ pub fn start_pump() {
                             touched.push(lobby);
                         }
                         Event::LobbyUpdated { lobby } | Event::MemberUpdated { lobby, .. } => {
-                            touched.push(lobby)
+                            touched.push(lobby);
                         }
                         Event::MemberStatus {
                             lobby: id,

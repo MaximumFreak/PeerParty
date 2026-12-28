@@ -141,7 +141,7 @@ fn open_in_browser(_url: String) {}
 pub fn overlay_changed(on: bool) {
     if SIGNED_IN.load(Ordering::Relaxed) {
         notify(OVERLAY_VISIBILITY_CHANGE, 0, move |l| {
-            virt!(l, 1, fn(bool), on)
+            virt!(l, 1, fn(bool), on);
         });
     }
 }

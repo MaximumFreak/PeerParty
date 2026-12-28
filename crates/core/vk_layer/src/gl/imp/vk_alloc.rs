@@ -299,7 +299,7 @@ impl GlxVkAllocator {
             let mut layout = vk::VkSubresourceLayout::default();
             // SAFETY: `image` is bound on `self.device` with valid tiling/aspect mask.
             unsafe {
-                (self.get_image_subresource_layout)(self.device, image, &subres, &mut layout)
+                (self.get_image_subresource_layout)(self.device, image, &subres, &mut layout);
             };
             let (Some(offset), Some(stride)) = (
                 u32::try_from(layout.offset).ok(),

@@ -621,13 +621,13 @@ crate::sys::ffi::ffi_fn! {
     /// Sending volume scales our voice as it goes to the room; receiving volume scales
     /// everything PeerParty plays from it.
     unsafe extern "system" fn update_sending_volume(_h: usize, o: *const VolumeOptions, cd: usize, cb: usize) {
-        update_volume(o, cd, cb, voice::set_sending_volume)
+        update_volume(o, cd, cb, voice::set_sending_volume);
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn update_receiving_volume(_h: usize, o: *const VolumeOptions, cd: usize, cb: usize) {
-        update_volume(o, cd, cb, |room, v| voice::set_volume(room, None, v))
+        update_volume(o, cd, cb, |room, v| voice::set_volume(room, None, v));
     }
 }
 

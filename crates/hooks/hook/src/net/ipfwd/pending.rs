@@ -393,7 +393,7 @@ impl PendingState {
     pub(super) fn completed(&self, ov: usize, ok: bool) -> Option<Pending> {
         // SAFETY: `finish_pending` checks `from` readability for `cap` bytes before calling `fix_from`.
         self.completed_with(ov, ok, |s, from, fromlen| unsafe {
-            fix_from(s, from, fromlen)
+            fix_from(s, from, fromlen);
         })
     }
 
@@ -412,7 +412,7 @@ impl PendingState {
         let p = self.take_pending_on(s, ov)?;
         // SAFETY: `finish_pending` checks `from` readability for `cap` bytes before calling `fix_from`.
         Some(finish_pending(p, ok, |sock, from, fromlen| unsafe {
-            fix_from(sock, from, fromlen)
+            fix_from(sock, from, fromlen);
         }))
     }
 

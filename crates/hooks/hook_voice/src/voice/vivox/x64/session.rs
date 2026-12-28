@@ -402,7 +402,7 @@ impl State {
             }
         }
         crate::log::throttled_key(("vivox volume for me", &uri), 20, |n| {
-            log!("vivox: the game set {uri} to volume {v} (50 unchanged) for this player n={n}")
+            log!("vivox: the game set {uri} to volume {v} (50 unchanged) for this player n={n}");
         });
     }
 
@@ -793,7 +793,7 @@ impl Session {
                         "vivox: {peer} is {d:.1} away in {}: volume {:.0}%, pan {p:+.2} n={n}",
                         self.uri,
                         g * 100.0
-                    )
+                    );
                 });
                 (g, p)
             }
@@ -920,7 +920,7 @@ pub(super) fn pump(s: &mut State) -> Vec<PendingSend> {
                                     } else {
                                         ""
                                     }
-                                )
+                                );
                             });
                         }
                         outs.push(sess.updated(Some(*p)));
@@ -934,7 +934,7 @@ pub(super) fn pump(s: &mut State) -> Vec<PendingSend> {
             sess.self_speaking = talking;
             if talking {
                 crate::log::throttled_key(("vivox talking", &h), 5, |n| {
-                    log!("vivox: this player is talking in {} n={n}", sess.uri)
+                    log!("vivox: this player is talking in {} n={n}", sess.uri);
                 });
             }
             outs.push(sess.updated(None));

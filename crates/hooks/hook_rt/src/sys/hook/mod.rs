@@ -413,13 +413,10 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         let names = &groups[&addr];
         let label = primary(names);
         let name_ptr = alloc_cstr(&label);
-        let (stub, stub_w, tramp_off, stub_len) = match place_stub(name_ptr) {
-            Some(v) => v,
-            None => {
-                reclaim_cstr(name_ptr);
-                note_fail(&mut summary, format!("{label}: stub alloc failed"));
-                continue;
-            }
+        let Some((stub, stub_w, tramp_off, stub_len)) = place_stub(name_ptr) else {
+            reclaim_cstr(name_ptr);
+            note_fail(&mut summary, format!("{label}: stub alloc failed"));
+            continue;
         };
         if let Some(base) = swapped {
             // SAFETY: `stub_w + tramp_off` holds a pointer-sized slot reserved by `stub_bytes`.

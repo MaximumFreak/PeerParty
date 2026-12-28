@@ -206,7 +206,11 @@ ffi_fn! {
                                     let mut out = DiscordLobby::default();
                                     // SAFETY: Callback pointer and `data` come from the game; `out` is live.
                                     unsafe {
-                                        f(data as *mut c_void, DISCORD_RESULT_INTERNAL_ERROR, &mut out)
+                                        f(
+                                            data as *mut c_void,
+                                            DISCORD_RESULT_INTERNAL_ERROR,
+                                            &mut out,
+                                        );
                                     };
                                 }
                             });
@@ -321,7 +325,7 @@ ffi_fn! {
                             local.metadata = prev_metadata;
                         }
                         st.push_cb(move || {
-                            invoke_result(callback, data, DISCORD_RESULT_INTERNAL_ERROR)
+                            invoke_result(callback, data, DISCORD_RESULT_INTERNAL_ERROR);
                         });
                         return;
                     }
@@ -355,7 +359,7 @@ ffi_fn! {
                         local.metadata = prev_metadata;
                     }
                     st.push_cb(move || {
-                        invoke_result(callback, data, DISCORD_RESULT_INTERNAL_ERROR)
+                        invoke_result(callback, data, DISCORD_RESULT_INTERNAL_ERROR);
                     });
                     return;
                 }

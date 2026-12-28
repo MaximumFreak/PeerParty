@@ -131,7 +131,7 @@ vtable_group! {
                 ours();
                 return copy_out("", buf, len);
             }
-            real!(this, "GetFriendAvatarUrlCopy", fn(Gid, u32, *mut c_char, u32) -> (), (), user, kind, buf, len)
+            real!(this, "GetFriendAvatarUrlCopy", fn(Gid, u32, *mut c_char, u32) -> (), (), user, kind, buf, len);
         }
         "GetFriendAvatarImageRGBA" fn avatar_rgba(this: usize, user: Gid, kind: u32, buf: *mut u8, len: u32) {
             if peer_of(gid(user)).is_some() {
@@ -144,7 +144,7 @@ vtable_group! {
                 }
                 return;
             }
-            real!(this, "GetFriendAvatarImageRGBA", fn(Gid, u32, *mut u8, u32) -> (), (), user, kind, buf, len)
+            real!(this, "GetFriendAvatarImageRGBA", fn(Gid, u32, *mut u8, u32) -> (), (), user, kind, buf, len);
         }
         // LAN players are friends already; GOG friend invitations have nothing to do.
         "SendFriendInvitation" fn send_friend_invitation(_this: usize, user: Gid, listener: usize) {

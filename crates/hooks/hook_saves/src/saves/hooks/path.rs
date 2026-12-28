@@ -469,7 +469,7 @@ pub(super) fn not_there() -> isize {
     unsafe {
         windows_sys::Win32::Foundation::SetLastError(
             windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND,
-        )
+        );
     };
     -1
 }

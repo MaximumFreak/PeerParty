@@ -389,7 +389,7 @@ impl TlsStream {
                         Some((at, n)) => {
                             // SAFETY: SChannel returned an extra buffer of `n` valid bytes.
                             self.incoming =
-                                unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec()
+                                unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec();
                         }
                         None => self.incoming.clear(),
                     }

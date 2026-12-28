@@ -429,7 +429,7 @@ pub fn redirect(host: &str) -> Option<String> {
     }
     let h = host.trim_end_matches('.').to_ascii_lowercase();
     crate::log::throttled_key(("photon redirect", &h, ip), 2, |n| {
-        log!("photon {h} -> {ip} ({whose}) n={n}")
+        log!("photon {h} -> {ip} ({whose}) n={n}");
     });
     Some(ip.to_string())
 }

@@ -80,7 +80,7 @@ crate::sys::ffi::ffi_fn! {
             log!(
                 "call SteamAPI_RegisterCallback n={n} id={id} obj={obj:#x}{}",
                 if gs { " (game server)" } else { "" }
-            )
+            );
         });
         if let Some(hook) = DETOURS.register.get() {
             // SAFETY: forwarding original arguments to the detoured Steam export.
@@ -158,7 +158,7 @@ pub(super) fn deliver_registered(server: bool) {
                 if server { "server " } else { "" },
                 p.id,
                 objs.len()
-            )
+            );
         });
     }
     let mut q = crate::sys::lock(&STATE.inject);
@@ -352,7 +352,7 @@ crate::sys::ffi::ffi_fn! {
                     log!(
                         "steam-lan delivered callback {id} ({} bytes, n={n})",
                         data.len()
-                    )
+                    );
                 });
                 e.insert(data);
                 STATE.atomics.outstanding_n.fetch_add(1, Ordering::AcqRel);

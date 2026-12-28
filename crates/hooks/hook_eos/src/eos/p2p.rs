@@ -561,7 +561,7 @@ crate::sys::ffi::ffi_fn! {
                 OutgoingPacketQueueMaxSizeBytes: max_out,
                 OutgoingPacketQueueCurrentSizeBytes: 0,
                 OutgoingPacketQueueCurrentPacketCount: 0,
-            })
+            });
         };
         SUCCESS
     }

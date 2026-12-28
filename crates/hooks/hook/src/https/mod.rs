@@ -203,7 +203,7 @@ pub(crate) fn spawn_accept_loop(
                             }
                         }
                         let _done = Done;
-                        handler(conn)
+                        handler(conn);
                     });
                 if started.is_err() {
                     STATE.release_connection_slot();

@@ -79,8 +79,7 @@ pub fn wait_event(
                 "timed out; events so far: {seen:#?}; status {:#?}",
                 lan.internet_status()
             )
-        } else {
-            panic!("timed out; events so far: {seen:#?}")
         }
+        panic!("timed out; events so far: {seen:#?}")
     })
 }

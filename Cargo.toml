@@ -30,6 +30,11 @@ todo = "deny"
 unimplemented = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
+manual_let_else = "deny"
+semicolon_if_nothing_returned = "deny"
+redundant_else = "deny"
+match_bool = "deny"
+inefficient_to_string = "deny"
 
 [workspace.dependencies]
 chacha20poly1305 = "0.10"

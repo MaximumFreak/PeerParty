@@ -333,7 +333,7 @@ pub(super) fn run(calls: Vec<(Guard, Call)>) {
             Call::Responded(resp, h, i) => virt!(resp, 0, fn(usize, i32), h, i),
             Call::Complete(resp, h, r) => virt!(resp, 2, fn(usize, i32), h, r),
             Call::Ping(resp, Some(mut item)) => {
-                virt!(resp, 0, fn(*mut ServerItem), &mut *item as *mut ServerItem)
+                virt!(resp, 0, fn(*mut ServerItem), &mut *item as *mut ServerItem);
             }
             Call::Ping(resp, None) => virt!(resp, 1, fn()),
             Call::Player(resp, name, score) => {
@@ -345,7 +345,7 @@ pub(super) fn run(calls: Vec<(Guard, Call)>) {
                     name.as_ptr(),
                     score,
                     0.0f32
-                )
+                );
             }
             Call::PlayersDone(resp, true) => virt!(resp, 2, fn()),
             Call::PlayersDone(resp, false) => virt!(resp, 1, fn()),
@@ -358,7 +358,7 @@ pub(super) fn run(calls: Vec<(Guard, Call)>) {
                     fn(*const c_char, *const c_char),
                     k.as_ptr(),
                     v.as_ptr()
-                )
+                );
             }
             Call::RulesDone(resp, true) => virt!(resp, 2, fn()),
             Call::RulesDone(resp, false) => virt!(resp, 1, fn()),
