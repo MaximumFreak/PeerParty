@@ -341,10 +341,10 @@ fn player_slot<'a>(
     players: &'a mut Vec<Json>,
     uuid: &str,
     now: &str,
-) -> &'a mut Vec<(String, Json)> {
+) -> Option<&'a mut Vec<(String, Json)>> {
     let i = players
         .iter()
-        .position(|p| same_id(p.as_obj(), "player_uuid", uuid))
+        .position(|p| matches!(p, Json::Obj(_)) && same_id(p.as_obj(), "player_uuid", uuid))
         .unwrap_or_else(|| {
             players.push(Json::obj(vec![
                 ("player_uuid", Json::str(uuid.to_ascii_lowercase())),
@@ -352,9 +352,9 @@ fn player_slot<'a>(
             ]));
             players.len() - 1
         });
-    match &mut players[i] {
-        Json::Obj(o) => o,
-        _ => unreachable!("a player is built as an object"),
+    match players.get_mut(i) {
+        Some(Json::Obj(o)) => Some(o),
+        _ => None,
     }
 }
 
@@ -424,7 +424,10 @@ pub fn patch_match(st: &mut State, id: &str, body: &Json, size: usize) -> Reply 
             {
                 return bad("too many players");
             }
-            merge_player(player_slot(&mut all, uuid, &now), p, &now);
+            let Some(slot) = player_slot(&mut all, uuid, &now) else {
+                return bad("invalid player entry");
+            };
+            merge_player(slot, p, &now);
         }
         set(&mut m, "players", Json::Arr(all));
     }
@@ -470,7 +473,9 @@ pub fn patch_player(st: &mut State, uuid: &str, id: &str, body: &Json, size: usi
         return bad("too many players");
     }
     let mut player = {
-        let slot = player_slot(&mut all, uuid, &now);
+        let Some(slot) = player_slot(&mut all, uuid, &now) else {
+            return bad("invalid player entry");
+        };
         merge_player(slot, body, &now);
         // The path names the player, whatever the body says.
         set(slot, "player_uuid", Json::str(uuid.to_ascii_lowercase()));

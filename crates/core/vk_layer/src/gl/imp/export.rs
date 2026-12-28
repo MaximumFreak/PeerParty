@@ -348,13 +348,12 @@ pub(super) unsafe fn create_egl_capture(
             || exported.plane_count != surface_plane_count
             || exported.planes != surface_planes
         {
-            let SlotBacking::Egl { egl_image, .. } = exported.slot.backing else {
-                unreachable!();
-            };
             // SAFETY: Mismatched slot resources are destroyed immediately and not pushed to `slots`.
             unsafe {
                 libc::close(exported.fd);
-                destroy_image(egl_dpy, egl_image);
+                if let SlotBacking::Egl { egl_image, .. } = exported.slot.backing {
+                    destroy_image(egl_dpy, egl_image);
+                }
                 (gl.delete_framebuffers)(1, &exported.slot.fbo);
                 (gl.delete_textures)(1, &exported.slot.tex);
             }

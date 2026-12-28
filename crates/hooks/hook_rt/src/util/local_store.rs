@@ -69,7 +69,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             }
         }
     }
-    unreachable!("attempt == 4 always returns")
+    let _ = std::fs::remove_file(&tmp);
+    Err(std::io::Error::other(
+        "atomic rename retry loop exited unexpectedly",
+    ))
 }
 
 /// `%LOCALAPPDATA%\peerparty`, PeerParty's folder for the player's data, or the folder
