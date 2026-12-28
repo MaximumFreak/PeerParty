@@ -757,19 +757,28 @@ fn resolve_companion_commit_slots(
 /// Syncs post-enforcement compositor slots back into Layout Studio UI state whenever the
 /// compositor adjusted them (e.g. Companion single-pane enforcement on `Commit`/`Preset`).
 fn sync_studio_slots_from_compositor(host: &mut SessionHost) {
-    let Some((synced, mon_count)) = host
-        .compositor
-        .as_ref()
-        .map(|c| (c.slots().to_vec(), c.monitors().len()))
-    else {
+    let Some(c) = host.compositor.as_ref() else {
         return;
     };
-    if host.shell.ui.studio.slots != synced {
+    let slots = c.slots();
+    let mon_count = c.monitors().len();
+    let ui_diff = host.shell.ui.studio.slots != slots;
+    let overlay_diff = host.shell.studio.active && host.shell.studio.slots != slots;
+    if !ui_diff && !overlay_diff {
+        return;
+    }
+    let synced = slots.to_vec();
+    if ui_diff && overlay_diff {
         host.shell.ui.studio.set_slots(synced.clone());
         host.shell.ui.studio.sync_selected_to_monitor(mon_count);
         host.shell.ui.mark_dirty();
-    }
-    if host.shell.studio.active && host.shell.studio.slots != synced {
+        host.shell.studio.set_slots(synced);
+        host.shell.studio.sync_selected_to_monitor(mon_count);
+    } else if ui_diff {
+        host.shell.ui.studio.set_slots(synced);
+        host.shell.ui.studio.sync_selected_to_monitor(mon_count);
+        host.shell.ui.mark_dirty();
+    } else {
         host.shell.studio.set_slots(synced);
         host.shell.studio.sync_selected_to_monitor(mon_count);
     }
@@ -882,20 +891,18 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
             host.shell.studio.dirty = true;
         }
         StudioAction::Save(mut slots) => {
-            if let Some(c) = host.compositor.as_mut() {
+            let saved_slots = if let Some(c) = host.compositor.as_mut() {
                 let old_slots = c.slots().to_vec();
                 let mon_count = c.monitors().len();
                 if let Some(cm) = c.companion_monitor() {
                     resolve_companion_commit_slots(&old_slots, &mut slots, cm, mon_count);
                 }
                 c.set_zoomed(false);
-                c.set_layout(LayoutPreset::Slots(slots.clone()));
-            }
-            let saved_slots = host
-                .compositor
-                .as_ref()
-                .map(|c| c.slots().to_vec())
-                .unwrap_or(slots);
+                c.set_layout(LayoutPreset::Slots(slots));
+                c.slots().to_vec()
+            } else {
+                slots
+            };
             host.reconcile_pane_overlay_monitors();
             host.update_capture();
             if let Some(cur) = host.cur() {
