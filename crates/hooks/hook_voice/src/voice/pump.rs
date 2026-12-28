@@ -1,0 +1,227 @@
+//! Voice room LAN event dispatch, public-peer sweep, incoming packet pump, and event draining.
+
+use super::*;
+
+/// Core events: room sockets are always accepted; players who leave the LAN leave rooms.
+pub fn on_event(lan: &Lan, ev: &Event) {
+    match ev {
+        Event::ChanRequest { peer, socket } if socket.starts_with(SOCKET_PREFIX) => {
+            if lan.knows(*peer) {
+                lan.accept(*peer, socket);
+            }
+        }
+        // A player met after we joined a room hasn't heard our join: tell them now (two
+        // copies that each joined before meeting would otherwise never see each other).
+        // A stranger hears of it from `sweep`.
+        Event::PeerJoined(peer)
+            if matches!(
+                lan.peer_trust(*peer),
+                Some(peerparty_core::Trust::Lan | peerparty_core::Trust::Room)
+            ) =>
+        {
+            let rooms: Vec<String> = crate::sys::lock(&S).rooms.keys().cloned().collect();
+            for room in rooms {
+                lan.accept(*peer, &socket(&room));
+                send(lan, *peer, &room, CH_CTRL, &[JOIN], true);
+            }
+        }
+        Event::PeerLeft(peer) => {
+            let mut s = crate::sys::lock(&S);
+            for r in s.rooms.values_mut() {
+                r.greeted.remove(peer);
+                r.peer_left(*peer);
+            }
+            drop(s);
+            devices::drop_peer(*peer);
+        }
+        _ => {}
+    }
+}
+
+/// Public players and the rooms, every `SWEEP_EVERY`: one the core no longer vouches
+/// for (they left the lobby we shared, or we did) is out of every room; one it has
+/// come to vouch for is told of each room, as a LAN player is on arriving. Their
+/// answer, or their own join, makes them a member.
+pub(super) fn sweep(lan: &Lan) {
+    {
+        let mut s = crate::sys::lock(&S);
+        if s.rooms.is_empty() || s.swept.is_some_and(|t| t.elapsed() < SWEEP_EVERY) {
+            return;
+        }
+        s.swept = Some(Instant::now());
+    }
+    let strangers: Vec<(PeerId, bool)> = lan
+        .peers()
+        .into_iter()
+        .filter(|(p, _)| lan.peer_trust(*p) == Some(peerparty_core::Trust::Public))
+        .map(|(p, _)| (p, lan.knows(p)))
+        .collect();
+    if strangers.is_empty() {
+        return;
+    }
+    let mut greet = Vec::new();
+    let mut evicted = Vec::new();
+    {
+        let mut s = crate::sys::lock(&S);
+        for (name, r) in s.rooms.iter_mut() {
+            for (p, known) in &strangers {
+                if !known {
+                    r.greeted.remove(p);
+                    if r.peer_left(*p) {
+                        evicted.push((name.clone(), *p));
+                    }
+                } else if r.greeted.insert(*p) && !r.members.contains(p) {
+                    greet.push((name.clone(), *p));
+                }
+            }
+        }
+    }
+    for (room, p) in evicted {
+        devices::drop_room_peer(&room, p);
+    }
+    for (room, p) in greet {
+        lan.accept(p, &socket(&room));
+        send(lan, p, &room, CH_CTRL, &[JOIN], true);
+    }
+}
+
+/// Moves arrived room traffic into each room's events.
+pub fn pump(lan: &Lan) {
+    sweep(lan);
+    // Whether each sender is someone a room takes anything from, asked once a pass.
+    let mut known: HashMap<PeerId, bool> = HashMap::new();
+    while let Some(p) = lan.receive_where(None, |s| s.starts_with(SOCKET_PREFIX)) {
+        let room = &p.socket[SOCKET_PREFIX.len()..];
+        let Some(&kind) = p.data.first() else {
+            continue;
+        };
+        // Saying "join", or sending audio, used to be all it took to be sent the
+        // room's microphones.
+        if kind != LEAVE && !*known.entry(p.peer).or_insert_with(|| lan.knows(p.peer)) {
+            continue;
+        }
+        let mut reply = false;
+        let mut left = false;
+        {
+            let mut s = crate::sys::lock(&S);
+            let Some(r) = s.rooms.get_mut(room) else {
+                continue;
+            };
+            match kind {
+                JOIN | HERE => {
+                    if r.members.insert(p.peer) {
+                        r.push_event(RoomEvent::Joined(p.peer));
+                    }
+                    reply = kind == JOIN;
+                }
+                LEAVE => {
+                    left = r.peer_left(p.peer);
+                }
+                AUDIO | OPUS => {
+                    if !r.members.contains(&p.peer) {
+                        r.members.insert(p.peer);
+                        r.push_event(RoomEvent::Joined(p.peer));
+                    }
+                    if same_room_here(p.peer) {
+                        // Another copy of this session: its player is in the room here.
+                    } else if quiet_copy() {
+                        // Player 1's copy plays it: who's speaking is all this one shows.
+                        if r.hears(p.peer)
+                            && !player_muted(p.peer)
+                            && r.heard.insert(p.peer, Instant::now()).is_none()
+                        {
+                            r.push_event(RoomEvent::Speaking(p.peer, true));
+                        }
+                    } else if r.hears(p.peer) && !player_muted(p.peer) {
+                        let f = if kind == OPUS {
+                            r.opus.decode(p.peer, &p.data)
+                        } else {
+                            decode_audio(&p.data)
+                        };
+                        if let Some(f) = f {
+                            if r.heard.insert(p.peer, Instant::now()).is_none() {
+                                r.push_event(RoomEvent::Speaking(p.peer, true));
+                            }
+                            if r.device_out && !r.no_play.contains(&p.peer) {
+                                let gain = r.volume_out
+                                    * r.peer_volume.get(&p.peer).copied().unwrap_or(1.0);
+                                let [left, right] =
+                                    pan_gains(r.peer_pan.get(&p.peer).copied().unwrap_or(0.0));
+                                devices::play(room, p.peer, &f, [gain * left, gain * right]);
+                            }
+                            r.push_event(RoomEvent::Audio(p.peer, f));
+                        }
+                    }
+                }
+                DATA if r.blocked.contains(&p.peer) => {}
+                DATA => r.push_event(RoomEvent::Data(p.peer, p.data[1..].to_vec())),
+                _ => {}
+            }
+        }
+        if left {
+            devices::drop_room_peer(room, p.peer);
+        }
+        if reply {
+            send(lan, p.peer, room, CH_CTRL, &[HERE], true);
+        }
+    }
+    let now = Instant::now();
+    let mut s = crate::sys::lock(&S);
+    for r in s.rooms.values_mut() {
+        let quiet: Vec<PeerId> = r
+            .heard
+            .iter()
+            .filter(|(_, t)| now.duration_since(**t) > SPEAKING_HOLD)
+            .map(|(p, _)| *p)
+            .collect();
+        for p in quiet {
+            r.heard.remove(&p);
+            r.push_event(RoomEvent::Speaking(p, false));
+        }
+    }
+}
+
+/// The room's events since the last call, oldest first.
+pub fn take(room: &str) -> Vec<RoomEvent> {
+    with_room(room, |r| r.events.drain(..).collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod idle_wait_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn park_while_unwanted_runs_idle_hook_once_and_wakes_immediately() {
+        let wake = Arc::new(devices::WakeSignal::new("test.park_while_unwanted"));
+        let want = Arc::new(AtomicBool::new(false));
+        let clears = Arc::new(AtomicUsize::new(0));
+        let w = Arc::clone(&wake);
+        let flag = Arc::clone(&want);
+        let c = Arc::clone(&clears);
+        let waiter = std::thread::spawn(move || {
+            devices::park_while_unwanted(&flag, &w, || {
+                c.fetch_add(1, Ordering::Relaxed);
+            });
+        });
+
+        // Stays parked when `want` remains false without re-running the idle hook.
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(clears.load(Ordering::Relaxed), 1);
+        // Unrelated notify while still false must keep parking.
+        wake.notify();
+        std::thread::sleep(Duration::from_millis(15));
+        assert_eq!(clears.load(Ordering::Relaxed), 1);
+
+        let start = Instant::now();
+        want.store(true, Ordering::Relaxed);
+        wake.notify();
+        assert!(waiter.join().is_ok());
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "expected immediate wakeup when want flips true"
+        );
+        assert_eq!(clears.load(Ordering::Relaxed), 1);
+    }
+}
