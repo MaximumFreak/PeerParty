@@ -20,22 +20,30 @@ fn json_log_enabled() -> bool {
 }
 
 fn push_json_escaped(out: &mut String, s: &str) {
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => {
+    let mut start = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let esc = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0x08 => "\\b",
+            0x0C => "\\f",
+            0x00..=0x1F => {
+                out.push_str(&s[start..i]);
                 use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
+                let _ = write!(out, "\\u{b:04x}");
+                start = i + 1;
+                continue;
             }
-            c => out.push(c),
-        }
+            _ => continue,
+        };
+        out.push_str(&s[start..i]);
+        out.push_str(esc);
+        start = i + 1;
     }
+    out.push_str(&s[start..]);
 }
 
 fn current_tid() -> u32 {
@@ -241,11 +249,23 @@ fn log_exit_lines(log_dir: &Path, exe: &Path, pid: u32, lines: &[&str]) {
     let gaps: Vec<String> = fs::File::open(&path)
         .map(|f| {
             use std::io::{BufRead, BufReader, Read};
-            BufReader::new(f.take(MAX_GAP_SCAN_BYTES))
-                .lines()
-                .map_while(Result::ok)
-                .filter_map(|l| l.split_once("] gap: ").map(|(_, g)| g.to_string()))
-                .collect()
+            let mut br = BufReader::new(f.take(MAX_GAP_SCAN_BYTES));
+            let mut buf = String::new();
+            let mut out = Vec::new();
+            while br.read_line(&mut buf).is_ok_and(|n| n > 0) {
+                let mut line = buf.as_str();
+                if let Some(s) = line.strip_suffix('\n') {
+                    line = s;
+                }
+                if let Some(s) = line.strip_suffix('\r') {
+                    line = s;
+                }
+                if let Some((_, g)) = line.split_once("] gap: ") {
+                    out.push(g.to_string());
+                }
+                buf.clear();
+            }
+            out
         })
         .unwrap_or_default();
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {

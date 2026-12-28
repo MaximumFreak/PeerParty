@@ -527,8 +527,9 @@ unsafe fn find_load_library(h: HANDLE) -> Result<u32, Wow64Error> {
         let base_of = |want: &str| {
             modules.iter().copied().find(|&m| {
                 let mut buf = [0u16; 260];
-                let n = K32GetModuleBaseNameW(h, m, buf.as_mut_ptr(), buf.len() as u32);
-                String::from_utf16_lossy(&buf[..n as usize]).eq_ignore_ascii_case(want)
+                let n = K32GetModuleBaseNameW(h, m, buf.as_mut_ptr(), 260) as usize;
+                let eq = |(&u, b): (&u16, u8)| u <= 0x7f && (u as u8).eq_ignore_ascii_case(&b);
+                n == want.len() && buf[..n].iter().zip(want.bytes()).all(eq)
             })
         };
         for dll in ["kernel32.dll", "kernelbase.dll"] {
