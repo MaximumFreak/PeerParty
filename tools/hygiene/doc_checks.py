@@ -595,7 +595,11 @@ def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
                         errors.append(f"{rel_doc}:{ln}: stale or unknown symbol `{raw}`")
                     continue
                 if head.islower() and head in global_mod_symbols:
-                    if segs[-1] not in global_mod_symbols[head]:
+                    inter_ok = all(
+                        (s in global_mod_symbols or s in global_mod_symbols[head])
+                        for s in segs[1:-1]
+                    )
+                    if not inter_ok or segs[-1] not in global_mod_symbols[head]:
                         errors.append(f"{rel_doc}:{ln}: stale or unknown symbol `{raw}`")
 
     return errors

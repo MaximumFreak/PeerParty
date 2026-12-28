@@ -63,7 +63,7 @@ runs:
           apt-get update -qq -o Acquire::Retries=3
           apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 gcc-multilib
         fi
-        export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+        export RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
         if [ "$STRICT_WARNINGS" = "true" ]; then
           cargo rustc --profile "$APP_PROFILE" --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
         else
@@ -111,6 +111,11 @@ runs:
         phdrs = subprocess.check_output([readelf, "-lW", str(elf)], text=True)
         if "GNU_RELRO" not in phdrs:
             raise SystemExit(f"ELF hardening check failed: {elf} is missing GNU_RELRO")
+        dyn = subprocess.check_output([readelf, "-dW", str(elf)], text=True)
+        if not re.search(r"\b(?:BIND_NOW|DF_1_NOW)\b", dyn):
+            raise SystemExit(
+                f"ELF hardening check failed: {elf} is missing Full RELRO (BIND_NOW / DF_1_NOW)"
+            )
         stack_match = re.search(r"^\s*GNU_STACK\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S+)", phdrs, re.MULTILINE)
         if not stack_match:
             raise SystemExit(f"ELF hardening check failed: {elf} is missing GNU_STACK header")
@@ -132,7 +137,7 @@ runs:
             )
         ver_str = f"{max_ver[0]}.{max_ver[1]}" + (f".{max_ver[2]}" if max_ver[2] else "")
         print(
-            f"Verified Linux ELF binary (PIE/ET_DYN, GNU_RELRO, NX GNU_STACK={stack_flags}, "
+            f"Verified Linux ELF binary (PIE/ET_DYN, Full RELRO GNU_RELRO+BIND_NOW, NX GNU_STACK={stack_flags}, "
             f"max GLIBC_{ver_str} <= 2.35), 64-bit & 32-bit Vulkan capture layer .so, and PNG icon."
         )
         EOF
