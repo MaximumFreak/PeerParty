@@ -12,6 +12,7 @@ pub(super) const DATAGRAM_MAGIC: &[u8; 4] = b"ODN2";
 pub(super) const OPUS_RATE: u32 = 48_000;
 pub(super) const OPUS_FRAME_SAMPLES: usize = 960; // 20 ms @ 48 kHz
 pub(super) const MAX_ROOMS: usize = 64;
+pub(super) const MAX_PEERS_PER_ROOM: usize = 256;
 pub(super) const MAX_CODECS: usize = 1024;
 pub(super) const MAX_OUTBOUND_SOCKETS: usize = 256;
 
