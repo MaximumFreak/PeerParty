@@ -134,13 +134,23 @@ impl Server {
             });
             nr
         };
-        let props = g.actor(nr).map(|a| a.props.clone()).unwrap_or_default();
+        let suppress = g.flags & flag::SUPPRESS_ROOM_EVENTS != 0;
+        let suppress_info = g.flags & flag::SUPPRESS_PLAYER_INFO != 0;
+        let props = if !suppress && !suppress_info {
+            g.actor(nr).map(|a| a.props.clone()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         if create || !g.is_active(g.master) {
             g.master = nr;
         }
         g.expected.remove(&user);
         let ids = g.actor_ids();
-        let suppress_info = g.flags & flag::SUPPRESS_PLAYER_INFO != 0;
+        let (resp_ids, ev_ids) = if suppress {
+            (ids, Vec::new())
+        } else {
+            (ids.clone(), ids)
+        };
         let others: Table = g
             .actors
             .iter()
@@ -159,13 +169,12 @@ impl Server {
             None,
             vec![
                 (key::ACTOR_NR, Value::Int(nr)),
-                (key::ACTOR_LIST, Value::Ints(ids.clone())),
+                (key::ACTOR_LIST, Value::Ints(resp_ids)),
                 (key::GAME_PROPERTIES, Value::Hashtable(g.props())),
                 (key::PLAYER_PROPERTIES, Value::Hashtable(others)),
                 (key::GAME_FLAGS, Value::Int(g.flags as i32)),
             ],
         );
-        let suppress = g.flags & flag::SUPPRESS_ROOM_EVENTS != 0;
         let joined_groups = g
             .actors
             .iter()
@@ -207,7 +216,7 @@ impl Server {
         if !suppress {
             let mut p = vec![
                 (key::ACTOR_NR, Value::Int(nr)),
-                (key::ACTOR_LIST, Value::Ints(ids)),
+                (key::ACTOR_LIST, Value::Ints(ev_ids)),
             ];
             if !suppress_info {
                 p.push((key::PLAYER_PROPERTIES, Value::Hashtable(props)));
@@ -452,9 +461,7 @@ impl Server {
         else {
             return self.gs_fail(id, code, err::INVALID_PARAMETERS, "Missing properties");
         };
-        let expected = param(&req.params, key::EXPECTED_VALUES)
-            .and_then(Value::as_table)
-            .cloned();
+        let expected = param(&req.params, key::EXPECTED_VALUES).and_then(Value::as_table);
         let target = param(&req.params, key::ACTOR_NR)
             .and_then(Value::as_i32)
             .unwrap_or(0);
@@ -467,7 +474,7 @@ impl Server {
             let Some(a) = g.actors.iter_mut().find(|a| a.nr == target) else {
                 return self.gs_fail(id, code, err::INVALID_PARAMETERS, "No such actor");
             };
-            if let Some(exp) = &expected {
+            if let Some(exp) = expected {
                 let ok = exp
                     .iter()
                     .all(|(k, v)| table_get(&a.props, k).map_or(v.is_null(), |h| same(h, v)));
@@ -510,7 +517,7 @@ impl Server {
                 return self.gs_fail(id, code, err::INVALID_PARAMETERS, "Too many properties");
             }
         } else {
-            if let Some(exp) = &expected
+            if let Some(exp) = expected
                 && !g.matches(exp)
             {
                 return self.gs_fail(
@@ -714,7 +721,7 @@ impl Server {
         reliable: bool,
     ) {
         let Some(g) = self.games.get(gk) else { return };
-        let msg = Msg::Event(e.clone());
+        let mut msg: Option<Msg> = None;
         // None: the event can't be put in that protocol (an older one lacks a type it
         // holds); its clients miss it, the others still get it.
         let mut encoded: HashMap<Proto, Option<Vec<u8>>> = HashMap::new();
@@ -728,9 +735,9 @@ impl Server {
                 continue;
             };
             let Some(p) = c.proto else { continue };
-            let bytes = encoded
-                .entry(p)
-                .or_insert_with(|| match p.encode(&msg, None) {
+            let bytes = encoded.entry(p).or_insert_with(|| {
+                let m = msg.get_or_insert_with(|| Msg::Event(e.clone()));
+                match p.encode(m, None) {
                     Ok(b) => Some(b),
                     Err(err) => {
                         (self.cfg.log)(&format!(
@@ -739,7 +746,8 @@ impl Server {
                         ));
                         None
                     }
-                });
+                }
+            });
             if let Some(b) = bytes {
                 c.enet.send(channel, b, reliable, false);
             }

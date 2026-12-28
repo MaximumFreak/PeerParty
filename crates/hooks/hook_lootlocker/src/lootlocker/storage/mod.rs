@@ -471,11 +471,14 @@ fn apply_kv_batch(
         if val.len() > MAX_VALUE_BYTES {
             return Err((413, error_json("storage value exceeds maximum size")));
         }
-        if !st.kv.contains_key(&k) && !new_keys.contains(&k) {
+        if !st.kv.contains_key(&k) {
             if st.kv.len() + new_keys.len() >= MAX_KV {
-                return Err((400, error_json("storage key limit reached")));
+                if !new_keys.contains(&k) {
+                    return Err((400, error_json("storage key limit reached")));
+                }
+            } else {
+                new_keys.insert(k.clone());
             }
-            new_keys.insert(k.clone());
         }
         staged.push((
             k,
@@ -762,23 +765,27 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             let (prev, rev, doc, out) = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 ensure_loaded(&mut st, &me.player_ulid);
-                let prev = st.files.get(&id).cloned();
-                let out = {
-                    let Some(existing) = st.files.get_mut(&id) else {
-                        return (404, error_json("file not found"));
-                    };
-                    existing.size = body_bytes.len();
-                    existing.content_b64 = base64(body_bytes);
-                    existing.revision = existing.revision.saturating_add(1);
-                    existing.revision_id = format!("rev-{id}-{}", existing.revision);
-                    file_entry_json(existing).to_string()
+                let Some(existing) = st.files.get_mut(&id) else {
+                    return (404, error_json("file not found"));
                 };
+                let next_rev = existing.revision.saturating_add(1);
+                let updated = PlayerFileEntry {
+                    id,
+                    name: existing.name.clone(),
+                    purpose: existing.purpose.clone(),
+                    public: existing.public,
+                    revision: next_rev,
+                    revision_id: format!("rev-{id}-{next_rev}"),
+                    size: body_bytes.len(),
+                    content_b64: base64(body_bytes),
+                };
+                let out = file_entry_json(&updated).to_string();
+                let prev = std::mem::replace(existing, updated);
                 st.rev = st.rev.saturating_add(1);
                 let rev = st.rev;
                 let doc = serialize_store(&st);
                 (prev, rev, doc, out)
             };
-            let prev_b64 = prev.as_ref().map(|p| p.content_b64.as_str());
             if let Err(code) = persist_file_change_locked(
                 &mut revs,
                 &me.player_ulid,
@@ -787,15 +794,12 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
                 id,
                 FileBlobOp::Write {
                     bytes: body_bytes,
-                    prev_b64,
+                    prev_b64: Some(prev.content_b64.as_str()),
                 },
             ) {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                if st.rev == rev
-                    && st.loaded_for.as_deref() == Some(&me.player_ulid)
-                    && let Some(old) = prev
-                {
-                    st.files.insert(id, old);
+                if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
+                    st.files.insert(id, prev);
                 }
                 let msg = if code == 413 {
                     "storage store exceeds maximum size"
