@@ -489,11 +489,14 @@ impl Lan {
         if drained == 0 {
             return 0;
         }
+        let Some((first, rest)) = out.get(start..).and_then(|s| s.split_first()) else {
+            return drained;
+        };
         let now = Instant::now();
-        let mut run_peer = out[start].peer;
-        let mut run_socket: &str = out[start].socket.as_ref();
+        let mut run_peer = first.peer;
+        let mut run_socket: &str = first.socket.as_ref();
         let mut run_count = 1u64;
-        for p in &out[start + 1..] {
+        for p in rest {
             if p.peer == run_peer && p.socket.as_ref() == run_socket {
                 run_count += 1;
             } else {

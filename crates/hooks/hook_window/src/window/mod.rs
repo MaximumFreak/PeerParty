@@ -589,9 +589,9 @@ pub fn update_spec(spec: InstanceSpec) {
     let slot = spec.slot;
     let had = wants_hooks();
     let before = virtual_size();
-    apply_spec(spec);
+    let after = apply_spec(spec);
     let mut size_changed = false;
-    if let (Some(_), Some((w, h))) = (before, virtual_size())
+    if let (Some(_), Some((w, h))) = (before, after)
         && before != Some((w, h))
     {
         size_changed = true;
@@ -636,7 +636,7 @@ fn attach_late(slot: u32) {
     );
 }
 
-fn apply_spec(spec: InstanceSpec) {
+fn apply_spec(spec: InstanceSpec) -> Option<(u32, u32)> {
     let vp = viewport_of(&spec);
     let spoof = spec.focus_spoof;
     let id = spec.id.0;
@@ -646,6 +646,7 @@ fn apply_spec(spec: InstanceSpec) {
     STATE.viewport_active.store(vp.is_some(), Ordering::Release);
     STATE.focus_spoof.store(spoof, Ordering::Release);
     log!("window: instance {id} (slot {slot}) viewport={vp:?} focus_spoof={spoof}");
+    vp
 }
 
 /// Whether this copy is shown in a split-screen pane: it stays windowed, and the

@@ -614,9 +614,12 @@ fn spawn_discovery_thread(
                 let Ok((n, from)) = udp.recv_from(&mut buf) else {
                     continue;
                 };
-                let Some(b) = Beacon::decode(&buf[..n]) else {
+                let Some(pkt) = buf.get(..n) else {
+                    continue;
+                };
+                let Some(b) = Beacon::decode(pkt) else {
                     if cfg.lan()
-                        && let Some((version, game, id)) = Beacon::peek(&buf[..n])
+                        && let Some((version, game, id)) = Beacon::peek(pkt)
                         && version != VERSION
                         && game == cfg.game
                         && id != cfg.me

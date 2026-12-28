@@ -298,7 +298,7 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
             if let Some(path) = acf_value(line, "path") {
                 let lib = PathBuf::from(path).join("steamapps");
                 let lib_lower = lib.as_os_str().as_encoded_bytes().to_ascii_lowercase();
-                if seen_lower.contains(&lib_lower) {
+                if !seen_lower.insert(lib_lower) {
                     continue;
                 }
                 if let Ok(canon) = fs::canonicalize(&lib) {
@@ -309,11 +309,9 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
                         }
                     }
                     if !seen_canon.insert(canon) {
-                        seen_lower.insert(lib_lower);
                         continue;
                     }
                 }
-                seen_lower.insert(lib_lower);
                 libs.push(lib);
             }
         }
@@ -454,11 +452,7 @@ fn folder_inner(
         .collect();
     dirs.sort();
     for dir in dirs {
-        let name = dir
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
         if is_not_game_folder(&name) {
             continue;
         }
@@ -495,12 +489,8 @@ fn folder_inner(
 pub fn loose(exe: &Path, source: Source) -> Game {
     let dir = exe.parent().unwrap_or(Path::new("")).to_path_buf();
     // A program called Game.exe or Launcher.exe says less than its folder does.
-    let stem = exe
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
-    let folder = dir.file_name().map(|f| f.to_string_lossy().to_string());
+    let stem = exe.file_stem().unwrap_or_default().to_string_lossy();
+    let folder = dir.file_name().map(OsStr::to_string_lossy);
     let name = match folder {
         Some(f)
             if !f.eq_ignore_ascii_case("bin")
@@ -510,7 +500,7 @@ pub fn loose(exe: &Path, source: Source) -> Game {
         {
             clean_name(&f)
         }
-        _ => stem,
+        _ => stem.into_owned(),
     };
     Game {
         name,

@@ -147,25 +147,30 @@ pub(super) enum Settled {
 /// term's owner (the lobby changing hands as we asked).
 pub(super) fn settle(answers: &[(PeerId, JoinResult, crate::lobby::Claim, bool)]) -> Settled {
     let friends = answers.iter().any(|a| !a.3);
-    let counted: Vec<usize> = (0..answers.len())
-        .filter(|i| !(friends && answers[*i].3))
+    let counted: Vec<usize> = answers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| (!(friends && a.3)).then_some(i))
         .collect();
-    let Some(&first) = counted.first() else {
+    let Some((&first, first_claim)) = counted
+        .first()
+        .and_then(|i| answers.get(*i).map(|a| (i, a.2)))
+    else {
         return Settled::Nobody;
     };
     if counted
         .iter()
-        .any(|i| answers[*i].2.key != answers[first].2.key)
+        .any(|i| answers.get(*i).is_some_and(|a| a.2.key != first_claim.key))
     {
         return Settled::Disputed;
     }
-    let best = counted.iter().copied().fold(first, |b, i| {
-        if answers[i].2.term > answers[b].2.term {
-            i
-        } else {
-            b
-        }
-    });
+    let best = counted
+        .iter()
+        .copied()
+        .fold(first, |b, i| match (answers.get(i), answers.get(b)) {
+            (Some(ai), Some(ab)) if ai.2.term > ab.2.term => i,
+            _ => b,
+        });
     Settled::Take(best)
 }
 
@@ -265,6 +270,7 @@ impl Lan {
                 p.post(&msg);
             }
         }
+        let no_await = awaiting.is_empty();
         s.searches.insert(
             id,
             Search {
@@ -274,7 +280,7 @@ impl Lan {
                 deadline: Instant::now() + SEARCH_TIMEOUT,
             },
         );
-        if s.searches[&id].awaiting.is_empty() {
+        if no_await {
             s.finish_search(id);
         }
         id

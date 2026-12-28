@@ -172,7 +172,8 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
     let until = Instant::now() + Duration::from_secs(3);
     while Instant::now() < until && got.len() < tx.len() {
         if let Ok((n, _)) = a.recv_from(&mut buf)
-            && let Some((id, mapped)) = stun::parse_response(&buf[..n])
+            && let Some(pkt) = buf.get(..n)
+            && let Some((id, mapped)) = stun::parse_response(pkt)
             && let Some(name) = tx.get(&id)
         {
             got.insert(name.clone(), mapped);
@@ -238,15 +239,19 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
                     // Give announces a moment to be answered.
                     let until = Instant::now() + Duration::from_secs(2);
                     while Instant::now() < until {
-                        if let Ok((n, from)) = sock.recv_from(buf) {
-                            d.handle(from, &buf[..n]);
+                        if let Ok((n, from)) = sock.recv_from(buf)
+                            && let Some(pkt) = buf.get(..n)
+                        {
+                            d.handle(from, pkt);
                         }
                     }
                 }
                 break;
             }
-            if let Ok((n, from)) = sock.recv_from(buf) {
-                d.handle(from, &buf[..n]);
+            if let Ok((n, from)) = sock.recv_from(buf)
+                && let Some(pkt) = buf.get(..n)
+            {
+                d.handle(from, pkt);
             }
         }
         (d, done)

@@ -65,24 +65,36 @@ impl DxgiHooks {
     }
 }
 
-/// Bounded map of swap chains to their last `SetColorSpace1` value (`swap -> (last_used, space)`).
-pub(super) struct ColorSpaceTable(LruTable<usize, u32>);
+/// Bounded map of swap chains to their last `SetColorSpace1` value (`swap -> (last_used, (space, write_gen))`).
+pub(super) struct ColorSpaceTable(LruTable<usize, (u32, u64)>);
 
 impl ColorSpaceTable {
     pub(super) const fn new() -> Self {
         Self(LruTable::new(MAX_COLOR_SPACES))
     }
 
-    pub(super) fn set(&mut self, swap: usize, space: u32) {
-        let _ = self.0.insert_replacing(swap, space);
+    pub(super) fn set(&mut self, swap: usize, space: u32, write_gen: u64) {
+        let _ = self.0.insert_replacing(swap, (space, write_gen));
     }
 
     pub(super) fn get(&self, swap: usize) -> Option<u32> {
-        self.0.get(swap).copied()
+        self.0.get(swap).map(|&(space, _)| space)
     }
 
     pub(super) fn forget(&mut self, swap: usize) -> bool {
         self.0.remove(swap).is_some()
+    }
+
+    pub(super) fn forget_if_older(&mut self, swap: usize, max_gen: u64) -> bool {
+        if self
+            .0
+            .get(swap)
+            .is_some_and(|&(_, write_gen)| write_gen <= max_gen)
+        {
+            self.0.remove(swap).is_some()
+        } else {
+            false
+        }
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -99,6 +111,7 @@ pub(super) struct DxgiState {
     pub(super) viewport_dirty: AtomicBool,
     pub(super) color_spaces: Mutex<ColorSpaceTable>,
     pub(super) has_color_spaces: AtomicBool,
+    cs_write_gen: AtomicU64,
     cs_seq: AtomicU32,
     pub(super) cs_last_swap: AtomicUsize,
     cs_last_space: AtomicU32,
@@ -106,6 +119,8 @@ pub(super) struct DxgiState {
     next_epoch: AtomicU64,
     pending_evicts: Mutex<Vec<(usize, u64)>>,
     has_pending_evicts: AtomicBool,
+    pending_cs_evicts: Mutex<Vec<(usize, u64)>>,
+    has_pending_cs_evicts: AtomicBool,
 }
 
 impl DxgiState {
@@ -115,6 +130,7 @@ impl DxgiState {
             viewport_dirty: AtomicBool::new(true),
             color_spaces: Mutex::new("video.dxgi.color_spaces", ColorSpaceTable::new()),
             has_color_spaces: AtomicBool::new(false),
+            cs_write_gen: AtomicU64::new(0),
             cs_seq: AtomicU32::new(0),
             cs_last_swap: AtomicUsize::new(0),
             cs_last_space: AtomicU32::new(0),
@@ -122,6 +138,8 @@ impl DxgiState {
             next_epoch: AtomicU64::new(1),
             pending_evicts: Mutex::new("video.dxgi.pending_evicts", Vec::new()),
             has_pending_evicts: AtomicBool::new(false),
+            pending_cs_evicts: Mutex::new("video.dxgi.pending_cs_evicts", Vec::new()),
+            has_pending_cs_evicts: AtomicBool::new(false),
         }
     }
 
@@ -132,6 +150,10 @@ impl DxgiState {
         } else {
             e
         }
+    }
+
+    pub(super) fn current_cs_gen(&self) -> u64 {
+        self.cs_write_gen.load(Ordering::Acquire)
     }
 
     pub(super) fn queue_pending_evict(&self, swap: usize, epoch: u64) {
@@ -151,6 +173,27 @@ impl DxgiState {
             return Vec::new();
         }
         let mut pending = crate::sys::lock(&self.pending_evicts);
+        std::mem::take(&mut *pending)
+    }
+
+    pub(super) fn queue_pending_cs_evict(&self, swap: usize, max_gen: u64) {
+        if swap == 0 {
+            return;
+        }
+        let mut pending = crate::sys::lock(&self.pending_cs_evicts);
+        if let Some((_, existing)) = pending.iter_mut().find(|(s, _)| *s == swap) {
+            *existing = (*existing).max(max_gen);
+        } else {
+            pending.push((swap, max_gen));
+        }
+        self.has_pending_cs_evicts.store(true, Ordering::Release);
+    }
+
+    pub(super) fn take_pending_cs_evicts(&self) -> Vec<(usize, u64)> {
+        if !self.has_pending_cs_evicts.swap(false, Ordering::AcqRel) {
+            return Vec::new();
+        }
+        let mut pending = crate::sys::lock(&self.pending_cs_evicts);
         std::mem::take(&mut *pending)
     }
 
@@ -192,7 +235,11 @@ impl DxgiState {
             LockLevel::Video,
             "video.dxgi.color_spaces",
         );
-        table.set(swap, space);
+        let write_gen = self
+            .cs_write_gen
+            .fetch_add(1, Ordering::Release)
+            .wrapping_add(1);
+        table.set(swap, space, write_gen);
         self.write_cs_cache(swap, space);
         self.has_color_spaces.store(true, Ordering::Release);
     }
@@ -208,6 +255,23 @@ impl DxgiState {
         );
         table.forget(swap);
         if self.cs_last_swap.load(Ordering::Relaxed) == swap {
+            self.write_cs_cache(0, 0);
+        }
+        self.has_color_spaces
+            .store(!table.is_empty(), Ordering::Release);
+    }
+
+    pub(super) fn forget_color_space_if_older(&self, swap: usize, max_gen: u64) {
+        if !self.has_color_spaces.load(Ordering::Acquire) {
+            return;
+        }
+        let mut table = lock_ordered(
+            &self.color_spaces,
+            LockLevel::Video,
+            "video.dxgi.color_spaces",
+        );
+        if table.forget_if_older(swap, max_gen) && self.cs_last_swap.load(Ordering::Relaxed) == swap
+        {
             self.write_cs_cache(0, 0);
         }
         self.has_color_spaces

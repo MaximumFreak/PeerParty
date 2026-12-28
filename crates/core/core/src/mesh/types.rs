@@ -208,7 +208,9 @@ pub(super) fn encode_unreliable_chan(
     };
     let mut pos = 0;
     let mut put = |bytes: &[u8]| {
-        out[pos..pos + bytes.len()].copy_from_slice(bytes);
+        if let Some(dst) = out.get_mut(pos..pos + bytes.len()) {
+            dst.copy_from_slice(bytes);
+        }
         pos += bytes.len();
     };
     put(b"PP");

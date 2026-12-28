@@ -172,13 +172,18 @@ pub(crate) fn brand_mark(p: &egui::Painter, r: Rect) {
     shared::brand_mark(p, r);
 }
 
-/// egui's file loader wants `file:///C:/...` on Windows and `file:///path/...` on POSIX.
+/// egui's file loader wants `file:///C:/...` on Windows, `file://server/share/...` for
+/// UNC paths, and `file:///path/...` on POSIX.
 pub(crate) fn file_uri(p: &Path) -> String {
     let raw = p.display().to_string().replace('\\', "/");
-    let trimmed = raw.trim_start_matches('/');
-    let mut out = String::with_capacity(trimmed.len() + 8);
-    out.push_str("file:///");
-    for ch in trimmed.chars() {
+    let (prefix, rest) = if let Some(unc) = raw.strip_prefix("//") {
+        ("file://", unc)
+    } else {
+        ("file:///", raw.trim_start_matches('/'))
+    };
+    let mut out = String::with_capacity(prefix.len() + rest.len());
+    out.push_str(prefix);
+    for ch in rest.chars() {
         match ch {
             '%' => out.push_str("%25"),
             '#' => out.push_str("%23"),
@@ -300,6 +305,14 @@ mod tests {
         );
         assert_eq!(
             file_uri(Path::new("//home/user/art.png")),
+            "file://home/user/art.png"
+        );
+        assert_eq!(
+            file_uri(Path::new(r"\\server\share\art#1?v=100%.png")),
+            "file://server/share/art%231%3Fv=100%25.png"
+        );
+        assert_eq!(
+            file_uri(Path::new("///home/user/art.png")),
             "file:///home/user/art.png"
         );
         assert_eq!(

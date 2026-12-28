@@ -590,9 +590,22 @@ struct WineSteamPipe {
     inst: u64,
 }
 
+fn is_pipe_prefix(path: &[u16]) -> bool {
+    const PIPE_TAIL: &[u8; 5] = b"pipe\\";
+    path.len() >= 9
+        && path[0] == u16::from(b'\\')
+        && path[1] == u16::from(b'\\')
+        && (path[2] == u16::from(b'.') || path[2] == u16::from(b'?'))
+        && path[3] == u16::from(b'\\')
+        && path[4..9]
+            .iter()
+            .zip(PIPE_TAIL)
+            .all(|(&c, &b)| c < 128 && (c as u8).eq_ignore_ascii_case(&b))
+}
+
 fn parse_wine_steam_pipe(path: &[u16]) -> Option<WineSteamPipe> {
     let len = path.iter().position(|c| *c == 0).unwrap_or(path.len());
-    if len < 13 {
+    if len < 13 || !is_pipe_prefix(&path[..len]) {
         return None;
     }
     let lower = String::from_utf16_lossy(&path[..len]).to_ascii_lowercase();
@@ -750,17 +763,15 @@ pub(super) fn record_path(path: Vec<u16>, d: Option<Hid>) {
     paths.push_back((path, d, None));
 }
 
-/// Raw Input device `dev`, a HID one. None when asked again from inside its own lookup
-/// (not remembered, so the outer lookup decides).
-pub(super) fn of_raw(dev: isize) -> Option<Hid> {
-    if let Some(&(_, d, _)) = super::lock_state(&STATE.raw, "device::raw")
+fn of_raw_with_ig(dev: isize) -> (Option<Hid>, Option<Option<u8>>) {
+    if let Some(&(_, d, ig)) = super::lock_state(&STATE.raw, "device::raw")
         .iter()
         .find(|(r, _, _)| *r == dev)
     {
-        return d;
+        return (d, ig);
     }
     if LOOKING.with(|l| l.replace(true)) {
-        return None;
+        return (None, None);
     }
     struct Done;
     impl Drop for Done {
@@ -780,17 +791,19 @@ pub(super) fn of_raw(dev: isize) -> Option<Hid> {
         known.pop_front();
     }
     known.push_back((dev, d, ig));
-    d
+    (d, ig)
+}
+
+/// Raw Input device `dev`, a HID one. None when asked again from inside its own lookup
+/// (not remembered, so the outer lookup decides).
+pub(super) fn of_raw(dev: isize) -> Option<Hid> {
+    of_raw_with_ig(dev).0
 }
 
 /// Whether Raw Input device `dev` is an `&IG_` XInput HID interface, returning its
 /// optional `&IG_NN` index (`Some(Some(0))` for `&IG_00`).
 pub(super) fn raw_ig_index(dev: isize) -> Option<Option<u8>> {
-    let _ = of_raw(dev);
-    super::lock_state(&STATE.raw, "device::raw")
-        .iter()
-        .find(|(r, _, _)| *r == dev)
-        .and_then(|(_, _, ig)| *ig)
+    of_raw_with_ig(dev).1
 }
 
 /// Cached Raw Input `hDevice` handle matching `hid_key`, if seen by `of_raw` (prefers

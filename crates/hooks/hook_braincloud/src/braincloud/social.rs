@@ -627,6 +627,9 @@ fn handle_group(op: &str, data: &Json) -> Json {
         "JOIN_GROUP" => {
             let gid = data.get_str("groupId").unwrap_or("");
             if let Some(grp) = st.groups.get_mut(gid) {
+                if !grp.is_open && !grp.members.contains(&self_pid) {
+                    return err_response(403, REASON_BAD_REQUEST, "group is closed");
+                }
                 if grp.members.len() >= MAX_MEMBERS_PER_GROUP && !grp.members.contains(&self_pid) {
                     return err_response(400, REASON_BAD_REQUEST, "group member limit reached");
                 }
@@ -889,5 +892,46 @@ mod tests {
             "Player-0abc"
         );
         assert_eq!(format_peer_display_name(id, "Alice".to_string()), "Alice");
+    }
+
+    #[test]
+    fn join_group_rejects_closed_group_for_non_member() {
+        let created = handle_message(
+            "group",
+            "CREATE_GROUP",
+            &Json::obj(vec![
+                ("name", Json::str("ClosedSquad")),
+                ("isOpenGroup", Json::Bool(false)),
+            ]),
+        );
+        assert_eq!(created.get("status").as_i64(), Some(200));
+        let gid = created
+            .get("data")
+            .get_str("groupId")
+            .expect("groupId")
+            .to_string();
+
+        // Owner is already a member, so idempotent JOIN_GROUP still succeeds.
+        let owner_join = handle_message(
+            "group",
+            "JOIN_GROUP",
+            &Json::obj(vec![("groupId", Json::str(&gid))]),
+        );
+        assert_eq!(owner_join.get("status").as_i64(), Some(200));
+
+        // After leaving, joining the closed group must fail with 403.
+        let left = handle_message(
+            "group",
+            "LEAVE_GROUP",
+            &Json::obj(vec![("groupId", Json::str(&gid))]),
+        );
+        assert_eq!(left.get("status").as_i64(), Some(200));
+
+        let blocked = handle_message(
+            "group",
+            "JOIN_GROUP",
+            &Json::obj(vec![("groupId", Json::str(&gid))]),
+        );
+        assert_eq!(blocked.get("status").as_i64(), Some(403));
     }
 }

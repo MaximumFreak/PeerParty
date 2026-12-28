@@ -1,5 +1,13 @@
 use super::*;
 
+fn local_ref(s: &State, chat: usize) -> Result<&Chat, u32> {
+    match s.chats.get(&chat) {
+        Some(c) if c.peer.is_none() => Ok(c),
+        Some(_) => Err(E_BAD_ARG),
+        None => Err(E_BAD_HANDLE),
+    }
+}
+
 fn local_mut(s: &mut State, chat: usize) -> Result<&mut Chat, u32> {
     match s.chats.get_mut(&chat) {
         Some(c) if c.peer.is_none() => Ok(c),
@@ -8,13 +16,17 @@ fn local_mut(s: &mut State, chat: usize) -> Result<&mut Chat, u32> {
     }
 }
 
-/// `target` must be a remote chat control: bad handle if unknown, bad argument if local.
-fn check_remote(s: &State, target: usize) -> Result<(), u32> {
+fn remote_ref(s: &State, target: usize) -> Result<&Chat, u32> {
     match s.chats.get(&target) {
-        Some(c) if c.peer.is_some() => Ok(()),
+        Some(c) if c.peer.is_some() => Ok(c),
         Some(_) => Err(E_BAD_ARG),
         None => Err(E_BAD_HANDLE),
     }
+}
+
+/// `target` must be a remote chat control: bad handle if unknown, bad argument if local.
+fn check_remote(s: &State, target: usize) -> Result<(), u32> {
+    remote_ref(s, target).map(|_| ())
 }
 
 macro_rules! try_party {
@@ -370,7 +382,11 @@ crate::sys::ffi::ffi_fn! {
         }) else {
             return E_BAD_ARG;
         };
-        let mut data = Vec::new();
+        let total = bufs
+            .iter()
+            .fold(0usize, |acc, b| acc.saturating_add(b.len as usize))
+            .min(MAX_TEXT_DATA);
+        let mut data = Vec::with_capacity(total);
         for b in bufs {
             // SAFETY: Caller guarantees each `DataBuffer` slice is readable for `b.len` bytes.
             let Some(chunk) = (unsafe {
@@ -390,11 +406,11 @@ crate::sys::ffi::ffi_fn! {
         }) else {
             return E_BAD_ARG;
         };
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.forgotten(chat) {
             return E_BAD_HANDLE;
         }
-        let my_networks = try_party!(local_mut(&mut s, chat)).networks.clone();
+        let my_networks = &try_party!(local_ref(&s, chat)).networks;
         // Every target has to be a remote chat control (Party fails the call otherwise).
         for t in &targets {
             try_party!(check_remote(&s, *t));
@@ -793,10 +809,13 @@ crate::sys::ffi::ffi_fn! {
     /// # Safety
     /// If `out` is non-null, it must be valid for writing a `u32`.
     pub(super) unsafe extern "system" fn get_local_chat_indicator(chat: usize, out: *mut u32) -> u32 {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
-        let networks = try_party!(local_mut(&mut s, chat)).networks.clone();
-        let talking = networks.iter().filter_map(|n| s.networks.get(n)).any(|n| voice::talking(&room_of(&n.guid)));
-        let c = &s.chats[&chat];
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let c = try_party!(local_ref(&s, chat));
+        let talking = c
+            .networks
+            .iter()
+            .filter_map(|n| s.networks.get(n))
+            .any(|n| voice::talking(&room_of(&n.guid)));
         let has_input = c.capture.is_some() || c.input.state == DEVICE_INITIALIZED;
         let v = if !has_input {
             LOCAL_NO_INPUT
@@ -817,10 +836,9 @@ crate::sys::ffi::ffi_fn! {
     /// # Safety
     /// If `out` is non-null, it must be valid for writing a `u32`.
     pub(super) unsafe extern "system" fn get_chat_indicator(chat: usize, target: usize, out: *mut u32) -> u32 {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
-        try_party!(check_remote(&s, target));
-        let talking = s.chats[&target].talking;
-        let c = try_party!(local_mut(&mut s, chat));
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let talking = try_party!(remote_ref(&s, target)).talking;
+        let c = try_party!(local_ref(&s, chat));
         let v = if c.audio_muted.contains(&target) {
             REMOTE_MUTED
         } else if c.permissions.get(&target).copied().unwrap_or(0) & RECEIVE_MICROPHONE_AUDIO == 0 {

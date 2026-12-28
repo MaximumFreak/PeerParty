@@ -184,22 +184,25 @@ fn answer_transcript(
 type Offer = ([u8; 48], [u8; 16], [u8; 16], [u8; 64]);
 
 fn parse_offer(d: &[u8]) -> Option<Offer> {
-    if d.len() != OFFER_LEN || d[0] != OFFER {
+    if d.len() != OFFER_LEN || d.first() != Some(&OFFER) {
         return None;
     }
     Some((
-        d[1..49].try_into().ok()?,
-        d[49..65].try_into().ok()?,
-        d[65..81].try_into().ok()?,
-        d[81..].try_into().ok()?,
+        d.get(1..49)?.try_into().ok()?,
+        d.get(49..65)?.try_into().ok()?,
+        d.get(65..81)?.try_into().ok()?,
+        d.get(81..)?.try_into().ok()?,
     ))
 }
 
 fn parse_answer(d: &[u8]) -> Option<([u8; 48], [u8; 64])> {
-    if d.len() != ANSWER_LEN || d[0] != ANSWER {
+    if d.len() != ANSWER_LEN || d.first() != Some(&ANSWER) {
         return None;
     }
-    Some((d[1..49].try_into().ok()?, d[49..].try_into().ok()?))
+    Some((
+        d.get(1..49)?.try_into().ok()?,
+        d.get(49..)?.try_into().ok()?,
+    ))
 }
 
 #[derive(Default)]
@@ -405,7 +408,14 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
         // Our half of the key exchange, and the connection we lost (both handshake
         // numbers, ours first): the far end's answer keys the connection.
         let mine = Ephemeral::new();
-        let (ours, theirs) = s.peers[&far].conn.nonces;
+        let (Some(far_peer), Some(hop_peer)) = (s.peers.get(&far), s.peers.get(&hop)) else {
+            continue;
+        };
+        let (ours, theirs) = far_peer.conn.nonces;
+        let far_trust = far_peer.trust;
+        let far_key = far_peer.conn.key;
+        let far_name = far_peer.name.clone();
+        let hop_trust = hop_peer.trust;
         let sig = inner.key.sign_relay(&offer_transcript(
             &inner.game,
             me,
@@ -437,9 +447,9 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
                 crypt: Crypt::Offered(mine),
             },
         );
-        let trust = worse(s.peers[&far].trust, s.peers[&hop].trust);
-        let fp = (trust == Trust::Public).then(|| public::fingerprint(&s.peers[&far].conn.key));
-        let name = s.peers[&far].name.clone();
+        let trust = worse(far_trust, hop_trust);
+        let fp = (trust == Trust::Public).then(|| public::fingerprint(&far_key));
+        let name = far_name;
         if let Ok(addr) = listener.local_addr() {
             register(inner, addr, far, name, trust, fp);
         }
@@ -600,10 +610,13 @@ fn pump(
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
+        let Some(chunk) = buf.get(..n) else {
+            break;
+        };
         let Some(inner) = this.upgrade() else { break };
         let mut s = inner.state.lock();
         loop {
-            match out(&inner, &mut s, key, &buf[..n]) {
+            match out(&inner, &mut s, key, chunk) {
                 Out::Sent => break,
                 // Woken when the far end's answer keys the connection or the engine ticks
                 // (`Inner::wake`); the player in between's queue draining says nothing, so

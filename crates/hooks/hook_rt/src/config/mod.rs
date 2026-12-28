@@ -282,7 +282,13 @@ impl HookConfig {
     /// `PEERPARTY_MODE_<SDK>` overrides outside the static catalog). Keys are matched
     /// ASCII case-insensitively to match Windows environment variable semantics.
     pub fn from_vars(vars: impl IntoIterator<Item = (String, String)>) -> HookConfig {
-        let entries: Vec<(String, String)> = vars.into_iter().collect();
+        let entries: Vec<(String, String)> = vars
+            .into_iter()
+            .filter(|(k, _)| {
+                k.get(..10)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("PEERPARTY_"))
+            })
+            .collect();
         let prefix_len = env::MODE_PREFIX.len();
         let modes = entries
             .iter()
@@ -294,12 +300,15 @@ impl HookConfig {
                 Some((k[prefix_len..].to_ascii_lowercase(), v.clone()))
             })
             .collect();
-        let mut cfg = HookConfig::from_lookup(|k| {
-            entries
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(k))
-                .map(|(_, v)| v.clone())
-        });
+        let mut cfg = Self::from_lookup_inner(
+            |k| {
+                entries
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(k))
+                    .map(|(_, v)| v.clone())
+            },
+            false,
+        );
         cfg.net.modes = modes;
         cfg
     }
@@ -307,15 +316,23 @@ impl HookConfig {
     /// The settings `get` gives (a variable's value, None when unset). Modes are read
     /// by name: those `get` gives for the services in the catalog.
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> HookConfig {
+        Self::from_lookup_inner(get, true)
+    }
+
+    fn from_lookup_inner(get: impl Fn(&str) -> Option<String>, read_modes: bool) -> HookConfig {
         let text = |k: &str| get(k).filter(|v| !v.trim().is_empty());
         let switch = |k: &str| get(k).as_deref().and_then(env::parse_bool);
         let dir = |k: &str| text(k).map(PathBuf::from);
-        let modes = peerparty_protocol::catalog::LAYERS
-            .iter()
-            .map(|l| l.id)
-            .chain(["steamid"])
-            .filter_map(|id| Some((id.to_string(), get(&env::mode_env_key(id))?)))
-            .collect();
+        let modes = if read_modes {
+            peerparty_protocol::catalog::LAYERS
+                .iter()
+                .map(|l| l.id)
+                .chain(["steamid"])
+                .filter_map(|id| Some((id.to_string(), get(&env::mode_env_key(id))?)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let official_network = get(env::NETWORK).is_some_and(|v| env::official_network(&v));
         HookConfig {
             process: ProcessConfig {
@@ -538,23 +555,29 @@ impl HookConfig {
             .any(|s| s == "all" || s.eq_ignore_ascii_case(id))
     }
 
-    /// Service `id`'s mode as written (`PEERPARTY_MODE_<ID>`), trimmed and lowercase;
-    /// empty when unset. With Official Servers on, every service's is `official`.
-    pub fn mode_text(&self, id: &str) -> String {
+    /// Service `id`'s raw trimmed mode string (`PEERPARTY_MODE_<ID>`), or `""` when unset.
+    /// With Official Servers on, every service's is `official`.
+    pub fn mode_str(&self, id: &str) -> &str {
         if self.net.official {
-            return SdkMode::Official.as_str().to_string();
+            return SdkMode::Official.as_str();
         }
         self.net
             .modes
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(id))
-            .map(|(_, v)| v.trim().to_ascii_lowercase())
-            .unwrap_or_default()
+            .map(|(_, v)| v.trim())
+            .unwrap_or("")
+    }
+
+    /// Service `id`'s mode as written (`PEERPARTY_MODE_<ID>`), trimmed and lowercase;
+    /// empty when unset. With Official Servers on, every service's is `official`.
+    pub fn mode_text(&self, id: &str) -> String {
+        self.mode_str(id).to_ascii_lowercase()
     }
 
     /// Service `id`'s mode (LAN when unset or unknown).
     pub fn mode(&self, id: &str) -> SdkMode {
-        env::parse_mode(&self.mode_text(id))
+        env::parse_mode(self.mode_str(id))
     }
 
     /// Test-override directory for a stand-in store: checks the live process environment

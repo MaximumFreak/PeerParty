@@ -534,11 +534,11 @@ const MAX_TICKET_VERIFY_ATTEMPTS: usize = 8;
 
 pub(crate) fn check_auth_ticket_bytes(ticket: &[u8], claimed: PeerId) -> Option<bool> {
     let end = ticket.len().checked_sub(TICKET_LEN)?;
-    let suffix = &ticket[end..];
-    if &suffix[..4] == TICKET_MAGIC {
-        let key: [u8; 32] = suffix[4..36].try_into().ok()?;
-        let nonce: [u8; 16] = suffix[36..52].try_into().ok()?;
-        let sig: [u8; 64] = suffix[52..116].try_into().ok()?;
+    let suffix = ticket.get(end..)?;
+    if suffix.get(..4) == Some(TICKET_MAGIC) {
+        let key: [u8; 32] = suffix.get(4..36)?.try_into().ok()?;
+        let nonce: [u8; 16] = suffix.get(36..52)?.try_into().ok()?;
+        let sig: [u8; 64] = suffix.get(52..116)?.try_into().ok()?;
         return Some(
             PeerId::of_key(&key) == claimed && identity_key::ticket_proves(&key, &sig, "", &nonce),
         );
@@ -546,14 +546,16 @@ pub(crate) fn check_auth_ticket_bytes(ticket: &[u8], claimed: PeerId) -> Option<
     let start = end.saturating_sub(MAX_TICKET_SCAN);
     let mut attempts = 0usize;
     for i in (start..end).rev() {
-        let t = &ticket[i..i + TICKET_LEN];
-        if &t[..4] != TICKET_MAGIC {
+        let Some(t) = ticket.get(i..i + TICKET_LEN) else {
+            continue;
+        };
+        if t.get(..4) != Some(TICKET_MAGIC) {
             continue;
         }
         attempts += 1;
-        let key: [u8; 32] = t[4..36].try_into().ok()?;
-        let nonce: [u8; 16] = t[36..52].try_into().ok()?;
-        let sig: [u8; 64] = t[52..116].try_into().ok()?;
+        let key: [u8; 32] = t.get(4..36)?.try_into().ok()?;
+        let nonce: [u8; 16] = t.get(36..52)?.try_into().ok()?;
+        let sig: [u8; 64] = t.get(52..116)?.try_into().ok()?;
         if identity_key::ticket_proves(&key, &sig, "", &nonce) {
             return Some(PeerId::of_key(&key) == claimed);
         }

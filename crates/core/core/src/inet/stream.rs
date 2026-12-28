@@ -239,11 +239,13 @@ impl Stream {
                 .unwrap_or_else(|| Vec::with_capacity(MAX_SEG));
             data.clear();
             let (a, b) = self.queued.as_slices();
-            if a.len() >= n {
-                data.extend_from_slice(&a[..n]);
+            if let Some(head) = a.get(..n) {
+                data.extend_from_slice(head);
             } else {
                 data.extend_from_slice(a);
-                data.extend_from_slice(&b[..n - a.len()]);
+                if let Some(tail) = b.get(..n.saturating_sub(a.len())) {
+                    data.extend_from_slice(tail);
+                }
             }
             self.queued.drain(..n);
             let seq = self.next_seq;
@@ -351,9 +353,9 @@ impl Stream {
                 let rel = seq.wrapping_sub(self.ahead_base);
                 if rel < RECV_WINDOW {
                     let idx = rel as usize;
-                    if idx < self.ahead.len() {
-                        if self.ahead[idx].is_none() {
-                            self.ahead[idx] = Some(make_buf(&mut self.rx_pool));
+                    if let Some(slot) = self.ahead.get_mut(idx) {
+                        if slot.is_none() {
+                            *slot = Some(make_buf(&mut self.rx_pool));
                             self.ahead_count += 1;
                         }
                     } else {
@@ -418,9 +420,7 @@ impl Stream {
                 bits &= bits - 1;
                 let seq = next.wrapping_add(bit + 1);
                 let off = seq.wrapping_sub(self.tx_base) as usize;
-                if off < self.tx_ring.len()
-                    && let Some(sent) = self.tx_ring[off].take()
-                {
+                if let Some(sent) = self.tx_ring.get_mut(off).and_then(Option::take) {
                     acked_new += 1;
                     self.in_flight_count -= 1;
                     if sent.fast {
@@ -455,12 +455,13 @@ impl Stream {
         // Fast retransmit: a hole the peer has seen three later segments past, sent more
         // than a round trip and a quarter ago (the quarter allows for reordering, as
         // RACK does). Offset 0 is `next` itself; offset i + 1 is bit i of the bitmap.
-        if sack != 0 && !self.tx_ring.is_empty() {
+        if sack.count_ones() >= 3 && !self.tx_ring.is_empty() {
             let srtt = self.srtt.unwrap_or(INITIAL_RTO);
             let srtt = srtt + srtt / 4;
             let mut lost = false;
             let mut above = 0;
-            for off in (0..=64u32).rev() {
+            let highest = 64 - sack.leading_zeros();
+            for off in (0..=highest).rev() {
                 if off > 0 && sack & (1u64 << (off - 1)) != 0 {
                     above += 1;
                     continue;

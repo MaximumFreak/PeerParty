@@ -8,14 +8,13 @@ pub(super) fn frame_udp_into<'a>(
     payload: &[u8],
     out: &'a mut [u8],
 ) -> Option<&'a [u8]> {
-    let total = 4 + payload.len();
-    if total > out.len() {
-        return None;
-    }
-    out[0..2].copy_from_slice(&dst.to_be_bytes());
-    out[2..4].copy_from_slice(&src.to_be_bytes());
-    out[4..total].copy_from_slice(payload);
-    Some(&out[..total])
+    let total = 4usize.checked_add(payload.len())?;
+    let (hdr, rest) = out.split_at_mut_checked(4)?;
+    let dst_b = dst.to_be_bytes();
+    let src_b = src.to_be_bytes();
+    hdr.copy_from_slice(&[dst_b[0], dst_b[1], src_b[0], src_b[1]]);
+    rest.get_mut(..payload.len())?.copy_from_slice(payload);
+    out.get(..total)
 }
 
 /// Reusable receive buffers shared by the UDP alias reactor thread: `extra` holds up to
@@ -51,16 +50,25 @@ pub(super) fn drain_udp_alias(
 ) -> bool {
     bufs.batch.clear();
     crate::sys::recv_batch_nonblocking(sock, &mut bufs.extra, 0, &mut bufs.batch);
-    bufs.frame[0..2].copy_from_slice(&remote_port.to_be_bytes());
-    bufs.frame[2..4].copy_from_slice(&local_port.to_be_bytes());
+    let rem_b = remote_port.to_be_bytes();
+    let loc_b = local_port.to_be_bytes();
+    if let Some(hdr) = bufs.frame.get_mut(..4) {
+        hdr.copy_from_slice(&[rem_b[0], rem_b[1], loc_b[0], loc_b[1]]);
+    } else {
+        return false;
+    }
     if bufs.batch.is_empty() {
         // Fallback single non-blocking read: receives 0-byte datagrams and clears pending
         // socket errors (e.g. ICMP port unreachable) that FIONREAD reports as 0 bytes.
-        if let Ok((n, from)) = sock.recv_from(&mut bufs.frame[4..])
+        let Some(body) = bufs.frame.get_mut(4..) else {
+            return false;
+        };
+        if let Ok((n, from)) = sock.recv_from(body)
             && from.port() == local_port
             && (from.ip() == target_ip || from.ip().is_loopback())
+            && let Some(pkt) = bufs.frame.get(..n + 4)
         {
-            on_frame(&bufs.frame[..n + 4]);
+            on_frame(pkt);
             return true;
         }
         return false;
@@ -70,9 +78,18 @@ pub(super) fn drain_udp_alias(
         if from.port() != local_port || (from.ip() != target_ip && !from.ip().is_loopback()) {
             continue;
         }
+        let Some(src) = bufs.extra.get(idx).and_then(|b| b.get(..len)) else {
+            continue;
+        };
+        let Some(dst) = bufs.frame.get_mut(4..4 + len) else {
+            continue;
+        };
+        dst.copy_from_slice(src);
+        let Some(pkt) = bufs.frame.get(..len + 4) else {
+            continue;
+        };
         forwarded = true;
-        bufs.frame[4..4 + len].copy_from_slice(&bufs.extra[idx][..len]);
-        on_frame(&bufs.frame[..len + 4]);
+        on_frame(pkt);
     }
     forwarded
 }
@@ -80,15 +97,18 @@ pub(super) fn drain_udp_alias(
 /// Parses a forwarded UDP frame (`[dst_be16, src_be16, payload...]`), rejecting empty
 /// headers, zero ports and oversized payloads.
 pub fn parse_udp_frame(data: &[u8]) -> Option<(u16, u16, &[u8])> {
-    if data.len() < 4 || data.len() > 4 + MAX_UDP_PAYLOAD {
+    if data.len() > 4 + MAX_UDP_PAYLOAD {
         return None;
     }
-    let dst = u16::from_be_bytes([data[0], data[1]]);
-    let src = u16::from_be_bytes([data[2], data[3]]);
+    let [d0, d1, s0, s1, rest @ ..] = data else {
+        return None;
+    };
+    let dst = u16::from_be_bytes([*d0, *d1]);
+    let src = u16::from_be_bytes([*s0, *s1]);
     if dst == 0 {
         return None;
     }
-    Some((dst, src, &data[4..]))
+    Some((dst, src, rest))
 }
 
 /// Infrastructure broadcast/multicast traffic that never belongs to a game's LAN browser.
@@ -277,11 +297,17 @@ fn poll_udp_sockets(
         // SAFETY: `pfds` is a valid contiguous slice of `libc::pollfd` structs.
         let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, ms) };
         if rc > 0 {
-            let wake_revents = pfds[0].revents;
+            let Some((wake_pfd, rest)) = pfds.split_first() else {
+                return PollOutcome {
+                    wake_ready: false,
+                    wake_broken: false,
+                };
+            };
+            let wake_revents = wake_pfd.revents;
             let wake_broken = (wake_revents & libc::POLLNVAL) != 0;
             let wake_ready = !wake_broken
                 && (wake_revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0;
-            for (i, pfd) in pfds[1..].iter().enumerate() {
+            for (i, pfd) in rest.iter().enumerate() {
                 if (pfd.revents & libc::POLLNVAL) != 0 {
                     invalid.push(i);
                 } else if (pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0 {
@@ -358,10 +384,16 @@ fn poll_udp_sockets(
         // SAFETY: `pfds` is a valid contiguous slice of `WSAPOLLFD` structs.
         let rc = unsafe { WSAPoll(pfds.as_mut_ptr(), pfds.len() as u32, ms) };
         if rc > 0 {
-            let wake_revents = pfds[0].revents;
+            let Some((wake_pfd, rest)) = pfds.split_first() else {
+                return PollOutcome {
+                    wake_ready: false,
+                    wake_broken: false,
+                };
+            };
+            let wake_revents = wake_pfd.revents;
             let wake_broken = (wake_revents & POLLNVAL) != 0;
             let wake_ready = !wake_broken && (wake_revents & (POLLRDNORM | POLLERR | POLLHUP)) != 0;
-            for (i, pfd) in pfds[1..].iter().enumerate() {
+            for (i, pfd) in rest.iter().enumerate() {
                 if (pfd.revents & POLLNVAL) != 0 {
                     invalid.push(i);
                 } else if (pfd.revents & (POLLRDNORM | POLLERR | POLLHUP)) != 0 {
@@ -577,7 +609,10 @@ impl Forwarder {
             let mut st = self.st.lock();
             for p in standing {
                 if self.should_relay_to(p, &st.local_peers, vlan) {
-                    peers[n_peers] = p;
+                    let Some(slot) = peers.get_mut(n_peers) else {
+                        break;
+                    };
+                    *slot = p;
                     n_peers += 1;
                     if n_peers == MAX_BROADCAST_PEERS {
                         break;
@@ -620,7 +655,7 @@ impl Forwarder {
             return;
         };
         self.last_bcast_local.store(local, Ordering::Relaxed);
-        for &peer in &peers[..n_peers] {
+        for &peer in peers.get(..n_peers).unwrap_or(&[]) {
             self.lan
                 .send(peer, UDP_SOCKET, DATA, framed, crate::SendOpts::UNRELIABLE);
         }

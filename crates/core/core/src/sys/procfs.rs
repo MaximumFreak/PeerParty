@@ -27,15 +27,15 @@ pub(super) fn default_gateway(route: &str) -> Option<Ipv4Addr> {
     // Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
     for line in route.lines().skip(1) {
         let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() < 8 {
+        let [_, dest_s, gw_s, flags_s, _, _, metric_s, mask_s, ..] = f.as_slice() else {
             continue;
-        }
+        };
         let (Some(dest), Some(gw), Ok(flags), Ok(metric), Some(mask)) = (
-            word(f[1]),
-            word(f[2]),
-            u32::from_str_radix(f[3], 16),
-            f[6].parse::<u32>(),
-            word(f[7]),
+            word(dest_s),
+            word(gw_s),
+            u32::from_str_radix(flags_s, 16),
+            metric_s.parse::<u32>(),
+            word(mask_s),
         ) else {
             continue;
         };
@@ -57,13 +57,16 @@ pub(super) fn sockets(table: &str, listening: bool) -> Vec<(SocketAddr, u64)> {
     // sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode
     for line in table.lines().skip(1) {
         let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() < 10 || (listening && f[3] != TCP_LISTEN) {
-            continue;
-        }
-        let Some((ip, port)) = f[1].split_once(':') else {
+        let [_, local_s, _, st_s, _, _, _, _, _, inode_s, ..] = f.as_slice() else {
             continue;
         };
-        let (Ok(port), Ok(inode)) = (u16::from_str_radix(port, 16), f[9].parse::<u64>()) else {
+        if listening && *st_s != TCP_LISTEN {
+            continue;
+        }
+        let Some((ip, port)) = local_s.split_once(':') else {
+            continue;
+        };
+        let (Ok(port), Ok(inode)) = (u16::from_str_radix(port, 16), inode_s.parse::<u64>()) else {
             continue;
         };
         if inode == 0 {
@@ -73,12 +76,12 @@ pub(super) fn sockets(table: &str, listening: bool) -> Vec<(SocketAddr, u64)> {
             8 => word(ip).map(|b| SocketAddr::from((Ipv4Addr::from(b), port))),
             32 => {
                 let mut b = [0u8; 16];
-                let words = (0..4).map(|i| word(&ip[i * 8..i * 8 + 8]));
+                let words = (0..4).map(|i| ip.get(i * 8..i * 8 + 8).and_then(word));
                 let mut ok = true;
                 for (i, w) in words.enumerate() {
-                    match w {
-                        Some(w) => b[i * 4..i * 4 + 4].copy_from_slice(&w),
-                        None => ok = false,
+                    match (w, b.get_mut(i * 4..i * 4 + 4)) {
+                        (Some(w), Some(dst)) => dst.copy_from_slice(&w),
+                        _ => ok = false,
                     }
                 }
                 ok.then(|| SocketAddr::from((Ipv6Addr::from(b), port)))

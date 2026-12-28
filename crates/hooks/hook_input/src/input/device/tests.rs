@@ -3,6 +3,8 @@
 use super::*;
 use peerparty_protocol::input_shm::{InputMode, VirtualPad};
 
+static PATHS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn device_paths_are_told_without_copying() {
     let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
@@ -159,6 +161,9 @@ fn hid_paths_are_told_apart() {
 
 #[test]
 fn record_path_populates_cached_path_for() {
+    let _guard = PATHS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let p: Vec<u16> = "\\\\?\\HID#VID_045E&PID_028E&IG_00#test_raw_cache#{4d1e55b2}\0"
         .encode_utf16()
         .collect();
@@ -406,6 +411,9 @@ fn opened_vecdeque_evicts_oldest_fifo_at_cap() {
 
 #[test]
 fn record_path_evicts_oldest_fifo_at_cap() {
+    let _guard = PATHS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     forget_devices();
     let make_path = |i: u16| vec![b'p' as u16, i + 1, 0];
     for i in 0..70u16 {

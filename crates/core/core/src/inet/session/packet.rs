@@ -80,7 +80,8 @@ impl PeerInfo {
     pub(in crate::inet) fn encode(&self) -> Vec<u8> {
         let mut b = self.id.0.to_vec();
         for s in [&self.game, &self.name] {
-            let s = &s.as_bytes()[..s.len().min(1024)];
+            let raw = s.as_bytes();
+            let s = raw.get(..raw.len().min(1024)).unwrap_or(raw);
             b.extend_from_slice(&(s.len() as u16).to_le_bytes());
             b.extend_from_slice(s);
         }
@@ -88,13 +89,15 @@ impl PeerInfo {
     }
 
     pub(in crate::inet) fn decode(b: &[u8]) -> Option<PeerInfo> {
-        let id = PeerId(b.get(..16)?.try_into().ok()?);
-        let mut rest = &b[16..];
+        let (id_bytes, mut rest) = b.split_first_chunk::<16>()?;
+        let id = PeerId(*id_bytes);
         let mut strs = Vec::new();
         for _ in 0..2 {
-            let len = u16::from_le_bytes(rest.get(..2)?.try_into().ok()?) as usize;
-            strs.push(String::from_utf8_lossy(rest.get(2..2 + len)?).into_owned());
-            rest = &rest[2 + len..];
+            let (len_bytes, after_len) = rest.split_first_chunk::<2>()?;
+            let len = u16::from_le_bytes(*len_bytes) as usize;
+            let (s_bytes, after_s) = after_len.split_at_checked(len)?;
+            strs.push(String::from_utf8_lossy(s_bytes).into_owned());
+            rest = after_s;
         }
         let name = strs.pop()?;
         let game = strs.pop()?;
@@ -191,10 +194,16 @@ impl TxBatch {
         let dummy = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
         let mut batch: [(&[u8], SocketAddr); CHUNK] = [(&[], dummy); CHUNK];
         for chunk in queue.chunks(CHUNK) {
-            for (i, (range, dst)) in chunk.iter().enumerate() {
-                batch[i] = (&bytes[range.clone()], *dst);
+            let mut n = 0usize;
+            for (dst_slot, (range, dst)) in batch.iter_mut().zip(chunk.iter()) {
+                if let Some(slice) = bytes.get(range.clone()) {
+                    *dst_slot = (slice, *dst);
+                    n += 1;
+                }
             }
-            crate::sys::send_batch(sock, &batch[..chunk.len()]);
+            if let Some(slice) = batch.get(..n) {
+                crate::sys::send_batch(sock, slice);
+            }
         }
         queue.clear();
     }
@@ -270,8 +279,10 @@ impl Ctx<'_> {
     ) {
         if let (Some(dst), Some((r_addr, r_tag, src))) = (relay_token, self.relay) {
             let mut pkt = [0u8; relay::MAX_RELAY_PACKET];
-            if let Some(n) = relay::encode_forward_into(&r_tag, &src, &dst, d, &mut pkt) {
-                self.send(r_addr, &pkt[..n]);
+            if let Some(out) = relay::encode_forward_into(&r_tag, &src, &dst, d, &mut pkt)
+                .and_then(|n| pkt.get(..n))
+            {
+                self.send(r_addr, out);
             }
             return;
         }
@@ -325,7 +336,8 @@ pub(super) fn parse_init(d: &[u8], room_id: &[u8; 8], init_key: &[u8; 32]) -> Op
     if !(n == INIT_LEN || n == INIT_COOKIE_LEN) || d.get(HEAD..HEAD + 8)? != room_id {
         return None;
     }
-    if !crypto::mac16_ok(init_key, &[&d[..n - 16]], &d[n - 16..]) {
+    let (body, tag) = d.split_at_checked(n.checked_sub(16)?)?;
+    if !crypto::mac16_ok(init_key, &[body], tag) {
         return None;
     }
     let blob: [u8; 48] = d.get(HEAD + 8..HEAD + 56)?.try_into().ok()?;

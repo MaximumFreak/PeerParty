@@ -494,6 +494,7 @@ pub(super) fn advert_attrs(s: &Server) -> Vec<Attr> {
         attr("gamedata", &s.game_data),
         attr("appid", crate::steam::lan::app_id()),
     ];
+    a.reserve(1 + s.rules.len());
     use std::fmt::Write;
     let mut players = String::new();
     for (i, (id, (name, score))) in s.players.iter().enumerate() {

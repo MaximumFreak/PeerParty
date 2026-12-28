@@ -34,6 +34,13 @@ pub(super) struct SessionEnv<'a> {
 
 pub(super) struct ActiveSession {
     pub(super) launch_meta: Arc<Mutex<LaunchMeta>>,
+    cached_meta: Option<(
+        Instant,
+        String,
+        u8,
+        Vec<peerparty_protocol::session::PaneSlot>,
+        bool,
+    )>,
     pub(super) lib_count: usize,
     pub(super) overlay_scale: f32,
     pub(super) done_rx: std::sync::mpsc::Receiver<SessionOutcome>,
@@ -138,6 +145,7 @@ pub(super) fn start_inprocess_session(
     ) {
         Ok(handle) => Some(ActiveSession {
             launch_meta,
+            cached_meta: None,
             lib_count,
             overlay_scale,
             done_rx: rx,
@@ -327,16 +335,19 @@ pub(super) fn finish_inprocess_session(
     ));
     // Ensure the persistent `Gpu` is present (it was returned by `HostWindow::drop`;
     // only fall back to recreating it if the session thread panicked without returning it).
-    {
+    let has_gpu = {
         let mut gg = env.state.gpu.lock();
         if gg.is_none() {
             *gg = Gpu::start(env.hwnd);
         }
         if let Some(g) = gg.as_ref() {
             g.set_transparency(false);
+            true
+        } else {
+            false
         }
-    }
-    if env.state.gpu.lock().is_none() {
+    };
+    if !has_gpu {
         crate::launch::shell_note("error: Gpu::start failed after session exit");
         shell.put_desktop(desktop);
         return true;
@@ -576,16 +587,22 @@ fn restore_window_after_session(
 pub(super) fn draw_launching_frame(
     env: &SessionEnv<'_>,
     ctx: &mut egui::Context,
-    sess: &ActiveSession,
+    sess: &mut ActiveSession,
 ) {
     // If returning from a split->split game whose underlay textures were evicted,
     // recreate `ctx` before drawing the Launching `Session` tab for the next game.
     if env.state.underlay_evicted.take() {
         *ctx = make_egui_context(env.hwnd);
     }
-    let (cur_name, cur_players, cur_slots, cur_staggered) = {
+    {
         let g = sess.launch_meta.lock();
-        (g.0.clone(), g.1, g.2.clone(), g.3)
+        if sess.cached_meta.as_ref().is_none_or(|c| c.0 != g.4) {
+            sess.cached_meta = Some((g.4, g.0.clone(), g.1, g.2.clone(), g.3));
+        }
+    }
+    let Some((_, cur_name, cur_players, cur_slots, cur_staggered)) = sess.cached_meta.as_ref()
+    else {
+        return;
     };
 
     let (cw, ch) = client_size(env.hwnd);
@@ -617,10 +634,10 @@ pub(super) fn draw_launching_frame(
             ui,
             crate::ui::shell_chrome::LaunchingShellArgs {
                 screen,
-                game_name: &cur_name,
-                player_count: usize::from(cur_players),
-                slots: &cur_slots,
-                staggered: cur_staggered,
+                game_name: cur_name,
+                player_count: usize::from(*cur_players),
+                slots: cur_slots,
+                staggered: *cur_staggered,
                 lib_count: sess.lib_count,
                 maximized,
                 show_window_controls: show_controls,
@@ -682,18 +699,15 @@ fn morph_for_launch(env: &SessionEnv<'_>, ctx: &egui::Context, info: &LaunchMorp
         info.target_bounds.width.max(1),
         info.target_bounds.height.max(1),
     );
-    let use_dcomp_pre_resize = env
-        .state
-        .gpu
-        .lock()
-        .as_ref()
-        .is_some_and(Gpu::is_composition);
     // Freeze the last clean Library frame while preparing Launching meshes so
     // the render thread never races ahead to present a stale Library frame at
     // the expanded fullscreen size.
-    if let Some(g) = env.state.gpu.lock().as_ref() {
+    let use_dcomp_pre_resize = if let Some(g) = env.state.gpu.lock().as_ref() {
         g.set_hold_frame(true);
-    }
+        g.is_composition()
+    } else {
+        false
+    };
     struct ClearSizeOverride<'a>(&'a ShellState);
     impl Drop for ClearSizeOverride<'_> {
         fn drop(&mut self) {

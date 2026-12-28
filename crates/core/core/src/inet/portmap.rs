@@ -1,16 +1,8 @@
-//! Port mapping: asking the router to forward our UDP port, so peers reach us without
-//! hole punching (it helps most behind a symmetric NAT, which punching rarely gets
-//! through). Three ways, tried in order: PCP (RFC 6887) and NAT-PMP (RFC 6886) at the
-//! default gateway's UDP 5351, then UPnP IGD (SSDP discovery, then SOAP to the router's
-//! WANIPConnection or WANPPPConnection service).
-//!
-//! A mapping has a lease: the internet layer renews it at half and deletes it when it
-//! stops or the game exits. One a crash leaves behind runs out with its lease (a router
-//! that only takes permanent UPnP leases keeps it until the next run replaces it).
-//!
-//! Only the router on our own network is asked: SSDP answers from anything but a LAN
-//! address, and description or control URLs on any host but the one that answered, are
-//! ignored, and replies are size-capped. Nothing here logs an address.
+//! Port mapping: asks the router to forward our UDP port (PCP, NAT-PMP, then UPnP IGD).
+//! Leases renew at half-life and are deleted on stop/exit; crashes expire with the lease
+//! (permanent UPnP leases are replaced on next run). Only the LAN router is queried,
+//! off-host description/control URLs are ignored, replies are size-capped, and nothing
+//! here logs an address.
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
@@ -138,9 +130,7 @@ pub enum PortMapError {
 }
 
 impl Mapping {
-    /// Where peers on the internet reach us through it. None when the router didn't
-    /// say its address, or it isn't a public one: another NAT beyond this router, where
-    /// the mapping doesn't help.
+    /// Peers' external address for this mapping, or `None` if unknown or non-public (double NAT).
     pub fn external(&self) -> Option<SocketAddr> {
         self.external_ip
             .filter(|ip| is_public(*ip))
@@ -229,15 +219,13 @@ fn send_twice(local: Ipv4Addr, to: SocketAddr, d: &[u8]) {
     }
 }
 
-/// The default gateway's address (the next hop toward the internet), when it's on the
-/// LAN. Sends nothing.
+/// Default gateway LAN address (next hop to the internet), if any. Sends nothing.
 pub fn default_gateway() -> Option<Ipv4Addr> {
     let gw = crate::sys::default_gateway()?;
     (is_lan(gw) && !gw.is_loopback()).then_some(gw)
 }
 
-/// Asks the router to forward UDP `port` to `client` (this PC's LAN address): PCP, then
-/// NAT-PMP at `gateway`, then UPnP. Takes a few seconds when nothing answers.
+/// Asks the router to forward UDP `port` to `client`: PCP, NAT-PMP, then UPnP.
 pub fn map(
     client: Ipv4Addr,
     gateway: Option<Ipv4Addr>,
@@ -328,7 +316,9 @@ fn ask<T>(
             let _ = sock.set_read_timeout(Some(left));
             match sock.recv_from(&mut buf) {
                 Ok((n, from)) if from == to => {
-                    if let Some(t) = parse(&buf[..n]) {
+                    if let Some(pkt) = buf.get(..n)
+                        && let Some(t) = parse(pkt)
+                    {
                         return Ok(t);
                     }
                 }
@@ -341,12 +331,14 @@ fn ask<T>(
     Err(Fail::Silent)
 }
 
-fn be16(d: &[u8]) -> u16 {
-    u16::from_be_bytes([d[0], d[1]])
+fn be16(d: &[u8]) -> Option<u16> {
+    let [b0, b1, ..] = d else { return None };
+    Some(u16::from_be_bytes([*b0, *b1]))
 }
 
-fn be32(d: &[u8]) -> u32 {
-    u32::from_be_bytes([d[0], d[1], d[2], d[3]])
+fn be32(d: &[u8]) -> Option<u32> {
+    let [b0, b1, b2, b3, ..] = d else { return None };
+    Some(u32::from_be_bytes([*b0, *b1, *b2, *b3]))
 }
 
 fn pcp_request(
@@ -355,41 +347,43 @@ fn pcp_request(
     internal: u16,
     external: u16,
     lifetime: u32,
-) -> Vec<u8> {
-    let mut p = Vec::with_capacity(60);
-    p.extend_from_slice(&[2, 1, 0, 0]);
-    p.extend_from_slice(&lifetime.to_be_bytes());
-    p.extend_from_slice(&client.to_ipv6_mapped().octets());
-    p.extend_from_slice(nonce);
-    p.extend_from_slice(&[17, 0, 0, 0]);
-    p.extend_from_slice(&internal.to_be_bytes());
-    p.extend_from_slice(&external.to_be_bytes());
-    p.extend_from_slice(&Ipv4Addr::UNSPECIFIED.to_ipv6_mapped().octets());
+) -> [u8; 60] {
+    let mut p = [0u8; 60];
+    p[..2].copy_from_slice(&[2, 1]);
+    p[4..8].copy_from_slice(&lifetime.to_be_bytes());
+    p[8..24].copy_from_slice(&client.to_ipv6_mapped().octets());
+    p[24..36].copy_from_slice(nonce);
+    p[36] = 17;
+    p[40..42].copy_from_slice(&internal.to_be_bytes());
+    p[42..44].copy_from_slice(&external.to_be_bytes());
+    p[44..60].copy_from_slice(&Ipv4Addr::UNSPECIFIED.to_ipv6_mapped().octets());
     p
 }
 
 type PcpOk = (u16, Option<Ipv4Addr>, u32);
 
 fn parse_pcp(d: &[u8], nonce: &[u8; 12], internal: u16) -> Option<Result<PcpOk, Fail>> {
-    if d.len() >= 2 && d[0] == 0 {
+    if d.len() >= 2 && d.first() == Some(&0) {
         return Some(Err(Fail::OldVersion));
     }
     if d.len() < 60
-        || d[0] != 2
-        || d[1] != 0x81
-        || d[24..36] != nonce[..]
-        || d[36] != 17
-        || be16(&d[40..]) != internal
+        || d.first() != Some(&2)
+        || d.get(1) != Some(&0x81)
+        || d.get(24..36) != Some(nonce.as_slice())
+        || d.get(36) != Some(&17)
+        || be16(d.get(40..)?) != Some(internal)
     {
         return None;
     }
-    if d[3] != 0 {
-        return Some(Err(Fail::No(format!("refused (result {})", d[3]))));
+    let result_code = *d.get(3)?;
+    if result_code != 0 {
+        return Some(Err(Fail::No(format!("refused (result {result_code})"))));
     }
-    let ip = Ipv6Addr::from(std::array::from_fn::<u8, 16, _>(|i| d[44 + i]))
+    let ip_bytes: [u8; 16] = d.get(44..60)?.try_into().ok()?;
+    let ip = Ipv6Addr::from(ip_bytes)
         .to_ipv4_mapped()
         .filter(|ip| !ip.is_unspecified());
-    Some(Ok((be16(&d[42..]), ip, be32(&d[4..]))))
+    Some(Ok((be16(d.get(42..)?)?, ip, be32(d.get(4..)?)?)))
 }
 
 fn pcp_map(
@@ -428,25 +422,28 @@ fn natpmp_request(internal: u16, external: u16, lifetime: u32) -> [u8; 12] {
 }
 
 fn parse_natpmp(d: &[u8], internal: u16) -> Option<Result<(u16, u32), Fail>> {
-    if d.len() < 8 || d[0] != 0 || d[1] != 129 {
+    let [0, 129, r0, r1, ..] = d else { return None };
+    if d.len() < 8 {
         return None;
     }
-    match be16(&d[2..]) {
+    let r = u16::from_be_bytes([*r0, *r1]);
+    let int_ok = d.get(8..).and_then(be16) == Some(internal);
+    match r {
         // Some refusals (unsupported version or opcode) are only the 8-byte header
         // (RFC 6886 3.5), with no ports to match.
-        r if r != 0 && (d.len() < 16 || be16(&d[8..]) == internal) => {
+        r if r != 0 && (d.len() < 16 || int_ok) => {
             Some(Err(Fail::No(format!("refused (result {r})"))))
         }
-        0 if d.len() >= 16 && be16(&d[8..]) == internal => {
-            Some(Ok((be16(&d[10..]), be32(&d[12..]))))
-        }
+        0 if d.len() >= 16 && int_ok => Some(Ok((be16(d.get(10..)?)?, be32(d.get(12..)?)?))),
         _ => None,
     }
 }
 
 fn parse_natpmp_addr(d: &[u8]) -> Option<Ipv4Addr> {
-    (d.len() >= 12 && d[0] == 0 && d[1] == 128 && be16(&d[2..]) == 0)
-        .then(|| Ipv4Addr::new(d[8], d[9], d[10], d[11]))
+    let [0, 128, 0, 0, _, _, _, _, a, b, c, e, ..] = d else {
+        return None;
+    };
+    Some(Ipv4Addr::new(*a, *b, *c, *e))
 }
 
 fn natpmp_map(
@@ -518,9 +515,7 @@ fn clean(s: &str) -> bool {
             .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'<' | b'>' | b'\\'))
 }
 
-/// The SSDP answers to use: with a default gateway known, only the gateway's (any other
-/// device on the LAN that answers isn't the way out to the internet, and could be
-/// anyone's); without one, any LAN answer.
+/// Keeps only `gateway`'s SSDP answers when known, or all LAN answers otherwise.
 fn from_gateway(
     found: Vec<(Ipv4Addr, String)>,
     gateway: Option<Ipv4Addr>,
@@ -551,9 +546,7 @@ fn take_ssdp_reply(
     false
 }
 
-/// Gateways answering an SSDP search on the LAN: (address, description URL). With the
-/// default `gateway` known, only its answers are kept: other LAN devices answering
-/// first mustn't fill the cap or end the search before the router (MX lets it wait up to 2 s).
+/// SSDP-discovered LAN gateways (`(addr, description_url)`), filtered to `gateway` if known.
 pub fn ssdp_search(
     lan: Ipv4Addr,
     gateway: Option<Ipv4Addr>,
@@ -594,7 +587,8 @@ pub fn ssdp_search(
             Err(_) => break,
         };
         let IpAddr::V4(ip) = from.ip() else { continue };
-        let text = String::from_utf8_lossy(&buf[..n]);
+        let Some(slice) = buf.get(..n) else { continue };
+        let text = String::from_utf8_lossy(slice);
         if take_ssdp_reply(&mut out, ip, &text, gateway) {
             // The first answer is usually all there is: don't wait out the rest.
             until = until.min(Instant::now() + Duration::from_millis(300));
@@ -604,49 +598,44 @@ pub fn ssdp_search(
 }
 
 mod chunked;
-use chunked::{chunked_complete, dechunk, find};
+use chunked::{chunked_complete, dechunk, split_http};
+
+fn is_chunked(head: &str) -> bool {
+    header(head, "transfer-encoding").is_some_and(|v| {
+        v.as_bytes()
+            .windows(7)
+            .any(|w| w.eq_ignore_ascii_case(b"chunked"))
+    })
+}
 
 /// Status code and body of a raw HTTP response.
 fn parse_http(raw: &[u8]) -> Result<(u16, String), PortMapError> {
-    let end = find(raw, b"\r\n\r\n").ok_or(PortMapError::NoHttpHeaders)?;
-    let head = String::from_utf8_lossy(&raw[..end]);
+    let (head, mut body) = split_http(raw).ok_or(PortMapError::NoHttpHeaders)?;
     let status: u16 = head
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|s| s.parse().ok())
         .ok_or(PortMapError::NotHttp)?;
-    let mut body = &raw[end + 4..];
     let owned;
-    if header(&head, "transfer-encoding").is_some_and(|v| {
-        v.as_bytes()
-            .windows(7)
-            .any(|w| w.eq_ignore_ascii_case(b"chunked"))
-    }) {
+    if is_chunked(&head) {
         owned = dechunk(body);
         body = &owned;
     } else if let Some(n) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) {
-        body = &body[..n.min(body.len())];
+        body = body.get(..n.min(body.len())).unwrap_or(body);
     }
     Ok((status, String::from_utf8_lossy(body).into_owned()))
 }
 
 /// Whether a response has all its body (so we needn't wait for the close).
 fn complete(raw: &[u8]) -> bool {
-    let Some(end) = find(raw, b"\r\n\r\n") else {
+    let Some((head, body)) = split_http(raw) else {
         return false;
     };
-    let head = String::from_utf8_lossy(&raw[..end]);
-    let body = &raw[end + 4..];
-    if header(&head, "transfer-encoding").is_some_and(|v| {
-        v.as_bytes()
-            .windows(7)
-            .any(|w| w.eq_ignore_ascii_case(b"chunked"))
-    }) {
+    if is_chunked(&head) {
         return chunked_complete(body);
     }
     if let Some(n) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) {
-        // The router's number: one near usize::MAX must mean "not yet", not wrap to done.
         return body.len() >= n;
     }
     raw.ends_with(b"\r\n0\r\n\r\n")
@@ -669,7 +658,9 @@ fn http(host: SocketAddr, req: &str, timeout: Duration) -> Result<(u16, String),
         match s.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                raw.extend_from_slice(&buf[..n]);
+                if let Some(chunk) = buf.get(..n) {
+                    raw.extend_from_slice(chunk);
+                }
                 if raw.len() > MAX_HTTP {
                     return Err(PortMapError::ReplyTooBig);
                 }
@@ -685,15 +676,11 @@ fn http(host: SocketAddr, req: &str, timeout: Duration) -> Result<(u16, String),
     parse_http(&raw)
 }
 
-/// The text inside each element whose local name (any namespace prefix) is `name`.
-fn elements<'a>(s: &'a str, name: &str) -> Vec<&'a str> {
-    let mut out = Vec::new();
+fn next_element<'a>(s: &'a str, name: &str) -> Option<(&'a str, usize)> {
     let mut i = 0;
     while let Some(off) = s[i..].find('<') {
         let start = i + off + 1;
-        let Some(len) = s[start..].find('>') else {
-            break;
-        };
+        let len = s[start..].find('>')?;
         let tag = &s[start..start + len];
         let after = start + len + 1;
         let tname = tag
@@ -704,20 +691,35 @@ fn elements<'a>(s: &'a str, name: &str) -> Vec<&'a str> {
             && !tag.ends_with('/')
             && tname.rsplit(':').next() == Some(name)
         {
-            let close = format!("</{tname}>");
-            if let Some(c) = s[after..].find(&close) {
-                out.push(&s[after..after + c]);
-                i = after + c + close.len();
-                continue;
+            let mut from = after;
+            while let Some(coff) = s[from..].find("</") {
+                let pos = from + coff;
+                if s[pos + 2..]
+                    .strip_prefix(tname)
+                    .is_some_and(|r| r.starts_with('>'))
+                {
+                    return Some((&s[after..pos], pos + 3 + tname.len()));
+                }
+                from = pos + 2;
             }
         }
         i = after;
+    }
+    None
+}
+
+/// The text inside each element whose local name (any namespace prefix) is `name`.
+fn elements<'a>(s: &'a str, name: &str) -> Vec<&'a str> {
+    let (mut out, mut i) = (Vec::new(), 0);
+    while let Some((text, next)) = next_element(&s[i..], name) {
+        out.push(text);
+        i += next;
     }
     out
 }
 
 fn element<'a>(s: &'a str, name: &str) -> Option<&'a str> {
-    elements(s, name).into_iter().next().map(str::trim)
+    next_element(s, name).map(|(text, _)| text.trim())
 }
 
 fn unescape(s: &str) -> String {
@@ -728,10 +730,20 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+fn push_escaped(out: &mut String, s: &str) {
+    let mut start = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let esc = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            _ => continue,
+        };
+        out.push_str(&s[start..i]);
+        out.push_str(esc);
+        start = i + 1;
+    }
+    out.push_str(&s[start..]);
 }
 
 /// The router's port mapping services, from its description at `location`: WAN IP
@@ -821,7 +833,13 @@ fn soap(
 ) -> Result<String, SoapErr> {
     let mut a = String::new();
     for (k, v) in args {
-        a += &format!("<{k}>{}</{k}>", escape(v));
+        a.push('<');
+        a.push_str(k);
+        a.push('>');
+        push_escaped(&mut a, v);
+        a.push_str("</");
+        a.push_str(k);
+        a.push('>');
     }
     let body = format!(
         "<?xml version=\"1.0\"?>\r\n<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{}\">{a}</u:{action}></s:Body></s:Envelope>\r\n",
@@ -881,8 +899,7 @@ fn add(
     }
 }
 
-/// Maps `external` to us, taking it over when the router says it's taken but it's ours
-/// (left from an earlier run, or a renewal the router won't take as one).
+/// Maps `external` to us, reclaiming it if the router shows it belongs to us.
 fn add_or_reclaim(
     c: &Control,
     client: Ipv4Addr,
@@ -961,19 +978,16 @@ fn upnp_map(controls: &[Control], client: Ipv4Addr, port: u16) -> Result<Mapping
 #[doc(hidden)]
 pub fn fuzz_portmap(data: &[u8]) {
     let nonce = [0u8; 12];
-    let _ = parse_pcp(data, &nonce, 1234);
-    let _ = parse_natpmp(data, 1234);
-    let _ = parse_natpmp_addr(data);
-    let _ = dechunk(data);
-    let _ = parse_http(data);
-    let _ = complete(data);
+    let _ = (parse_pcp(data, &nonce, 1234), parse_natpmp(data, 1234));
+    let _ = (parse_natpmp_addr(data), dechunk(data));
+    let _ = (parse_http(data), complete(data));
     if let Ok(s) = std::str::from_utf8(data) {
-        let _ = parse_url(s);
-        let _ = clean(s);
-        let _ = header(s, "location");
-        let _ = elements(s, "service");
-        let _ = element(s, "controlURL");
-        let _ = unescape(s);
+        let _ = (parse_url(s), clean(s), header(s, "location"));
+        let _ = (
+            elements(s, "service"),
+            element(s, "controlURL"),
+            unescape(s),
+        );
         let mut out = Vec::new();
         let _ = take_ssdp_reply(&mut out, Ipv4Addr::new(192, 168, 1, 1), s, None);
     }

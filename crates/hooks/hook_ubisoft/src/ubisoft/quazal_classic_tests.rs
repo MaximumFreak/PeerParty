@@ -329,6 +329,7 @@ fn the_ladders_time_is_given() {
 #[test]
 fn an_invite_is_handed_to_the_signed_in_player() {
     use super::super::super::invites;
+    let _alone = matches::tests::ALONE.lock();
     let pid = local_pid();
     let (key, _server, inner) = open(&ticket(pid, SECURE_SERVER_PID), pid);
     let mut proof = [pid, 1, 0xffff_ffff].map(u32::to_le_bytes).concat();

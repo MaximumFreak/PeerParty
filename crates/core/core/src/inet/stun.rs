@@ -33,22 +33,30 @@ pub fn request(txid: &[u8; 12]) -> Vec<u8> {
 
 /// Whether a datagram looks like STUN (and so isn't ours or the DHT's).
 pub fn is_stun(d: &[u8]) -> bool {
-    d.len() >= 20 && d[0] & 0xC0 == 0 && d[4..8] == COOKIE
+    d.len() >= 20 && d.first().is_some_and(|&b| b & 0xC0 == 0) && d.get(4..8) == Some(&COOKIE)
 }
 
 /// A binding response's transaction id and the address it reports.
 pub fn parse_response(d: &[u8]) -> Option<([u8; 12], SocketAddr)> {
-    if !is_stun(d) || u16::from_be_bytes([d[0], d[1]]) != BINDING_RESPONSE {
+    if !is_stun(d) {
         return None;
     }
-    let len = u16::from_be_bytes([d[2], d[3]]) as usize;
+    let [h0, h1, h2, h3, ..] = *d.get(..4)? else {
+        return None;
+    };
+    if u16::from_be_bytes([h0, h1]) != BINDING_RESPONSE {
+        return None;
+    }
+    let len = u16::from_be_bytes([h2, h3]) as usize;
     let body = d.get(20..20 + len)?;
-    let txid: [u8; 12] = d[8..20].try_into().ok()?;
+    let xor_key = d.get(4..20)?;
+    let txid: [u8; 12] = d.get(8..20)?.try_into().ok()?;
     let (mut plain, mut xored) = (None, None);
     let mut i = 0;
-    while i + 4 <= body.len() {
-        let kind = u16::from_be_bytes([body[i], body[i + 1]]);
-        let alen = u16::from_be_bytes([body[i + 2], body[i + 3]]) as usize;
+    while let Some([k0, k1, l0, l1]) = body.get(i..i + 4).and_then(|s| <[u8; 4]>::try_from(s).ok())
+    {
+        let kind = u16::from_be_bytes([k0, k1]);
+        let alen = u16::from_be_bytes([l0, l1]) as usize;
         let v = body.get(i + 4..i + 4 + alen)?;
         match kind {
             MAPPED_ADDRESS => {
@@ -57,13 +65,13 @@ pub fn parse_response(d: &[u8]) -> Option<([u8; 12], SocketAddr)> {
                 }
             }
             XOR_MAPPED_ADDRESS => {
-                if let Some(a) = address(v, Some(&d[4..20])) {
+                if let Some(a) = address(v, Some(xor_key)) {
                     xored = Some(a);
                 }
             }
             XOR_MAPPED_ADDRESS_OLD => {
                 if xored.is_none()
-                    && let Some(a) = address(v, Some(&d[4..20]))
+                    && let Some(a) = address(v, Some(xor_key))
                 {
                     xored = Some(a);
                 }
@@ -81,7 +89,7 @@ fn address(v: &[u8], xor: Option<&[u8]>) -> Option<SocketAddr> {
     let mut port = u16::from_be_bytes([*v.get(2)?, *v.get(3)?]);
     let mut ip = v.get(4..)?.to_vec();
     if let Some(x) = xor {
-        port ^= u16::from_be_bytes([x[0], x[1]]);
+        port ^= u16::from_be_bytes([*x.first()?, *x.get(1)?]);
         for (b, k) in ip.iter_mut().zip(x) {
             *b ^= k;
         }

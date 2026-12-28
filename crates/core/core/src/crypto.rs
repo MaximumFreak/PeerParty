@@ -138,7 +138,9 @@ impl Keys {
         let (head_and_plain, tag_out) = buf.split_at_mut(end);
         let (ad, msg) = head_and_plain.split_at_mut(ad_len);
         let tag = self.seal_detached(counter, ad, msg);
-        tag_out[..16].copy_from_slice(&tag);
+        if let Some(dst) = tag_out.get_mut(..16) {
+            dst.copy_from_slice(&tag);
+        }
         end + 16
     }
 

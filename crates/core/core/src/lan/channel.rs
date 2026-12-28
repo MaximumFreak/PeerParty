@@ -452,8 +452,10 @@ impl Inbox {
                 self.queues.remove(&key);
             }
             let drained = out.len() - start;
-            for p in &out[start..] {
-                self.forget(p);
+            if let Some(slice) = out.get(start..) {
+                for p in slice {
+                    self.forget(p);
+                }
             }
             return drained;
         }
@@ -465,7 +467,9 @@ impl Inbox {
             let Some(Reverse((_, idx))) = heap.pop() else {
                 break;
             };
-            let key = &keys[idx];
+            let Some(key) = keys.get(idx) else {
+                continue;
+            };
             let mut next_seq = None;
             let mut emptied = false;
             if let Some(q) = self.queues.get_mut(key) {
@@ -485,8 +489,10 @@ impl Inbox {
             }
         }
         let drained = out.len() - start;
-        for p in &out[start..] {
-            self.forget(p);
+        if let Some(slice) = out.get(start..) {
+            for p in slice {
+                self.forget(p);
+            }
         }
         drained
     }

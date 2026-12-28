@@ -166,21 +166,30 @@ impl SessionTx {
         let plain_len = 3 + payload_len;
         let total = ad + plain_len + 16;
         let (to, relay_tok) = self.route();
-        let fill = |buf: &mut [u8]| {
-            buf[..HEAD].copy_from_slice(&head(T_DATA));
-            buf[HEAD..ad].copy_from_slice(&c.to_le_bytes());
-            buf[ad] = F_DGRAM;
-            buf[ad + 1..ad + 3].copy_from_slice(&(payload_len as u16).to_le_bytes());
-            buf[ad + 3..ad + 3 + payload_len].copy_from_slice(&data[..payload_len]);
+        let fill = |buf: &mut [u8]| -> Option<()> {
+            buf.get_mut(..HEAD)?.copy_from_slice(&head(T_DATA));
+            buf.get_mut(HEAD..ad)?.copy_from_slice(&c.to_le_bytes());
+            *buf.get_mut(ad)? = F_DGRAM;
+            buf.get_mut(ad + 1..ad + 3)?
+                .copy_from_slice(&(payload_len as u16).to_le_bytes());
+            buf.get_mut(ad + 3..ad + 3 + payload_len)?
+                .copy_from_slice(data.get(..payload_len)?);
+            Some(())
         };
         let mut stack = [0u8; 2048];
         if total <= stack.len() {
-            fill(&mut stack);
+            if fill(&mut stack).is_none() {
+                return;
+            }
             let n = keys.seal_in_place_slice(c, &mut stack, ad, plain_len);
-            cx.send_session(to, relay_tok, &stack[..n]);
+            if let Some(pkt) = stack.get(..n) {
+                cx.send_session(to, relay_tok, pkt);
+            }
         } else {
             let mut p = vec![0u8; ad + plain_len];
-            fill(&mut p);
+            if fill(&mut p).is_none() {
+                return;
+            }
             keys.seal_in_place(c, &mut p, ad);
             cx.send_session(to, relay_tok, &p);
         }
@@ -586,11 +595,25 @@ impl Session {
         let total = ad + plain.len() + 16;
         let mut stack = [0u8; 2048];
         if total <= stack.len() {
-            stack[..HEAD].copy_from_slice(&head(T_DATA));
-            stack[HEAD..ad].copy_from_slice(&c.to_le_bytes());
-            stack[ad..ad + plain.len()].copy_from_slice(plain);
+            if let Some(h) = stack.get_mut(..HEAD) {
+                h.copy_from_slice(&head(T_DATA));
+            } else {
+                return;
+            }
+            if let Some(cb) = stack.get_mut(HEAD..ad) {
+                cb.copy_from_slice(&c.to_le_bytes());
+            } else {
+                return;
+            }
+            if let Some(pl) = stack.get_mut(ad..ad + plain.len()) {
+                pl.copy_from_slice(plain);
+            } else {
+                return;
+            }
             let n = keys.seal_in_place_slice(c, &mut stack, ad, plain.len());
-            cx.send_session(to, relay_tok, &stack[..n]);
+            if let Some(pkt) = stack.get(..n) {
+                cx.send_session(to, relay_tok, pkt);
+            }
         } else {
             let p = &mut self.tx_scratch;
             p.clear();
@@ -614,13 +637,21 @@ impl Session {
             return;
         };
         let c = self.tx_state.next_counter();
-        buf[..HEAD].copy_from_slice(&head(T_DATA));
-        buf[HEAD..AD].copy_from_slice(&c.to_le_bytes());
+        let Some(h) = buf.get_mut(..HEAD) else {
+            return;
+        };
+        h.copy_from_slice(&head(T_DATA));
+        let Some(cb) = buf.get_mut(HEAD..AD) else {
+            return;
+        };
+        cb.copy_from_slice(&c.to_le_bytes());
         let n = keys.seal_in_place_slice(c, buf, AD, plain_len);
         let relay_tok = (self.path == self.addr)
             .then_some(self.relay_token)
             .flatten();
-        cx.send_session(self.path, relay_tok, &buf[..n]);
+        if let Some(pkt) = buf.get(..n) {
+            cx.send_session(self.path, relay_tok, pkt);
+        }
         self.note_tx(now);
     }
 
@@ -635,7 +666,9 @@ impl Session {
         let mut plain_len = 0usize;
 
         for i in 0..self.tx_out.len() {
-            let item = self.tx_out[i];
+            let Some(&item) = self.tx_out.get(i) else {
+                break;
+            };
             let frame_len = match item {
                 stream::TxItem::Seg { seq } => {
                     let Some(data) = self.stream.segment_data(seq) else {
@@ -665,21 +698,38 @@ impl Session {
                 self.send_plain(cx, &f, now);
                 continue;
             }
-            let dst = &mut pkt[AD + plain_len..AD + plain_len + frame_len];
+            let Some(dst) = pkt.get_mut(AD + plain_len..AD + plain_len + frame_len) else {
+                continue;
+            };
             match item {
                 stream::TxItem::Seg { seq } => {
                     let Some(data) = self.stream.segment_data(seq) else {
                         continue;
                     };
-                    dst[0] = F_SEG;
-                    dst[1..5].copy_from_slice(&seq.to_le_bytes());
-                    dst[5..7].copy_from_slice(&(data.len() as u16).to_le_bytes());
-                    dst[7..].copy_from_slice(data);
+                    let Some((tag, rest)) = dst.split_first_mut() else {
+                        continue;
+                    };
+                    let Some((sb, rest)) = rest.split_at_mut_checked(4) else {
+                        continue;
+                    };
+                    let Some((lb, pl)) = rest.split_at_mut_checked(2) else {
+                        continue;
+                    };
+                    *tag = F_SEG;
+                    sb.copy_from_slice(&seq.to_le_bytes());
+                    lb.copy_from_slice(&(data.len() as u16).to_le_bytes());
+                    pl.copy_from_slice(data);
                 }
                 stream::TxItem::Ack { next, sack } => {
-                    dst[0] = F_ACK;
-                    dst[1..5].copy_from_slice(&next.to_le_bytes());
-                    dst[5..13].copy_from_slice(&sack.to_le_bytes());
+                    let Some((tag, rest)) = dst.split_first_mut() else {
+                        continue;
+                    };
+                    let Some((nb, sb)) = rest.split_at_mut_checked(4) else {
+                        continue;
+                    };
+                    *tag = F_ACK;
+                    nb.copy_from_slice(&next.to_le_bytes());
+                    sb.copy_from_slice(&sack.to_le_bytes());
                 }
             }
             plain_len += frame_len;

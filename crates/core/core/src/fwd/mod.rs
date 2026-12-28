@@ -640,7 +640,8 @@ impl Forwarder {
             let st = self.st.lock();
             if let Some((at, owned)) = &st.owned {
                 let found = owned.get(proto, port);
-                if (found.is_some() && at.elapsed() < OWNER_CACHE) || at.elapsed() < OWNER_REFRESH {
+                let age = at.elapsed();
+                if (found.is_some() && age < OWNER_CACHE) || age < OWNER_REFRESH {
                     return found;
                 }
             }
@@ -731,7 +732,7 @@ impl Forwarder {
                                 ));
                             }
                         }
-                        &rewritten[..n]
+                        rewritten.get(..n).unwrap_or(payload)
                     }
                     None => {
                         if !lan_beacon::is_lan_beacon_already_shown(payload, a.shown) {
@@ -796,7 +797,10 @@ impl Forwarder {
                 t.cv.notify_all();
             }
             (CONTROL, Some(&ACK)) if p.data.len() == 9 => {
-                let Ok(bytes) = p.data[1..9].try_into() else {
+                let Some(slice) = p.data.get(1..9) else {
+                    return;
+                };
+                let Ok(bytes) = slice.try_into() else {
                     return;
                 };
                 let n = u64::from_be_bytes(bytes);

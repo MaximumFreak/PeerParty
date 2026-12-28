@@ -94,10 +94,13 @@ fn collect_generations(states: &[State]) -> Vec<u32> {
 /// immediately. Must be called outside `STATE.states` and `STATE.color_spaces`.
 fn drain_pending_evicts() {
     let pending = STATE.take_pending_evicts();
-    if pending.is_empty() {
+    let pending_cs = STATE.take_pending_cs_evicts();
+    if pending.is_empty() && pending_cs.is_empty() {
         return;
     }
-    let (removed, evicted_swaps, dead_devs) = {
+    let (removed, evicted_swaps, dead_devs) = if pending.is_empty() {
+        (Vec::new(), Vec::new(), Vec::new())
+    } else {
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
         let mut removed = Vec::with_capacity(pending.len());
         let mut evicted_swaps = Vec::with_capacity(pending.len());
@@ -115,7 +118,7 @@ fn drain_pending_evicts() {
                 }
                 evicted_swaps.push(swap);
                 removed.push(s);
-            } else {
+            } else if epoch == 0 {
                 evicted_swaps.push(swap);
             }
         }
@@ -131,6 +134,9 @@ fn drain_pending_evicts() {
     for swap in evicted_swaps {
         STATE.forget_color_space(swap);
         d3d12::forget_swap(swap);
+    }
+    for (swap, max_gen) in pending_cs {
+        STATE.forget_color_space_if_older(swap, max_gen);
     }
     for dev in dead_devs {
         d3d12::forget_device(dev);
@@ -194,6 +200,7 @@ fn evict_swap_nonblocking(swap: usize, epoch: u64) {
         return;
     }
     if STATE.has_color_spaces.load(Ordering::Acquire) {
+        let max_cs_gen = STATE.current_cs_gen();
         if let Some(mut table) = STATE.color_spaces.try_lock() {
             table.forget(swap);
             if STATE.cs_last_swap.load(Ordering::Relaxed) == swap {
@@ -203,7 +210,7 @@ fn evict_swap_nonblocking(swap: usize, epoch: u64) {
                 .has_color_spaces
                 .store(!table.is_empty(), Ordering::Release);
         } else {
-            STATE.queue_pending_evict(swap, epoch);
+            STATE.queue_pending_cs_evict(swap, max_cs_gen);
         }
     }
     if let Some(s) = removed {

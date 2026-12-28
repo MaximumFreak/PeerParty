@@ -169,10 +169,10 @@ impl Inner {
         let current = Arc::ptr_eq(&p.conn, conn);
         let prior = p.prior.iter().position(|x| Arc::ptr_eq(&x.conn, conn));
         if let Msg::Moved = msg {
-            if let Some(i) = prior {
+            if let Some(slot) = prior.and_then(|i| p.prior.get_mut(i)) {
                 // The peer moved too: the old connection is finished both ways.
-                p.prior[i].done = true;
-                p.prior[i].conn.retire();
+                slot.done = true;
+                slot.conn.retire();
                 s.release(self.me, conn.peer);
             } else if current {
                 // The peer moved to a connection we haven't got yet (see `connected`).
@@ -183,7 +183,9 @@ impl Inner {
         match prior {
             Some(i) if ordered && i > 0 => {
                 p.held_bytes = p.held_bytes.saturating_add(weight(&msg));
-                p.prior[i].held.push(msg);
+                if let Some(slot) = p.prior.get_mut(i) {
+                    slot.held.push(msg);
+                }
                 self.check_hold(s, conn.peer);
                 return;
             }
@@ -634,9 +636,14 @@ impl Sink for Inner {
         let Some(p) = s.peers.get_mut(&conn.peer) else {
             return;
         };
-        if let Some(i) = p.prior.iter().position(|x| Arc::ptr_eq(&x.conn, conn)) {
+        if let Some(slot) = p
+            .prior
+            .iter()
+            .position(|x| Arc::ptr_eq(&x.conn, conn))
+            .and_then(|i| p.prior.get_mut(i))
+        {
             // An old connection closed: whatever it carried has arrived.
-            p.prior[i].done = true;
+            slot.done = true;
             s.release(self.me, conn.peer);
             return;
         }

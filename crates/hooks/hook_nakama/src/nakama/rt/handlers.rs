@@ -86,6 +86,7 @@ fn sanitize_match_name(raw: &str) -> Option<&str> {
         .then_some(raw)
 }
 
+#[cfg(test)]
 fn match_data_targets(me: PeerId, members: &[PeerId], explicit: &[Json]) -> Option<Vec<PeerId>> {
     if !members.contains(&me) {
         return None;
@@ -109,8 +110,9 @@ fn handle_match_envelope(
     cid: Option<&str>,
     env: &Json,
 ) -> Option<Option<String>> {
-    if !env.get("match_create").is_null() {
-        let raw_name = env.get("match_create").get_str("name").unwrap_or_default();
+    let mc = env.get("match_create");
+    if !mc.is_null() {
+        let raw_name = mc.get_str("name").unwrap_or_default();
         let name = if raw_name.is_empty() {
             ""
         } else if let Some(valid) = sanitize_match_name(raw_name) {
@@ -142,8 +144,8 @@ fn handle_match_envelope(
         )));
     }
 
-    if !env.get("match_join").is_null() {
-        let mj = env.get("match_join");
+    let mj = env.get("match_join");
+    if !mj.is_null() {
         let explicit_id = mj.get_str("match_id").filter(|s| !s.is_empty());
         let is_token = explicit_id.is_none();
         let match_id = explicit_id
@@ -221,11 +223,9 @@ fn handle_match_envelope(
         return Some(Some(error_reply(cid, 4, "failed to join match")));
     }
 
-    if !env.get("match_leave").is_null() {
-        let match_id = env
-            .get("match_leave")
-            .get_str("match_id")
-            .unwrap_or_default();
+    let ml = env.get("match_leave");
+    if !ml.is_null() {
+        let match_id = ml.get_str("match_id").unwrap_or_default();
         {
             let mut sockets =
                 lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
@@ -237,8 +237,8 @@ fn handle_match_envelope(
         return Some(Some(reply_with(cid, None)));
     }
 
-    if !env.get("match_data_send").is_null() {
-        let mds = env.get("match_data_send");
+    let mds = env.get("match_data_send");
+    if !mds.is_null() {
         let match_id = mds.get_str("match_id").unwrap_or_default();
         let op_code = parse_i64_field(mds, "op_code");
         let reliable = mds.get("reliable").as_bool().unwrap_or(true);
@@ -249,18 +249,26 @@ fn handle_match_envelope(
         if raw_data.len() <= MAX_RELAY_PAYLOAD
             && let Some(lobby) = lan.lobby(match_id)
         {
-            let members: Vec<PeerId> = lobby.members.iter().map(|m| m.id).collect();
-            let explicit = mds.get("presences").as_arr();
-            if let Some(targets) = match_data_targets(lan.me(), &members, explicit) {
+            let me = lan.me();
+            if lobby.members.iter().any(|m| m.id == me) {
+                let explicit = mds.get("presences").as_arr();
                 let pkt = encode_match_packet(match_id, op_code, reliable, &raw_data);
-                for peer in targets {
-                    let _ = lan.send(
-                        peer,
-                        MATCH_SOCK,
-                        0,
-                        &pkt,
-                        peerparty_core::SendOpts::reliable(reliable),
-                    );
+                let opts = peerparty_core::SendOpts::reliable(reliable);
+                if explicit.is_empty() {
+                    for m in &lobby.members {
+                        if m.id != me {
+                            let _ = lan.send(m.id, MATCH_SOCK, 0, &pkt, opts);
+                        }
+                    }
+                } else {
+                    for p in explicit {
+                        if let Some(peer) = p.get_str("user_id").and_then(peer_from_uuid)
+                            && peer != me
+                            && lobby.members.iter().any(|m| m.id == peer)
+                        {
+                            let _ = lan.send(peer, MATCH_SOCK, 0, &pkt, opts);
+                        }
+                    }
                 }
             }
         }
@@ -277,8 +285,8 @@ fn handle_party_envelope(
     cid: Option<&str>,
     env: &Json,
 ) -> Option<Option<String>> {
-    if !env.get("party_create").is_null() {
-        let pc = env.get("party_create");
+    let pc = env.get("party_create");
+    if !pc.is_null() {
         let open = pc.get("open").as_bool().unwrap_or(true);
         let max_size = pc.get("max_size").as_u64().unwrap_or(8).clamp(1, 64) as u32;
         let label = pc.get_str("label").unwrap_or_default();
@@ -309,11 +317,9 @@ fn handle_party_envelope(
         )));
     }
 
-    if !env.get("party_join").is_null() {
-        let party_id = env
-            .get("party_join")
-            .get_str("party_id")
-            .unwrap_or_default();
+    let pj = env.get("party_join");
+    if !pj.is_null() {
+        let party_id = pj.get_str("party_id").unwrap_or_default();
         if party_id.is_empty() {
             return Some(Some(error_reply(cid, 3, "party_id required")));
         }
@@ -361,10 +367,13 @@ fn handle_party_envelope(
         return Some(Some(error_reply(cid, 4, "failed to join party")));
     }
 
-    if !env.get("party_leave").is_null() || !env.get("party_close").is_null() {
-        let close = !env.get("party_close").is_null();
-        let key = if close { "party_close" } else { "party_leave" };
-        let party_id = env.get(key).get_str("party_id").unwrap_or_default();
+    let pclose = env.get("party_close");
+    let pleave = env.get("party_leave");
+    if !pleave.is_null() || !pclose.is_null() {
+        let close = !pclose.is_null();
+        let party_id = if close { pclose } else { pleave }
+            .get_str("party_id")
+            .unwrap_or_default();
         {
             let mut sockets =
                 lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
@@ -380,14 +389,11 @@ fn handle_party_envelope(
         return Some(Some(reply_with(cid, None)));
     }
 
-    if !env.get("party_promote").is_null() || !env.get("party_remove").is_null() {
-        let promote = !env.get("party_promote").is_null();
-        let key = if promote {
-            "party_promote"
-        } else {
-            "party_remove"
-        };
-        let p = env.get(key);
+    let ppromote = env.get("party_promote");
+    let premove = env.get("party_remove");
+    if !ppromote.is_null() || !premove.is_null() {
+        let promote = !ppromote.is_null();
+        let p = if promote { ppromote } else { premove };
         let party_id = p.get_str("party_id").unwrap_or_default();
         if !lan.is_owner(party_id) {
             return Some(Some(error_reply(cid, 3, "not party leader")));
@@ -408,8 +414,8 @@ fn handle_party_envelope(
         return Some(Some(reply_with(cid, None)));
     }
 
-    if !env.get("party_update").is_null() {
-        let pu = env.get("party_update");
+    let pu = env.get("party_update");
+    if !pu.is_null() {
         let party_id = pu.get_str("party_id").unwrap_or_default();
         if !lan.is_owner(party_id) {
             return Some(Some(error_reply(cid, 3, "not party leader")));
@@ -438,11 +444,9 @@ fn handle_party_envelope(
         return Some(Some(reply_with(cid, None)));
     }
 
-    if !env.get("party_join_request_list").is_null() {
-        let party_id = env
-            .get("party_join_request_list")
-            .get_str("party_id")
-            .unwrap_or_default();
+    let pjrl = env.get("party_join_request_list");
+    if !pjrl.is_null() {
+        let party_id = pjrl.get_str("party_id").unwrap_or_default();
         return Some(Some(reply_with(
             cid,
             Some((
@@ -455,8 +459,8 @@ fn handle_party_envelope(
         )));
     }
 
-    if !env.get("party_data_send").is_null() {
-        let pds = env.get("party_data_send");
+    let pds = env.get("party_data_send");
+    if !pds.is_null() {
         let party_id = pds.get_str("party_id").unwrap_or_default();
         let op_code = parse_i64_field(pds, "op_code");
         let raw_data = pds
@@ -466,17 +470,19 @@ fn handle_party_envelope(
         if raw_data.len() <= MAX_RELAY_PAYLOAD
             && let Some(lobby) = lan.lobby(party_id)
         {
-            let members: Vec<PeerId> = lobby.members.iter().map(|m| m.id).collect();
-            if let Some(targets) = match_data_targets(lan.me(), &members, &[]) {
+            let me = lan.me();
+            if lobby.members.iter().any(|m| m.id == me) {
                 let pkt = encode_party_packet(party_id, op_code, &raw_data);
-                for peer in targets {
-                    let _ = lan.send(
-                        peer,
-                        PARTY_SOCK,
-                        0,
-                        &pkt,
-                        peerparty_core::SendOpts::RELIABLE,
-                    );
+                for m in &lobby.members {
+                    if m.id != me {
+                        let _ = lan.send(
+                            m.id,
+                            PARTY_SOCK,
+                            0,
+                            &pkt,
+                            peerparty_core::SendOpts::RELIABLE,
+                        );
+                    }
                 }
             }
         }
@@ -492,13 +498,11 @@ fn handle_matchmaker_envelope(
     cid: Option<&str>,
     env: &Json,
 ) -> Option<Option<String>> {
-    if !env.get("matchmaker_add").is_null() || !env.get("party_matchmaker_add").is_null() {
-        let is_party = !env.get("party_matchmaker_add").is_null();
-        let mm = if is_party {
-            env.get("party_matchmaker_add")
-        } else {
-            env.get("matchmaker_add")
-        };
+    let mm_add = env.get("matchmaker_add");
+    let pmm_add = env.get("party_matchmaker_add");
+    if !mm_add.is_null() || !pmm_add.is_null() {
+        let is_party = !pmm_add.is_null();
+        let mm = if is_party { pmm_add } else { mm_add };
         let min_count = mm.get("min_count").as_u64().unwrap_or(2).clamp(1, 64) as usize;
         let max_count = mm
             .get("max_count")
@@ -562,11 +566,12 @@ fn handle_matchmaker_envelope(
         )));
     }
 
-    if !env.get("matchmaker_remove").is_null() || !env.get("party_matchmaker_remove").is_null() {
-        let ticket = env
-            .get("matchmaker_remove")
+    let mm_rm = env.get("matchmaker_remove");
+    let pmm_rm = env.get("party_matchmaker_remove");
+    if !mm_rm.is_null() || !pmm_rm.is_null() {
+        let ticket = mm_rm
             .get_str("ticket")
-            .or_else(|| env.get("party_matchmaker_remove").get_str("ticket"))
+            .or_else(|| pmm_rm.get_str("ticket"))
             .unwrap_or_default();
         let mut to_leave = Vec::new();
         {
@@ -598,14 +603,15 @@ fn handle_status_envelope(
     cid: Option<&str>,
     env: &Json,
 ) -> Option<Option<String>> {
-    if !env.get("status_follow").is_null() {
-        let sf = env.get("status_follow");
-        let user_ids: Vec<String> = sf
+    let sf = env.get("status_follow");
+    if !sf.is_null() {
+        let mut resolved_ids: Vec<String> = sf
             .get("user_ids")
             .as_arr()
             .iter()
             .filter_map(|v| v.as_str().map(str::to_ascii_lowercase))
             .collect();
+        let initial_len = resolved_ids.len();
         let usernames: Vec<String> = sf
             .get("usernames")
             .as_arr()
@@ -613,11 +619,10 @@ fn handle_status_envelope(
             .filter_map(|v| v.as_str().map(str::to_ascii_lowercase))
             .collect();
         let mut presences = Vec::new();
-        let mut resolved_ids = user_ids.clone();
         for (peer, name) in lan.peers() {
             let pid = peer_uuid(peer);
-            let want = (user_ids.is_empty() && usernames.is_empty())
-                || user_ids.iter().any(|u| u == &pid)
+            let want = (initial_len == 0 && usernames.is_empty())
+                || resolved_ids[..initial_len].iter().any(|u| u == &pid)
                 || usernames.iter().any(|u| u.eq_ignore_ascii_case(&name));
             if want {
                 if !usernames.is_empty() && !resolved_ids.contains(&pid) {
@@ -630,7 +635,7 @@ fn handle_status_envelope(
             let mut sockets =
                 lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
             if let Some(s) = sockets.get_mut(&conn_id) {
-                if user_ids.is_empty() && usernames.is_empty() {
+                if initial_len == 0 && usernames.is_empty() {
                     s.follow_all_status = true;
                 }
                 for uid in &resolved_ids {
@@ -649,9 +654,9 @@ fn handle_status_envelope(
         )));
     }
 
-    if !env.get("status_unfollow").is_null() {
-        let ids: Vec<String> = env
-            .get("status_unfollow")
+    let su = env.get("status_unfollow");
+    if !su.is_null() {
+        let ids: Vec<String> = su
             .get("user_ids")
             .as_arr()
             .iter()
@@ -666,12 +671,9 @@ fn handle_status_envelope(
         return Some(Some(reply_with(cid, None)));
     }
 
-    if !env.get("status_update").is_null() {
-        let status = env
-            .get("status_update")
-            .get_str("status")
-            .unwrap_or_default()
-            .to_string();
+    let sup = env.get("status_update");
+    if !sup.is_null() {
+        let status = sup.get_str("status").unwrap_or_default().to_string();
         crate::net::set_presence("nakama", vec![("nakama:status".into(), status)]);
         return Some(Some(reply_with(cid, None)));
     }
@@ -686,8 +688,8 @@ fn handle_channel_envelope(
     cid: Option<&str>,
     env: &Json,
 ) -> Option<Option<String>> {
-    if !env.get("channel_join").is_null() {
-        let cj = env.get("channel_join");
+    let cj = env.get("channel_join");
+    if !cj.is_null() {
         let target = cj.get_str("target").unwrap_or("default");
         let ch_type = cj.get("type").as_i64().unwrap_or(1);
         let channel_id = format!("{ch_type}.{target}");
@@ -701,8 +703,10 @@ fn handle_channel_envelope(
             }
         }
         let self_p = presence_json(lan.me(), &local_username(), session_id, None);
-        let mut presences = vec![self_p.clone()];
-        for (peer, _) in lan.peers() {
+        let peers = lan.peers();
+        let mut presences = Vec::with_capacity(1 + peers.len());
+        presences.push(self_p.clone());
+        for (peer, _) in peers {
             presences.push(peer_presence(lan, peer));
         }
         return Some(Some(reply_with(
@@ -719,11 +723,9 @@ fn handle_channel_envelope(
         )));
     }
 
-    if !env.get("channel_leave").is_null() {
-        let channel_id = env
-            .get("channel_leave")
-            .get_str("channel_id")
-            .unwrap_or_default();
+    let cl = env.get("channel_leave");
+    if !cl.is_null() {
+        let channel_id = cl.get_str("channel_id").unwrap_or_default();
         let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
         if let Some(s) = sockets.get_mut(&conn_id) {
             s.channels.remove(channel_id);
@@ -731,8 +733,8 @@ fn handle_channel_envelope(
         return Some(Some(reply_with(cid, None)));
     }
 
-    if !env.get("channel_message_send").is_null() {
-        let cms = env.get("channel_message_send");
+    let cms = env.get("channel_message_send");
+    if !cms.is_null() {
         let channel_id = cms.get_str("channel_id").unwrap_or_default();
         let content = cms.get_str("content").unwrap_or("{}");
         let message_id = uuid();
@@ -756,10 +758,16 @@ fn handle_channel_envelope(
                 ("room_name", Json::str(channel_id)),
             ]);
             let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+            let mut pending_tx = None;
             for sock in sockets.values() {
-                if sock.channels.contains(channel_id) {
-                    push_envelope(&sock.tx, "channel_message", local_msg.clone());
+                if sock.channels.contains(channel_id)
+                    && let Some(prev_tx) = pending_tx.replace(&sock.tx)
+                {
+                    push_envelope(prev_tx, "channel_message", local_msg.clone());
                 }
+            }
+            if let Some(last_tx) = pending_tx {
+                push_envelope(last_tx, "channel_message", local_msg);
             }
         }
         return Some(Some(reply_with(
@@ -797,8 +805,9 @@ pub(crate) fn handle_envelope(conn_id: u64, session_id: &str, text: &str) -> Opt
         return Some(reply_with(cid, Some(("pong", Json::obj(vec![])))));
     }
 
-    if !env.get("rpc").is_null() {
-        let id = env.get("rpc").get_str("id").unwrap_or("?");
+    let rpc = env.get("rpc");
+    if !rpc.is_null() {
+        let id = rpc.get_str("id").unwrap_or("?");
         crate::log::gap("nakama", &format!("rt rpc {id}"));
         return Some(error_reply(cid, 6, "RPC function not found"));
     }

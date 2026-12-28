@@ -67,7 +67,7 @@ jobs:
 
   build-linux-image:
     name: Build & Publish Linux CI Image
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

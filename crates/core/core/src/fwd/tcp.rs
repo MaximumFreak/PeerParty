@@ -63,19 +63,27 @@ pub(super) enum TcpWriteOutcome {
 /// Writes every chunk in `bufs` (at most `TCP_WRITE_BATCH` chunks) using `write_vectored`,
 /// advancing across partial writes and `Interrupted` errors without heap allocation.
 fn write_all_vectored(w: &mut impl Write, bufs: &[Vec<u8>]) -> std::io::Result<()> {
-    if bufs.len() == 1 {
-        return w.write_all(&bufs[0]);
+    if let [only] = bufs {
+        return w.write_all(only);
     }
     let mut idx = 0usize;
     let mut off = 0usize;
-    while idx < bufs.len() {
+    while let Some(cur) = bufs.get(idx) {
         let mut slices = [IoSlice::new(&[]); TCP_WRITE_BATCH];
         let count = (bufs.len() - idx).min(TCP_WRITE_BATCH);
-        slices[0] = IoSlice::new(&bufs[idx][off..]);
-        for (dst, src) in slices[1..count].iter_mut().zip(&bufs[idx + 1..idx + count]) {
-            *dst = IoSlice::new(src);
+        let Some(first_slot) = slices.first_mut() else {
+            break;
+        };
+        *first_slot = IoSlice::new(cur.get(off..).unwrap_or(&[]));
+        if let (Some(dst_rest), Some(src_rest)) =
+            (slices.get_mut(1..count), bufs.get(idx + 1..idx + count))
+        {
+            for (dst, src) in dst_rest.iter_mut().zip(src_rest) {
+                *dst = IoSlice::new(src);
+            }
         }
-        match w.write_vectored(&slices[..count]) {
+        let iov = slices.get(..count).unwrap_or(&[]);
+        match w.write_vectored(iov) {
             Ok(0) => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::WriteZero,
@@ -83,8 +91,9 @@ fn write_all_vectored(w: &mut impl Write, bufs: &[Vec<u8>]) -> std::io::Result<(
                 ));
             }
             Ok(mut n) => {
-                while n > 0 && idx < bufs.len() {
-                    let avail = bufs[idx].len() - off;
+                while n > 0 {
+                    let Some(buf) = bufs.get(idx) else { break };
+                    let avail = buf.len().saturating_sub(off);
                     if n >= avail {
                         n -= avail;
                         idx += 1;
@@ -576,11 +585,15 @@ impl Forwarder {
                 }
                 Ok(n) => n,
             };
+            let Some(chunk) = buf.get(..n) else {
+                t.kill();
+                break;
+            };
             match self.lan.send(
                 peer,
                 &socket,
                 DATA,
-                &buf[..n],
+                chunk,
                 crate::SendOpts::RELIABLE_NO_ACCEPT,
             ) {
                 SendResult::Sent | SendResult::Held => {

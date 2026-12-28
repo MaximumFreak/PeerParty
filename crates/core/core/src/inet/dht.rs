@@ -73,7 +73,13 @@ impl Lookup {
             return;
         }
         let dist = match node {
-            Some(n) => std::array::from_fn(|i| n[i] ^ self.target[i]),
+            Some(n) => {
+                let mut d = [0u8; 20];
+                for ((out, a), b) in d.iter_mut().zip(n).zip(self.target) {
+                    *out = a ^ b;
+                }
+                d
+            }
             None => [0xFF; 20],
         };
         let at = self.cands.partition_point(|c| c.dist <= dist);
@@ -231,7 +237,13 @@ impl Dht {
             let mut closest: Vec<([u8; 20], SocketAddr, [u8; 20])> = self
                 .nodes
                 .iter()
-                .map(|&(n, a)| (std::array::from_fn(|i| n[i] ^ target[i]), a, n))
+                .map(|&(n, a)| {
+                    let mut dist = [0u8; 20];
+                    for ((out, x), y) in dist.iter_mut().zip(n).zip(target) {
+                        *out = x ^ y;
+                    }
+                    (dist, a, n)
+                })
                 .collect();
             if closest.len() > cached_cap {
                 closest.select_nth_unstable_by_key(cached_cap, |(dist, _, n)| (*dist, *n));
@@ -321,30 +333,41 @@ impl Dht {
                     }
                 }
             }
-            let live: Vec<usize> = (0..l.cands.len())
-                .filter(|&i| l.cands[i].ask != Ask::Failed)
+            let live: Vec<usize> = l
+                .cands
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| (c.ask != Ask::Failed).then_some(i))
                 .collect();
-            let window = &live[..live.len().min(K * 2)];
+            let window = live.get(..live.len().min(K * 2)).unwrap_or(&live);
             let mut outstanding = window
                 .iter()
-                .filter(|&&i| matches!(l.cands[i].ask, Ask::Asked(_)))
+                .filter(|&&i| {
+                    l.cands
+                        .get(i)
+                        .is_some_and(|c| matches!(c.ask, Ask::Asked(_)))
+                })
                 .count();
             for &i in window {
                 if outstanding >= ALPHA {
                     break;
                 }
-                if l.cands[i].ask == Ask::New {
-                    l.cands[i].ask = Ask::Asked(now);
-                    if seeds.contains(&l.cands[i].addr) {
+                if let Some(cand) = l.cands.get_mut(i)
+                    && cand.ask == Ask::New
+                {
+                    cand.ask = Ask::Asked(now);
+                    if seeds.contains(&cand.addr) {
                         l.seeded = true;
                     }
-                    sends.push((l.cands[i].addr, l.target, l.id));
+                    sends.push((cand.addr, l.target, l.id));
                     outstanding += 1;
                 }
             }
-            let closest = &live[..live.len().min(K)];
-            let settled =
-                outstanding == 0 && closest.iter().all(|&i| l.cands[i].ask == Ask::Replied);
+            let closest = live.get(..live.len().min(K)).unwrap_or(&live);
+            let settled = outstanding == 0
+                && closest
+                    .iter()
+                    .all(|&i| l.cands.get(i).is_some_and(|c| c.ask == Ask::Replied));
             let timed_out = now.duration_since(l.started) >= LOOKUP_TIMEOUT;
             if !(settled || timed_out || live.is_empty()) {
                 return true;
@@ -454,7 +477,10 @@ impl Dht {
             c.ask = Ask::Replied;
             c.token = r.get("token").and_then(B::bytes).map(<[u8]>::to_vec);
             if let Some(n) = node {
-                let dist = std::array::from_fn(|i| n[i] ^ lookup.target[i]);
+                let mut dist = [0u8; 20];
+                for ((out, x), y) in dist.iter_mut().zip(n).zip(lookup.target) {
+                    *out = x ^ y;
+                }
                 if c.dist != dist {
                     c.dist = dist;
                     dist_changed = true;

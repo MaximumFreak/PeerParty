@@ -297,6 +297,9 @@ fn register_xnaddr_zero_falls_back_to_localhost_and_pbuffer_zero_size() {
 
 #[test]
 fn user_context_and_property_update_existing_at_cap() {
+    let _guard = USER_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     {
         super::super::lock_sdk(&USER_CONTEXTS, "gfwl.state.user_contexts").clear();
         super::super::lock_sdk(&USER_PROPS, "gfwl.state.user_props").clear();

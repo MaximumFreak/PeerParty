@@ -103,15 +103,14 @@ impl RegistryInner {
         });
     }
 
-    fn sweep_local(&mut self, now: Instant) {
-        if match self.next_local_expire {
-            None => true,
-            Some(t) => now < t,
-        } {
-            return;
+    fn sweep_local(&mut self, now: Instant) -> Vec<String> {
+        if self.next_local_expire.is_none_or(|t| now < t) {
+            return Vec::new();
         }
         let mut next: Option<Instant> = None;
-        self.local.retain(|_, s| {
+        let mut expired_keys = Vec::new();
+        let mut evicted_lids = Vec::new();
+        self.local.retain(|k, s| {
             let keep = now.duration_since(s.updated) < SERVER_TTL;
             if keep {
                 let exp = s.updated + SERVER_TTL;
@@ -119,10 +118,22 @@ impl RegistryInner {
                     Some(cur) => cur.min(exp),
                     None => exp,
                 });
+            } else {
+                expired_keys.push(*k);
+                if let Some(lid) = s.lobby_id.clone() {
+                    evicted_lids.push(lid);
+                }
             }
             keep
         });
         self.next_local_expire = next;
+        for k in expired_keys {
+            self.challenged.remove(&k);
+        }
+        if self.challenged.is_empty() {
+            self.next_challenged_expire = None;
+        }
+        evicted_lids
     }
 
     fn sweep_challenged(&mut self, now: Instant) {
@@ -142,6 +153,17 @@ impl RegistryInner {
             keep
         });
         self.next_challenged_expire = next;
+    }
+}
+
+fn leave_lan_lobbies(ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Some(lan) = crate::net::lan_if_started() {
+        for lid in ids {
+            let _ = lan.leave(&lid);
+        }
     }
 }
 
@@ -190,9 +212,9 @@ impl ServerRegistry {
         let lan_lobby =
             crate::net::lan_if_started().map(|lan| (lan, lobby_from_server(&srv, lan.me())));
 
-        {
+        let evicted_lids = {
             let mut inner = self.inner.lock();
-            inner.sweep_local(now);
+            let mut evicted_lids = inner.sweep_local(now);
             if inner.local.len() >= MAX_LOCAL_SERVERS
                 && !inner.local.contains_key(&key)
                 && let Some(oldest) = inner
@@ -200,12 +222,21 @@ impl ServerRegistry {
                     .iter()
                     .min_by_key(|(_, s)| s.updated)
                     .map(|(k, _)| *k)
+                && let Some(evicted) = inner.local.remove(&oldest)
             {
-                inner.local.remove(&oldest);
+                inner.challenged.remove(&oldest);
+                if inner.challenged.is_empty() {
+                    inner.next_challenged_expire = None;
+                }
+                if let Some(lid) = evicted.lobby_id {
+                    evicted_lids.push(lid);
+                }
             }
             inner.local.insert(key, srv);
             inner.note_local_expiry(now);
-        }
+            evicted_lids
+        };
+        leave_lan_lobbies(evicted_lids);
 
         if let Some((lan, lobby)) = lan_lobby {
             if lan.is_owner(&lobby.id) {
@@ -256,16 +287,18 @@ impl ServerRegistry {
     pub(crate) fn list_for_game(&self, gamename: &str) -> Vec<GameServer> {
         let want = gamename.trim().to_ascii_lowercase();
         let now = Instant::now();
-        let mut out: Vec<GameServer> = {
+        let (mut out, evicted_lids): (Vec<GameServer>, Vec<String>) = {
             let mut inner = self.inner.lock();
-            inner.sweep_local(now);
-            inner
+            let evicted_lids = inner.sweep_local(now);
+            let out = inner
                 .local
                 .values()
                 .filter(|s| want.is_empty() || s.gamename == want)
                 .cloned()
-                .collect()
+                .collect();
+            (out, evicted_lids)
         };
+        leave_lan_lobbies(evicted_lids);
 
         if let Some(lan) = crate::net::lan_if_started() {
             for lobby in search_lan_lobbies(lan) {
@@ -909,5 +942,24 @@ mod tests {
         let g = reg.inner.lock();
         assert!(g.challenged.is_empty());
         assert!(g.next_challenged_expire.is_none());
+    }
+
+    #[test]
+    fn sweep_local_returns_evicted_lobby_id_and_clears_challenged() {
+        let mut inner = RegistryInner::new();
+        let t0 = Instant::now();
+        let key = (55, 27902);
+        let mut srv = sample_server(t0, 27902);
+        srv.lobby_id = Some("gs-00000037-27902".into());
+        inner.local.insert(key, srv);
+        inner.note_local_expiry(t0);
+        inner.challenged.insert(key, t0);
+        inner.note_challenged_expiry(t0);
+
+        let evicted = inner.sweep_local(t0 + SERVER_TTL);
+        assert_eq!(evicted, vec!["gs-00000037-27902".to_string()]);
+        assert!(inner.local.is_empty());
+        assert!(inner.challenged.is_empty());
+        assert!(inner.next_challenged_expire.is_none());
     }
 }

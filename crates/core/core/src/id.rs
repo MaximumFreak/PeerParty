@@ -97,7 +97,7 @@ impl Identity {
             .chain_update(slot.to_le_bytes())
             .chain_update(host.as_bytes())
             .finalize();
-        PeerId(std::array::from_fn(|i| h[i]))
+        PeerId(std::array::from_fn(|i| h.get(i).copied().unwrap_or(0)))
     }
 
     /// Reads (or creates) slot `slot`'s stable `PeerId` without claiming its lock file.
@@ -379,7 +379,7 @@ fn held_by_starter(owner: &Path) -> bool {
 
 /// A short, file-name-safe tag for a game's key (its slot locks are per game).
 pub fn game_tag(game: &str) -> String {
-    crate::hex(&Sha256::digest(game.as_bytes())[..6])
+    crate::hex(Sha256::digest(game.as_bytes()).get(..6).unwrap_or_default())
 }
 
 /// This process's program, as `QueryFullProcessImageNameW` gives it.
