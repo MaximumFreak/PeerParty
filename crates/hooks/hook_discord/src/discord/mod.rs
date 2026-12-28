@@ -507,15 +507,21 @@ fn handle_search_done(st: &mut State, search: u64, results: Vec<Lobby>) {
     }
     let mut ids = Vec::with_capacity(locals.len());
     for local in locals {
-        ids.push(local.id);
-        st.insert_lobby_map(local.lan_id.clone(), local.id);
+        let id = local.id;
+        let lan_id = local.lan_id.clone();
         // Preserve `connected: true` if we're already in this lobby.
-        if let Some(existing) = st.lobbies.get(&local.id)
+        if let Some(existing) = st.lobbies.get(&id)
             && existing.connected
         {
+            st.insert_lobby_map(lan_id, id);
+            ids.push(id);
             continue;
         }
-        st.insert_lobby(local.id, local);
+        st.insert_lobby(id, local);
+        if st.lobbies.contains_key(&id) {
+            st.insert_lobby_map(lan_id, id);
+            ids.push(id);
+        }
     }
     st.search_results = ids;
     let cb_data = pending.callback_data;
