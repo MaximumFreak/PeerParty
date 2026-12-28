@@ -267,6 +267,30 @@ jobs:
           path: ~/.cargo/bin/ruff
           key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}
 
+      - name: Restore mypy
+        id: mypy_cache
+        if: steps.scope.outputs.run_ruff == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/mypy-venv
+          key: tool-mypy-2.5.0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install mypy
+        if: steps.scope.outputs.run_ruff == 'true' && steps.mypy_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$HOME/.local/share/mypy-venv"
+          "$HOME/.local/share/mypy-venv/bin/pip" install --quiet --no-cache-dir mypy==2.5.0
+
+      - name: Save mypy
+        if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_ruff == 'true' && steps.mypy_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/mypy-venv
+          key: tool-mypy-2.5.0-${{ runner.os }}-${{ runner.arch }}
+
       - name: Restore typos
         id: typos_cache
         if: steps.scope.outputs.run_typos == 'true'
@@ -381,6 +405,16 @@ jobs:
           if [ "$RUN_RUFF" = "true" ]; then
             start "Python lint (ruff)" ruff check tools tests
             start "Python format (ruff)" ruff format --check tools tests
+            start "Python types (mypy)" env MYPYPATH=tools "$HOME/.local/share/mypy-venv/bin/mypy" \
+              --ignore-missing-imports --check-untyped-defs \
+              tools/hygiene/common.py \
+              tools/hygiene/rust_checks.py \
+              tools/hygiene/security_checks.py \
+              tools/hygiene/workspace_checks.py \
+              tools/workspace_graph \
+              tools/verify \
+              tools/check_notices.py \
+              tools/check_vendor_retour.py
           fi
           if [ "$RUN_TYPOS" = "true" ]; then
             start "Typo check (typos)" typos \
@@ -1051,7 +1085,7 @@ jobs:
     runs-on: ubuntu-latest
     # Prebaked Ubuntu 22.04 image with GUI deps, pinned Rust (rust-toolchain.toml), clippy, lld, and cargo-nextest.
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -1141,7 +1175,7 @@ jobs:
     if: needs.changes.outputs.linux_full_build == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -1246,7 +1280,7 @@ jobs:
       )
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}

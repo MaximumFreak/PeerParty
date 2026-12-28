@@ -31,6 +31,33 @@ class HygieneCiTests(unittest.TestCase):
             )
             self.assertEqual(hc.check_ci_image_tags(root), [])
 
+    def test_ci_image_tag_validates_optional_sha256_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            digest_ok = "a" * 64
+            (wf / "ci.yml").write_text(
+                f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:{digest_ok}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            (wf / "ci.yml").write_text(
+                f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0@sha256:{digest_ok}\n"
+                "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:bad\n"
+                f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@md5:{digest_ok}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertEqual(len(errs), 3, errs)
+            self.assertTrue(any("1.100.0" in e and "expected 1.101.0" in e for e in errs), errs)
+            self.assertTrue(any("invalid digest @sha256:bad" in e for e in errs), errs)
+            self.assertTrue(any("invalid digest @md5:" in e for e in errs), errs)
+
     def test_ci_image_tag_detects_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

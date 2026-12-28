@@ -450,7 +450,7 @@ def compute_miri_plan(
 ) -> dict[str, object]:
     """Compute affected Miri matrix shards for `.github/workflows/miri.yml`."""
     run_all = event_name != "pull_request" or changed_files is None
-    if not run_all:
+    if not run_all and changed_files is not None:
         norm_files = [normalize_path(f) for f in changed_files if f.strip()]
         members_by_len = sorted(graph.members, key=len, reverse=True)
         changed_members: set[str] = set()

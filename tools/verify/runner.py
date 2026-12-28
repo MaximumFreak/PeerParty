@@ -62,6 +62,7 @@ def _execute_step(
     t0 = time.monotonic()
     diagnostics: list[dict[str, object]] | None = None
     captured_out = ""
+    res: subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]
     if capture or as_json:
         res = subprocess.run(
             s.cmd,
@@ -192,13 +193,13 @@ def run_steps(
                             )
                         status = "PASS" if ok else f"FAIL (rc={entry['rc']})"
                         print(
-                            f"<== [{s.name}] {status} in {float(entry['duration_s']):.1f}s",
+                            f"<== [{s.name}] {status} in {float(str(entry['duration_s'])):.1f}s",
                             flush=True,
                         )
                     if not ok:
                         failed_in_batch = True
                         if exit_code == 0:
-                            exit_code = int(entry["rc"]) or 1
+                            exit_code = int(str(entry["rc"])) or 1
                 if failed_in_batch and not keep_going:
                     break
                 continue
@@ -214,10 +215,10 @@ def run_steps(
         step_results.append(entry)
         if not as_json:
             status = "PASS" if ok else f"FAIL (rc={entry['rc']})"
-            print(f"<== [{s.name}] {status} in {float(entry['duration_s']):.1f}s", flush=True)
+            print(f"<== [{s.name}] {status} in {float(str(entry['duration_s'])):.1f}s", flush=True)
         if not ok:
             if exit_code == 0:
-                exit_code = int(entry["rc"]) or 1
+                exit_code = int(str(entry["rc"])) or 1
             if not keep_going:
                 break
 

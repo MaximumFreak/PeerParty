@@ -44,17 +44,51 @@ runs:
         import subprocess
         import uuid
 
-        meta = json.loads(
-            subprocess.check_output(
-                ["cargo", "metadata", "--format-version", "1", "--locked"],
-                text=True,
-            )
-        )
+        target = os.environ.get("SBOM_TARGET", "").strip()
+        meta_cmd = ["cargo", "metadata", "--format-version", "1", "--locked"]
+        if target:
+            meta_cmd.extend(["--filter-platform", target])
+        meta = json.loads(subprocess.check_output(meta_cmd, text=True))
+
+        resolve = meta.get("resolve") or {}
+        nodes_by_id = {n["id"]: n for n in resolve.get("nodes", []) if "id" in n}
+
+        def runtime_dep_ids(node: dict) -> list[str]:
+            deps = node.get("deps")
+            if isinstance(deps, list):
+                out = set()
+                for dep in deps:
+                    pkg_id = dep.get("pkg")
+                    if not pkg_id:
+                        continue
+                    dep_kinds = dep.get("dep_kinds")
+                    # Include only normal (runtime) dependencies; exclude dev-only and build-only deps.
+                    if not dep_kinds or any(dk.get("kind") is None for dk in dep_kinds):
+                        out.add(pkg_id)
+                return sorted(out)
+            return sorted(node.get("dependencies", []))
+
+        ws_members = meta.get("workspace_members") or []
+        reachable: set[str] = set()
+        if ws_members and nodes_by_id:
+            stack = [mid for mid in ws_members if mid in nodes_by_id]
+            while stack:
+                cur = stack.pop()
+                if cur in reachable:
+                    continue
+                reachable.add(cur)
+                for dep_id in runtime_dep_ids(nodes_by_id[cur]):
+                    if dep_id in nodes_by_id and dep_id not in reachable:
+                        stack.append(dep_id)
+        else:
+            reachable = {pkg["id"] for pkg in meta["packages"]}
 
         components = []
         valid_refs = set()
         for pkg in sorted(meta["packages"], key=lambda p: (p["name"], p["version"], p["id"])):
             bom_ref = pkg["id"]
+            if bom_ref not in reachable:
+                continue
             valid_refs.add(bom_ref)
             comp = {
                 "type": "library",
@@ -70,24 +104,15 @@ runs:
             components.append(comp)
 
         dependencies = []
-        resolve = meta.get("resolve") or {}
         for node in sorted(resolve.get("nodes", []), key=lambda n: n["id"]):
             ref = node["id"]
             if ref not in valid_refs:
                 continue
-            dep_ids = set()
-            for dep in node.get("deps", []):
-                pkg_id = dep.get("pkg")
-                if pkg_id in valid_refs:
-                    dep_ids.add(pkg_id)
-            if not dep_ids:
-                for dep_id in node.get("dependencies", []):
-                    if dep_id in valid_refs:
-                        dep_ids.add(dep_id)
+            dep_ids = sorted(dep_id for dep_id in runtime_dep_ids(node) if dep_id in valid_refs)
             dependencies.append(
                 {
                     "ref": ref,
-                    "dependsOn": sorted(dep_ids),
+                    "dependsOn": dep_ids,
                 }
             )
 
@@ -98,7 +123,6 @@ runs:
         }
 
         properties = []
-        target = os.environ.get("SBOM_TARGET", "").strip()
         if target:
             properties.append({"name": "peerparty:target", "value": target})
         profile = os.environ.get("SBOM_PROFILE", "").strip()

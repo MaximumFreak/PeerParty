@@ -37,6 +37,13 @@ locations = [
   ".github/workflows/ci.yml",
 ]
 
+[tools.mypy]
+version = "2.5.0"
+installer = "pip install mypy==2.5.0"
+locations = [
+  ".github/workflows/ci.yml",
+]
+
 [tools.typos]
 version = "1.53.0"
 installer = "taiki-e/install-action (typos@1.53.0)"

@@ -470,11 +470,11 @@ def build_plan(
         changed_files=None if run_all else (changed_files or []),
         pr_labels=set(),
     )
-    core_pkgs: list[str] = list(plan["core_pkgs"])  # type: ignore[arg-type]
-    hook_pkgs: list[str] = list(plan["hook_pkgs"])  # type: ignore[arg-type]
-    hook_x86_pkgs: list[str] = list(plan["hook_x86_pkgs"])  # type: ignore[arg-type]
-    app_pkgs: list[str] = list(plan["app_pkgs"])  # type: ignore[arg-type]
-    linux_pkgs: list[str] = list(plan["linux_pkgs"])  # type: ignore[arg-type]
+    core_pkgs: list[str] = list(plan["core_pkgs"])  # type: ignore[call-overload]
+    hook_pkgs: list[str] = list(plan["hook_pkgs"])  # type: ignore[call-overload]
+    hook_x86_pkgs: list[str] = list(plan["hook_x86_pkgs"])  # type: ignore[call-overload]
+    app_pkgs: list[str] = list(plan["app_pkgs"])  # type: ignore[call-overload]
+    linux_pkgs: list[str] = list(plan["linux_pkgs"])  # type: ignore[call-overload]
 
     gate_steps = gate_by_paths and not run_all and bool(changed_files)
     norm_changed = (

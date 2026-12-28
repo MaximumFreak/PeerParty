@@ -60,8 +60,8 @@ runs:
           rustup target add i686-unknown-linux-gnu
         fi
         if [ ! -e /usr/lib32/crti.o ] && [ ! -e /usr/include/i386-linux-gnu/gnu/stubs-32.h ]; then
-          apt-get update -qq -o Acquire::Retries=3
-          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 gcc-multilib
+          echo "::error::Missing 32-bit multilib toolchain (gcc-multilib). Bake gcc-multilib into the pinned CI image (.github/ci/Dockerfile.linux) instead of installing it at runtime." >&2
+          exit 1
         fi
         export RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
         if [ "$STRICT_WARNINGS" = "true" ]; then
