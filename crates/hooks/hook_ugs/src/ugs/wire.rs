@@ -202,12 +202,15 @@ impl WireState {
             ]),
         )])
         .to_string();
-        if let Some(subs) = super::lock_sdk(&self.subs, "ugs.wire.subs").remove(channel) {
+        let mut subs_map = super::lock_sdk(&self.subs, "ugs.wire.subs");
+        let mut full_conns = Vec::new();
+        if let Some(subs) = subs_map.remove(channel) {
             for (conn, tx, closed) in subs {
                 match tx.try_send(Out::Text(msg.clone())) {
                     Ok(()) | Err(TrySendError::Disconnected(_)) => {}
                     Err(TrySendError::Full(_)) => {
                         closed.store(true, Ordering::Release);
+                        full_conns.push(conn);
                         crate::log::throttled_key(("ugs wire full", &channel), 5, |c| {
                             log!(
                                 "ugs wire: subscriber {conn} on {channel} outbox full during kick, closing for reconnect n={c}"
@@ -217,6 +220,13 @@ impl WireState {
                 }
             }
         }
+        if !full_conns.is_empty() {
+            for list in subs_map.values_mut() {
+                list.retain(|(c, _, _)| !full_conns.contains(c));
+            }
+            subs_map.retain(|_, l| !l.is_empty());
+        }
+        drop(subs_map);
         super::lock_sdk(&self.offsets, "ugs.wire.offsets").remove(channel);
     }
 
@@ -231,6 +241,9 @@ impl WireState {
         tx: &SyncSender<Out>,
         closed: &Arc<AtomicBool>,
     ) -> bool {
+        if closed.load(Ordering::Acquire) {
+            return false;
+        }
         if channel.len() > MAX_CHANNEL_LEN {
             log!(
                 "ugs wire: rejecting overlong channel name ({} bytes)",
@@ -405,6 +418,30 @@ fn commands(text: &str, conn: u64, tx: &SyncSender<Out>, closed: &Arc<AtomicBool
 /// is closed (1009, message too big) rather than buffered without end.
 const MESSAGE_MAX: usize = 1 << 20;
 
+struct CloseChecked<S> {
+    inner: S,
+    closed: Arc<AtomicBool>,
+}
+
+impl<S: Read> Read for CloseChecked<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.closed.load(Ordering::Acquire) {
+            return Ok(0);
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl<S: Write> Write for CloseChecked<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// Runs one WebSocket on an upgraded HTTPS connection until it closes.
 pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
     let Some(resp) = handshake_response(req, false) else {
@@ -420,8 +457,12 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
     log!("ugs wire: socket {conn} open");
     let (tx, rx): (SyncSender<Out>, Receiver<Out>) = mpsc::sync_channel(256);
     let closed = Arc::new(AtomicBool::new(false));
+    let mut stream = CloseChecked {
+        inner: tls,
+        closed: Arc::clone(&closed),
+    };
     serve_frames(
-        &mut tls,
+        &mut stream,
         pending,
         &rx,
         MESSAGE_MAX,
@@ -661,12 +702,31 @@ mod tests {
         assert!(slow_closed.load(Ordering::Acquire));
         assert!(super::super::lock_sdk(&ws.subs, "ugs.wire.subs").is_empty());
 
-        // Kick also marks a full subscriber closed.
+        // Kick also marks a full subscriber closed and removes it from other channels.
         let (kick_tx, _kick_rx) = mpsc::sync_channel(1);
         let kick_closed = Arc::new(AtomicBool::new(false));
         kick_tx.try_send(Out::Text("fill".into())).unwrap();
         ws.subscribe("lobby:k", 3, &kick_tx, &kick_closed);
+        ws.subscribe("lobby:other", 3, &kick_tx, &kick_closed);
         ws.kick("lobby:k");
         assert!(kick_closed.load(Ordering::Acquire));
+        assert!(super::super::lock_sdk(&ws.subs, "ugs.wire.subs").is_empty());
+
+        // A closed subscriber cannot re-subscribe to new channels.
+        assert!(!ws.subscribe("lobby:after", 3, &kick_tx, &kick_closed));
+        assert!(super::super::lock_sdk(&ws.subs, "ugs.wire.subs").is_empty());
+    }
+
+    #[test]
+    fn close_checked_stream_returns_eof_when_closed() {
+        let closed = Arc::new(AtomicBool::new(false));
+        let mut stream = CloseChecked {
+            inner: io::Cursor::new(b"hello".to_vec()),
+            closed: Arc::clone(&closed),
+        };
+        let mut buf = [0u8; 8];
+        assert_eq!(stream.read(&mut buf).unwrap(), 5);
+        closed.store(true, Ordering::Release);
+        assert_eq!(stream.read(&mut buf).unwrap(), 0);
     }
 }
