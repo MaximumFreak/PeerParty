@@ -401,18 +401,11 @@ impl Plugin {
                 });
                 return true;
             };
-            self.v3_slots[player_idx] = Some((sender, player_slot));
-            if let Some(peer) = self.peers.get_mut(&sender)
-                && !peer.slots.contains(&(player_idx as i32))
+            if self
+                .v3_pending_rpcs
+                .get(&(player_idx as i32))
+                .is_some_and(|q| q.len() >= MAX_PENDING_RPCS_PER_SLOT)
             {
-                peer.slots.push(player_idx as i32);
-            }
-            let mut rpc = Vec::with_capacity(8 + raw_data.len());
-            rpc.extend_from_slice(&sender.to_le_bytes());
-            rpc.extend_from_slice(&player_slot.to_le_bytes());
-            rpc.extend_from_slice(&raw_data);
-            let queue = self.v3_pending_rpcs.entry(player_idx as i32).or_default();
-            if queue.len() >= MAX_PENDING_RPCS_PER_SLOT {
                 log.push(format!(
                     "photon quantum v3: rejecting AddPlayer from actor {sender} slot={player_slot} (RPC queue full)"
                 ));
@@ -424,13 +417,33 @@ impl Plugin {
                 });
                 return true;
             }
-            queue.push_back((rpc, false));
+            self.v3_slots[player_idx] = Some((sender, player_slot));
+            if let Some(peer) = self.peers.get_mut(&sender)
+                && !peer.slots.contains(&(player_idx as i32))
+            {
+                peer.slots.push(player_idx as i32);
+            }
+            let mut rpc = Vec::with_capacity(8 + raw_data.len());
+            rpc.extend_from_slice(&sender.to_le_bytes());
+            rpc.extend_from_slice(&player_slot.to_le_bytes());
+            rpc.extend_from_slice(&raw_data);
+            self.v3_pending_rpcs
+                .entry(player_idx as i32)
+                .or_default()
+                .push_back((rpc, false));
             log.push(format!(
                 "photon quantum v3: AddPlayer from actor {sender} slot={player_slot} -> player_idx={player_idx} ({} bytes)",
                 raw_data.len()
             ));
         } else {
             if !(0..MAX_SLOTS as i32).contains(&index) {
+                return true;
+            }
+            if !self
+                .peers
+                .get(&sender)
+                .is_some_and(|p| p.slots.contains(&index))
+            {
                 return true;
             }
             log.push(format!(

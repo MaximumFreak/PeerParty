@@ -321,16 +321,36 @@ fn delete_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String
             to_delete.push(path);
         }
     }
-    // Phase 2: delete validated paths.
+    // Phase 2: delete validated paths, rolling back earlier deletions on error.
+    let mut deleted: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(to_delete.len());
     for path in to_delete {
+        let prev_bytes = match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                crate::log!(
+                    "nakama storage: failed reading prior state of {}: {e}",
+                    path.display()
+                );
+                rollback_writes(&deleted);
+                return (
+                    500,
+                    r#"{"code":13,"message":"failed to delete storage object"}"#.to_string(),
+                );
+            }
+        };
         if let Err(e) = std::fs::remove_file(&path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
             crate::log!("nakama storage: failed deleting {}: {e}", path.display());
+            rollback_writes(&deleted);
             return (
                 500,
                 r#"{"code":13,"message":"failed to delete storage object"}"#.to_string(),
             );
+        }
+        if prev_bytes.is_some() {
+            deleted.push((path, prev_bytes));
         }
     }
     (200, "{}".to_string())
@@ -560,6 +580,33 @@ mod tests {
             r#"{"object_ids":[{"collection":"saves","key":"adir"}]}"#,
         );
         assert_eq!(delete_objects_in(&bad, Some(&dir)).0, 500);
+
+        // Mid-batch delete error restores files deleted earlier in the same batch.
+        let seed = req_json(
+            "PUT",
+            "/v2/storage",
+            r#"{"objects":[{"collection":"saves","key":"keep","value":"{\"hp\":77}"}]}"#,
+        );
+        assert_eq!(write_objects_in(&seed, Some(&dir)).0, 200);
+        let mid_fail = req_json(
+            "PUT",
+            "/v2/storage/delete",
+            r#"{"object_ids":[{"collection":"saves","key":"keep"},{"collection":"saves","key":"adir"}]}"#,
+        );
+        assert_eq!(delete_objects_in(&mid_fail, Some(&dir)).0, 500);
+        let read_req = req_json(
+            "POST",
+            "/v2/storage",
+            r#"{"object_ids":[{"collection":"saves","key":"keep"}]}"#,
+        );
+        let (st_r, resp_r) = read_objects_in(&read_req, Some(&dir));
+        assert_eq!(st_r, 200);
+        let objs = Json::parse(&resp_r).unwrap();
+        assert_eq!(objs.get("objects").as_arr().len(), 1);
+        assert_eq!(
+            objs.get("objects").as_arr()[0].get_str("value"),
+            Some(r#"{"hp":77}"#)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -525,3 +525,73 @@ fn v3_review_edge_cases_snapshot_failover_guards_and_slot_cleanup() {
     assert!(p.peers[&3].waiting_for_snapshot);
     assert_eq!(p.peers[&3].snapshot_source, Some(2));
 }
+
+#[test]
+fn v3_add_player_rejects_full_rpc_queue_without_leaking_slot() {
+    let mut p = Plugin::new();
+    let mut log = Vec::new();
+    let cfg = sample_v3_config(2, 4);
+
+    let req1 = encode_start_request("c1", "3.0.1.0", 0, &cfg, &[1]);
+    let _ = p.handle(1, PROTOCOL_EVENT, &req1, 1000, &mut log);
+
+    let queue = p.v3_pending_rpcs.entry(0).or_default();
+    for i in 0..MAX_PENDING_RPCS_PER_SLOT {
+        queue.push_back((vec![i as u8], true));
+    }
+
+    let mut add = BitWriter::new();
+    add.write_u8(MSG_SET_PLAYER_DATA);
+    add.write_i32(0);
+    add.write_bytes(Some(&[1, 2]));
+    let out = p.handle(1, PROTOCOL_EVENT, &add.finish(), 1010, &mut log);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].payload[0], MSG_ADD_PLAYER_FAILED);
+    assert!(p.v3_slots[0].is_none());
+    assert!(p.peers[&1].slots.is_empty());
+}
+
+#[test]
+fn v12_set_player_data_requires_peer_membership_and_slot_ownership() {
+    let mut p = Plugin::new();
+    let mut log = Vec::new();
+
+    let _ = p.handle(
+        1,
+        PROTOCOL_EVENT,
+        &encode_join("c1", "1.2.2.0", 1),
+        1000,
+        &mut log,
+    );
+    let _ = p.handle(
+        2,
+        PROTOCOL_EVENT,
+        &encode_join("c2", "1.2.2.0", 1),
+        1010,
+        &mut log,
+    );
+
+    let spoof = encode_set_player_data(0, Some(&[0xde, 0xad]));
+    // Non-member cannot set player data.
+    assert!(
+        p.handle(9, SIMULATION_EVENT, &spoof, 1020, &mut log)
+            .is_empty()
+    );
+    assert!(p.player_data.is_empty());
+
+    // Member who does not own slot 0 cannot overwrite slot 0.
+    assert!(
+        p.handle(2, SIMULATION_EVENT, &spoof, 1021, &mut log)
+            .is_empty()
+    );
+    assert!(p.player_data.is_empty());
+
+    // Slot owner can set its own player data and it broadcasts to all peers.
+    let valid = encode_set_player_data(0, Some(&[0xca, 0xfe]));
+    let out = p.handle(1, SIMULATION_EVENT, &valid, 1022, &mut log);
+    assert_eq!(out.len(), 2);
+    assert_eq!(
+        p.player_data.get(&0).and_then(|v| v.as_deref()),
+        Some(&[0xca, 0xfe][..])
+    );
+}
