@@ -25,10 +25,10 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-criterion = { version = "0.8", default-features = false }
+criterion = { workspace = true }
 
 [target.'cfg(loom)'.dev-dependencies]
-loom = "0.7"
+loom = { workspace = true }
 
 [[bench]]
 name = "traced_mutex"

@@ -297,7 +297,7 @@ impl HookConfig {
                 if !prefix.eq_ignore_ascii_case(env::MODE_PREFIX) {
                     return None;
                 }
-                Some((k[prefix_len..].to_ascii_lowercase(), v.clone()))
+                Some((k.get(prefix_len..)?.to_ascii_lowercase(), v.clone()))
             })
             .collect();
         let mut cfg = Self::from_lookup_inner(

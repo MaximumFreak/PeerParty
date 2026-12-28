@@ -2,6 +2,12 @@
 //!
 //! A caught panic inside a hooked C FFI entry point must never permanently poison
 //! layer state for the remainder of the game session.
+//!
+//! Intentionally decoupled from `peerparty_base::sync`: `peerparty_vk_layer` is a
+//! minimal `cdylib` loaded into arbitrary game processes and depends only on
+//! `peerparty_protocol`, `peerparty_vk_proto`, and (on Unix) `libc`. Keeping these
+//! thin wrappers local avoids pulling `peerparty_base` and its crypto/OS dependencies
+//! into the capture layer.
 
 use std::sync::{MutexGuard, RwLockReadGuard, RwLockWriteGuard};
 

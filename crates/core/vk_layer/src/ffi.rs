@@ -3,6 +3,11 @@
 //! Rust edition 2024 treats `extern "C"` as `nounwind`: any uncaught panic reaching the
 //! boundary aborts the game process via `panic_cannot_unwind`. Wrapping entry points with
 //! [`ffi_fn!`] structurally enforces `catch_unwind` with a safe fallback return value.
+//!
+//! Intentionally decoupled from `peerparty_hook_rt::sys::ffi`: `peerparty_vk_layer` is a
+//! standalone graphics capture `cdylib` that depends only on `peerparty_protocol`,
+//! `peerparty_vk_proto`, and (on Unix) `libc`, avoiding any dependency on the Windows/BaaS
+//! hook runtime (`peerparty_hook_rt` and `peerparty_core`).
 
 use std::ffi::{CStr, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};

@@ -12,10 +12,10 @@ publish = false
 [dependencies]
 
 [target.'cfg(loom)'.dependencies]
-loom = "0.7"
+loom = { workspace = true }
 
 [dev-dependencies]
-proptest = { version = "1", default-features = false, features = ["std"] }
+proptest = { workspace = true }
 
 [[bench]]
 name = "protocol_hot_paths"

@@ -89,7 +89,7 @@ impl Pattern {
     /// Where it matches in `hay` (offsets), at most `max` of them.
     pub fn matches(&self, hay: &[u8], max: usize) -> Vec<usize> {
         let mut out = Vec::new();
-        let Some(first) = self.bytes[self.anchor] else {
+        let Some(&Some(first)) = self.bytes.get(self.anchor) else {
             return out;
         };
         if hay.len() < self.bytes.len() {
@@ -99,16 +99,19 @@ impl Pattern {
         let mut from = 0;
         while from <= last_start && out.len() < max {
             // The anchor byte's next place, then the whole pattern there.
-            let window = &hay[from + self.anchor..=last_start + self.anchor];
+            let Some(window) = hay.get(from + self.anchor..=last_start + self.anchor) else {
+                break;
+            };
             let Some(i) = find_byte_swar(window, first) else {
                 break;
             };
             let start = from + i;
-            if self
-                .bytes
-                .iter()
-                .zip(&hay[start..])
-                .all(|(p, h)| p.is_none_or(|p| p == *h))
+            if let Some(tail) = hay.get(start..)
+                && self
+                    .bytes
+                    .iter()
+                    .zip(tail)
+                    .all(|(p, h)| p.is_none_or(|p| p == *h))
             {
                 out.push(start);
             }

@@ -49,42 +49,31 @@ pub fn frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
 /// One complete frame at the start of `buf`: (fin, opcode, unmasked payload, bytes used).
 /// None while it isn't all there (or its length can't be one).
 pub fn parse_frame(buf: &[u8]) -> Option<(bool, u8, Vec<u8>, usize)> {
-    if buf.len() < 2 {
-        return None;
-    }
-    let fin = buf[0] & 0x80 != 0;
-    let opcode = buf[0] & 0x0f;
-    let masked = buf[1] & 0x80 != 0;
-    let mut len = (buf[1] & 0x7f) as u64;
-    let mut at = 2;
+    let (&b0, &b1) = (buf.first()?, buf.get(1)?);
+    let fin = b0 & 0x80 != 0;
+    let opcode = b0 & 0x0f;
+    let masked = b1 & 0x80 != 0;
+    let mut len = (b1 & 0x7f) as u64;
+    let mut at: usize = 2;
     if len == 126 {
-        if buf.len() < 4 {
-            return None;
-        }
-        len = u16::from_be_bytes([buf[2], buf[3]]) as u64;
+        let len_bytes: [u8; 2] = buf.get(2..4)?.try_into().ok()?;
+        len = u16::from_be_bytes(len_bytes) as u64;
         at = 4;
     } else if len == 127 {
-        if buf.len() < 10 {
-            return None;
-        }
-        len = u64::from_be_bytes(std::array::from_fn(|i| buf[2 + i]));
+        let len_bytes: [u8; 8] = buf.get(2..10)?.try_into().ok()?;
+        len = u64::from_be_bytes(len_bytes);
         at = 10;
     }
     let mask = if masked {
-        if buf.len() < at + 4 {
-            return None;
-        }
-        let m = [buf[at], buf[at + 1], buf[at + 2], buf[at + 3]];
-        at += 4;
+        let mask_end = at.checked_add(4)?;
+        let m: [u8; 4] = buf.get(at..mask_end)?.try_into().ok()?;
+        at = mask_end;
         Some(m)
     } else {
         None
     };
     let end = at.checked_add(usize::try_from(len).ok()?)?;
-    if buf.len() < end {
-        return None;
-    }
-    let mut payload = buf[at..end].to_vec();
+    let mut payload = buf.get(at..end)?.to_vec();
     if let Some(m) = mask {
         unmask(&mut payload, m);
     }
@@ -223,7 +212,9 @@ pub fn serve_frames<S, Out, W, M>(
         }
 
         let mut cursor = 0;
-        while let Some((fin, opcode, payload, consumed)) = parse_frame(&read_buf[cursor..]) {
+        while let Some((fin, opcode, payload, consumed)) =
+            read_buf.get(cursor..).and_then(parse_frame)
+        {
             cursor += consumed;
             match opcode {
                 OP_CLOSE => {
@@ -285,7 +276,9 @@ pub fn serve_frames<S, Out, W, M>(
                     send_close(stream, Some(1009));
                     return;
                 }
-                read_buf.extend_from_slice(&chunk[..n]);
+                if let Some(bytes) = chunk.get(..n) {
+                    read_buf.extend_from_slice(bytes);
+                }
             }
             Err(e)
                 if matches!(
@@ -308,7 +301,9 @@ fn unmask(payload: &mut [u8], mask: [u8; 4]) {
         *chunk = (u64::from_ne_bytes(*chunk) ^ mask64).to_ne_bytes();
     }
     for (i, b) in rem.iter_mut().enumerate() {
-        *b ^= mask[i & 3];
+        if let Some(&m) = mask.get(i & 3) {
+            *b ^= m;
+        }
     }
 }
 

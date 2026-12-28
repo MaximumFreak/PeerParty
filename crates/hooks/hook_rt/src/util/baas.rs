@@ -67,9 +67,8 @@ pub fn sanitize_pattern(raw: &str) -> Option<String> {
 /// Whether `host` matches a sanitized pattern (exact or `*.suffix`).
 pub fn matches_pattern(host: &str, pattern: &str) -> bool {
     if let Some(suffix) = pattern.strip_prefix("*.") {
-        host.len() > suffix.len()
-            && host.ends_with(suffix)
-            && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+        host.strip_suffix(suffix)
+            .is_some_and(|prefix| prefix.ends_with('.'))
     } else {
         host == pattern
     }
@@ -201,11 +200,8 @@ pub fn clamp_str(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
     }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
+    let end = s.floor_char_boundary(max_bytes);
+    s.get(..end).unwrap_or("").to_string()
 }
 
 /// Trims leading/trailing whitespace and keeps at most `max_chars` Unicode scalar values.

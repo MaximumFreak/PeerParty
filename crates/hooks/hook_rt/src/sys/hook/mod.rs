@@ -410,7 +410,9 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         samples: Vec::new(),
     };
     for addr in order {
-        let names = &groups[&addr];
+        let Some(names) = groups.get(&addr) else {
+            continue;
+        };
         let label = primary(names);
         let name_ptr = alloc_cstr(&label);
         let Some((stub, stub_w, tramp_off, stub_len)) = place_stub(name_ptr) else {
@@ -488,8 +490,9 @@ fn primary(names: &[String]) -> String {
     names
         .iter()
         .find(|n| wants_detail(n))
+        .or_else(|| names.first())
         .cloned()
-        .unwrap_or_else(|| names[0].clone())
+        .unwrap_or_default()
 }
 
 fn alloc_cstr(name: &str) -> *const u8 {

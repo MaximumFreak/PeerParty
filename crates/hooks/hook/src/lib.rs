@@ -2,11 +2,7 @@
 //! each one's multiplayer calls PeerParty's backend (watch/mod.rs). A loaded EasyAntiCheat or
 //! BattlEye module stops the process, as does an EOS Anti-Cheat session (eos.rs).
 
-#![deny(
-    missing_docs,
-    clippy::undocumented_unsafe_blocks,
-    clippy::missing_safety_doc
-)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 // Shared infrastructure (re-exported from `peerparty_hook_rt` where extracted).
 pub(crate) use peerparty_hook_rt::{log, log_throttled, util};

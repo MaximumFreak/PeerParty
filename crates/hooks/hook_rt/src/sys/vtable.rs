@@ -100,7 +100,7 @@ impl IntoIterator for Names {
         self.ix
             .iter()
             .zip(std::iter::repeat(self.pool))
-            .map(|(&i, pool)| &pool[i as usize])
+            .map(|(&i, pool)| pool.get(i as usize).unwrap_or(&""))
     }
 }
 

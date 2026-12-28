@@ -99,19 +99,23 @@ fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
 fn contains_word(s: &str, needle: &str) -> bool {
     let mut rest = s;
     while let Some(pos) = rest.find(needle) {
-        let before_ok = rest[..pos]
-            .chars()
-            .next_back()
+        let before_ok = rest
+            .get(..pos)
+            .and_then(|p| p.chars().next_back())
             .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
         let after_idx = pos + needle.len();
-        let after_ok = rest[after_idx..]
+        let after = rest.get(after_idx..).unwrap_or("");
+        let after_ok = after
             .chars()
             .next()
             .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
         if before_ok && after_ok {
             return true;
         }
-        rest = &rest[after_idx..];
+        if after.is_empty() {
+            break;
+        }
+        rest = after;
     }
     false
 }
@@ -685,7 +689,7 @@ fn enter_busy() -> Option<ClearBusy> {
 #[inline(never)]
 fn due_hash(hash: u64, first: u64) -> Option<(u64, ClearBusy)> {
     let inside = enter_busy()?;
-    let shard = &STATE.calls[(hash as usize) & (SHARDS - 1)];
+    let shard = STATE.calls.get((hash as usize) & (SHARDS - 1))?;
     let n = throttle_hash(shard, hash, first, MAX_SHARD_KEYS)?;
     Some((n, inside))
 }
@@ -706,7 +710,9 @@ pub fn gap(layer: &str, what: &str) {
     // By a sharded FNV-1a hash of the two, so a gap a game hits every frame builds no
     // text once logged and doesn't contend across unrelated subsystems.
     let hash = hash_key(&(layer, what));
-    let shard = &STATE.seen_gaps[(hash as usize) & (SHARDS - 1)];
+    let Some(shard) = STATE.seen_gaps.get((hash as usize) & (SHARDS - 1)) else {
+        return;
+    };
     if record_gap_hash(shard, hash, MAX_SHARD_KEYS) {
         crate::log!("gap: {layer} {what}");
     }

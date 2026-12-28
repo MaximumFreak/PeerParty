@@ -155,7 +155,9 @@ impl Dechunk {
         let mut cursor = 0usize;
         let res = (|| {
             loop {
-                let rem = &buf[cursor..];
+                let Some(rem) = buf.get(cursor..) else {
+                    return Ok(false);
+                };
                 let Some(line) = find(rem, b"\r\n") else {
                     if self.trailers {
                         if self.trailer_bytes.saturating_add(rem.len()) > MAX_TRAILERS {
@@ -181,7 +183,10 @@ impl Dechunk {
                 if line > MAX_CHUNK_LINE {
                     return Err(bad("chunk size line too big"));
                 }
-                let text = std::str::from_utf8(&rem[..line]).map_err(|_| bad("bad chunk size"))?;
+                let text = rem
+                    .get(..line)
+                    .and_then(|s| std::str::from_utf8(s).ok())
+                    .ok_or_else(|| bad("bad chunk size"))?;
                 let size_hex = text.split(';').next().unwrap_or("").trim();
                 if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(bad("bad chunk size"));
@@ -203,13 +208,14 @@ impl Dechunk {
                 else {
                     return Err(bad("body too big"));
                 };
-                if rem.len() < end + 2 {
+                let Some(crlf) = rem.get(end..end + 2) else {
                     return Ok(false);
-                }
-                if &rem[end..end + 2] != b"\r\n" {
+                };
+                if crlf != b"\r\n" {
                     return Err(bad("missing chunk CRLF"));
                 }
-                self.body.extend_from_slice(&rem[line + 2..end]);
+                let payload = rem.get(line + 2..end).ok_or_else(|| bad("body too big"))?;
+                self.body.extend_from_slice(payload);
                 cursor += end + 2;
             }
         })();
@@ -270,19 +276,19 @@ fn decode_percent_inner(raw: &str, plus_as_space: bool) -> String {
     }
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%'
+            && let (Some(&b1), Some(&b2)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(hi), Some(lo)) = (hex_val(b1), hex_val(b2))
         {
             out.push((hi << 4) | lo);
             i += 3;
             continue;
         }
-        if plus_as_space && bytes[i] == b'+' {
+        if plus_as_space && b == b'+' {
             out.push(b' ');
         } else {
-            out.push(bytes[i]);
+            out.push(b);
         }
         i += 1;
     }
@@ -296,17 +302,20 @@ pub fn percent_decode(raw: &str) -> String {
 
 fn is_clean_refusal_path(p: &str) -> bool {
     let bytes = p.as_bytes();
-    if bytes.is_empty() || bytes[0] != b'/' {
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    if first != b'/' {
         return false;
     }
-    if bytes.len() == 1 {
+    if rest.is_empty() {
         return true;
     }
-    if bytes[bytes.len() - 1] == b'/' {
+    if rest.last() == Some(&b'/') {
         return false;
     }
     let mut prev = b'/';
-    for &b in &bytes[1..] {
+    for &b in rest {
         if matches!(b, b'%' | b'\\' | b';' | b'\0')
             || b.is_ascii_uppercase()
             || (prev == b'/' && b == b'/')
