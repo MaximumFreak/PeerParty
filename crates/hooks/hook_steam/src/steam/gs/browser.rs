@@ -371,10 +371,17 @@ pub(super) fn run(calls: Vec<(Guard, Call)>) {
 }
 
 pub(super) fn matches_address(l: &Lobby, ip: u32, port: u16) -> bool {
-    let item = item_of(l);
-    let port_ok = port == item.connection_port || port == item.query_port;
-    let ip_ok =
-        ip == item.ip || ip == num::<u32>(l, "ip") || std::net::Ipv4Addr::from(ip).is_loopback();
+    let conn_port: u16 = num(l, "port");
+    let raw_query_port: u16 = num(l, "qport");
+    let query_port = if raw_query_port == 0 {
+        conn_port
+    } else {
+        raw_query_port
+    };
+    let port_ok = port == conn_port || port == query_port;
+    let ip_ok = ip == address_of(l)
+        || ip == num::<u32>(l, "ip")
+        || std::net::Ipv4Addr::from(ip).is_loopback();
     port_ok && ip_ok
 }
 
@@ -406,28 +413,29 @@ pub fn on_event(ev: &Event) {
             list.refreshing = false;
             list.items = results
                 .iter()
-                .filter(|l| {
+                .filter_map(|l| {
                     if l.namespace != NS {
-                        return false;
+                        return None;
                     }
-                    if let Some(why) = rejecting_filter(l, &list.filters) {
-                        crate::log::throttled_key(("steam-lan server filter", &why), 4, |n| {
-                            log!(
-                                "steam-lan server list {:?} filtered out \"{}\" (gamedir={} map={} tags=\"{}\" players={}/{}): failed {why} (n={n})",
-                                list.kind,
-                                text(l, "name"),
-                                text(l, "gamedir"),
-                                text(l, "map"),
-                                text(l, "tags"),
-                                players_of(l).len(),
-                                text(l, "max"),
-                            );
-                        });
-                        return false;
+                    match filter_item(l, &list.filters) {
+                        Ok(item) => Some(Box::new(item)),
+                        Err(why) => {
+                            crate::log::throttled_key(("steam-lan server filter", &why), 4, |n| {
+                                log!(
+                                    "steam-lan server list {:?} filtered out \"{}\" (gamedir={} map={} tags=\"{}\" players={}/{}): failed {why} (n={n})",
+                                    list.kind,
+                                    attr_cow(l, "name"),
+                                    attr_cow(l, "gamedir"),
+                                    attr_cow(l, "map"),
+                                    attr_cow(l, "tags"),
+                                    player_count_of(l),
+                                    attr_cow(l, "max"),
+                                );
+                            });
+                            None
+                        }
                     }
-                    true
                 })
-                .map(|l| Box::new(item_of(l)))
                 .collect();
             log!(
                 "steam-lan server list {:?} request={h:#x}: {} servers",
