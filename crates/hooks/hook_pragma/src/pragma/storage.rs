@@ -211,20 +211,25 @@ fn apply_operation(st: &mut PlayerDataState, payload: &Json) {
     }
 }
 
-fn persist_merged_state(
+fn persist_with_lock(
+    last_ver: &mut i64,
     merged: &PlayerDataState,
     writer: impl FnOnce(&PlayerDataState) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let mut last_ver = lock_ordered(
-        persist_lock(),
-        LockLevel::SdkState,
-        "pragma.storage.persist",
-    );
     if merged.version > *last_ver {
         writer(merged)?;
         *last_ver = merged.version;
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn persist_merged_state(
+    merged: &PlayerDataState,
+    writer: impl FnOnce(&PlayerDataState) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut last_ver = persist_lock().lock();
+    persist_with_lock(&mut last_ver, merged, writer)
 }
 
 /// Dispatches `PlayerDataRpc.*` and `TelemetryRpc.*`.
@@ -235,84 +240,48 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
         return (200, rpc_response(request_id, &resp_type, Json::obj(vec![])));
     }
 
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
-    ensure_loaded(&mut st);
-
-    match rpc_type {
-        "PlayerDataRpc.DoOperationV1Request" => {
-            let (next, prev_ver) = {
-                let mut next = st.clone();
-                apply_operation(&mut next, payload);
-                (next, st.version)
-            };
-            if next.version == prev_ver {
+    if rpc_type == "PlayerDataRpc.DoOperationV1Request" {
+        // Hold `persist_lock` across read, disk write, and commit (strict order:
+        // `pragma.storage.persist` -> `pragma.storage`) so concurrent writers cannot
+        // persist conflicting same-version states or return 200 for an unpersisted state.
+        // `state()` is dropped across disk I/O so readers never block on persistence.
+        let mut last_ver = persist_lock().lock();
+        let next = {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
+            ensure_loaded(&mut st);
+            let mut next = st.clone();
+            apply_operation(&mut next, payload);
+            if next.version == st.version {
                 let sum = summary_json(&st);
                 let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
                 return (200, rpc_response(request_id, &resp_type, body));
             }
-            drop(st);
-            let persist_res = {
-                let mut last_ver = lock_ordered(
-                    persist_lock(),
-                    LockLevel::SdkState,
-                    "pragma.storage.persist",
-                );
-                if next.version > *last_ver {
-                    let res = persist(&next);
-                    if res.is_ok() {
-                        *last_ver = next.version;
-                    }
-                    res
-                } else {
-                    Ok(())
-                }
-            };
-            if let Err(e) = persist_res {
-                crate::log!("pragma storage: persist failed: {e}");
-                return (
-                    500,
-                    rpc_response(
-                        request_id,
-                        &resp_type,
-                        Json::obj(vec![("error", Json::str("storage write failed"))]),
-                    ),
-                );
-            }
-            let merged_opt = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
-                if st.version == prev_ver {
-                    *st = next;
-                    None
-                } else {
-                    let mut merged = st.clone();
-                    apply_operation(&mut merged, payload);
-                    Some((st.version, merged))
-                }
-            };
-            let sum = if let Some((base_ver, merged)) = merged_opt {
-                if let Err(e) = persist_merged_state(&merged, persist) {
-                    crate::log!("pragma storage: persist merged state failed: {e}");
-                    return (
-                        500,
-                        rpc_response(
-                            request_id,
-                            &resp_type,
-                            Json::obj(vec![("error", Json::str("storage write failed"))]),
-                        ),
-                    );
-                }
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
-                if st.version == base_ver {
-                    *st = merged;
-                }
-                summary_json(&st)
-            } else {
-                let st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
-                summary_json(&st)
-            };
-            let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
-            (200, rpc_response(request_id, &resp_type, body))
+            next
+        };
+        if let Err(e) = persist_with_lock(&mut last_ver, &next, persist) {
+            crate::log!("pragma storage: persist failed: {e}");
+            return (
+                500,
+                rpc_response(
+                    request_id,
+                    &resp_type,
+                    Json::obj(vec![("error", Json::str("storage write failed"))]),
+                ),
+            );
         }
+        let sum = {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
+            *st = next;
+            summary_json(&st)
+        };
+        let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
+        return (200, rpc_response(request_id, &resp_type, body));
+    }
+
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
+    ensure_loaded(&mut st);
+
+    match rpc_type {
         "PlayerDataRpc.GetV1Request" | "PlayerDataRpc.SyncV1Request" => {
             let sum = summary_json(&st);
             let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);

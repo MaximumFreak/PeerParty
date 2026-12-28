@@ -98,13 +98,13 @@ fn tracked_session_bumps_change_number_only_when_view_changes() {
     let v1 = Json::parse(r#"{"a":1}"#).unwrap();
     let v2 = Json::parse(r#"{"a":2}"#).unwrap();
 
-    let (c1, e1, ch1) = state.record_view("s~t~n", "s", "t", "n", "br", v1.clone());
+    let (c1, e1, ch1) = state.record_view("s~t~n", "s", "t", "n", "br", &v1);
     assert_eq!((c1, e1.as_str(), ch1), (1, "br:1", false));
 
-    let (c2, e2, ch2) = state.record_view("s~t~n", "s", "t", "n", "br", v1);
+    let (c2, e2, ch2) = state.record_view("s~t~n", "s", "t", "n", "br", &v1);
     assert_eq!((c2, e2.as_str(), ch2), (1, "br:1", false));
 
-    let (c3, e3, ch3) = state.record_view("s~t~n", "s", "t", "n", "br", v2);
+    let (c3, e3, ch3) = state.record_view("s~t~n", "s", "t", "n", "br", &v2);
     assert_eq!((c3, e3.as_str(), ch3), (2, "br:2", true));
 }
 

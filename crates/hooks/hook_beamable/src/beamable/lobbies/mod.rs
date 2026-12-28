@@ -305,17 +305,21 @@ struct LobbyState {
 }
 
 impl LobbyState {
-    fn insert_lobby(&mut self, id: String, rec: LobbyRec) {
+    fn insert_lobby(&mut self, id: String, rec: LobbyRec) -> Vec<String> {
+        let mut evicted = Vec::new();
         if !self.lobbies.contains_key(&id) {
             while self.lobbies.len() >= MAX_LOBBIES {
                 let Some(oldest) = self.lobby_order.pop_front() else {
                     break;
                 };
-                self.lobbies.remove(&oldest);
+                if let Some(lid) = self.lobbies.remove(&oldest).and_then(|r| r.lan_id) {
+                    evicted.push(lid);
+                }
             }
             self.lobby_order.push_back(id.clone());
         }
         self.lobbies.insert(id, rec);
+        evicted
     }
 
     fn remove_lobby(&mut self, id: &str) -> Option<LobbyRec> {
@@ -324,6 +328,17 @@ impl LobbyState {
             self.lobby_order.retain(|k| k != id);
         }
         removed
+    }
+}
+
+fn leave_lan_lobbies(ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Some(lan) = crate::net::lan_if_started() {
+        for id in ids {
+            let _ = lan.leave(&id);
+        }
     }
 }
 
@@ -530,10 +545,11 @@ fn join_lobby_by_rec(
     }
     let lobby_id = rec.lobby_id.clone();
     let resp = rec.to_json().to_string();
-    {
+    let evicted = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
-        st.insert_lobby(lobby_id.clone(), rec);
-    }
+        st.insert_lobby(lobby_id.clone(), rec)
+    };
+    leave_lan_lobbies(evicted);
     emit_lobby_event("PlayerJoined", &lobby_id);
     (200, resp)
 }
@@ -592,8 +608,11 @@ fn remove_player_from_lobby(
         if let Err(err) = publish_lobby_to_lan(&mut s) {
             crate::log!("beamable lobbies: kick publish failed for {id}: {err}");
             if let Some(prev) = prev_snap {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
-                st.insert_lobby(id.to_string(), prev);
+                let evicted = {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+                    st.insert_lobby(id.to_string(), prev)
+                };
+                leave_lan_lobbies(evicted);
             }
             return (
                 500,
@@ -655,7 +674,10 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
                 .find(|l| l.restriction != "Closed" && l.match_type == match_type);
             let lobby_id = if let Some(l) = existing_lobby {
                 let id = l.lobby_id.clone();
-                let _ = join_lobby_by_rec(l, &local_pid, BTreeMap::new());
+                let (code, err_body) = join_lobby_by_rec(l, &local_pid, BTreeMap::new());
+                if !(200..300).contains(&code) {
+                    return (code, err_body);
+                }
                 id
             } else {
                 let create_body = Json::obj(vec![
@@ -665,10 +687,18 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
                     ("maxPlayers", Json::int(8)),
                 ])
                 .to_string();
-                let (_, b) = handle_lobbies("POST", "/api/lobbies", &create_body);
-                Json::parse(&b)
-                    .and_then(|j| j.get_str("lobbyId").map(String::from))
-                    .unwrap_or_else(uuid)
+                let (code, b) = handle_lobbies("POST", "/api/lobbies", &create_body);
+                if !(200..300).contains(&code) {
+                    return (code, b);
+                }
+                let Some(id) = Json::parse(&b).and_then(|j| j.get_str("lobbyId").map(String::from))
+                else {
+                    return (
+                        500,
+                        error_json(500, "ERR_LAN_SYNC_FAILED", "lobby response missing lobbyId"),
+                    );
+                };
+                id
             };
 
             let ticket_id = uuid();

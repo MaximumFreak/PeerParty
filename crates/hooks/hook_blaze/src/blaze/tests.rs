@@ -41,6 +41,8 @@ fn tdf_signed_varint_roundtrip() {
         i32::MIN as i64,
         0x001F_FFFF_FFFF_FFFF,
         -0x001F_FFFF_FFFF_FFFF,
+        i64::MAX,
+        i64::MIN,
     ] {
         let mut buf = Vec::new();
         encode_varint(&mut buf, v);
@@ -49,6 +51,27 @@ fn tdf_signed_varint_roundtrip() {
         assert_eq!(got, v, "value {v}");
         assert_eq!(pos, buf.len());
     }
+}
+
+#[test]
+fn tdf_varint_rejects_10th_byte_overflow_and_continuation() {
+    // Bytes 1..=9 with continuation bits set leave shift == 62 on the 10th byte.
+    for tenth in [0x04u8, 0x7C, 0x80, 0x81, 0xFF] {
+        let mut buf = vec![0x80u8; 9];
+        buf.push(tenth);
+        let mut pos = 0;
+        assert_eq!(
+            decode_varint(&buf, &mut pos),
+            None,
+            "expected None for 10th byte {tenth:#04x}"
+        );
+    }
+    // 10th byte with only bit 0 set fits in positive i64 (2^62).
+    let mut valid_pos = vec![0x80u8; 9];
+    valid_pos.push(0x01);
+    let mut pos = 0;
+    assert_eq!(decode_varint(&valid_pos, &mut pos), Some(1i64 << 62));
+    assert_eq!(pos, 10);
 }
 
 #[test]

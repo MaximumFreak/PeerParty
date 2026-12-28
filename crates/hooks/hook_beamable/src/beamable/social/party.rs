@@ -6,18 +6,33 @@ use super::{
     emit_party_event, publish_party_to_lan, state, sync_party_lan_id,
 };
 
+pub(super) fn leave_lan_parties(ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Some(lan) = crate::net::lan_if_started() {
+        for id in ids {
+            let _ = lan.leave(&id);
+        }
+    }
+}
+
 impl SocialState {
-    pub(super) fn insert_party(&mut self, id: String, rec: PartyRec) {
+    pub(super) fn insert_party(&mut self, id: String, rec: PartyRec) -> Vec<String> {
+        let mut evicted = Vec::new();
         if !self.parties.contains_key(&id) {
             while self.parties.len() >= MAX_PARTIES {
                 let Some(oldest) = self.party_order.pop_front() else {
                     break;
                 };
-                self.parties.remove(&oldest);
+                if let Some(lid) = self.parties.remove(&oldest).and_then(|r| r.lan_id) {
+                    evicted.push(lid);
+                }
             }
             self.party_order.push_back(id.clone());
         }
         self.parties.insert(id, rec);
+        evicted
     }
 
     pub(super) fn remove_party(&mut self, id: &str) -> Option<PartyRec> {
@@ -124,8 +139,11 @@ pub(super) fn remove_member_from_party(
     } else if let Some(mut s) = snap {
         if let Err(err) = publish_party_to_lan(&mut s) {
             if let Some(prev) = prev_snap {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                st.insert_party(id.to_string(), prev);
+                let evicted = {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+                    st.insert_party(id.to_string(), prev)
+                };
+                leave_lan_parties(evicted);
             }
             return (
                 500,

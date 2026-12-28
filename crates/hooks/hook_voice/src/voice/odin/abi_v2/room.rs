@@ -706,7 +706,13 @@ crate::sys::ffi::ffi_fn! {
         let id = unsafe { (*room).id };
         let (cipher_ptr, sockets_to_free, deferred) = {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
-            let cp = s.rooms.remove(&id).map_or(0, |r| r.cipher_ptr);
+            if !s.rooms.get(&id).is_some_and(|r| r.ptr == room as usize) {
+                return;
+            }
+            let Some(removed) = s.rooms.remove(&id) else {
+                return;
+            };
+            let cp = removed.cipher_ptr;
             let sock_ids: Vec<usize> = s
                 .sockets
                 .iter()

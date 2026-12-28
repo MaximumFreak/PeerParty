@@ -138,19 +138,24 @@ struct KeyStore {
 
 const MAX_KEYS: usize = 1024;
 
+#[derive(Default)]
+struct KeyCache {
+    by_id: HashMap<String, HashMap<String, &'static KeyStore>>,
+    count: usize,
+}
+
 /// Entity keys handed to the game, kept for the life of the process (bounded).
-static KEYS: LazyLock<Mutex<HashMap<(String, String), &'static KeyStore>>> =
-    LazyLock::new(|| Mutex::new("playfab.mp.keys", HashMap::new()));
+static KEYS: LazyLock<Mutex<KeyCache>> =
+    LazyLock::new(|| Mutex::new("playfab.mp.keys", KeyCache::default()));
 
 static EMPTY_KEY: EntityKey = EntityKey { id: 0, ty: 0 };
 
 fn key_ref(id: &str, ty: &str) -> &'static EntityKey {
     let mut keys = crate::sys::lock(&KEYS);
-    let lookup = (id.to_string(), ty.to_string());
-    if let Some(store) = keys.get(&lookup) {
+    if let Some(store) = keys.by_id.get(id).and_then(|tys| tys.get(ty)) {
         return &store.key;
     }
-    if keys.len() >= MAX_KEYS {
+    if keys.count >= MAX_KEYS {
         return &EMPTY_KEY;
     }
     let id_c = cstring(id);
@@ -164,7 +169,14 @@ fn key_ref(id: &str, ty: &str) -> &'static EntityKey {
         _ty: ty_c,
         key,
     }));
-    keys.insert(lookup, leaked);
+    if let Some(tys) = keys.by_id.get_mut(id) {
+        tys.insert(ty.to_string(), leaked);
+    } else {
+        let mut tys = HashMap::new();
+        tys.insert(ty.to_string(), leaked);
+        keys.by_id.insert(id.to_string(), tys);
+    }
+    keys.count += 1;
     &leaked.key
 }
 
@@ -305,7 +317,10 @@ struct Strings {
 
 impl Strings {
     fn add(&mut self, s: &str) -> usize {
-        let c = cstring(s);
+        self.add_cstring(cstring(s))
+    }
+
+    fn add_cstring(&mut self, c: CString) -> usize {
         let p = c.as_ptr() as usize;
         self.owned.push(c);
         p
@@ -758,4 +773,30 @@ fn joined_connect(s: &State) -> Option<String> {
 
 fn trace(name: &str, detail: impl FnOnce() -> String) {
     crate::log::throttled(name, 4, |n| log!("pfmp-lan call {name} n={n} {}", detail()));
+}
+
+#[cfg(test)]
+mod key_cache_tests {
+    use super::*;
+
+    #[test]
+    fn key_ref_returns_stable_pointer_on_cache_hit() {
+        let a = key_ref("r164-test-entity-id", "title_player_account");
+        let b = key_ref("r164-test-entity-id", "title_player_account");
+        let c = key_ref("r164-test-entity-id", "master_player_account");
+        assert!(std::ptr::eq(a, b));
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.ty, b.ty);
+        assert!(!std::ptr::eq(a, c));
+        assert_ne!(a.ty, c.ty);
+    }
+
+    #[test]
+    fn strings_add_cstring_preserves_pointer() {
+        let mut s = Strings::default();
+        let c = cstring("hello-r164");
+        let raw = c.as_ptr() as usize;
+        assert_eq!(s.add_cstring(c), raw);
+        assert_eq!(s.owned.len(), 1);
+    }
 }

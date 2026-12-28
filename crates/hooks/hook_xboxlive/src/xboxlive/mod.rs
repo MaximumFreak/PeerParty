@@ -93,12 +93,12 @@ pub fn wanted() -> bool {
 
 /// The address a lookup of `host` resolves to instead, or None to leave it alone.
 pub fn redirect(host: &str) -> Option<String> {
-    let h = host.trim_end_matches('.').to_ascii_lowercase();
-    service_of(&h)?;
+    service_of(host)?;
     if !wanted() {
         return None;
     }
     let ip = crate::https::server()?;
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
     crate::log::throttled_key(("xboxlive redirect", &h), 2, |n| {
         log!("xboxlive {h} -> {ip} (PeerParty's Xbox Live friends, from the LAN) n={n}")
     });
@@ -369,10 +369,11 @@ pub fn peer_of(xuid: u64) -> Option<PeerId> {
 
 fn directory() -> api::Directory {
     let lan = net::lan();
+    let mine = my_xuid();
     let me = api::Player {
         xuid: lan
-            .map(|l| xuid_of(l.me()))
-            .unwrap_or_else(|| my_xuid().unwrap_or(0)),
+            .map(|l| mine.unwrap_or_else(|| stand_in(l.me())))
+            .unwrap_or_else(|| mine.unwrap_or(0)),
         name: lan.map(|l| l.name().to_string()).unwrap_or_default(),
         quiet: false,
     };
@@ -382,12 +383,37 @@ fn directory() -> api::Directory {
     };
     let peers = lan
         .map(|l| {
-            l.peers()
+            let me_id = l.me();
+            let raw: Vec<(PeerId, String, Option<u64>)> = l
+                .peers()
                 .into_iter()
-                .map(|(p, name)| api::Player {
-                    xuid: xuid_of(p),
-                    name,
-                    quiet: quiet(l, p),
+                .map(|(p, name)| (p, name, published_xuid(l, p)))
+                .collect();
+            let mut seen: std::collections::HashMap<u64, u8> =
+                std::collections::HashMap::with_capacity(raw.len());
+            for &(_, _, published) in &raw {
+                if let Some(x) = published {
+                    let c = seen.entry(x).or_insert(0);
+                    *c = c.saturating_add(1);
+                }
+            }
+            raw.into_iter()
+                .map(|(p, name, published)| {
+                    let xuid = if p == me_id {
+                        mine.unwrap_or_else(|| stand_in(p))
+                    } else {
+                        let shared =
+                            published.is_some_and(|x| seen.get(&x).copied().unwrap_or(0) > 1);
+                        if published.is_some_and(|x| shared || Some(x) == mine) {
+                            log_xuid_clash(p, published, shared);
+                        }
+                        xuid_given(p, published, mine, shared)
+                    };
+                    api::Player {
+                        xuid,
+                        name,
+                        quiet: quiet(l, p),
+                    }
                 })
                 .collect()
         })
@@ -430,7 +456,11 @@ pub fn handle(req: &Request) -> HttpResponse {
     if let Some(x) = own_xuid_for(&req.method, &host, &req.path) {
         learn(x);
     }
-    let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
+    let body = match std::str::from_utf8(&req.body) {
+        Ok(s) => Json::parse(s),
+        Err(_) => Json::parse(&String::from_utf8_lossy(&req.body)),
+    }
+    .unwrap_or(Json::Null);
     let resp = match service {
         "mpsd" => mpsd::handle(req, &body),
         "mpa" => mpa::handle(&req.method, &req.path, &body).into(),

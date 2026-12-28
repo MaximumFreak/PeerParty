@@ -18,6 +18,10 @@ use super::{req, request_name, take_owned_req};
 
 /// Positions go to the room at most this often.
 pub(super) const POSITION_EVERY: Duration = Duration::from_millis(100);
+/// Maximum queued Vivox responses/events before oldest entries are dropped and freed.
+pub(super) const MAX_QUEUE_LEN: usize = 4096;
+/// A message the game took is freed this long after.
+pub(super) const FREE_AFTER: Duration = Duration::from_secs(30);
 
 pub(super) struct Account {
     pub(super) name: String,
@@ -804,12 +808,13 @@ impl Session {
 // ---- the LAN side, from the game's polling ----
 
 pub(super) fn pump(s: &mut State) -> Vec<PendingSend> {
+    s.prune_taken(Instant::now());
     // Windows' devices changed since the game last listed them: Unity lists them again.
     let devices = voice::devices_version();
     if s.devices_seen != 0 && devices != s.devices_seen {
         s.devices_seen = devices;
         log!("vivox: sound devices changed; the game is told");
-        s.queue.push_back(Out::event(evt::AUDIO_DEVICE_HOT_SWAP));
+        s.push_queue(Out::event(evt::AUDIO_DEVICE_HOT_SWAP));
     }
     // Borrowed, not copied: this runs every time the game polls for a message.
     let (sessions, accounts, blocked) = (&mut s.sessions, &s.accounts, &s.blocked);
@@ -949,7 +954,7 @@ pub(super) fn pump(s: &mut State) -> Vec<PendingSend> {
             sess.position_sent = Some(Instant::now());
         }
     }
-    s.queue.extend(outs);
+    s.extend_queue(outs);
     sends
 }
 

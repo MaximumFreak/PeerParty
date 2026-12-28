@@ -691,8 +691,12 @@ crate::sys::ffi::ffi_fn! {
             ("uid", json::Json::str(uid)),
         ];
         if !options.is_null() {
-            // SAFETY: `options` was verified non-null above and points to a valid `OdinTokenOptions`.
-            let opt = unsafe { &*options };
+            if !crate::sys::read::readable(options as usize, std::mem::size_of::<OdinTokenOptions>())
+            {
+                return ERR_INVALID_ARGUMENT;
+            }
+            // SAFETY: `options` was verified non-null and readable for `size_of::<OdinTokenOptions>()` bytes.
+            let opt = unsafe { options.read_unaligned() };
             // SAFETY: `opt.customer` is a host-provided C string or null; `read_cstr` checks null and bounds.
             if let Some(c) = unsafe { read_cstr(opt.customer) }
                 && !c.is_empty()
