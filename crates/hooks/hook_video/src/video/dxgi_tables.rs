@@ -272,3 +272,51 @@ pub(super) fn register_swap_destruction_notifier(swap_ref: &ComPtr<IDXGISwapChai
         unsafe { drop(Box::from_raw(token)) };
     }
 }
+
+/// Restores resources taken out of `states` during `on_present`, dropping any stale or
+/// evicted resources (and clearing their capture surface generations) outside the lock.
+pub(super) fn restore_present_state(
+    state: &DxgiState,
+    swap: usize,
+    epoch: u64,
+    resize_gen: u64,
+    mut my_drawer: Option<super::Drawer>,
+    mut my_cap11: super::D3d11Capture,
+    mut my_cap12: super::D3d12Frames,
+) {
+    let (stale_d, stale_c11, stale_c12, clear_gens) = {
+        let mut st = lock_ordered(&state.states, LockLevel::Video, "video.dxgi.states");
+        if let Some(s) = st.peek_mut(swap)
+            && s.epoch == epoch
+        {
+            let sd = if s.drawer.is_none() && s.resize_gen == resize_gen {
+                s.drawer = my_drawer.take();
+                None
+            } else {
+                my_drawer.take()
+            };
+            let sc11 = if s.capture11.generation().is_none() {
+                s.capture11 = std::mem::take(&mut my_cap11);
+                None
+            } else {
+                Some(std::mem::take(&mut my_cap11))
+            };
+            let sc12 = if s.capture12.generation().is_none() {
+                s.capture12 = std::mem::take(&mut my_cap12);
+                None
+            } else {
+                Some(std::mem::take(&mut my_cap12))
+            };
+            (sd, sc11, sc12, Vec::new())
+        } else {
+            let mut gens = Vec::new();
+            gens.extend(my_cap11.generation());
+            gens.extend(my_cap12.generation());
+            (my_drawer, Some(my_cap11), Some(my_cap12), gens)
+        }
+    };
+    if !clear_gens.is_empty() {
+        super::capture::clear_surface_for(&clear_gens);
+    }
+    drop((stale_d, stale_c11, stale_c12));
+}

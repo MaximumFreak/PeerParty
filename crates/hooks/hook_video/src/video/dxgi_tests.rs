@@ -435,6 +435,7 @@ fn forget_and_nonblocking_evict_clear_swap_state_and_color_space() {
             State {
                 swap: swap_a,
                 epoch: 101,
+                resize_gen: 0,
                 window: 0,
                 kind: Kind::Other,
                 drawer: None,
@@ -449,6 +450,7 @@ fn forget_and_nonblocking_evict_clear_swap_state_and_color_space() {
             State {
                 swap: swap_b,
                 epoch: 102,
+                resize_gen: 0,
                 window: 0,
                 kind: Kind::Other,
                 drawer: None,
@@ -508,6 +510,7 @@ fn nonblocking_evict_queues_and_drains_when_states_contended() {
             State {
                 swap: swap_c,
                 epoch: 103,
+                resize_gen: 0,
                 window: 0,
                 kind: Kind::Other,
                 drawer: None,
@@ -541,6 +544,7 @@ fn nonblocking_evict_drains_color_space_when_only_color_spaces_contended() {
             State {
                 swap: swap_d,
                 epoch: 104,
+                resize_gen: 0,
                 window: 0,
                 kind: Kind::Other,
                 drawer: None,
