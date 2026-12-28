@@ -77,6 +77,16 @@ fn pump_loop() {
     }
 }
 
+pub(super) fn party_member_notif_kind(status: MemberStatus) -> Option<&'static str> {
+    match status {
+        MemberStatus::Joined => Some("partyJoinNotif"),
+        MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
+            Some("partyLeaveNotif")
+        }
+        MemberStatus::Closed | MemberStatus::Promoted => None,
+    }
+}
+
 fn handle_lan_event(lan: &Lan, ev: Event) {
     match ev {
         Event::ChanRequest { peer, socket } => {
@@ -124,12 +134,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
                 let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
                 st.ws_party_id.as_deref() == Some(lobby.as_str())
             };
-            if is_ws_party {
-                let kind = if status == MemberStatus::Joined {
-                    "partyJoinNotif"
-                } else {
-                    "partyLeaveNotif"
-                };
+            if is_ws_party && let Some(kind) = party_member_notif_kind(status) {
                 let msg = encode_lobby_message(&[("type", kind), ("userId", &uid)]);
                 broadcast_raw(msg);
             }
