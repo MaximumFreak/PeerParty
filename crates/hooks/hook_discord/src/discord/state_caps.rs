@@ -96,14 +96,33 @@ impl State {
     }
 
     pub(crate) fn insert_lobby_map(&mut self, lan_id: String, lobby_id: DiscordLobbyId) {
-        bounded_fifo_insert(
-            &mut self.lan_to_discord_lobby,
-            &mut self.order.lan_to_discord_lobby,
-            lan_id,
-            lobby_id,
-            MAX_LOBBIES,
-            false,
-        );
+        if !self.lan_to_discord_lobby.contains_key(&lan_id) {
+            while self.lan_to_discord_lobby.len() >= MAX_LOBBIES {
+                let Some(idx) = self.order.lan_to_discord_lobby.iter().position(|lid| {
+                    self.lan_to_discord_lobby
+                        .get(lid)
+                        .and_then(|id| self.lobbies.get(id))
+                        .is_none_or(|l| !l.connected)
+                }) else {
+                    break;
+                };
+                if let Some(oldest_lan) = self.order.lan_to_discord_lobby.remove(idx)
+                    && let Some(evicted_id) = self.lan_to_discord_lobby.remove(&oldest_lan)
+                    && self.lobbies.get(&evicted_id).is_none_or(|l| !l.connected)
+                    && !self.lan_to_discord_lobby.values().any(|&v| v == evicted_id)
+                {
+                    self.lobbies.remove(&evicted_id);
+                    self.order.lobbies.retain(|&id| id != evicted_id);
+                }
+            }
+            if self.lan_to_discord_lobby.len() >= MAX_LOBBIES
+                && self.lobbies.get(&lobby_id).is_none_or(|l| !l.connected)
+            {
+                return;
+            }
+            self.order.lan_to_discord_lobby.push_back(lan_id.clone());
+        }
+        self.lan_to_discord_lobby.insert(lan_id, lobby_id);
     }
 
     pub(crate) fn insert_lobby(&mut self, lobby_id: DiscordLobbyId, lobby: LocalLobby) {
@@ -117,8 +136,15 @@ impl State {
                 else {
                     break;
                 };
-                if let Some(oldest) = self.order.lobbies.remove(idx) {
-                    self.lobbies.remove(&oldest);
+                if let Some(oldest) = self.order.lobbies.remove(idx)
+                    && let Some(evicted) = self.lobbies.remove(&oldest)
+                    && !evicted.lan_id.is_empty()
+                    && self.lan_to_discord_lobby.get(&evicted.lan_id) == Some(&oldest)
+                {
+                    self.lan_to_discord_lobby.remove(&evicted.lan_id);
+                    self.order
+                        .lan_to_discord_lobby
+                        .retain(|k| k != &evicted.lan_id);
                 }
             }
             if self.lobbies.len() >= MAX_LOBBIES && !lobby.connected {
@@ -337,5 +363,52 @@ mod tests {
         st.insert_lobby(overflow, make_lobby(overflow, false));
         assert_eq!(st.lobbies.len(), MAX_LOBBIES);
         assert!(!st.lobbies.contains_key(&overflow));
+    }
+
+    #[test]
+    fn insert_lobby_map_skips_connected_entries_on_eviction() {
+        let mut st = State::new(3, 1);
+        st.insert_lobby(1, make_lobby(1, true));
+        st.insert_lobby_map("1".into(), 1);
+        for id in 2..=(MAX_LOBBIES as DiscordLobbyId) {
+            st.insert_lobby(id, make_lobby(id, false));
+            st.insert_lobby_map(id.to_string(), id);
+        }
+        assert_eq!(st.lan_to_discord_lobby.len(), MAX_LOBBIES);
+
+        let overflow = MAX_LOBBIES as DiscordLobbyId + 1;
+        st.insert_lobby(overflow, make_lobby(overflow, false));
+        st.insert_lobby_map(overflow.to_string(), overflow);
+        assert_eq!(st.lan_to_discord_lobby.len(), MAX_LOBBIES);
+        assert_eq!(
+            st.lan_to_discord_lobby.get("1"),
+            Some(&1),
+            "connected lobby map entry must not be evicted"
+        );
+        assert!(
+            !st.lan_to_discord_lobby.contains_key("2"),
+            "oldest disconnected lobby map entry should be evicted"
+        );
+        assert!(
+            !st.lobbies.contains_key(&2),
+            "evicted disconnected lobby should stay removed"
+        );
+        assert_eq!(
+            st.lan_to_discord_lobby.get(&overflow.to_string()),
+            Some(&overflow)
+        );
+    }
+
+    #[test]
+    fn insert_lobby_map_drops_disconnected_entry_when_all_slots_connected() {
+        let mut st = State::new(3, 1);
+        for id in 1..=(MAX_LOBBIES as DiscordLobbyId) {
+            st.insert_lobby(id, make_lobby(id, true));
+            st.insert_lobby_map(id.to_string(), id);
+        }
+        let overflow = MAX_LOBBIES as DiscordLobbyId + 1;
+        st.insert_lobby_map(overflow.to_string(), overflow);
+        assert_eq!(st.lan_to_discord_lobby.len(), MAX_LOBBIES);
+        assert!(!st.lan_to_discord_lobby.contains_key(&overflow.to_string()));
     }
 }
