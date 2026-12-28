@@ -148,7 +148,7 @@ impl CompositorWindow {
     fn pane_fallback_layout(&self, i: usize, m: usize) -> PaneFallbackLayout {
         PaneFallbackLayout {
             monitor_bounds: self.monitors.get(m).copied(),
-            display_pane: self.display_panes().get(i).copied(),
+            display_pane: self.display_pane(i),
             rotation: self.slots.get(i).map_or(0, |s| s.rotation),
             screen_pane: self.screen_pane(i),
         }
@@ -364,13 +364,13 @@ impl CompositorWindow {
                 width: vw,
                 height: vh,
             });
-            let mut spec = inst.spec.clone();
-            spec.pane = Some(told_pane);
-            spec.virtual_width = Some(vw);
-            spec.virtual_height = Some(vh);
-            spec.dpi = Some(mb.dpi);
-            spec.focus_spoof = many || spec.compositor_capture;
-            if spec != inst.spec {
+            let focus_spoof = many || inst.spec.compositor_capture;
+            if inst.spec.pane != Some(told_pane)
+                || inst.spec.virtual_width != Some(vw)
+                || inst.spec.virtual_height != Some(vh)
+                || inst.spec.dpi != Some(mb.dpi)
+                || inst.spec.focus_spoof != focus_spoof
+            {
                 let raw_scale = self
                     .pane_render_scale_override(i)
                     .unwrap_or(self.render_scale);
@@ -392,7 +392,11 @@ impl CompositorWindow {
                     self.count,
                     self.upscale
                 ));
-                inst.spec = spec;
+                inst.spec.pane = Some(told_pane);
+                inst.spec.virtual_width = Some(vw);
+                inst.spec.virtual_height = Some(vh);
+                inst.spec.dpi = Some(mb.dpi);
+                inst.spec.focus_spoof = focus_spoof;
                 if !inst.is_gone() {
                     inst.send_instance();
                     told += 1;
@@ -474,8 +478,9 @@ impl CompositorWindow {
         if events.is_empty() {
             return None;
         }
-        let panes = self.display_panes();
-        let mons: Vec<usize> = (0..panes.len()).map(|i| self.pane_monitor(i)).collect();
+        let mons: Vec<usize> = (0..self.panes.len())
+            .map(|i| self.pane_monitor(i))
+            .collect();
         let ctx = WinForwardCtx {
             mons: &mons,
             forward_kb,
@@ -619,8 +624,9 @@ impl CompositorWindow {
         if events.is_empty() {
             return None;
         }
-        let panes = self.display_panes();
-        let mons: Vec<usize> = (0..panes.len()).map(|i| self.pane_monitor(i)).collect();
+        let mons: Vec<usize> = (0..self.panes.len())
+            .map(|i| self.pane_monitor(i))
+            .collect();
         let ctx = UnixForwardCtx {
             mons: &mons,
             forward_kb,
@@ -818,7 +824,7 @@ impl CompositorWindow {
                 && !ctx.instances[*cur_focus].is_gone()
                 && let Some((gx, gy)) = self.map_unix_pane_client(*cur_focus, monitor, cx, cy, true)
             {
-                let prev_buttons = self.unix_buttons_for(*cur_focus);
+                let prev_buttons = just_switched.then(|| self.unix_buttons_for(*cur_focus));
                 self.platform
                     .unix_pressed_buttons
                     .retain(|(b, _, _, _)| *b != bit);
@@ -827,7 +833,7 @@ impl CompositorWindow {
                         .unix_pressed_buttons
                         .push((bit, *cur_focus, gx, gy));
                 }
-                if just_switched {
+                if let Some(prev_buttons) = prev_buttons {
                     ctx.instances[*cur_focus].send(&HostMsg::WinInput(WinInput::MouseMove {
                         x: gx,
                         y: gy,
@@ -962,7 +968,7 @@ impl CompositorWindow {
         let (dest, uv, rot) = if let Some(w) = self.outputs.get(monitor).and_then(Option::as_ref) {
             w.raw().pane_dest_uv_rot(pane_idx)?
         } else {
-            let d = self.display_panes().get(pane_idx).copied()?;
+            let d = self.display_pane(pane_idx)?;
             let r = self.slots.get(pane_idx).map_or(0, |s| s.rotation);
             (d, [0.0, 0.0, 1.0, 1.0], r)
         };

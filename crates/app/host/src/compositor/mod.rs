@@ -525,6 +525,27 @@ impl CompositorWindow {
             .collect()
     }
 
+    /// Single-pane equivalent of `display_panes().get(i).copied()` without allocating.
+    pub(super) fn display_pane(&self, i: usize) -> Option<PaneRect> {
+        if !self.zoomed {
+            return self.panes.get(i).copied();
+        }
+        if i >= self.panes.len() {
+            return None;
+        }
+        if i == self.focus {
+            let mb = self.pane_bounds(self.focus);
+            Some(PaneRect {
+                x: 0,
+                y: 0,
+                width: mb.width,
+                height: mb.height,
+            })
+        } else {
+            Some(HIDDEN)
+        }
+    }
+
     /// Index of the currently focused pane.
     pub fn focused(&self) -> usize {
         self.focus
