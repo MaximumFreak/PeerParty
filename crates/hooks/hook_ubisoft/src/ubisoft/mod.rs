@@ -31,7 +31,7 @@ mod tests_review;
 mod tests_servers;
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::config::HookConfig;
@@ -60,7 +60,7 @@ impl Drop for ConnGuard {
 pub const NS: &str = "ubisoft.session";
 
 static BOUND_IP: OnceLock<Ipv4Addr> = OnceLock::new();
-static SERVERS_STARTED: AtomicBool = AtomicBool::new(false);
+static SERVERS_STARTED: OnceLock<()> = OnceLock::new();
 
 /// Wildcard SANs covering Ubisoft Services, Quazal, and Storm hosts.
 pub fn cert_names() -> Vec<&'static str> {
@@ -235,24 +235,21 @@ pub fn wanted() -> bool {
 }
 
 fn ensure_servers(ip: Ipv4Addr) {
-    if SERVERS_STARTED.load(Ordering::Acquire) {
+    if SERVERS_STARTED.get().is_some() {
         return;
     }
     // Never permanently latch loopback `127.0.0.1` before `https::server()` has initialized.
     if ip == Ipv4Addr::LOCALHOST && crate::https::server().is_none() {
         return;
     }
-    if SERVERS_STARTED
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
-    {
+    SERVERS_STARTED.get_or_init(|| {
         let _ = BOUND_IP.set(ip);
         let (auth_port, _) = quazal::ensure_udp_servers(ip);
         gameconnect::ensure(ip, auth_port);
         agora::ensure(ip);
         let _ = storm::ensure_storm_udp(ip);
         quazal::ensure_pump();
-    }
+    });
 }
 
 /// Redirects Ubisoft multiplayer, Quazal, and Storm hostnames to PeerParty's local server.
