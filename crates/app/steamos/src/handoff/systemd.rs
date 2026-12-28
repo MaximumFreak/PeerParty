@@ -126,43 +126,51 @@ pub fn install_appliance_runtime(
     fs::write(&sentinel, format!("pid={}\n", std::process::id()))
         .map_err(|e| HandoffError::io(&sentinel, e))?;
     created.push(sentinel);
-    let _ = fs::remove_file(runtime_dir.join(CURTAIN_DISMISS_FILENAME));
 
-    let sd_user = runtime_dir.join("systemd").join("user");
-    fs::create_dir_all(&sd_user).map_err(|e| HandoffError::io(&sd_user, e))?;
+    let res = (|| -> Result<(), HandoffError> {
+        let _ = fs::remove_file(runtime_dir.join(CURTAIN_DISMISS_FILENAME));
 
-    let dropin_body = appliance_dropin_content();
-    for unit in APPLIANCE_SUPPRESSED_UNITS
-        .iter()
-        .chain(extra_suppressed.iter())
-    {
-        let dir = sd_user.join(format!("{unit}.d"));
-        fs::create_dir_all(&dir).map_err(|e| HandoffError::io(&dir, e))?;
-        let conf = dir.join(APPLIANCE_DROPIN_NAME);
-        fs::write(&conf, &dropin_body).map_err(|e| HandoffError::io(&conf, e))?;
-        created.push(conf);
-    }
+        let sd_user = runtime_dir.join("systemd").join("user");
+        fs::create_dir_all(&sd_user).map_err(|e| HandoffError::io(&sd_user, e))?;
 
-    let svc = sd_user.join(APPLIANCE_SERVICE_NAME);
-    fs::write(&svc, appliance_service_content(exe)).map_err(|e| HandoffError::io(&svc, e))?;
-    created.push(svc);
-
-    for wants in APPLIANCE_TARGET_WANTS {
-        let wdir = sd_user.join(wants);
-        fs::create_dir_all(&wdir).map_err(|e| HandoffError::io(&wdir, e))?;
-        let link = wdir.join(APPLIANCE_SERVICE_NAME);
-        let _ = fs::remove_file(&link);
-        #[cfg(unix)]
+        let dropin_body = appliance_dropin_content();
+        for unit in APPLIANCE_SUPPRESSED_UNITS
+            .iter()
+            .chain(extra_suppressed.iter())
         {
-            std::os::unix::fs::symlink(format!("../{APPLIANCE_SERVICE_NAME}"), &link)
-                .map_err(|e| HandoffError::io(&link, e))?;
+            let dir = sd_user.join(format!("{unit}.d"));
+            fs::create_dir_all(&dir).map_err(|e| HandoffError::io(&dir, e))?;
+            let conf = dir.join(APPLIANCE_DROPIN_NAME);
+            fs::write(&conf, &dropin_body).map_err(|e| HandoffError::io(&conf, e))?;
+            created.push(conf);
         }
-        #[cfg(not(unix))]
-        {
-            fs::write(&link, format!("../{APPLIANCE_SERVICE_NAME}\n"))
-                .map_err(|e| HandoffError::io(&link, e))?;
+
+        let svc = sd_user.join(APPLIANCE_SERVICE_NAME);
+        fs::write(&svc, appliance_service_content(exe)).map_err(|e| HandoffError::io(&svc, e))?;
+        created.push(svc);
+
+        for wants in APPLIANCE_TARGET_WANTS {
+            let wdir = sd_user.join(wants);
+            fs::create_dir_all(&wdir).map_err(|e| HandoffError::io(&wdir, e))?;
+            let link = wdir.join(APPLIANCE_SERVICE_NAME);
+            let _ = fs::remove_file(&link);
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(format!("../{APPLIANCE_SERVICE_NAME}"), &link)
+                    .map_err(|e| HandoffError::io(&link, e))?;
+            }
+            #[cfg(not(unix))]
+            {
+                fs::write(&link, format!("../{APPLIANCE_SERVICE_NAME}\n"))
+                    .map_err(|e| HandoffError::io(&link, e))?;
+            }
+            created.push(link);
         }
-        created.push(link);
+        Ok(())
+    })();
+    if let Err(err) = res {
+        cleanup_appliance_runtime(runtime_dir, extra_suppressed);
+        return Err(err);
     }
     Ok(created)
 }

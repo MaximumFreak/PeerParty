@@ -95,23 +95,96 @@ fn write_version_stamp(install_dir: &Path, build_id: &str) -> Result<(), Steamos
         .map_err(|e| SteamosError::io(&dst, e))
 }
 
-fn parse_stable_semver(tag: &str) -> Option<(u32, u32, u32)> {
-    let s = tag.trim().strip_prefix('v').unwrap_or(tag.trim());
-    let mut parts = s.split('.');
+struct Semver<'a> {
+    core: (u32, u32, u32),
+    pre: Option<&'a str>,
+}
+
+fn parse_semver(tag: &str) -> Option<Semver<'_>> {
+    let trimmed = tag.trim();
+    let without_v = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    // Build metadata is ignored for SemVer precedence.
+    let without_build = without_v.split_once('+').map_or(without_v, |(s, _)| s);
+    let (core_str, pre) = match without_build.split_once('-') {
+        Some((c, p)) => {
+            if p.is_empty()
+                || p.split('.').any(|id| {
+                    id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            {
+                return None;
+            }
+            (c, Some(p))
+        }
+        None => (without_build, None),
+    };
+    let mut parts = core_str.split('.');
     let major = parts.next()?.parse::<u32>().ok()?;
     let minor = parts.next()?.parse::<u32>().ok()?;
     let patch = parts.next()?.parse::<u32>().ok()?;
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch))
+    Some(Semver {
+        core: (major, minor, patch),
+        pre,
+    })
 }
 
-/// Returns true when both tags are plain stable semvers and `running` is strictly older
-/// than `installed` (so launching an older AppImage won't silently downgrade Gaming Mode).
+fn cmp_prerelease_id(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let a_num = a.bytes().all(|c| c.is_ascii_digit());
+    let b_num = b.bytes().all(|c| c.is_ascii_digit());
+    match (a_num, b_num) {
+        (true, true) => match (a.parse::<u64>(), b.parse::<u64>()) {
+            (Ok(na), Ok(nb)) => na.cmp(&nb),
+            _ => {
+                let ta = a.trim_start_matches('0');
+                let tb = b.trim_start_matches('0');
+                ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb))
+            }
+        },
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => a.cmp(b),
+    }
+}
+
+fn cmp_semver(a: &Semver<'_>, b: &Semver<'_>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match a.core.cmp(&b.core) {
+        Ordering::Equal => match (a.pre, b.pre) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(pa), Some(pb)) => {
+                let mut ia = pa.split('.');
+                let mut ib = pb.split('.');
+                loop {
+                    match (ia.next(), ib.next()) {
+                        (Some(xa), Some(xb)) => {
+                            let ord = cmp_prerelease_id(xa, xb);
+                            if ord != Ordering::Equal {
+                                return ord;
+                            }
+                        }
+                        (None, None) => return Ordering::Equal,
+                        (None, Some(_)) => return Ordering::Less,
+                        (Some(_), None) => return Ordering::Greater,
+                    }
+                }
+            }
+        },
+        ord => ord,
+    }
+}
+
+/// Returns true when both tags are SemVer tags (`MAJOR.MINOR.PATCH[-prerelease][+build]`)
+/// and `running` is strictly older than `installed` (so launching an older release or
+/// prerelease won't silently downgrade Gaming Mode).
 pub fn is_older_semver(running: &str, installed: &str) -> bool {
-    match (parse_stable_semver(running), parse_stable_semver(installed)) {
-        (Some(r), Some(i)) => r < i,
+    match (parse_semver(running), parse_semver(installed)) {
+        (Some(r), Some(i)) => cmp_semver(&r, &i) == std::cmp::Ordering::Less,
         _ => false,
     }
 }

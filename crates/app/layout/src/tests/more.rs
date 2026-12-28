@@ -428,3 +428,41 @@ fn keep_aspect_extreme_ratio_stays_within_room() {
     assert!(wide.bottom() <= NORM_SCALE, "{wide:?}");
     assert!(wide.w <= NORM_SCALE, "{wide:?}");
 }
+
+#[test]
+fn keep_aspect_guards_zero_and_overflowing_dimensions() {
+    let screen = (1920, 1080);
+    let start = NormRect::clamped(0, 0, 5000, 5000);
+    let corner = Edges {
+        right: true,
+        bottom: true,
+        ..Default::default()
+    };
+    let zero_w = NormRect {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 5000,
+    };
+    let zero_h = NormRect {
+        x: 0,
+        y: 0,
+        w: 5000,
+        h: 0,
+    };
+    assert_eq!(
+        keep_aspect(start, zero_w, corner, 16.0 / 9.0, screen),
+        zero_w
+    );
+    assert_eq!(
+        keep_aspect(start, zero_h, corner, 16.0 / 9.0, screen),
+        zero_h
+    );
+
+    let next = NormRect::clamped(0, 0, 4000, 4000);
+    assert_eq!(keep_aspect(start, next, corner, f32::MAX, screen), next);
+    assert_eq!(
+        keep_aspect(start, next, corner, f32::MIN_POSITIVE, screen),
+        next
+    );
+}

@@ -415,8 +415,42 @@ fn should_sync_installed_copy_respects_version_and_prevents_downgrade() {
         &install_dir,
         "nightly (def5678)"
     ));
+    // Prerelease of the installed stable version must not silently downgrade it.
+    assert!(!should_sync_installed_copy(
+        &downloaded_bin,
+        None,
+        &install_dir,
+        "v1.6.0-beta.1"
+    ));
+    assert!(!should_sync_installed_copy(
+        &downloaded_bin,
+        None,
+        &install_dir,
+        "v1.6.0-rc.1"
+    ));
+    // Prerelease of a newer minor version is newer than installed stable.
+    assert!(should_sync_installed_copy(
+        &downloaded_bin,
+        None,
+        &install_dir,
+        "v1.6.1-beta.1"
+    ));
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn semver_ordering_handles_prerelease_and_build_metadata() {
+    assert!(is_older_semver("v1.6.0-alpha.1", "v1.6.0-beta.1"));
+    assert!(is_older_semver("v1.6.0-beta.1", "v1.6.0-beta.2"));
+    assert!(is_older_semver("v1.6.0-beta.2", "v1.6.0-beta.10"));
+    assert!(is_older_semver("v1.6.0-beta.10", "v1.6.0-rc.1"));
+    assert!(is_older_semver("v1.6.0-rc.1", "v1.6.0"));
+    assert!(is_older_semver("v1.6.0+build.42", "v1.6.1-beta.1"));
+    assert!(!is_older_semver("v1.6.0+build.42", "v1.6.0"));
+    assert!(!is_older_semver("v1.6.0", "v1.6.0-rc.1"));
+    assert!(!is_older_semver("v1.6.0-", "v1.6.0"));
+    assert!(!is_older_semver("nightly (def5678)", "v1.6.0"));
 }
 
 #[test]
@@ -592,4 +626,37 @@ fn write_handoff_files_cleans_up_tmp_and_ticket_on_autostart_write_error() {
     );
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn install_appliance_runtime_cleans_up_sentinel_and_dropins_on_error() {
+    let dir = temp_dir("handoff-runtime-cleanup");
+    let sd_user = dir.join("systemd").join("user");
+    // Pre-create a directory at the service file path so writing the unit fails
+    // after the sentinel and drop-ins have already been created.
+    fs::create_dir_all(sd_user.join(crate::handoff::APPLIANCE_SERVICE_NAME)).unwrap();
+
+    let extra = ["custom-test.service"];
+    let err =
+        crate::handoff::install_appliance_runtime(&dir, Path::new("/usr/bin/peerparty"), &extra);
+    assert!(err.is_err());
+    assert!(
+        !dir.join(crate::handoff::APPLIANCE_SENTINEL_FILENAME)
+            .exists(),
+        "sentinel must be cleaned up when install_appliance_runtime fails"
+    );
+    for unit in crate::handoff::APPLIANCE_SUPPRESSED_UNITS
+        .iter()
+        .chain(extra.iter())
+    {
+        assert!(
+            !sd_user
+                .join(format!("{unit}.d"))
+                .join(crate::handoff::APPLIANCE_DROPIN_NAME)
+                .exists(),
+            "drop-in for {unit} must be cleaned up on error"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
 }
