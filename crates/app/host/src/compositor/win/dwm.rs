@@ -741,20 +741,22 @@ impl HostWindow {
             })
             .collect();
         gpu.set(panes);
-        let states: Vec<(bool, bool)> = (0..self.shown.len())
-            .map(|i| (gpu.live(i), self.pane_allows_dwm(i)))
-            .collect();
-        self.panes_dirty = false;
-        self.last_gpu_state_rev = gpu_rev;
-        for (i, (drawn, allow)) in states.into_iter().enumerate() {
+        let mut changed_updates: Vec<(usize, PaneRect, (u32, u32))> = Vec::new();
+        for i in 0..self.shown.len() {
+            let drawn = gpu.live(i);
+            let allow = self.pane_allows_dwm(i);
             if let Some(s) = self.shown[i].as_mut()
                 && (s.drawn != drawn || s.dwm_allowed != allow)
             {
                 s.drawn = drawn;
                 s.dwm_allowed = allow;
-                let (pane, src) = (s.display_pane, s.src_size);
-                self.update(i, pane, Some(src).filter(|s| s.0 > 0), true, true);
+                changed_updates.push((i, s.display_pane, s.src_size));
             }
+        }
+        self.panes_dirty = false;
+        self.last_gpu_state_rev = gpu_rev;
+        for (i, pane, src) in changed_updates {
+            self.update(i, pane, Some(src).filter(|s| s.0 > 0), true, true);
         }
         self.sync_transparency();
     }
@@ -806,12 +808,15 @@ impl HostWindow {
         let Some(s) = self.shown[i].as_mut() else {
             return;
         };
-        let client = client_size(s.source as HWND);
-        let dwm_src = match dwm {
-            Some(d) if s.thumbnail != 0 => dwm_source_size(d, s.thumbnail),
-            _ => (0, 0),
-        };
-        let src_size = frames.unwrap_or_else(|| effective_source_size(client, dwm_src, viewport));
+        let (mut client, mut dwm_src) = ((0, 0), (0, 0));
+        let src_size = frames.unwrap_or_else(|| {
+            client = client_size(s.source as HWND);
+            dwm_src = match dwm {
+                Some(d) if s.thumbnail != 0 => dwm_source_size(d, s.thumbnail),
+                _ => (0, 0),
+            };
+            effective_source_size(client, dwm_src, viewport)
+        });
         let (dest, uv) = compute_fit_rotated_aspect(
             display_pane,
             src_size.0,

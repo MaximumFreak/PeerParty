@@ -787,12 +787,14 @@ impl Gpu {
     pub fn wait_for_present(&self, after: u64, timeout: std::time::Duration) {
         let start = std::time::Instant::now();
         let deadline = start + timeout;
-        while self.shared.presented_rev.load(Ordering::Acquire) <= after
-            && std::time::Instant::now() < deadline
-        {
+        while self.shared.presented_rev.load(Ordering::Acquire) <= after {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
             // Yield briefly during the first 4 ms so a VSync-aligned instant Present wakes
             // in sub-millisecond time instead of burning a full 15.6 ms OS timer tick.
-            if start.elapsed() < std::time::Duration::from_millis(4) {
+            if now.duration_since(start) < std::time::Duration::from_millis(4) {
                 std::thread::yield_now();
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(1));
@@ -826,7 +828,11 @@ impl Gpu {
         };
         let start = std::time::Instant::now();
         let deadline = start + timeout;
-        while std::time::Instant::now() < deadline {
+        loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
             // SAFETY: `IsIconic` safely queries any HWND.
             if unsafe { IsIconic(hwnd) } != 0 {
                 break;
@@ -866,7 +872,7 @@ impl Gpu {
             }
             // Yield briefly during the first 4 ms so a VSync-aligned instant Present wakes
             // in sub-millisecond time instead of burning a full 15.6 ms OS timer tick.
-            if start.elapsed() < std::time::Duration::from_millis(4) {
+            if now.duration_since(start) < std::time::Duration::from_millis(4) {
                 std::thread::yield_now();
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(1));
