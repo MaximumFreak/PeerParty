@@ -116,7 +116,7 @@ const LATER_AGAIN: Duration = Duration::from_secs(4);
 
 /// The game's saves, for its key as the launch knows it (the exe Play starts).
 pub fn save_target(
-    backend: &dyn crate::AppBackend,
+    backend: &dyn crate::backend::AppBackend,
     g: &GameEntry,
     o: &GameOptions,
     folders: &[PathBuf],

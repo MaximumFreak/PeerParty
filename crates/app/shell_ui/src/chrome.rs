@@ -1,9 +1,8 @@
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 
-use super::{
-    AUTO_ZOOM_READY_HOLD_SECS, PaneVisualState, ShellAction, ShellSessionView, ShellTab, ShellUi,
-    map_slot_to_stage,
-};
+use crate::app::{AUTO_ZOOM_READY_HOLD_SECS, ShellUi};
+use crate::geometry::map_slot_to_stage;
+use crate::types::{PaneVisualState, ShellAction, ShellSessionView, ShellTab};
 use peerparty_input::pad::Style;
 use peerparty_layout::{StudioAction, StudioInfo, slot_monitor};
 use peerparty_perf::PerfSnapshot;

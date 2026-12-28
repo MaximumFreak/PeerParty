@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, OutputCommand, Pos2, Rect, pos2, vec2};
 
 use super::chrome::draw_gpu_cursor;
-use super::{
-    AUTO_ZOOM_READY_HOLD_SECS, ShellAction, ShellPhase, ShellSessionView, ShellTab, ShellUi,
-};
+use crate::app::{AUTO_ZOOM_READY_HOLD_SECS, ShellUi};
+use crate::state::ShellPhase;
+use crate::types::{ShellAction, ShellSessionView, ShellTab};
 use peerparty_display::desktop;
 use peerparty_gfx::gpu_egui;
 use peerparty_input::pad;

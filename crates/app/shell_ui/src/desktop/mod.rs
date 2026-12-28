@@ -54,7 +54,7 @@ use eframe::egui;
 use eframe::egui::Rect;
 
 use crate::backend::AppBackend;
-use crate::{ShellTab, SnackTone, SwitchGameRequest};
+use crate::types::{ShellTab, SnackTone, SwitchGameRequest};
 use peerparty_rt::store::{self, Prefs, Settings};
 #[cfg(windows)]
 use peerparty_rt::t;
