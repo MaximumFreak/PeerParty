@@ -150,7 +150,7 @@ over broad grep/read loops when starting cold:
   the game, and players' names are made up.
 - **Addresses stay hidden.** Internet peers' addresses never reach the game, the overlay,
   names or logs (`crates/core/base/src/redact.rs`; short tags unless `PEERPARTY_INET_DEBUG=1`).
-  New code that logs or shows an address goes through `redact`.
+  New code that logs or shows an address goes through `redact` (prefer zero-cost `RedactedAddr` / `RedactedIp` newtypes).
 - **Strangers are hostile.** Anything from a public-session player is untrusted until
   checked: bound its size, rate and count, and add it to the fuzz tests
   (`crates/core/core/src/fuzz_tests.rs`, `crates/core/core/tests/integration/public.rs`). A parser that calls itself needs a
