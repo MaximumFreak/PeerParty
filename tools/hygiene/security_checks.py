@@ -131,7 +131,7 @@ def check_own_socket_registration(
     *,
     allowlist: frozenset[tuple[str, str]] = OWN_SOCKET_ALLOWLIST,
 ) -> list[str]:
-    """Flag raw TcpListener::bind / UdpSocket::bind in prod hook*/src/ without own::tcp/udp.
+    """Flag raw TcpListener::bind / UdpSocket::bind in prod hook*/src/ and core/src/ without own::tcp/udp.
 
     Checked per function scope so an `own::tcp()`/`own::udp()` call in one function cannot mask
     an unregistered bind in another.
