@@ -490,6 +490,16 @@ impl VkCapture {
             .then_some(self.luid)
     }
 
+    /// Returns `Some(luid)` if no private D3D11 device has been created yet.
+    pub(super) fn needs_private_device(&self) -> Option<Option<(u32, i32)>> {
+        self.private.is_none().then_some(self.luid)
+    }
+
+    /// Returns the raw pointer to PeerParty's private D3D11 device, if already created.
+    pub(super) fn private_raw(&self) -> Option<usize> {
+        self.private.as_ref().map(|(dev, _)| dev.as_raw())
+    }
+
     /// Installs a private D3D11 device created outside `STATE.world`, returning any raced
     /// duplicate so the caller can drop it after releasing the lock.
     pub(super) fn install_private(
