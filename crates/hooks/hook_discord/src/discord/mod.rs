@@ -279,19 +279,20 @@ pub(crate) fn pump_core(core: &CoreObject) {
                         continue;
                     }
                     st.insert_id(sender_uid, pkt.peer);
-                    let mut body = pkt.data[8..].to_vec();
-                    let Ok(body_len) = u32::try_from(body.len()) else {
+                    let mut body = pkt.data;
+                    let Ok(body_len) = u32::try_from(body.len() - 8) else {
                         continue;
                     };
                     st.push_cb(move || {
                         if let Some(on_msg) = lobby_events.and_then(|e| e.on_lobby_message) {
+                            let body_slice = &mut body[8..];
                             // SAFETY: `body` lives for the duration of the callback call.
                             unsafe {
                                 on_msg(
                                     event_data as *mut c_void,
                                     lid,
                                     sender_uid,
-                                    body.as_mut_ptr(),
+                                    body_slice.as_mut_ptr(),
                                     body_len,
                                 );
                             }
@@ -306,12 +307,13 @@ pub(crate) fn pump_core(core: &CoreObject) {
                     }
                     st.insert_id(sender_uid, pkt.peer);
                     let ch = pkt.channel;
-                    let mut body = pkt.data[8..].to_vec();
-                    let Ok(body_len) = u32::try_from(body.len()) else {
+                    let mut body = pkt.data;
+                    let Ok(body_len) = u32::try_from(body.len() - 8) else {
                         continue;
                     };
                     st.push_cb(move || {
                         if let Some(on_net) = lobby_events.and_then(|e| e.on_network_message) {
+                            let body_slice = &mut body[8..];
                             // SAFETY: `body` lives for the duration of the callback call.
                             unsafe {
                                 on_net(
@@ -319,7 +321,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                                     lid,
                                     sender_uid,
                                     ch,
-                                    body.as_mut_ptr(),
+                                    body_slice.as_mut_ptr(),
                                     body_len,
                                 );
                             }

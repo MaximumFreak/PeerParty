@@ -44,6 +44,7 @@ pub struct DirtyTileEncoder {
     qt_y_u8: [u8; 64],
     qt_c_u8: [u8; 64],
     tile_buf: Vec<u8>,
+    dirty_tiles: Vec<(usize, usize)>,
 }
 
 impl Default for DirtyTileEncoder {
@@ -71,6 +72,7 @@ impl DirtyTileEncoder {
             qt_y_u8: [16; 64],
             qt_c_u8: [16; 64],
             tile_buf: Vec::with_capacity(8192),
+            dirty_tiles: Vec::new(),
         };
         enc.set_quality(quality);
         enc
@@ -150,7 +152,12 @@ impl DirtyTileEncoder {
         };
         self.frame_counter = self.frame_counter.wrapping_add(1);
 
-        let mut dirty_tiles: Vec<(usize, usize)> = Vec::with_capacity(cols * rows);
+        self.dirty_tiles.clear();
+        let total_tiles = cols * rows;
+        if self.dirty_tiles.capacity() < total_tiles {
+            self.dirty_tiles
+                .reserve(total_tiles - self.dirty_tiles.len());
+        }
         for ty in 0..rows {
             let y0 = ty * TILE_SIZE;
             let th = (height - y0).min(TILE_SIZE);
@@ -161,21 +168,20 @@ impl DirtyTileEncoder {
                 let idx = ty * cols + tx;
                 if full || intra_row == Some(ty) || self.prev_hashes[idx] != h {
                     self.prev_hashes[idx] = h;
-                    dirty_tiles.push((tx, ty));
+                    self.dirty_tiles.push((tx, ty));
                 }
             }
         }
 
-        if dirty_tiles.is_empty() {
+        if self.dirty_tiles.is_empty() {
             return Some((Vec::new(), false, 0));
         }
 
-        let total_tiles = cols * rows;
-        let is_full_frame = should_send_full_frame(full, dirty_tiles.len(), total_tiles);
+        let is_full_frame = should_send_full_frame(full, self.dirty_tiles.len(), total_tiles);
 
         // Coalesce into a single full-frame JPEG when most tiles changed (avoids repeating
         // ~600 B of DQT/DHT headers and hundreds of `createImageBitmap` calls per frame).
-        if is_full_frame && dirty_tiles.len() > 1 {
+        if is_full_frame && self.dirty_tiles.len() > 1 {
             self.encode_tile_jpeg(TileRegion {
                 pixels,
                 stride,
@@ -197,9 +203,11 @@ impl DirtyTileEncoder {
         }
 
         // Payload layout: [tile_count:u16] followed by repeated [x:u16][y:u16][w:u16][h:u16][len:u32][jpeg...]
-        let mut out = Vec::with_capacity(dirty_tiles.len() * 1400 + 8);
-        out.extend_from_slice(&u16::try_from(dirty_tiles.len()).ok()?.to_le_bytes());
-        for &(tx, ty) in &dirty_tiles {
+        let dirty_len = self.dirty_tiles.len();
+        let mut out = Vec::with_capacity(dirty_len * 1400 + 8);
+        out.extend_from_slice(&u16::try_from(dirty_len).ok()?.to_le_bytes());
+        for i in 0..dirty_len {
+            let (tx, ty) = self.dirty_tiles[i];
             let x0 = tx * TILE_SIZE;
             let y0 = ty * TILE_SIZE;
             let tw = (width - x0).min(TILE_SIZE);
@@ -220,7 +228,7 @@ impl DirtyTileEncoder {
             out.extend_from_slice(&u32::try_from(self.tile_buf.len()).ok()?.to_le_bytes());
             out.extend_from_slice(&self.tile_buf);
         }
-        Some((out, is_full_frame, dirty_tiles.len()))
+        Some((out, is_full_frame, dirty_len))
     }
 
     /// Encodes a rectangular tile `(x0, y0, tw, th)` into a self-contained Baseline 4:2:0 JPEG.

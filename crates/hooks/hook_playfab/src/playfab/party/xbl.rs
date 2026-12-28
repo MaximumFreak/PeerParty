@@ -321,13 +321,13 @@ crate::sys::ffi::ffi_fn! {
             if changes.is_null() || count as usize > held {
                 return None;
             }
-            // SAFETY: Checked non-null and bounded by `held`; caller guarantees `changes` holds `count` entries.
-            let returned: Vec<*const u32> = (0..count as usize).map(|i| unsafe { changes.add(i).read_unaligned() }).collect();
-            let mut done = Vec::new();
-            for p in returned {
+            let mut done = Vec::with_capacity(count as usize);
+            for i in 0..count as usize {
+                // SAFETY: Checked non-null and bounded by `held`; caller guarantees `changes` holds `count` entries.
+                let p = unsafe { changes.add(i).read_unaligned() };
                 for (_, b) in s.out.iter_mut() {
-                    if let Some(i) = b.iter().position(|c| c.ptr == p) {
-                        done.push(b.swap_remove(i));
+                    if let Some(j) = b.iter().position(|c| c.ptr == p) {
+                        done.push(b.swap_remove(j));
                         break;
                     }
                 }
@@ -469,8 +469,9 @@ crate::sys::ffi::ffi_fn! {
         if !find_local(user) {
             return BAD;
         }
-        let entity = CString::new(crate::playfab::entity_id()).unwrap_or_default();
-        let token = CString::new(format!("peerparty-{}", crate::playfab::entity_id())).unwrap_or_default();
+        let eid = crate::playfab::entity_id();
+        let entity = CString::new(eid.as_str()).unwrap_or_default();
+        let token = CString::new(format!("peerparty-{eid}")).unwrap_or_default();
         let now = peerparty_hook_rt::util::time::unix_now();
         push(LoginCompleted {
             kind: 4,
