@@ -6,7 +6,7 @@ use super::*;
 pub(super) const RECV_BATCH: usize = 16;
 
 fn is_tunnel_pkt(d: &[u8]) -> bool {
-    d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO
+    d.len() >= HEAD && matches!(d, [MAGIC, PROTO, ..])
 }
 
 pub(super) fn recv_loop(sh: &Arc<Shared>) {
@@ -15,18 +15,23 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
     let mut acts = ActBuf::default();
     let mut tx = TxBatch::default();
     while !sh.stop.load(Ordering::Relaxed) {
-        let Ok((n, from)) = sh.sock.recv_from(&mut bufs[0]) else {
+        let Some((first_buf, rest_bufs)) = bufs.split_first_mut() else {
+            break;
+        };
+        let Ok((n, from)) = sh.sock.recv_from(first_buf) else {
             continue;
         };
         batch.clear();
         batch.push((0, n, from));
-        crate::sys::recv_batch_nonblocking(&sh.sock, &mut bufs[1..], 1, &mut batch);
+        crate::sys::recv_batch_nonblocking(&sh.sock, rest_bufs, 1, &mut batch);
         let now = Instant::now();
 
         let mut has_relay = false;
         let mut has_session_pkt = false;
         for &(idx, len, _) in &batch {
-            let d = &bufs[idx][..len];
+            let Some(d) = bufs.get(idx).and_then(|b| b.get(..len)) else {
+                continue;
+            };
             if is_tunnel_pkt(d) {
                 has_session_pkt = true;
             } else if relay::is_relay(d) {
@@ -36,8 +41,13 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
         let relay_addr = if has_relay { sh.relay_addr() } else { None };
         if !has_session_pkt && relay_addr.is_some() {
             for &(idx, len, from) in &batch {
-                let d = &bufs[idx][..len];
-                if relay_addr == Some(from) && relay::is_relay(d) && d[3] == relay::OP_FORWARD {
+                let Some(d) = bufs.get(idx).and_then(|b| b.get(..len)) else {
+                    continue;
+                };
+                if relay_addr == Some(from)
+                    && relay::is_relay(d)
+                    && d.get(3) == Some(&relay::OP_FORWARD)
+                {
                     has_session_pkt = true;
                     break;
                 }
@@ -46,7 +56,9 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
 
         if has_session_pkt {
             for &(idx, len, from) in &batch {
-                let d = &mut bufs[idx][..len];
+                let Some(d) = bufs.get_mut(idx).and_then(|b| b.get_mut(..len)) else {
+                    continue;
+                };
                 if is_tunnel_pkt(d) {
                     on_packet_into(sh, from, d, now, &mut acts, &mut tx);
                 } else if relay_addr == Some(from) {
@@ -66,12 +78,14 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
                         }
                         _ => None,
                     });
-                    if let Some((src, off, plen)) = fwd {
+                    if let Some((src, off, plen)) = fwd
+                        && let Some(slice) = d.get_mut(off..off + plen)
+                    {
                         let synth = relay::synthetic_addr(&src);
                         on_packet_relayed_into(
                             sh,
                             synth,
-                            &mut d[off..off + plen],
+                            slice,
                             now,
                             Some(src),
                             &mut acts,
@@ -85,7 +99,9 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
         }
 
         for &(idx, len, from) in &batch {
-            let d = &bufs[idx][..len];
+            let Some(d) = bufs.get(idx).and_then(|b| b.get(..len)) else {
+                continue;
+            };
             if d.first() == Some(&MAGIC) {
                 continue;
             } else if relay::is_relay(d) {
@@ -170,23 +186,30 @@ pub(super) fn recv6_loop(sh: &Arc<Shared>) {
     let mut acts = ActBuf::default();
     let mut tx = TxBatch::default();
     while !sh.stop.load(Ordering::Relaxed) {
-        let Ok((n, from)) = sock.recv_from(&mut bufs[0]) else {
+        let Some((first_buf, rest_bufs)) = bufs.split_first_mut() else {
+            break;
+        };
+        let Ok((n, from)) = sock.recv_from(first_buf) else {
             continue;
         };
         batch.clear();
         batch.push((0, n, from));
-        crate::sys::recv_batch_nonblocking(sock, &mut bufs[1..], 1, &mut batch);
+        crate::sys::recv_batch_nonblocking(sock, rest_bufs, 1, &mut batch);
         let now = Instant::now();
-        let is_v6_pkt =
-            |d: &[u8]| is_tunnel_pkt(d) && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE);
-        if !batch
-            .iter()
-            .any(|&(idx, len, _)| is_v6_pkt(&bufs[idx][..len]))
-        {
+        let is_v6_pkt = |d: &[u8]| {
+            is_tunnel_pkt(d) && matches!(d.get(2), Some(&(T_INIT | T_CONFIRM | T_DATA | T_COOKIE)))
+        };
+        if !batch.iter().any(|&(idx, len, _)| {
+            bufs.get(idx)
+                .and_then(|b| b.get(..len))
+                .is_some_and(is_v6_pkt)
+        }) {
             continue;
         }
         for &(idx, len, from) in &batch {
-            let d = &mut bufs[idx][..len];
+            let Some(d) = bufs.get_mut(idx).and_then(|b| b.get_mut(..len)) else {
+                continue;
+            };
             if is_v6_pkt(d) {
                 on_packet_into(sh, from, d, now, &mut acts, &mut tx);
             }
@@ -220,7 +243,9 @@ pub(super) fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
     };
     for a in acts.acts.drain(..) {
         if let Act::Dgram(mesh, range) = a {
-            dgrams.push((mesh, &acts.dgram_bytes[range]));
+            if let Some(slice) = acts.dgram_bytes.get(range) {
+                dgrams.push((mesh, slice));
+            }
             continue;
         }
         flush_dgrams(&mut dgrams);

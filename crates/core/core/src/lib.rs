@@ -15,6 +15,7 @@
     clippy::undocumented_unsafe_blocks,
     clippy::missing_safety_doc
 )]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 pub mod crypto;
 pub(crate) use peerparty_protocol::env;

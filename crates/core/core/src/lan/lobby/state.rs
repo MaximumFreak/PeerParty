@@ -259,7 +259,7 @@ impl State {
             Settled::Nobody
         };
         let taken = match settled {
-            Settled::Take(i) => Some(answers[i].0),
+            Settled::Take(i) => answers.get(i).map(|a| a.0),
             _ => None,
         };
         for (from, result, _, _) in &answers {
@@ -272,7 +272,7 @@ impl State {
         }
         match settled {
             Settled::Take(i) => {
-                let (from, result, claim, _) = answers[i];
+                let (from, result, claim, _) = answers.get(i).copied()?;
                 self.join_answered(id.into(), from, result, claim);
                 if result == JoinResult::Ok {
                     return b

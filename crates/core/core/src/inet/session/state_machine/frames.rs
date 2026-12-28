@@ -88,8 +88,8 @@ pub(in crate::inet) fn frames(
     // One pong per packet: a packet of nothing but pings would otherwise be thousands
     // of packets back, sealed and sent one by one under the sessions' lock.
     let mut ponged = false;
-    while let Some(&f) = p.first() {
-        p = &p[1..];
+    while let Some((&f, after_f)) = p.split_first() {
+        p = after_f;
         match f {
             F_SEG => {
                 let Some((seq, rest)) = p.split_first_chunk::<4>() else {
@@ -103,8 +103,9 @@ pub(in crate::inet) fn frames(
                 if len > stream::MAX_SEG_IN {
                     return Err(FrameError::SegmentTooBig);
                 }
-                let data = rest.get(..len).ok_or(FrameError::BadSegment)?;
-                p = &rest[len..];
+                let (data, after_data) =
+                    rest.split_at_checked(len).ok_or(FrameError::BadSegment)?;
+                p = after_data;
                 let mode = s.mode;
                 let info = s.info.as_ref();
                 let bridge = &s.bridge;
@@ -131,8 +132,9 @@ pub(in crate::inet) fn frames(
                     return Err(FrameError::BadDatagram);
                 };
                 let len = u16::from_le_bytes(*len) as usize;
-                let data = rest.get(..len).ok_or(FrameError::BadDatagram)?;
-                p = &rest[len..];
+                let (data, after_data) =
+                    rest.split_at_checked(len).ok_or(FrameError::BadDatagram)?;
+                p = after_data;
                 // A mesh datagram names its sender, and our mesh takes it at its word
                 // for this tunnel connection. Here is where it is known who sent it: the
                 // player this session was proved to be, and no other.
@@ -168,9 +170,11 @@ pub(in crate::inet) fn frames(
                 s.rtt = now.duration_since(s.created).checked_sub(sent);
             }
             F_ADDRS6 => {
-                let n = *p.first().ok_or(FrameError::BadAddresses)? as usize;
-                let body = p.get(1..1 + n * 18).ok_or(FrameError::BadAddresses)?;
-                p = &p[1 + n * 18..];
+                let (&n, after_n) = p.split_first().ok_or(FrameError::BadAddresses)?;
+                let (body, after_body) = after_n
+                    .split_at_checked((n as usize).saturating_mul(18))
+                    .ok_or(FrameError::BadAddresses)?;
+                p = after_body;
                 if cx.sock6.is_some() {
                     let new_alt: Vec<SocketAddr> = body
                         .as_chunks::<18>()

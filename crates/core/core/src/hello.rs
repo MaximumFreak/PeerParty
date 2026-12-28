@@ -49,8 +49,9 @@ impl HelloRewriter {
         let mut rest = data;
         if self.buf.len() < 4 {
             let take = rest.len().min(4 - self.buf.len());
-            self.buf.extend_from_slice(&rest[..take]);
-            rest = &rest[take..];
+            let (head, tail) = rest.split_at_checked(take).unwrap_or((rest, &[]));
+            self.buf.extend_from_slice(head);
+            rest = tail;
         }
         let Some(len) = self.buf.get(..4).and_then(|l| {
             l.first_chunk::<4>()
@@ -63,11 +64,14 @@ impl HelloRewriter {
         }
         let need = (4 + len).saturating_sub(self.buf.len());
         let take = rest.len().min(need);
-        self.buf.extend_from_slice(&rest[..take]);
-        let trailing = &rest[take..];
+        let (head, trailing) = rest.split_at_checked(take).unwrap_or((rest, &[]));
+        self.buf.extend_from_slice(head);
         if self.buf.len() < 4 + len {
             return Ok(Some(Vec::new()));
         }
+        let Some(frame) = self.buf.get(4..4 + len) else {
+            return Ok(Some(Vec::new()));
+        };
         let Some(Msg::Hello {
             version,
             game,
@@ -76,7 +80,7 @@ impl HelloRewriter {
             mut udp,
             key,
             nonce,
-        }) = Msg::decode(&self.buf[4..4 + len])
+        }) = Msg::decode(frame)
         else {
             return Err(HelloError::NotHello);
         };

@@ -74,7 +74,8 @@ pub const CHALLENGE_TTL: Duration = Duration::from_secs(10);
 
 /// Checks whether a UDP datagram starts with the PeerParty relay header.
 pub fn is_relay(d: &[u8]) -> bool {
-    d.len() >= HEAD_LEN && d[0] == RELAY_MAGIC[0] && d[1] == RELAY_MAGIC[1] && d[2] == RELAY_VER
+    d.len() >= HEAD_LEN
+        && matches!(d, [m0, m1, v, ..] if *m0 == RELAY_MAGIC[0] && *m1 == RELAY_MAGIC[1] && *v == RELAY_VER)
 }
 
 /// Derives the opaque 16-byte room tag sent to the relay (never reveals `room_id`).
@@ -90,8 +91,9 @@ pub fn peer_token(init_key: &[u8; 32], id: &PeerId) -> [u8; 16] {
 /// Maps a 16-byte peer routing token to a non-routable Class E synthetic `SocketAddr`
 /// (`240.x.y.z:port`) so relayed sessions fit cleanly into `Shared::sessions`.
 pub fn synthetic_addr(token: &[u8; 16]) -> SocketAddr {
-    let port = u16::from_le_bytes([token[3], token[4]]).max(1);
-    SocketAddr::from((Ipv4Addr::new(240, token[0], token[1], token[2]), port))
+    let [a, b, c, p0, p1, ..] = *token;
+    let port = u16::from_le_bytes([p0, p1]).max(1);
+    SocketAddr::from((Ipv4Addr::new(240, a, b, c), port))
 }
 
 /// Decoded zero-knowledge relay protocol frame.
@@ -155,13 +157,14 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
     if !is_relay(d) || d.len() > MAX_RELAY_PACKET {
         return None;
     }
-    match d[3] {
+    let op = *d.get(3)?;
+    match op {
         OP_CHALLENGE_REQ => {
             if d.len() < CHALLENGE_REQ_LEN {
                 return None;
             }
             Some(Frame::ChallengeReq {
-                nonce: d[HEAD_LEN..HEAD_LEN + 8].try_into().ok()?,
+                nonce: d.get(HEAD_LEN..HEAD_LEN + 8)?.try_into().ok()?,
             })
         }
         OP_CHALLENGE_ACK => {
@@ -169,8 +172,8 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
                 return None;
             }
             Some(Frame::ChallengeAck {
-                nonce: d[HEAD_LEN..HEAD_LEN + 8].try_into().ok()?,
-                cookie: d[HEAD_LEN + 8..HEAD_LEN + 24].try_into().ok()?,
+                nonce: d.get(HEAD_LEN..HEAD_LEN + 8)?.try_into().ok()?,
+                cookie: d.get(HEAD_LEN + 8..HEAD_LEN + 24)?.try_into().ok()?,
             })
         }
         OP_REGISTER => {
@@ -178,10 +181,10 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
                 return None;
             }
             Some(Frame::Register {
-                room_tag: d[HEAD_LEN..HEAD_LEN + 16].try_into().ok()?,
-                token: d[HEAD_LEN + 16..HEAD_LEN + 32].try_into().ok()?,
-                nonce: d[HEAD_LEN + 32..HEAD_LEN + 40].try_into().ok()?,
-                cookie: d[HEAD_LEN + 40..HEAD_LEN + 56].try_into().ok()?,
+                room_tag: d.get(HEAD_LEN..HEAD_LEN + 16)?.try_into().ok()?,
+                token: d.get(HEAD_LEN + 16..HEAD_LEN + 32)?.try_into().ok()?,
+                nonce: d.get(HEAD_LEN + 32..HEAD_LEN + 40)?.try_into().ok()?,
+                cookie: d.get(HEAD_LEN + 40..HEAD_LEN + 56)?.try_into().ok()?,
             })
         }
         OP_REGISTERED => {
@@ -189,7 +192,7 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
                 return None;
             }
             Some(Frame::Registered {
-                nonce: d[HEAD_LEN..HEAD_LEN + 8].try_into().ok()?,
+                nonce: d.get(HEAD_LEN..HEAD_LEN + 8)?.try_into().ok()?,
             })
         }
         OP_FORWARD => {
@@ -197,10 +200,10 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
                 return None;
             }
             Some(Frame::Forward {
-                room_tag: d[HEAD_LEN..HEAD_LEN + 16].try_into().ok()?,
-                src: d[HEAD_LEN + 16..HEAD_LEN + 32].try_into().ok()?,
-                dst: d[HEAD_LEN + 32..HEAD_LEN + 48].try_into().ok()?,
-                payload: &d[FORWARD_HEAD_LEN..],
+                room_tag: d.get(HEAD_LEN..HEAD_LEN + 16)?.try_into().ok()?,
+                src: d.get(HEAD_LEN + 16..HEAD_LEN + 32)?.try_into().ok()?,
+                dst: d.get(HEAD_LEN + 32..HEAD_LEN + 48)?.try_into().ok()?,
+                payload: d.get(FORWARD_HEAD_LEN..)?,
             })
         }
         OP_LIST => {
@@ -208,8 +211,8 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
                 return None;
             }
             Some(Frame::List {
-                room_tag: d[HEAD_LEN..HEAD_LEN + 16].try_into().ok()?,
-                token: d[HEAD_LEN + 16..HEAD_LEN + 32].try_into().ok()?,
+                room_tag: d.get(HEAD_LEN..HEAD_LEN + 16)?.try_into().ok()?,
+                token: d.get(HEAD_LEN + 16..HEAD_LEN + 32)?.try_into().ok()?,
             })
         }
         OP_PEERS => {
@@ -218,7 +221,7 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
                 return None;
             }
             let mut tokens = Vec::with_capacity(count);
-            for c in d[HEAD_LEN + 1..].as_chunks::<16>().0 {
+            for c in d.get(HEAD_LEN + 1..)?.as_chunks::<16>().0 {
                 tokens.push(*c);
             }
             Some(Frame::Peers { tokens })
@@ -230,11 +233,12 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
 /// Encodes a padded `ChallengeReq` packet carrying `nonce`.
 pub fn encode_challenge_req(nonce: &[u8; 8]) -> Vec<u8> {
     let mut b = vec![0u8; CHALLENGE_REQ_LEN];
-    b[0] = RELAY_MAGIC[0];
-    b[1] = RELAY_MAGIC[1];
-    b[2] = RELAY_VER;
-    b[3] = OP_CHALLENGE_REQ;
-    b[HEAD_LEN..HEAD_LEN + 8].copy_from_slice(nonce);
+    if let Some(hdr) = b.get_mut(..HEAD_LEN) {
+        hdr.copy_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_CHALLENGE_REQ]);
+    }
+    if let Some(dst) = b.get_mut(HEAD_LEN..HEAD_LEN + 8) {
+        dst.copy_from_slice(nonce);
+    }
     b
 }
 
@@ -244,12 +248,15 @@ pub fn encode_challenge_ack_into(
     cookie: &[u8; 16],
     out: &mut [u8],
 ) -> Option<usize> {
-    if out.len() < CHALLENGE_ACK_LEN {
-        return None;
-    }
-    out[..HEAD_LEN].copy_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_CHALLENGE_ACK]);
-    out[HEAD_LEN..HEAD_LEN + 8].copy_from_slice(nonce);
-    out[HEAD_LEN + 8..CHALLENGE_ACK_LEN].copy_from_slice(cookie);
+    out.get_mut(..HEAD_LEN)?.copy_from_slice(&[
+        RELAY_MAGIC[0],
+        RELAY_MAGIC[1],
+        RELAY_VER,
+        OP_CHALLENGE_ACK,
+    ]);
+    out.get_mut(HEAD_LEN..HEAD_LEN + 8)?.copy_from_slice(nonce);
+    out.get_mut(HEAD_LEN + 8..CHALLENGE_ACK_LEN)?
+        .copy_from_slice(cookie);
     Some(CHALLENGE_ACK_LEN)
 }
 
@@ -279,11 +286,14 @@ pub fn encode_register(
 
 /// Encodes a `Registered` confirmation echoing `nonce` into `out`.
 pub fn encode_registered_into(nonce: &[u8; 8], out: &mut [u8]) -> Option<usize> {
-    if out.len() < REGISTERED_LEN {
-        return None;
-    }
-    out[..HEAD_LEN].copy_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_REGISTERED]);
-    out[HEAD_LEN..REGISTERED_LEN].copy_from_slice(nonce);
+    out.get_mut(..HEAD_LEN)?.copy_from_slice(&[
+        RELAY_MAGIC[0],
+        RELAY_MAGIC[1],
+        RELAY_VER,
+        OP_REGISTERED,
+    ]);
+    out.get_mut(HEAD_LEN..REGISTERED_LEN)?
+        .copy_from_slice(nonce);
     Some(REGISTERED_LEN)
 }
 
@@ -306,15 +316,21 @@ pub fn encode_forward_into(
     if payload.is_empty() || payload.len() > MAX_RELAY_PAYLOAD {
         return None;
     }
-    let total = FORWARD_HEAD_LEN + payload.len();
-    if out.len() < total {
-        return None;
-    }
-    out[..HEAD_LEN].copy_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_FORWARD]);
-    out[HEAD_LEN..HEAD_LEN + 16].copy_from_slice(room_tag);
-    out[HEAD_LEN + 16..HEAD_LEN + 32].copy_from_slice(src);
-    out[HEAD_LEN + 32..FORWARD_HEAD_LEN].copy_from_slice(dst);
-    out[FORWARD_HEAD_LEN..total].copy_from_slice(payload);
+    let total = FORWARD_HEAD_LEN.checked_add(payload.len())?;
+    out.get_mut(..HEAD_LEN)?.copy_from_slice(&[
+        RELAY_MAGIC[0],
+        RELAY_MAGIC[1],
+        RELAY_VER,
+        OP_FORWARD,
+    ]);
+    out.get_mut(HEAD_LEN..HEAD_LEN + 16)?
+        .copy_from_slice(room_tag);
+    out.get_mut(HEAD_LEN + 16..HEAD_LEN + 32)?
+        .copy_from_slice(src);
+    out.get_mut(HEAD_LEN + 32..FORWARD_HEAD_LEN)?
+        .copy_from_slice(dst);
+    out.get_mut(FORWARD_HEAD_LEN..total)?
+        .copy_from_slice(payload);
     Some(total)
 }
 
@@ -347,10 +363,7 @@ pub fn encode_list(room_tag: &[u8; 16], token: &[u8; 16]) -> Vec<u8> {
 pub fn encode_peers_into(tokens: &[[u8; 16]], out: &mut [u8]) -> Option<usize> {
     let count = tokens.len().min(MAX_PEERS_LIST);
     let total = HEAD_LEN + 1 + count * 16;
-    if out.len() < total {
-        return None;
-    }
-    out[..HEAD_LEN + 1].copy_from_slice(&[
+    out.get_mut(..HEAD_LEN + 1)?.copy_from_slice(&[
         RELAY_MAGIC[0],
         RELAY_MAGIC[1],
         RELAY_VER,
@@ -358,8 +371,8 @@ pub fn encode_peers_into(tokens: &[[u8; 16]], out: &mut [u8]) -> Option<usize> {
         count as u8,
     ]);
     let mut off = HEAD_LEN + 1;
-    for t in &tokens[..count] {
-        out[off..off + 16].copy_from_slice(t);
+    for t in tokens.iter().take(count) {
+        out.get_mut(off..off + 16)?.copy_from_slice(t);
         off += 16;
     }
     Some(total)
@@ -591,8 +604,10 @@ impl RelayServer {
                         }
                         if let Some(m_entry) = self.regs.get(&(room_tag, member)) {
                             if now.duration_since(m_entry.last_seen) < REG_TTL {
-                                peers[peer_count] = member;
-                                peer_count += 1;
+                                if let Some(slot) = peers.get_mut(peer_count) {
+                                    *slot = member;
+                                    peer_count += 1;
+                                }
                                 if peer_count == MAX_PEERS_LIST {
                                     break;
                                 }
@@ -614,7 +629,7 @@ impl RelayServer {
                         }
                     }
                 }
-                let len = encode_peers_into(&peers[..peer_count], out_buf)?;
+                let len = encode_peers_into(peers.get(..peer_count)?, out_buf)?;
                 Some((from, len))
             }
             Frame::Forward {
@@ -661,19 +676,25 @@ impl RelayServer {
     ) -> Vec<(SocketAddr, Vec<u8>)> {
         let mut out_buf = [0u8; MAX_RELAY_PACKET];
         match self.handle_packet_into(from, d, now, &mut out_buf) {
-            Some((to, len)) => vec![(to, out_buf[..len].to_vec())],
+            Some((to, len)) => out_buf
+                .get(..len)
+                .map(|pkt| vec![(to, pkt.to_vec())])
+                .unwrap_or_default(),
             None => Vec::new(),
         }
     }
 
     /// Receives up to one datagram from the relay socket and sends any replies.
     pub fn step(&mut self, buf: &mut [u8]) {
-        if let Ok((n, from)) = self.sock.recv_from(buf) {
+        if let Ok((n, from)) = self.sock.recv_from(buf)
+            && let Some(pkt) = buf.get(..n)
+        {
             let mut reply_buf = std::mem::take(&mut self.reply_buf);
             if let Some((to, len)) =
-                self.handle_packet_into(from, &buf[..n], Instant::now(), &mut reply_buf)
+                self.handle_packet_into(from, pkt, Instant::now(), &mut reply_buf)
+                && let Some(reply) = reply_buf.get(..len)
             {
-                let _ = self.sock.send_to(&reply_buf[..len], to);
+                let _ = self.sock.send_to(reply, to);
             }
             self.reply_buf = reply_buf;
         }

@@ -178,11 +178,16 @@ impl Read for PipeReader {
             if !s.buf.is_empty() {
                 let n = s.buf.len().min(buf.len());
                 let (a, b) = s.buf.as_slices();
-                if a.len() >= n {
-                    buf[..n].copy_from_slice(&a[..n]);
+                if let (Some(dst), Some(src)) = (buf.get_mut(..n), a.get(..n)) {
+                    dst.copy_from_slice(src);
                 } else {
-                    buf[..a.len()].copy_from_slice(a);
-                    buf[a.len()..n].copy_from_slice(&b[..n - a.len()]);
+                    if let Some(dst) = buf.get_mut(..a.len()) {
+                        dst.copy_from_slice(a);
+                    }
+                    let rem = n.saturating_sub(a.len());
+                    if let (Some(dst), Some(src)) = (buf.get_mut(a.len()..n), b.get(..rem)) {
+                        dst.copy_from_slice(src);
+                    }
                 }
                 s.buf.drain(..n);
                 return Ok(n);
@@ -366,12 +371,16 @@ impl Write for DirectWriter {
             let mut slices: [&[u8]; 4] = [&[]; 4];
             let mut count = 0;
             for b in bufs {
-                if !b.is_empty() {
-                    slices[count] = b;
+                if !b.is_empty()
+                    && let Some(slot) = slices.get_mut(count)
+                {
+                    *slot = b;
                     count += 1;
                 }
             }
-            self.write_slices_atomic(&slices[..count])?;
+            if let Some(active) = slices.get(..count) {
+                self.write_slices_atomic(active)?;
+            }
             return Ok(total);
         }
         for b in bufs {

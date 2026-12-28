@@ -242,15 +242,21 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
             tried: vec![hop],
         },
     );
-    let trust = worse(s.peers[&far].trust, s.peers[&hop].trust);
-    let fp = (trust == Trust::Public).then(|| public::fingerprint(&s.peers[&far].conn.key));
+    let (Some(far_peer), Some(hop_peer)) = (s.peers.get(&far), s.peers.get(&hop)) else {
+        s.relay.ends.remove(&key);
+        refuse(s);
+        return;
+    };
+    let trust = worse(far_peer.trust, hop_peer.trust);
+    let fp = (trust == Trust::Public).then(|| public::fingerprint(&far_peer.conn.key));
+    let far_name = far_peer.name.clone();
     (inner.log)(&format!("lan peer {far}: reached us through {hop}"));
     let Some(this) = inner.this.get().cloned() else {
         s.relay.ends.remove(&key);
         refuse(s);
         return;
     };
-    if !answer(this, key, trust, fp, s.peers[&far].name.clone(), rx, queued) {
+    if !answer(this, key, trust, fp, far_name, rx, queued) {
         s.relay.ends.remove(&key);
         refuse(s);
     }

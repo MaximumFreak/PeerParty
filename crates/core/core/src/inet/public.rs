@@ -68,7 +68,9 @@ pub fn advert(
     theirs: &[u8; 48],
     info: &[u8],
 ) -> Vec<u8> {
-    let info = &info[..info.len().min(u16::MAX as usize)];
+    let info = info
+        .get(..info.len().min(u16::MAX as usize))
+        .unwrap_or(info);
     let sig = key.sign(&transcript(room_id, mine, theirs, info));
     let mut out = Vec::with_capacity(2 + info.len() + KEY_LEN + SIG_LEN);
     out.extend_from_slice(&(info.len() as u16).to_le_bytes());
@@ -90,9 +92,9 @@ pub fn open_advert<'a>(
     if plain.len() != 2 + len + KEY_LEN + SIG_LEN {
         return None;
     }
-    let info = &plain[2..2 + len];
-    let key: [u8; KEY_LEN] = plain[2 + len..2 + len + KEY_LEN].try_into().ok()?;
-    let sig: [u8; SIG_LEN] = plain[2 + len + KEY_LEN..].try_into().ok()?;
+    let info = plain.get(2..2 + len)?;
+    let key: [u8; KEY_LEN] = plain.get(2 + len..2 + len + KEY_LEN)?.try_into().ok()?;
+    let sig: [u8; SIG_LEN] = plain.get(2 + len + KEY_LEN..)?.try_into().ok()?;
     let vk = VerifyingKey::from_bytes(&key).ok()?;
     vk.verify_strict(
         &transcript(room_id, sender, receiver, info),

@@ -67,27 +67,27 @@ pub fn init_with_cookie(room: &RoomCode, blob: &[u8; 48], cookie: &[u8; 16]) -> 
 /// The cookie in `d`, if it's one answering an INIT with `blob`.
 pub fn cookie_in(room: &RoomCode, blob: &[u8; 48], d: &[u8]) -> Option<[u8; 16]> {
     if d.len() != COOKIE_LEN
-        || d[..HEAD] != head(T_COOKIE)
-        || d[HEAD..HEAD + 8] != room.room_id()
-        || d[HEAD + 8..HEAD + 56] != blob[..]
+        || d.get(..HEAD) != Some(&head(T_COOKIE))
+        || d.get(HEAD..HEAD + 8) != Some(&room.room_id())
+        || d.get(HEAD + 8..HEAD + 56) != Some(&blob[..])
     {
         return None;
     }
-    d[HEAD + 56..].try_into().ok()
+    d.get(HEAD + 56..)?.try_into().ok()
 }
 
 /// From a CONFIRM we got: the sender's blob, if it's one for `eph`.
 pub fn confirm_sender(room: &RoomCode, eph: &crypto::Ephemeral, d: &[u8]) -> Option<[u8; 48]> {
     if d.len() < CONFIRM_AD + 16
-        || d[..HEAD] != head(T_CONFIRM)
-        || d[HEAD..HEAD + 8] != room.room_id()
+        || d.get(..HEAD) != Some(&head(T_CONFIRM))
+        || d.get(HEAD..HEAD + 8) != Some(&room.room_id())
     {
         return None;
     }
-    if d[HEAD + 56..CONFIRM_AD] != eph.blob[..] {
+    if d.get(HEAD + 56..CONFIRM_AD) != Some(&eph.blob[..]) {
         return None;
     }
-    d[HEAD + 8..HEAD + 56].try_into().ok()
+    d.get(HEAD + 8..HEAD + 56)?.try_into().ok()
 }
 
 /// A data packet in the session `eph` / `theirs`, sealed with counter `c`.
@@ -117,16 +117,19 @@ pub fn hello_nonce(
     let keys = crypto::Keys::derive(&room.psk(), eph, theirs)?;
     let mut segs = std::collections::BTreeMap::new();
     for d in packets {
-        if d.len() < HEAD + 8 || d[..HEAD] != head(T_DATA) {
+        let Some((ad, ct)) = d.split_at_checked(HEAD + 8) else {
+            continue;
+        };
+        if ad.get(..HEAD) != Some(&head(T_DATA)) {
             continue;
         }
-        let c = u64::from_le_bytes(d[HEAD..HEAD + 8].try_into().ok()?);
-        let Some(plain) = keys.open(c, &d[..HEAD + 8], &d[HEAD + 8..]) else {
+        let c = u64::from_le_bytes(ad.get(HEAD..HEAD + 8)?.try_into().ok()?);
+        let Some(plain) = keys.open(c, ad, ct) else {
             continue;
         };
         let mut p = &plain[..];
-        while let Some(&f) = p.first() {
-            p = &p[1..];
+        while let Some((&f, rest)) = p.split_first() {
+            p = rest;
             let skip = match f {
                 F_SEG => {
                     let seq = u32::from_le_bytes(p.get(..4)?.try_into().ok()?);
@@ -332,14 +335,18 @@ pub fn hostile_mesh_stream(
         .encode(),
     );
     for _ in 0..n {
-        let base = &seeds[(next() % seeds.len() as u64) as usize];
+        let Some(base) = seeds.get((next() % seeds.len() as u64) as usize) else {
+            break;
+        };
         let mut pick = base.clone();
-        if next() % 3 != 0 {
+        if next() % 3 != 0 && !base.is_empty() {
             for _ in 0..8 {
                 let mut m = base.clone();
                 for _ in 0..1 + next() % 4 {
                     let i = (next() % m.len() as u64) as usize;
-                    m[i] ^= 1 << (next() % 8);
+                    if let Some(slot) = m.get_mut(i) {
+                        *slot ^= 1 << (next() % 8);
+                    }
                 }
                 if Msg::decode(&m).is_some() {
                     pick = m;

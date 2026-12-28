@@ -99,15 +99,15 @@ fn parse(d: &[u8], depth: usize) -> Option<(B, &[u8])> {
     match *d.first()? {
         b'i' => {
             let end = d.iter().position(|&c| c == b'e')?;
-            let s = std::str::from_utf8(&d[1..end]).ok()?;
-            Some((B::Int(s.parse().ok()?), &d[end + 1..]))
+            let s = std::str::from_utf8(d.get(1..end)?).ok()?;
+            Some((B::Int(s.parse().ok()?), d.get(end + 1..)?))
         }
         b'l' => {
-            let mut rest = &d[1..];
+            let mut rest = d.get(1..)?;
             let mut l = Vec::new();
             loop {
                 if rest.first() == Some(&b'e') {
-                    return Some((B::List(l), &rest[1..]));
+                    return Some((B::List(l), rest.get(1..)?));
                 }
                 let (v, r) = parse(rest, depth + 1)?;
                 l.push(v);
@@ -115,11 +115,11 @@ fn parse(d: &[u8], depth: usize) -> Option<(B, &[u8])> {
             }
         }
         b'd' => {
-            let mut rest = &d[1..];
+            let mut rest = d.get(1..)?;
             let mut m = BTreeMap::new();
             loop {
                 if rest.first() == Some(&b'e') {
-                    return Some((B::Dict(m), &rest[1..]));
+                    return Some((B::Dict(m), rest.get(1..)?));
                 }
                 let (B::Bytes(k), r) = parse(rest, depth + 1)? else {
                     return None;
@@ -131,11 +131,11 @@ fn parse(d: &[u8], depth: usize) -> Option<(B, &[u8])> {
         }
         b'0'..=b'9' => {
             let colon = d.iter().position(|&c| c == b':')?;
-            let len: usize = std::str::from_utf8(&d[..colon]).ok()?.parse().ok()?;
+            let len: usize = std::str::from_utf8(d.get(..colon)?).ok()?.parse().ok()?;
             // A huge length must not wrap around (found by the fuzz tests).
             let end = colon.checked_add(1)?.checked_add(len)?;
             let body = d.get(colon + 1..end)?;
-            Some((B::Bytes(body.to_vec()), &d[end..]))
+            Some((B::Bytes(body.to_vec()), d.get(end..)?))
         }
         _ => None,
     }
@@ -143,9 +143,9 @@ fn parse(d: &[u8], depth: usize) -> Option<(B, &[u8])> {
 
 /// A compact IPv4 address and port (BEP 5's 6-byte form).
 pub fn compact(addr: &[u8]) -> Option<SocketAddr> {
-    let a: [u8; 6] = addr.try_into().ok()?;
-    let port = u16::from_be_bytes([a[4], a[5]]);
-    let ip = Ipv4Addr::new(a[0], a[1], a[2], a[3]);
+    let [a0, a1, a2, a3, a4, a5] = <[u8; 6]>::try_from(addr).ok()?;
+    let port = u16::from_be_bytes([a4, a5]);
+    let ip = Ipv4Addr::new(a0, a1, a2, a3);
     (port != 0 && !ip.is_unspecified()).then(|| SocketAddr::V4(SocketAddrV4::new(ip, port)))
 }
 
@@ -167,13 +167,17 @@ fn push_u64(mut n: u64, out: &mut Vec<u8>) {
     let mut i = buf.len();
     loop {
         i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
+        if let Some(slot) = buf.get_mut(i) {
+            *slot = b'0' + (n % 10) as u8;
+        }
         n /= 10;
         if n == 0 {
             break;
         }
     }
-    out.extend_from_slice(&buf[i..]);
+    if let Some(tail) = buf.get(i..) {
+        out.extend_from_slice(tail);
+    }
 }
 
 fn push_usize(n: usize, out: &mut Vec<u8>) {

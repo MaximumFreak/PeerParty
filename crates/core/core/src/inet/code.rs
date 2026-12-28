@@ -68,23 +68,34 @@ fn encode(bytes: &[u8]) -> Vec<u8> {
         bits += 8;
         while bits >= 5 {
             bits -= 5;
-            out.push(ALPHABET[((acc >> bits) & 31) as usize]);
+            if let Some(&ch) = ALPHABET.get(((acc >> bits) & 31) as usize) {
+                out.push(ch);
+            }
         }
     }
-    if bits > 0 {
-        out.push(ALPHABET[((acc << (5 - bits)) & 31) as usize]);
+    if bits > 0
+        && let Some(&ch) = ALPHABET.get(((acc << (5 - bits)) & 31) as usize)
+    {
+        out.push(ch);
     }
     out
 }
 
 /// The two check characters: the first 10 bits of a hash of the secret.
 fn check(secret: &[u8; SECRET_LEN]) -> [u8; CHECK_CHARS] {
-    let h = Sha256::new()
+    let h: [u8; 32] = Sha256::new()
         .chain_update(b"peerparty room code check")
         .chain_update(secret)
-        .finalize();
+        .finalize()
+        .into();
     let v = ((h[0] as u32) << 2) | (h[1] as u32 >> 6);
-    [ALPHABET[(v >> 5) as usize & 31], ALPHABET[v as usize & 31]]
+    [
+        ALPHABET
+            .get((v >> 5) as usize & 31)
+            .copied()
+            .unwrap_or(b'0'),
+        ALPHABET.get(v as usize & 31).copied().unwrap_or(b'0'),
+    ]
 }
 
 impl RoomCode {
@@ -126,19 +137,19 @@ impl RoomCode {
         }
         let mut secret = [0u8; SECRET_LEN];
         let (mut acc, mut bits, mut i) = (0u32, 0u32, 0usize);
-        for &v in &vals[..DATA_CHARS] {
+        for &v in vals.get(..DATA_CHARS)? {
             acc = (acc << 5) | v as u32;
             bits += 5;
             if bits >= 8 {
                 bits -= 8;
-                secret[i] = (acc >> bits) as u8;
+                *secret.get_mut(i)? = (acc >> bits) as u8;
                 i += 1;
             }
         }
         let want = check(&secret);
         let got = [
-            ALPHABET[vals[DATA_CHARS] as usize],
-            ALPHABET[vals[DATA_CHARS + 1] as usize],
+            *ALPHABET.get(*vals.get(DATA_CHARS)? as usize)?,
+            *ALPHABET.get(*vals.get(DATA_CHARS + 1)? as usize)?,
         ];
         (want == got).then_some(RoomCode { secret })
     }
@@ -168,7 +179,8 @@ impl RoomCode {
     /// A short public id in every handshake packet, so a socket can tell rooms apart.
     pub fn room_id(&self) -> [u8; 8] {
         let k = self.key(b"room-id");
-        std::array::from_fn(|i| k[i])
+        let [a, b, c, d, e, f, g, h, ..] = k;
+        [a, b, c, d, e, f, g, h]
     }
 
     /// For logs: identifies a room without giving away its code.
@@ -176,7 +188,8 @@ impl RoomCode {
         if self.is_public() {
             return "public".into();
         }
-        crate::hex(&self.room_id()[..4])
+        let [a, b, c, d, ..] = self.room_id();
+        crate::hex(&[a, b, c, d])
     }
 
     /// The everyone-is-welcome "room" of public sessions. Its secret is well known (a hash
@@ -184,10 +197,12 @@ impl RoomCode {
     /// authenticated by a signing key of their own instead (see `public`). A different
     /// room id, so copies that don't know public sessions just ignore its packets.
     pub fn public() -> RoomCode {
-        let h = Sha256::digest(b"peerparty public sessions v1");
-        RoomCode {
-            secret: std::array::from_fn(|i| h[i]),
+        let h: [u8; 32] = Sha256::digest(b"peerparty public sessions v1").into();
+        let mut secret = [0u8; SECRET_LEN];
+        if let Some(src) = h.get(..SECRET_LEN) {
+            secret.copy_from_slice(src);
         }
+        RoomCode { secret }
     }
 
     /// Returns `true` if this is the shared public-sessions room code.
@@ -195,8 +210,12 @@ impl RoomCode {
         // Worked out once: it's asked every few hundred milliseconds.
         static PUBLIC: std::sync::OnceLock<[u8; SECRET_LEN]> = std::sync::OnceLock::new();
         let public = PUBLIC.get_or_init(|| {
-            let h = Sha256::digest(b"peerparty public sessions v1");
-            std::array::from_fn(|i| h[i])
+            let h: [u8; 32] = Sha256::digest(b"peerparty public sessions v1").into();
+            let mut secret = [0u8; SECRET_LEN];
+            if let Some(src) = h.get(..SECRET_LEN) {
+                secret.copy_from_slice(src);
+            }
+            secret
         });
         self.secret == *public
     }
