@@ -2,16 +2,17 @@
 
 use peerparty_core::{Lobby, LobbyError, Permission};
 
-use super::{
-    CreateOptions, H, JoinOptions, KEY_HOST, KEY_JIP, KEY_STATE, ModObj, NO_CONNECTION, NS,
+use super::state::{
+    CreateOptions, H, JoinOptions, KEY_HOST, KEY_JIP, KEY_STATE, MAX_SESSION_IDS, ModObj, NS,
     PendingJoin, PlayersOptions, RegisterInfo, SESSION_ALREADY_EXISTS, SESSION_TOO_MANY_PLAYERS,
-    STATE_ENDED, STATE_IN_PROGRESS, STATE_PENDING, Session, UpdateInfo, call, done, edit_hosted,
-    is_hidden, lan, later, lobby_error, name_of, preserve_live_session_attrs, ptr_text, registered,
-    session_id, set_hidden, set_registered, state, trace, with_mod,
+    STATE_ENDED, STATE_IN_PROGRESS, STATE_PENDING, Session, UpdateInfo, done, edit_hosted,
+    is_hidden, lobby_error, name_of, preserve_live_session_attrs, ptr_text, registered, session_id,
+    set_hidden, set_registered, state, with_mod,
 };
 use crate::eos::abi::{self, result::*};
 use crate::eos::ids::{self, intern, text};
 use crate::eos::shared_handles::{AttrCopy, eos_fn, handle_key};
+use crate::eos::{call, lan, later, trace};
 
 eos_fn! {
     pub(super) create_modification(_h: usize, o: *const CreateOptions, out: *mut usize) -> i32 => {
@@ -194,7 +195,7 @@ eos_fn! {
                             &mut h.ids,
                             &mut h.ids_order,
                             l.id.clone(),
-                            super::MAX_SESSION_IDS,
+                            MAX_SESSION_IDS,
                         );
                         h.sessions.insert(name.clone(), Session { id: l.id.clone(), presence });
                     }

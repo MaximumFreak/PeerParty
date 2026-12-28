@@ -1,116 +1,14 @@
 use peerparty_base::com::d3d11::ID3D11FenceExt;
-use windows_sys::Win32::Foundation::{HANDLE, HWND};
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Threading::{SetWaitableTimer, WaitForMultipleObjects};
 
 use super::super::display::*;
-use super::super::draw::{CursorTex, ToastTex};
+pub(in crate::gpu) use super::super::pane::{Pane, client_size};
 use super::super::renderer::Renderer;
-use super::super::*;
 pub(in crate::gpu) use crate::frame_plan::{
     CADENCE_REPORT_INTERVAL as SHOWN_EVERY, PresentationCadence as Shown, pack_size_override,
-    pipelined_fence_limit, resolve_target_size, unpack_size_override,
+    pipelined_fence_limit, unpack_size_override,
 };
-
-pub(in crate::gpu) fn client_size(hwnd: HWND) -> (u32, u32) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
-    // SAFETY: `RECT` is a plain-old-data Win32 struct valid when zero-initialized.
-    let mut r = unsafe { std::mem::zeroed() };
-    // SAFETY: `hwnd` is the compositor window handle and `r` is a valid out-pointer.
-    if unsafe { GetClientRect(hwnd, &mut r) } == 0 {
-        return (0, 0);
-    }
-    (
-        (r.right - r.left).max(0) as u32,
-        (r.bottom - r.top).max(0) as u32,
-    )
-}
-
-/// Notes once when an external OSD hook DLL (such as RTSS) is loaded in the compositor
-/// process so diagnostics immediately show it.
-pub(in crate::gpu) fn note_external_osd() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    static NOTED: AtomicBool = AtomicBool::new(false);
-    if NOTED.load(Ordering::Relaxed) {
-        return;
-    }
-    for dll in ["RTSSHooks64.dll", "RTSSHooks.dll"] {
-        let w = wide(dll);
-        // SAFETY: `w` is a NUL-terminated UTF-16 DLL name passed to `GetModuleHandleW`.
-        if !unsafe { GetModuleHandleW(w.as_ptr()) }.is_null() {
-            if !NOTED.swap(true, Ordering::Relaxed) {
-                eprintln!(
-                    "peerparty: session: {dll} is loaded in the compositor process; pipeline state is rebound every frame"
-                );
-            }
-            return;
-        }
-    }
-}
-
-/// A pane on the drawing thread.
-pub(in crate::gpu) struct Pane {
-    pub(in crate::gpu) draw: PaneDraw,
-    pub(in crate::gpu) opened: Option<Opened>,
-    /// The set before `opened`, its last frame shown until `opened` has one of its own
-    /// (a copy's new set, after a resize, comes a frame or so before its first frame).
-    pub(in crate::gpu) previous: Option<Opened>,
-    /// The surface couldn't be opened here (another adapter): not tried again.
-    pub(in crate::gpu) failed: Option<Arc<SharedSurface>>,
-    /// The adapter that surface's textures are on, when it isn't the device's.
-    pub(in crate::gpu) failed_on: Option<Luid>,
-    /// How its frames were shown lately (`Shown`).
-    pub(in crate::gpu) shown: Shown,
-    /// Cached GPU virtual cursor texture for this pane (multi-mouse mode).
-    pub(in crate::gpu) cursor_tex: Option<CursorTex>,
-    /// Last `FastMouseBlock::generation()` drawn for this pane.
-    pub(in crate::gpu) last_cursor_gen: u32,
-    /// Cached GPU texture for `draw.toast`.
-    pub(in crate::gpu) toast_tex: Option<ToastTex>,
-    /// Cached GPU texture for `draw.hud`.
-    pub(in crate::gpu) hud_tex: Option<ToastTex>,
-}
-
-impl Default for Pane {
-    fn default() -> Pane {
-        Pane {
-            draw: PaneDraw {
-                dest: PaneRect {
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 0,
-                },
-                pane: PaneRect {
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 0,
-                },
-                uv: FULL_UV,
-                z: 0,
-                rotation: 0,
-                sharpen: false,
-                ring: None,
-                surface: None,
-                input: None,
-                accent: [0x5b, 0x8d, 0xef, 0xff],
-                toast: None,
-                hud: None,
-                preview: false,
-            },
-            opened: None,
-            previous: None,
-            failed: None,
-            failed_on: None,
-            shown: Shown::default(),
-            cursor_tex: None,
-            last_cursor_gen: 0,
-            toast_tex: None,
-            hud_tex: None,
-        }
-    }
-}
 
 /// Whether `IDXGISwapChain::Present` returned `DXGI_ERROR_DEVICE_REMOVED` or
 /// `DXGI_ERROR_DEVICE_RESET`.
@@ -143,18 +41,6 @@ pub(in crate::gpu) fn reset_gpu(panes: &mut [Pane]) {
         p.cursor_tex = None;
         p.toast_tex = None;
         p.hud_tex = None;
-    }
-}
-
-impl Pane {
-    /// The set drawn: the newest one with a frame (the previous one until the new one
-    /// has its first).
-    pub(in crate::gpu) fn shown(&self) -> Option<&Opened> {
-        self.opened
-            .as_ref()
-            .filter(|o| o.last.is_some())
-            .or(self.previous.as_ref())
-            .or(self.opened.as_ref())
     }
 }
 

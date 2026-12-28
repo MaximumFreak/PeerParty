@@ -60,11 +60,13 @@ mod geometry;
 #[cfg(windows)]
 pub use geometry::vk_to_key;
 mod idle;
+mod idle_app;
 mod input_widgets;
 mod inputs;
 mod inputs_stage;
 mod inputs_stage_chips;
 mod lifecycle;
+mod osk;
 mod perf;
 mod perf_cards;
 mod perf_stage;
