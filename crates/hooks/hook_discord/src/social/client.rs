@@ -194,10 +194,7 @@ ffi_fn! {
         FREE_THREADED.store(false, Ordering::Release);
         notify_pump_wake();
         if let Some(state) = active_social() {
-            let _dropped: Vec<_> = lock_social(&state, "discord.social.reset")
-                .queue
-                .drain(..)
-                .collect();
+            lock_social(&state, "discord.social.reset").queue.clear();
         }
     }
 }
@@ -335,9 +332,9 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
     }
 
     // 3. Run queued callbacks with the state lock released so callbacks may re-enter.
-    let pending: Vec<Box<dyn FnOnce() + Send>> = {
+    let pending = {
         let mut st = lock_social(state, "discord.social.pump");
-        st.queue.drain(..).collect()
+        std::mem::take(&mut st.queue)
     };
     for cb in pending {
         cb();

@@ -88,12 +88,17 @@ pub fn read_cstr(ptr: *const c_char) -> String {
 }
 
 pub fn read_fixed_cstr(buf: &[c_char]) -> String {
-    let bytes: Vec<u8> = buf
-        .iter()
-        .take_while(|&&b| b != 0)
-        .map(|&b| b as u8)
-        .collect();
-    String::from_utf8_lossy(&bytes).into_owned()
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    if len <= 256 {
+        let mut tmp = [0u8; 256];
+        for (dst, &src) in tmp[..len].iter_mut().zip(&buf[..len]) {
+            *dst = src as u8;
+        }
+        String::from_utf8_lossy(&tmp[..len]).into_owned()
+    } else {
+        let bytes: Vec<u8> = buf[..len].iter().map(|&b| b as u8).collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
 }
 
 pub fn write_fixed_cstr(dst: &mut [c_char], text: &str) {

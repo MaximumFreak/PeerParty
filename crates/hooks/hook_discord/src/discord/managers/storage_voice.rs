@@ -416,8 +416,16 @@ ffi_fn! {
             unsafe { *count = 0 };
             return;
         };
+        let n = lock_sdk(&core.state, "discord.storage")
+            .storage_dir()
+            .and_then(|dir| std::fs::read_dir(dir).ok())
+            .map_or(0, |rd| {
+                rd.flatten()
+                    .filter(|e| e.metadata().is_ok_and(|m| m.is_file()))
+                    .count()
+            });
         // SAFETY: Non-null `count` is the out-parameter provided by the caller.
-        unsafe { *count = storage_list_files(core).len() as i32 };
+        unsafe { *count = n as i32 };
     }
 }
 
