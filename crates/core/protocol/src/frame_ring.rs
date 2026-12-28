@@ -53,6 +53,9 @@
 //! reads `reading` before choosing. So the hook never picks the slot the compositor is
 //! about to sample.
 
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+#[cfg(not(loom))]
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Number of shared texture slots in the frame ring.
@@ -171,18 +174,21 @@ pub struct RingHeader {
     pub reserved: [AtomicU64; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<RingHeader>() == BLOCK_SIZE);
-const _: () = assert!(std::mem::offset_of!(RingHeader, published) == 8);
-const _: () = assert!(std::mem::offset_of!(RingHeader, ready) == 16);
-const _: () = assert!(std::mem::offset_of!(RingHeader, slot_frame) == 64);
-const _: () = assert!(std::mem::offset_of!(RingHeader, reading) == 128);
-const _: () = assert!(std::mem::offset_of!(RingHeader, released) == 136);
-const _: () = assert!(std::mem::offset_of!(RingHeader, presents) == 168);
-const _: () = assert!(std::mem::offset_of!(RingHeader, pace_seq) == 176);
-const _: () = assert!(std::mem::offset_of!(RingHeader, released_gen) == 192);
-const _: () = assert!(std::mem::offset_of!(RingHeader, flags) == 208);
-const _: () = assert!(std::mem::offset_of!(RingHeader, pace_us) == 212);
-const _: () = assert!(std::mem::offset_of!(RingHeader, sync_divisor) == 216);
+#[cfg(not(loom))]
+const _: () = {
+    assert!(std::mem::size_of::<RingHeader>() == BLOCK_SIZE);
+    assert!(std::mem::offset_of!(RingHeader, published) == 8);
+    assert!(std::mem::offset_of!(RingHeader, ready) == 16);
+    assert!(std::mem::offset_of!(RingHeader, slot_frame) == 64);
+    assert!(std::mem::offset_of!(RingHeader, reading) == 128);
+    assert!(std::mem::offset_of!(RingHeader, released) == 136);
+    assert!(std::mem::offset_of!(RingHeader, presents) == 168);
+    assert!(std::mem::offset_of!(RingHeader, pace_seq) == 176);
+    assert!(std::mem::offset_of!(RingHeader, released_gen) == 192);
+    assert!(std::mem::offset_of!(RingHeader, flags) == 208);
+    assert!(std::mem::offset_of!(RingHeader, pace_us) == 212);
+    assert!(std::mem::offset_of!(RingHeader, sync_divisor) == 216);
+};
 
 /// A frame the hook published: which generation and slot, its sequence number (24 bits,
 /// wrapping), and the content-fence value it is finished at.
@@ -710,7 +716,35 @@ impl RingHeader {
             .wrapping_add(1)
     }
 
+    /// Constructs a fresh initialized [`RingHeader`] backed by `loom` atomics.
+    #[cfg(loom)]
+    pub fn new_for_loom() -> Self {
+        Self {
+            magic: AtomicU32::new(MAGIC),
+            version: AtomicU32::new(VERSION),
+            published: AtomicU64::new(0),
+            ready: std::array::from_fn(|_| AtomicU64::new(0)),
+            _pad_hook0: std::array::from_fn(|_| AtomicU64::new(0)),
+            slot_frame: std::array::from_fn(|_| AtomicU64::new(0)),
+            perf_summary: AtomicU64::new(0),
+            _pad_hook1: std::array::from_fn(|_| AtomicU64::new(0)),
+            reading: AtomicU64::new(NONE),
+            released: std::array::from_fn(|_| AtomicU64::new(0)),
+            presents: AtomicU64::new(0),
+            pace_seq: AtomicU32::new(0),
+            _pad_comp0_u32: AtomicU32::new(0),
+            _pad_comp0: AtomicU64::new(0),
+            released_gen: std::array::from_fn(|_| AtomicU32::new(0)),
+            flags: AtomicU32::new(0),
+            pace_us: AtomicU32::new(0),
+            sync_divisor: AtomicU32::new(1),
+            _pad: AtomicU32::new(0),
+            reserved: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+
     /// Pointer to the 32-bit futex word (`pace_seq`) for Linux `SYS_futex` wait/wake.
+    #[cfg(not(loom))]
     pub fn pace_seq_ptr(&self) -> *const u32 {
         self.pace_seq.as_ptr().cast_const()
     }

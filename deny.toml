@@ -42,6 +42,10 @@ skip = [
     # Dual calloop stacks on Linux Wayland: winit (0.13) vs smithay-clipboard (0.14)
     { crate = "calloop@0.13.0", reason = "transitive via winit / smithay-client-toolkit 0.19" },
     { crate = "calloop-wayland-source@0.3.0", reason = "transitive via smithay-client-toolkit 0.19" },
+    # chacha20 0.9 (workspace chacha20poly1305) vs 0.10 (dev-only proptest -> rand 0.10)
+    { crate = "chacha20@0.9.1", reason = "transitive via chacha20poly1305 0.10 (dev-only proptest pulls 0.10)" },
+    # cpufeatures 0.2 (workspace sha2/chacha20 0.9) vs 0.3 (dev-only chacha20 0.10)
+    { crate = "cpufeatures@0.2.17", reason = "transitive via sha2/chacha20 0.9 (dev-only proptest pulls 0.3)" },
     # Paired with hashbrown 0.15 (petgraph) vs 0.17 (indexmap / wgpu / vello)
     { crate = "foldhash@0.1.5", reason = "transitive via hashbrown 0.15 (petgraph)" },
     # Three majors in tree: peerparty_base/rand_core (0.2), ahash (0.3), jobserver (0.4)
@@ -55,6 +59,8 @@ skip = [
     { crate = "linux-raw-sys@0.4.15", reason = "transitive via rustix 0.38" },
     # png uses miniz_oxide 0.8; flate2 uses 0.9
     { crate = "miniz_oxide@0.8.9", reason = "transitive via png 0.18" },
+    # rand_core 0.6 (workspace ed25519/x25519-dalek) vs 0.10 (dev-only proptest -> rand 0.10)
+    { crate = "rand_core@0.6.4", reason = "transitive via curve25519/ed25519/x25519-dalek (dev-only proptest pulls 0.10)" },
     # naga/wgpu-core use rustc-hash 1.1; type-map uses 2.1
     { crate = "rustc-hash@1.1.0", reason = "transitive via naga / wgpu-core" },
     # winit/calloop 0.13 use rustix 0.38; wayland-*/polling/x11rb use 1.1

@@ -29,6 +29,8 @@ mod lan;
 mod link;
 mod lobby;
 mod mesh;
+#[cfg(test)]
+mod proptest_wire;
 pub mod sha1;
 mod sys;
 #[cfg(any(test, feature = "test-util"))]

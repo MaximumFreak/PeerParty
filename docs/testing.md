@@ -89,6 +89,17 @@
   the environment reaches the hook's nested build, a `--config` flag doesn't).
 - core's integration tests are one binary (`crates/core/core/tests/integration`), so they run side
   by side: `cargo test -p peerparty_core --test integration public::` runs one file's.
+- **Property-based codec tests (`proptest`)**: run as part of normal workspace tests in
+  `crates/core/protocol/tests/proptest_codecs.rs` and `crates/core/core/src/proptest_wire.rs`
+  (`cargo test --locked -p peerparty_protocol --test proptest_codecs` and
+  `cargo test --locked -p peerparty_core --lib proptest_wire`).
+- **Deterministic concurrency verification (`loom`)**:
+  - Frame-ring atomic handshake:
+    `RUSTFLAGS="--cfg loom" cargo test --locked -p peerparty_protocol --test loom_frame_ring`
+  - `traced::Mutex` `HAS_SLEEPERS` wakeup protocol:
+    `RUSTFLAGS="--cfg loom" cargo test --locked -p peerparty_base --test loom_traced_mutex`
+- **Hook hot-path benchmarks (`criterion`)**:
+  `cargo bench --locked -p peerparty_hook --bench hook_hot_paths` (Windows).
 
 ### SDK DLLs for the tests
 

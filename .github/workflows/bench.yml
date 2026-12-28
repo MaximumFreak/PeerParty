@@ -200,3 +200,33 @@ jobs:
         with:
           path: target/criterion
           key: criterion-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+
+  bench-windows:
+    name: Compile & Run Windows Hook Benchmarks
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'bench') ||
+      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'bench'))
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: bench-windows-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run peerparty_hook Criterion benchmarks
+        run: |
+          cargo bench --locked -p peerparty_hook --bench hook_hot_paths -- \
+            --warm-up-time 2 \
+            --measurement-time 2 \
+            --sample-size 40 \
+            --save-baseline main

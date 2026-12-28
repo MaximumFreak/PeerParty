@@ -11,6 +11,12 @@ publish = false
 # hooks and for Linux alike.
 [dependencies]
 
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+
 [[bench]]
 name = "protocol_hot_paths"
 harness = false
