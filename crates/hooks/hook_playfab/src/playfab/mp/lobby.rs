@@ -163,8 +163,13 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
     let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
     // A lobby the library holds, or one the web API made or joined (no library object).
     let h = s.lobby_of(id);
-    if h.is_none() && !lan.lobby(id).is_some_and(|l| l.namespace == NS) {
-        return Err("LobbyNotFound");
+    let mut fetched = None;
+    if h.is_none() {
+        let l = lan.lobby(id);
+        if !l.as_ref().is_some_and(|l| l.namespace == NS) {
+            return Err("LobbyNotFound");
+        }
+        fetched = l;
     }
     let mut edited = None;
     let mut promote = None;
@@ -178,7 +183,10 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
         if !lan.is_owner(id) {
             return Err("LobbyPlayerNotOwner");
         }
-        let mut now = lan.lobby(id).ok_or("LobbyNotFound")?;
+        let mut now = match fetched.take() {
+            Some(l) => l,
+            None => lan.lobby(id).ok_or("LobbyNotFound")?,
+        };
         if let Some(m) = u.max {
             now.max_members = m.clamp(2, 128);
         }
