@@ -598,6 +598,9 @@ mod tests {
 
     #[test]
     fn ws_seat_enforces_max_clients_and_consented_leave_frees_room() {
+        let _guard = crate::colyseus::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (code, body) = handle_matchmake(
             "POST",
             "/matchmake/create/cap%20room",
@@ -643,6 +646,9 @@ mod tests {
 
     #[test]
     fn listing_filters_private_and_sorts_by_room_id() {
+        let _guard = crate::colyseus::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut created = Vec::new();
         for (name, extra) in [
             ("r119_alpha", ""),
@@ -693,6 +699,9 @@ mod tests {
 
     #[test]
     fn claim_ws_seat_caps_new_rooms_while_allowing_existing_room() {
+        let _guard = crate::colyseus::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut inserted = Vec::new();
         {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");

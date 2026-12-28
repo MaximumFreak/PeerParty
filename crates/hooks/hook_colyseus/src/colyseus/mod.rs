@@ -116,6 +116,9 @@ pub fn handle(req: &Request) -> HttpResponse {
 }
 
 #[cfg(test)]
+pub(super) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::util::json::Json;
@@ -131,6 +134,9 @@ mod tests {
 
     #[test]
     fn matchmake_lifecycle_and_reconnect_work() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let opts = handle(&make_req(
             "OPTIONS",
             "/matchmake/joinOrCreate/battle_room",
