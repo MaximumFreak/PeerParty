@@ -457,7 +457,10 @@ fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
             // Never clear existing ctx_verify_cb entries: their SSL_CTX still holds
             // detour_verify_cb, and dropping their callback would silently bypass pinning
             // on external hosts. When full, leave new contexts unwrapped instead.
-            if t.ctx_verify_cb.len() < MAX_TRACKED || t.ctx_verify_cb.contains_key(&ctx) {
+            if let Some(slot) = t.ctx_verify_cb.get_mut(&ctx) {
+                *slot = cb;
+                effective_cb = our_cb;
+            } else if t.ctx_verify_cb.len() < MAX_TRACKED {
                 t.ctx_verify_cb.insert(ctx, cb);
                 effective_cb = our_cb;
             }

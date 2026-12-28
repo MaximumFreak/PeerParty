@@ -226,7 +226,8 @@ struct Calls {
 
 impl Calls {
     fn entry_bounded(&mut self, handle: usize) -> &mut Call {
-        if !self.by_handle.contains_key(&handle) {
+        use std::collections::hash_map::Entry;
+        if self.by_handle.len() >= KEEP && !self.by_handle.contains_key(&handle) {
             while self.by_handle.len() >= KEEP {
                 if let Some(old) = self.handle_order.pop_front() {
                     self.by_handle.remove(&old);
@@ -234,9 +235,14 @@ impl Calls {
                     break;
                 }
             }
-            self.handle_order.push_back(handle);
         }
-        self.by_handle.entry(handle).or_default()
+        match self.by_handle.entry(handle) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                self.handle_order.push_back(handle);
+                entry.insert(Call::default())
+            }
+        }
     }
 }
 
@@ -552,13 +558,16 @@ fn host_of(url: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn is_xbox(url: &str) -> bool {
+#[cfg(test)]
+pub(super) fn is_xbox(url: &str) -> bool {
     host_of(url).ends_with(".xboxlive.com")
 }
 
 /// Whether a request to `url` is logged by the trace.
 fn traced(kind: Kind, url: &str) -> bool {
-    is_xbox(url) || (kind != Kind::XCurl && crate::net::dns::is_service_host(&host_of(url)))
+    let host = host_of(url);
+    host.ends_with(".xboxlive.com")
+        || (kind != Kind::XCurl && crate::net::dns::is_service_host(&host))
 }
 
 fn new_slot(h: usize) -> &'static Slot {
@@ -662,9 +671,7 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
         if let Some(url) = &url {
             certificates(copy, h, url);
         } else if option == OPT_URL {
-            if crate::sys::lock(&STATE.tls).is_ours(h) {
-                certificates(copy, h, "");
-            }
+            certificates(copy, h, "");
         } else if tls::is_option(option) {
             let text = (option == tls::OPT_PINNEDPUBLICKEY && value != 0)
                 .then(|| crate::sys::read::utf8(value, URL_MAX).and_then(|t| CString::new(t).ok()))
@@ -680,9 +687,7 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
                 text_value = Some(v);
             }
         } else if option == OPT_CURLU && value != 0 {
-            if crate::sys::lock(&STATE.tls).is_ours(h) {
-                certificates(copy, h, "");
-            }
+            certificates(copy, h, "");
             crate::log::throttled_key(("curl curlu", copy.label()), 1, |_| {
                 log!(
                     "gap: curl {}: a URL given as CURLOPT_CURLU; its host isn't read, so its certificate is left to curl",
@@ -763,18 +768,20 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
 /// A handle's URL is set: when its host is PeerParty's, curl is told to take PeerParty's
 /// key; when it was and isn't any more, the game's settings go back (tls.rs).
 fn certificates(copy: &Copy, h: usize, url: &str) {
-    let local = tls::https_host(url).is_some_and(|host| answered_here(&host));
-    let pin = if local {
+    let host = tls::https_host(url);
+    let local = host.as_deref().is_some_and(answered_here);
+    let plan = if local {
         let Some(pin) = crate::https::tls::curl_pin() else {
             return;
         };
-        Some(pin)
-    } else if crate::sys::lock(&STATE.tls).is_ours(h) {
-        None
+        crate::sys::lock(&STATE.tls).url(h, true, Some(pin))
     } else {
-        return;
+        let mut tls = crate::sys::lock(&STATE.tls);
+        if !tls.is_ours(h) {
+            return;
+        }
+        tls.url(h, false, None)
     };
-    let plan = crate::sys::lock(&STATE.tls).url(h, local, pin);
     let Some(hook) = copy.setopt.get() else {
         return;
     };
@@ -793,7 +800,7 @@ fn certificates(copy: &Copy, h: usize, url: &str) {
         }
     }
     if local {
-        let host = tls::https_host(url).unwrap_or_default();
+        let host = host.unwrap_or_default();
         crate::log::throttled_key(("curl pin", copy.label(), &host), 1, |_| {
             log!(
                 "curl {}: {host} is answered here; that request accepts PeerParty's certificate only",

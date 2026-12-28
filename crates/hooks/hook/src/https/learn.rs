@@ -482,7 +482,7 @@ pub fn persist_host(path: &Path, host: &str) -> std::io::Result<bool> {
     let mut hosts = crate::util::local_store::read_to_string_bounded(path, MAX_CONFIG_BYTES as u64)
         .map(|t| parse_existing_hosts(&t))
         .unwrap_or_default();
-    if hosts.contains(&host.to_string()) || hosts.len() >= MAX_HOSTS {
+    if hosts.iter().any(|h| h == host) || hosts.len() >= MAX_HOSTS {
         return Ok(false);
     }
     hosts.push(host.to_string());
@@ -502,7 +502,7 @@ fn record_learned(svc: Service, host: &str) -> bool {
     let name = svc.name();
     let mut map = crate::sys::lock(&STATE.learned);
     let list = map.entry(name).or_default();
-    if list.contains(&host.to_string()) || list.len() >= MAX_HOSTS {
+    if list.iter().any(|h| h == host) || list.len() >= MAX_HOSTS {
         return false;
     }
     list.push(host.to_string());
