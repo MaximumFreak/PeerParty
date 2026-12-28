@@ -500,7 +500,7 @@ fn draw_wizard_or_selection_banner(
             wiz.last_pad_id = None;
             wiz.pad_armed = false;
         }
-    } else if let Some(sel) = stage.selected.clone() {
+    } else if let Some(sel) = &stage.selected {
         ui.add_space(6.0);
         let mut clear_sel = false;
         egui::Frame::new()

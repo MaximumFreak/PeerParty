@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -41,14 +42,16 @@ impl ShellUi {
             .is_some_and(|p| self.players_tab.expanded_peer.as_deref() == Some(p.id.as_str()));
         let has_own_ip = !copy_state.me_ip.is_empty();
         let local_ip = if has_own_ip {
-            Some(copy_state.me_ip.clone())
+            Some(Cow::Borrowed(copy_state.me_ip.as_str()))
         } else {
-            matched_peer.and_then(|p| peer_connect_ip(active_game, p))
+            matched_peer
+                .and_then(|p| peer_connect_ip(active_game, p))
+                .map(Cow::Owned)
         };
         let internet_ip = (copy_state.internet_on
             && !copy_state.me_stand_in.is_empty()
             && Some(copy_state.me_stand_in.as_str()) != local_ip.as_deref())
-        .then(|| copy_state.me_stand_in.clone());
+        .then_some(copy_state.me_stand_in.as_str());
 
         let row = LocalRowCtx {
             view,
@@ -199,10 +202,10 @@ impl ShellUi {
                         .font(theme::strong(12.5))
                         .color(row.col),
                 );
-                let name = if row.pl.gone {
-                    t!("shell.player_closed", name = row.pl.name)
+                let name: Cow<'_, str> = if row.pl.gone {
+                    Cow::Owned(t!("shell.player_closed", name = row.pl.name))
                 } else {
-                    row.pl.name.clone()
+                    Cow::Borrowed(row.pl.name.as_str())
                 };
                 ui.add(
                     egui::Label::new(
@@ -258,7 +261,8 @@ impl ShellUi {
                         max = l.max.max(l.members.len() as u32)
                     );
                     if let Some(kind) = peerparty_rt::game_state::lobby_kind(&l.kind) {
-                        s.push_str(&format!(" · {kind}"));
+                        s.push_str(" · ");
+                        s.push_str(kind);
                     }
                     s
                 } else if let Some(peer) = row.matched_peer {
@@ -322,13 +326,13 @@ impl ShellUi {
             } else {
                 t!("overlay.peer_ip_detail")
             };
-            if let Some(ip) = &row.local_ip
+            if let Some(ip) = row.local_ip.as_deref()
                 && ip_copy_pill(ui, Icon::Link, ip, local_tip, Some(row.col))
             {
                 ui.ctx().copy_text(ip.to_string());
                 self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
             }
-            if let Some(ip) = &row.internet_ip
+            if let Some(ip) = row.internet_ip
                 && ip_copy_pill(
                     ui,
                     Icon::Globe,
@@ -408,8 +412,7 @@ impl ShellUi {
         actions: &mut Vec<ShellAction>,
     ) {
         let extra_ip = peer_connect_ip(row.active_game, peer).filter(|ip| {
-            Some(ip.as_str()) != row.local_ip.as_deref()
-                && Some(ip.as_str()) != row.internet_ip.as_deref()
+            Some(ip.as_str()) != row.local_ip.as_deref() && Some(ip.as_str()) != row.internet_ip
         });
         ui.add_space(6.0);
         widgets::divider(ui);
@@ -628,7 +631,8 @@ impl ShellUi {
                     ui.add_space(4.0);
                     let mut conn = peer.connection();
                     if let Some(ping) = ping_of(game, peer) {
-                        conn.push_str(&format!(" · {ping}"));
+                        conn.push_str(" · ");
+                        conn.push_str(&ping);
                     }
                     ui.add(
                         egui::Label::new(
@@ -940,33 +944,41 @@ pub(super) fn peer_detail(
     p: &peerparty_rt::game_state::Peer,
     include_ip: bool,
 ) -> String {
-    let mut parts = vec![if p.server {
-        t!("overlay.dedicated_server").to_string()
+    let mut out = String::from(if p.server {
+        t!("overlay.dedicated_server")
     } else if p.with_me {
-        t!("overlay.in_your_lobby").to_string()
+        t!("overlay.in_your_lobby")
     } else if p.status.is_empty() {
-        t!("overlay.playing").to_string()
+        t!("overlay.playing")
     } else {
-        p.status.clone()
-    }];
+        p.status.as_str()
+    });
+    let push = |out: &mut String, s: &str| {
+        if !out.is_empty() {
+            out.push_str(" · ");
+        }
+        out.push_str(s);
+    };
     if p.public() {
-        parts.push(t!("overlay.public_player").to_string());
-        if include_ip {
-            parts.extend(ip_to_type(game, p));
+        push(&mut out, t!("overlay.public_player"));
+        if include_ip && let Some(ip) = ip_to_type(game, p) {
+            push(&mut out, &ip);
         }
     } else if p.via == "room" {
-        parts.push(t!("overlay.your_room").to_string());
-        if include_ip {
-            parts.extend(ip_to_type(game, p));
+        push(&mut out, t!("overlay.your_room"));
+        if include_ip && let Some(ip) = ip_to_type(game, p) {
+            push(&mut out, &ip);
         }
     } else if include_ip && let Some(ip) = p.shown_ip() {
-        parts.push(ip);
+        push(&mut out, &ip);
     }
-    parts.extend(ping_of(game, p));
+    if let Some(ping) = ping_of(game, p) {
+        push(&mut out, &ping);
+    }
     if !p.same_build && !p.server {
-        parts.push(t!("overlay.other_version").to_string());
+        push(&mut out, t!("overlay.other_version"));
     }
-    parts.join(" · ")
+    out
 }
 
 #[cfg(test)]
