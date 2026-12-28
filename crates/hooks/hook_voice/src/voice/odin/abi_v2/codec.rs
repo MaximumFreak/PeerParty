@@ -7,13 +7,14 @@ use super::super::state::{
     MAX_DATAGRAM_LEN, MAX_RING_SAMPLES, convert_interleaved_f32, push_ring, rms_dbfs,
 };
 use super::super::x64::{active, real};
-use super::STATE;
 use super::types::{
     DecoderState, EffectKind, EncoderState, OPUS_FRAME_SAMPLES, OPUS_RATE, OdinAudioEvents,
     OdinCustomEffectCallback, OdinDecoder, OdinDecoderEventCallback, OdinDecoderStats, OdinEncoder,
     OdinEncoderEventCallback, OdinError, OdinPipeline, OdinPosition, PipelineState, err,
-    pack_v2_audio_datagram, readable_ptr, unpack_v2_audio_datagram, writable_ptr, writable_slice,
+    pack_v2_audio_datagram, read_f32_samples, read_ring_into, readable_ptr,
+    unpack_v2_audio_datagram, writable_ptr, writable_slice,
 };
+use super::{DISPATCH_LOCK, IN_DISPATCH, STATE, drain_and_free};
 
 // ---- Decoder (10 exports) ----
 
@@ -117,6 +118,8 @@ crate::sys::ffi::ffi_fn! {
         let mut notify: Option<(OdinDecoderEventCallback, usize, i32, usize)> = None;
         let mut custom_effects: Vec<(OdinCustomEffectCallback, usize)> = Vec::new();
         let mut decoded_pcm: Vec<f32>;
+        let _dispatch = (!IN_DISPATCH.get())
+            .then(|| crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch"));
 
         {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
@@ -239,22 +242,6 @@ crate::sys::ffi::ffi_fn! {
         }
         OdinError::Success
     }
-}
-
-fn read_ring_into(ring: &mut VecDeque<f32>, out: &mut [f32]) -> usize {
-    let n = ring.len().min(out.len());
-    if n > 0 {
-        let (s1, s2) = ring.as_slices();
-        let c1 = s1.len().min(n);
-        out[..c1].copy_from_slice(&s1[..c1]);
-        let c2 = n - c1;
-        if c2 > 0 {
-            out[c1..n].copy_from_slice(&s2[..c2]);
-        }
-        ring.drain(..n);
-    }
-    out[n..].fill(0.0);
-    n
 }
 
 fn write_matching_positions(
@@ -450,6 +437,9 @@ crate::sys::ffi::ffi_fn! {
         let id = unsafe { (*decoder).id };
         let pipe_ptr = {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            if !s.decoders.get(&id).is_some_and(|d| d.ptr == decoder as usize) {
+                return;
+            }
             s.decoders.remove(&id).map(|d| {
                 // SAFETY: `d.pipeline_ptr` is owned by `d` and freed below.
                 let pipe_id = unsafe { (*(d.pipeline_ptr as *const OdinPipeline)).id };
@@ -458,11 +448,9 @@ crate::sys::ffi::ffi_fn! {
             })
         };
         if let Some(pp) = pipe_ptr {
-            // SAFETY: `pp` was allocated by `Box::into_raw` in `odin_decoder_create` and removed above.
-            drop(unsafe { Box::from_raw(pp as *mut OdinPipeline) });
+            // SAFETY: Both pointers were allocated via `Box::into_raw` and removed above.
+            unsafe { drain_and_free(pp, decoder) };
         }
-        // SAFETY: `decoder` was allocated by `Box::into_raw` in `odin_decoder_create`.
-        drop(unsafe { Box::from_raw(decoder) });
     }
 }
 
@@ -617,9 +605,11 @@ crate::sys::ffi::ffi_fn! {
             return err(OdinError::ArgumentNull, "samples unreadable");
         }
         // SAFETY: `samples` was verified non-null and readable for `samples_count * size_of::<f32>()` bytes.
-        let mut work = unsafe { std::slice::from_raw_parts(samples, samples_count as usize) }.to_vec();
+        let mut work = unsafe { read_f32_samples(samples, samples_count as usize) };
         // SAFETY: `encoder` was verified non-null above and created by `odin_encoder_create(_ex)`.
         let id = unsafe { (*encoder).id };
+        let _dispatch = (!IN_DISPATCH.get())
+            .then(|| crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch"));
 
         let (custom_effects, src_rate, src_ch) = {
             let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
@@ -902,6 +892,9 @@ crate::sys::ffi::ffi_fn! {
         let id = unsafe { (*encoder).id };
         let pipe_ptr = {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            if !s.encoders.get(&id).is_some_and(|e| e.ptr == encoder as usize) {
+                return;
+            }
             s.encoders.remove(&id).map(|e| {
                 // SAFETY: `e.pipeline_ptr` is owned by `e` and freed below.
                 let pipe_id = unsafe { (*(e.pipeline_ptr as *const OdinPipeline)).id };
@@ -910,11 +903,9 @@ crate::sys::ffi::ffi_fn! {
             })
         };
         if let Some(pp) = pipe_ptr {
-            // SAFETY: `pp` was allocated by `Box::into_raw` in `create_encoder_impl` and removed above.
-            drop(unsafe { Box::from_raw(pp as *mut OdinPipeline) });
+            // SAFETY: Both pointers were allocated via `Box::into_raw` and removed above.
+            unsafe { drain_and_free(pp, encoder) };
         }
-        // SAFETY: `encoder` was allocated by `Box::into_raw` in `create_encoder_impl`.
-        drop(unsafe { Box::from_raw(encoder) });
     }
 }
 
