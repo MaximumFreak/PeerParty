@@ -560,6 +560,31 @@ fn write_u32_c_string(text: &str, out: *mut c_char, out_len: *mut u32) -> OdinEr
     }
 }
 
+/// Acquires `DISPATCH_LOCK` (when not already dispatching on this thread), sets `IN_DISPATCH`,
+/// and drains `deferred_frees` on exit so re-entrant `odin_*_free` calls never self-deadlock.
+fn with_dispatch<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IN_DISPATCH.set(self.0);
+            if !self.0 {
+                let to_free = {
+                    let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+                    std::mem::take(&mut s.deferred_frees)
+                };
+                for item in to_free {
+                    free_v2_resources(item.cipher_ptr, item.sockets, item.room_ptr);
+                }
+            }
+        }
+    }
+    let prev = IN_DISPATCH.get();
+    let _lock = (!prev).then(|| crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch"));
+    IN_DISPATCH.set(true);
+    let _restore = Restore(prev);
+    f()
+}
+
 /// # Safety
 ///
 /// `pipe_ptr` and `handle` must come from `Box::into_raw` after removal from `STATE`.
