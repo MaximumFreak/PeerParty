@@ -6,8 +6,6 @@
 //! `f64` keeps only 53 bits. `Int` and `U64` of the same value are equal, and each
 //! accessor takes either.
 
-use std::fmt::Write as _;
-
 /// A parsed or constructed JSON value.
 ///
 /// ```
@@ -320,59 +318,49 @@ pub(crate) use json_obj;
 
 impl std::fmt::Display for Json {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut out = String::new();
-        write_value(&mut out, self);
-        f.write_str(&out)
+        write_value(f, self)
     }
 }
 
-fn write_value(out: &mut String, v: &Json) {
+fn write_value(out: &mut impl std::fmt::Write, v: &Json) -> std::fmt::Result {
     match v {
         // JSON has no infinity or NaN (1e999 parses as one): written bare, the file
         // wouldn't read back.
-        Json::Null => out.push_str("null"),
-        Json::Num(n) if !n.is_finite() => out.push_str("null"),
-        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Json::Int(n) => {
-            let _ = write!(out, "{n}");
-        }
-        Json::U64(n) => {
-            let _ = write!(out, "{n}");
-        }
-        Json::Num(n) if n.fract() == 0.0 && n.abs() < 1e15 => {
-            let _ = write!(out, "{}", *n as i64);
-        }
-        Json::Num(n) => {
-            let _ = write!(out, "{n}");
-        }
+        Json::Null => out.write_str("null"),
+        Json::Num(n) if !n.is_finite() => out.write_str("null"),
+        Json::Bool(b) => out.write_str(if *b { "true" } else { "false" }),
+        Json::Int(n) => write!(out, "{n}"),
+        Json::U64(n) => write!(out, "{n}"),
+        Json::Num(n) if n.fract() == 0.0 && n.abs() < 1e15 => write!(out, "{}", *n as i64),
+        Json::Num(n) => write!(out, "{n}"),
         Json::Str(s) => write_str(out, s),
         Json::Arr(items) => {
-            out.push('[');
+            out.write_char('[')?;
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.write_char(',')?;
                 }
-                write_value(out, item);
+                write_value(out, item)?;
             }
-            out.push(']');
+            out.write_char(']')
         }
         Json::Obj(pairs) => {
-            out.push('{');
+            out.write_char('{')?;
             for (i, (k, v)) in pairs.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.write_char(',')?;
                 }
-                write_str(out, k);
-                out.push(':');
-                write_value(out, v);
+                write_str(out, k)?;
+                out.write_char(':')?;
+                write_value(out, v)?;
             }
-            out.push('}');
+            out.write_char('}')
         }
     }
 }
 
-fn write_str(out: &mut String, s: &str) {
-    out.push('"');
+fn write_str(out: &mut impl std::fmt::Write, s: &str) -> std::fmt::Result {
+    out.write_char('"')?;
     let bytes = s.as_bytes();
     let mut start = 0;
     // Scan raw bytes for `"`, `\`, or ASCII control bytes (< 0x20). All three are ASCII (< 0x80),
@@ -386,24 +374,24 @@ fn write_str(out: &mut String, s: &str) {
             b'\t' => "\\t",
             0..0x20 => {
                 if start < i {
-                    out.push_str(&s[start..i]);
+                    out.write_str(&s[start..i])?;
                 }
-                let _ = write!(out, "\\u{b:04x}");
+                write!(out, "\\u{b:04x}")?;
                 start = i + 1;
                 continue;
             }
             _ => continue,
         };
         if start < i {
-            out.push_str(&s[start..i]);
+            out.write_str(&s[start..i])?;
         }
-        out.push_str(esc);
+        out.write_str(esc)?;
         start = i + 1;
     }
     if start < bytes.len() {
-        out.push_str(&s[start..]);
+        out.write_str(&s[start..])?;
     }
-    out.push('"');
+    out.write_char('"')
 }
 
 /// Arrays and objects nest at most this deep. The parser calls itself for each level,
@@ -833,7 +821,7 @@ mod tests {
         let mut out = String::new();
         let check = |out: &mut String, input: &str, expected: &str| {
             out.clear();
-            write_str(out, input);
+            assert_eq!(write_str(out, input), Ok(()));
             assert_eq!(out.as_str(), expected, "input={input:?}");
             assert_eq!(
                 Json::parse(out),
