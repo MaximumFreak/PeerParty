@@ -597,3 +597,94 @@ fn find_friends_options_and_chat_excluded_from_app_stats() {
         Some(&Value::Int(1))
     );
 }
+
+#[test]
+fn on_matchmaking_rejects_when_game_or_lobby_cap_is_reached() {
+    let mut srv = test_server();
+    let master_sock = socket_index(Role::Master, false);
+    let app = ("app".to_string(), "1.0".to_string());
+    let lk = (app.clone(), String::new(), 0);
+    srv.conns
+        .insert(1, dummy_conn(master_sock, 47001, "app", "alice"));
+    let tok = srv.conns[&1].token.clone().unwrap();
+    srv.tokens.insert(
+        tok.clone(),
+        Persist {
+            app: app.clone(),
+            user_id: "alice".into(),
+            encryption: None,
+            invite: None,
+            refs: 1,
+            released: 0,
+        },
+    );
+
+    // Fill MAX_GAMES = 256 in the default lobby.
+    for i in 0..256 {
+        assert!(srv.reserve(&lk, &format!("room-{i}"), 0));
+    }
+    assert!(!srv.reserve(&lk, "room-overflow", 0));
+
+    // CREATE_GAME returns SERVER_FORBIDDEN instead of OK and does not set invite.
+    srv.on_matchmaking(
+        1,
+        &Request {
+            code: op::CREATE_GAME,
+            params: vec![(key::GAME_ID, Value::Str("new-create".into()))],
+        },
+        0,
+    );
+    let msgs = decode_msgs(srv.conns.get_mut(&1).unwrap());
+    let Some(Msg::Response(r)) = msgs.first() else {
+        panic!("expected CREATE_GAME response");
+    };
+    assert_eq!(r.code, op::CREATE_GAME);
+    assert_eq!(r.ret, err::SERVER_FORBIDDEN);
+    assert!(srv.tokens[&tok].invite.is_none());
+
+    // JOIN_GAME with CreateIfNotExists (mode == 1) also fails with SERVER_FORBIDDEN.
+    srv.on_matchmaking(
+        1,
+        &Request {
+            code: op::JOIN_GAME,
+            params: vec![
+                (key::GAME_ID, Value::Str("new-join".into())),
+                (key::JOIN_MODE, Value::Byte(1)),
+            ],
+        },
+        0,
+    );
+    let msgs = decode_msgs(srv.conns.get_mut(&1).unwrap());
+    let Some(Msg::Response(r)) = msgs.first() else {
+        panic!("expected JOIN_GAME response");
+    };
+    assert_eq!(r.code, op::JOIN_GAME);
+    assert_eq!(r.ret, err::SERVER_FORBIDDEN);
+    assert!(srv.tokens[&tok].invite.is_none());
+
+    // JOIN_RANDOM_GAME with CreateIfNotExists (mode == 1) also fails with SERVER_FORBIDDEN.
+    srv.on_matchmaking(
+        1,
+        &Request {
+            code: op::JOIN_RANDOM_GAME,
+            params: vec![(key::JOIN_MODE, Value::Byte(1))],
+        },
+        0,
+    );
+    let msgs = decode_msgs(srv.conns.get_mut(&1).unwrap());
+    let Some(Msg::Response(r)) = msgs.first() else {
+        panic!("expected JOIN_RANDOM_GAME response");
+    };
+    assert_eq!(r.code, op::JOIN_RANDOM_GAME);
+    assert_eq!(r.ret, err::SERVER_FORBIDDEN);
+    assert!(srv.tokens[&tok].invite.is_none());
+
+    // Also verify MAX_LOBBIES = 256 cap rejects reserving into a new lobby.
+    let mut srv_lobbies = test_server();
+    for i in 0..256 {
+        let other_lk = (app.clone(), format!("lobby-{i}"), 0);
+        assert!(srv_lobbies.reserve(&other_lk, "r", 0));
+    }
+    let overflow_lk = (app, "lobby-overflow".into(), 0);
+    assert!(!srv_lobbies.reserve(&overflow_lk, "r", 0));
+}

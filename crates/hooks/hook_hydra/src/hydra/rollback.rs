@@ -658,7 +658,8 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                 if let Some(p) = m.players.iter_mut().find(|p| p.addr == src) {
                     p.ready = ready != 0;
                 }
-                let all_ready = !m.players.is_empty() && m.players.iter().all(|p| p.ready);
+                let required = (m.expected_players as usize).clamp(1, MAX_SLOTS);
+                let all_ready = m.players.len() >= required && m.players.iter().all(|p| p.ready);
                 if all_ready && !m.started {
                     m.started = true;
                     let num_players = (m.players.len() as u8).clamp(1, MAX_SLOTS as u8);

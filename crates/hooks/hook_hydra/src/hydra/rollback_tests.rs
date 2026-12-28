@@ -265,3 +265,70 @@ fn rejected_new_connection_preserves_prior_match() {
             .is_some_and(|m| m.players.iter().any(|p| p.addr == client))
     );
 }
+
+#[test]
+fn ready_to_start_waits_for_expected_players() {
+    let mid = "w18-wait-expected-match";
+    register_match(mid, 2, None);
+    let p1 = SocketAddr::from(([127, 0, 0, 1], 43001));
+    let p2 = SocketAddr::from(([127, 0, 0, 1], 43002));
+
+    let r1 = handle_packet(
+        p1,
+        ClientPacket::NewConnection {
+            version: 1,
+            team_id: 0,
+            player_index: 0,
+            match_id: mid.into(),
+            key: String::new(),
+            env_id: "lan".into(),
+        },
+    );
+    assert_eq!(r1.len(), 2);
+
+    // Player 1 readies before player 2 connects: match must not start prematurely.
+    let early = handle_packet(p1, ClientPacket::ReadyToStartMatch { ready: 1 });
+    assert!(early.is_empty(), "must wait for expected_players");
+    {
+        let st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
+        let m = st.matches.get(mid).expect("match exists");
+        assert!(!m.started);
+        assert_eq!(m.players.len(), 1);
+    }
+
+    // Player 2 connects and readies: match starts for both players with num_players = 2.
+    let r2 = handle_packet(
+        p2,
+        ClientPacket::NewConnection {
+            version: 1,
+            team_id: 1,
+            player_index: 1,
+            match_id: mid.into(),
+            key: String::new(),
+            env_id: "lan".into(),
+        },
+    );
+    assert_eq!(r2.len(), 2);
+
+    let start = handle_packet(p2, ClientPacket::ReadyToStartMatch { ready: 1 });
+    assert_eq!(start.len(), 4, "PlayersConfig + StartGame for each player");
+    assert!(start.iter().any(|(dst, pkt)| {
+        *dst == p1 && pkt[0] == ServerMsgType::PlayersConfigurationData as u8 && pkt[5] == 2
+    }));
+    assert!(
+        start
+            .iter()
+            .any(|(dst, pkt)| *dst == p1 && pkt[0] == ServerMsgType::StartGame as u8)
+    );
+    assert!(
+        start
+            .iter()
+            .any(|(dst, pkt)| *dst == p2 && pkt[0] == ServerMsgType::StartGame as u8)
+    );
+
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
+    assert!(st.matches.get(mid).is_some_and(|m| m.started));
+    st.matches.remove(mid);
+    st.addr_to_match.remove(&p1);
+    st.addr_to_match.remove(&p2);
+}
