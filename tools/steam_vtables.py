@@ -202,13 +202,16 @@ def main(sdk):
                 sys.stderr.write("%s: shapes differ, not just added methods\n" % version)
         versions = sorted(longest.items())
         newest = dict(versions[-1][1])
+        newest_overloaded = {
+            n for n, _ in versions[-1][1] if sum(1 for m, _ in versions[-1][1] if m == n) > 1
+        }
         for version, ms in versions:
             if any(v == version for v, _ in tables):
                 continue
             names = []
             overloaded = {n for n, _ in ms if sum(1 for m, _ in ms if m == n) > 1}
             for n, sig in ms:
-                if n in overloaded or newest.get(n) != sig:
+                if n in overloaded or n in newest_overloaded or newest.get(n) != sig:
                     names.append("%s~%d" % (n, len(sig)))
                 else:
                     names.append(n)
