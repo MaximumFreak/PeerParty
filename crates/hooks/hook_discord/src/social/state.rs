@@ -530,6 +530,7 @@ impl SocialState {
         lobby_id: u64,
         lobby_metadata: BTreeMap<String, String>,
         member_metadata: BTreeMap<String, String>,
+        pending_evicted_lan: &mut Vec<String>,
     ) -> SocialLobbyData {
         let me = self.current_user();
         let me_id = me.id;
@@ -576,10 +577,14 @@ impl SocialState {
                         .collect();
                     let _ = lan_ref.update(&created.id, None, &mattrs, &[]);
                 }
-                self.insert_lobby_map(created.id, lobby_id);
+                if let Some(ev) = self.insert_lobby_map(created.id, lobby_id) {
+                    pending_evicted_lan.push(ev);
+                }
             }
         }
-        self.insert_lobby(lobby_id, local.clone());
+        if let Some(ev) = self.insert_lobby(lobby_id, local.clone()) {
+            pending_evicted_lan.push(ev);
+        }
         local
     }
 }
