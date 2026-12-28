@@ -208,11 +208,12 @@ crate::sys::ffi::ffi_fn! {
         let Some(auth_str) = (unsafe { read_cstr(authentication) }) else {
             return err(OdinError::ArgumentInvalidString, "invalid authentication UTF-8");
         };
-        let fallback_user = net::lan()
-            .map_or_else(|| "player".to_string(), |l| format!("peer-{}", peer_id_u32(l.me())));
+        let lan = net::lan();
+        let fallback_user =
+            lan.map_or_else(|| "player".to_string(), |l| format!("peer-{}", peer_id_u32(l.me())));
         let parsed = parse_auth(&auth_str, &fallback_user);
         let vr = voice_room_name(&parsed.room_id);
-        let own_peer_id = net::lan().map_or(1, |l| peer_id_u32(l.me()));
+        let own_peer_id = lan.map_or(1, |l| peer_id_u32(l.me()));
 
         let callbacks = if events.is_null() {
             RoomCallbacks {
@@ -696,6 +697,7 @@ crate::sys::ffi::ffi_fn! {
         // lock ordering.
         let _dispatch = (!IN_DISPATCH.get())
             .then(|| crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch"));
+        let lan = net::lan();
         let (vr, ssrc_id, cipher_ptr) = {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
             let Some(r) = s.rooms.get_mut(&id) else {
@@ -706,7 +708,11 @@ crate::sys::ffi::ffi_fn! {
             }
             r.stats.udp_tx_datagrams = r.stats.udp_tx_datagrams.saturating_add(1);
             r.stats.udp_tx_bytes = r.stats.udp_tx_bytes.saturating_add(len as u64);
-            (r.voice_room.clone(), r.ssrc_id, r.cipher_ptr)
+            (
+                lan.is_some().then(|| r.voice_room.clone()),
+                r.ssrc_id,
+                r.cipher_ptr,
+            )
         };
 
         let encrypted: Option<Vec<u8>> = if cipher_ptr != 0 {
@@ -751,7 +757,9 @@ crate::sys::ffi::ffi_fn! {
             None
         };
 
-        if let Some(lan) = net::lan() {
+        if let Some(lan) = lan
+            && let Some(vr) = vr
+        {
             let wire_payload = encrypted.as_deref().unwrap_or(raw_slice);
             let pkt = encode_v2_datagram(channel_mask, ssrc_id, wire_payload);
             voice::send_data(lan, &vr, &pkt);
