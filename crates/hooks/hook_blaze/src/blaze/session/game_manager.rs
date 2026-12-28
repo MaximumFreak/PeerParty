@@ -521,6 +521,12 @@ fn create_local_game(
         host_net,
     };
 
+    const MAX_GAMES: usize = 64;
+    if hub().games.lock().len() >= MAX_GAMES {
+        crate::log!("blaze: game limit reached ({MAX_GAMES}); rejecting create_local_game");
+        return Err(());
+    }
+
     if let Some(lan) = crate::net::lan() {
         let lobby = lobby_from_game(&game, me);
         if let Err(err) = lan.create_lobby(lobby) {
@@ -529,11 +535,16 @@ fn create_local_game(
         }
     }
 
-    const MAX_GAMES: usize = 64;
     let mut games = hub().games.lock();
-    if games.contains_key(&gid) || games.len() < MAX_GAMES {
-        games.insert(gid, game.clone());
+    if !games.contains_key(&gid) && games.len() >= MAX_GAMES {
+        drop(games);
+        if let Some(lan) = crate::net::lan() {
+            let _ = lan.leave(&lobby_id);
+        }
+        crate::log!("blaze: game limit raced ({MAX_GAMES}); leaving lobby {lobby_id}");
+        return Err(());
     }
+    games.insert(gid, game.clone());
     Ok(game)
 }
 
@@ -731,5 +742,45 @@ mod tests {
         assert_eq!(parse_max_players(&pcap_zero), 1);
 
         assert_eq!(parse_max_players(&[]), 8);
+    }
+
+    #[test]
+    fn create_local_game_rejects_when_max_games_reached() {
+        let mut inserted = Vec::new();
+        {
+            let mut games = hub().games.lock();
+            for i in 0..64i64 {
+                let gid = 900_000 + i;
+                if games.len() >= 64 {
+                    break;
+                }
+                if games.contains_key(&gid) {
+                    continue;
+                }
+                games.insert(
+                    gid,
+                    LocalGame {
+                        gid,
+                        lobby_id: lobby_id_from_game_id(gid),
+                        name: "cap-fill".to_string(),
+                        state: GAME_STATE_PRE_GAME,
+                        settings: 0,
+                        max_players: 4,
+                        attrs: BTreeMap::new(),
+                        host_uid: 1,
+                        host_net: NetInfo::default(),
+                    },
+                );
+                inserted.push(gid);
+            }
+        }
+        let res = create_local_game(PeerId([0x11; 16]), 42, &[]);
+        {
+            let mut games = hub().games.lock();
+            for gid in inserted {
+                games.remove(&gid);
+            }
+        }
+        assert!(res.is_err());
     }
 }

@@ -505,3 +505,25 @@ fn bind_notif_sender_requires_object_and_strips_spoofed_keys() {
     assert_eq!(bound.get_str("SenderID"), Some("verified-peer"));
     assert_eq!(bound.get_str("senderId"), None);
 }
+
+#[test]
+fn party_member_notif_kind_does_not_emit_leave_on_promoted() {
+    assert_eq!(
+        party_member_notif_kind(MemberStatus::Joined),
+        Some("partyJoinNotif")
+    );
+    assert_eq!(
+        party_member_notif_kind(MemberStatus::Left),
+        Some("partyLeaveNotif")
+    );
+    assert_eq!(
+        party_member_notif_kind(MemberStatus::Disconnected),
+        Some("partyLeaveNotif")
+    );
+    assert_eq!(
+        party_member_notif_kind(MemberStatus::Kicked),
+        Some("partyLeaveNotif")
+    );
+    assert_eq!(party_member_notif_kind(MemberStatus::Promoted), None);
+    assert_eq!(party_member_notif_kind(MemberStatus::Closed), None);
+}
