@@ -616,7 +616,9 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
                         .to_string(),
                         pinned_bytes: None,
                     });
-                    rooms_to_sync.push(cid.clone());
+                    if !rooms_to_sync.contains(cid) {
+                        rooms_to_sync.push(cid.clone());
+                    }
                 }
                 RoomEvent::Left(peer) => {
                     if let Some(uid) = ch.peers.remove(&peer) {
@@ -648,7 +650,9 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
                     }
                 }
                 RoomEvent::Data(peer, bytes) => {
-                    if handle_room_data(ch, peer, &bytes, &mut pending) {
+                    if handle_room_data(ch, peer, &bytes, &mut pending)
+                        && !rooms_to_sync.contains(cid)
+                    {
                         rooms_to_sync.push(cid.clone());
                     }
                 }
@@ -864,7 +868,12 @@ pub fn dispatch_event(callbacks: &[IrisEventCallback], ev: PendingEvent) {
     let mut pinned = ev.pinned_bytes;
     let final_json = if let Some(ref mut buf) = pinned {
         let ptr_val = buf.as_mut_ptr() as u64;
-        if let Some(mut obj) = Json::parse(&ev.data)
+        if ev.data.len() > 2 && ev.data.ends_with('}') {
+            let mut s = String::with_capacity(ev.data.len() + 32);
+            s.push_str(&ev.data[..ev.data.len() - 1]);
+            let _ = std::fmt::Write::write_fmt(&mut s, format_args!(",\"data\":{ptr_val}}}"));
+            s
+        } else if let Some(mut obj) = Json::parse(&ev.data)
             && let Json::Obj(ref mut pairs) = obj
         {
             pairs.push(("data".to_string(), Json::u64(ptr_val)));

@@ -614,36 +614,43 @@ impl PrudpPacket {
 
     /// Encodes a PRUDP V1 packet, computing its HMAC-MD5 signature when `access_key` is given.
     pub fn encode_v1(&self, access_key: Option<&[u8]>, session_key: Option<&[u8]>) -> Vec<u8> {
-        let mut opts = Vec::new();
+        let mut opts_buf = [0u8; 34];
+        let mut opt_len = 0usize;
         if let Some(sf) = self.supported_functions {
-            opts.push(0u8);
-            opts.push(4u8);
-            opts.extend_from_slice(&sf.to_le_bytes());
+            opts_buf[opt_len] = 0;
+            opts_buf[opt_len + 1] = 4;
+            opts_buf[opt_len + 2..opt_len + 6].copy_from_slice(&sf.to_le_bytes());
+            opt_len += 6;
         }
         if !self.conn_sig.is_empty() {
             let len = self.conn_sig.len().min(16);
-            opts.push(1u8);
-            opts.push(len as u8);
-            opts.extend_from_slice(&self.conn_sig[..len]);
+            opts_buf[opt_len] = 1;
+            opts_buf[opt_len + 1] = len as u8;
+            opts_buf[opt_len + 2..opt_len + 2 + len].copy_from_slice(&self.conn_sig[..len]);
+            opt_len += 2 + len;
         }
         if self.pkt_type == TYPE_DATA {
-            opts.push(2u8);
-            opts.push(1u8);
-            opts.push(self.fragment_id);
+            opts_buf[opt_len] = 2;
+            opts_buf[opt_len + 1] = 1;
+            opts_buf[opt_len + 2] = self.fragment_id;
+            opt_len += 3;
         }
         if let Some(init_seq) = self.initial_seq_id {
-            opts.push(3u8);
-            opts.push(2u8);
-            opts.extend_from_slice(&init_seq.to_le_bytes());
+            opts_buf[opt_len] = 3;
+            opts_buf[opt_len + 1] = 2;
+            opts_buf[opt_len + 2..opt_len + 4].copy_from_slice(&init_seq.to_le_bytes());
+            opt_len += 4;
         }
         if let Some(max_sub) = self.max_substream_id {
-            opts.push(4u8);
-            opts.push(1u8);
-            opts.push(max_sub);
+            opts_buf[opt_len] = 4;
+            opts_buf[opt_len + 1] = 1;
+            opts_buf[opt_len + 2] = max_sub;
+            opt_len += 3;
         }
+        let opts = &opts_buf[..opt_len];
 
         let sig = if let Some(ak) = access_key {
-            self.compute_v1_signature(&opts, ak, session_key)
+            self.compute_v1_signature(opts, ak, session_key)
         } else {
             let mut s = [0u8; 16];
             let copy_len = self.signature.len().min(16);
@@ -664,7 +671,7 @@ impl PrudpPacket {
         out.push(self.multi_ack_ver);
         out.extend_from_slice(&self.seq_id.to_le_bytes());
         out.extend_from_slice(&sig);
-        out.extend_from_slice(&opts);
+        out.extend_from_slice(opts);
         out.extend_from_slice(&self.payload);
         out
     }
@@ -761,20 +768,18 @@ pub fn fragment_payload(payload: &[u8], max_chunk: usize) -> Vec<(u8, Vec<u8>)> 
     if max_chunk == 0 || payload.len() <= max_chunk {
         return vec![(0, payload.to_vec())];
     }
-    let chunks: Vec<&[u8]> = payload.chunks(max_chunk).collect();
-    let last = chunks.len().saturating_sub(1);
-    chunks
-        .into_iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let fid = if i == last {
-                0u8
-            } else {
-                ((i % 254) + 1) as u8
-            };
-            (fid, c.to_vec())
-        })
-        .collect()
+    let iter = payload.chunks(max_chunk);
+    let last = iter.len().saturating_sub(1);
+    let mut out = Vec::with_capacity(iter.len());
+    for (i, c) in iter.enumerate() {
+        let fid = if i == last {
+            0u8
+        } else {
+            ((i % 254) + 1) as u8
+        };
+        out.push((fid, c.to_vec()));
+    }
+    out
 }
 
 /// Builds a PRUDP ACK packet replying to `req`.
