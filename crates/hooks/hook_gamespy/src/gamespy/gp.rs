@@ -271,37 +271,35 @@ impl GpcmSession {
         };
         let id = crypto::kv_get(msg, "id").unwrap_or("1");
 
-        match cmd.to_ascii_lowercase().as_str() {
-            "login" => (self.handle_login(msg, id), false),
-            "newuser" => (self.handle_newuser(msg, id), false),
-            "ka" => {
-                let mut kv = KvBuilder::new();
-                kv.flag("ka");
-                (vec![kv.finish()], false)
-            }
-            "getprofile" => (self.handle_getprofile(msg, id), false),
-            "status" => {
-                self.handle_status(msg);
-                (Vec::new(), false)
-            }
-            "updatepro" => {
-                self.handle_updatepro(msg);
-                (Vec::new(), false)
-            }
-            "addbuddy" | "authadd" => {
-                self.handle_addbuddy(msg);
-                (Vec::new(), false)
-            }
-            "delbuddy" => {
-                self.handle_delbuddy(msg);
-                (Vec::new(), false)
-            }
-            "bm" => {
-                self.handle_bm(msg);
-                (Vec::new(), false)
-            }
-            "logout" => (Vec::new(), true),
-            _ => (Vec::new(), false),
+        if cmd.eq_ignore_ascii_case("login") {
+            (self.handle_login(msg, id), false)
+        } else if cmd.eq_ignore_ascii_case("newuser") {
+            (self.handle_newuser(msg, id), false)
+        } else if cmd.eq_ignore_ascii_case("ka") {
+            let mut kv = KvBuilder::new();
+            kv.flag("ka");
+            (vec![kv.finish()], false)
+        } else if cmd.eq_ignore_ascii_case("getprofile") {
+            (self.handle_getprofile(msg, id), false)
+        } else if cmd.eq_ignore_ascii_case("status") {
+            self.handle_status(msg);
+            (Vec::new(), false)
+        } else if cmd.eq_ignore_ascii_case("updatepro") {
+            self.handle_updatepro(msg);
+            (Vec::new(), false)
+        } else if cmd.eq_ignore_ascii_case("addbuddy") || cmd.eq_ignore_ascii_case("authadd") {
+            self.handle_addbuddy(msg);
+            (Vec::new(), false)
+        } else if cmd.eq_ignore_ascii_case("delbuddy") {
+            self.handle_delbuddy(msg);
+            (Vec::new(), false)
+        } else if cmd.eq_ignore_ascii_case("bm") {
+            self.handle_bm(msg);
+            (Vec::new(), false)
+        } else if cmd.eq_ignore_ascii_case("logout") {
+            (Vec::new(), true)
+        } else {
+            (Vec::new(), false)
         }
     }
 
@@ -551,93 +549,84 @@ pub fn handle_gpsp_message(msg: &[(String, String)]) -> Vec<u8> {
     let Some((cmd, _)) = msg.first() else {
         return Vec::new();
     };
-    match cmd.to_ascii_lowercase().as_str() {
-        "search" | "searchunique" => {
-            let nick = crypto::kv_get(msg, "nick").unwrap_or("");
-            let uniquenick = crypto::kv_get(msg, "uniquenick").unwrap_or("");
-            let email = crypto::kv_get(msg, "email").unwrap_or("");
-            let matches = {
-                let s = store().lock();
-                s.search(nick, uniquenick, email)
-            };
-            let mut kv = KvBuilder::new();
-            for rec in matches {
-                kv.pair("bsr", &rec.profileid.to_string())
-                    .pair("nick", &rec.nick)
-                    .pair("uniquenick", &rec.uniquenick)
-                    .pair("email", &rec.email)
-                    .pair("firstname", &rec.firstname)
-                    .pair("lastname", &rec.lastname);
+    if cmd.eq_ignore_ascii_case("search") || cmd.eq_ignore_ascii_case("searchunique") {
+        let nick = crypto::kv_get(msg, "nick").unwrap_or("");
+        let uniquenick = crypto::kv_get(msg, "uniquenick").unwrap_or("");
+        let email = crypto::kv_get(msg, "email").unwrap_or("");
+        let matches = {
+            let s = store().lock();
+            s.search(nick, uniquenick, email)
+        };
+        let mut kv = KvBuilder::new();
+        for rec in matches {
+            kv.pair("bsr", &rec.profileid.to_string())
+                .pair("nick", &rec.nick)
+                .pair("uniquenick", &rec.uniquenick)
+                .pair("email", &rec.email)
+                .pair("firstname", &rec.firstname)
+                .pair("lastname", &rec.lastname);
+        }
+        kv.flag("bsrdone").pair("more", "0");
+        kv.finish()
+    } else if cmd.eq_ignore_ascii_case("nicks") {
+        let email = crypto::kv_get(msg, "email").unwrap_or("");
+        let matches = {
+            let mut s = store().lock();
+            let found = s.search("", "", email);
+            if found.is_empty() {
+                vec![s.get_or_create_for_nick(&local_player_name())]
+            } else {
+                found
             }
-            kv.flag("bsrdone").pair("more", "0");
-            kv.finish()
+        };
+        let mut kv = KvBuilder::new();
+        kv.pair("nr", &matches.len().to_string());
+        for rec in matches {
+            kv.pair("nick", &rec.nick)
+                .pair("uniquenick", &rec.uniquenick);
         }
-        "nicks" => {
-            let email = crypto::kv_get(msg, "email").unwrap_or("");
-            let matches = {
-                let mut s = store().lock();
-                let found = s.search("", "", email);
-                if found.is_empty() {
-                    vec![s.get_or_create_for_nick(&local_player_name())]
-                } else {
-                    found
-                }
-            };
-            let mut kv = KvBuilder::new();
-            kv.pair("nr", &matches.len().to_string());
-            for rec in matches {
-                kv.pair("nick", &rec.nick)
-                    .pair("uniquenick", &rec.uniquenick);
-            }
-            kv.flag("ndone");
-            kv.finish()
-        }
-        "valid" => {
-            let mut kv = KvBuilder::new();
-            kv.pair("vr", "1");
-            kv.finish()
-        }
-        "check" => {
-            let nick = crypto::kv_get(msg, "nick")
-                .or_else(|| crypto::kv_get(msg, "uniquenick"))
-                .unwrap_or("");
-            let rec = {
-                let mut s = store().lock();
-                s.get_or_create_for_nick(nick)
-            };
-            let mut kv = KvBuilder::new();
-            kv.pair("cur", "0").pair("pid", &rec.profileid.to_string());
-            kv.finish()
-        }
-        "newuser" => {
-            let nick = crypto::kv_get(msg, "nick")
-                .or_else(|| crypto::kv_get(msg, "uniquenick"))
-                .unwrap_or("");
-            let rec = {
-                let mut s = store().lock();
-                s.get_or_create_for_nick(nick)
-            };
-            let mut kv = KvBuilder::new();
-            kv.flag("nur")
-                .pair("userid", &rec.userid.to_string())
-                .pair("profileid", &rec.profileid.to_string());
-            kv.finish()
-        }
-        "others" | "otherslist" => {
-            let mut kv = KvBuilder::new();
-            kv.flag("odone");
-            kv.finish()
-        }
-        "pmatch" => {
-            let mut kv = KvBuilder::new();
-            kv.flag("psrdone");
-            kv.finish()
-        }
-        _ => {
-            let mut kv = KvBuilder::new();
-            kv.flag("bsrdone");
-            kv.finish()
-        }
+        kv.flag("ndone");
+        kv.finish()
+    } else if cmd.eq_ignore_ascii_case("valid") {
+        let mut kv = KvBuilder::new();
+        kv.pair("vr", "1");
+        kv.finish()
+    } else if cmd.eq_ignore_ascii_case("check") {
+        let nick = crypto::kv_get(msg, "nick")
+            .or_else(|| crypto::kv_get(msg, "uniquenick"))
+            .unwrap_or("");
+        let rec = {
+            let mut s = store().lock();
+            s.get_or_create_for_nick(nick)
+        };
+        let mut kv = KvBuilder::new();
+        kv.pair("cur", "0").pair("pid", &rec.profileid.to_string());
+        kv.finish()
+    } else if cmd.eq_ignore_ascii_case("newuser") {
+        let nick = crypto::kv_get(msg, "nick")
+            .or_else(|| crypto::kv_get(msg, "uniquenick"))
+            .unwrap_or("");
+        let rec = {
+            let mut s = store().lock();
+            s.get_or_create_for_nick(nick)
+        };
+        let mut kv = KvBuilder::new();
+        kv.flag("nur")
+            .pair("userid", &rec.userid.to_string())
+            .pair("profileid", &rec.profileid.to_string());
+        kv.finish()
+    } else if cmd.eq_ignore_ascii_case("others") || cmd.eq_ignore_ascii_case("otherslist") {
+        let mut kv = KvBuilder::new();
+        kv.flag("odone");
+        kv.finish()
+    } else if cmd.eq_ignore_ascii_case("pmatch") {
+        let mut kv = KvBuilder::new();
+        kv.flag("psrdone");
+        kv.finish()
+    } else {
+        let mut kv = KvBuilder::new();
+        kv.flag("bsrdone");
+        kv.finish()
     }
 }
 
@@ -647,79 +636,75 @@ pub fn handle_gstats_message(msg: &[(String, String)], sesskey: u32) -> Vec<u8> 
         return Vec::new();
     };
     let id = crypto::kv_get(msg, "id").unwrap_or("1");
-    match cmd.to_ascii_lowercase().as_str() {
-        "auth" | "authp" => {
-            let mut kv = KvBuilder::new();
-            kv.pair("lc", "2")
-                .pair("sesskey", &sesskey.to_string())
-                .pair("proof", "0")
-                .pair("id", id);
-            kv.finish()
-        }
-        "getpd" => {
-            let pid = crypto::kv_get(msg, "pid")
-                .and_then(|v| v.parse::<u32>().ok())
-                .unwrap_or_else(local_profile_id);
-            let lid = crypto::kv_get(msg, "lid")
-                .and_then(|v| v.parse::<u32>().ok())
-                .unwrap_or(0);
-            let lid_str = lid.to_string();
-            let pid_str = pid.to_string();
-            let mod_str = now_unix_secs().to_string();
-            let mut kv = KvBuilder::new();
-            let s = store().lock();
-            let data = s.stats_pd.get(&(pid, lid)).map_or(&[][..], Vec::as_slice);
-            let data_str = String::from_utf8_lossy(data);
-            let sanitized: String = data_str
-                .chars()
-                .filter(|&ch| ch != '\\' && ch != '\0')
-                .collect();
-            kv.pair("getpdr", "1")
-                .pair("lid", &lid_str)
-                .pair("pid", &pid_str)
-                .pair("mod", &mod_str)
-                .pair("length", &sanitized.len().to_string())
-                .pair("data", &sanitized);
-            kv.finish()
-        }
-        "setpd" => {
-            let pid = crypto::kv_get(msg, "pid")
-                .and_then(|v| v.parse::<u32>().ok())
-                .unwrap_or_else(local_profile_id);
-            let lid = crypto::kv_get(msg, "lid")
-                .and_then(|v| v.parse::<u32>().ok())
-                .unwrap_or(0);
-            let data = crypto::kv_get(msg, "data")
-                .unwrap_or("")
-                .as_bytes()
-                .to_vec();
-            if data.len() <= 4096 {
-                let mut s = store().lock();
-                let is_new = !s.stats_pd.contains_key(&(pid, lid));
-                if s.stats_pd.len() >= MAX_STATS_ENTRIES
-                    && is_new
-                    && let Some(evict) = s.stats_pd_order.pop_front()
-                {
-                    s.stats_pd.remove(&evict);
-                }
-                if is_new {
-                    s.stats_pd_order.push_back((pid, lid));
-                }
-                s.stats_pd.insert((pid, lid), data);
+    if cmd.eq_ignore_ascii_case("auth") || cmd.eq_ignore_ascii_case("authp") {
+        let mut kv = KvBuilder::new();
+        kv.pair("lc", "2")
+            .pair("sesskey", &sesskey.to_string())
+            .pair("proof", "0")
+            .pair("id", id);
+        kv.finish()
+    } else if cmd.eq_ignore_ascii_case("getpd") {
+        let pid = crypto::kv_get(msg, "pid")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or_else(local_profile_id);
+        let lid = crypto::kv_get(msg, "lid")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        let lid_str = lid.to_string();
+        let pid_str = pid.to_string();
+        let mod_str = now_unix_secs().to_string();
+        let mut kv = KvBuilder::new();
+        let s = store().lock();
+        let data = s.stats_pd.get(&(pid, lid)).map_or(&[][..], Vec::as_slice);
+        let data_str = String::from_utf8_lossy(data);
+        let sanitized: String = data_str
+            .chars()
+            .filter(|&ch| ch != '\\' && ch != '\0')
+            .collect();
+        kv.pair("getpdr", "1")
+            .pair("lid", &lid_str)
+            .pair("pid", &pid_str)
+            .pair("mod", &mod_str)
+            .pair("length", &sanitized.len().to_string())
+            .pair("data", &sanitized);
+        kv.finish()
+    } else if cmd.eq_ignore_ascii_case("setpd") {
+        let pid = crypto::kv_get(msg, "pid")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or_else(local_profile_id);
+        let lid = crypto::kv_get(msg, "lid")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        let data = crypto::kv_get(msg, "data")
+            .unwrap_or("")
+            .as_bytes()
+            .to_vec();
+        if data.len() <= 4096 {
+            let mut s = store().lock();
+            let is_new = !s.stats_pd.contains_key(&(pid, lid));
+            if s.stats_pd.len() >= MAX_STATS_ENTRIES
+                && is_new
+                && let Some(evict) = s.stats_pd_order.pop_front()
+            {
+                s.stats_pd.remove(&evict);
             }
-            let mut kv = KvBuilder::new();
-            kv.pair("setpdr", "1")
-                .pair("lid", &lid.to_string())
-                .pair("pid", &pid.to_string())
-                .pair("mod", &now_unix_secs().to_string());
-            kv.finish()
+            if is_new {
+                s.stats_pd_order.push_back((pid, lid));
+            }
+            s.stats_pd.insert((pid, lid), data);
         }
-        "ka" => {
-            let mut kv = KvBuilder::new();
-            kv.flag("ka");
-            kv.finish()
-        }
-        _ => Vec::new(),
+        let mut kv = KvBuilder::new();
+        kv.pair("setpdr", "1")
+            .pair("lid", &lid.to_string())
+            .pair("pid", &pid.to_string())
+            .pair("mod", &now_unix_secs().to_string());
+        kv.finish()
+    } else if cmd.eq_ignore_ascii_case("ka") {
+        let mut kv = KvBuilder::new();
+        kv.flag("ka");
+        kv.finish()
+    } else {
+        Vec::new()
     }
 }
 
@@ -845,12 +830,12 @@ fn serve_gstats_conn(mut stream: TcpStream) {
                     let Some(pos) = rest.windows(FINAL.len()).position(|w| w == FINAL) else {
                         break;
                     };
-                    let mut raw = rest[..pos].to_vec();
+                    let raw = &mut buf[cursor..cursor + pos];
                     let was_xor = !raw.starts_with(b"\\");
                     if was_xor {
-                        crypto::gstats_xor(&mut raw);
+                        crypto::gstats_xor(raw);
                     }
-                    let pairs = crypto::parse_kv_pairs(&raw);
+                    let pairs = crypto::parse_kv_pairs(raw);
                     let mut reply = handle_gstats_message(&pairs, sesskey);
                     if !reply.is_empty() {
                         if was_xor && reply.len() > 7 {

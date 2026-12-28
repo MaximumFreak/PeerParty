@@ -492,9 +492,17 @@ fn ensure_signaling_sender(raw: &[u8], sender_uid: &str) -> Option<Vec<u8>> {
             out.extend_from_slice(&raw[start..r.pos()]);
         }
     }
-    let mut patch = PbWriter::new();
-    patch.write_string(3, sender_uid);
-    out.extend_from_slice(&patch.into_bytes());
+    if !sender_uid.is_empty() {
+        // Protobuf field 3 (`user_id_from`): tag (3 << 3) | WIRE_LEN (2) = 0x1a.
+        out.push(0x1a);
+        let mut n = sender_uid.len();
+        while n >= 0x80 {
+            out.push(((n as u8) & 0x7f) | 0x80);
+            n >>= 7;
+        }
+        out.push(n as u8);
+        out.extend_from_slice(sender_uid.as_bytes());
+    }
     Some(out)
 }
 
