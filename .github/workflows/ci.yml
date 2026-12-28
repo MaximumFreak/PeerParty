@@ -73,7 +73,7 @@ jobs:
           elif [ "$EVENT_NAME" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
             if [ -n "${BEFORE_SHA:-}" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
               CHANGED="$(git diff --name-only "${BEFORE_SHA}..${AFTER_SHA}")"
-              if printf '%s\n' "$CHANGED" | grep -qE '^(Cargo\.toml|Cargo\.lock)$'; then
+              if grep -qE '^(Cargo\.toml|Cargo\.lock)$' <<<"$CHANGED"; then
                 echo "run_release_check=true" >> "$GITHUB_OUTPUT"
               else
                 echo "run_release_check=false" >> "$GITHUB_OUTPUT"
@@ -82,7 +82,7 @@ jobs:
               echo "run_release_check=true" >> "$GITHUB_OUTPUT"
             else
               CHANGED="$(git diff --name-only HEAD~1 HEAD)"
-              if printf '%s\n' "$CHANGED" | grep -qE '^(Cargo\.toml|Cargo\.lock)$'; then
+              if grep -qE '^(Cargo\.toml|Cargo\.lock)$' <<<"$CHANGED"; then
                 echo "run_release_check=true" >> "$GITHUB_OUTPUT"
               else
                 echo "run_release_check=false" >> "$GITHUB_OUTPUT"
