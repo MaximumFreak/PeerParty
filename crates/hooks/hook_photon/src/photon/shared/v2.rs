@@ -567,11 +567,12 @@ impl Server {
                 }
             }
             if scene {
-                let now = o.words[w::HEADER..].to_vec();
+                let now = &o.words[w::HEADER..];
                 if let Some(s) = self.v2.as_mut()
-                    && s.scene != now
+                    && s.scene.as_slice() != now
                 {
-                    s.scene = now.clone();
+                    s.scene.clear();
+                    s.scene.extend_from_slice(now);
                     self.log.push(format!(
                         "photon: Fusion 2 Shared: scene info from player {} is {now:?}",
                         raw - 1
@@ -687,10 +688,12 @@ impl Server {
             if messages.len() >= PER_PACKET {
                 break;
             }
-            let mut probe = BitWriter::default();
-            m.write(&mut probe);
-            if !messages.is_empty() && wr.bit_len() + probe.bit_len() > MESSAGE_BITS {
-                break;
+            if !messages.is_empty() {
+                let mut probe = BitWriter::default();
+                m.write(&mut probe);
+                if wr.bit_len() + probe.bit_len() > MESSAGE_BITS {
+                    break;
+                }
             }
             let Some(m) = c.out.pop_front() else { break };
             m.write(&mut wr);
