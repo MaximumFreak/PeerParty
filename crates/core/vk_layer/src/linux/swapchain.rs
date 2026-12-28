@@ -520,36 +520,38 @@ impl AcquireDriver for LinuxAcquireDriver<'_> {
         _timeout_ns: u64,
     ) -> AcquireAttempt<Self::SignalCtx, Self::WaitCtx> {
         let mut inner = self.state.inner.lock();
-        if !matches!(
-            inner.swapchains.get(&self.swapchain),
-            Some(SwapchainEntry::Virtual(_))
-        ) {
-            return AcquireAttempt::OutOfDate;
-        }
-        self.saw_virtual = true;
-        match drain_device_messages(&mut inner, self.state.local_mods.as_ref(), self.swapchain) {
-            DrainOutcome::Ok => {}
-            DrainOutcome::OutOfDate { force_linear } => {
-                if force_linear
-                    && let Some(SwapchainEntry::Virtual(vsc)) =
-                        inner.swapchains.get(&self.swapchain)
-                {
-                    let surf = vsc.surface();
-                    record_surface_force_linear(&mut inner.surface_force_linear, surf);
-                }
-                return AcquireAttempt::OutOfDate;
+        if !drain_all_device_messages(&mut inner) {
+            if matches!(
+                inner.swapchains.get(&self.swapchain),
+                Some(SwapchainEntry::Virtual(_))
+            ) {
+                self.saw_virtual = true;
             }
-            DrainOutcome::SocketDead => return AcquireAttempt::OutOfDate,
+            return AcquireAttempt::OutOfDate;
         }
         let DeviceInner {
             swapchains,
             client,
             default_queue,
+            surface_force_linear,
             ..
         } = &mut *inner;
+        let host_caps = client.as_ref().and_then(DmabufClient::host_caps);
         let Some(SwapchainEntry::Virtual(vsc)) = swapchains.get_mut(&self.swapchain) else {
             return AcquireAttempt::OutOfDate;
         };
+        self.saw_virtual = true;
+        match vsc.evaluate_status(self.state.local_mods.as_ref(), host_caps) {
+            DrainOutcome::Ok => {}
+            DrainOutcome::OutOfDate { force_linear } => {
+                if force_linear {
+                    let surf = vsc.surface();
+                    record_surface_force_linear(surface_force_linear, surf);
+                }
+                return AcquireAttempt::OutOfDate;
+            }
+            DrainOutcome::SocketDead => return AcquireAttempt::OutOfDate,
+        }
         if let Some(slot_idx) = vsc.try_acquire_slot(self.device, self.funcs) {
             let status = vsc.status().vk_result();
             let signal_queue = vsc

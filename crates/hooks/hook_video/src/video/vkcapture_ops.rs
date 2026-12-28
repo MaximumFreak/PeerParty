@@ -283,60 +283,90 @@ pub(in crate::video) fn capture(
     if capture::pixels() {
         return read_back(queue, info, wait);
     }
-    // Pre-create the private D3D11 device outside `STATE.world` when `ensure` needs one.
+    // Pre-create the private D3D11 device outside `STATE.world` only when `ensure` needs one;
+    // on the steady-state `None` path, keep the lock and resolved handles into `capture_locked_with`.
+    let mut w = crate::sys::lock(&STATE.world);
+    let (dev, family) = *w.queues.get(&queue)?;
+    // SAFETY: `info.swap_count > 0` and `info.swaps` / `info.indices` are checked non-null.
+    let swap_id = unsafe { *info.swaps };
+    // SAFETY: Same preconditions as `swap_id`.
+    let index = unsafe { *info.indices } as usize;
+    let world = &mut *w;
+    let swap = world.swaps.get_mut(&swap_id)?;
+    if !swap.capturable {
+        return None;
+    }
+    let target = super::SwapchainTarget {
+        swap: swap_id,
+        w: swap.width,
+        h: swap.height,
+        format: swap.format,
+        color_space: swap.color_space,
+    };
+    let d = world.devices.get_mut(&dev)?;
+    if !copies_on(d, family) {
+        return None;
+    }
     let need_luid = {
-        let mut w = crate::sys::lock(&STATE.world);
-        let (dev, family) = *w.queues.get(&queue)?;
-        // SAFETY: `info.swap_count > 0` and `info.swaps` / `info.indices` are checked non-null.
-        let swap_id = unsafe { *info.swaps };
-        let world = &mut *w;
-        let swap = world.swaps.get(&swap_id)?;
-        if !swap.capturable {
-            return None;
-        }
-        let target = super::SwapchainTarget {
-            swap: swap_id,
-            w: swap.width,
-            h: swap.height,
-            format: swap.format,
-            color_space: swap.color_space,
-        };
-        let d = world.devices.get_mut(&dev)?;
-        if !copies_on(d, family) {
-            return None;
-        }
         let c = d.capture.as_ref()?;
         if !c.can_import {
             return None;
         }
         c.needs_private(&target)
     };
-    let mut created_private = match need_luid {
-        Some(luid) => {
-            let (d, ctx) = super::private_device(luid)?;
-            // SAFETY: `private_device` transfers newly created owned COM pointers.
-            Some(unsafe {
-                (
-                    peerparty_base::com::ComPtr::from_raw(d)?,
-                    peerparty_base::com::ComPtr::from_raw(ctx)?,
-                )
-            })
-        }
-        None => None,
+    let mut created_private = None;
+    let Some(luid) = need_luid else {
+        let out = capture_locked_with(
+            queue,
+            info,
+            wait,
+            &mut created_private,
+            CaptureTarget {
+                dev,
+                family,
+                swap_id,
+                index,
+                swap,
+                d,
+            },
+        );
+        drop(w);
+        drop(created_private);
+        return out;
     };
+    drop(w);
+    let (pd, pctx) = super::private_device(luid)?;
+    // SAFETY: `private_device` transfers newly created owned COM pointers.
+    created_private = Some(unsafe {
+        (
+            peerparty_base::com::ComPtr::from_raw(pd)?,
+            peerparty_base::com::ComPtr::from_raw(pctx)?,
+        )
+    });
     let out = capture_locked(queue, info, wait, &mut created_private);
     drop(created_private);
     out
 }
 
+struct CaptureTarget<'a> {
+    dev: usize,
+    family: u32,
+    swap_id: u64,
+    index: usize,
+    swap: &'a mut super::super::Swap,
+    d: &'a mut super::super::Dev,
+}
+
+type PrivateDevicePair = Option<(
+    peerparty_base::com::ComPtr<peerparty_base::com::d3d11::ID3D11Device>,
+    peerparty_base::com::ComPtr<peerparty_base::com::d3d11::ID3D11DeviceContext>,
+)>;
+
 fn capture_locked(
     queue: usize,
     info: &PresentInfo,
     wait: Option<u64>,
-    created_private: &mut Option<(
-        peerparty_base::com::ComPtr<peerparty_base::com::d3d11::ID3D11Device>,
-        peerparty_base::com::ComPtr<peerparty_base::com::d3d11::ID3D11DeviceContext>,
-    )>,
+    created_private: &mut PrivateDevicePair,
 ) -> Option<u64> {
     let mut w = crate::sys::lock(&STATE.world);
     let (dev, family) = *w.queues.get(&queue)?;
@@ -353,6 +383,37 @@ fn capture_locked(
     if !copies_on(d, family) {
         return None;
     }
+    capture_locked_with(
+        queue,
+        info,
+        wait,
+        created_private,
+        CaptureTarget {
+            dev,
+            family,
+            swap_id,
+            index,
+            swap,
+            d,
+        },
+    )
+}
+
+fn capture_locked_with(
+    queue: usize,
+    info: &PresentInfo,
+    wait: Option<u64>,
+    created_private: &mut PrivateDevicePair,
+    target: CaptureTarget<'_>,
+) -> Option<u64> {
+    let CaptureTarget {
+        dev,
+        family,
+        swap_id,
+        index,
+        swap,
+        d,
+    } = target;
     if d.funcs.is_none() {
         d.funcs = super::super::funcs(dev);
     }

@@ -90,7 +90,14 @@ impl HeardMap {
         }
     }
 
+    #[cfg(test)]
     fn snapshot(&mut self, now: Instant) -> Vec<(PeerId, IpAddr, u16)> {
+        let mut out = Vec::with_capacity(self.entries.len());
+        self.snapshot_into(now, &mut out);
+        out
+    }
+
+    fn snapshot_into(&mut self, now: Instant, out: &mut Vec<(PeerId, IpAddr, u16)>) {
         if self.next_expire.is_some_and(|t| now >= t) {
             let mut next: Option<Instant> = None;
             self.entries.retain(|_, (_, _, at)| {
@@ -104,10 +111,12 @@ impl HeardMap {
             });
             self.next_expire = next;
         }
-        self.entries
-            .iter()
-            .map(|(id, (ip, port, _))| (*id, *ip, *port))
-            .collect()
+        out.clear();
+        out.extend(
+            self.entries
+                .iter()
+                .map(|(id, (ip, port, _))| (*id, *ip, *port)),
+        );
     }
 }
 
@@ -171,9 +180,10 @@ impl Upgrades {
         if t.len() >= 1024 && !t.contains_key(&id) {
             return;
         }
-        let e = t.entry(id).or_insert((0, Instant::now()));
+        let now = Instant::now();
+        let e = t.entry(id).or_insert((0, now));
         e.0 = e.0.saturating_add(1);
-        e.1 = Instant::now();
+        e.1 = now;
     }
 }
 
@@ -278,15 +288,14 @@ impl Mesh {
             let Some((kind, peer, body)) = parse_datagram(d) else {
                 continue;
             };
-            let conn = match &last_conn {
-                Some((p, c)) if *p == peer => c.clone(),
-                _ => {
-                    let Some(c) = self.sink.conn(peer) else {
-                        continue;
-                    };
-                    last_conn = Some((peer, c.clone()));
-                    c
-                }
+            if !matches!(&last_conn, Some((p, _)) if *p == peer) {
+                let Some(c) = self.sink.conn(peer) else {
+                    continue;
+                };
+                last_conn = Some((peer, c));
+            }
+            let Some((_, conn)) = &last_conn else {
+                continue;
             };
             if conn.addr != mesh_addr {
                 continue;
@@ -299,7 +308,7 @@ impl Mesh {
                     from: None,
                     elsewhere: false,
                 },
-                &conn,
+                conn,
                 &self.data,
                 &self.sink,
                 &mut out,
@@ -498,6 +507,7 @@ fn spawn_beacon_thread(
             let mut subnets: Vec<Ipv4Addr> = Vec::new();
             let mut subnets_at: Option<Instant> = None;
             let mut shared: Vec<(PeerId, IpAddr, u16)> = Vec::new();
+            let mut now_heard: Vec<(PeerId, IpAddr, u16)> = Vec::new();
             while !stop.load(Ordering::Relaxed) {
                 // LAN discovery can be turned on and off while we run.
                 let lan = cfg.lan();
@@ -555,11 +565,11 @@ fn spawn_beacon_thread(
                     // A beacon sent to this PC's address (an extra target) reaches
                     // only one of the copies sharing the discovery port: each copy
                     // says on the board what it heard, and the others dial that too.
-                    let mut now_heard = heard.lock().snapshot(Instant::now());
+                    heard.lock().snapshot_into(Instant::now(), &mut now_heard);
                     now_heard.sort();
                     if now_heard != shared {
                         board.share_heard(&now_heard);
-                        shared = now_heard;
+                        std::mem::swap(&mut shared, &mut now_heard);
                     }
                     for (id, ip, tcp) in board.heard_by(&others) {
                         if id != cfg.me
