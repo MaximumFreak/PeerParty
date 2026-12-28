@@ -455,12 +455,13 @@ impl Stream {
         // Fast retransmit: a hole the peer has seen three later segments past, sent more
         // than a round trip and a quarter ago (the quarter allows for reordering, as
         // RACK does). Offset 0 is `next` itself; offset i + 1 is bit i of the bitmap.
-        if sack != 0 && !self.tx_ring.is_empty() {
+        if sack.count_ones() >= 3 && !self.tx_ring.is_empty() {
             let srtt = self.srtt.unwrap_or(INITIAL_RTO);
             let srtt = srtt + srtt / 4;
             let mut lost = false;
             let mut above = 0;
-            for off in (0..=64u32).rev() {
+            let highest = 64 - sack.leading_zeros();
+            for off in (0..=highest).rev() {
                 if off > 0 && sack & (1u64 << (off - 1)) != 0 {
                     above += 1;
                     continue;
