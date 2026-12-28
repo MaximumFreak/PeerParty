@@ -240,58 +240,22 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
 
     match rpc_type {
         "PlayerDataRpc.DoOperationV1Request" => {
-            let (next, prev_ver) = {
-                let mut next = st.clone();
-                apply_operation(&mut next, payload);
-                (next, st.version)
-            };
-            if next.version == prev_ver {
-                let sum = summary_json(&st);
-                let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
-                return (200, rpc_response(request_id, &resp_type, body));
-            }
             drop(st);
-            let persist_res = {
-                let mut last_ver = lock_ordered(
-                    persist_lock(),
-                    LockLevel::SdkState,
-                    "pragma.storage.persist",
-                );
-                if next.version > *last_ver {
-                    let res = persist(&next);
-                    if res.is_ok() {
-                        *last_ver = next.version;
+            let mut sum = None;
+            for _ in 0..8 {
+                let (base_ver, next) = {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
+                    ensure_loaded(&mut st);
+                    let mut next = st.clone();
+                    apply_operation(&mut next, payload);
+                    if next.version == st.version {
+                        sum = Some(summary_json(&st));
+                        break;
                     }
-                    res
-                } else {
-                    Ok(())
-                }
-            };
-            if let Err(e) = persist_res {
-                crate::log!("pragma storage: persist failed: {e}");
-                return (
-                    500,
-                    rpc_response(
-                        request_id,
-                        &resp_type,
-                        Json::obj(vec![("error", Json::str("storage write failed"))]),
-                    ),
-                );
-            }
-            let merged_opt = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
-                if st.version == prev_ver {
-                    *st = next;
-                    None
-                } else {
-                    let mut merged = st.clone();
-                    apply_operation(&mut merged, payload);
-                    Some((st.version, merged))
-                }
-            };
-            let sum = if let Some((base_ver, merged)) = merged_opt {
-                if let Err(e) = persist_merged_state(&merged, persist) {
-                    crate::log!("pragma storage: persist merged state failed: {e}");
+                    (st.version, next)
+                };
+                if let Err(e) = persist_merged_state(&next, persist) {
+                    crate::log!("pragma storage: persist failed: {e}");
                     return (
                         500,
                         rpc_response(
@@ -303,12 +267,20 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
                 }
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
                 if st.version == base_ver {
-                    *st = merged;
+                    *st = next;
+                    sum = Some(summary_json(&st));
+                    break;
                 }
-                summary_json(&st)
-            } else {
-                let st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
-                summary_json(&st)
+            }
+            let Some(sum) = sum else {
+                return (
+                    500,
+                    rpc_response(
+                        request_id,
+                        &resp_type,
+                        Json::obj(vec![("error", Json::str("storage write conflict"))]),
+                    ),
+                );
             };
             let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
             (200, rpc_response(request_id, &resp_type, body))
