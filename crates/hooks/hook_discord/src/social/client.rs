@@ -283,7 +283,7 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
             let mut st = lock_social(state, "discord.social.pump");
             let app_id = (st.application_id != 0).then_some(st.application_id);
             let me_id = my_social_user_id();
-            let me_user = st.current_user();
+            let mut me_user = None;
             for pkt in pkts {
                 let Some((chan_or_lobby, msg_id, ts, content, metadata)) =
                     decode_wire_message(&pkt.data)
@@ -330,7 +330,7 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
                     recipient: if is_lobby {
                         None
                     } else {
-                        Some(me_user.clone())
+                        Some(me_user.get_or_insert_with(|| st.current_user()).clone())
                     },
                     lobby,
                 };
@@ -758,7 +758,7 @@ fn handle_invite(
         return;
     }
     let secret = if !connect.is_empty() {
-        connect.clone()
+        connect
     } else if let Some(l) = &lobby
         && l.namespace == NS
     {

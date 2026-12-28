@@ -170,8 +170,15 @@ vmethod! {
         if !key.is_empty() {
             const MAX_SERVER_RULES: usize = 256;
             with_server(|s| {
-                if s.rules.len() < MAX_SERVER_RULES || s.rules.contains_key(&key) {
-                    s.rules.insert(key, value);
+                let len = s.rules.len();
+                match s.rules.entry(key) {
+                    std::collections::btree_map::Entry::Occupied(mut e) => {
+                        e.insert(value);
+                    }
+                    std::collections::btree_map::Entry::Vacant(e) if len < MAX_SERVER_RULES => {
+                        e.insert(value);
+                    }
+                    std::collections::btree_map::Entry::Vacant(_) => {}
                 }
             });
         }
@@ -313,7 +320,7 @@ vmethod! {
         }
         .unwrap_or(&[]);
         let is_known = |peer: PeerId| {
-            lan().is_some_and(|l| peer == l.me() || l.peers().iter().any(|(p, _)| *p == peer))
+            lan().is_some_and(|l| peer == l.me() || l.find_peer_with_name(|p| p == peer).is_some())
                 || crate::net::vlan::vlan_ip_for_peer(peer).is_some()
         };
         let Ok(user) = resolve_connect_user(blob, is_known, || player_at(ip)) else {
@@ -535,7 +542,6 @@ pub(super) fn started(ip: u32, game_port: u16, query_port: u16, version: &str) {
     // Discard any undelivered callbacks left over from a previous server instance so a
     // restarted server doesn't receive stale disconnect/connect events.
     crate::steam::clear_server_callbacks();
-    let version = version.to_string();
     let mut changed = false;
     with_server(|s| {
         if s.ip != ip
@@ -546,7 +552,7 @@ pub(super) fn started(ip: u32, game_port: u16, query_port: u16, version: &str) {
             s.ip = ip;
             s.game_port = game_port;
             s.query_port = query_port;
-            s.version = version.clone();
+            s.version = version.to_string();
             changed = true;
         }
     });
