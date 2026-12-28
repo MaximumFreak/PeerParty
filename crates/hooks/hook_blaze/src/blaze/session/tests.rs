@@ -322,3 +322,47 @@ fn buf_read_write_handles_one_byte_chunks_and_would_block_between_frames() {
     assert!(matches!(got2, Ok(Some(ref f)) if f == &f2));
     assert!(matches!(eof, Ok(None)));
 }
+
+#[test]
+fn apply_host_promotion_updates_host_uid_and_net_info() {
+    let gid = 777_777i64;
+    let initial_net = state::NetInfo {
+        ext_ip: 0x0A00_0001,
+        ext_port: 3659,
+        int_ip: 0x0A00_0001,
+        int_port: 3659,
+    };
+    let promoted_net = state::NetInfo {
+        ext_ip: 0x0A00_0002,
+        ext_port: 4000,
+        int_ip: 0x0A00_0002,
+        int_port: 4000,
+    };
+    {
+        let mut games = hub().games.lock();
+        games.insert(
+            gid,
+            state::LocalGame {
+                gid,
+                lobby_id: format!("blaze-{gid}"),
+                name: "promo-test".to_string(),
+                state: state::GAME_STATE_PRE_GAME,
+                settings: 0,
+                max_players: 4,
+                attrs: std::collections::BTreeMap::new(),
+                host_uid: 100,
+                host_net: initial_net,
+            },
+        );
+    }
+
+    assert!(apply_host_promotion(gid, 200, promoted_net.clone()));
+    assert!(!apply_host_promotion(777_778, 200, promoted_net.clone()));
+
+    let updated = hub().games.lock().remove(&gid).expect("game present");
+    assert_eq!(updated.host_uid, 200);
+    assert_eq!(updated.host_net.ext_ip, promoted_net.ext_ip);
+    assert_eq!(updated.host_net.ext_port, promoted_net.ext_port);
+    assert_eq!(updated.host_net.int_ip, promoted_net.int_ip);
+    assert_eq!(updated.host_net.int_port, promoted_net.int_port);
+}
