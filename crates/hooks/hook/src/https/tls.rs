@@ -204,8 +204,7 @@ impl CertCache {
             return Arc::clone(existing);
         }
         if self.by_host.len() >= MAX_DYNAMIC_CERTS
-            && let Some(first_key) = self.by_host.keys().next().cloned()
-            && let Some(evicted) = self.by_host.remove(&first_key)
+            && let Some((_, evicted)) = self.by_host.pop_first()
         {
             self.push_previous(evicted);
         }
@@ -384,8 +383,7 @@ pub(super) fn cert_for_host(host: &str) -> Option<Arc<Cert>> {
     if let Some(c) = crate::sys::lock(&STATE.cert).get_host(&norm) {
         return Some(c);
     }
-    let names = vec![norm.clone()];
-    let minted = match make_leaf_cert(ca, &norm, &names) {
+    let minted = match make_leaf_cert(ca, &norm, std::slice::from_ref(&norm)) {
         Ok(c) => Arc::new(c),
         Err(e) => {
             log!("https tls dynamic cert for {norm} failed: {e}");
