@@ -154,6 +154,8 @@ _ACTIONLINT_CACHE_KEY_RE = re.compile(
     r"^\s*key:\s*tool-actionlint-([0-9]+\.[0-9]+\.[0-9]+[^-\s\"']*)(?:-|\s|$)"
 )
 _ACTIONLINT_SHA_RE = re.compile(r'^\s*sha\s*=\s*"([0-9a-fA-F]{64})"')
+_MYPY_PIP_RE = re.compile(r"\bmypy==([0-9]+\.[0-9]+\.[0-9]+[^\s\"']*)")
+_CI_IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 
 
 def _check_tool_versions_toml(
@@ -260,6 +262,8 @@ def _check_tool_versions_toml(
             cm = _ACTIONLINT_CACHE_KEY_RE.match(line)
             if cm:
                 _record_ver("actionlint", rel, ln, cm.group(1))
+            for m in _MYPY_PIP_RE.finditer(line):
+                _record_ver("mypy", rel, ln, m.group(1))
             if al_hit:
                 in_actionlint_step = True
             elif in_actionlint_step:
@@ -316,20 +320,26 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
         for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
             for m in CI_IMAGE_TAG_RE.finditer(line):
                 tag = m.group(1)
+                digest = m.group(2)
                 if tag == "latest" or "${{" in tag:
                     continue
                 if tag != channel:
                     errors.append(
                         f"{rel}:{ln} pins peerparty-ci-linux:{tag}, expected {channel} (from rust-toolchain.toml)"
                     )
+                if digest is not None and not _CI_IMAGE_DIGEST_RE.match(digest):
+                    errors.append(
+                        f"{rel}:{ln} pins peerparty-ci-linux:{tag} with invalid digest @{digest} "
+                        "(expected @sha256:<64 hex chars>)"
+                    )
 
     dockerfile = root / ".github" / "ci" / "Dockerfile.linux"
     df_text = dockerfile.read_text(encoding="utf-8") if dockerfile.is_file() else ""
     if df_text:
         for ln, line in enumerate(df_text.splitlines(), 1):
-            m = re.match(r"^\s*ARG\s+RUST_CHANNEL\s*=\s*([^\s#]+)", line)
-            if m:
-                ver = m.group(1).strip("\"'")
+            df_m = re.match(r"^\s*ARG\s+RUST_CHANNEL\s*=\s*([^\s#]+)", line)
+            if df_m:
+                ver = df_m.group(1).strip("\"'")
                 if ver != channel:
                     errors.append(
                         f".github/ci/Dockerfile.linux:{ln} sets ARG RUST_CHANNEL={ver}, "
@@ -359,9 +369,9 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     nextest_expected: str | None = None
     if df_text:
         for ln, line in enumerate(df_text.splitlines(), 1):
-            m = _NEXTEST_DOCKERFILE_RE.search(line)
-            if m:
-                ver = m.group(1)
+            nx_m = _NEXTEST_DOCKERFILE_RE.search(line)
+            if nx_m:
+                ver = nx_m.group(1)
                 nextest_hits.append((".github/ci/Dockerfile.linux", ln, ver))
                 if nextest_expected is None:
                     nextest_expected = ver
@@ -652,15 +662,15 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         variants = re.findall(r"(?m)^\s*([A-Z][A-Za-z0-9_]*)\s*,", enum_body)
         all_variants = re.findall(r"DetectedSdk::([A-Z][A-Za-z0-9_]*)", all_body)
         if set(variants) != set(all_variants):
-            missing = sorted(set(variants) - set(all_variants))
-            extra = sorted(set(all_variants) - set(variants))
-            if missing:
+            missing_vars = sorted(set(variants) - set(all_variants))
+            extra_vars = sorted(set(all_variants) - set(variants))
+            if missing_vars:
                 errors.append(
-                    f"protocol/src/detect.rs: DetectedSdk::ALL missing {', '.join(missing)}"
+                    f"protocol/src/detect.rs: DetectedSdk::ALL missing {', '.join(missing_vars)}"
                 )
-            if extra:
+            if extra_vars:
                 errors.append(
-                    f"protocol/src/detect.rs: DetectedSdk::ALL has unknown {', '.join(extra)}"
+                    f"protocol/src/detect.rs: DetectedSdk::ALL has unknown {', '.join(extra_vars)}"
                 )
         layer_block = _extract_rust_block(detect_text[layer_fn_m.start() :], "{") or ""
         for var, lid in re.findall(

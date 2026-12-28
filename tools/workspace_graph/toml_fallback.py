@@ -15,7 +15,7 @@ import re
 try:
     import tomllib  # type: ignore[import-not-found]
 except ModuleNotFoundError:  # Python 3.10 (e.g. Ubuntu 22.04)
-    tomllib = None
+    tomllib = None  # type: ignore[assignment]
 
 
 def _strip_toml_comment(line: str) -> str:

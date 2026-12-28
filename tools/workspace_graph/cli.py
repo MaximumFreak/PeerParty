@@ -302,10 +302,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"VK layer closure ({len(graph.vk_layer_closure)}): {', '.join(graph.vk_layer_closure)}"
             )
             print(
-                f"Linux-testable pkgs ({len(info['linux_test_pkgs'])}): {' '.join(info['linux_test_pkgs'])}"
+                f"Linux-testable pkgs ({len(graph.pkgs_for(graph.linux_test_members))}): "
+                f"{' '.join(graph.pkgs_for(graph.linux_test_members))}"
             )
             print(
-                f"Windows-testable pkgs ({len(info['windows_test_pkgs'])}): {' '.join(info['windows_test_pkgs'])}"
+                f"Windows-testable pkgs ({len(graph.pkgs_for(graph.windows_test_members))}): "
+                f"{' '.join(graph.pkgs_for(graph.windows_test_members))}"
             )
             print(f"Hook hash ({len(files)} files): {digest}")
         return 0
@@ -334,16 +336,27 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(plan, indent=2))
             return 0
 
+        def _pkgs(val: object) -> list[str]:
+            return [str(x) for x in val] if isinstance(val, list) else []
+
+        core_pkgs = _pkgs(plan["core_pkgs"])
+        hook_pkgs = _pkgs(plan["hook_pkgs"])
+        hook_x86_pkgs = _pkgs(plan["hook_x86_pkgs"])
+        app_pkgs = _pkgs(plan["app_pkgs"])
+        linux_app_pkgs = _pkgs(plan["linux_app_pkgs"])
+        linux_hook_pkgs = _pkgs(plan["linux_hook_pkgs"])
+        linux_pkgs = _pkgs(plan["linux_pkgs"])
+
         if args.github_output:
             write_github_outputs(
                 {
-                    "core_pkgs": " ".join(plan["core_pkgs"]),
-                    "hook_pkgs": " ".join(plan["hook_pkgs"]),
-                    "hook_x86_pkgs": " ".join(plan["hook_x86_pkgs"]),
-                    "app_pkgs": " ".join(plan["app_pkgs"]),
-                    "linux_app_pkgs": " ".join(plan["linux_app_pkgs"]),
-                    "linux_hook_pkgs": " ".join(plan["linux_hook_pkgs"]),
-                    "linux_pkgs": " ".join(plan["linux_pkgs"]),
+                    "core_pkgs": " ".join(core_pkgs),
+                    "hook_pkgs": " ".join(hook_pkgs),
+                    "hook_x86_pkgs": " ".join(hook_x86_pkgs),
+                    "app_pkgs": " ".join(app_pkgs),
+                    "linux_app_pkgs": " ".join(linux_app_pkgs),
+                    "linux_hook_pkgs": " ".join(linux_hook_pkgs),
+                    "linux_pkgs": " ".join(linux_pkgs),
                     "hook_hash": str(plan["hook_hash"]),
                     "test_core": "true" if plan["test_core"] else "false",
                     "test_hook": "true" if plan["test_hook"] else "false",
@@ -361,13 +374,13 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"Changed files ({len(changed_files or [])}): {(changed_files or [])[:20]}")
         print(f"Changed members: {plan['changed_members']}, run_all={plan['run_all']}")
-        print(f"core_pkgs ({len(plan['core_pkgs'])}): {plan['core_pkgs']}")
-        print(f"hook_pkgs ({len(plan['hook_pkgs'])}): {plan['hook_pkgs']}")
-        print(f"hook_x86_pkgs ({len(plan['hook_x86_pkgs'])}): {plan['hook_x86_pkgs']}")
-        print(f"app_pkgs ({len(plan['app_pkgs'])}): {plan['app_pkgs']}")
-        print(f"linux_app_pkgs ({len(plan['linux_app_pkgs'])}): {plan['linux_app_pkgs']}")
-        print(f"linux_hook_pkgs ({len(plan['linux_hook_pkgs'])}): {plan['linux_hook_pkgs']}")
-        print(f"linux_pkgs ({len(plan['linux_pkgs'])}): {plan['linux_pkgs']}")
+        print(f"core_pkgs ({len(core_pkgs)}): {core_pkgs}")
+        print(f"hook_pkgs ({len(hook_pkgs)}): {hook_pkgs}")
+        print(f"hook_x86_pkgs ({len(hook_x86_pkgs)}): {hook_x86_pkgs}")
+        print(f"app_pkgs ({len(app_pkgs)}): {app_pkgs}")
+        print(f"linux_app_pkgs ({len(linux_app_pkgs)}): {linux_app_pkgs}")
+        print(f"linux_hook_pkgs ({len(linux_hook_pkgs)}): {linux_hook_pkgs}")
+        print(f"linux_pkgs ({len(linux_pkgs)}): {linux_pkgs}")
         print(
             f"Flags: test_core={plan['test_core']} test_hook={plan['test_hook']} "
             f"test_app={plan['test_app']} linux_ci={plan['linux_ci']} "
@@ -383,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "sanitizer-plan":
         event, labels = _resolve_event_and_labels(args)
         if args.files is not None:
-            changed_files: list[str] | None = list(args.files)
+            changed_files = list(args.files)
         elif "CHANGED" not in os.environ:
             changed_files = None
         else:
@@ -399,11 +412,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             print(json.dumps(plan, indent=2))
             return 0
+        raw_san_core = plan["sanitizer_core_pkgs"]
+        san_core_pkgs = [str(x) for x in raw_san_core] if isinstance(raw_san_core, list) else []
         if args.github_output:
             write_github_outputs(
                 {
                     "sanitizers": "true" if plan["sanitizers"] else "false",
-                    "sanitizer_core_pkgs": " ".join(plan["sanitizer_core_pkgs"]),
+                    "sanitizer_core_pkgs": " ".join(san_core_pkgs),
                     "sanitizer_hook_rt": "true" if plan["sanitizer_hook_rt"] else "false",
                     "coverage": "true" if plan["coverage"] else "false",
                 }

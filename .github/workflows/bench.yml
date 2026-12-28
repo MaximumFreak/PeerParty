@@ -89,7 +89,7 @@ jobs:
           BENCH_ARGS=(
             --warm-up-time 2
             --measurement-time 2
-            --sample-size 25
+            --sample-size 40
             --save-baseline main
           )
           cargo bench --locked -p peerparty_base --bench traced_mutex -- "${BENCH_ARGS[@]}"
@@ -101,6 +101,7 @@ jobs:
       - name: Summarize Criterion benchmark results and check regressions
         if: always()
         env:
+          WARNING_THRESHOLD_PCT: "15.0"
           REGRESSION_THRESHOLD_PCT: "30.0"
         run: |
           python3 - << 'EOF'
@@ -108,6 +109,7 @@ jobs:
 
           root = pathlib.Path("target/criterion")
           snap = pathlib.Path("/tmp/criterion-prev")
+          warn_threshold = float(os.environ.get("WARNING_THRESHOLD_PCT", "15.0"))
           threshold = float(os.environ.get("REGRESSION_THRESHOLD_PCT", "30.0"))
           def fmt_ns(ns: float) -> str:
               if ns >= 1_000_000_000:
@@ -119,6 +121,7 @@ jobs:
               return f"{ns:.1f} ns"
 
           rows = []
+          warnings = []
           regressions = []
           if root.is_dir():
               for est_path in sorted(root.rglob("main/estimates.json")):
@@ -141,6 +144,9 @@ jobs:
                           if pct > threshold:
                               delta = f"{pct:+.1f}% (REGRESSION)"
                               regressions.append((bench_name, pct, prev_mean, mean))
+                          elif pct > warn_threshold:
+                              delta = f"{pct:+.1f}% (WARNING)"
+                              warnings.append((bench_name, pct, prev_mean, mean))
                           else:
                               delta = f"{pct:+.1f}%"
                   rows.append((
@@ -154,7 +160,7 @@ jobs:
           lines = [
               "## Criterion Benchmark Baseline (`main`)",
               "",
-              f"_Settings: `--warm-up-time 2 --measurement-time 2 --sample-size 25 --save-baseline main` (regression threshold: `>{threshold:.0f}%`)_",
+              f"_Settings: `--warm-up-time 2 --measurement-time 2 --sample-size 40 --save-baseline main` (warning: `>{warn_threshold:.1f}%`, failure: `>{threshold:.1f}%`)_",
               "",
           ]
           if rows:
@@ -171,11 +177,17 @@ jobs:
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
                   fh.write(output)
+          for name, pct, prev_mean, cur_mean in warnings:
+              print(
+                  f"::warning::Benchmark slowdown on {name}: {pct:+.1f}% "
+                  f"({fmt_ns(prev_mean)} -> {fmt_ns(cur_mean)}, warning +{warn_threshold:.1f}%, limit +{threshold:.1f}%)",
+                  file=sys.stderr,
+              )
           if regressions:
               for name, pct, prev_mean, cur_mean in regressions:
                   print(
                       f"::error::Benchmark regression on {name}: {pct:+.1f}% "
-                      f"({fmt_ns(prev_mean)} -> {fmt_ns(cur_mean)}, limit +{threshold:.0f}%)",
+                      f"({fmt_ns(prev_mean)} -> {fmt_ns(cur_mean)}, limit +{threshold:.1f}%)",
                       file=sys.stderr,
                   )
               sys.exit(1)

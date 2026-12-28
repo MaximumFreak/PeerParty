@@ -249,14 +249,12 @@ def _check_ratchet_baseline(
         if count > max_allowed:
             if key not in baseline:
                 errors.append(f"{key}: {count} {value_label} (not in {baseline_rel})")
-            elif (
-                isinstance(baseline[key], int)
-                and not isinstance(baseline[key], bool)
-                and count > baseline[key]
-            ):
-                errors.append(
-                    f"{key}: {count} {value_label} grew past baseline ceiling {baseline[key]}"
-                )
+            else:
+                ceiling = baseline[key]
+                if isinstance(ceiling, int) and not isinstance(ceiling, bool) and count > ceiling:
+                    errors.append(
+                        f"{key}: {count} {value_label} grew past baseline ceiling {ceiling}"
+                    )
 
     for key, limit in sorted(baseline.items()):
         if key not in actual:
@@ -300,8 +298,8 @@ def iter_fn_scopes(
     `(fn_name, start_line, end_line, [(line_no, code_or_masked), ...])`.
     """
     depth = 0
-    pending: list[object] | None = None  # [name, start_line, paren_depth]
-    active: list[list[object]] = []  # [name, start_line, outer_depth, lines_list]
+    pending: tuple[str, int, int] | None = None  # (name, start_line, paren_depth)
+    active: list[tuple[str, int, int, list[tuple[int, str]]]] = []
     scopes: list[tuple[str, int, int, list[tuple[int, str]]]] = []
     module_lines: list[tuple[int, str]] = []
 
@@ -310,19 +308,19 @@ def iter_fn_scopes(
         if pending is None:
             m = FN_START_RE.match(code)
             if m:
-                pending = [m.group(1), line_no, 0]
-        target_lines: list[tuple[int, str]] = active[-1][3] if active else module_lines  # type: ignore[assignment]
+                pending = (m.group(1), line_no, 0)
+        target_lines: list[tuple[int, str]] = active[-1][3] if active else module_lines
         opened_fn_lines: list[tuple[int, str]] | None = None
         for ch in delims:
             if pending is not None:
-                pdepth = int(pending[2])  # type: ignore[arg-type]
+                pname, pstart, pdepth = pending
                 if ch in "([":
-                    pending[2] = pdepth + 1
+                    pending = (pname, pstart, pdepth + 1)
                 elif ch in ")]":
-                    pending[2] = max(0, pdepth - 1)
+                    pending = (pname, pstart, max(0, pdepth - 1))
                 elif pdepth == 0 and ch == "{":
                     fn_lines_new: list[tuple[int, str]] = []
-                    active.append([pending[0], pending[1], depth, fn_lines_new])
+                    active.append((pname, pstart, depth, fn_lines_new))
                     if opened_fn_lines is None:
                         opened_fn_lines = fn_lines_new
                     pending = None
@@ -335,11 +333,9 @@ def iter_fn_scopes(
                 depth += 1
             elif ch == "}":
                 depth -= 1
-                while active and depth <= int(active[-1][2]):  # type: ignore[arg-type]
+                while active and depth <= active[-1][2]:
                     name, start_line, _, fn_lines = active.pop()
-                    scopes.append(
-                        (str(name), int(start_line), line_no, fn_lines)  # type: ignore[arg-type]
-                    )
+                    scopes.append((name, start_line, line_no, fn_lines))
         if opened_fn_lines is not None:
             opened_fn_lines.append((line_no, line_text))
         else:
@@ -347,10 +343,8 @@ def iter_fn_scopes(
 
     while active:
         name, start_line, _, fn_lines = active.pop()
-        end_line = fn_lines[-1][0] if fn_lines else int(start_line)  # type: ignore[arg-type]
-        scopes.append(
-            (str(name), int(start_line), end_line, fn_lines)  # type: ignore[arg-type]
-        )
+        end_line = fn_lines[-1][0] if fn_lines else start_line
+        scopes.append((name, start_line, end_line, fn_lines))
     return scopes, module_lines
 
 

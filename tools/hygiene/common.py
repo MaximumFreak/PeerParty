@@ -159,7 +159,9 @@ UNTRACED_MUTEX_RE = re.compile(
 ENV_LIT_RE = re.compile(r'(?<!\benv!\()(?<!\boption_env!\()"PEERPARTY_[A-Z0-9_]+"')
 RAW_COM_REFCOUNT_RE = re.compile(r"\.(?:AddRef|Release)\s*\(")
 STALE_SCRIPT_PATH_RE = re.compile(r"(?<![A-Za-z0-9_./\\-])launcher[\\/][A-Za-z0-9_.]")
-CI_IMAGE_TAG_RE = re.compile(r'ghcr\.io/maximumfreak/peerparty-ci-linux:([^\s"\']+)')
+CI_IMAGE_TAG_RE = re.compile(
+    r'ghcr\.io/maximumfreak/peerparty-ci-linux:([^\s"\'@]+)(?:@([^\s"\']+))?'
+)
 CROSS_CRATE_REACH_RE = re.compile(
     r'(?:#\[path\s*=\s*"([^"]+)"\]|\binclude_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*\))'
 )
@@ -204,8 +206,8 @@ def _scan_rust_line(
     ):
         opens = line.count("{")
         closes = line.count("}")
-        delims = "".join(ch for ch in line if ch in "()[]{};")
-        return line, opens, closes, delims, 0, None
+        fast_delims = "".join(ch for ch in line if ch in "()[]{};")
+        return line, opens, closes, fast_delims, 0, None
 
     i = 0
     opens = 0
