@@ -23,7 +23,6 @@ class HygieneCiTests(unittest.TestCase):
             wf.mkdir(parents=True)
             digest = "0" * 64
             (wf / "ci.yml").write_text(
-                "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0\n"
                 f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0@sha256:{digest}\n"
                 "image: ghcr.io/maximumfreak/peerparty-ci-linux:latest\n"
                 "image: ghcr.io/maximumfreak/peerparty-ci-linux:${{ steps.rust.outputs.channel }}\n",
@@ -31,7 +30,7 @@ class HygieneCiTests(unittest.TestCase):
             )
             self.assertEqual(hc.check_ci_image_tags(root), [])
 
-    def test_ci_image_tag_validates_optional_sha256_digest(self) -> None:
+    def test_ci_image_tag_requires_sha256_digest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "rust-toolchain.toml").write_text(
@@ -48,13 +47,15 @@ class HygieneCiTests(unittest.TestCase):
 
             (wf / "ci.yml").write_text(
                 f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0@sha256:{digest_ok}\n"
+                "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0\n"
                 "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:bad\n"
                 f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@md5:{digest_ok}\n",
                 encoding="utf-8",
             )
             errs = hc.check_ci_image_tags(root)
-            self.assertEqual(len(errs), 3, errs)
+            self.assertEqual(len(errs), 4, errs)
             self.assertTrue(any("1.100.0" in e and "expected 1.101.0" in e for e in errs), errs)
+            self.assertTrue(any("without a sha256 digest" in e for e in errs), errs)
             self.assertTrue(any("invalid digest @sha256:bad" in e for e in errs), errs)
             self.assertTrue(any("invalid digest @md5:" in e for e in errs), errs)
 
@@ -66,8 +67,9 @@ class HygieneCiTests(unittest.TestCase):
             )
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
+            digest = "0" * 64
             (wf / "ci.yml").write_text(
-                "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0\n",
+                f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0@sha256:{digest}\n",
                 encoding="utf-8",
             )
             errs = hc.check_ci_image_tags(root)
@@ -132,7 +134,7 @@ class HygieneCiTests(unittest.TestCase):
             act_dir = root / ".github" / "actions" / "package-appimage"
             act_dir.mkdir(parents=True)
             (act_dir / "action.yml").write_text(
-                "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0\n"
+                f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:{sha_ok}\n"
                 f"key: appimagetool-1.9.1-{sha_ok}\n"
                 'APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"\n'
                 f'APPIMAGETOOL_SHA256="{sha_ok}"\n',
