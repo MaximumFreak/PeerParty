@@ -24,6 +24,24 @@ from .common import (  # noqa: E402
 DEFAULT_MAX_PY_FILE_LINES = 1000
 
 
+def check_workspace_lints(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Verify every workspace member Cargo.toml inherits `[lints] workspace = true`."""
+    errors: list[str] = []
+    for member in sorted(members):
+        manifest = root / member / "Cargo.toml"
+        if not manifest.is_file():
+            continue
+        try:
+            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            errors.append(f"{member}/Cargo.toml: failed to parse TOML ({exc})")
+            continue
+        lints_tbl = data.get("lints")
+        if not isinstance(lints_tbl, dict) or lints_tbl.get("workspace") is not True:
+            errors.append(f"{member}/Cargo.toml: missing `[lints] workspace = true`")
+    return errors
+
+
 def check_py_file_sizes(
     root: pathlib.Path,
     *,

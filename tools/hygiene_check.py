@@ -59,6 +59,8 @@ from hygiene import (  # noqa: E402, F401
     ROOT_DOC_FILES,
     SENSITIVE_ADDR_VAR_NAMES,
     STALE_SCRIPT_PATH_RE,
+    TEST_ENV_MUTATION_ALLOWLIST,
+    TEST_ENV_MUTATION_RE,
     TEST_MOD_RE,
     TRACED_GROUP_RE,
     UNSAFE_BLOCK_RE,
@@ -93,9 +95,11 @@ from hygiene import (  # noqa: E402, F401
     check_raw_env_literals,
     check_script_paths,
     check_stale_doc_comments,
+    check_test_env_mutations,
     check_unsafe_policy,
     check_unsafe_safety,
     check_untraced_mutexes,
+    check_workspace_lints,
     check_workspace_parity,
     count_undocumented_unsafe,
     file_cache,
@@ -338,6 +342,18 @@ def check_repo(
                 check_raw_env_literals(root, members),
                 'Use peerparty_protocol::env::* constant instead of raw "PEERPARTY_*" literal',
             )
+            record(
+                "test-env-mutation",
+                "std::env::set_var/remove_var in unit tests (avoid process-global mutation)",
+                check_test_env_mutations(root, members),
+                "Avoid std::env::set_var/remove_var in unit tests (pass config/env values explicitly)",
+            )
+            record(
+                "workspace-lints",
+                "Workspace members missing [lints] workspace = true",
+                check_workspace_lints(root, members),
+                "Add `[lints]\nworkspace = true` to the member Cargo.toml",
+            )
 
             record(
                 "ci-image-tag",
@@ -437,8 +453,8 @@ def check_repo(
             )
             record(
                 "own-socket",
-                "Unregistered sockets in hook*/src/ (register with own::tcp/udp)",
-                check_own_socket_registration(root, hook_src_dirs),
+                "Unregistered sockets in hook*/src/ or core/src/ (register with own::tcp/udp)",
+                check_own_socket_registration(root, [*hook_src_dirs, f"{core_member}/src"]),
                 "Register socket with peerparty_base::own::tcp() / own::udp() and hold guard for its lifetime",
             )
             app_src_dirs = sorted(f"{m}/src" for m in members if m.startswith("crates/app/"))

@@ -30,6 +30,8 @@ from .common import (  # noqa: E402
     RAW_COM_REFCOUNT_ALLOWLIST,
     RAW_COM_REFCOUNT_RE,
     RAW_DETOUR_RE,
+    TEST_ENV_MUTATION_ALLOWLIST,
+    TEST_ENV_MUTATION_RE,
     TRACED_GROUP_RE,
     UNSAFE_BLOCK_RE,
     UNSAFE_SAFETY_BASELINE_REL,
@@ -669,4 +671,39 @@ def check_raw_env_literals(
         for i, line, code in iter_prod_lines(f):
             if "PEERPARTY_" in code and ENV_LIT_RE.search(code):
                 hits.append(f"{rel}:{i} {line.strip()}")
+    return hits
+
+
+def check_test_env_mutations(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    allowlist: frozenset[str] = TEST_ENV_MUTATION_ALLOWLIST,
+) -> list[str]:
+    """Flag `std::env::set_var` / `std::env::remove_var` inside unit tests unless allowlisted."""
+    hits: list[str] = []
+    for f, rel in _iter_member_rs_files(root, members):
+        if rel in allowlist:
+            continue
+        raw_text = read_cached_text(f)
+        if "set_var" not in raw_text and "remove_var" not in raw_text:
+            continue
+        lines = read_cached_lines(f)
+        if is_test_file(f, rel):
+            prod_line_nos: set[int] = set()
+        else:
+            prod_line_nos = {line_no for line_no, _, _ in iter_prod_lines(f)}
+        block_depth = 0
+        raw_hashes: int | None = None
+        for line_no, line in enumerate(lines, 1):
+            code, _, _, _, block_depth, raw_hashes = _scan_rust_line(line, block_depth, raw_hashes)
+            if line_no in prod_line_nos:
+                continue
+            if "set_var" not in code and "remove_var" not in code:
+                continue
+            if TEST_ENV_MUTATION_RE.search(_mask_rust_literals(code)):
+                hits.append(
+                    f"{rel}:{line_no}: std::env::set_var/remove_var in unit test "
+                    f"(avoid process-global env mutation in parallel tests): {line.strip()}"
+                )
     return hits

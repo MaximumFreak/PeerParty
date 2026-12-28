@@ -31,7 +31,7 @@ ROOT_DOC_FILES = (
     "CHANGELOG.md",
     "THIRD-PARTY-NOTICES.md",
 )
-DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|json|txt|glsl|vert|frag|toml|yml|md)"
+DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|sh|json|txt|glsl|vert|frag|toml|yml|yaml|lock|md)"
 UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
 FN_START_RE = re.compile(
     r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b'
@@ -123,8 +123,28 @@ OWN_SOCKET_ALLOWLIST = frozenset(
         ("crates/hooks/hook_ubisoft/src/ubisoft/mod.rs", "udp"),
         # UGS relay UDP socket explicitly omits own::udp so remote peers can reach it via forwarder.
         ("crates/hooks/hook_ugs/src/ugs/relay.rs", "udp"),
+        # Test port-availability probe in core (sockets close immediately).
+        ("crates/core/core/src/test_ports.rs", "tcp"),
+        ("crates/core/core/src/test_ports.rs", "udp"),
+        # Loopback relay listener registered via inner.register_tunnel instead of own::tcp().
+        ("crates/core/core/src/lan/relay.rs", "tcp"),
+        # Ephemeral IPv6 route/source-IP probe (socket dropped immediately).
+        ("crates/core/core/src/inet/shared.rs", "udp"),
+        # Ephemeral internet path probe sockets (dropped after probe finishes).
+        ("crates/core/core/src/inet/probe.rs", "udp"),
+        # Ephemeral UPnP/NAT-PMP/SSDP router probe sockets.
+        ("crates/core/core/src/inet/portmap.rs", "udp"),
     }
 )
+
+TEST_ENV_MUTATION_ALLOWLIST = frozenset(
+    {
+        # Single unit test that saves and restores COUCH before returning.
+        "crates/app/rt/src/shell_state.rs",
+    }
+)
+
+TEST_ENV_MUTATION_RE = re.compile(r"\b(?:std::)?env::(?:set_var|remove_var)\s*\(")
 
 REDACT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 
