@@ -369,7 +369,9 @@ impl Server {
                         "A game with the specified id already exist.",
                     );
                 }
-                self.reserve(&lk, &name, now);
+                if !self.reserve(&lk, &name, now) {
+                    return fail(self, err::SERVER_FORBIDDEN, "Server room limit reached");
+                }
                 (app.clone(), name)
             }
             op::JOIN_GAME => {
@@ -405,7 +407,9 @@ impl Server {
                     Some((k, _)) if mode == 1 => k.clone(),
                     Some(_) => return fail(self, err::GAME_DOES_NOT_EXIST, "Game does not exist"),
                     None if mode == 1 => {
-                        self.reserve(&lk, &name, now);
+                        if !self.reserve(&lk, &name, now) {
+                            return fail(self, err::SERVER_FORBIDDEN, "Server room limit reached");
+                        }
                         (app.clone(), name)
                     }
                     None => return fail(self, err::GAME_DOES_NOT_EXIST, "Game does not exist"),
@@ -508,7 +512,9 @@ impl Server {
                                 "A game with the specified id already exist.",
                             );
                         }
-                        self.reserve(&lk, &name, now);
+                        if !self.reserve(&lk, &name, now) {
+                            return fail(self, err::SERVER_FORBIDDEN, "Server room limit reached");
+                        }
                         (app.clone(), name)
                     }
                     None => return fail(self, err::NO_RANDOM_MATCH, "No match found"),
@@ -563,15 +569,16 @@ impl Server {
     }
 
     /// A room the master handed out but no game server player has made yet.
-    pub(super) fn reserve(&mut self, lk: &LobbyKey, name: &str, now: i64) {
+    /// Returns `false` if creating the room or lobby would exceed the server cap.
+    pub(super) fn reserve(&mut self, lk: &LobbyKey, name: &str, now: i64) -> bool {
         const MAX_GAMES: usize = 256;
         const MAX_LOBBIES: usize = 256;
         let gk = (lk.0.clone(), name.to_owned());
         if !self.games.contains_key(&gk) && self.games.len() >= MAX_GAMES {
-            return;
+            return false;
         }
         if !self.lobbies.contains_key(lk) && self.lobbies.len() >= MAX_LOBBIES {
-            return;
+            return false;
         }
         self.games.insert(gk, Game::new(lk.clone(), now));
         self.lobbies
@@ -579,6 +586,7 @@ impl Server {
             .or_default()
             .games
             .insert(name.to_owned());
+        true
     }
 
     pub(super) fn queue_list_change(&mut self, lk: &LobbyKey, name: &str, view: Option<Table>) {
