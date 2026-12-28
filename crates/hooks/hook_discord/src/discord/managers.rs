@@ -112,11 +112,13 @@ mod lobby_ops;
 mod network_overlay;
 mod social;
 mod storage_voice;
+mod voice_ach;
 
 pub use lobby::lobby_vtable;
 pub use network_overlay::{network_vtable, overlay_vtable};
 pub use social::{activity_vtable, relationship_vtable};
-pub use storage_voice::{achievement_vtable, storage_vtable, store_vtable, voice_vtable};
+pub use storage_voice::storage_vtable;
+pub use voice_ach::{achievement_vtable, store_vtable, voice_vtable};
 
 // ============================================================================
 // IDiscordCore

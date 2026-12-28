@@ -6,7 +6,7 @@ RallyHere HTTP, session, matchmaking, and config-harvest layer (`peerparty_hook_
 - `crates/hooks/hook_rallyhere/src/lib.rs`: crate root with `#![forbid(unsafe_code)]`, `#![deny(missing_docs)]`, `EosBridge`, public re-exports (`Request`, `RallyHereHost`, `set_host`, `handle`, `is_host`, `redirect`, `wanted`, `harvest`, `session`), and `baas_conformance_test!`.
 - `crates/hooks/hook_rallyhere/src/rallyhere/mod.rs` & `config.rs`: host rules, layer gating (`wanted`, `is_host`, `redirect`), and request routing.
 - `crates/hooks/hook_rallyhere/src/rallyhere/harvest.rs` (`harvest/tests.rs`): config-harvesting helpers.
-- `crates/hooks/hook_rallyhere/src/rallyhere/session/` (`mod.rs`, `events.rs`, `routes.rs`, `tests/`): session namespace, routes, and events.
+- `crates/hooks/hook_rallyhere/src/rallyhere/session/` (`mod.rs`, `events.rs`, `routes.rs`, `routes/join.rs`, `routes/browser.rs`, `tests/`): session namespace, routes, and events.
 - `crates/hooks/hook_rallyhere/src/rallyhere/files.rs`, `instance.rs`, `inventory.rs`, `notify.rs`, `platform.rs`, `services.rs`, `users.rs`, `voip.rs`: REST service handlers.
 
 ## Invariants

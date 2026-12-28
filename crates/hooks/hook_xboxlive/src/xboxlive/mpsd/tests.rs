@@ -1,3 +1,6 @@
+use peerparty_core::Member;
+
+use super::render::{default_constants, default_member_json, default_properties, render_summary};
 use super::*;
 
 #[test]
