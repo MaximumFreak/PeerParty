@@ -510,6 +510,7 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), H
             &mut header_start,
             &mut scan_from,
             &mut chunked_state,
+            false,
         )
         .is_some_and(|(_, _, complete, _)| complete)
         {
@@ -522,6 +523,7 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), H
         &mut header_start,
         &mut scan_from,
         &mut chunked_state,
+        true,
     )
     .ok_or(HttpClientError::NotHttp)?;
     if framed && !complete {
@@ -550,6 +552,7 @@ pub fn parse_response(got: &[u8]) -> Option<(u16, String, bool)> {
         &mut header_start,
         &mut scan_from,
         &mut chunked_state,
+        true,
     )?;
     Some((status, body, complete))
 }
@@ -565,6 +568,7 @@ fn parse_response_framed(got: &[u8], head_request: bool) -> Option<(u16, String,
         &mut header_start,
         &mut scan_from,
         &mut chunked_state,
+        true,
     )
 }
 
@@ -577,6 +581,7 @@ fn parse_response_framed_at(
     header_start: &mut usize,
     scan_from: &mut usize,
     chunked_state: &mut Option<ChunkedState>,
+    decode_body: bool,
 ) -> Option<(u16, String, bool, bool)> {
     if let Some(st) = chunked_state.as_mut() {
         if st.fed_until < got.len() {
@@ -584,12 +589,12 @@ fn parse_response_framed_at(
             st.fed_until = got.len();
             st.complete = st.dechunk.feed(&mut st.pending).ok()?;
         }
-        return Some((
-            st.status,
-            String::from_utf8_lossy(st.dechunk.body()).into(),
-            st.complete,
-            true,
-        ));
+        let body = if decode_body {
+            String::from_utf8_lossy(st.dechunk.body()).into()
+        } else {
+            String::new()
+        };
+        return Some((st.status, body, st.complete, true));
     }
     let (end, head, status) = loop {
         let start = (*scan_from).max(*header_start);
@@ -632,7 +637,11 @@ fn parse_response_framed_at(
         let mut dechunk = Dechunk::new(MAX_ANSWER);
         let mut pending = rest.to_vec();
         let complete = dechunk.feed(&mut pending).ok()?;
-        let body = String::from_utf8_lossy(dechunk.body()).into();
+        let body = if decode_body {
+            String::from_utf8_lossy(dechunk.body()).into()
+        } else {
+            String::new()
+        };
         *chunked_state = Some(ChunkedState {
             status,
             dechunk,
@@ -649,13 +658,22 @@ fn parse_response_framed_at(
         .find(|(k, _)| k.trim().eq_ignore_ascii_case("Content-Length"))
         .and_then(|(_, v)| v.trim().parse::<usize>().ok());
     match content_length {
-        Some(n) => Some((
-            status,
-            String::from_utf8_lossy(&rest[..rest.len().min(n)]).into(),
-            rest.len() >= n,
-            true,
-        )),
-        None => Some((status, String::from_utf8_lossy(rest).into(), false, false)),
+        Some(n) => {
+            let body = if decode_body {
+                String::from_utf8_lossy(&rest[..rest.len().min(n)]).into()
+            } else {
+                String::new()
+            };
+            Some((status, body, rest.len() >= n, true))
+        }
+        None => {
+            let body = if decode_body {
+                String::from_utf8_lossy(rest).into()
+            } else {
+                String::new()
+            };
+            Some((status, body, false, false))
+        }
     }
 }
 
@@ -809,6 +827,7 @@ mod tests {
                 &mut header_start,
                 &mut scan_from,
                 &mut state,
+                true,
             );
             if last.as_ref().is_some_and(|(_, _, done, _)| *done) {
                 break;
@@ -816,6 +835,16 @@ mod tests {
         }
         assert_eq!(last, Some((200, "hello world".into(), true, true)));
         assert_eq!(got.len(), full.len());
+
+        // When decode_body is false during read loop, body stays empty until final decode.
+        let (mut hs, mut sf, mut st) = (0usize, 0usize, None);
+        let partial =
+            parse_response_framed_at(&full[..60], false, &mut hs, &mut sf, &mut st, false);
+        assert_eq!(partial, Some((200, String::new(), false, true)));
+        let done = parse_response_framed_at(full, false, &mut hs, &mut sf, &mut st, false);
+        assert_eq!(done, Some((200, String::new(), true, true)));
+        let final_decoded = parse_response_framed_at(full, false, &mut hs, &mut sf, &mut st, true);
+        assert_eq!(final_decoded, Some((200, "hello world".into(), true, true)));
     }
 
     #[test]
