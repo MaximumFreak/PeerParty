@@ -48,6 +48,20 @@ fn unix_unmute_and_follow_pid_keep_stream_sync_active() {
 }
 
 #[test]
+fn follow_pid_preserves_slot_launch_pid_for_foreign_pid() {
+    let mut m = AudioMixer::new();
+    let host_pid = std::process::id();
+    let foreign_pid = 0x7FFF_FFFB;
+    m.router.state.0.lock().slots.push(SlotState {
+        launch_pid: host_pid,
+        ..SlotState::default()
+    });
+    m.follow_pid(host_pid, foreign_pid);
+    let g = m.router.state.0.lock();
+    assert_eq!(g.slots[0].launch_pid, host_pid);
+}
+
+#[test]
 fn p1_default_pin_drops_when_split_routing_disabled_and_offline_sink_falls_back_to_default() {
     use crate::linux_audio_map::{AudioSink, DisplayAudioRoute};
 
