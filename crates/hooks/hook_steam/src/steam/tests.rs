@@ -6,8 +6,13 @@ use super::utils::{polled, take_polled_result, take_result};
 use super::*;
 use crate::sys::pe::Export;
 
+static COMPLETED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn take_polled_result_handles_inject_miss_and_completed_hit() {
+    let _guard = COMPLETED_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // 1. Direct miss when call is neither in `completed` nor in `inject`.
     let missing = new_call();
     let mut buf = [0u8; 8];
@@ -54,6 +59,9 @@ fn take_polled_result_handles_inject_miss_and_completed_hit() {
 
 #[test]
 fn a_polled_call_is_handed_over_once() {
+    let _guard = COMPLETED_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let call = new_call();
     complete(call, 1234, vec![1, 2, 3, 4]);
     assert!(polled(call));
@@ -306,6 +314,9 @@ fn sdk_state_rejects_callout_under_lock() {
 
 #[test]
 fn completed_call_results_evict_oldest_at_cap() {
+    let _guard = COMPLETED_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let base = 0x5050_FFFF_0000_0000u64;
     for i in 0..(MAX_COMPLETED as u64 + 8) {
         store_completed(base + i, 500, vec![i as u8]);

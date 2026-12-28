@@ -503,6 +503,9 @@ mod tests {
 
     #[test]
     fn qos_lookup_and_user_contexts_and_pbuffer_rw() {
+        let _guard = state::USER_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut qos: *mut core::ffi::c_void = std::ptr::null_mut();
         assert_eq!(
             // SAFETY: `event` is null and `qos` is a valid writable out-pointer.
