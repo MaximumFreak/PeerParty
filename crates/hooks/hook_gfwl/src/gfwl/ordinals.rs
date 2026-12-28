@@ -519,8 +519,11 @@ crate::sys::ffi::ffi_fn! {
             return;
         }
         let oct = ina.to_ne_bytes();
-        let s = format!("{}.{}.{}.{}", oct[0], oct[1], oct[2], oct[3]);
-        let bytes = s.as_bytes();
+        let mut tmp = [0u8; 16];
+        let mut cur = std::io::Cursor::new(&mut tmp[..]);
+        let _ = std::io::Write::write_fmt(&mut cur, format_args!("{}.{}.{}.{}", oct[0], oct[1], oct[2], oct[3]));
+        let written = cur.position() as usize;
+        let bytes = &tmp[..written];
         let n = bytes.len().min((cch as usize).saturating_sub(1));
         // SAFETY: `n < cch`, so writing `n` bytes and a trailing NUL stays within `buf`.
         unsafe {

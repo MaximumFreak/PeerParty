@@ -280,3 +280,18 @@ fn gfwl_export_table_unique_and_consistent() {
         assert_eq!(by_ord, by_name, "mismatch for #{ord} ({name})");
     }
 }
+
+#[test]
+fn xnet_inaddr_to_string_formats_and_truncates() {
+    let fmt = |oct: [u8; 4], cap: usize| {
+        let mut buf = vec![0xAAu8; cap];
+        // SAFETY: `buf` is valid for writes of `cap` bytes.
+        unsafe { xnet_inaddr_to_string(u32::from_ne_bytes(oct), buf.as_mut_ptr(), cap as i32) };
+        let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        String::from_utf8_lossy(&buf[..nul]).into_owned()
+    };
+    assert_eq!(fmt([127, 0, 0, 1], 16), "127.0.0.1");
+    assert_eq!(fmt([255, 255, 255, 255], 16), "255.255.255.255");
+    assert_eq!(fmt([255, 255, 255, 255], 8), "255.255");
+    assert_eq!(fmt([10, 0, 0, 2], 1), "");
+}

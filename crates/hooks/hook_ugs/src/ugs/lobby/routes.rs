@@ -3,20 +3,16 @@ use super::*;
 /// Lobby's QueryFilter: field, op (CONTAINS, EQ, NE, LT, LE, GT, GE), value.
 pub fn passes(view: &Json, filter: &Json) -> bool {
     let field = filter.get("field").as_str().unwrap_or_default();
-    let op = filter
-        .get("op")
-        .as_str()
-        .unwrap_or("EQ")
-        .to_ascii_uppercase();
+    let op = filter.get("op").as_str().unwrap_or("EQ");
     let want = text(filter, "value");
-    let Some(have) = field_value(view, field).filter(|h| !h.is_null()) else {
-        return op == "NE";
+    let Some(have) = field_value_ref(view, field).filter(|h| !h.is_null()) else {
+        return op.eq_ignore_ascii_case("NE");
     };
-    let have_text = match &have {
-        Json::Str(s) => s.clone(),
-        other => other.to_string(),
+    let have_text: std::borrow::Cow<'_, str> = match have {
+        Json::Str(s) => std::borrow::Cow::Borrowed(s.as_str()),
+        other => std::borrow::Cow::Owned(other.to_string()),
     };
-    if op == "CONTAINS" {
+    if op.eq_ignore_ascii_case("CONTAINS") {
         return contains_icase(&have_text, &want);
     }
     use std::cmp::Ordering;
@@ -26,17 +22,18 @@ pub fn passes(view: &Json, filter: &Json) -> bool {
             _ => None,
         }
     } else if matches!(have, Json::Bool(_)) {
-        Some(have_text.cmp(&want.to_ascii_lowercase()))
+        Some(have_text.as_ref().cmp(&want.to_ascii_lowercase()))
     } else {
-        Some(have_text.as_str().cmp(want.as_str()))
+        Some(have_text.as_ref().cmp(want.as_str()))
     };
-    match op.as_str() {
-        "EQ" => ord == Some(Ordering::Equal),
-        "NE" => ord != Some(Ordering::Equal),
-        "LT" => ord == Some(Ordering::Less),
-        "LE" => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
-        "GT" => ord == Some(Ordering::Greater),
-        "GE" => matches!(ord, Some(Ordering::Greater | Ordering::Equal)),
+    let eq = |s: &str| op.eq_ignore_ascii_case(s);
+    match () {
+        _ if eq("EQ") => ord == Some(Ordering::Equal),
+        _ if eq("NE") => ord != Some(Ordering::Equal),
+        _ if eq("LT") => ord == Some(Ordering::Less),
+        _ if eq("LE") => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
+        _ if eq("GT") => ord == Some(Ordering::Greater),
+        _ if eq("GE") => matches!(ord, Some(Ordering::Greater | Ordering::Equal)),
         _ => false,
     }
 }
@@ -979,5 +976,21 @@ mod tests {
         assert!(!contains_icase("Hi", "longer"));
         assert!(contains_icase("Café", "cafÉ"));
         assert!(!contains_icase("Café", "tee"));
+    }
+
+    #[test]
+    fn passes_matches_ops_case_insensitively() {
+        let v = make_view("p1", None, vec![("name", Json::str("Alpha"))]);
+        let f = |k: &str, o: &str, s: &str| {
+            Json::obj(vec![
+                ("field", Json::str(k)),
+                ("op", Json::str(o)),
+                ("value", Json::str(s)),
+            ])
+        };
+        assert!(passes(&v, &f("Name", "eq", "Alpha")));
+        assert!(passes(&v, &f("Name", "contains", "lph")));
+        assert!(passes(&v, &f("Missing", "ne", "x")));
+        assert!(!passes(&v, &f("Missing", "eq", "x")));
     }
 }

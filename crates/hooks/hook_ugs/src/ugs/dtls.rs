@@ -78,7 +78,8 @@ pub enum Hello {
 }
 
 fn cookie(secret: &[u8], peer: &[u8], random: &[u8; 32]) -> Vec<u8> {
-    let mut m = peer.to_vec();
+    let mut m = Vec::with_capacity(peer.len() + random.len());
+    m.extend_from_slice(peer);
     m.extend_from_slice(random);
     hmac_sha256(secret, &m)[..COOKIE_LEN].to_vec()
 }
@@ -119,12 +120,15 @@ pub fn check_hello(secret: &[u8], peer: &[u8], d: &[u8]) -> Hello {
 
 /// TLS 1.2's PRF with SHA-256 (RFC 5246 section 5).
 pub fn prf(secret: &[u8], label: &str, seed: &[u8], len: usize) -> Vec<u8> {
-    let mut ls = label.as_bytes().to_vec();
+    let mut ls = Vec::with_capacity(label.len() + seed.len());
+    ls.extend_from_slice(label.as_bytes());
     ls.extend_from_slice(seed);
     let mut out = Vec::with_capacity(len + 32);
     let mut a = hmac_sha256(secret, &ls);
+    let mut m = Vec::with_capacity(a.len() + ls.len());
     while out.len() < len {
-        let mut m = a.to_vec();
+        m.clear();
+        m.extend_from_slice(&a);
         m.extend_from_slice(&ls);
         out.extend_from_slice(&hmac_sha256(secret, &m));
         a = hmac_sha256(secret, &a);
@@ -136,7 +140,8 @@ pub fn prf(secret: &[u8], label: &str, seed: &[u8], len: usize) -> Vec<u8> {
 /// The premaster secret for plain PSK (RFC 4279 section 2).
 pub fn psk_premaster(psk: &[u8]) -> Vec<u8> {
     let n = (psk.len() as u16).to_be_bytes();
-    let mut pms = n.to_vec();
+    let mut pms = Vec::with_capacity(4 + psk.len().saturating_mul(2));
+    pms.extend_from_slice(&n);
     pms.extend(std::iter::repeat_n(0, psk.len()));
     pms.extend_from_slice(&n);
     pms.extend_from_slice(psk);
@@ -154,12 +159,14 @@ impl Cipher {
     /// version as in the record.
     pub fn seal(&self, seq: u64, kind: u8, version: [u8; 2], data: &[u8]) -> Vec<u8> {
         let explicit = seq.to_be_bytes();
-        let mut out = explicit.to_vec();
-        out.extend_from_slice(&self.aes.gcm_seal(
+        let sealed = self.aes.gcm_seal(
             &self.nonce(&explicit),
             &aad(seq, kind, version, data.len()),
             data,
-        ));
+        );
+        let mut out = Vec::with_capacity(8 + sealed.len());
+        out.extend_from_slice(&explicit);
+        out.extend_from_slice(&sealed);
         out
     }
 
@@ -181,11 +188,12 @@ impl Cipher {
     }
 }
 
-fn aad(seq: u64, kind: u8, version: [u8; 2], len: usize) -> Vec<u8> {
-    let mut a = seq.to_be_bytes().to_vec();
-    a.push(kind);
-    a.extend_from_slice(&version);
-    a.extend_from_slice(&(len as u16).to_be_bytes());
+fn aad(seq: u64, kind: u8, version: [u8; 2], len: usize) -> [u8; 13] {
+    let mut a = [0u8; 13];
+    a[..8].copy_from_slice(&seq.to_be_bytes());
+    a[8] = kind;
+    a[9..11].copy_from_slice(&version);
+    a[11..13].copy_from_slice(&(len as u16).to_be_bytes());
     a
 }
 
@@ -671,7 +679,8 @@ impl Session {
             (1, Some(s)) => s.seal(seq, kind, DTLS12, data),
             _ => data.to_vec(),
         };
-        let mut out = vec![kind, DTLS12[0], DTLS12[1]];
+        let mut out = Vec::with_capacity(13 + frag.len());
+        out.extend_from_slice(&[kind, DTLS12[0], DTLS12[1]]);
         out.extend_from_slice(&seq.to_be_bytes());
         out.extend_from_slice(&(frag.len() as u16).to_be_bytes());
         out.extend_from_slice(&frag);
