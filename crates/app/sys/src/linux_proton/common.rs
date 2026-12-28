@@ -2,7 +2,25 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+/// Returns `true` when `name` is a single normal path component with no separators,
+/// traversal markers (`.` / `..`), NUL bytes, or Windows drive/root prefixes.
+pub(super) fn is_single_normal_component(name: &str) -> bool {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(_)), None)
+    )
+}
+
+/// Returns `true` when `id` is a non-empty string of ASCII digits only.
+pub(super) fn is_ascii_digits_only(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
 
 /// Resolved compatibility runner and environment variables for a Windows `.exe` on Linux.
 #[derive(Clone, Debug, PartialEq, Eq)]

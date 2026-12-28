@@ -546,6 +546,17 @@ impl CompositorWindow {
         }
         let new_len = self.monitors.len().max(1);
         self.platform.truncate_monitors(new_len);
+        let shift_after_remove = |m: usize| match m.cmp(&cm) {
+            std::cmp::Ordering::Less => Some(m),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(m - 1),
+        };
+        self.shell_host_monitor = self.shell_host_monitor.and_then(shift_after_remove);
+        self.stage_host_monitor = self.stage_host_monitor.and_then(shift_after_remove);
+        self.stage_monitor = self.stage_monitor.and_then(shift_after_remove);
+        for owner in &mut self.pane_owner {
+            *owner = owner.and_then(shift_after_remove);
+        }
         if let LayoutPreset::Slots(ref mut slots) = self.layout {
             let mut rescued = false;
             for s in slots.iter_mut() {

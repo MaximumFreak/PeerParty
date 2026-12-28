@@ -885,3 +885,37 @@ fn resolve_lutris_guards_reserved_env_strips_comments_and_pairs_split_dirs() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn lutris_find_wine_in_dir_blocks_path_traversal_and_allows_valid_versions() {
+    let root =
+        std::env::temp_dir().join(format!("peerparty-lutris-ver-trav-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let wine_dir = root.join("runners/wine");
+    let evil_bin = root.join("runners/evil/bin/wine");
+    let valid_proton = wine_dir.join("GE-Proton9-20/proton");
+    let valid_x86_64 = wine_dir.join("lutris-7.2-x86_64/bin/wine");
+    mkfile(&evil_bin, "#!/bin/sh\n");
+    mkfile(&valid_proton, "#!/bin/sh\n");
+    mkfile(&valid_x86_64, "#!/bin/sh\n");
+
+    for bad in ["", ".", "..", "../evil", "/tmp/evil", "a/b", "a\\b", "x\0y"] {
+        assert_eq!(
+            super::lutris::find_lutris_wine_in_dir(&wine_dir, bad),
+            None,
+            "must reject invalid wine.version: {bad:?}"
+        );
+    }
+
+    let found_proton = super::lutris::find_lutris_wine_in_dir(&wine_dir, "GE-Proton9-20")
+        .expect("valid version should resolve");
+    assert_eq!(found_proton.0, valid_proton);
+    assert!(found_proton.1);
+
+    let found_suffixed = super::lutris::find_lutris_wine_in_dir(&wine_dir, "lutris-7.2")
+        .expect("valid version with -x86_64 suffix should resolve");
+    assert_eq!(found_suffixed.0, valid_x86_64);
+    assert!(!found_suffixed.1);
+
+    let _ = fs::remove_dir_all(&root);
+}

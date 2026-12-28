@@ -594,3 +594,70 @@ fn companion_monitor_attaches_updates_survives_hotplug_and_rescues_panes_on_deta
         "rescued companion pane must re-tile cleanly on Monitor 0"
     );
 }
+
+#[test]
+fn detach_companion_monitor_shifts_indices_when_physical_monitor_follows() {
+    let primary = MonitorBounds {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        dpi: 96,
+    };
+    let companion = MonitorBounds {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 800,
+        dpi: 96,
+    };
+    let tv = MonitorBounds {
+        x: 1920,
+        y: 0,
+        width: 3840,
+        height: 2160,
+        dpi: 144,
+    };
+
+    let mut s0 = PaneSlot::new(peerparty_protocol::session::NormRect::FULL);
+    s0.monitor = 0;
+    let mut s1 = PaneSlot::new(peerparty_protocol::session::NormRect::FULL);
+    s1.monitor = 1;
+    let mut s2 = PaneSlot::new(peerparty_protocol::session::NormRect::FULL);
+    s2.monitor = 2;
+
+    let mut c = CompositorWindow::new_multi(
+        LayoutPreset::Slots(vec![s0, s1, s2]),
+        vec![primary, companion, tv],
+        3,
+    );
+    c.companion_monitor = Some(1);
+    c.shell_host_monitor = Some(2);
+    c.stage_host_monitor = Some(2);
+    c.stage_monitor = Some(0);
+    c.pane_owner = vec![Some(0), Some(1), Some(2)];
+
+    assert!(c.detach_companion_monitor());
+    assert_eq!(c.companion_monitor(), None);
+    assert_eq!(c.monitors(), &[primary, tv]);
+    assert_eq!(c.shell_host_monitor, Some(1));
+    assert_eq!(c.stage_host_monitor, Some(1));
+    assert_eq!(c.stage_monitor, Some(0));
+    assert_eq!(c.pane_owner, vec![Some(0), None, Some(1)]);
+    assert_eq!(c.pane_monitor(2), 1);
+
+    // Also verify clearing when shell_host_monitor / stage_host_monitor point directly at cm.
+    let mut c2 =
+        CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![primary, companion, tv], 3);
+    c2.companion_monitor = Some(1);
+    c2.shell_host_monitor = Some(1);
+    c2.stage_host_monitor = Some(1);
+    c2.stage_monitor = Some(2);
+    c2.pane_owner = vec![Some(2), Some(1), None];
+
+    assert!(c2.detach_companion_monitor());
+    assert_eq!(c2.shell_host_monitor, None);
+    assert_eq!(c2.stage_host_monitor, None);
+    assert_eq!(c2.stage_monitor, Some(1));
+    assert_eq!(c2.pane_owner, vec![Some(1), None, None]);
+}

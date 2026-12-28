@@ -466,3 +466,98 @@ fn find_proton_in_roots_matches_case_insensitively_and_picks_highest() {
     );
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn steam_manifest_rejects_crafted_appid_and_installdir() {
+    let root = std::env::temp_dir().join(format!("peerparty-steam-trav-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let steam = root.join("Steam");
+    let data_dir = root.join("data");
+    let game_exe = steam
+        .join("steamapps")
+        .join("common")
+        .join("SampleApp")
+        .join("SampleApp.exe");
+    mkfile(&game_exe, "MZ");
+    let escaped_exe = steam.join("steamapps").join("escaped.exe");
+    mkfile(&escaped_exe, "MZ");
+    let libs = std::slice::from_ref(&steam);
+
+    // Non-digit appids must be rejected cleanly.
+    for bad_id in ["", "../48000", "48000/foo", "48a00", "48000\\evil"] {
+        mkfile(
+            &steam.join("steamapps").join("appmanifest_bad.acf"),
+            &format!(
+                "\"AppState\"\n{{\n  \"appid\" \"{bad_id}\"\n  \"installdir\" \"SampleApp\"\n}}\n"
+            ),
+        );
+        assert_eq!(
+            match_steam_app_with_root(&game_exe, libs),
+            None,
+            "must reject appid {bad_id:?}"
+        );
+    }
+
+    // Traversal / non-normal installdirs must be rejected cleanly.
+    for bad_dir in ["", ".", "..", "../..", "/tmp/evil", "a/b", "a\\b", "x\0y"] {
+        mkfile(
+            &steam.join("steamapps").join("appmanifest_bad.acf"),
+            &format!(
+                "\"AppState\"\n{{\n  \"appid\" \"48000\"\n  \"installdir\" \"{bad_dir}\"\n}}\n"
+            ),
+        );
+        assert_eq!(
+            match_steam_app_with_root(&game_exe, libs),
+            None,
+            "must reject installdir {bad_dir:?}"
+        );
+        assert_eq!(
+            match_steam_app_with_root(&escaped_exe, libs),
+            None,
+            "must reject escaped match for installdir {bad_dir:?}"
+        );
+    }
+
+    // Defense-in-depth: build_steam_proton_runner falls back to PeerParty prefix for bad appid.
+    let proton = steam.join("proton");
+    mkfile(&proton, "#!/bin/sh\n");
+    let runner = build_steam_proton_runner(
+        SteamProtonCtx {
+            exe: &game_exe,
+            home: &root,
+            data_dir: &data_dir,
+            steam_root: &steam,
+            libraries: libs,
+            xdg_data_home: None,
+        },
+        Some((
+            "../evil".into(),
+            steam.clone(),
+            steam.join("steamapps/common/SampleApp"),
+        )),
+        proton,
+        "Proton".into(),
+    );
+    assert!(
+        runner
+            .compat_data
+            .as_ref()
+            .is_some_and(|p| p.starts_with(data_dir.join("prefixes")))
+    );
+    assert!(
+        runner
+            .env
+            .iter()
+            .any(|(k, v)| k == "STEAM_COMPAT_APP_ID" && v == "0")
+    );
+
+    // Valid numeric appid + single normal installdir succeeds.
+    mkfile(
+        &steam.join("steamapps").join("appmanifest_bad.acf"),
+        "\"AppState\"\n{\n  \"appid\" \"48000\"\n  \"installdir\" \"SampleApp\"\n}\n",
+    );
+    let matched = match_steam_app_with_root(&game_exe, libs).expect("valid manifest matches");
+    assert_eq!(matched.0, "48000");
+
+    let _ = fs::remove_dir_all(&root);
+}

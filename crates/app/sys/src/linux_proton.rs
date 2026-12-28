@@ -22,7 +22,8 @@ pub use common::{
     ResolvedRunner, compat_mounts_for_paths, find_steam_linux_runtime, is_container_reserved_path,
 };
 use common::{
-    canonical_or_lexical, find_linux_runtime, find_proton_in_roots, join_library_paths, prefix_slug,
+    canonical_or_lexical, find_linux_runtime, find_proton_in_roots, is_ascii_digits_only,
+    is_single_normal_component, join_library_paths, prefix_slug,
 };
 #[cfg(test)]
 use common::{exe_is_in_dir, lexical_normalize};
@@ -114,8 +115,8 @@ fn match_steam_app_with_root(
                 }
             }
             if let (Some(id), Some(dir)) = (appid, installdir)
-                && !id.is_empty()
-                && !dir.is_empty()
+                && is_ascii_digits_only(&id)
+                && is_single_normal_component(&dir)
             {
                 let app_root = steamapps.join("common").join(dir);
                 let app_canon = fs::canonicalize(&app_root).unwrap_or_else(|_| app_root.clone());
@@ -222,18 +223,20 @@ fn build_steam_proton_runner(
         libraries,
         xdg_data_home,
     } = ctx;
-    let (compat_data, app_id_str, install_path, label) =
-        if let Some((appid, lib, app_root)) = matched {
-            let cd = lib.join("steamapps").join("compatdata").join(&appid);
-            let lbl = format!("{proton_name} (Steam app {appid})");
-            (cd, appid, app_root, lbl)
-        } else {
-            let slug = prefix_slug(exe);
-            let cd = data_dir.join("prefixes").join(slug);
-            let install = exe.parent().unwrap_or(exe).to_path_buf();
-            let lbl = format!("{proton_name} (PeerParty prefix)");
-            (cd, "0".to_string(), install, lbl)
-        };
+    let (compat_data, app_id_str, install_path, label) = if let Some((appid, lib, app_root)) =
+        matched
+        && is_ascii_digits_only(&appid)
+    {
+        let cd = lib.join("steamapps").join("compatdata").join(&appid);
+        let lbl = format!("{proton_name} (Steam app {appid})");
+        (cd, appid, app_root, lbl)
+    } else {
+        let slug = prefix_slug(exe);
+        let cd = data_dir.join("prefixes").join(slug);
+        let install = exe.parent().unwrap_or(exe).to_path_buf();
+        let lbl = format!("{proton_name} (PeerParty prefix)");
+        (cd, "0".to_string(), install, lbl)
+    };
     let _ = fs::create_dir_all(&compat_data);
     let mut prefix_args: Vec<OsString> = Vec::new();
     if let Some(slr) = find_linux_runtime(libraries, home, xdg_data_home) {
