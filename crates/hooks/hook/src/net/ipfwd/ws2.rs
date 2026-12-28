@@ -166,17 +166,11 @@ pub(super) unsafe fn dispatch_udp_send(
                 local_port,
                 dest,
             } => {
-                let need_payload = STATE.fwd().is_some_and(|f| f.has_relay_peers());
-                let payload = if need_payload {
-                    gather(fwd::MAX_BROADCAST_PAYLOAD, false)
-                } else {
-                    None
-                };
                 if let Some(f) = STATE.fwd()
                     && f.has_relay_peers()
-                    && let Some(p) = &payload
+                    && let Some(p) = gather(fwd::MAX_BROADCAST_PAYLOAD, false)
                 {
-                    f.relay_broadcast(local_port, dest, p);
+                    f.relay_broadcast(local_port, dest, &p);
                 }
                 match kind {
                     UdpSendKind::Sync { len: sync_len } => {

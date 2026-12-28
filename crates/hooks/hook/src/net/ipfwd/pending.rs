@@ -341,9 +341,12 @@ impl PendingState {
             return None;
         }
         let mut t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
-        if t.map.get(&ov).is_some_and(|p| p.socket == s) {
-            let p = t.remove(ov)?;
+        if let std::collections::hash_map::Entry::Occupied(entry) = t.map.entry(ov)
+            && entry.get().socket == s
+        {
+            let p = entry.remove();
             if p.event != 0 {
+                t.dec_event(p.event);
                 self.publish_counts(&t);
             } else if t.map.is_empty() {
                 self.any_pending.store(false, Ordering::Relaxed);
@@ -359,10 +362,12 @@ impl PendingState {
     pub(super) fn overlapped_reused(&self, ov: usize) {
         if ov != 0 && self.any_pending() {
             let mut t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
-            if t.map.get(&ov).is_some_and(|p| p.routine.is_none())
-                && let Some(p) = t.remove(ov)
+            if let std::collections::hash_map::Entry::Occupied(entry) = t.map.entry(ov)
+                && entry.get().routine.is_none()
             {
+                let p = entry.remove();
                 if p.event != 0 {
+                    t.dec_event(p.event);
                     self.publish_counts(&t);
                 } else if t.map.is_empty() {
                     self.any_pending.store(false, Ordering::Relaxed);
