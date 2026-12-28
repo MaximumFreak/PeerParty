@@ -342,8 +342,8 @@ fn token_sig_result(
             std::ptr::write_unaligned(
                 data_ptr,
                 TokenSigData {
-                    token_len: units.len(),
-                    signature_len: 1,
+                    token_len: tok_bytes,
+                    signature_len: 2,
                     token: tok_ptr,
                     signature: sig_ptr,
                 },
@@ -635,10 +635,12 @@ mod tests {
         assert_eq!(used, need);
         // SAFETY: `token_sig_result` populated `TokenSigData` and UTF-16LE strings inside `buf`.
         let data = unsafe { std::ptr::read_unaligned(out_ptr) };
-        assert_eq!(data.token_len, expected_units.len());
-        assert_eq!(data.signature_len, 1);
-        // SAFETY: `data.token` points to `data.token_len * 2` bytes inside `buf`.
-        let tok_raw = unsafe { std::slice::from_raw_parts(data.token, data.token_len * 2) };
+        let expected_tok_bytes = expected_units.len() * 2;
+        assert_eq!(data.token_len, expected_tok_bytes);
+        assert_eq!(data.signature_len, 2);
+        // Per GDK spec, `tokenSize` and `signatureSize` are byte lengths, including the NUL terminator.
+        // SAFETY: `data.token` points to `data.token_len` bytes inside `buf`.
+        let tok_raw = unsafe { std::slice::from_raw_parts(data.token, data.token_len) };
         let tok_units: Vec<u16> = tok_raw
             .as_chunks::<2>()
             .0
@@ -646,9 +648,17 @@ mod tests {
             .map(|c| u16::from_le_bytes(*c))
             .collect();
         assert_eq!(tok_units, expected_units);
-        // SAFETY: `data.signature` points to `2` NUL bytes inside `buf`.
-        let sig_raw = unsafe { std::slice::from_raw_parts(data.signature, 2) };
+        // SAFETY: `data.signature` points to `data.signature_len` bytes inside `buf`.
+        let sig_raw = unsafe { std::slice::from_raw_parts(data.signature, data.signature_len) };
         assert_eq!(sig_raw, &[0, 0]);
+        assert_eq!(
+            data.signature as usize,
+            data.token as usize + data.token_len
+        );
+        assert_eq!(
+            data.signature as usize + data.signature_len,
+            buf.as_ptr() as usize + need
+        );
         assert_eq!(super::super::state().ui.token_sig_utf16(block), None);
     }
 
