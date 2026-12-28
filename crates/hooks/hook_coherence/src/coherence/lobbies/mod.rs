@@ -265,6 +265,8 @@ enum LobbySyncError {
     Update(String),
     /// Creating the backing LAN lobby failed.
     Create(String),
+    /// Joining the backing LAN lobby failed.
+    Join(String),
 }
 
 impl std::fmt::Display for LobbySyncError {
@@ -272,6 +274,7 @@ impl std::fmt::Display for LobbySyncError {
         match self {
             Self::Update(detail) => write!(f, "lan.update failed: {detail}"),
             Self::Create(detail) => write!(f, "lan.create_lobby failed: {detail}"),
+            Self::Join(detail) => write!(f, "lan.join_by_id failed: {detail}"),
         }
     }
 }
@@ -303,7 +306,9 @@ fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), LobbySyncError> {
         },
     ];
     if let Some(existing_id) = rec.lan_lobby_id.as_deref() {
-        if let Err(err) = lan.update(existing_id, Some(&lob), &[], &[]) {
+        if lan.is_owner(existing_id)
+            && let Err(err) = lan.update(existing_id, Some(&lob), &[], &[])
+        {
             crate::log!("coherence lobbies: lan.update({existing_id}) failed: {err:?}");
             return Err(LobbySyncError::Update(format!("{err:?}")));
         }
@@ -764,6 +769,23 @@ fn join_lobby_internal(lobby_id: &str, req: &Json) -> (u16, String) {
         let mut snapshot = lobby.clone();
         drop(st);
         let resp = snapshot.to_json(true).to_string();
+        if let Some(lan) = crate::net::lan_if_started()
+            && let Some(lan_id) = snapshot.lan_lobby_id.as_deref()
+            && !lan.is_owner(lan_id)
+            && lan.lobby(lan_id).is_none()
+            && let Err(err) = lan.join_by_id(LOBBY_NS, lan_id)
+            && !matches!(err, peerparty_core::LobbyError::AlreadyIn)
+        {
+            lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                .insert_lobby(prev.id.clone(), prev);
+            return (
+                500,
+                error_json(
+                    "ERR_LAN_SYNC_FAILED",
+                    &LobbySyncError::Join(format!("{err:?}")).to_string(),
+                ),
+            );
+        }
         if let Err(err) = publish_lobby_to_lan(&mut snapshot) {
             lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
                 .insert_lobby(prev.id.clone(), prev);
