@@ -653,12 +653,31 @@ crate::sys::ffi::ffi_fn! {
         let Some(n) = s.networks.get(&network) else {
             return E_NETWORK_GONE;
         };
-        let peers: Vec<PeerId> = if target_count == 0 {
-            n.remote
-                .iter()
-                .filter(|r| !s.forgotten(**r))
-                .filter_map(|r| s.endpoints.get(r).and_then(|x| x.peer))
-                .collect()
+        enum SendTargets {
+            Single(Option<PeerId>),
+            Many(Vec<PeerId>),
+        }
+        let targets = if target_count == 0 {
+            SendTargets::Many(
+                n.remote
+                    .iter()
+                    .filter(|r| !s.forgotten(**r))
+                    .filter_map(|r| s.endpoints.get(r).and_then(|x| x.peer))
+                    .collect(),
+            )
+        } else if target_count == 1 {
+            // SAFETY: Caller guarantees `targets` holds at least 1 readable handle.
+            let t = unsafe { targets.read_unaligned() };
+            if s.endpoints.get(&t).is_some_and(|x| x.network != network) {
+                log!("party-lan PartyEndpointSendMessage to an endpoint of another network: refused");
+                return E_BAD_ARG;
+            }
+            let peer = if !s.forgotten(t) {
+                s.endpoints.get(&t).and_then(|x| x.peer)
+            } else {
+                None
+            };
+            SendTargets::Single(peer)
         } else {
             // SAFETY: Caller guarantees `targets` holds at least `target_count` readable handles.
             let Some(wanted) = (unsafe {
@@ -668,11 +687,20 @@ crate::sys::ffi::ffi_fn! {
             };
             // Every target is an endpoint of this network (Party's rule): one of another
             // network's would get this network's message.
-            if wanted.iter().any(|t| s.endpoints.get(t).is_some_and(|x| x.network != network)) {
+            if wanted
+                .iter()
+                .any(|t| s.endpoints.get(t).is_some_and(|x| x.network != network))
+            {
                 log!("party-lan PartyEndpointSendMessage to an endpoint of another network: refused");
                 return E_BAD_ARG;
             }
-            wanted.iter().filter(|t| !s.forgotten(**t)).filter_map(|t| s.endpoints.get(t).and_then(|x| x.peer)).collect()
+            SendTargets::Many(
+                wanted
+                    .iter()
+                    .filter(|t| !s.forgotten(**t))
+                    .filter_map(|t| s.endpoints.get(t).and_then(|x| x.peer))
+                    .collect(),
+            )
         };
         // SAFETY: Caller guarantees `buffers` holds at least `buffer_count` readable `DataBuffer`s.
         let Some(bufs) = (unsafe {
@@ -681,7 +709,13 @@ crate::sys::ffi::ffi_fn! {
             return E_BAD_ARG;
         };
         const MAX_ENDPOINT_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
-        let mut data = vec![(options & (SEND_GUARANTEED | SEND_SEQUENTIAL)) as u8];
+        let cap = bufs
+            .iter()
+            .fold(0usize, |acc, b| acc.saturating_add(b.len as usize))
+            .min(MAX_ENDPOINT_MESSAGE_BYTES)
+            .saturating_add(1);
+        let mut data = Vec::with_capacity(cap);
+        data.push((options & (SEND_GUARANTEED | SEND_SEQUENTIAL)) as u8);
         for b in &bufs {
             let payload_len = data.len() - 1;
             // SAFETY: Caller guarantees each `DataBuffer` slice is readable for `b.len` bytes.
@@ -706,12 +740,15 @@ crate::sys::ffi::ffi_fn! {
         // what the game asked for, so receivers are unchanged.
         let ordered = options & (SEND_GUARANTEED | SEND_SEQUENTIAL) != 0;
         let bytes = (data.len() - 1) as u64;
-        let count = peers.len() as u64;
+        let count = match &targets {
+            SendTargets::Single(p) => u64::from(p.is_some()),
+            SendTargets::Many(v) => v.len() as u64,
+        };
         trace("PartyEndpointSendMessage", || {
             format!("to={count} bytes={bytes} options={options:#x} ordered={ordered}")
         });
         let mut sent = 0;
-        for p in peers {
+        let mut send_one = |p: PeerId| {
             // Held counts as sent: it goes as soon as the channel opens.
             match lan.send(
                 p,
@@ -722,6 +759,15 @@ crate::sys::ffi::ffi_fn! {
             ) {
                 SendResult::Sent | SendResult::Held => sent += 1,
                 SendResult::Dropped | SendResult::NoChannel => s.traffic.not_sent += 1,
+            }
+        };
+        match targets {
+            SendTargets::Single(Some(p)) => send_one(p),
+            SendTargets::Single(None) => {}
+            SendTargets::Many(peers) => {
+                for p in peers {
+                    send_one(p);
+                }
             }
         }
         s.traffic.sent += sent;

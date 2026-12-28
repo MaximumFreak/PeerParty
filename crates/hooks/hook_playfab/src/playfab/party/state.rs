@@ -180,7 +180,12 @@ impl State {
         let text_of = |attrs: &[Attr], key: &str| {
             peerparty_core::find_attr(attrs, key).map(|a| a.value.text())
         };
-        type Wanted = (PeerId, Option<String>, Option<(String, String)>);
+        type Wanted = (
+            PeerId,
+            Option<String>,
+            Option<(String, String)>,
+            Option<u16>,
+        );
         let members: Vec<Wanted> = lan
             .lobby(&n.guid)
             .map(|l| {
@@ -195,7 +200,9 @@ impl State {
                                 text_of(&m.attrs, chat::CHAT_LANGUAGE_KEY).unwrap_or_default(),
                             )
                         });
-                        (m.id, text_of(&m.attrs, ENTITY_KEY), chat)
+                        let uid = peerparty_core::find_attr(&m.attrs, UID_KEY)
+                            .and_then(|a| a.value.text().parse::<u16>().ok());
+                        (m.id, text_of(&m.attrs, ENTITY_KEY), chat, uid)
                     })
                     .collect()
             })
@@ -246,7 +253,7 @@ impl State {
             }
         }
         // Who came.
-        for (peer, ep_entity, chat) in members {
+        for (peer, ep_entity, chat, published_uid) in members {
             let want_ep = show_eps && ep_entity.is_some();
             let want_chat = show_chats && chat.is_some();
             if !want_ep && !want_chat {
@@ -289,10 +296,7 @@ impl State {
             });
             if let Some(entity) = ep_entity.filter(|_| want_ep && ep_of(self, peer).is_none()) {
                 let ep = handle();
-                let uid = published_uids(lan, &self.networks[&net].guid)
-                    .get(&peer)
-                    .copied()
-                    .unwrap_or_else(|| uid_of(peer));
+                let uid = published_uid.unwrap_or_else(|| uid_of(peer));
                 self.endpoints.insert(
                     ep,
                     Endpoint {

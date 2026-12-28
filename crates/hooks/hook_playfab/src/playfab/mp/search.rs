@@ -76,17 +76,22 @@ pub(super) fn parse_filter(s: &str) -> Vec<Clause> {
     let mut out = Vec::new();
     let mut i = 0;
     while i + 2 < t.len() {
-        let op = match t[i + 1].to_ascii_lowercase().as_str() {
-            "eq" => CmpOp::Eq,
-            "ne" => CmpOp::Ne,
-            "gt" => CmpOp::Gt,
-            "ge" => CmpOp::Ge,
-            "lt" => CmpOp::Lt,
-            "le" => CmpOp::Le,
-            _ => {
-                i += 1;
-                continue;
-            }
+        let op_tok = &t[i + 1];
+        let op = if op_tok.eq_ignore_ascii_case("eq") {
+            CmpOp::Eq
+        } else if op_tok.eq_ignore_ascii_case("ne") {
+            CmpOp::Ne
+        } else if op_tok.eq_ignore_ascii_case("gt") {
+            CmpOp::Gt
+        } else if op_tok.eq_ignore_ascii_case("ge") {
+            CmpOp::Ge
+        } else if op_tok.eq_ignore_ascii_case("lt") {
+            CmpOp::Lt
+        } else if op_tok.eq_ignore_ascii_case("le") {
+            CmpOp::Le
+        } else {
+            i += 1;
+            continue;
         };
         let raw = &t[i + 2];
         let value = match raw.strip_prefix('\'') {
@@ -140,21 +145,37 @@ pub(super) fn parse_sort(s: &str) -> Vec<SortKey> {
 }
 
 /// A search key's value in a lobby, as `me` sees it.
-pub(super) fn search_value(l: &Lobby, me: PeerId, key: &str) -> Option<String> {
-    let lower = key.to_ascii_lowercase();
-    Some(match lower.as_str() {
-        "lobby/membercount" => l.members.len().to_string(),
-        "lobby/membercountremaining" => l.open_slots().to_string(),
-        "lobby/ammember" => l.member(me).is_some().to_string(),
-        "lobby/amowner" => (l.owner == me).to_string(),
-        "lobby/membershiplock" => if num_attr(l, "lock") == 1 {
+pub(super) fn search_value<'a>(
+    l: &'a Lobby,
+    me: PeerId,
+    key: &str,
+) -> Option<std::borrow::Cow<'a, str>> {
+    use std::borrow::Cow;
+    if key.eq_ignore_ascii_case("lobby/membercount") {
+        Some(Cow::Owned(l.members.len().to_string()))
+    } else if key.eq_ignore_ascii_case("lobby/membercountremaining") {
+        Some(Cow::Owned(l.open_slots().to_string()))
+    } else if key.eq_ignore_ascii_case("lobby/ammember") {
+        Some(Cow::Borrowed(if l.member(me).is_some() {
+            "true"
+        } else {
+            "false"
+        }))
+    } else if key.eq_ignore_ascii_case("lobby/amowner") {
+        Some(Cow::Borrowed(if l.owner == me { "true" } else { "false" }))
+    } else if key.eq_ignore_ascii_case("lobby/membershiplock") {
+        Some(Cow::Borrowed(if num_attr(l, "lock") == 1 {
             "Locked"
         } else {
             "Unlocked"
-        }
-        .to_string(),
-        _ => l.attr(&format!("s:{key}"))?.value.text(),
-    })
+        }))
+    } else {
+        let attr = l
+            .attrs
+            .iter()
+            .find(|a| a.key.strip_prefix("s:") == Some(key))?;
+        Some(Cow::Owned(attr.value.text()))
+    }
 }
 
 pub(super) fn clause_holds(l: &Lobby, me: PeerId, c: &Clause) -> bool {
@@ -168,9 +189,9 @@ pub(super) fn clause_holds(l: &Lobby, me: PeerId, c: &Clause) -> bool {
             Err(_) => return c.op == CmpOp::Ne,
         },
         Operand::Text(t) if have == "true" || have == "false" => {
-            Some(have.as_str().cmp(&t.to_ascii_lowercase()))
+            Some(have.bytes().cmp(t.bytes().map(|b| b.to_ascii_lowercase())))
         }
-        Operand::Text(t) => Some(have.as_str().cmp(t.as_str())),
+        Operand::Text(t) => Some(have.as_ref().cmp(t.as_str())),
     };
     let Some(ord) = ord else {
         return c.op == CmpOp::Ne;
@@ -225,7 +246,7 @@ fn lobby_rank_key(l: &Lobby, me: PeerId, k: &SortKey) -> RankKey {
         None => (0u8, 0.0f64, String::new()),
         Some(t) => match t.parse::<f64>() {
             Ok(x) => (1, k.near.map_or(x, |n| (x - n).abs()), String::new()),
-            Err(_) => (2, 0.0, t),
+            Err(_) => (2, 0.0, t.into_owned()),
         },
     };
     RankKey {
@@ -354,18 +375,12 @@ pub(super) fn on_search_done(s: &mut State, lan: &Lan, id: u64, results: Vec<Lob
     let mut out = Vec::new();
     for l in &lobbies {
         let view = View::of(l);
-        let skeys: Vec<String> = view
-            .search
-            .iter()
-            .map(|(k, _)| k.to_string_lossy().into_owned())
-            .collect();
-        let svals: Vec<String> = view
-            .search
-            .iter()
-            .map(|(_, v)| v.to_string_lossy().into_owned())
-            .collect();
-        let keys = text.array(&skeys);
-        let vals = text.array(&svals);
+        let mut keys = Vec::with_capacity(view.search.len());
+        let mut vals = Vec::with_capacity(view.search.len());
+        for (k, v) in view.search {
+            keys.push(text.add_cstring(k));
+            vals.push(text.add_cstring(v));
+        }
         let friends: Vec<EntityKey> = if search.friends {
             view.members
                 .iter()
@@ -625,8 +640,8 @@ mod nan_tests {
                     },
                 };
                 let (ra, rb) = (
-                    rank(search_value(a, me, &k.key)),
-                    rank(search_value(b, me, &k.key)),
+                    rank(search_value(a, me, &k.key).map(std::borrow::Cow::into_owned)),
+                    rank(search_value(b, me, &k.key).map(std::borrow::Cow::into_owned)),
                 );
                 let ord =
                     ra.0.cmp(&rb.0)
@@ -726,5 +741,50 @@ mod nan_tests {
         sort_lobbies(&mut got, me, &keys);
         sort_lobbies_ref(&mut want, me, &keys);
         assert_eq!(lobby_ids(&got), lobby_ids(&want));
+    }
+
+    #[test]
+    fn parse_filter_handles_case_insensitive_ops() {
+        let clauses = parse_filter("string_key1 EQ 'AbC' AND number_key1 GE 5 and flag ne True");
+        assert_eq!(clauses.len(), 3);
+        assert_eq!(clauses[0].op, CmpOp::Eq);
+        assert_eq!(clauses[1].op, CmpOp::Ge);
+        assert_eq!(clauses[2].op, CmpOp::Ne);
+        assert!(matches!(&clauses[0].value, Operand::Text(s) if s == "AbC"));
+        assert!(matches!(&clauses[2].value, Operand::Text(s) if s == "true"));
+    }
+
+    #[test]
+    fn search_value_and_clause_holds_zero_alloc_paths() {
+        use std::borrow::Cow;
+        let me = PeerId([1; 16]);
+        let other = PeerId([2; 16]);
+        let mut l = lobby_with("l1", &[("string_key1", "alpha")]);
+        l.owner = other;
+        assert!(matches!(
+            search_value(&l, me, "Lobby/AmOwner"),
+            Some(Cow::Borrowed("false"))
+        ));
+        assert!(matches!(
+            search_value(&l, other, "LOBBY/AMOWNER"),
+            Some(Cow::Borrowed("true"))
+        ));
+        assert!(matches!(
+            search_value(&l, me, "lobby/membershiplock"),
+            Some(Cow::Borrowed("Unlocked"))
+        ));
+        assert_eq!(
+            search_value(&l, me, "string_key1").as_deref(),
+            Some("alpha")
+        );
+        assert_eq!(search_value(&l, me, "missing"), None);
+
+        let eq_true = Clause {
+            key: "lobby/amowner".to_string(),
+            op: CmpOp::Eq,
+            value: Operand::Text("TRUE".to_string()),
+        };
+        assert!(clause_holds(&l, other, &eq_true));
+        assert!(!clause_holds(&l, me, &eq_true));
     }
 }
