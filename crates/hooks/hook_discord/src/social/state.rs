@@ -367,26 +367,52 @@ impl SocialState {
         );
     }
 
-    pub(crate) fn insert_lobby_map(&mut self, lan_id: String, lobby_id: u64) {
-        crate::util::baas::bounded_fifo_insert(
-            &mut self.lan_to_social_lobby,
-            &mut self.order.lan_to_social_lobby,
-            lan_id,
-            lobby_id,
-            MAX_SOCIAL_LOBBIES,
-            false,
-        );
+    pub(crate) fn insert_lobby_map(&mut self, lan_id: String, lobby_id: u64) -> Option<String> {
+        let mut evicted_lan = None;
+        if !self.lan_to_social_lobby.contains_key(&lan_id) {
+            while self.lan_to_social_lobby.len() >= MAX_SOCIAL_LOBBIES {
+                let Some(oldest_lan) = self.order.lan_to_social_lobby.pop_front() else {
+                    break;
+                };
+                if let Some(evicted_lid) = self.lan_to_social_lobby.remove(&oldest_lan)
+                    && !self.lan_to_social_lobby.values().any(|&v| v == evicted_lid)
+                {
+                    self.lobbies.remove(&evicted_lid);
+                    self.order.lobbies.retain(|&id| id != evicted_lid);
+                }
+                if !oldest_lan.is_empty() && evicted_lan.is_none() {
+                    evicted_lan = Some(oldest_lan);
+                }
+            }
+            self.order.lan_to_social_lobby.push_back(lan_id.clone());
+        }
+        self.lan_to_social_lobby.insert(lan_id, lobby_id);
+        evicted_lan
     }
 
-    pub(crate) fn insert_lobby(&mut self, lobby_id: u64, lobby: SocialLobbyData) {
-        crate::util::baas::bounded_fifo_insert(
-            &mut self.lobbies,
-            &mut self.order.lobbies,
-            lobby_id,
-            lobby,
-            MAX_SOCIAL_LOBBIES,
-            false,
-        );
+    pub(crate) fn insert_lobby(&mut self, lobby_id: u64, lobby: SocialLobbyData) -> Option<String> {
+        let mut evicted_lan = None;
+        if !self.lobbies.contains_key(&lobby_id) {
+            while self.lobbies.len() >= MAX_SOCIAL_LOBBIES {
+                let Some(oldest_id) = self.order.lobbies.pop_front() else {
+                    break;
+                };
+                if let Some(evicted) = self.lobbies.remove(&oldest_id)
+                    && !evicted.lan_id.is_empty()
+                {
+                    self.lan_to_social_lobby.remove(&evicted.lan_id);
+                    self.order
+                        .lan_to_social_lobby
+                        .retain(|k| k != &evicted.lan_id);
+                    if evicted_lan.is_none() {
+                        evicted_lan = Some(evicted.lan_id);
+                    }
+                }
+            }
+            self.order.lobbies.push_back(lobby_id);
+        }
+        self.lobbies.insert(lobby_id, lobby);
+        evicted_lan
     }
 
     pub(crate) fn insert_pending_search(&mut self, search_id: u64, op: PendingLobbyOp) {
