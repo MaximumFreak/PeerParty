@@ -74,13 +74,14 @@ unsafe fn lobby_add_member_impl(
         .collect();
     let mut result = S_OK;
     if !set.is_empty() {
-        if let Some(obj) = s.lobbies.get_mut(&lobby) {
-            for a in &set {
-                peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
+        if lan.update(&id, None, &set, &[]).is_ok() {
+            if let Some(obj) = s.lobbies.get_mut(&lobby) {
+                for a in &set {
+                    peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
+                }
+                obj.dirty = true;
             }
-            obj.dirty = true;
-        }
-        if lan.update(&id, None, &set, &[]).is_err() {
+        } else {
             result = E_LOBBY_NOT_FOUND;
         }
     }
@@ -221,6 +222,8 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
         .filter(|(_, v)| v.is_none())
         .map(|(k, _)| format!("m:{k}"))
         .collect();
+    lan.update(id, edited.as_ref(), &set, &remove)
+        .map_err(|_| "LobbyNotFound")?;
     if let Some(obj) = h.and_then(|h| s.lobbies.get_mut(&h)) {
         for a in &set {
             peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
@@ -230,8 +233,6 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
         }
         obj.dirty = true;
     }
-    lan.update(id, edited.as_ref(), &set, &remove)
-        .map_err(|_| "LobbyNotFound")?;
     if let Some(peer) = promote {
         let _ = lan.promote(id, peer);
     }
@@ -635,19 +636,20 @@ unsafe fn lobby_post_update_impl(
                 format!("{id} {member_changes:?}")
             });
         }
-        if let Some(obj) = s.lobbies.get_mut(&lobby) {
-            for a in &set {
-                peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
+        if lan.update(&id, edited.as_ref(), &set, &remove).is_ok() {
+            if let Some(obj) = s.lobbies.get_mut(&lobby) {
+                for a in &set {
+                    peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
+                }
+                for k in &remove {
+                    peerparty_core::remove_attr(&mut obj.member_attrs, k);
+                }
             }
-            for k in &remove {
-                peerparty_core::remove_attr(&mut obj.member_attrs, k);
+            if let Some(peer) = promote {
+                let _ = lan.promote(&id, peer);
             }
-        }
-        if lan.update(&id, edited.as_ref(), &set, &remove).is_err() {
+        } else {
             result = E_LOBBY_NOT_FOUND;
-        }
-        if let Some(peer) = promote {
-            let _ = lan.promote(&id, peer);
         }
     }
     s.lobby_changes.push(
@@ -661,7 +663,9 @@ unsafe fn lobby_post_update_impl(
         Vec::new(),
     );
     // The owner's own edit raises no LAN event; members' do, but checking is cheap.
-    if let Some(obj) = s.lobbies.get_mut(&lobby) {
+    if result == S_OK
+        && let Some(obj) = s.lobbies.get_mut(&lobby)
+    {
         obj.dirty = true;
     }
     S_OK

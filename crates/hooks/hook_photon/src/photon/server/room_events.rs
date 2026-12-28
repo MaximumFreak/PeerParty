@@ -161,7 +161,7 @@ impl Server {
                     super::super::quantum::Probe::NotQuantum => {}
                 }
             }
-            if let Some(plugin) = g.quantum.as_mut() {
+            if targets_zero && let Some(plugin) = g.quantum.as_mut() {
                 quantum_out = plugin.handle(me, code, bytes, now, &mut quantum_lines);
                 quantum_handled = true;
             }
