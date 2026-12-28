@@ -236,22 +236,27 @@ const IID_IAPPLICATION_ACTIVATION_MANAGER: Guid = Guid(
 #[error("{0}")]
 pub struct PackagedError(pub String);
 
-fn create(clsid: &Guid, iid: &Guid) -> Result<usize, PackagedError> {
-    use windows_sys::Win32::System::Com::{
-        CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-    };
-    struct ComGuard(bool);
-    impl Drop for ComGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                // SAFETY: Paired with a successful `CoInitializeEx` on this thread.
-                unsafe { CoUninitialize() };
-            }
+struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            use windows_sys::Win32::System::Com::CoUninitialize;
+            // SAFETY: Paired with a successful `CoInitializeEx` on this thread.
+            unsafe { CoUninitialize() };
         }
     }
+}
+
+fn init_com() -> ComGuard {
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     // SAFETY: `pvReserved` is null and `COINIT_APARTMENTTHREADED` initializes COM for this thread.
     let init_hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
-    let _com = ComGuard(init_hr >= 0);
+    ComGuard(init_hr >= 0)
+}
+
+fn create(clsid: &Guid, iid: &Guid, _com: &ComGuard) -> Result<usize, PackagedError> {
+    use windows_sys::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
     let mut obj = std::ptr::null_mut();
     // SAFETY: `clsid` and `iid` are valid 16-byte `Guid` references matching Win32 `GUID` layout,
     // and `obj` is a valid writable output pointer.
@@ -278,14 +283,24 @@ pub fn start(
     args: &str,
     env: &[(String, String)],
 ) -> Result<u32, PackagedError> {
-    let debug = create(&CLSID_PACKAGE_DEBUG_SETTINGS, &IID_IPACKAGE_DEBUG_SETTINGS)?;
+    let com = init_com();
+    let debug = create(
+        &CLSID_PACKAGE_DEBUG_SETTINGS,
+        &IID_IPACKAGE_DEBUG_SETTINGS,
+        &com,
+    )?;
     let command = wide(format!("\"{}\" --attach", peerparty.display()));
     let mut block: Vec<u16> = Vec::new();
-    for (k, v) in env {
-        block.extend(OsStr::new(&format!("{k}={v}")).encode_wide());
+    let env_ptr = if env.is_empty() {
+        std::ptr::null()
+    } else {
+        for (k, v) in env {
+            block.extend(OsStr::new(&format!("{k}={v}")).encode_wide());
+            block.push(0);
+        }
         block.push(0);
-    }
-    block.push(0);
+        block.as_ptr()
+    };
     let full = wide(&pkg.full_name);
     let hr = vcall!(
         debug,
@@ -293,7 +308,7 @@ pub fn start(
         fn(*const u16, *const u16, *const u16) -> i32,
         full.as_ptr(),
         command.as_ptr(),
-        block.as_ptr()
+        env_ptr
     );
     if hr < 0 {
         vcall!(debug, 2, fn() -> u32);
@@ -306,6 +321,7 @@ pub fn start(
         let manager = create(
             &CLSID_APPLICATION_ACTIVATION_MANAGER,
             &IID_IAPPLICATION_ACTIVATION_MANAGER,
+            &com,
         )?;
         let aumid = wide(&pkg.aumid);
         let arguments = wide(args);
