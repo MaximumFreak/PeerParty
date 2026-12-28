@@ -12,7 +12,7 @@ use super::super::com::com_call_ptr_res;
 use super::super::com::{
     self, LockedRect, com_call, com_call_out_opt, com_call_ptr_opt, com_call_sret, com_interfaces,
 };
-use super::PresentParameters;
+use super::d3d9_types::PresentParameters;
 
 #[cfg(test)]
 use peerparty_base::com::d3d11::ID3D11Texture2D;
@@ -749,6 +749,20 @@ impl DxgiResourceExt for ComPtr<IDXGIResource> {
     fn get_shared_handle(&self) -> Option<usize> {
         com_call_out_opt!(self.as_raw(), 8, () => usize).filter(|&h| h != 0)
     }
+}
+
+/// Gets back buffer 0 from a secondary swap chain (`IDirect3DSwapChain9::GetBackBuffer`,
+/// slot 5) when presenting through one, else from the device's implicit swap chain 0.
+pub(super) fn back_buffer(
+    device: &ComPtr<IDirect3DDevice9>,
+    secondary: Option<&ComPtr<IDirect3DSwapChain9>>,
+) -> Option<ComPtr<IDirect3DSurface9>> {
+    if let Some(sc) = secondary
+        && let Some(back) = sc.get_back_buffer(0, 0)
+    {
+        return Some(back);
+    }
+    device.get_back_buffer(0, 0, 0)
 }
 
 // --- ID3D11Device1 (test-only shared handle verification) ---

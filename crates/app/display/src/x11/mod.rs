@@ -7,6 +7,7 @@
 //! via XWayland cleanly alongside Proton games. libX11 and libvulkan are loaded dynamically
 //! at run time.
 
+mod common;
 mod event_loop;
 mod ffi;
 mod focus;
@@ -47,9 +48,7 @@ pub(super) use swapchain::{
     make_swap_for, present_mode_name, vsync_divisor_interval_for,
 };
 
-pub(super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock()
-}
+pub(super) use common::lock;
 
 /// Syncs `shared.bounds` and `shared.resized` to the realized Vulkan swapchain extent after
 /// an `OUT_OF_DATE` or `SUBOPTIMAL` rebuild so `CompositorWindow::tick()` recalculates pane

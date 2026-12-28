@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use peerparty_protocol::env;
 use peerparty_protocol::frame_ring::SLOTS;
 
-use super::{
+use super::types::{
     D3D11_MAX_MULTISAMPLE_SAMPLE_COUNT, DXGI_SWAP_EFFECT_DISCARD, DXGI_SWAP_EFFECT_FLIP_DISCARD,
     DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_SWAP_EFFECT_SEQUENTIAL, MAX_DIMENSION, MIN_DIMENSION,
-    SwapChainDesc1, capture,
+    SwapChainDesc1,
 };
 use crate::log;
+use crate::video::capture;
 
 /// Pure env-var parser: enabled by default unless explicitly set to `0`/`false`/`off`/`no`.
 pub(crate) fn is_virtual_swapchain_enabled_val(val: Option<&str>) -> bool {

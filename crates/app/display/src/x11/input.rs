@@ -3,8 +3,8 @@
 use peerparty_base::sync::Mutex;
 use std::ffi::c_int;
 
+use super::common::lock;
 use super::ffi::KeySym;
-use super::lock;
 
 /// Queued X11 keyboard/mouse input forwarded from any monitor's compositor window to the
 /// focused game pane (click-to-focus on all setups + X11 fallback KBM routing when evdev

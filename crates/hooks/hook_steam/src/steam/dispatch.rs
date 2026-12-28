@@ -13,11 +13,12 @@ use callbacks::{
 };
 pub(super) use callbacks::{detour_register, detour_unregister};
 
-use super::{
+use super::state::{
     ApiResultFn, BGetFn, CallResultFn, DETOURS, INIT_ALIASES, InitFlatFn, InitFn, InternalInitFn,
-    NextCbFn, PipeFn, RUN_CALLBACKS_ALIASES, RegisterFn, RunCallbacksFn, STATE, SteamSdk, Typed,
-    UnregisterFn, lock_sdk,
+    NextCbFn, PipeFn, RUN_CALLBACKS_ALIASES, RegisterFn, RunCallbacksFn, STATE, UnregisterFn,
+    in_run_callbacks, lock_sdk,
 };
+use super::{SteamSdk, Typed};
 use crate::log;
 use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
@@ -256,16 +257,7 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-thread_local! {
-    /// This thread is inside the game's SteamAPI_RunCallbacks: a steam_api that builds
-    /// it on its own ManualDispatch exports calls them from there, and that's steam_api's
-    /// dispatch, not the game's.
-    pub(super) static IN_RUN_CALLBACKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub(super) fn in_run_callbacks() -> bool {
-    IN_RUN_CALLBACKS.with(|c| c.get())
-}
+pub(super) use super::state::IN_RUN_CALLBACKS;
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_run_frame(pipe: i32) {

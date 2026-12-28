@@ -4,17 +4,16 @@
 use std::ffi::{CStr, c_int, c_long, c_uint, c_ulong};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use super::common::{is_peer_xid, is_session_pid, lock};
 use super::ffi::{
     Atom, Display, IS_VIEWABLE, PROPERTY_CHANGE_MASK, PROPERTY_NOTIFY, Window, X, X11_HELPER_LOCK,
     XA_CARDINAL, XPropertyEvent, XWindowAttributes, ensure_nonfatal_x11_errors,
     read_cardinal_property, read_cardinal_property_raw, send_ewmh_client_message, window_has_atom,
     window_net_wm_pid,
 };
-use super::focus::{is_peer_xid, is_session_pid};
 pub(super) use super::gamescope_types::{
     DemoteWindowInfo, PidFocusRequest, RaiseCompositorRequest, SweepRequest,
 };
-use super::lock;
 
 /// Canonical Gamescope `STEAM_GAME` cardinal for Non-Steam shortcuts when no 32-bit
 /// shortcut appid is present in the upper 32 bits of `SteamGameId`.

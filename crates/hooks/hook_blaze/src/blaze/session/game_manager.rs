@@ -3,15 +3,30 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
-use peerparty_core::{Attr, JoinResult, Lobby, PeerId, Permission, Query, Value};
+use peerparty_core::{Attr, JoinResult, Lan, Lobby, Member, PeerId, Permission, Query, Value};
 
+use super::super::NS;
 use super::super::frame::FireFrame;
 use super::super::tdf::{TdfTag, TdfType, TdfValue, TdfWriter, find_field};
 use super::builders::{
     build_game_data_group, build_gid_payload, build_notify_game_setup,
     build_notify_player_join_completed, build_notify_player_state_change,
 };
-use super::*;
+use super::state::{
+    CMD_GM_ADVANCE_GAME_STATE, CMD_GM_CANCEL_MATCHMAKING, CMD_GM_CREATE_GAME,
+    CMD_GM_CREATE_OR_JOIN_GAME, CMD_GM_DESTROY_GAME, CMD_GM_FINALIZE_GAME_CREATION,
+    CMD_GM_GET_GAME_DATA_FROM_ID, CMD_GM_GET_GAME_LIST_SNAPSHOT, CMD_GM_JOIN_GAME,
+    CMD_GM_LEAVE_GAME_BY_GROUP, CMD_GM_REMOVE_PLAYER, CMD_GM_RESET_DEDICATED_SERVER,
+    CMD_GM_SET_GAME_ATTRIBUTES, CMD_GM_SET_GAME_SETTINGS, CMD_GM_SET_PLAYER_ATTRIBUTES,
+    CMD_GM_SET_PLAYER_CAPACITY, CMD_GM_START_MATCHMAKING, CMD_GM_UPDATE_HOST_MIGRATION,
+    CMD_GM_UPDATE_MESH_CONNECTION, COMP_GAMEMANAGER, GAME_STATE_PRE_GAME, JOIN_WAIT, LocalGame,
+    MM_SUCCESS_CREATED, MM_SUCCESS_JOINED, NEXT_GAME_ID, NEXT_MM_ID, NOTIFY_GM_GAME_REMOVED,
+    NOTIFY_GM_GAME_SETTINGS_CHANGE, NOTIFY_GM_GAME_SETUP, NOTIFY_GM_GAME_STATE_CHANGE,
+    NOTIFY_GM_MATCHMAKING_FINISHED, NOTIFY_GM_PLATFORM_HOST_INITIALIZED,
+    NOTIFY_GM_PLAYER_JOIN_COMPLETED, NOTIFY_GM_PLAYER_REMOVED, NOTIFY_GM_PLAYER_STATE_CHANGE,
+    PLAYER_STATE_ACTIVE_CONNECTED, SEARCH_WAIT, blaze_id, game_id_from_lobby, hub,
+    lobby_id_from_game_id, local_identity, now_unix_secs, peer_net_info,
+};
 
 // ---- Component 0x0004: GameManager ----
 

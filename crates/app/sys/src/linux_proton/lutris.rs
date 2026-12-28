@@ -5,11 +5,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::heroic::proton_compat_root;
-use super::{
+use super::common::{
     ResolvedRunner, compat_mounts_for_paths, expand_tilde, find_linux_runtime,
     find_proton_in_roots, join_library_paths, normalize_tool_name, path_matches_exe, prefix_slug,
-    tool_score,
+    proton_compat_root, tool_score,
 };
 
 #[derive(Default)]

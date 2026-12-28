@@ -16,6 +16,7 @@ mod d3d12_ring;
 mod policy;
 #[cfg(test)]
 mod tests;
+mod types;
 
 #[cfg(test)]
 pub(crate) use policy::is_virtual_swapchain_enabled_val;
@@ -25,6 +26,14 @@ pub(crate) use policy::{
     is_eligible_d3d11_desc, is_eligible_desc, is_flip_swap_effect, is_supported_format,
     pick_cached_copy_slot, pick_next_slot_excluding, virtual_swapchain_allowed_val,
 };
+pub(in crate::video) use types::SwapChainDesc1;
+use types::fence_completed;
+#[cfg(test)]
+use types::{
+    D3D11_FENCE_FLAG_SHARED, DXGI_SWAP_EFFECT_DISCARD, DXGI_SWAP_EFFECT_FLIP_DISCARD,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_UNORDERED_ACCESS, MIN_DIMENSION,
+};
+pub(super) use types::{DXGI_SWAP_EFFECT_SEQUENTIAL, MAX_DIMENSION};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -62,35 +71,12 @@ const DXGI_ERROR_INVALID_CALL: i32 = 0x887A_0001u32 as i32;
 const DXGI_ERROR_NOT_FOUND: i32 = 0x887A_0002u32 as i32;
 const DXGI_ERROR_MORE_DATA: i32 = 0x887A_0003u32 as i32;
 
-const DXGI_SWAP_EFFECT_DISCARD: u32 = 0;
-const DXGI_SWAP_EFFECT_SEQUENTIAL: u32 = 1;
-const DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL: u32 = 3;
-const DXGI_SWAP_EFFECT_FLIP_DISCARD: u32 = 4;
 const DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT: u32 = 0x40;
-const DXGI_USAGE_SHADER_INPUT: u32 = 0x10;
-const DXGI_USAGE_UNORDERED_ACCESS: u32 = 0x400;
-const D3D11_MAX_MULTISAMPLE_SAMPLE_COUNT: u32 = 32;
 const DXGI_PRESENT_TEST: u32 = 0x1;
 const DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT: u32 = 0x1;
 const DXGI_MODE_ROTATION_IDENTITY: u32 = 1;
 
-/// Minimum swapchain dimension eligible for zero-copy virtualization.
-/// Smaller helper/probe swapchains (such as 1x1 dummy windows created on
-/// background threads) fall through to DXGI so they neither trigger
-/// `CreateSharedHandle` on unsuited devices nor displace the main ring.
-const MIN_DIMENSION: u32 = 16;
-const MAX_DIMENSION: u32 = 16_384;
-const GENERIC_ALL: u32 = 0x1000_0000;
-const STATE_COMMON: u32 = 0;
 const SLOT_WAIT_CAP_MS: u64 = 20;
-const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
-const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
-const D3D11_BIND_UNORDERED_ACCESS: u32 = 0x80;
-/// `D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE`.
-const D3D11_RESOURCE_MISC_SHARED_NT: u32 = 0x2 | 0x800;
-/// `DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE`.
-const DXGI_SHARED_RESOURCE_READ_WRITE: u32 = 0x8000_0000 | 1;
-const D3D11_FENCE_FLAG_SHARED: u32 = 0x2;
 
 const IID_IUNKNOWN: Guid = Guid(
     0x00000000,
@@ -135,26 +121,6 @@ const IID_IDXGISWAPCHAIN4: Guid = Guid(
     [0xb1, 0xf4, 0x3d, 0xbc, 0xb6, 0x45, 0x2f, 0xfb],
 );
 
-/// `DXGI_SWAP_CHAIN_DESC1`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct SwapChainDesc1 {
-    pub width: u32,
-    pub height: u32,
-    pub format: u32,
-    pub stereo: i32,
-    pub sample_count: u32,
-    pub sample_quality: u32,
-    pub buffer_usage: u32,
-    pub buffer_count: u32,
-    pub scaling: u32,
-    pub swap_effect: u32,
-    pub alpha_mode: u32,
-    pub flags: u32,
-}
-
-const _: () = assert!(std::mem::size_of::<SwapChainDesc1>() == 48);
-
 fn default_color_space(format: u32) -> u32 {
     if capture::typeless(format) == 9 {
         COLOR_SPACE_SCRGB
@@ -191,33 +157,6 @@ fn resolve_dimensions(hwnd: usize, req_w: u32, req_h: u32) -> Option<(u32, u32)>
     let w = if req_w > 0 { req_w } else { cw };
     let h = if req_h > 0 { req_h } else { ch };
     (w > 0 && h > 0).then_some((w, h))
-}
-
-/// `GetCompletedValue` is vtable slot 8 on both `ID3D11Fence` and `ID3D12Fence`.
-fn fence_completed<T: FenceInterface>(fence: Option<&ComPtr<T>>) -> u64 {
-    fence.map_or(0, FenceExt::completed_value_common)
-}
-
-/// Waits up to 1 s for `fence` to reach `target` (`SetEventOnCompletion` is slot 9 on both
-/// `ID3D11Fence` and `ID3D12Fence`).
-fn wait_fence_idle<T: FenceInterface>(fence: Option<&ComPtr<T>>, target: u64) -> bool {
-    let Some(fence) = fence else {
-        return true;
-    };
-    if target == 0 || fence.completed_value_common() >= target {
-        return true;
-    }
-    // SAFETY: Null parameters create an unnamed auto-reset event.
-    let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
-    if !ev.is_null() {
-        if fence.set_event_on_completion(target, ev) >= 0 {
-            // SAFETY: `ev` is a valid event handle owned by this function.
-            unsafe { WaitForSingleObject(ev, 1000) };
-        }
-        // SAFETY: `ev` is no longer used after waiting.
-        unsafe { CloseHandle(ev) };
-    }
-    fence.completed_value_common() >= target
 }
 
 /// Waits up to `cap` for a free candidate slot in `0..slot_pool` (excluding `pub_slot`

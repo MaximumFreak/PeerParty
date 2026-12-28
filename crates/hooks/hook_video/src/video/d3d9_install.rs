@@ -1,16 +1,11 @@
 //! Direct3D 9 throwaway-device vtable discovery and detour installation.
 
 use peerparty_base::com::ComPtr;
-use std::sync::atomic::Ordering;
 
 use super::com::{self, HiddenWindow};
 use super::d3d9_com::{Direct3D9ExExt, Direct3D9Ext, Direct3DDevice9Ext, IDirect3D9, IDirect3D9Ex};
-use super::{
-    CreateDevice, CreateDeviceEx, HOOKS, Present, PresentEx, PresentParameters, Reset, ResetEx,
-    STATE, SwapPresent, THROWAWAY_BEHAVIOR, THROWAWAY_DEVTYPES, create_9ex_hook, create_ex_hook,
-    create_hook, d3d9capture, d3d9modes, present_9ex_hook, present_ex_hook, present_hook,
-    reset_9ex_hook, reset_ex_hook, reset_hook, swap_present_hook, wants_split_hooks,
-};
+use super::d3d9_types::{PresentParameters, THROWAWAY_BEHAVIOR, THROWAWAY_DEVTYPES};
+use super::{d3d9capture, d3d9modes};
 use crate::log;
 use crate::sys::detour::{Armed, DetourSlot};
 
@@ -43,7 +38,7 @@ impl Drop for FpuGuard {
     }
 }
 
-pub fn install() -> bool {
+pub(super) fn install(want_split: bool, mut arm_fn: impl FnMut(usize, &str) -> usize) -> bool {
     let m = com::module("d3d9.dll");
     if m.is_null() {
         return false;
@@ -70,7 +65,6 @@ pub fn install() -> bool {
         refresh: 0,
         interval: 0x8000_0000, // IMMEDIATE
     };
-    let want_split = wants_split_hooks();
     let mut addrs: Vec<(usize, &str)> = Vec::new();
     let mut modes = 0;
     if let Some(f) = com::proc(m, c"Direct3DCreate9") {
@@ -146,38 +140,7 @@ pub fn install() -> bool {
     drop(win);
     let mut n = 0;
     for (addr, label) in addrs {
-        n += match label {
-            "Present" => arm_slot(&HOOKS.present, addr, present_hook as Present, label),
-            "Present (9Ex)" => {
-                arm_slot(&HOOKS.present_9ex, addr, present_9ex_hook as Present, label)
-            }
-            "SwapChain Present" => arm_slot(
-                &HOOKS.swap_present,
-                addr,
-                swap_present_hook as SwapPresent,
-                label,
-            ),
-            "PresentEx" => arm_slot(&HOOKS.present_ex, addr, present_ex_hook as PresentEx, label),
-            "Reset" => arm_slot(&HOOKS.reset, addr, reset_hook as Reset, label),
-            "Reset (9Ex)" => arm_slot(&HOOKS.reset_9ex, addr, reset_9ex_hook as Reset, label),
-            "ResetEx" => arm_slot(&HOOKS.reset_ex, addr, reset_ex_hook as ResetEx, label),
-            "CreateDevice" => arm_slot(&HOOKS.create, addr, create_hook as CreateDevice, label),
-            "CreateDevice (9Ex)" => arm_slot(
-                &HOOKS.create_9ex,
-                addr,
-                create_9ex_hook as CreateDevice,
-                label,
-            ),
-            _ => arm_slot(
-                &HOOKS.create_ex,
-                addr,
-                create_ex_hook as CreateDeviceEx,
-                label,
-            ),
-        };
-    }
-    if want_split {
-        STATE.split_hooked.store(true, Ordering::Release);
+        n += arm_fn(addr, label);
     }
     if modes > 0 {
         log!(
@@ -191,10 +154,7 @@ pub fn install() -> bool {
 /// Installs the split-screen-only `IDirect3D9` hooks (`CreateDevice*` and display-mode
 /// spoofing) if `install()` originally ran in single-instance mode and split screen
 /// began later (`window::attach_late`). Needs no throwaway device or window.
-pub(in crate::video) fn install_split_hooks() {
-    if STATE.split_hooked.swap(true, Ordering::AcqRel) {
-        return;
-    }
+pub(super) fn install_split_hooks(mut arm_fn: impl FnMut(usize, &str)) {
     let m = com::module("d3d9.dll");
     if m.is_null() {
         return;
@@ -237,27 +197,7 @@ pub(in crate::video) fn install_split_hooks() {
         }
     }
     for (addr, label) in addrs {
-        match label {
-            "CreateDevice" => {
-                arm_slot(&HOOKS.create, addr, create_hook as CreateDevice, label);
-            }
-            "CreateDevice (9Ex)" => {
-                arm_slot(
-                    &HOOKS.create_9ex,
-                    addr,
-                    create_9ex_hook as CreateDevice,
-                    label,
-                );
-            }
-            _ => {
-                arm_slot(
-                    &HOOKS.create_ex,
-                    addr,
-                    create_ex_hook as CreateDeviceEx,
-                    label,
-                );
-            }
-        }
+        arm_fn(addr, label);
     }
     if modes > 0 {
         log!(

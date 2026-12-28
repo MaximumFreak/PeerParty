@@ -25,12 +25,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod d3d9_com;
 #[path = "d3d9_install.rs"]
 mod d3d9_install;
+#[path = "d3d9_types.rs"]
+mod d3d9_types;
 #[path = "d3d9capture.rs"]
 mod d3d9capture;
 #[path = "d3d9modes.rs"]
 mod d3d9modes;
-pub use d3d9_install::install;
-pub(super) use d3d9_install::{arm_slot, install_split_hooks};
+pub(super) use d3d9_install::arm_slot;
 pub(super) use d3d9capture::has_early_redirect;
 pub use d3d9capture::redirect;
 
@@ -41,9 +42,78 @@ use crate::sys::detour::DetourSlot;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use d3d9_com::{
     Direct3DDevice9Ext, Direct3DStateBlock9Ext, Direct3DSurface9Ext, Direct3DSwapChain9Ext,
-    Direct3DTexture9Ext, IDirect3DDevice9, IDirect3DStateBlock9, IDirect3DSurface9,
-    IDirect3DSwapChain9, IDirect3DTexture9, Viewport9,
+    Direct3DTexture9Ext, IDirect3DDevice9, IDirect3DStateBlock9, IDirect3DSwapChain9,
+    IDirect3DTexture9, Viewport9, back_buffer,
 };
+#[cfg(test)]
+use d3d9_types::THROWAWAY_BEHAVIOR;
+use d3d9_types::{PresentParameters, valid_locked_pitch};
+
+/// Installs Direct3D 9 present, reset, and (in split screen) device-creation hooks.
+pub fn install() -> bool {
+    let want_split = wants_split_hooks();
+    let ok = d3d9_install::install(want_split, |addr, label| match label {
+        "Present" => arm_slot(&HOOKS.present, addr, present_hook as Present, label),
+        "Present (9Ex)" => arm_slot(&HOOKS.present_9ex, addr, present_9ex_hook as Present, label),
+        "SwapChain Present" => arm_slot(
+            &HOOKS.swap_present,
+            addr,
+            swap_present_hook as SwapPresent,
+            label,
+        ),
+        "PresentEx" => arm_slot(&HOOKS.present_ex, addr, present_ex_hook as PresentEx, label),
+        "Reset" => arm_slot(&HOOKS.reset, addr, reset_hook as Reset, label),
+        "Reset (9Ex)" => arm_slot(&HOOKS.reset_9ex, addr, reset_9ex_hook as Reset, label),
+        "ResetEx" => arm_slot(&HOOKS.reset_ex, addr, reset_ex_hook as ResetEx, label),
+        "CreateDevice" => arm_slot(&HOOKS.create, addr, create_hook as CreateDevice, label),
+        "CreateDevice (9Ex)" => arm_slot(
+            &HOOKS.create_9ex,
+            addr,
+            create_9ex_hook as CreateDevice,
+            label,
+        ),
+        _ => arm_slot(
+            &HOOKS.create_ex,
+            addr,
+            create_ex_hook as CreateDeviceEx,
+            label,
+        ),
+    });
+    if want_split {
+        STATE.split_hooked.store(true, Ordering::Release);
+    }
+    ok
+}
+
+/// Installs the split-screen-only `IDirect3D9` hooks (`CreateDevice*` and display-mode
+/// spoofing) if `install()` originally ran in single-instance mode and split screen
+/// began later (`window::attach_late`). Needs no throwaway device or window.
+pub(in crate::video) fn install_split_hooks() {
+    if STATE.split_hooked.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    d3d9_install::install_split_hooks(|addr, label| match label {
+        "CreateDevice" => {
+            arm_slot(&HOOKS.create, addr, create_hook as CreateDevice, label);
+        }
+        "CreateDevice (9Ex)" => {
+            arm_slot(
+                &HOOKS.create_9ex,
+                addr,
+                create_9ex_hook as CreateDevice,
+                label,
+            );
+        }
+        _ => {
+            arm_slot(
+                &HOOKS.create_ex,
+                addr,
+                create_ex_hook as CreateDeviceEx,
+                label,
+            );
+        }
+    });
+}
 
 type Present = unsafe extern "system" fn(usize, usize, usize, usize, usize) -> i32;
 type PresentEx = unsafe extern "system" fn(usize, usize, usize, usize, usize, u32) -> i32;
@@ -231,49 +301,10 @@ fn wants_split_hooks() -> bool {
     crate::window::wants_hooks() || super::capture::wanted()
 }
 
-#[repr(C)]
-struct PresentParameters {
-    width: u32,
-    height: u32,
-    format: u32,
-    count: u32,
-    multisample: u32,
-    quality: u32,
-    swap_effect: u32,
-    window: usize,
-    windowed: i32,
-    auto_depth: i32,
-    depth_format: u32,
-    flags: u32,
-    refresh: u32,
-    interval: u32,
-}
-
-/// D3DCREATE_FPU_PRESERVE | D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_NOWINDOWCHANGES:
-/// the throwaway device may run on the game's thread (before its first Direct3DCreate9 in
-/// split screen) or mid-session behind an active exclusive-fullscreen D3D9 device, so it
-/// must never switch the calling thread's x87 FPU to 24-bit single precision or let
-/// Direct3D 9 touch window/focus state.
-const THROWAWAY_BEHAVIOR: u32 = 0x02 | 0x20 | 0x0800;
-
-/// Probe device types in order: `D3DDEVTYPE_NULLREF` (4) first so mid-session vtable
-/// discovery never opens a second WDDM `HAL` device behind an active exclusive-fullscreen
-/// device, falling back to `D3DDEVTYPE_HAL` (1) only if a wrapper/driver rejects `NULLREF`.
-const THROWAWAY_DEVTYPES: [u32; 2] = [4, 1];
-
 fn drop_texture() {
     STATE.has_tex.store(false, Ordering::Release);
     let tex = lock_ordered(&STATE.tex, LockLevel::Video, "video.d3d9.tex").take();
     drop(tex);
-}
-
-pub(super) fn valid_locked_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize> {
-    if bits.is_null() || pitch <= 0 {
-        return None;
-    }
-    let row_bytes = (width as usize).checked_mul(4)?;
-    let pitch = pitch as usize;
-    (pitch >= row_bytes).then_some(pitch)
 }
 
 fn texture(
@@ -337,20 +368,6 @@ fn device_hwnd(device: &ComPtr<IDirect3DDevice9>, wnd: usize) -> usize {
     device
         .get_creation_parameters()
         .map_or(0, |cp| cp.focus_window)
-}
-
-/// Gets back buffer 0 from a secondary swap chain (`IDirect3DSwapChain9::GetBackBuffer`,
-/// slot 5) when presenting through one, else from the device's implicit swap chain 0.
-fn back_buffer(
-    device: &ComPtr<IDirect3DDevice9>,
-    secondary: Option<&ComPtr<IDirect3DSwapChain9>>,
-) -> Option<ComPtr<IDirect3DSurface9>> {
-    if let Some(sc) = secondary
-        && let Some(back) = sc.get_back_buffer(0, 0)
-    {
-        return Some(back);
-    }
-    device.get_back_buffer(0, 0, 0)
 }
 
 /// The first back buffer's size, as the game's viewport (`super::report_viewport`).
