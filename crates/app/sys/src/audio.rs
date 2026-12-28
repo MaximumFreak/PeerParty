@@ -197,8 +197,10 @@ impl AudioMixer {
 
     /// Updates tracked PID when a starter process hands off to the real game process.
     pub fn follow_pid(&mut self, old: u32, new: u32) {
-        if old != new && self.muted.remove(&old) && new != 0 {
-            self.muted.insert(new);
+        if old != new && new != 0 {
+            if self.muted.remove(&old) {
+                self.muted.insert(new);
+            }
             self.router.follow_pid(old, new);
         }
     }

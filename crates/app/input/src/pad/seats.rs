@@ -771,3 +771,21 @@ pub(super) fn device_seat(h: &Hid, all: &[Hid]) -> Seat {
         serial: if shared { 0 } else { h.serial_key },
     }
 }
+
+/// Zero-allocation equivalent of `device_seat(h, all).same(seat)`.
+pub(super) fn same_device_seat(h: &Hid, all: &[Hid], seat: &Seat) -> bool {
+    let Seat::Device { path, serial } = seat else {
+        return false;
+    };
+    if h.path.as_str() == path.as_ref() {
+        return true;
+    }
+    if *serial == 0 || h.serial_key != *serial {
+        return false;
+    }
+    !all.iter().any(|o| {
+        !Arc::ptr_eq(&o.alive, &h.alive)
+            && o.alive.load(Ordering::Relaxed)
+            && o.serial_key == h.serial_key
+    })
+}

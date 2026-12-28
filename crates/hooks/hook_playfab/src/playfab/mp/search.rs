@@ -562,8 +562,15 @@ pub(super) fn pump_tickets(s: &mut State) {
                     E_TIMEOUT
                 }
             }
-            // `watch_ticket` never stores `Poll::Waiting` as an outcome.
-            Poll::Waiting => unreachable!("Poll::Waiting is filtered in watch_ticket"),
+            // `watch_ticket` should never store `Poll::Waiting` as an outcome; ignore it
+            // rather than unwinding an injected game thread if it ever appears.
+            Poll::Waiting => {
+                log!(
+                    "pfmp-lan ticket {} saw unexpected Poll::Waiting outcome",
+                    t.id
+                );
+                continue;
+            }
         };
         t.done = true;
         let ctx = t.ctx;

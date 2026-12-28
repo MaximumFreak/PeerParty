@@ -335,13 +335,13 @@ fn read_single_raw_frame<R: Read>(
             read_exact_with_deadline(r, &mut ext, deadline, set_timeout)?;
             usize::from(u16::from_be_bytes(ext))
         }
-        127 => {
+        // `head[1] & 0x7F` is always in `0..=127`.
+        127.. => {
             let mut ext = [0u8; 8];
             read_exact_with_deadline(r, &mut ext, deadline, set_timeout)?;
             let raw = u64::from_be_bytes(ext);
             usize::try_from(raw).unwrap_or(usize::MAX)
         }
-        _ => unreachable!(),
     };
     if !masked {
         return Err(io::Error::new(

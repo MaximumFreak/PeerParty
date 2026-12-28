@@ -407,10 +407,11 @@ pub fn my_sessions(world: &World, st: &mut State, if_none_match: Option<&str>) -
         })
         .collect();
     mine.sort();
-    let ids: Vec<String> = mine.iter().map(|(_, id)| id.clone()).collect();
     // The time our list last changed, kept so that an unchanged list keeps its ETag.
-    if st.my_sessions.0 != ids || st.my_sessions.1.is_empty() {
-        st.my_sessions = (ids, now_iso());
+    let unchanged = st.my_sessions.0.len() == mine.len()
+        && st.my_sessions.0.iter().zip(&mine).all(|(a, (_, b))| a == b);
+    if !unchanged || st.my_sessions.1.is_empty() {
+        st.my_sessions = (mine.iter().map(|(_, id)| id.clone()).collect(), now_iso());
     }
     if mine.is_empty() {
         return Reply::cached("{}".into(), if_none_match);
@@ -831,9 +832,15 @@ pub fn browser_set(world: &World, id: &str, body: &Json, merge: bool) -> Reply {
     Reply::ok(browser)
 }
 
-/// One session as a browser entry (`API §6.5`), read from its lobby.
+/// One session as a browser entry (`API §6.5`).
+#[cfg(any(test, feature = "test-util"))]
 pub fn browser_entry(l: &Lobby) -> Json {
     let s = Session::from_lobby(l);
+    browser_entry_from(l, &s)
+}
+
+/// One session as a browser entry (`API §6.5`), read from its lobby and parsed session.
+fn browser_entry_from(l: &Lobby, s: &Session) -> Json {
     let custom = s
         .browser
         .as_ref()
@@ -902,22 +909,23 @@ pub fn browser(world: &World, query: &[(String, String)]) -> Reply {
             found.push(l);
         }
     }
-    let mut listed: Vec<_> = found
+    let mut listed: Vec<(&Lobby, Session)> = found
         .iter()
-        .filter(|l| {
+        .filter_map(|l| {
             let s = Session::from_lobby(l);
             // What a stranger answered is checked again against the filters.
-            (s.instance.is_some() || instance_state(&l.attrs).is_some())
+            ((s.instance.is_some() || instance_state(&l.attrs).is_some())
                 && kind.is_none_or(|k| s.kind == k)
-                && region.is_none_or(|r| s.region == r)
+                && region.is_none_or(|r| s.region == r))
+            .then_some((l, s))
         })
         .collect();
-    listed.sort_by(|a, b| a.id.cmp(&b.id));
+    listed.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
     let page: Vec<Json> = listed
         .into_iter()
         .skip(cursor)
         .take(page)
-        .map(browser_entry)
+        .map(|(l, s)| browser_entry_from(l, &s))
         .collect();
     Reply::ok(Json::obj(vec![
         ("cursor", Json::int(cursor as i64)),

@@ -59,7 +59,14 @@ pub(super) fn create_or_join_lobby_impl(
     }
     let mut st = lock_social(&state, "discord.social.lobby");
     // Offline / unit-test path: create locally immediately.
-    st.create_local_lobby(secret_str, lid, lobby_metadata, member_metadata);
+    let mut evicted_lan = Vec::new();
+    st.create_local_lobby(
+        secret_str,
+        lid,
+        lobby_metadata,
+        member_metadata,
+        &mut evicted_lan,
+    );
     if let Some(created_cb) = st.on_lobby_created.clone()
         && let Some(f) = created_cb.func
     {

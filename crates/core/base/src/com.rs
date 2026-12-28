@@ -61,6 +61,36 @@ impl Guid {
 /// Standard COM `IUnknown` interface ID (`00000000-0000-0000-C000-000000000046`).
 pub const IID_UNKNOWN: Guid = Guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
 
+/// Calls slot `$slot` of a COM object's vtable (stdcall on x86, the one convention on
+/// x64): `vcall!(obj, 2, fn() -> u32)` is `IUnknown::Release`.
+///
+/// # Safety
+/// `$obj` must be a valid live COM object pointer whose vtable has at least `$slot + 1`
+/// entries, slot `$slot` must match the declared `extern "system"` function signature,
+/// and all caller-supplied arguments must satisfy that method's contract.
+#[macro_export]
+#[expect(
+    clippy::allow_attributes,
+    reason = "macro emits caller-supplied COM vtable call"
+)]
+#[allow(
+    clippy::macro_metavars_in_unsafe,
+    reason = "macro emits caller-supplied COM vtable call"
+)]
+macro_rules! vcall {
+    ($obj:expr, $slot:expr, fn($($t:ty),* $(,)?) -> $r:ty $(, $a:expr)* $(,)?) => {{
+        let obj: usize = $obj;
+        let slot: usize = $slot;
+        let obj_ptr = std::ptr::with_exposed_provenance::<*const usize>(obj);
+        // SAFETY: Caller guarantees `obj` is a valid COM object whose vtable slot `slot`
+        // matches the supplied `extern "system"` signature.
+        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*(*obj_ptr).add(slot)) };
+        // SAFETY: Invokes the COM vtable slot validated above with caller-supplied arguments.
+        unsafe { f(obj $(, $a)*) }
+    }};
+}
+pub use crate::vcall;
+
 /// Marker trait for a COM interface whose vtable starts with `IUnknown`
 /// (`QueryInterface` = slot 0, `AddRef` = slot 1, `Release` = slot 2).
 ///

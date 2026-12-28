@@ -715,9 +715,10 @@ def check(name, ok, detail=""):
 
 def finish():
     bad = [n for n, ok in RESULTS if not ok]
-    log("RESULT", "ok" if not bad else "failed: " + ", ".join(bad))
+    res = "skipped" if not RESULTS else ("ok" if not bad else "failed: " + ", ".join(bad))
+    log("RESULT", res)
     with open(os.path.join(DIR, f"{ROLE}.result"), "w", encoding="utf-8") as fh:
-        fh.write("ok" if not bad else "failed: " + ", ".join(bad))
+        fh.write(res)
     sys.exit(0 if not bad else 1)
 
 

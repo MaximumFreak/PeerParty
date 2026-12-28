@@ -258,11 +258,11 @@ impl Shared {
             me: &self.me,
             #[cfg(any(test, feature = "test-util"))]
             loss: self.cfg.loss_percent,
-            signer: Some(match (&self.pubs, &self.room_sig) {
-                (Some(p), _) => &*p.key,
-                (None, Some(r)) => &*r.key,
-                (None, None) => unreachable!("a room always has a key"),
-            }),
+            signer: match (&self.pubs, &self.room_sig) {
+                (Some(p), _) => Some(&*p.key),
+                (None, Some(r)) => Some(&*r.key),
+                (None, None) => None,
+            },
             relay: self
                 .relay_addr()
                 .map(|a| (a, self.relay_room_tag, self.relay_token)),

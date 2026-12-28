@@ -1,5 +1,7 @@
 use super::*;
 
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn lobby_filter_evaluates_nested_logic_and_aggregations() {
     let lobby = LobbyRec {
@@ -76,6 +78,9 @@ fn lobby_filter_evaluates_nested_logic_and_aggregations() {
 
 #[test]
 fn lobby_create_search_invite_play_and_leave_roundtrip() {
+    let _lock = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (c1, b1) = handle_lobbies(
         "POST",
         "/lobbies",
@@ -105,6 +110,9 @@ fn lobby_create_search_invite_play_and_leave_roundtrip() {
 
 #[test]
 fn join_and_invite_resolve_after_play_do_not_invert_lock_order() {
+    let _lock = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (c1, b1) = handle_lobbies("POST", "/lobbies", r#"{"name":"LockTest","max_players":4}"#);
     assert_eq!(c1, 200);
     let j1 = Json::parse(&b1).expect("lobby");
@@ -201,6 +209,9 @@ fn filter_ne_on_missing_key_and_saturating_sum() {
 
 #[test]
 fn find_lobby_by_id_and_code_match_local_state_and_prune_expired_reservations() {
+    let _lock = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let id = "lob-direct-lookup-test".to_string();
     let code = "DRCT99".to_string();
     let rec = LobbyRec {
@@ -277,6 +288,9 @@ fn find_lobby_by_id_and_code_match_local_state_and_prune_expired_reservations() 
 
 #[test]
 fn notify_peer_presence_updates_existing_and_caps_new_entries() {
+    let _lock = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut keys = Vec::with_capacity(256);
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
@@ -317,6 +331,9 @@ fn notify_peer_presence_updates_existing_and_caps_new_entries() {
 
 #[test]
 fn lobbies_stats_returns_counts_with_sort_key_present() {
+    let _lock = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let id1 = "lob-stats-test-1".to_string();
     let id2 = "lob-stats-test-2".to_string();
     let make = |id: &str, name: &str, players: usize| LobbyRec {

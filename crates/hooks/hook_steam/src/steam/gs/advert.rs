@@ -764,22 +764,36 @@ pub(super) fn passes(l: &Lobby, filters: &[(String, String)]) -> bool {
     filter_item(l, filters).is_ok()
 }
 
+/// The first filter that rejected a server item.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("{key}={value:?}")]
+pub(super) struct FilterMismatch {
+    key: String,
+    value: String,
+}
+
 /// The first filter (as `"key=value"`) that rejects `l`, or `None` if all pass.
 #[cfg(test)]
 pub(super) fn rejecting_filter(l: &Lobby, filters: &[(String, String)]) -> Option<String> {
-    filter_item(l, filters).err()
+    filter_item(l, filters).err().map(|e| e.to_string())
 }
 
-/// Builds `ServerItem` for `l` once and checks all filters, returning `Err("key=value")`
-/// for the first rejecting filter.
-pub(super) fn filter_item(l: &Lobby, filters: &[(String, String)]) -> Result<ServerItem, String> {
+/// Builds `ServerItem` for `l` once and checks all filters, returning the first
+/// rejecting [`FilterMismatch`].
+pub(super) fn filter_item(
+    l: &Lobby,
+    filters: &[(String, String)],
+) -> Result<ServerItem, FilterMismatch> {
     let item = item_of(l);
     let mut at = 0;
     while at < filters.len() {
         let start = at;
         if !one_filter(l, &item, filters, &mut at, 0) {
             let (k, v) = &filters[start];
-            return Err(format!("{k}={v:?}"));
+            return Err(FilterMismatch {
+                key: k.clone(),
+                value: v.clone(),
+            });
         }
     }
     Ok(item)

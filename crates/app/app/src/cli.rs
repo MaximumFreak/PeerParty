@@ -666,9 +666,9 @@ pub fn run_launch_in_process(args: &[String]) -> Result<u32, CliError> {
 
 fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
     match cmd {
-        Command::Launch { .. } | Command::ResumeHandoff => {
-            unreachable!("handled directly in cli::execute")
-        }
+        Command::Launch { .. } | Command::ResumeHandoff => Err(LaunchError::Other(
+            "command must be handled directly in cli::execute".into(),
+        )),
         Command::Help => {
             println!("{USAGE}");
             Ok(0)

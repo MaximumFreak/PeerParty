@@ -198,7 +198,9 @@ fn state() -> &'static Mutex<SocialState> {
     STATE.get_or_init(|| Mutex::new("beamable.social", SocialState::default()))
 }
 
-fn publish_party_to_lan(rec: &mut PartyRec) -> Result<(), String> {
+use party::{PartySyncError, sync_party_lan_id};
+
+fn publish_party_to_lan(rec: &mut PartyRec) -> Result<(), PartySyncError> {
     let Some(lan) = crate::net::lan_if_started() else {
         return Ok(());
     };
@@ -218,30 +220,18 @@ fn publish_party_to_lan(rec: &mut PartyRec) -> Result<(), String> {
             && let Err(err) = lan.update(lan_id, Some(&lob), &[], &[])
         {
             crate::log!("beamable social: lan.update({lan_id}) failed: {err:?}");
-            return Err(format!("lan.update failed: {err:?}"));
+            return Err(PartySyncError::Update(format!("{err:?}")));
         }
     } else {
         match lan.create_lobby(lob) {
             Ok(created) => rec.lan_id = Some(created.id),
             Err(err) => {
                 crate::log!("beamable social: lan.create_lobby party failed: {err:?}");
-                return Err(format!("lan.create_lobby failed: {err:?}"));
+                return Err(PartySyncError::Create(format!("{err:?}")));
             }
         }
     }
     Ok(())
-}
-
-fn sync_party_lan_id(party_id: &str, lan_id: Option<&str>) {
-    let Some(lid) = lan_id else {
-        return;
-    };
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-    if let Some(party) = st.parties.get_mut(party_id)
-        && party.lan_id.is_none()
-    {
-        party.lan_id = Some(lid.to_string());
-    }
 }
 
 fn discover_all_parties() -> Vec<PartyRec> {
@@ -449,7 +439,10 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                 }
             }
             if let Err(err) = publish_party_to_lan(&mut rec) {
-                return (500, error_json(500, "ERR_LAN_SYNC_FAILED", &err));
+                return (
+                    500,
+                    error_json(500, "ERR_LAN_SYNC_FAILED", &err.to_string()),
+                );
             }
             let resp = rec.to_json().to_string();
             let evicted = {
@@ -489,7 +482,10 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                         .insert_party((*id).to_string(), prev);
                     party::leave_lan_parties(evicted);
                 }
-                return (500, error_json(500, "ERR_LAN_SYNC_FAILED", &err));
+                return (
+                    500,
+                    error_json(500, "ERR_LAN_SYNC_FAILED", &err.to_string()),
+                );
             }
             sync_party_lan_id(id, s.lan_id.as_deref());
             let resp = s.to_json().to_string();
@@ -522,7 +518,10 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                         .insert_party((*id).to_string(), prev);
                     party::leave_lan_parties(evicted);
                 }
-                return (500, error_json(500, "ERR_LAN_SYNC_FAILED", &err));
+                return (
+                    500,
+                    error_json(500, "ERR_LAN_SYNC_FAILED", &err.to_string()),
+                );
             }
             sync_party_lan_id(id, s.lan_id.as_deref());
             let resp = s.to_json().to_string();

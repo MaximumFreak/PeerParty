@@ -245,14 +245,37 @@ pub(super) struct VirtualSwapchain {
 unsafe impl Send for VirtualSwapchain {}
 
 impl VirtualSwapchain {
+    /// Returns `Some(luid)` when `try_create` will need a private D3D11 device created
+    /// outside `STATE.world`.
+    pub(super) fn needs_private(
+        world: &World,
+        dev: usize,
+        info: &SwapchainInfo,
+    ) -> Option<Option<(u32, i32)>> {
+        if !is_eligible_info(info) {
+            return None;
+        }
+        vkcapture::twin(info.format)?;
+        let cap = world.devices.get(&dev)?.capture.as_ref()?;
+        cap.can_virtual()
+            .then(|| cap.needs_private_device())
+            .flatten()
+    }
+
     /// Attempts to create a virtual swapchain on `dev` for `info`. Returns
     /// `Some((synthetic_handle, imported_vk_images, deferred_report))` on success, or
-    /// `None` to fall back cleanly to a real WSI swapchain. Callers must invoke
+    /// `None` to fall back cleanly to a real WSI swapchain. Callers must pre-create any
+    /// needed private D3D11 device outside `STATE.world`, drop any leftover
+    /// `created_private` duplicate after unlocking, and invoke
     /// `deferred_report.report("vulkan")` after releasing `STATE.world`.
     pub(super) fn try_create(
         world: &mut World,
         dev: usize,
         info: &SwapchainInfo,
+        created_private: &mut Option<(
+            peerparty_base::com::ComPtr<peerparty_base::com::d3d11::ID3D11Device>,
+            peerparty_base::com::ComPtr<peerparty_base::com::d3d11::ID3D11DeviceContext>,
+        )>,
     ) -> Option<(u64, Vec<u64>, Option<capture::DeferredRingReport>)> {
         if !is_eligible_info(info) {
             return None;
@@ -276,7 +299,11 @@ impl VirtualSwapchain {
         let fx = d.funcs.as_ref()?;
         let phys = d.phys;
         let cap = d.capture.as_mut()?;
-        let d3d_dev = cap.ensure_private()?;
+        // Any raced duplicate stays in `created_private` and drops after `STATE.world` unlocks.
+        *created_private = created_private
+            .take()
+            .and_then(|pair| cap.install_private(pair));
+        let d3d_dev = cap.private_raw()?;
         let more = cap.ensure_more(dev)?;
         if more.win32_props.is_none() || more.import_sem_win32.is_none() {
             return None;

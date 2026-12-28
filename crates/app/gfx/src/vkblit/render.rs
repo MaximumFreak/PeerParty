@@ -206,27 +206,30 @@ impl Blitter {
                 if stride == row && src.len() >= total {
                     // SAFETY: `dst_ptr` maps a `w * h * p.bpp` staging buffer and `src.len() >= total`.
                     unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst_ptr, total) };
-                } else {
-                    for y in 0..h {
-                        let Some(off) = y.checked_mul(stride) else {
-                            return false;
+                } else if h > 0 {
+                    if (h - 1)
+                        .checked_mul(stride)
+                        .and_then(|o| o.checked_add(row))
+                        .is_none()
+                    {
+                        return false;
+                    }
+                    let rows = if src.len() < row {
+                        0
+                    } else {
+                        (src.len() - row)
+                            .checked_div(stride)
+                            .map_or(h, |n| n.saturating_add(1).min(h))
+                    };
+                    for y in 0..rows {
+                        // SAFETY: `y * stride + row <= src.len()` and `(y + 1) * row <= total` for the mapped staging buffer.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                src.as_ptr().add(y * stride),
+                                dst_ptr.add(y * row),
+                                row,
+                            )
                         };
-                        let Some(end) = off.checked_add(row) else {
-                            return false;
-                        };
-                        let Some(dst_off) = y.checked_mul(row) else {
-                            return false;
-                        };
-                        if end <= src.len() {
-                            // SAFETY: `end <= src.len()` and `dst_off + row <= w * h * p.bpp` for the mapped staging buffer.
-                            unsafe {
-                                std::ptr::copy_nonoverlapping(
-                                    src.as_ptr().add(off),
-                                    dst_ptr.add(dst_off),
-                                    row,
-                                )
-                            };
-                        }
                     }
                 }
             } else {
@@ -465,14 +468,10 @@ impl Blitter {
         #[cfg(unix)]
         self.pending_wait_sems.clear();
 
-        let passes = self.gfx.as_mut()?.pass_for(self.dev, target_format)?;
-        let framebuffer = self.gfx.as_mut()?.framebuffer_for(
-            self.dev,
-            target,
-            size,
-            target_format,
-            passes.clear_pass,
-        )?;
+        let g = self.gfx.as_mut()?;
+        let passes = g.pass_for(self.dev, target_format)?;
+        let framebuffer =
+            g.framebuffer_for(self.dev, target, size, target_format, passes.clear_pass)?;
         // Stage the GPU overlay before mutating any pane or DMA-BUF sync/release state so
         // an overlay allocation failure falls back to `record_fallback` cleanly without
         // leaving dangling DMA-BUF wait semaphores or slot releases queued on this slot.

@@ -134,8 +134,31 @@ pub(in crate::video::vulkan) fn creating_swapchain(
 
     if !out.is_null() && virtual_swapchain::should_try() {
         let created = std::panic::catch_unwind(|| {
-            let mut w = crate::sys::lock(&STATE.world);
-            virtual_swapchain::VirtualSwapchain::try_create(&mut w, dev, &given)
+            let need_luid = {
+                let w = crate::sys::lock(&STATE.world);
+                virtual_swapchain::VirtualSwapchain::needs_private(&w, dev, &given)
+            };
+            let mut created_private = need_luid.and_then(|luid| {
+                let (d, ctx) = crate::video::capture::private_device(luid)?;
+                // SAFETY: `private_device` transfers newly created owned COM pointers.
+                unsafe {
+                    Some((
+                        peerparty_base::com::ComPtr::from_raw(d)?,
+                        peerparty_base::com::ComPtr::from_raw(ctx)?,
+                    ))
+                }
+            });
+            let res = {
+                let mut w = crate::sys::lock(&STATE.world);
+                virtual_swapchain::VirtualSwapchain::try_create(
+                    &mut w,
+                    dev,
+                    &given,
+                    &mut created_private,
+                )
+            };
+            drop(created_private);
+            res
         })
         .ok()
         .flatten();

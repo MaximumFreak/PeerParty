@@ -14,7 +14,7 @@ use super::super::state::{
     ActivityAssetsData, ActivityButtonData, ActivityData, ActivityInviteData, ActivityPartyData,
     ActivitySecretsData, ActivityTimestampsData, ClientResultData,
 };
-use super::{box_opaque, mut_opaque, ref_opaque};
+use super::{box_opaque, drop_opaque, mut_opaque, ref_opaque};
 
 // ============================================================================
 // ActivityInvite
@@ -396,6 +396,8 @@ impl_copy_prop!(
     default = 1
 );
 
+const MAX_ACTIVITY_BUTTONS: usize = 32;
+
 ffi_fn! {
     pub unsafe extern "C" fn Discord_Activity_AddButton(
         h: *mut Discord_Activity,
@@ -407,7 +409,9 @@ ffi_fn! {
                 return;
             };
             // SAFETY: Caller guarantees non-null `button` points to a valid `Discord_ActivityButton` handle.
-            if let Some(b) = unsafe { ref_opaque::<ActivityButtonData>((*button).opaque) } {
+            if let Some(b) = unsafe { ref_opaque::<ActivityButtonData>((*button).opaque) }
+                && d.buttons.len() < MAX_ACTIVITY_BUTTONS
+            {
                 d.buttons.push(b.clone());
             }
         }
@@ -457,6 +461,15 @@ ffi_fn! {
             })
             .collect();
         let (ptr, size) = alloc_span_raw(&handles);
+        if ptr.is_null() && !handles.is_empty() {
+            for mut item in handles {
+                // SAFETY: `item.opaque` was freshly allocated by `box_opaque` and not handed to caller.
+                unsafe { drop_opaque::<ActivityButtonData>(&mut item.opaque) };
+            }
+            // SAFETY: Caller guarantees non-null `out` is valid for writes.
+            unsafe { *out = Discord_ActivityButtonSpan::default() };
+            return;
+        }
         // SAFETY: Caller guarantees non-null `out` is valid for writes.
         unsafe { *out = Discord_ActivityButtonSpan { ptr, size } };
     }

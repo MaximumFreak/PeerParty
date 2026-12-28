@@ -17,8 +17,9 @@
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::Duration;
 
 use crate::https::server::Request;
@@ -41,7 +42,8 @@ pub(crate) enum Out {
     Text(String),
 }
 
-type ChannelSubs = HashMap<String, Vec<(u64, SyncSender<Out>)>>;
+type Subscriber = (u64, SyncSender<Out>, Arc<AtomicBool>);
+type ChannelSubs = HashMap<String, Vec<Subscriber>>;
 
 #[derive(Default)]
 struct OffsetTable {
@@ -151,11 +153,35 @@ impl WireState {
             ]),
         )])
         .to_string();
-        let subs = super::lock_sdk(&self.subs, "ugs.wire.subs");
+        let mut subs = super::lock_sdk(&self.subs, "ugs.wire.subs");
         let n = subs.get(channel).map(|v| v.len()).unwrap_or(0);
-        for (_, tx) in subs.get(channel).into_iter().flatten() {
-            let _ = tx.try_send(Out::Text(msg.clone()));
+        let mut full_conns = Vec::new();
+        if let Some(list) = subs.get_mut(channel) {
+            list.retain(|(conn, tx, closed)| match tx.try_send(Out::Text(msg.clone())) {
+                Ok(()) => true,
+                Err(TrySendError::Disconnected(_)) => false,
+                Err(TrySendError::Full(_)) => {
+                    closed.store(true, Ordering::Release);
+                    full_conns.push(*conn);
+                    crate::log::throttled_key(("ugs wire full", &channel), 5, |c| {
+                        log!(
+                            "ugs wire: subscriber {conn} on {channel} outbox full, closing for reconnect n={c}"
+                        )
+                    });
+                    false
+                }
+            });
+            if list.is_empty() {
+                subs.remove(channel);
+            }
         }
+        if !full_conns.is_empty() {
+            for list in subs.values_mut() {
+                list.retain(|(c, _, _)| !full_conns.contains(c));
+            }
+            subs.retain(|_, l| !l.is_empty());
+        }
+        drop(subs);
         crate::log::throttled_key(("ugs wire", &channel), 5, |c| {
             log!("ugs wire: lobby event on {channel} to {n} subscriber(s) n={c}")
         });
@@ -176,11 +202,31 @@ impl WireState {
             ]),
         )])
         .to_string();
-        if let Some(subs) = super::lock_sdk(&self.subs, "ugs.wire.subs").remove(channel) {
-            for (_, tx) in subs {
-                let _ = tx.try_send(Out::Text(msg.clone()));
+        let mut subs_map = super::lock_sdk(&self.subs, "ugs.wire.subs");
+        let mut full_conns = Vec::new();
+        if let Some(subs) = subs_map.remove(channel) {
+            for (conn, tx, closed) in subs {
+                match tx.try_send(Out::Text(msg.clone())) {
+                    Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+                    Err(TrySendError::Full(_)) => {
+                        closed.store(true, Ordering::Release);
+                        full_conns.push(conn);
+                        crate::log::throttled_key(("ugs wire full", &channel), 5, |c| {
+                            log!(
+                                "ugs wire: subscriber {conn} on {channel} outbox full during kick, closing for reconnect n={c}"
+                            )
+                        });
+                    }
+                }
             }
         }
+        if !full_conns.is_empty() {
+            for list in subs_map.values_mut() {
+                list.retain(|(c, _, _)| !full_conns.contains(c));
+            }
+            subs_map.retain(|_, l| !l.is_empty());
+        }
+        drop(subs_map);
         super::lock_sdk(&self.offsets, "ugs.wire.offsets").remove(channel);
     }
 
@@ -188,7 +234,16 @@ impl WireState {
         super::lock_sdk(&self.offsets, "ugs.wire.offsets").remove(channel);
     }
 
-    pub(crate) fn subscribe(&self, channel: &str, conn: u64, tx: &SyncSender<Out>) -> bool {
+    pub(crate) fn subscribe(
+        &self,
+        channel: &str,
+        conn: u64,
+        tx: &SyncSender<Out>,
+        closed: &Arc<AtomicBool>,
+    ) -> bool {
+        if closed.load(Ordering::Acquire) {
+            return false;
+        }
         if channel.len() > MAX_CHANNEL_LEN {
             log!(
                 "ugs wire: rejecting overlong channel name ({} bytes)",
@@ -198,15 +253,18 @@ impl WireState {
         }
         let mut s = super::lock_sdk(&self.subs, "ugs.wire.subs");
         if let Some(list) = s.get_mut(channel) {
-            if !list.iter().any(|(c, _)| *c == conn) {
-                list.push((conn, tx.clone()));
+            if !list.iter().any(|(c, _, _)| *c == conn) {
+                list.push((conn, tx.clone(), Arc::clone(closed)));
             }
         } else {
             if s.len() >= MAX_CHANNELS {
                 log!("ugs wire: channel cap ({MAX_CHANNELS}) reached, rejecting subscribe");
                 return false;
             }
-            s.insert(channel.to_string(), vec![(conn, tx.clone())]);
+            s.insert(
+                channel.to_string(),
+                vec![(conn, tx.clone(), Arc::clone(closed))],
+            );
         }
         log!("ugs wire: subscribed to {channel}");
         true
@@ -216,7 +274,7 @@ impl WireState {
         let mut s = super::lock_sdk(&self.subs, "ugs.wire.subs");
         for (ch, list) in s.iter_mut() {
             if channel.is_none_or(|c| c == ch) {
-                list.retain(|(c, _)| *c != conn);
+                list.retain(|(c, _, _)| *c != conn);
             }
         }
         s.retain(|_, l| !l.is_empty());
@@ -242,8 +300,8 @@ pub fn forget(channel: &str) {
     super::state().wire.forget(channel);
 }
 
-fn subscribe(channel: &str, conn: u64, tx: &SyncSender<Out>) -> bool {
-    super::state().wire.subscribe(channel, conn, tx)
+fn subscribe(channel: &str, conn: u64, tx: &SyncSender<Out>, closed: &Arc<AtomicBool>) -> bool {
+    super::state().wire.subscribe(channel, conn, tx, closed)
 }
 
 fn unsubscribe(channel: Option<&str>, conn: u64) {
@@ -270,7 +328,7 @@ fn subscribe_result(channel: &str) -> Json {
 
 /// Answers one frame's commands; returns the replies to send. Subscriptions are
 /// registered with `conn` / `tx`.
-fn commands(text: &str, conn: u64, tx: &SyncSender<Out>) -> Vec<String> {
+fn commands(text: &str, conn: u64, tx: &SyncSender<Out>, closed: &Arc<AtomicBool>) -> Vec<String> {
     let mut replies = Vec::new();
     for line in text.split('\n').map(str::trim).filter(|l| !l.is_empty()) {
         let Some(cmd) = Json::parse(line) else {
@@ -286,7 +344,7 @@ fn commands(text: &str, conn: u64, tx: &SyncSender<Out>) -> Vec<String> {
             let mut subs = Vec::new();
             if let Json::Obj(requested) = cmd.get("connect").get("subs") {
                 for (ch, _) in requested.iter().take(MAX_CHANNELS) {
-                    if subscribe(ch, conn, tx) {
+                    if subscribe(ch, conn, tx, closed) {
                         subs.push((ch.clone(), subscribe_result(ch)));
                     }
                 }
@@ -313,7 +371,7 @@ fn commands(text: &str, conn: u64, tx: &SyncSender<Out>) -> Vec<String> {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            if subscribe(&ch, conn, tx) {
+            if subscribe(&ch, conn, tx, closed) {
                 Json::obj(vec![("id", id), ("subscribe", subscribe_result(&ch))])
             } else {
                 Json::obj(vec![
@@ -360,6 +418,30 @@ fn commands(text: &str, conn: u64, tx: &SyncSender<Out>) -> Vec<String> {
 /// is closed (1009, message too big) rather than buffered without end.
 const MESSAGE_MAX: usize = 1 << 20;
 
+struct CloseChecked<S> {
+    inner: S,
+    closed: Arc<AtomicBool>,
+}
+
+impl<S: Read> Read for CloseChecked<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.closed.load(Ordering::Acquire) {
+            return Ok(0);
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl<S: Write> Write for CloseChecked<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// Runs one WebSocket on an upgraded HTTPS connection until it closes.
 pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
     let Some(resp) = handshake_response(req, false) else {
@@ -374,15 +456,28 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
     let conn = super::state().wire.next_conn();
     log!("ugs wire: socket {conn} open");
     let (tx, rx): (SyncSender<Out>, Receiver<Out>) = mpsc::sync_channel(256);
+    let closed = Arc::new(AtomicBool::new(false));
+    let mut stream = CloseChecked {
+        inner: tls,
+        closed: Arc::clone(&closed),
+    };
     serve_frames(
-        &mut tls,
+        &mut stream,
         pending,
         &rx,
         MESSAGE_MAX,
-        |s, Out::Text(t)| s.write_all(&frame(OP_TEXT, t.as_bytes())).is_ok(),
+        |s, Out::Text(t)| {
+            if closed.load(Ordering::Acquire) {
+                return false;
+            }
+            s.write_all(&frame(OP_TEXT, t.as_bytes())).is_ok()
+        },
         |s, _op, payload| {
+            if closed.load(Ordering::Acquire) {
+                return FrameAction::Stop;
+            }
             let text = String::from_utf8_lossy(payload);
-            for r in commands(&text, conn, &tx) {
+            for r in commands(&text, conn, &tx, &closed) {
                 if s.write_all(&frame(OP_TEXT, r.as_bytes())).is_err() {
                     return FrameAction::Stop;
                 }
@@ -403,6 +498,7 @@ mod tests {
     #[test]
     fn centrifuge_commands_get_replies_and_subscriptions() {
         let (tx, rx) = mpsc::sync_channel(256);
+        let closed = Arc::new(AtomicBool::new(false));
         let batch = concat!(
             r#"{"id":1,"connect":{"token":"t","subs":{"lobby:pre":{"channel":"lobby:pre"}}},"subscribe":null,"unsubscribe":null,"ping":null}"#,
             "\n",
@@ -410,7 +506,7 @@ mod tests {
             "\n{}\n",
             r#"{"id":3,"ping":{}}"#
         );
-        let replies: Vec<Json> = commands(batch, 77, &tx)
+        let replies: Vec<Json> = commands(batch, 77, &tx, &closed)
             .iter()
             .map(|r| Json::parse(r).unwrap())
             .collect();
@@ -469,7 +565,8 @@ mod tests {
 
         // Subscribe to the oldest channel so it is active when MAX_OFFSETS overflows.
         let (tx, _rx) = mpsc::sync_channel(256);
-        ws.subscribe("lobby:cap-0", 1, &tx);
+        let closed = Arc::new(AtomicBool::new(false));
+        ws.subscribe("lobby:cap-0", 1, &tx, &closed);
         for i in 0..MAX_OFFSETS {
             ws.publish(&format!("lobby:cap-{i}"), "{}");
         }
@@ -561,17 +658,75 @@ mod tests {
         let ws = WireState::new();
         let (tx1, _rx1) = mpsc::sync_channel(4);
         let (tx2, _rx2) = mpsc::sync_channel(4);
+        let closed = Arc::new(AtomicBool::new(false));
         for i in 0..MAX_CHANNELS {
-            ws.subscribe(&format!("ch:{i}"), 1, &tx1);
+            ws.subscribe(&format!("ch:{i}"), 1, &tx1, &closed);
         }
         // Existing channel still accepts a new connection at cap, and deduplicates repeat conn.
-        ws.subscribe("ch:0", 1, &tx1);
-        ws.subscribe("ch:0", 2, &tx2);
+        ws.subscribe("ch:0", 1, &tx1, &closed);
+        ws.subscribe("ch:0", 2, &tx2, &closed);
         // New channel beyond cap is rejected.
-        ws.subscribe("ch:overflow", 3, &tx1);
+        ws.subscribe("ch:overflow", 3, &tx1, &closed);
         let s = super::super::lock_sdk(&ws.subs, "ugs.wire.subs");
         assert_eq!(s.len(), MAX_CHANNELS);
         assert!(!s.contains_key("ch:overflow"));
         assert_eq!(s.get("ch:0").map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn publish_and_kick_mark_slow_subscriber_closed_and_prune_disconnected() {
+        let ws = WireState::new();
+        let (slow_tx, _slow_rx) = mpsc::sync_channel(1);
+        let slow_closed = Arc::new(AtomicBool::new(false));
+        let (dead_tx, dead_rx) = mpsc::sync_channel(1);
+        let dead_closed = Arc::new(AtomicBool::new(false));
+        drop(dead_rx);
+
+        ws.subscribe("lobby:a", 1, &slow_tx, &slow_closed);
+        ws.subscribe("lobby:b", 1, &slow_tx, &slow_closed);
+        ws.subscribe("lobby:a", 2, &dead_tx, &dead_closed);
+
+        // Fill conn 1's outbox with the first publish; conn 2 (disconnected) is pruned.
+        ws.publish("lobby:a", r#"{"n":1}"#);
+        assert!(!slow_closed.load(Ordering::Acquire));
+        assert!(!dead_closed.load(Ordering::Acquire));
+        assert_eq!(
+            super::super::lock_sdk(&ws.subs, "ugs.wire.subs")
+                .get("lobby:a")
+                .map(Vec::len),
+            Some(1)
+        );
+
+        // Second publish hits Full on conn 1, marks it closed, and removes it from all channels.
+        ws.publish("lobby:a", r#"{"n":2}"#);
+        assert!(slow_closed.load(Ordering::Acquire));
+        assert!(super::super::lock_sdk(&ws.subs, "ugs.wire.subs").is_empty());
+
+        // Kick also marks a full subscriber closed and removes it from other channels.
+        let (kick_tx, _kick_rx) = mpsc::sync_channel(1);
+        let kick_closed = Arc::new(AtomicBool::new(false));
+        kick_tx.try_send(Out::Text("fill".into())).unwrap();
+        ws.subscribe("lobby:k", 3, &kick_tx, &kick_closed);
+        ws.subscribe("lobby:other", 3, &kick_tx, &kick_closed);
+        ws.kick("lobby:k");
+        assert!(kick_closed.load(Ordering::Acquire));
+        assert!(super::super::lock_sdk(&ws.subs, "ugs.wire.subs").is_empty());
+
+        // A closed subscriber cannot re-subscribe to new channels.
+        assert!(!ws.subscribe("lobby:after", 3, &kick_tx, &kick_closed));
+        assert!(super::super::lock_sdk(&ws.subs, "ugs.wire.subs").is_empty());
+    }
+
+    #[test]
+    fn close_checked_stream_returns_eof_when_closed() {
+        let closed = Arc::new(AtomicBool::new(false));
+        let mut stream = CloseChecked {
+            inner: io::Cursor::new(b"hello".to_vec()),
+            closed: Arc::clone(&closed),
+        };
+        let mut buf = [0u8; 8];
+        assert_eq!(stream.read(&mut buf).unwrap(), 5);
+        closed.store(true, Ordering::Release);
+        assert_eq!(stream.read(&mut buf).unwrap(), 0);
     }
 }

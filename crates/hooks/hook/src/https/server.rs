@@ -150,30 +150,35 @@ fn dispatch_request<S: Write>(
 ) -> bool {
     let resp = (service.handle)(req);
     let status = resp.status;
-    let extra: String = resp
-        .headers
-        .iter()
-        .map(|(k, v)| format!("{k}: {v}\r\n"))
-        .collect();
-    let content_type = resp.content_type;
     let bodiless_status = status == 204 || status == 304;
     let suppress_body = bodiless_status || req.method == "HEAD";
-    let content_length = if status == 204 {
-        String::new()
-    } else {
-        format!("Content-Length: {}\r\n", resp.body.len())
-    };
-    let head = format!(
-        "HTTP/1.1 {status} {}\r\n{extra}{}{content_length}X-RequestId: peerparty\r\n{}\r\n",
-        reason(status),
-        if content_type.is_empty() || bodiless_status {
-            String::new()
-        } else {
-            format!("Content-Type: {content_type}\r\n")
-        },
-        if close { "Connection: close\r\n" } else { "" }
-    );
-    let mut out = head.into_bytes();
+    let extra_cap: usize = resp
+        .headers
+        .iter()
+        .map(|(k, v)| k.len() + v.len() + 4)
+        .sum();
+    let body_cap = if suppress_body { 0 } else { resp.body.len() };
+    let mut out = Vec::with_capacity(96 + extra_cap + resp.content_type.len() + body_cap);
+    let _ = write!(out, "HTTP/1.1 {status} {}\r\n", reason(status));
+    for (k, v) in &resp.headers {
+        out.extend_from_slice(k.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(v.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    if !resp.content_type.is_empty() && !bodiless_status {
+        out.extend_from_slice(b"Content-Type: ");
+        out.extend_from_slice(resp.content_type.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    if status != 204 {
+        let _ = write!(out, "Content-Length: {}\r\n", resp.body.len());
+    }
+    out.extend_from_slice(b"X-RequestId: peerparty\r\n");
+    if close {
+        out.extend_from_slice(b"Connection: close\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
     if !suppress_body {
         out.extend_from_slice(&resp.body);
     }
@@ -211,17 +216,20 @@ fn read_request<S: Read + Write>(
         }
         pending.extend_from_slice(&chunk[..n]);
     };
-    let head = String::from_utf8_lossy(&pending[..head_end]).to_string();
+    let (method, path, headers) = {
+        let head = String::from_utf8_lossy(&pending[..head_end]);
+        let mut lines = head.split("\r\n");
+        let request_line = lines.next().unwrap_or_default();
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next().unwrap_or("GET").to_ascii_uppercase();
+        let path = parts.next().unwrap_or("/").to_string();
+        let headers: Vec<(String, String)> = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+            .collect();
+        (method, path, headers)
+    };
     pending.drain(..head_end + 4);
-    let mut lines = head.split("\r\n");
-    let request_line = lines.next().unwrap_or_default();
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("GET").to_ascii_uppercase();
-    let path = parts.next().unwrap_or("/").to_string();
-    let headers: Vec<(String, String)> = lines
-        .filter_map(|l| l.split_once(':'))
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .collect();
     let mut req = Request {
         method,
         path,
@@ -670,5 +678,68 @@ mod tests {
         let mut empty = Vec::new();
         assert!(take_prefix(&mut empty, 0).is_empty());
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn dispatch_request_formats_headers_and_bodiless_statuses() {
+        fn handler(req: &Request) -> HttpResponse {
+            if req.path == "/empty" {
+                HttpResponse {
+                    status: 204,
+                    content_type: "text/plain",
+                    body: Vec::new(),
+                    headers: vec![("X-Test".into(), "yes".into())],
+                }
+            } else {
+                HttpResponse {
+                    status: 200,
+                    content_type: "application/json",
+                    body: b"{}".to_vec(),
+                    headers: vec![("X-A".into(), "1".into())],
+                }
+            }
+        }
+        fn no_cert_names() -> Vec<&'static str> {
+            Vec::new()
+        }
+        fn no_host(_: &str) -> bool {
+            false
+        }
+        fn no_root_early() -> bool {
+            false
+        }
+        static SVC: super::super::HttpsService = super::super::HttpsService {
+            name: "test",
+            cert_names: no_cert_names,
+            is_host: no_host,
+            handle: handler,
+            upgrade: None,
+            plain_upgrade: None,
+            reads_root_early: no_root_early,
+        };
+        let mut out = Vec::new();
+        let req = Request {
+            method: "GET".into(),
+            path: "/ok".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        assert!(!dispatch_request(&mut out, &SVC, &req, true));
+        assert_eq!(
+            out,
+            b"HTTP/1.1 200 OK\r\nX-A: 1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nX-RequestId: peerparty\r\nConnection: close\r\n\r\n{}"
+        );
+        let mut out204 = Vec::new();
+        let req204 = Request {
+            method: "GET".into(),
+            path: "/empty".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        assert!(dispatch_request(&mut out204, &SVC, &req204, false));
+        assert_eq!(
+            out204,
+            b"HTTP/1.1 204 No Content\r\nX-Test: yes\r\nX-RequestId: peerparty\r\n\r\n"
+        );
     }
 }

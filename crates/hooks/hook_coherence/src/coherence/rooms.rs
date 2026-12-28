@@ -214,7 +214,24 @@ fn room_from_lan_lobby(lobby: &Lobby) -> Option<RoomRecord> {
     })
 }
 
-fn publish_room_to_lan(room: &mut RoomRecord) -> Result<(), String> {
+/// Error returned when synchronizing a Coherence room with LAN discovery.
+#[derive(Debug, Clone)]
+pub enum RoomSyncError {
+    /// Failed to create the backing LAN lobby for the room.
+    CreateLobby(String),
+}
+
+impl std::fmt::Display for RoomSyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CreateLobby(detail) => write!(f, "lan.create_lobby failed: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for RoomSyncError {}
+
+fn publish_room_to_lan(room: &mut RoomRecord) -> Result<(), RoomSyncError> {
     let Some(lan) = crate::net::lan_if_started() else {
         return Ok(());
     };
@@ -282,7 +299,7 @@ fn publish_room_to_lan(room: &mut RoomRecord) -> Result<(), String> {
         }
         Err(err) => {
             crate::log!("coherence rooms: lan.create_lobby failed: {err:?}");
-            Err(format!("lan.create_lobby failed: {err:?}"))
+            Err(RoomSyncError::CreateLobby(format!("{err:?}")))
         }
     }
 }
@@ -362,7 +379,7 @@ pub fn create_room_for_lobby(
     max_players: i32,
     sim_slug: &str,
     lobby_name: &str,
-) -> Result<RoomRecord, String> {
+) -> Result<RoomRecord, RoomSyncError> {
     let (rs_ip, rs_port) = rs::rs_endpoint();
     let uid = rs::next_room_uid();
     let mut kv = HashMap::new();
@@ -659,7 +676,7 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
                 lan_lobby_id: None,
             };
             if let Err(err) = publish_room_to_lan(&mut room) {
-                return (500, error_json("ERR_LAN_SYNC_FAILED", &err));
+                return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));
             }
             let evicted = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");

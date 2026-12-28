@@ -327,19 +327,31 @@ impl UnixAudioRouter {
     }
 
     pub(in crate::audio) fn follow_pid(&mut self, old: u32, new: u32) {
+        // Guard slot launch_pid against virtual PIDs reported by compatibility layers
+        // (a non-host PID outside the slot's Linux process tree and PGID).
+        let has_slot = self
+            .state
+            .0
+            .lock()
+            .slots
+            .iter()
+            .any(|s| s.launch_pid == old);
+        let same_linux_tree = has_slot && process_tree_and_pgid(old).contains(&new);
         let mut updated = false;
         {
             let mut g = self.state.0.lock();
-            let mut slot_updated = false;
-            for s in &mut g.slots {
-                if s.launch_pid == old {
-                    s.launch_pid = new;
-                    slot_updated = true;
+            if same_linux_tree {
+                let mut slot_updated = false;
+                for s in &mut g.slots {
+                    if s.launch_pid == old {
+                        s.launch_pid = new;
+                        slot_updated = true;
+                    }
                 }
-            }
-            if slot_updated {
-                g.dirty_streams = true;
-                updated = true;
+                if slot_updated {
+                    g.dirty_streams = true;
+                    updated = true;
+                }
             }
             if g.legacy_muted_pids.remove(&old) {
                 g.legacy_muted_pids.insert(new);

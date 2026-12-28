@@ -263,15 +263,16 @@ impl BridgeState {
     pub(in crate::inet) fn mark_finishing(&mut self, now: Instant) -> Option<Instant> {
         match self {
             BridgeState::Finishing { since, .. } => Some(*since),
-            BridgeState::Attached(_) => {
-                let BridgeState::Attached(bridge) =
-                    std::mem::replace(self, BridgeState::Connecting)
-                else {
-                    unreachable!()
-                };
-                *self = BridgeState::Finishing { bridge, since: now };
-                Some(now)
-            }
+            BridgeState::Attached(_) => match std::mem::replace(self, BridgeState::Connecting) {
+                BridgeState::Attached(bridge) => {
+                    *self = BridgeState::Finishing { bridge, since: now };
+                    Some(now)
+                }
+                other => {
+                    *self = other;
+                    None
+                }
+            },
             BridgeState::Idle { .. } | BridgeState::Connecting => None,
         }
     }

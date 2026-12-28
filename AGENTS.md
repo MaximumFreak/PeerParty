@@ -31,7 +31,7 @@ edge:
   `glossary.md`, `design/`, `images/`, `examples/`, `adr/`, `schemas/`, `usage.md`, `usage/`,
   `internet-dht.md`, `public-sessions.md`, `testing.md`.
 - `justfile`: task runner wrapping `tools/verify.py` and `tools/new_sdk.py` (`verify`, `verify-all`, `verify-agent`, `fix`,
-  `verify-linux`, `verify-json`, `hygiene`, `map`, `new-sdk`, `shaders`,
+  `verify-linux`, `verify-json`, `hygiene`, `map`, `check-cycles`, `new-sdk`, `shaders`,
   `install-hooks`, `unit`).
 
 Scoped subsystem guides (54 crates) live beside each crate as `crates/*/*/AGENTS.md` and
@@ -48,7 +48,7 @@ over broad grep/read loops when starting cold:
   `implementations`, `affected`, `cycles`, `status`, `sync`.
 - **CLI (`codegraph`)**: `codegraph explore "<topic>"`, `codegraph callers <sym>`,
   `codegraph callees <sym>`, `codegraph impact <sym>`, `codegraph status`.
-- **Fallback & authoritative cycle check**: `dev_code_graph(action="cycles")` includes benign intra-crate `mod.rs` <-> child and trait/impl cross-crate edges; `python3 tools/workspace_graph.py cycles` is authoritative for crate-DAG acyclicity (and also checks intra-crate module import cycles standalone).
+- **Fallback & authoritative cycle check**: `dev_code_graph(action="cycles")` includes benign intra-crate `mod.rs` <-> child and trait/impl cross-crate edges; `just check-cycles` (`python3 tools/workspace_graph.py cycles`, run alongside `just verify-agent`) is authoritative for crate-DAG acyclicity (and also checks intra-crate module import cycles standalone).
 
 ## Build and check
 
@@ -192,6 +192,16 @@ and LEGAL.md are part of what a release must carry.
 | Add an IPC message | `crates/core/protocol/src/ipc.rs`, `crates/hooks/hook/src/ipc.rs`, `crates/app/host/src/session_ipc.rs` |
 | Edit a Vulkan GLSL shader | `crates/hooks/hook_video/src/video/glsl/` or `crates/app/gfx/src/glsl/`, then run `python3 tools/vk_shaders.py` |
 | Add a Win32/SDK detour | Wrap FFI entry in `ffi_fn!`, arm via `DetourSlot`, preserve `LastErrorGuard`, use `traced::Mutex` in ascending `LockLevel` order |
+
+### Key Macros
+
+| Macro | Defining File |
+| --- | --- |
+| `ffi_fn!` | `crates/hooks/hook_rt/src/sys/ffi.rs` (also `crates/core/vk_layer/src/ffi.rs`) |
+| `baas_hook_prelude!` | `crates/hooks/hook_rt/src/lib.rs` |
+| `baas_conformance_test!` | `crates/hooks/hook_rt/src/lib.rs` |
+| `log_throttled!` | `crates/hooks/hook_rt/src/log.rs` |
+| `log_gap!` | `crates/hooks/hook_rt/src/log.rs` |
 
 ## Pull requests
 

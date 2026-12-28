@@ -326,12 +326,14 @@ where
 /// `obj` must be a valid pointer to a COM-style interface pointer whose vtable has at
 /// least `i + 1` entries.
 unsafe fn slot(obj: usize, i: usize) -> usize {
-    // SAFETY: Caller guarantees `obj` points to a readable vtable pointer.
+    // SAFETY: Per this function's contract, `obj` is a non-null, aligned pointer to a live
+    // COM-style object whose first word is a readable vtable pointer (or null).
     let vtbl = unsafe { *(obj as *const *const usize) };
     if vtbl.is_null() {
         return 0;
     }
-    // SAFETY: Caller guarantees slot index `i` is within the object's vtable bounds.
+    // SAFETY: `vtbl` was checked non-null above, and per contract it points to an aligned,
+    // readable function-pointer table containing at least `i + 1` initialized entries.
     unsafe { *vtbl.add(i) }
 }
 
@@ -342,7 +344,8 @@ unsafe fn slot(obj: usize, i: usize) -> usize {
 /// `obj` must be a valid pointer to a COM-style interface pointer whose vtable has at
 /// least `i + 1` entries.
 pub(super) unsafe fn method(obj: usize, i: usize) -> Option<usize> {
-    // SAFETY: Caller guarantees `obj` and slot `i` satisfy `slot`'s contract.
+    // SAFETY: Forwarded precondition: `obj` is a valid aligned pointer to a COM-style
+    // interface object whose readable vtable contains at least `i + 1` entries.
     let f = unsafe { slot(obj, i) };
     (f != 0
         && super::state()
@@ -485,7 +488,9 @@ crate::sys::ffi::ffi_fn! {
 unsafe fn hook_methods(obj: usize, extended: bool) {
     let mut n = 0;
     if !SEND.is_armed()
-        // SAFETY: Caller guarantees `obj` implements `IXGameUiImpl` with send-invite slots.
+        // SAFETY: Per `hook_methods`'s contract, `obj` is a non-null, aligned `IXGameUiImpl`
+        // pointer from `QueryApiImpl`, whose readable vtable includes `SLOT_SEND` and
+        // `SLOT_SEND_RESULT`.
         && let (Some(a), Some(r)) = unsafe {
             (method(obj, SLOT_SEND), method(obj, SLOT_SEND_RESULT))
         }
@@ -507,7 +512,8 @@ unsafe fn hook_methods(obj: usize, extended: bool) {
     }
     if extended
         && !ACTIVITY.is_armed()
-        // SAFETY: Caller guarantees `extended` means `obj` implements `IXGameUiImpl2+`.
+        // SAFETY: When `extended` is true, `query` verified `iid` is `IXGameUiImpl2`..`4`,
+        // so `obj`'s readable vtable includes `SLOT_ACTIVITY` and `SLOT_ACTIVITY_RESULT`.
         && let (Some(a), Some(r)) = unsafe {
             (
                 method(obj, SLOT_ACTIVITY),

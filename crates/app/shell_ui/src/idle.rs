@@ -819,38 +819,43 @@ impl<S> ShellUi<S> {
                 + 1)
                 % ShellTab::IDLE.len()]
             .label();
-            let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
+            let mut hints: [(Option<Glyph>, &str, &str); 8] = [(None, "", ""); 8];
+            let mut len = 0usize;
+            let mut push = |g, k, l| {
+                hints[len] = (g, k, l);
+                len += 1;
+            };
             if state.modals.update_modal_open {
                 if !state.modals.update_restarting {
-                    hints.push((Some(Glyph::South), "", t!("hint.select")));
-                    hints.push((Some(Glyph::East), "", t!("hint.back")));
+                    push(Some(Glyph::South), "", t!("hint.select"));
+                    push(Some(Glyph::East), "", t!("hint.back"));
                 }
             } else if state.modals.input_stage_open {
-                hints.push((Some(Glyph::South), "", t!("hint.select")));
-                hints.push((Some(Glyph::East), "", t!("hint.back")));
-                hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
+                push(Some(Glyph::South), "", t!("hint.select"));
+                push(Some(Glyph::East), "", t!("hint.back"));
+                push(Some(Glyph::RStick), "", t!("hint.scroll"));
             } else if state.focus.typing {
                 if state.focus.can_open_osk {
-                    hints.push((Some(Glyph::South), "", t!("hint.select")));
+                    push(Some(Glyph::South), "", t!("hint.select"));
                 }
-                hints.push((Some(Glyph::East), "", t!("hint.back")));
+                push(Some(Glyph::East), "", t!("hint.back"));
             } else if state.focus.in_grid {
-                hints.push((Some(Glyph::South), "", t!("hint.play")));
+                push(Some(Glyph::South), "", t!("hint.play"));
                 if state.focus.has_selected_game {
-                    hints.push((Some(Glyph::West), "", t!("hint.options")));
+                    push(Some(Glyph::West), "", t!("hint.options"));
                 }
                 if state.focus.search_non_empty {
-                    hints.push((Some(Glyph::East), "", t!("common.clear")));
+                    push(Some(Glyph::East), "", t!("common.clear"));
                 }
-                hints.push((Some(Glyph::North), "", next));
-                hints.push((Some(Glyph::Lb), "", t!("hint.filter")));
-                hints.push((Some(Glyph::Back), "", t!("shell.hint_search")));
+                push(Some(Glyph::North), "", next);
+                push(Some(Glyph::Lb), "", t!("hint.filter"));
+                push(Some(Glyph::Back), "", t!("shell.hint_search"));
                 if state.show_page_hint {
-                    hints.push((Some(Glyph::Rt), "", t!("hint.page")));
+                    push(Some(Glyph::Rt), "", t!("hint.page"));
                 }
-                hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
+                push(Some(Glyph::RStick), "", t!("hint.scroll"));
             } else {
-                hints.push((
+                push(
                     Some(Glyph::South),
                     "",
                     if state.focus.on_danger_confirm {
@@ -858,41 +863,46 @@ impl<S> ShellUi<S> {
                     } else {
                         t!("hint.select")
                     },
-                ));
-                hints.push((Some(Glyph::East), "", t!("hint.back")));
+                );
+                push(Some(Glyph::East), "", t!("hint.back"));
                 if state.can_start_play {
-                    hints.push((Some(Glyph::Start), "", t!("hint.play")));
+                    push(Some(Glyph::Start), "", t!("hint.play"));
                 }
                 if !state.modals.welcome_open {
-                    hints.push((Some(Glyph::North), "", next));
+                    push(Some(Glyph::North), "", next);
                 }
                 if self.tab == ShellTab::Settings {
-                    hints.push((Some(Glyph::Lb), "", t!("hint.section")));
+                    push(Some(Glyph::Lb), "", t!("hint.section"));
                 }
                 if !state.modals.welcome_open {
-                    hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
+                    push(Some(Glyph::RStick), "", t!("hint.scroll"));
                 }
             }
-            shell_chrome::bottom_hint_bar(ui, &hints, state.pad_style, &right)
+            shell_chrome::bottom_hint_bar(ui, &hints[..len], state.pad_style, &right)
         } else {
-            let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
+            let mut hints: [(Option<Glyph>, &str, &str); 8] = [(None, "", ""); 8];
+            let mut len = 0usize;
+            let mut push = |g, k, l| {
+                hints[len] = (g, k, l);
+                len += 1;
+            };
             match self.tab {
                 ShellTab::Library => {
-                    hints.push((None, "Ctrl+F", t!("shell.hint_search")));
-                    hints.push((None, "Ctrl+Tab", t!("shell.hint_switch_tab")));
+                    push(None, "Ctrl+F", t!("shell.hint_search"));
+                    push(None, "Ctrl+Tab", t!("shell.hint_switch_tab"));
                     if state.focus.has_selected_game {
                         if ui.ctx().memory(|m| m.focused()).is_none() {
-                            hints.push((None, "Enter", t!("hint.play")));
+                            push(None, "Enter", t!("hint.play"));
                         }
-                        hints.push((None, "Esc", t!("shell.win_close")));
+                        push(None, "Esc", t!("shell.win_close"));
                     }
                 }
                 _ => {
-                    hints.push((None, "Ctrl+Tab", t!("shell.hint_switch_tab")));
-                    hints.push((None, "Esc", t!("hint.back")));
+                    push(None, "Ctrl+Tab", t!("shell.hint_switch_tab"));
+                    push(None, "Esc", t!("hint.back"));
                 }
             }
-            shell_chrome::bottom_hint_bar(ui, &hints, state.pad_style, &right)
+            shell_chrome::bottom_hint_bar(ui, &hints[..len], state.pad_style, &right)
         }
     }
 

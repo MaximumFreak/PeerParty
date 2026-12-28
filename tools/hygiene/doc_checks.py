@@ -615,3 +615,62 @@ def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
                         errors.append(f"{rel_doc}:{ln}: stale or unknown symbol `{raw}`")
 
     return errors
+
+
+def _collect_linked_paths(md_path: pathlib.Path) -> set[pathlib.Path]:
+    """Return resolved file paths linked from non-fenced, non-inline-code Markdown links."""
+    linked: set[pathlib.Path] = set()
+    fence_char: str | None = None
+    fence_len = 0
+    for line in md_path.read_text(encoding="utf-8").splitlines():
+        fence_char, fence_len, skip = _step_md_fence(line, fence_char, fence_len)
+        if skip:
+            continue
+        scrubbed = _MD_INLINE_CODE_RE.sub("", line)
+        for lm in _MD_LINK_RE.finditer(scrubbed):
+            raw_target = lm.group(1).strip()
+            if raw_target.startswith("<") and raw_target.endswith(">"):
+                raw_target = raw_target[1:-1].strip()
+            if not raw_target or _EXTERNAL_URL_RE.match(raw_target):
+                continue
+            path_part, _, _ = raw_target.partition("#")
+            path_part = unquote(path_part.split("?", 1)[0])
+            if not path_part:
+                continue
+            linked.add((md_path.parent / path_part).resolve())
+    return linked
+
+
+def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
+    """Verify every `docs/schemas/*.json` is linked in `docs/README.md` and every ADR in `docs/adr/README.md`."""
+    errors: list[str] = []
+
+    schemas_dir = root / "docs" / "schemas"
+    if schemas_dir.is_dir():
+        schema_files = sorted(p for p in schemas_dir.glob("*.json") if p.is_file())
+        docs_readme = root / "docs" / "README.md"
+        if schema_files and not docs_readme.is_file():
+            errors.append("docs/README.md: missing docs index for docs/schemas/*.json")
+        elif schema_files:
+            linked = _collect_linked_paths(docs_readme)
+            for schema in schema_files:
+                if schema.resolve() not in linked:
+                    rel = schema.relative_to(root).as_posix()
+                    errors.append(f"docs/README.md: unindexed schema `{rel}`")
+
+    adr_dir = root / "docs" / "adr"
+    if adr_dir.is_dir():
+        adr_files = sorted(
+            p for p in adr_dir.glob("*.md") if p.is_file() and p.name.lower() != "readme.md"
+        )
+        adr_readme = adr_dir / "README.md"
+        if adr_files and not adr_readme.is_file():
+            errors.append("docs/adr/README.md: missing ADR index for docs/adr/*.md")
+        elif adr_files:
+            linked = _collect_linked_paths(adr_readme)
+            for adr in adr_files:
+                if adr.resolve() not in linked:
+                    rel = adr.relative_to(root).as_posix()
+                    errors.append(f"docs/adr/README.md: unindexed ADR `{rel}`")
+
+    return errors

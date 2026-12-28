@@ -226,7 +226,7 @@ pub(super) fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
         flush_dgrams(&mut dgrams);
         match a {
             Act::Bridge(addr, epoch, id) => start_bridge(sh, addr, epoch, id),
-            Act::Dgram(..) => unreachable!(),
+            Act::Dgram(..) => continue,
             Act::Gone(bridge, leaving) => {
                 if let Some(b) = bridge {
                     // Mark the tunnel down (and `leaving`) before closing the pipe so

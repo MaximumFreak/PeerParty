@@ -70,8 +70,10 @@ mod tests {
         assert_eq!(b.wire.next_conn(), 1);
         let (tx_a, rx_a) = mpsc::sync_channel(256);
         let (tx_b, rx_b) = mpsc::sync_channel(256);
-        a.wire.subscribe("lobby:room-1", 1, &tx_a);
-        b.wire.subscribe("lobby:room-1", 1, &tx_b);
+        let closed_a = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let closed_b = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        a.wire.subscribe("lobby:room-1", 1, &tx_a, &closed_a);
+        b.wire.subscribe("lobby:room-1", 1, &tx_b, &closed_b);
 
         a.wire.publish("lobby:room-1", r#"{"version":2}"#);
         assert_eq!(a.wire.offset_of("lobby:room-1"), 1);

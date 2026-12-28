@@ -469,7 +469,7 @@ pub fn on_event(ev: &Event) {
                 continue;
             };
             let mut del = crate::sys::lock(&STATE.delivering);
-            if del.len() >= MAX_SERVER_LISTS {
+            if del.len() >= MAX_BROWSER_QUERIES {
                 del.remove(0);
             }
             del.push(id);
