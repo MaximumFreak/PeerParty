@@ -1,7 +1,7 @@
 //! Local disk-backed entities, global entities, leaderboards, statistics, files,
 //! and safe cloud-script stubs for the brainCloud LAN stand-in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -530,10 +530,11 @@ fn handle_entity_read(st: &StorageState, op: &str, data: &Json, global: bool) ->
                 })
                 .map(entity_to_json)
                 .collect();
+            let count = items.len() as i64;
             ok_response(Json::obj(vec![
                 ("entities", Json::Arr(items.clone())),
-                ("entityList", Json::Arr(items.clone())),
-                ("entityListCount", Json::int(items.len() as i64)),
+                ("entityList", Json::Arr(items)),
+                ("entityListCount", Json::int(count)),
             ]))
         }
         "GET_LIST_COUNT" => {
@@ -829,12 +830,12 @@ fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
 
         match op {
             "READ" | "READ_SUBSET" | "READ_FOR_CATEGORY" => {
-                let subset: Vec<String> = data
+                let subset: HashSet<&str> = data
                     .get("statistics")
                     .as_arr()
                     .iter()
                     .take(MAX_STATS)
-                    .filter_map(|v| v.as_str().map(String::from))
+                    .filter_map(|v| v.as_str())
                     .collect();
                 let map = if global {
                     &st.global_stats
@@ -843,7 +844,7 @@ fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
                 };
                 let pairs: Vec<(String, Json)> = map
                     .iter()
-                    .filter(|(k, _)| subset.is_empty() || subset.contains(k))
+                    .filter(|(k, _)| subset.is_empty() || subset.contains(k.as_str()))
                     .map(|(k, v)| (k.clone(), Json::int(*v)))
                     .collect();
                 ok_response(Json::obj(vec![("statistics", Json::Obj(pairs))]))
@@ -857,13 +858,18 @@ fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
                 };
                 if let Json::Obj(entries) = data.get("statistics") {
                     for (k, v) in entries.iter().take(MAX_STATS) {
-                        let key = truncate_utf8(k, 128).to_string();
-                        if map.len() >= MAX_STATS && !map.contains_key(&key) {
+                        let key = truncate_utf8(k, 128);
+                        if let Some(entry) = map.get_mut(key) {
+                            if let Some(delta) = v.as_i64() {
+                                *entry = entry.saturating_add(delta);
+                            }
+                            continue;
+                        }
+                        if map.len() >= MAX_STATS {
                             break;
                         }
                         if let Some(delta) = v.as_i64() {
-                            let entry = map.entry(key).or_insert(0);
-                            *entry = entry.saturating_add(delta);
+                            map.insert(key.to_string(), delta);
                         }
                     }
                 }

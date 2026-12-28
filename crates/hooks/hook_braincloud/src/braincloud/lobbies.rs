@@ -220,10 +220,13 @@ fn fetch_remote_lobbies() -> Vec<LobbyRecord> {
 
 fn merge_remote_lobbies(st: &mut LobbiesState, remote: Vec<LobbyRecord>) {
     for rec in remote {
-        if st.lobbies.len() >= MAX_LOBBIES && !st.lobbies.contains_key(&rec.lobby_id) {
+        if st.lobbies.contains_key(&rec.lobby_id) {
+            continue;
+        }
+        if st.lobbies.len() >= MAX_LOBBIES {
             break;
         }
-        st.lobbies.entry(rec.lobby_id.clone()).or_insert(rec);
+        st.lobbies.insert(rec.lobby_id.clone(), rec);
     }
 }
 
@@ -837,7 +840,11 @@ fn handle_send_signal(data: &Json) -> Json {
     if let Some(lan) = crate::net::lan_if_started() {
         let self_id = lan.me();
         for (peer_id, _) in lan.peers() {
-            if peer_id != self_id && member_pids.iter().any(|p| p == &profile_id_of(peer_id)) {
+            if peer_id == self_id {
+                continue;
+            }
+            let pid = profile_id_of(peer_id);
+            if member_pids.iter().any(|p| p == &pid) {
                 let _ = lan.send(
                     peer_id,
                     SIGNAL_SOCK,

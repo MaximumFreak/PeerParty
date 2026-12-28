@@ -30,8 +30,10 @@ const SEARCH_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Returns whether the given gamer tag is in the local block list.
 pub(super) fn is_blocked_gamer_tag(tag: i64) -> bool {
+    let mut buf = [0u8; 20];
+    let pid = format_i64_stack(tag, &mut buf);
     let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-    st.blocked.contains(&tag.to_string())
+    st.blocked.contains(pid)
 }
 
 #[derive(Clone, Debug)]
@@ -757,10 +759,11 @@ pub fn handle_social(method: &str, path: &str, body: &str) -> (u16, String) {
                 )
             };
             if let Some(lan) = crate::net::lan_if_started() {
+                let mut buf = [0u8; 20];
                 for (peer_id, _) in lan.peers() {
-                    let pt = gamer_tag_of(peer_id).to_string();
-                    if pt != local_pid && !blocked_ids.contains(&pt) {
-                        friend_ids.insert(pt);
+                    let pt = format_i64_stack(gamer_tag_of(peer_id), &mut buf);
+                    if pt != local_pid.as_str() && !blocked_ids.contains(pt) {
+                        friend_ids.insert(pt.to_string());
                     }
                 }
             }
