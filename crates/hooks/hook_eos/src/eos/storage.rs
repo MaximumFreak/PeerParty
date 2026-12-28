@@ -88,12 +88,12 @@ enum Store {
 fn dir(store: Store) -> Option<PathBuf> {
     let product = super::product_id();
     let product = if product.is_empty() {
-        "unknown".to_string()
+        "unknown"
     } else {
-        product
+        product.as_str()
     };
     let root = crate::util::local_store::sdk_dir("eos-storage")?
-        .join(crate::util::local_store::file_name(&product)?);
+        .join(crate::util::local_store::file_name(product)?);
     Some(match store {
         Store::Title => root.join("title"),
         Store::Player => root.join("player").join(lan()?.me().hex()),
@@ -102,6 +102,20 @@ fn dir(store: Store) -> Option<PathBuf> {
 
 fn path(store: Store, name: &str) -> Option<PathBuf> {
     Some(dir(store)?.join(crate::util::local_store::file_name(name)?))
+}
+
+/// Counts the store's files without allocating or sorting filenames.
+fn file_count(store: Store) -> usize {
+    let Some(d) = dir(store) else {
+        return 0;
+    };
+    std::fs::read_dir(d)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| e.file_name().into_string().is_ok())
+        .count()
 }
 
 /// The store's files, sorted by name.
@@ -283,7 +297,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn query_list(store: Store, cd: usize, cb: usize) {
-    let count = files(store).len() as u32;
+    let count = file_count(store) as u32;
     later(move || {
         let info = ListDone {
             result: SUCCESS,
@@ -311,7 +325,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     /// TitleStorage returns the count itself.
     unsafe extern "system" fn title_count(_h: usize, _o: usize) -> u32 {
-        files(Store::Title).len() as u32
+        file_count(Store::Title) as u32
     }
 }
 
@@ -322,7 +336,7 @@ crate::sys::ffi::ffi_fn! {
             return INVALID_PARAMETERS;
         }
         // SAFETY: `out` was checked non-null and caller guarantees it is writable.
-        unsafe { *out = files(Store::Player).len() as i32 };
+        unsafe { *out = file_count(Store::Player) as i32 };
         SUCCESS
     }
 }
