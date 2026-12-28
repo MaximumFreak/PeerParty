@@ -275,9 +275,9 @@ pub fn handle_player_record(
     }
     let me_id = local_identity().0;
     let scope_uid = if user_id == "me" {
-        me_id.clone()
+        me_id.as_str()
     } else {
-        user_id.to_string()
+        user_id
     };
     if matches!(req.method.as_str(), "POST" | "PUT" | "DELETE") && scope_uid != me_id {
         return (
@@ -289,7 +289,7 @@ pub fn handle_player_record(
             .to_string(),
         );
     }
-    handle_record_inner(ns, &scope_uid, key, is_public, req)
+    handle_record_inner(ns, scope_uid, key, is_public, req)
 }
 
 /// Handles CloudSave game record operations (`GET/POST/PUT/DELETE`).
@@ -311,9 +311,9 @@ fn handle_record_inner(
     is_public: bool,
     req: &Request,
 ) -> (u16, String) {
-    let map_key = (ns.to_string(), scope_uid.to_string(), key.to_string());
     match req.method.as_str() {
         "GET" => {
+            let map_key = (ns.to_string(), scope_uid.to_string(), key.to_string());
             let found = {
                 let st = lock_loaded();
                 st.records.get(&map_key).cloned()
@@ -340,6 +340,7 @@ fn handle_record_inner(
             let Some(parsed) = Json::parse(text) else {
                 return bad_request("invalid JSON body");
             };
+            let map_key = (ns.to_string(), scope_uid.to_string(), key.to_string());
             let now = now_iso();
             let (rec, snapshot) = {
                 let mut st = lock_loaded();
@@ -403,6 +404,7 @@ fn handle_record_inner(
             }
         }
         "DELETE" => {
+            let map_key = (ns.to_string(), scope_uid.to_string(), key.to_string());
             let snapshot = {
                 let mut st = lock_loaded();
                 st.records.remove(&map_key).map(|prev| {
@@ -558,21 +560,33 @@ pub fn handle_stats(ns: &str, req: &Request) -> (u16, String) {
             let results = {
                 let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
                 let mut out = Vec::new();
+                let mut key = (ns.to_string(), String::new());
                 for (code, inc) in updates {
-                    let key = (ns.to_string(), code.clone());
-                    if st.stats.len() < 256 || st.stats.contains_key(&key) {
-                        let entry = st.stats.entry(key).or_insert(0.0);
+                    key.1.clear();
+                    key.1.push_str(&code);
+                    let updated = if let Some(entry) = st.stats.get_mut(&key) {
                         let next = *entry + inc;
                         if !next.is_finite() {
                             continue;
                         }
                         *entry = next;
+                        Some(*entry)
+                    } else if st.stats.len() < 256 {
+                        if !inc.is_finite() {
+                            continue;
+                        }
+                        st.stats.insert((key.0.clone(), code.clone()), inc);
+                        Some(inc)
+                    } else {
+                        None
+                    };
+                    if let Some(current) = updated {
                         out.push(Json::obj(vec![
                             ("statCode", Json::str(&code)),
                             ("success", Json::Bool(true)),
                             (
                                 "details",
-                                Json::obj(vec![("currentValue", Json::Num(*entry))]),
+                                Json::obj(vec![("currentValue", Json::Num(current))]),
                             ),
                         ]));
                     }
