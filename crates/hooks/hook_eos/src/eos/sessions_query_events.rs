@@ -717,25 +717,11 @@ pub fn on_event(lan: &Lan, ev: &Event) {
             });
             // As with lobbies: a LAN join beats any game's "joining" screen otherwise.
             if !later_after(super::super::lobby::JOIN_LATENCY, move || {
-                let waiting = {
-                    let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
-                    let Some((_lobby_id, waiting)) = h.delivering.remove(&token) else {
-                        return;
-                    };
-                    waiting
-                };
-                for w in waiting {
-                    let info = abi::Completion {
-                        ResultCode: code,
-                        ClientData: w.cd,
-                    };
-                    // SAFETY: `w.cb` is the game-supplied EOS completion callback for `join_session`.
-                    unsafe { call(w.cb, &info) };
-                }
+                deliver_join_token(token, code);
             }) {
-                super::super::lock_sdk(&H, "eos.sessions.h")
-                    .delivering
-                    .remove(&token);
+                // Delayed queue is full: deliver immediately outside the lock rather than
+                // leaving the game hung while `h.sessions` already reflects the join.
+                deliver_join_token(token, code);
             }
         }
         Event::LobbyUpdated { lobby } if !lan.is_owner(lobby) => {
@@ -779,6 +765,24 @@ pub(super) fn should_drop_session(
             ))
 }
 
+fn deliver_join_token(token: u64, code: i32) {
+    let waiting = {
+        let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
+        let Some((_lobby_id, waiting)) = h.delivering.remove(&token) else {
+            return;
+        };
+        waiting
+    };
+    for w in waiting {
+        let info = abi::Completion {
+            ResultCode: code,
+            ClientData: w.cd,
+        };
+        // SAFETY: `w.cb` is the game-supplied EOS completion callback for `join_session`.
+        unsafe { call(w.cb, &info) };
+    }
+}
+
 pub(super) fn drop_local_session(lobby: &str) -> Vec<PendingJoin> {
     let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
     h.sessions.retain(|_, s| s.id != lobby);
@@ -794,4 +798,62 @@ pub(super) fn drop_local_session(lobby: &str) -> Vec<PendingJoin> {
         }
     });
     out
+}
+
+#[cfg(test)]
+mod deliver_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
+    static CALL_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static LAST_CODE: AtomicI32 = AtomicI32::new(-1);
+    static LAST_CD: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn test_cb(info: *const abi::Completion) {
+        // SAFETY: `deliver_join_token` passes a valid stack reference to `abi::Completion`.
+        let info = unsafe { &*info };
+        CALL_COUNT.fetch_add(1, Ordering::SeqCst);
+        LAST_CODE.store(info.ResultCode, Ordering::SeqCst);
+        LAST_CD.store(info.ClientData, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn deliver_join_token_invokes_callbacks_once_outside_lock() {
+        CALL_COUNT.store(0, Ordering::SeqCst);
+        LAST_CODE.store(-1, Ordering::SeqCst);
+        LAST_CD.store(0, Ordering::SeqCst);
+
+        let token = 0x51A0_0001;
+        {
+            let mut h = super::super::super::lock_sdk(&H, "eos.sessions.h");
+            h.delivering.insert(
+                token,
+                (
+                    "test-lobby-deliver".into(),
+                    vec![PendingJoin {
+                        name: "slot".into(),
+                        presence: false,
+                        cb: test_cb as *const () as usize,
+                        cd: 0xBEEF,
+                    }],
+                ),
+            );
+        }
+
+        // First call removes the token and invokes the callback with the given result code.
+        deliver_join_token(token, SUCCESS);
+        assert_eq!(CALL_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(LAST_CODE.load(Ordering::SeqCst), SUCCESS);
+        assert_eq!(LAST_CD.load(Ordering::SeqCst), 0xBEEF);
+        assert!(
+            !super::super::super::lock_sdk(&H, "eos.sessions.h")
+                .delivering
+                .contains_key(&token)
+        );
+
+        // Second call is a no-op because the token was already removed.
+        deliver_join_token(token, SESSION_INVALID);
+        assert_eq!(CALL_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(LAST_CODE.load(Ordering::SeqCst), SUCCESS);
+    }
 }
