@@ -157,6 +157,7 @@ pub fn read_kbm_fast() -> Option<(
         return Some((mode, 0, Default::default(), Default::default()));
     }
     let flags = header.flags.load(Ordering::Acquire);
+    let mut full = None;
     let kb = if size >= FAST_KB_OFFSET + FAST_KB_SIZE
         // SAFETY: Mapping stays live for process lifetime and size covers `FastKeyboardBlock`.
         && let Some(fk) = unsafe { FastKeyboardBlock::from_mapping(base as *const u8, size) }
@@ -164,7 +165,7 @@ pub fn read_kbm_fast() -> Option<(
     {
         k
     } else {
-        read_from(header)?.keyboard
+        full.insert(read_from(header)?).keyboard
     };
     let mouse = if size >= FAST_MOUSE_OFFSET + FAST_MOUSE_SIZE
         // SAFETY: Mapping stays live for process lifetime and size covers `FastMouseBlock`.
@@ -172,6 +173,8 @@ pub fn read_kbm_fast() -> Option<(
         && let Some(m) = fm.read()
     {
         m
+    } else if let Some(ref s) = full {
+        s.mouse
     } else {
         read_from(header)?.mouse
     };
