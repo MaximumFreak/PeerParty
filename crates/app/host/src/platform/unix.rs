@@ -639,6 +639,17 @@ pub(crate) fn on_pane_overlay_hidden_fallback(host: &mut SessionHost, i: usize) 
 pub(crate) fn frame_compositor_toasts_pre(host: &mut SessionHost, scale: f32, time: f64) {
     let hud_mode = perf::PerfHudMode::from_pref(&host.prefs.perf_hud);
     let hud_active = hud_mode != perf::PerfHudMode::Off;
+    if !hud_active && !host.overlay.panes.iter().any(|p| p.overlay.has_toasts()) {
+        if let Some(c) = host.compositor.as_mut() {
+            let mon_count = c.monitors().len();
+            for mon in 0..mon_count {
+                if c.has_unix_toast_output(mon) && c.update_unix_toast_key(mon, None) {
+                    c.set_toast_pixels(mon, None);
+                }
+            }
+        }
+        return;
+    }
     let (hud_tick, perf_snap) = sample_unix_hud_snapshot(host, hud_active);
     let Some((monitors, display_panes, pane_monitors, upscale)) =
         host.compositor.as_ref().map(|c| {

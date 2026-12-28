@@ -616,13 +616,16 @@ pub fn minimize_steam_windows() -> usize {
             with_root_children(x, dpy, root_win, |slice| {
                 let mut minimized = 0usize;
                 for &child in slice {
-                    if child == 0 || is_peer_xid(child) {
+                    if child == 0
+                        || is_peer_xid(child)
+                        || viewable_window_attrs(x, dpy, child).is_none()
+                    {
                         continue;
                     }
                     let Some(pid) = window_net_wm_pid(x, dpy, child, net_wm_pid) else {
                         continue;
                     };
-                    if !is_steam_process(pid) || viewable_window_attrs(x, dpy, child).is_none() {
+                    if !is_steam_process(pid) {
                         continue;
                     }
                     if net_wm_state != 0 && below != 0 && skip_taskbar != 0 {
@@ -761,6 +764,11 @@ pub(super) unsafe fn demote_gamescope_child_window(
     if child == 0 || child == comp_win || is_peer_xid(child) || gs.steam_game == 0 {
         return false;
     }
+    // SAFETY: Caller guarantees `dpy` is a valid open X11 `Display` connection.
+    let Some(attrs) = (unsafe { viewable_window_attrs(x, dpy, child) }) else {
+        return false;
+    };
+    let (w, h) = (attrs.width, attrs.height);
     let pid = window_net_wm_pid(x, dpy, child, gs.net_wm_pid);
     if pid == Some(self_pid) {
         return false;
@@ -775,18 +783,6 @@ pub(super) unsafe fn demote_gamescope_child_window(
     let has_wine = read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_style).is_some()
         || read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_exstyle).is_some();
     let is_session_child = pid.is_some_and(is_session_pid);
-    // SAFETY: `XWindowAttributes` is plain-old-data and valid when zero-initialized.
-    let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
-    let has_attrs = x.get_window_attributes.is_some_and(|f| {
-        // SAFETY: Caller guarantees `dpy` is valid and `attrs` is writable.
-        unsafe { f(dpy, child, &mut attrs) != 0 }
-    });
-    let viewable = has_attrs && attrs.map_state == IS_VIEWABLE;
-    let (w, h) = if has_attrs {
-        (attrs.width, attrs.height)
-    } else {
-        (0, 0)
-    };
     if !should_demote_gamescope_window(
         DemoteWindowInfo {
             is_peer: false,
@@ -795,7 +791,7 @@ pub(super) unsafe fn demote_gamescope_child_window(
             steam_game,
             has_wine_hwnd_style: has_wine,
             is_session_child,
-            viewable,
+            viewable: true,
             width: w,
             height: h,
         },
@@ -822,13 +818,9 @@ pub(super) unsafe fn demote_gamescope_child_window(
     }
     peerparty_rt::logging::shell_note(&format!(
         "gamescope: demoted child xid={child:#x} ({w}x{h}@{},{} or={} wine={} pid={pid:?} steam_game={steam_game:?}->0 force={})",
-        if has_attrs { attrs.x } else { 0 },
-        if has_attrs { attrs.y } else { 0 },
-        if has_attrs {
-            attrs.override_redirect
-        } else {
-            -1
-        },
+        attrs.x,
+        attrs.y,
+        attrs.override_redirect,
         u8::from(has_wine),
         u8::from(force_rewrite),
     ));
