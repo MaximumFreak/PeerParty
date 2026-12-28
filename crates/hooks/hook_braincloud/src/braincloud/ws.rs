@@ -261,9 +261,13 @@ pub fn serve_stream<S: Read + Write>(
             if (op == OP_TEXT || op == OP_BINARY)
                 && let Ok(text) = std::str::from_utf8(data)
                 && let Some(reply) = handle_rtt_text_frame(text)
-                && tx.try_send(reply).is_err()
             {
-                return FrameAction::Stop;
+                match tx.try_send(reply) {
+                    Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
+                    Err(mpsc::TrySendError::Disconnected(_)) => {
+                        return FrameAction::Stop;
+                    }
+                }
             }
             FrameAction::Continue
         },
