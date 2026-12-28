@@ -442,22 +442,24 @@ pub fn handle_accounts(path: &str, body: &Json) -> (u16, Json) {
         return (200, account_json(&my_id));
     }
     if clean == "/accounts/bulk" || clean == "/accounts/wb_network/bulk" {
-        let mut ids: Vec<String> = body
+        let ids: Vec<&str> = body
             .get("ids")
             .as_arr()
             .iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
+            .filter_map(Json::as_str)
             .take(64)
             .collect();
-        if ids.is_empty() {
-            ids.push(my_id);
+        let accounts: Vec<Json> = if ids.is_empty() {
+            let mut out = vec![account_json(&my_id)];
             if let Some(lan) = crate::net::lan() {
                 for (peer_id, _) in lan.peers().into_iter().take(32) {
-                    ids.push(account_id_of(peer_id));
+                    out.push(account_json(&account_id_of(peer_id)));
                 }
             }
-        }
-        let accounts: Vec<Json> = ids.iter().map(|id| account_json(id)).collect();
+            out
+        } else {
+            ids.into_iter().map(account_json).collect()
+        };
         return (200, Json::Arr(accounts));
     }
     if let Some(rest) = clean.strip_prefix("/accounts/") {
@@ -477,20 +479,19 @@ pub fn handle_profiles(method: &str, path: &str, body: &Json) -> (u16, Json) {
     let clean = path.split('?').next().unwrap_or(path);
     let (_, my_id, _, _) = local_identity();
     if clean == "/profiles/bulk" {
-        let mut ids: Vec<String> = body
+        let ids: Vec<&str> = body
             .get("ids")
             .as_arr()
             .iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
+            .filter_map(Json::as_str)
             .take(64)
             .collect();
-        if ids.is_empty() {
-            ids.push(my_id);
-        }
-        return (
-            200,
-            Json::Arr(ids.iter().map(|id| profile_json(id)).collect()),
-        );
+        let profiles: Vec<Json> = if ids.is_empty() {
+            vec![profile_json(&my_id)]
+        } else {
+            ids.into_iter().map(profile_json).collect()
+        };
+        return (200, Json::Arr(profiles));
     }
     if let Some(rest) = clean.strip_prefix("/profiles/") {
         let mut parts = rest.split('/');
@@ -504,7 +505,7 @@ pub fn handle_profiles(method: &str, path: &str, body: &Json) -> (u16, Json) {
                 ensure_loaded(&mut st);
                 let mut undo: Vec<(String, Option<ValidatedJson>)> = Vec::new();
                 if method == "PUT" || method == "POST" {
-                    let mut staged: Vec<(String, ValidatedJson)> = Vec::new();
+                    let mut staged: Vec<(&str, ValidatedJson)> = Vec::new();
                     let mut new_keys: std::collections::HashSet<&str> =
                         std::collections::HashSet::new();
                     for (k, v) in body.as_obj() {
@@ -530,11 +531,12 @@ pub fn handle_profiles(method: &str, path: &str, body: &Json) -> (u16, Json) {
                                 ]),
                             );
                         }
-                        staged.push((k.clone(), serialized));
+                        staged.push((k.as_str(), serialized));
                     }
                     for (k, serialized) in staged {
-                        let prev = st.inventory.insert(k.clone(), serialized);
-                        undo.push((k, prev));
+                        let owned = k.to_string();
+                        let prev = st.inventory.insert(owned.clone(), serialized);
+                        undo.push((owned, prev));
                     }
                 }
                 let write_plan =
