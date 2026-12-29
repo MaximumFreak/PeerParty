@@ -72,22 +72,33 @@ fn strip_yaml_inline_comment(raw: &str) -> &str {
     raw
 }
 
-fn strip_yaml_scalar(raw: &str) -> String {
+fn strip_yaml_scalar(raw: &str) -> &str {
     let v = strip_yaml_inline_comment(raw).trim();
     if v.len() >= 2
         && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
     {
-        v[1..v.len() - 1].to_string()
+        &v[1..v.len() - 1]
     } else {
-        v.to_string()
+        v
     }
 }
 
 fn parse_yaml_bool(raw: &str) -> Option<bool> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "true" | "yes" | "1" | "on" => Some(true),
-        "false" | "no" | "0" | "off" => Some(false),
-        _ => None,
+    let s = raw.trim();
+    if s.eq_ignore_ascii_case("true")
+        || s.eq_ignore_ascii_case("yes")
+        || s == "1"
+        || s.eq_ignore_ascii_case("on")
+    {
+        Some(true)
+    } else if s.eq_ignore_ascii_case("false")
+        || s.eq_ignore_ascii_case("no")
+        || s == "0"
+        || s.eq_ignore_ascii_case("off")
+    {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -145,10 +156,10 @@ fn parse_lutris_yaml(text: &str) -> LutrisYaml {
             if !key.is_empty() {
                 match submap {
                     SubMap::WineOverrides => {
-                        out.overrides.insert(key, val);
+                        out.overrides.insert(key.to_string(), val.to_string());
                     }
                     SubMap::SystemEnv => {
-                        out.env.insert(key, val);
+                        out.env.insert(key.to_string(), val.to_string());
                     }
                     SubMap::None => {}
                 }
@@ -157,18 +168,20 @@ fn parse_lutris_yaml(text: &str) -> LutrisYaml {
         }
 
         match section {
-            Section::Game => match key.as_str() {
-                "exe" if !val.is_empty() => out.exe = Some(val),
-                "prefix" if !val.is_empty() => out.prefix = Some(val),
-                "working_dir" if !val.is_empty() => out.working_dir = Some(val),
-                "arch" if !val.is_empty() => out.arch = Some(val),
+            Section::Game => match key {
+                "exe" if !val.is_empty() => out.exe = Some(val.to_string()),
+                "prefix" if !val.is_empty() => out.prefix = Some(val.to_string()),
+                "working_dir" if !val.is_empty() => out.working_dir = Some(val.to_string()),
+                "arch" if !val.is_empty() => out.arch = Some(val.to_string()),
                 _ => {}
             },
-            Section::Wine => match key.as_str() {
-                "version" if !val.is_empty() => out.wine_version = Some(val),
-                "custom_wine_path" if !val.is_empty() => out.custom_wine_path = Some(val),
-                "esync" => out.esync = parse_yaml_bool(&val),
-                "fsync" => out.fsync = parse_yaml_bool(&val),
+            Section::Wine => match key {
+                "version" if !val.is_empty() => out.wine_version = Some(val.to_string()),
+                "custom_wine_path" if !val.is_empty() => {
+                    out.custom_wine_path = Some(val.to_string());
+                }
+                "esync" => out.esync = parse_yaml_bool(val),
+                "fsync" => out.fsync = parse_yaml_bool(val),
                 "overrides" if val.is_empty() => {
                     submap = SubMap::WineOverrides;
                     submap_indent = indent;
@@ -263,6 +276,10 @@ fn is_proton_binary(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "proton")
 }
 
+fn contains_proton_ascii(bytes: &[u8]) -> bool {
+    bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"proton"))
+}
+
 pub(super) fn find_lutris_wine_in_dir(
     wine_dir: &Path,
     version: &str,
@@ -270,12 +287,8 @@ pub(super) fn find_lutris_wine_in_dir(
     if !is_single_normal_component(version) {
         return None;
     }
-    let mut candidates = vec![version.to_string()];
-    if !version.ends_with("-x86_64") {
-        candidates.push(format!("{version}-x86_64"));
-    }
-    for cand_ver in candidates {
-        let base = wine_dir.join(&cand_ver);
+    let probe = |cand_ver: &str| {
+        let base = wine_dir.join(cand_ver);
         let proton = base.join("proton");
         if proton.is_file() {
             return Some((proton, true, format!("Lutris ({cand_ver})")));
@@ -288,6 +301,14 @@ pub(super) fn find_lutris_wine_in_dir(
         if proton_wine.is_file() {
             return Some((proton_wine, false, format!("Lutris Wine ({cand_ver})")));
         }
+        None
+    };
+    if let Some(found) = probe(version) {
+        return Some(found);
+    }
+    if !version.ends_with("-x86_64") {
+        let alt = format!("{version}-x86_64");
+        return probe(&alt);
     }
     None
 }
@@ -339,8 +360,8 @@ fn resolve_lutris_wine_runner(
         }
     }
 
-    let wants_proton = version.eq_ignore_ascii_case("ge-proton")
-        || version.to_ascii_lowercase().contains("proton");
+    let wants_proton =
+        version.eq_ignore_ascii_case("ge-proton") || contains_proton_ascii(version.as_bytes());
     if wants_proton {
         // Scan Lutris wine runner dirs for GE-Proton / Proton builds when `ge-proton`
         // alias is used (Lutris's default).
@@ -355,11 +376,12 @@ fn resolve_lutris_wine_runner(
                 if !path.is_dir() {
                     continue;
                 }
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !name.to_ascii_lowercase().contains("proton") {
+                let raw_name = entry.file_name();
+                let name_lossy = raw_name.to_string_lossy();
+                if !contains_proton_ascii(name_lossy.as_bytes()) {
                     continue;
                 }
-                let score = tool_score(&name, Some(&pref_norm), true);
+                let score = tool_score(&name_lossy, Some(&pref_norm), true);
                 let (bin, is_proton) = if path.join("proton").is_file() {
                     (path.join("proton"), true)
                 } else if path.join("files/bin/wine").is_file() {
@@ -370,15 +392,11 @@ fn resolve_lutris_wine_runner(
                     continue;
                 };
                 if best.as_ref().is_none_or(|(b_score, b_name, _, _, _)| {
-                    score > *b_score || (score == *b_score && name > *b_name)
+                    score > *b_score || (score == *b_score && name_lossy.as_ref() > b_name.as_str())
                 }) {
-                    best = Some((
-                        score,
-                        name.clone(),
-                        bin,
-                        is_proton,
-                        format!("Lutris ({name})"),
-                    ));
+                    let owned = name_lossy.into_owned();
+                    let label = format!("Lutris ({owned})");
+                    best = Some((score, owned, bin, is_proton, label));
                 }
             }
         }
