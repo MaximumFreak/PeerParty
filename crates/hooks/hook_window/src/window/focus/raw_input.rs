@@ -228,18 +228,22 @@ pub fn spoof_foreground_call(is_contained: bool, focus_spoof: bool) -> bool {
     is_contained && focus_spoof
 }
 
+fn spoof_focus_query(slot: &DetourSlot<GetForegroundWindowFn>) -> isize {
+    let real = slot.get().map_or(0, |h| {
+        // SAFETY: Calls original focus-query trampoline (`GetForegroundWindow` / `GetActiveWindow` / `GetFocus`).
+        unsafe { h.call() }
+    });
+    let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
+    // The game's own window (the usual answer) is ours: no lookups.
+    if !spoof || (real != 0 && real as usize == STATE.primary_hwnd.load(Ordering::Relaxed)) {
+        return real;
+    }
+    spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(in crate::window) unsafe extern "system" fn detour_get_foreground() -> isize {
-        let real = GET_FOREGROUND.get().map_or(0, |h| {
-            // SAFETY: Calls original `GetForegroundWindow` trampoline.
-            unsafe { h.call() }
-        });
-        let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
-        // The game's own window (the usual answer) is ours: no lookups.
-        if !spoof || (real != 0 && real as usize == STATE.primary_hwnd.load(Ordering::Relaxed)) {
-            return real;
-        }
-        spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
+        spoof_focus_query(&GET_FOREGROUND)
     }
 }
 
@@ -277,31 +281,13 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(in crate::window) unsafe extern "system" fn detour_get_active() -> isize {
-        let real = GET_ACTIVE.get().map_or(0, |h| {
-            // SAFETY: Calls original `GetActiveWindow` trampoline.
-            unsafe { h.call() }
-        });
-        let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
-        // The game's own window (the usual answer) is ours: no lookups.
-        if !spoof || (real != 0 && real as usize == STATE.primary_hwnd.load(Ordering::Relaxed)) {
-            return real;
-        }
-        spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
+        spoof_focus_query(&GET_ACTIVE)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(in crate::window) unsafe extern "system" fn detour_get_focus() -> isize {
-        let real = GET_FOCUS.get().map_or(0, |h| {
-            // SAFETY: Calls original `GetFocus` trampoline.
-            unsafe { h.call() }
-        });
-        let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
-        // The game's own window (the usual answer) is ours: no lookups.
-        if !spoof || (real != 0 && real as usize == STATE.primary_hwnd.load(Ordering::Relaxed)) {
-            return real;
-        }
-        spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
+        spoof_focus_query(&GET_FOCUS)
     }
 }
 
