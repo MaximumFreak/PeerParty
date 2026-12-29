@@ -116,6 +116,10 @@ pub(crate) fn forget_local_port(s: usize) {
     STATE.forget_local_port(s);
 }
 
+pub(crate) fn forget_pending_socket(s: usize) {
+    pending::PENDING.forget_socket(s);
+}
+
 /// ws2_32.dll loaded: hooks its socket calls (shared by `ipfwd` and `vlan`) and starts
 /// the engine and forwarder on a thread of their own when `ipfwd` is on.
 pub fn attach_winsock(exports: &[Export]) -> usize {

@@ -72,25 +72,6 @@ fn json_mode() -> bool {
     })
 }
 
-fn push_json_escaped(out: &mut String, s: &str) {
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-}
-
 fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
     s.get(..prefix.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
@@ -401,11 +382,11 @@ fn write_entry_into(out: &mut String, entry: &RawEntry, json: bool) {
         let level = infer_level(&body);
         let _ = write!(
             out,
-            "{{\"ts_ms\":{},\"tid\":{},\"level\":\"{level}\",\"msg\":\"",
+            "{{\"ts_ms\":{},\"tid\":{},\"level\":\"{level}\",\"msg\":",
             entry.ms, entry.tid,
         );
-        push_json_escaped(out, &body);
-        out.push_str("\"}\n");
+        crate::util::json::push_json_str(out, &body);
+        out.push_str("}\n");
     } else {
         let _ = write!(
             out,
@@ -429,10 +410,10 @@ fn format_meta_with_mode(ms: u128, level: &str, msg: &str, json: bool) -> String
         let mut out = String::with_capacity(msg.len() + 72);
         let _ = write!(
             out,
-            "{{\"ts_ms\":{ms},\"tid\":0,\"level\":\"{level}\",\"msg\":\""
+            "{{\"ts_ms\":{ms},\"tid\":0,\"level\":\"{level}\",\"msg\":"
         );
-        push_json_escaped(&mut out, msg);
-        out.push_str("\"}\n");
+        crate::util::json::push_json_str(&mut out, msg);
+        out.push_str("}\n");
         out
     } else {
         format!("{msg}\r\n")

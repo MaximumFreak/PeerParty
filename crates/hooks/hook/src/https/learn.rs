@@ -371,8 +371,16 @@ pub fn split_http_url(url: &str) -> Option<(&str, &str)> {
                 None
             }
         })?;
-    let (authority, target) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
+    let (authority, target) = match rest.find(['/', '?', '#']) {
+        Some(idx) => {
+            let auth = &rest[..idx];
+            let tail = &rest[idx..];
+            if tail.starts_with('/') {
+                (auth, tail)
+            } else {
+                (auth, "/")
+            }
+        }
         None => (rest, "/"),
     };
     // Strip optional userinfo (`user:pass@host`).

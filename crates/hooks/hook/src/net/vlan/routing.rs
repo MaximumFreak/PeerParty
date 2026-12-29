@@ -251,6 +251,39 @@ pub(super) fn external_allowed_in_public(ip: Ipv4Addr) -> bool {
     dns_resolved(ip)
 }
 
+fn slot_backing_for_vlan_ip(st: &State, ip: Ipv4Addr) -> Option<Ipv4Addr> {
+    if ip == st.virtual_ip {
+        return Some(st.backing_ip);
+    }
+    with_snapshot(st, false, |snap| {
+        snap.iter()
+            .find(|e| e.virtual_ip == ip)
+            .map(|e| e.backing_ip)
+    })
+    .or_else(|| {
+        with_snapshot(st, true, |snap| {
+            snap.iter()
+                .find(|e| e.virtual_ip == ip)
+                .map(|e| e.backing_ip)
+        })
+    })
+}
+
+fn host_backing_for_port(st: &State, is_udp: bool, port: u16) -> Option<(usize, Ipv4Addr)> {
+    with_snapshot(st, false, |snap| {
+        snap.iter()
+            .filter(|e| {
+                if is_udp {
+                    e.udp_ports.contains(&port)
+                } else {
+                    e.tcp_ports.contains(&port)
+                }
+            })
+            .min_by_key(|e| e.slot)
+            .map(|e| (e.slot, e.backing_ip))
+    })
+}
+
 // --- Outbound / Inbound hooks shared with ipfwd.rs ------------------------------------
 
 /// What `vlan` decided for a `connect` / `WSAConnect` / `ConnectEx` call.
@@ -297,22 +330,7 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
             return ConnectAction::Pass;
         }
         mark_lan_wanted();
-        let backing = if ip == st.virtual_ip {
-            Some(st.backing_ip)
-        } else {
-            with_snapshot(st, false, |snap| {
-                snap.iter()
-                    .find(|e| e.virtual_ip == ip)
-                    .map(|e| e.backing_ip)
-            })
-            .or_else(|| {
-                with_snapshot(st, true, |snap| {
-                    snap.iter()
-                        .find(|e| e.virtual_ip == ip)
-                        .map(|e| e.backing_ip)
-                })
-            })
-        };
+        let backing = slot_backing_for_vlan_ip(st, ip);
         if let Some(backing) = backing {
             // SAFETY: Caller guarantees `s` is a valid socket handle.
             unsafe { ensure_bound_vlan(s, st, is_udp, v6) };
@@ -420,18 +438,7 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
 
     // 4. PC's real LAN IP: if a local slot owns this port, route to it with our unique IP.
     if real_interfaces(st).0.contains(&ip) && !peerparty_core::own::is_held(!is_udp, port) {
-        let host_backing = with_snapshot(st, false, |snap| {
-            snap.iter()
-                .filter(|e| {
-                    if is_udp {
-                        e.udp_ports.contains(&port)
-                    } else {
-                        e.tcp_ports.contains(&port)
-                    }
-                })
-                .min_by_key(|e| e.slot)
-                .map(|e| e.backing_ip)
-        });
+        let host_backing = host_backing_for_port(st, is_udp, port).map(|(_, b)| b);
         if let Some(backing_ip) = host_backing {
             // SAFETY: Caller guarantees `s` is a valid socket handle.
             unsafe { ensure_bound_vlan(s, st, is_udp, v6) };
@@ -694,12 +701,7 @@ unsafe fn plan_udp_send_body(st: &State, s: usize, to: *const u8, len: i32) -> U
 
     // 5. PC's real LAN IP: route to owning local slot if any.
     if real_interfaces(st).0.contains(&ip) && !peerparty_core::own::is_held(false, port) {
-        let host = with_snapshot(st, false, |snap| {
-            snap.iter()
-                .filter(|e| e.udp_ports.contains(&port))
-                .min_by_key(|e| e.slot)
-                .map(|e| (e.slot, e.backing_ip))
-        });
+        let host = host_backing_for_port(st, true, port);
         if let Some((host_slot, backing_ip)) = host {
             // SAFETY: Caller guarantees `s` is a valid socket handle.
             unsafe { ensure_bound_vlan(s, st, true, v6) };

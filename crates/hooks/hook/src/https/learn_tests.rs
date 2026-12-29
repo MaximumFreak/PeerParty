@@ -21,6 +21,24 @@ fn splits_http_and_ws_urls_safely() {
         split_http_url("HTTPS://API.EXAMPLE.TEST/iam/v3/oauth/token"),
         Some(("API.EXAMPLE.TEST", "/iam/v3/oauth/token"))
     );
+    assert_eq!(
+        split_http_url("https://api.example.test?foo=1"),
+        Some(("api.example.test", "/"))
+    );
+    assert_eq!(
+        split_http_url("https://api.example.test:7350#section"),
+        Some(("api.example.test:7350", "/"))
+    );
+    assert_eq!(
+        split_http_url("https://user:pass@api.example.test?a=1#b"),
+        Some(("api.example.test", "/"))
+    );
+    assert_eq!(
+        split_http_url("https://api.example.test"),
+        Some(("api.example.test", "/"))
+    );
+    assert_eq!(split_http_url("https://?only-query"), None);
+    assert_eq!(split_http_url("https://#only-frag"), None);
     assert_eq!(split_http_url("ftp://files.example.test/a"), None);
     assert_eq!(split_http_url("https:///no-host"), None);
 }
