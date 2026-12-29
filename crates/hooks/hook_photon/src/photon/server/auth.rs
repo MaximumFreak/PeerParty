@@ -173,14 +173,21 @@ impl Server {
         let Some(c) = self.conns.get(&id) else { return };
         let role = c.role();
         if trace() && req.code != op::RAISE_EVENT {
-            let keys: Vec<String> = req.params.iter().map(|(k, _)| k.to_string()).collect();
+            use std::fmt::Write as _;
             let addr = RedactedLanAddr::new(c.addr);
-            self.log(&format!(
-                "photon-trace {} {addr} op {} channel {channel} keys [{}]",
+            let mut msg = format!(
+                "photon-trace {} {addr} op {} channel {channel} keys [",
                 role.label(),
-                req.code,
-                keys.join(",")
-            ));
+                req.code
+            );
+            for (i, (k, _)) in req.params.iter().enumerate() {
+                if i > 0 {
+                    msg.push(',');
+                }
+                let _ = write!(msg, "{k}");
+            }
+            msg.push(']');
+            self.log(&msg);
         }
         let authed = c.token.is_some();
         if !authed {
