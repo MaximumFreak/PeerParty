@@ -3,40 +3,13 @@
 
 use std::sync::atomic::Ordering;
 
-use super::com::{self, Guid, SwapChainDesc};
-use super::{E_FAIL, EARLY, HOOKS, STATE};
+use super::super::E_FAIL;
+use super::super::com::{self, Guid, SwapChainDesc};
+use super::dxgi_state::{EARLY, STATE};
+use super::dxgi_tables::{
+    CreateDevice11, CreateDevice12, CreateDeviceAndSwap11, CreateFactory, CreateFactory2, HOOKS,
+};
 use crate::log;
-
-pub(super) type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-pub(super) type CreateFactory2 = unsafe extern "system" fn(u32, *const Guid, *mut usize) -> i32;
-pub(super) type CreateDevice11 = unsafe extern "system" fn(
-    usize,
-    u32,
-    usize,
-    u32,
-    *const u32,
-    u32,
-    u32,
-    *mut usize,
-    *mut u32,
-    *mut usize,
-) -> i32;
-pub(super) type CreateDeviceAndSwap11 = unsafe extern "system" fn(
-    usize,
-    u32,
-    usize,
-    u32,
-    *const u32,
-    u32,
-    u32,
-    *const SwapChainDesc,
-    *mut usize,
-    *mut usize,
-    *mut u32,
-    *mut usize,
-) -> i32;
-pub(super) type CreateDevice12 =
-    unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
 
 /// Whether early DXGI/D3D11/D3D12 entry-point detours are armed and still waiting to
 /// install the full DXGI hooks synchronously on the game's first factory/device call.

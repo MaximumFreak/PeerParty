@@ -11,9 +11,10 @@ use super::super::state::{
     decode_v2_socket_data, decode_v2_socket_reset, encode_hello, peer_id_u32, wire,
 };
 use super::super::x64::to_cstring;
-use super::{
-    MAX_PEERS_PER_ROOM, OdinDatagramProperties, OdinSocket, OdinSocketKind, PendingV2Call, STATE,
-    SocketState, V2State, dispatch_calls, rpc_notification,
+use super::dispatch::{STATE, dispatch_calls, rpc_notification};
+use super::types::{
+    MAX_PEERS_PER_ROOM, OdinDatagramProperties, OdinSocket, OdinSocketKind, PendingV2Call,
+    SocketState, V2State,
 };
 
 pub(super) const MAX_INBOUND_SOCKETS_PER_PEER: usize = 64;

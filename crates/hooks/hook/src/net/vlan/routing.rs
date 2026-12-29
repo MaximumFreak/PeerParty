@@ -1,8 +1,10 @@
+use peerparty_core::{fwd, redact};
+
 use super::board::{board_port_op, with_snapshot};
 use super::caller::real_interfaces;
 use super::ext_udp::get_or_create_ext_udp;
-use super::hooks::HOOKS as VLAN_HOOKS;
-use super::*;
+use super::state::HOOKS as VLAN_HOOKS;
+use super::state::*;
 
 // --- Address parsing & helpers --------------------------------------------------------
 

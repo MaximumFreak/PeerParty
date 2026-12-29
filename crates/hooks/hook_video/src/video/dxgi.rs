@@ -31,13 +31,13 @@ use peerparty_base::com::d3d11::{ID3D11Device, ID3D11DeviceContext};
 use peerparty_base::com::{ComPtr, ComRef};
 
 use super::E_FAIL;
-use super::capture::{self, D3d11Capture, D3d12Frames};
+use super::capture;
 pub(super) use super::com::SwapChainDesc;
 use super::com::{
     self, DxgiSwapChain1Ext, DxgiSwapChain3Ext, DxgiSwapChainExt, HiddenWindow, IDXGISwapChain,
     IDXGISwapChain1, IDXGISwapChain3,
 };
-use super::{d3d11, d3d12, frame};
+use super::{d3d12, frame};
 use crate::log;
 use crate::sys::detour::DetourSlot;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
@@ -51,34 +51,17 @@ mod dxgi_tables;
 
 pub(super) use dxgi_redirect::has_early_redirect;
 pub use dxgi_redirect::redirect;
-use dxgi_redirect::{
-    CreateDevice11, CreateDevice12, CreateDeviceAndSwap11, CreateFactory, CreateFactory2,
-};
 use dxgi_state::{
-    Drawer, Kind, STATE, State, collect_generations, drain_pending_evicts, drawer,
-    evict_swap_nonblocking, evict_swap_state, note_color_space, state_for,
+    Drawer, EARLY, Kind, PresentRestoreGuard, STATE, collect_generations, drain_pending_evicts,
+    drawer, evict_swap_state, note_color_space, prepare_resize, register_swap_destruction_notifier,
+    state_for,
 };
 pub(super) use dxgi_state::{color_space, forget, window_destroyed};
 #[cfg(test)]
 use dxgi_tables::{
     DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, MAX_COLOR_SPACES, MAX_STATES,
 };
-use dxgi_tables::{DxgiHooks, is_device_removed_hr, register_swap_destruction_notifier};
-
-type Present = unsafe extern "system" fn(usize, u32, u32) -> i32;
-type Present1 = unsafe extern "system" fn(usize, u32, u32, usize) -> i32;
-type Resize = unsafe extern "system" fn(usize, u32, u32, u32, u32, u32) -> i32;
-type Resize1 =
-    unsafe extern "system" fn(usize, u32, u32, u32, u32, u32, *const u32, *const usize) -> i32;
-type SetColorSpace = unsafe extern "system" fn(usize, u32) -> i32;
-
-static HOOKS: DxgiHooks = DxgiHooks::new();
-
-thread_local! {
-    /// Inside `early_hooks` or `install`: our own throwaway factory/device creation
-    /// passes straight through the early-entry detours.
-    static EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+use dxgi_tables::{HOOKS, Present, Present1, Resize, Resize1, SetColorSpace, is_device_removed_hr};
 
 pub fn install() -> bool {
     if com::module("dxgi.dll").is_null() {
@@ -302,7 +285,7 @@ fn on_present(swap: usize, lower: bool) {
             &mut register_notifier,
         );
         s.in_present = s.in_present.saturating_add(1);
-        let guard = dxgi_tables::PresentRestoreGuard::new(
+        let guard = PresentRestoreGuard::new(
             &STATE,
             swap,
             s.epoch,
@@ -386,7 +369,7 @@ fn before_resize(swap: usize, w: u32, h: u32) {
     crate::log_throttled!(3, |n| log!(
         "video: the game resizes its swap chain's buffers to {w}x{h} (0: its window's size) (call {n})"
     ));
-    dxgi_tables::prepare_resize(&STATE, swap);
+    prepare_resize(&STATE, swap);
 }
 
 /// Records the outcome of a `ResizeBuffers` / `ResizeBuffers1` call only once DXGI accepts
