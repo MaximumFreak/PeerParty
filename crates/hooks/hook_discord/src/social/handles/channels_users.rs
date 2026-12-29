@@ -55,10 +55,8 @@ ffi_fn! {
         if out.is_null() {
             return;
         }
-        let ids = channel_ref(h)
-            .map(|d| d.recipients.clone())
-            .unwrap_or_default();
-        let (ptr, size) = alloc_span_raw(&ids);
+        let ids = channel_ref(h).map_or(&[][..], |d| d.recipients.as_slice());
+        let (ptr, size) = alloc_span_raw(ids);
         // SAFETY: Caller guarantees non-null `out` is valid for writes.
         unsafe { *out = Discord_UInt64Span { ptr, size } };
     }

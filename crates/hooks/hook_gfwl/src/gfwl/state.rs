@@ -173,15 +173,14 @@ pub fn create_listener(areas: u64) -> usize {
         n.listeners.remove(&oldest);
     }
     let mut queue = VecDeque::new();
-    let mut remaining = VecDeque::with_capacity(n.retained.len());
-    while let Some((id, param)) = n.retained.pop_front() {
+    n.retained.retain(|&(id, param)| {
         if area_matches(areas, id) {
             queue.push_back((id, param));
+            false
         } else {
-            remaining.push_back((id, param));
+            true
         }
-    }
-    n.retained = remaining;
+    });
     n.listeners.insert(h, NotifyListener { areas, queue });
     h
 }
