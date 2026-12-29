@@ -436,9 +436,26 @@ mod win {
             // SAFETY: `gp_statics` is a live `IGamepadStatics` COM object.
             let get_gamepads: unsafe extern "system" fn(usize, *mut usize) -> i32 =
                 unsafe { std::mem::transmute(slot(gp_statics, 10)) };
-            // Cache `(vid, pid, non_roamable_id, product)` per COM identity pointer so we
-            // don't call `FromGameController` + `HSTRING` allocations on every poll tick.
-            let mut meta_cache: std::collections::HashMap<usize, (u16, u16, u64, String)> =
+            // Holds one owned COM refcount so the allocator cannot reuse a cached address
+            // while an entry lives in `meta_cache`.
+            struct ComRef(usize);
+            impl Drop for ComRef {
+                fn drop(&mut self) {
+                    // SAFETY: `ComRef` uniquely owns one COM refcount and is dropped before `com.uninit`.
+                    unsafe { release(self.0) };
+                }
+            }
+            struct CachedMeta {
+                _com_ref: ComRef,
+                vid: u16,
+                pid: u16,
+                id: u64,
+                product: String,
+            }
+            // Cache `(vid, pid, non_roamable_id, product)` per live refcounted COM pointer so we
+            // don't call `FromGameController` + `HSTRING` allocations on every poll tick, and
+            // cannot observe ABA pointer reuse after a disconnect/reconnect.
+            let mut meta_cache: std::collections::HashMap<usize, CachedMeta> =
                 std::collections::HashMap::new();
             let mut seen_ptrs: Vec<usize> = Vec::with_capacity(MAX_WGI_PADS);
             while !stop.load(Ordering::Acquire) {
@@ -468,6 +485,7 @@ mod win {
                                 continue;
                             }
                             seen_ptrs.push(gp);
+                            let mut owned = true;
                             // SAFETY: `IGamepad::GetCurrentReading` is vtable slot 8.
                             let read_fn: unsafe extern "system" fn(usize, *mut [u8; 64]) -> i32 =
                                 unsafe { std::mem::transmute(slot(gp, 8)) };
@@ -476,15 +494,26 @@ mod win {
                             let hr_read = unsafe { read_fn(gp, &mut buf) };
                             if hr_read >= 0 {
                                 let (vid, pid, id, product) =
-                                    if let Some((v, p, id, prod)) = meta_cache.get(&gp) {
-                                        (*v, *p, *id, prod.clone())
+                                    if let Some(cached) = meta_cache.get(&gp) {
+                                        (cached.vid, cached.pid, cached.id, cached.product.clone())
                                     } else {
                                         // SAFETY: `raw_statics` is either 0 or live, and `gp` is live.
                                         let (v, p, nrid, prod) =
                                             unsafe { raw_meta(&com, raw_statics, gp) };
                                         let id = stable_id(&nrid, v, p, idx);
                                         if v != 0 || p != 0 || !nrid.is_empty() {
-                                            meta_cache.insert(gp, (v, p, id, prod.clone()));
+                                            // Transfer `get_at`'s owned refcount into `meta_cache`.
+                                            meta_cache.insert(
+                                                gp,
+                                                CachedMeta {
+                                                    _com_ref: ComRef(gp),
+                                                    vid: v,
+                                                    pid: p,
+                                                    id,
+                                                    product: prod.clone(),
+                                                },
+                                            );
+                                            owned = false;
                                         }
                                         (v, p, id, prod)
                                     };
@@ -496,8 +525,10 @@ mod win {
                                     state: parse_reading(&buf),
                                 });
                             }
-                            // SAFETY: `gp` was returned by `get_at` and is released once here.
-                            unsafe { release(gp) };
+                            if owned {
+                                // SAFETY: `gp` was returned by `get_at` and was not transferred to `meta_cache`.
+                                unsafe { release(gp) };
+                            }
                         }
                     }
                     // SAFETY: `view` was returned by `get_gamepads` and is released once here.
@@ -517,6 +548,8 @@ mod win {
                 };
                 std::thread::sleep(Duration::from_millis(sleep_ms));
             }
+            // Drop cached COM refs while WinRT MTA is still initialized.
+            drop(meta_cache);
         }
         // SAFETY: `raw_statics` and `gp_statics` are 0 or live factories owned by this thread,
         // and `uninit` is called only if `com.init` succeeded.

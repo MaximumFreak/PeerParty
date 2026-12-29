@@ -688,6 +688,9 @@ impl PrudpPacket {
     }
 
     fn encode_lite(&self) -> Vec<u8> {
+        let Ok(payload_len) = u16::try_from(self.payload.len()) else {
+            return Vec::new();
+        };
         let mut out = Vec::with_capacity(11 + self.payload.len());
         out.push(LITE_MAGIC);
         out.push((((self.flags as u8) & 0x0F) << 4) | (self.pkt_type & 0x0F));
@@ -697,7 +700,7 @@ impl PrudpPacket {
         out.push(self.session_id);
         out.push(self.substream_id);
         out.push(self.fragment_id);
-        out.extend_from_slice(&(self.payload.len() as u16).to_le_bytes());
+        out.extend_from_slice(&payload_len.to_le_bytes());
         out.extend_from_slice(&self.payload);
         out
     }
@@ -924,5 +927,6 @@ mod tests {
         assert_eq!(pkt.compute_v1_signature(&[], b"key", None), None);
         assert!(pkt.encode_v1(Some(b"key"), None).is_empty());
         assert!(pkt.encode_v1(None, None).is_empty());
+        assert!(pkt.encode_lite().is_empty());
     }
 }

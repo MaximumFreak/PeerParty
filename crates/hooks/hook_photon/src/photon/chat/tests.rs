@@ -472,3 +472,47 @@ fn nested_channels_isolate_apps_and_prune_empty_entries() {
     assert!(!chat.channels.contains_key("app-c"));
     assert_eq!(chat.channel_count(), 1);
 }
+
+#[test]
+fn subscribe_initial_props_and_private_messages_enforce_size_caps() {
+    let mut chat = Chat::default();
+    chat.signed_in(1, "app", "ann", None);
+    chat.signed_in(2, "app", "bob", None);
+
+    // Initial subscribe properties larger than MAX_PROPS_BYTES (64 KiB) are skipped.
+    let props = Value::Hashtable(vec![
+        (Value::Str("ok".into()), Value::Str("yes".into())),
+        (Value::Str("huge".into()), Value::Str("x".repeat(65 * 1024))),
+    ]);
+    let (r, _) = chat.op(
+        1,
+        &req(
+            op::SUBSCRIBE,
+            vec![
+                (key::CHANNELS, Value::Strs(vec!["sized".into()])),
+                (key::PROPERTIES, props),
+            ],
+        ),
+    );
+    assert_eq!(r, 0);
+    let ch = chat.channel("app", "sized").expect("channel exists");
+    assert_eq!(
+        table_get(&ch.props, &Value::Str("ok".into())),
+        Some(&Value::Str("yes".into()))
+    );
+    assert_eq!(table_get(&ch.props, &Value::Str("huge".into())), None);
+
+    // Private messages exceeding MAX_HISTORY_MSG_BYTES (16 KiB) are rejected without fan-out.
+    let (r_priv, e_priv) = chat.op(
+        1,
+        &req(
+            op::SEND_PRIVATE,
+            vec![
+                (key::USER_ID, Value::Str("bob".into())),
+                (key::MESSAGE, Value::Str("m".repeat(16 * 1024 + 1))),
+            ],
+        ),
+    );
+    assert_eq!(r_priv, -6);
+    assert!(e_priv.is_empty());
+}
