@@ -172,3 +172,100 @@ fn collect_matchmaker_candidates_large_uses_hashset_and_preserves_order() {
     let got = collect_matchmaker_candidates(me, "self-lobby", "ranked", &found);
     assert_eq!(got, expected);
 }
+
+#[test]
+fn pending_join_enforces_caps_and_rolls_back_only_failed_waiter() {
+    let joins = Mutex::new("nakama.rt.joins.test", HashMap::new());
+    let mut joined_calls = 0usize;
+
+    // Fill per-lobby waiter cap and confirm the next registration is rejected before joining.
+    for i in 0..MAX_WAITERS_PER_LOBBY {
+        let tok = register_pending_join(
+            &joins,
+            (i + 1) as u64,
+            "m-cap",
+            (i + 1) as u64,
+            Some("c"),
+            "sid",
+            JoinKind::Match {
+                create_on_not_found: false,
+            },
+        );
+        assert_eq!(tok, Some((i + 1) as u64));
+    }
+    let rejected = register_pending_join(
+        &joins,
+        999,
+        "m-cap",
+        999,
+        Some("overflow"),
+        "sid",
+        JoinKind::Match {
+            create_on_not_found: false,
+        },
+    );
+    if rejected.is_some() {
+        joined_calls += 1;
+    }
+    assert!(rejected.is_none());
+    assert_eq!(joined_calls, 0);
+    assert_eq!(
+        lock_ordered(&joins, LockLevel::SdkState, "nakama.rt.joins.test")["m-cap"].len(),
+        MAX_WAITERS_PER_LOBBY
+    );
+
+    // Roll back only the failed waiter token, leaving sibling waiters intact.
+    assert!(rollback_pending_join(&joins, "m-cap", 1));
+    assert!(!rollback_pending_join(&joins, "m-cap", 1));
+    {
+        let map = lock_ordered(&joins, LockLevel::SdkState, "nakama.rt.joins.test");
+        assert_eq!(map["m-cap"].len(), MAX_WAITERS_PER_LOBBY - 1);
+        assert!(map["m-cap"].iter().all(|w| w.token != 1));
+        assert!(map["m-cap"].iter().any(|w| w.token == 2));
+    }
+
+    // Fill total pending-lobby cap and confirm new lobby is rejected.
+    for i in 1..MAX_PENDING_JOINS {
+        let id = format!("lob-{i}");
+        let tok = register_pending_join(
+            &joins,
+            (1000 + i) as u64,
+            &id,
+            1,
+            Some("c"),
+            "sid",
+            JoinKind::Party,
+        );
+        assert!(tok.is_some());
+    }
+    assert!(
+        register_pending_join(
+            &joins,
+            5000,
+            "lob-over",
+            1,
+            Some("c"),
+            "sid",
+            JoinKind::Party
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn pending_join_rollback_is_noop_after_concurrent_consume() {
+    let joins = Mutex::new("nakama.rt.joins.test", HashMap::new());
+    let tok = register_pending_join(&joins, 42, "m-race", 7, Some("1"), "sid", JoinKind::Party)
+        .expect("register");
+    // Simulate `handle_join_done` removing the waiter before `lan.join_by_id` returns `Err`.
+    let consumed = lock_ordered(&joins, LockLevel::SdkState, "nakama.rt.joins.test")
+        .remove("m-race")
+        .expect("consumed");
+    assert_eq!(consumed.len(), 1);
+    assert_eq!(consumed[0].token, tok);
+    // Rollback must report false (harmless no-op, so caller does not emit a duplicate reply).
+    assert!(!rollback_pending_join(&joins, "m-race", tok));
+    assert!(
+        !lock_ordered(&joins, LockLevel::SdkState, "nakama.rt.joins.test").contains_key("m-race")
+    );
+}

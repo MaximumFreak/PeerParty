@@ -11,9 +11,9 @@ use super::lan_sync::{
     lobby_to_party_json, peer_presence, presence_json, push_envelope,
 };
 use super::{
-    CHAT_SOCK, JoinKind, MATCH_NS, MATCH_SOCK, MAX_PENDING_JOINS, MAX_PER_SOCKET,
-    MAX_RELAY_PAYLOAD, MAX_WAITERS_PER_LOBBY, MM_NS, MatchmakerTicket, PARTY_NS, PARTY_SOCK,
-    PendingJoin, peer_from_uuid, peer_uuid, register_search, state,
+    CHAT_SOCK, JoinKind, MATCH_NS, MATCH_SOCK, MAX_PER_SOCKET, MAX_RELAY_PAYLOAD, MM_NS,
+    MatchmakerTicket, PARTY_NS, PARTY_SOCK, next_join_token, peer_from_uuid, peer_uuid,
+    register_pending_join, register_search, rollback_pending_join, state,
 };
 
 /// Parses a protojson `int64` field, which clients may send as either a string or number.
@@ -170,32 +170,27 @@ fn handle_match_envelope(
                 Some(("match", lobby_to_match_json(lan, &lobby, session_id))),
             )));
         }
-        if lan.join_by_id(MATCH_NS, match_id).is_ok() {
-            let mut joins = lock_ordered(
-                &state().pending_joins,
-                LockLevel::SdkState,
-                "nakama.rt.joins",
-            );
-            let make_join = || PendingJoin {
-                conn_id,
-                cid: cid.map(String::from),
-                session_id: session_id.to_string(),
-                kind: JoinKind::Match {
-                    create_on_not_found: is_token,
-                },
-            };
-            if let Some(v) = joins.get_mut(match_id) {
-                if v.len() >= MAX_WAITERS_PER_LOBBY {
-                    return Some(Some(error_reply(cid, 0, "too many pending joins")));
-                }
-                v.push(make_join());
-                return Some(None);
-            }
-            if joins.len() < MAX_PENDING_JOINS {
-                joins.insert(match_id.into(), vec![make_join()]);
-                return Some(None);
-            }
+        let token = next_join_token();
+        let Some(token) = register_pending_join(
+            &state().pending_joins,
+            token,
+            match_id,
+            conn_id,
+            cid,
+            session_id,
+            JoinKind::Match {
+                create_on_not_found: is_token,
+            },
+        ) else {
             return Some(Some(error_reply(cid, 0, "too many pending joins")));
+        };
+        if lan.join_by_id(MATCH_NS, match_id).is_ok() {
+            return Some(None);
+        }
+        // If `handle_join_done` (or socket cleanup) already consumed this waiter concurrently,
+        // do not emit a duplicate error reply or run the `is_token` fallback.
+        if !rollback_pending_join(&state().pending_joins, match_id, token) {
+            return Some(None);
         }
         if is_token {
             let fresh = make_lobby(
@@ -339,30 +334,25 @@ fn handle_party_envelope(
                 Some(("party", lobby_to_party_json(lan, &lobby, session_id))),
             )));
         }
-        if lan.join_by_id(PARTY_NS, party_id).is_ok() {
-            let mut joins = lock_ordered(
-                &state().pending_joins,
-                LockLevel::SdkState,
-                "nakama.rt.joins",
-            );
-            let make_join = || PendingJoin {
-                conn_id,
-                cid: cid.map(String::from),
-                session_id: session_id.to_string(),
-                kind: JoinKind::Party,
-            };
-            if let Some(v) = joins.get_mut(party_id) {
-                if v.len() >= MAX_WAITERS_PER_LOBBY {
-                    return Some(Some(error_reply(cid, 0, "too many pending joins")));
-                }
-                v.push(make_join());
-                return Some(None);
-            }
-            if joins.len() < MAX_PENDING_JOINS {
-                joins.insert(party_id.into(), vec![make_join()]);
-                return Some(None);
-            }
+        let token = next_join_token();
+        let Some(token) = register_pending_join(
+            &state().pending_joins,
+            token,
+            party_id,
+            conn_id,
+            cid,
+            session_id,
+            JoinKind::Party,
+        ) else {
             return Some(Some(error_reply(cid, 0, "too many pending joins")));
+        };
+        if lan.join_by_id(PARTY_NS, party_id).is_ok() {
+            return Some(None);
+        }
+        // If `handle_join_done` (or socket cleanup) already consumed this waiter concurrently,
+        // do not emit a duplicate error reply.
+        if !rollback_pending_join(&state().pending_joins, party_id, token) {
+            return Some(None);
         }
         return Some(Some(error_reply(cid, 4, "failed to join party")));
     }
