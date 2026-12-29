@@ -496,7 +496,7 @@ fn parse_hello_enforces_length_and_format_bounds() {
 #[test]
 fn block_unblock_and_clear_communications_update_state() {
     let mut s = State::default();
-    let issue_comms = |st: &mut State, op: i32, uris: &str| {
+    let issue_comms = |st: &mut State, op: i32, uris: &str| -> String {
         let req = alloc_req(req::ACCOUNT_CONTROL_COMMUNICATIONS);
         let uri_c = heap_str(uris);
         // SAFETY: `req` is a live `REQ_SIZE`-byte buffer allocated by `alloc_req`.
@@ -504,21 +504,40 @@ fn block_unblock_and_clear_communications_update_state() {
             wr_i32(req, COMMS_OPERATION, op);
             wr_ptr(req, COMMS_USER_URIS, uri_c);
         }
-        for o in st.handle(req, req::ACCOUNT_CONTROL_COMMUNICATIONS, None).0 {
+        let (outs, _) = st.handle(req, req::ACCOUNT_CONTROL_COMMUNICATIONS, None);
+        let blocked = outs
+            .first()
+            .map(|r| {
+                // SAFETY: `r.p` is a live response buffer populated by `handle_control_comms`.
+                unsafe { rd_str(r.p, COMMS_RESP_BLOCKED_URIS) }
+            })
+            .unwrap_or_default();
+        for o in outs {
             o.free();
         }
         heap_free(uri_c);
+        blocked
     };
 
-    issue_comms(&mut s, COMMS_BLOCK, "sip:.i.p1.@d\nsip:.i.p2.@d");
+    let r1 = issue_comms(&mut s, COMMS_BLOCK, "sip:.i.p1.@d\nsip:.i.p2.@d");
     assert!(s.blocked.contains(".i.p1."));
     assert!(s.blocked.contains(".i.p2."));
+    assert_eq!(r1, s.blocked_uris());
 
-    issue_comms(&mut s, COMMS_UNBLOCK, "sip:.i.p1.@d");
+    // Blocking an additional URI must return the full blocked set, not just the input.
+    let r2 = issue_comms(&mut s, COMMS_BLOCK, "sip:.i.p3.@d");
+    assert!(r2.contains(".i.p1.") && r2.contains(".i.p2.") && r2.contains(".i.p3."));
+    assert_eq!(r2, s.blocked_uris());
+
+    // Unblocking must return the remaining blocked set, not the unblocked input URI.
+    let r3 = issue_comms(&mut s, COMMS_UNBLOCK, "sip:.i.p1.@d");
     assert!(!s.blocked.contains(".i.p1."));
     assert!(s.blocked.contains(".i.p2."));
+    assert!(!r3.contains(".i.p1.") && r3.contains(".i.p2.") && r3.contains(".i.p3."));
+    assert_eq!(r3, s.blocked_uris());
 
-    issue_comms(&mut s, COMMS_CLEAR, "");
+    let r4 = issue_comms(&mut s, COMMS_CLEAR, "");
+    assert!(r4.contains(".i.p2.") && r4.contains(".i.p3."));
     assert!(s.blocked.is_empty());
 }
 

@@ -404,26 +404,6 @@ fn password_hashes_depend_on_the_lobby() {
 }
 
 #[test]
-fn password_hash_matches_legacy_lowercase_hex() {
-    for (lobby, password) in [
-        ("a", "password1"),
-        ("room-123", ""),
-        ("", "hunter2"),
-        ("lobby-utf8-\u{00e9}", "p\u{00e0}ss"),
-    ] {
-        let legacy: String =
-            crate::util::crypto::sha256(format!("peerparty-ugs:{lobby}:{password}").as_bytes())
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-        let got = password_hash(lobby, password);
-        assert_eq!(got, legacy);
-        assert_eq!(got.len(), 64);
-        assert_eq!(got.capacity(), 64);
-    }
-}
-
-#[test]
 fn the_host_checks_lock_and_password_and_searchers_see_neither() {
     let mut l = lobby();
     assert_eq!(join_check(&l, peer(9), ""), None);

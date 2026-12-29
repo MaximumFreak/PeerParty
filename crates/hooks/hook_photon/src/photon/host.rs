@@ -353,38 +353,47 @@ fn spawn_aux_udp(
     Ok(chat_udp_sender)
 }
 
-/// TCP: best effort (a port taken by something else only loses that transport).
-fn spawn_tcp_listeners(
+struct ListenerCtx<'a> {
+    tx: &'a mpsc::SyncSender<Input>,
+    stop: &'a Arc<AtomicBool>,
+    active_conns: &'a Arc<AtomicUsize>,
+    threads: &'a mut Vec<thread::JoinHandle<()>>,
+}
+
+fn spawn_stream_listeners<F>(
     opt: &Options,
-    tx: &mpsc::SyncSender<Input>,
-    stop: &Arc<AtomicBool>,
-    active_conns: &Arc<AtomicUsize>,
-    threads: &mut Vec<thread::JoinHandle<()>>,
-) -> io::Result<[u16; 3]> {
-    let mut tcp_ports = [0u16; 3];
-    let mut tcp_listen: Vec<(usize, u16)> = opt.tcp_ports.iter().copied().enumerate().collect();
-    if opt.tcp_ports == TCP_PORTS {
-        tcp_listen.push((1, CHAT_TCP_PORT));
-    }
-    for (r, want) in tcp_listen {
+    listen: Vec<(usize, u16)>,
+    thread_prefix: &str,
+    ctx: &mut ListenerCtx<'_>,
+    on_err: impl Fn(u16, &io::Error) -> String,
+    on_accept: F,
+) -> io::Result<[u16; 3]>
+where
+    F: Fn(usize, SocketAddr, std::net::TcpStream, mpsc::SyncSender<Input>, ConnGuard) -> bool
+        + Send
+        + Sync
+        + 'static,
+{
+    let mut ports = [0u16; 3];
+    let on_accept = Arc::new(on_accept);
+    for (r, want) in listen {
         let l = match TcpListener::bind(SocketAddr::new(opt.bind, want)) {
             Ok(l) => l,
             Err(e) => {
-                (opt.log)(&format!(
-                    "photon: TCP port {want} unavailable ({e}); Photon's TCP transport is off for that server"
-                ));
+                (opt.log)(&on_err(want, &e));
                 continue;
             }
         };
-        if tcp_ports[r] == 0 {
-            tcp_ports[r] = l.local_addr()?.port();
+        if ports[r] == 0 {
+            ports[r] = l.local_addr()?.port();
         }
         l.set_nonblocking(true)?;
-        let (tx, stop, active) = (tx.clone(), stop.clone(), active_conns.clone());
+        let (tx, stop, active) = (ctx.tx.clone(), ctx.stop.clone(), ctx.active_conns.clone());
         let mut allowed = Allowed::new(opt.allow.clone());
-        threads.push(
+        let on_accept = on_accept.clone();
+        ctx.threads.push(
             thread::Builder::new()
-                .name(format!("pp-photon-tcp{r}"))
+                .name(format!("{thread_prefix}{r}"))
                 .spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
                         match l.accept() {
@@ -397,20 +406,8 @@ fn spawn_tcp_listeners(
                                 let _ = s.set_nonblocking(false);
                                 let _ = s.set_nodelay(true);
                                 let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
-                                let Ok(w) = s.try_clone() else { continue };
-                                if tx.send(Input::TcpOpen(TCP_BASE + r, from, w)).is_err() {
+                                if !on_accept(r, from, s, tx.clone(), guard) {
                                     break;
-                                }
-                                let tx_rx = tx.clone();
-                                if thread::Builder::new()
-                                    .name("pp-photon-tcp-rx".into())
-                                    .spawn(move || {
-                                        let _guard = guard;
-                                        read_tcp(TCP_BASE + r, from, s, tx_rx);
-                                    })
-                                    .is_err()
-                                {
-                                    let _ = tx.send(Input::TcpClosed(TCP_BASE + r, from));
                                 }
                             }
                             Err(_) => thread::sleep(Duration::from_millis(50)),
@@ -419,7 +416,56 @@ fn spawn_tcp_listeners(
                 })?,
         );
     }
-    Ok(tcp_ports)
+    Ok(ports)
+}
+
+/// TCP: best effort (a port taken by something else only loses that transport).
+fn spawn_tcp_listeners(
+    opt: &Options,
+    tx: &mpsc::SyncSender<Input>,
+    stop: &Arc<AtomicBool>,
+    active_conns: &Arc<AtomicUsize>,
+    threads: &mut Vec<thread::JoinHandle<()>>,
+) -> io::Result<[u16; 3]> {
+    let mut tcp_listen: Vec<(usize, u16)> = opt.tcp_ports.iter().copied().enumerate().collect();
+    if opt.tcp_ports == TCP_PORTS {
+        tcp_listen.push((1, CHAT_TCP_PORT));
+    }
+    let mut ctx = ListenerCtx {
+        tx,
+        stop,
+        active_conns,
+        threads,
+    };
+    spawn_stream_listeners(
+        opt,
+        tcp_listen,
+        "pp-photon-tcp",
+        &mut ctx,
+        |want, e| {
+            format!(
+                "photon: TCP port {want} unavailable ({e}); Photon's TCP transport is off for that server"
+            )
+        },
+        |r, from, s, tx, guard| {
+            let Ok(w) = s.try_clone() else { return true };
+            if tx.send(Input::TcpOpen(TCP_BASE + r, from, w)).is_err() {
+                return false;
+            }
+            let tx_rx = tx.clone();
+            if thread::Builder::new()
+                .name("pp-photon-tcp-rx".into())
+                .spawn(move || {
+                    let _guard = guard;
+                    read_tcp(TCP_BASE + r, from, s, tx_rx);
+                })
+                .is_err()
+            {
+                let _ = tx.send(Input::TcpClosed(TCP_BASE + r, from));
+            }
+            true
+        },
+    )
 }
 
 /// WebSocket: best effort too. Older Realtime clients dial the name server on 80.
@@ -431,56 +477,33 @@ fn spawn_ws_listeners(
     active_conns: &Arc<AtomicUsize>,
     threads: &mut Vec<thread::JoinHandle<()>>,
 ) -> io::Result<[u16; 3]> {
-    let mut ws_ports = [0u16; 3];
     let mut ws_listen: Vec<(usize, u16)> = opt.ws_ports.iter().copied().enumerate().collect();
     if opt.ws_ports == WS_PORTS {
         ws_listen.push((0, WS_NAME_PORT_OLD));
         ws_listen.push((1, CHAT_WS_PORT));
     }
-    for (r, want) in ws_listen {
-        let l = match TcpListener::bind(SocketAddr::new(opt.bind, want)) {
-            Ok(l) => l,
-            Err(e) => {
-                (opt.log)(&format!("photon: WebSocket port {want} unavailable ({e})"));
-                continue;
-            }
-        };
-        if ws_ports[r] == 0 {
-            ws_ports[r] = l.local_addr()?.port();
-        }
-        l.set_nonblocking(true)?;
-        let (tx, stop, active) = (tx.clone(), stop.clone(), active_conns.clone());
-        let mut allowed = Allowed::new(opt.allow.clone());
-        threads.push(
-            thread::Builder::new()
-                .name(format!("pp-photon-ws{r}"))
+    let mut ctx = ListenerCtx {
+        tx,
+        stop,
+        active_conns,
+        threads,
+    };
+    spawn_stream_listeners(
+        opt,
+        ws_listen,
+        "pp-photon-ws",
+        &mut ctx,
+        |want, e| format!("photon: WebSocket port {want} unavailable ({e})"),
+        move |r, from, s, tx, guard| {
+            let _ = thread::Builder::new()
+                .name("pp-photon-ws-rx".into())
                 .spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        match l.accept() {
-                            Ok((_, from)) if !allowed.check(from) => {}
-                            Ok((s, from)) => {
-                                let Some(guard) = try_acquire_conn(&active) else {
-                                    drop(s);
-                                    continue;
-                                };
-                                let _ = s.set_nonblocking(false);
-                                let _ = s.set_nodelay(true);
-                                let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
-                                let tx = tx.clone();
-                                let _ = thread::Builder::new()
-                                    .name("pp-photon-ws-rx".into())
-                                    .spawn(move || {
-                                        let _guard = guard;
-                                        read_ws(r, from, s, tx, start);
-                                    });
-                            }
-                            Err(_) => thread::sleep(Duration::from_millis(50)),
-                        }
-                    }
-                })?,
-        );
-    }
-    Ok(ws_ports)
+                    let _guard = guard;
+                    read_ws(r, from, s, tx, start);
+                });
+            true
+        },
+    )
 }
 
 fn run_server_loop(

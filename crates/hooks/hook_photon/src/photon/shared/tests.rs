@@ -879,3 +879,78 @@ fn bitstream_bounds_scene_load_master_and_timing_parity() {
     assert_eq!(s.conns[&a.actor].input_tick, 20);
     assert!((s.conns[&a.actor].packet_interval.val - 0.050).abs() < 1e-6);
 }
+
+#[test]
+fn fragment_reassembly_accounts_for_payload_not_header() {
+    let cap = FRAGMENTS_MAX * packet::MTU;
+    let mut s = Server::new(60, 4);
+    let (mut a, mut b) = (Client::new(1), Client::new(2));
+    a.connect(&mut s, 0);
+    b.connect(&mut s, 0);
+
+    // Pre-fill fragment 1 so buf.len() leaves exactly one full MTU payload of headroom.
+    let payload = packet::MTU - packet::HEADER;
+    let seq = 42u16;
+    let mut frag1 = vec![0u8; cap - payload];
+    frag1[..packet::HEADER].copy_from_slice(
+        &Notify {
+            kind: packet::NOTIFY_DATA,
+            fragment: 1,
+            seq,
+            ack: 0,
+            mask: 0,
+        }
+        .bytes(),
+    );
+    let mut out = Out::new();
+    s.notify(a.actor, &frag1, 100, 1, &mut out);
+    assert_eq!(
+        s.conns[&a.actor].fragments.as_ref().map(|f| f.2.len()),
+        Some(cap - payload)
+    );
+
+    // Final fragment whose payload brings buf.len() exactly to cap must succeed even though
+    // buf.len() + frag2.len() exceeds cap by packet::HEADER bytes.
+    let mut frag2 = vec![0u8; packet::MTU];
+    frag2[..packet::HEADER].copy_from_slice(
+        &Notify {
+            kind: packet::NOTIFY_DATA,
+            fragment: 0x80 | 2,
+            seq,
+            ack: 0,
+            mask: 0,
+        }
+        .bytes(),
+    );
+    s.notify(a.actor, &frag2, 101, 1, &mut out);
+    assert_eq!(s.conns[&a.actor].recv_seq, seq);
+    assert!(s.conns[&a.actor].fragments.is_none());
+
+    // A fragment pushing buf.len() 1 byte past cap must be rejected and clear the buffer.
+    let seq2 = 43u16;
+    frag1[..packet::HEADER].copy_from_slice(
+        &Notify {
+            kind: packet::NOTIFY_DATA,
+            fragment: 1,
+            seq: seq2,
+            ack: 0,
+            mask: 0,
+        }
+        .bytes(),
+    );
+    s.notify(a.actor, &frag1, 102, 1, &mut out);
+    let mut frag_over = vec![0u8; packet::MTU + 1];
+    frag_over[..packet::HEADER].copy_from_slice(
+        &Notify {
+            kind: packet::NOTIFY_DATA,
+            fragment: 0x80 | 2,
+            seq: seq2,
+            ack: 0,
+            mask: 0,
+        }
+        .bytes(),
+    );
+    s.notify(a.actor, &frag_over, 103, 1, &mut out);
+    assert_eq!(s.conns[&a.actor].recv_seq, seq);
+    assert!(s.conns[&a.actor].fragments.is_none());
+}

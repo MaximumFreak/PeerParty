@@ -94,7 +94,10 @@ fn load(path: &Option<PathBuf>) -> Vec<(String, Json)> {
             crate::saves::set_aside_unreadable(p, "ugs cloud-save");
             return Vec::new();
         }
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            log!("ugs cloud-save: couldn't read {}: {e}", p.display());
+            return Vec::new();
+        }
     };
     match Json::parse(&text) {
         Some(Json::Obj(items)) => items,
