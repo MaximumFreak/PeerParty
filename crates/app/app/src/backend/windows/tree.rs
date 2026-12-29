@@ -237,12 +237,15 @@ impl Tree {
             }
             // At most 64 at once (MAXIMUM_WAIT_OBJECTS): more makes every wait fail, and
             // which one ended would never be seen. The rest are watched on later looks.
-            let handles: Vec<HANDLE> = left.iter().take(64).map(|l| l.2).collect();
+            let mut handles = [std::ptr::null_mut(); 64];
+            let n_handles = left.len().min(64);
+            for (dst, l) in handles.iter_mut().zip(left.iter()) {
+                *dst = l.2;
+            }
             // A program started meanwhile shows up on the next look.
-            // SAFETY: `handles` contains 1..=64 live process handles valid until closed below.
-            let r =
-                unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, 2000) };
-            if r != WAIT_FAILED && (r as usize) < WAIT_OBJECT_0 as usize + handles.len() {
+            // SAFETY: `handles[..n_handles]` contains 1..=64 live process handles valid until closed below.
+            let r = unsafe { WaitForMultipleObjects(n_handles as u32, handles.as_ptr(), 0, 2000) };
+            if r != WAIT_FAILED && (r as usize) < WAIT_OBJECT_0 as usize + n_handles {
                 let (p, e, h) = &left[(r - WAIT_OBJECT_0) as usize];
                 ended.pid = *p;
                 ended.exe = e.clone();

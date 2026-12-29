@@ -627,15 +627,17 @@ pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
 unsafe fn read_name(base: *const u8, rva: usize, size: usize) -> String {
     // SAFETY: Caller guarantees `base` spans `size` mapped bytes; loop stops at `size` or 512 bytes.
     unsafe {
-        let mut out = Vec::new();
-        for i in 0..512.min(size.saturating_sub(rva)) {
+        let mut buf = [0u8; 512];
+        let mut len = 0;
+        for (i, dst) in buf.iter_mut().take(size.saturating_sub(rva)).enumerate() {
             let b = base.add(rva + i).read();
             if b == 0 {
                 break;
             }
-            out.push(b);
+            *dst = b;
+            len += 1;
         }
-        String::from_utf8_lossy(&out).into_owned()
+        String::from_utf8_lossy(buf.get(..len).unwrap_or(&buf)).into_owned()
     }
 }
 
