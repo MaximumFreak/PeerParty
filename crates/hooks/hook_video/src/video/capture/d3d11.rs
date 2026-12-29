@@ -7,7 +7,8 @@ use peerparty_base::com::{ComPtr, ComRef};
 
 use super::super::pixels::CpuFrames;
 use super::d3d11_ring::D3d11Ring;
-use super::state::{Kind, epoch, pixels, typed, typeless};
+use super::ring::pick_ready;
+use super::state::{Kind, epoch, is_fence_device_removed, pixels, typed, typeless};
 use crate::log;
 
 type ReadbackFailedKey = (usize, (u32, u32, u32, u32), u32, u64);
