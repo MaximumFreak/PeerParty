@@ -399,10 +399,12 @@ pub(crate) fn decode_utf16_le(rest: &[u8]) -> Option<String> {
 
 /// Encodes `s` as UTF-16LE with a leading `0xFF 0xFE` BOM.
 pub(crate) fn encode_utf16_le_bom(s: &str) -> Vec<u8> {
-    [0xFF, 0xFE]
-        .into_iter()
-        .chain(s.encode_utf16().flat_map(u16::to_le_bytes))
-        .collect()
+    let mut out = Vec::with_capacity(2 + s.len().saturating_mul(2));
+    out.extend_from_slice(&[0xFF, 0xFE]);
+    for u in s.encode_utf16() {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    out
 }
 
 /// A file's bytes as text the scanner reads: UTF-16 (with its byte-order mark) as
