@@ -11,13 +11,14 @@
 //! 4. Server push notifications are binary frames encoded via `codec::encode_ws_push`
 //!    (`0x06` + `u16 BE len` + Hydra binary map).
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Event, Lan, Lobby};
@@ -28,7 +29,7 @@ use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::baas::SearchHub;
 use crate::util::json::Json;
 use crate::util::ws::{
-    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, frame, handshake_response, parse_frame,
+    FrameAction, KeepaliveConfig, OP_BINARY, frame, handshake_response, serve_frames_with_keepalive,
 };
 
 use super::codec;
@@ -37,6 +38,7 @@ use super::lobby;
 const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(25);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
+const MAX_SILENCE: Duration = Duration::from_secs(64);
 const MAX_SOCKETS: usize = 32;
 const OUT_QUEUE_CAP: usize = 256;
 const MAX_FRAME_BYTES: usize = 1 << 20;
@@ -151,17 +153,10 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
     }
 }
 
-fn send_close<S: Write>(stream: &mut S, code: Option<u16>) {
-    let payload = code.map(u16::to_be_bytes);
-    let bytes: &[u8] = payload.as_ref().map_or(&[], <[u8; 2]>::as_slice);
-    let _ = stream.write_all(&frame(OP_CLOSE, bytes));
-    let _ = stream.flush();
-}
-
 fn run_ws_loop<S: Read + Write>(
     mut stream: S,
     req: &Request,
-    mut buf: Vec<u8>,
+    buf: Vec<u8>,
     set_timeout: impl Fn(&S, Option<Duration>),
 ) {
     ensure_pump_started();
@@ -185,145 +180,53 @@ fn run_ws_loop<S: Read + Write>(
         st.sockets.insert(conn_id, tx);
     }
 
-    let mut id_sent = false;
-    let mut last_ping = Instant::now();
-    let mut frag_op: u8 = 0;
-    let mut frag_buf: Vec<u8> = Vec::new();
-    let mut tmp = [0u8; 4096];
-
-    loop {
-        // Drain queued server push notifications.
-        let mut wrote = false;
-        loop {
-            match rx.try_recv() {
-                Ok(payload) => {
-                    if stream.write_all(&frame(OP_BINARY, &payload)).is_err() {
-                        cleanup_socket(conn_id);
-                        return;
-                    }
-                    wrote = true;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    cleanup_socket(conn_id);
-                    return;
-                }
-            }
-        }
-        if wrote && stream.flush().is_err() {
-            cleanup_socket(conn_id);
-            return;
-        }
-
-        // Periodic Hydra keepalive ping every 20 seconds.
-        if id_sent && last_ping.elapsed() >= KEEPALIVE_INTERVAL {
-            if stream.write_all(&frame(OP_BINARY, KEEPALIVE_PING)).is_err()
-                || stream.flush().is_err()
-            {
-                cleanup_socket(conn_id);
-                return;
-            }
-            last_ping = Instant::now();
-        }
-
-        let mut cursor = 0;
-        while let Some((fin, op, payload, consumed)) = parse_frame(&buf[cursor..]) {
-            cursor += consumed;
-            match op {
-                OP_CLOSE => {
-                    send_close(&mut stream, None);
-                    cleanup_socket(conn_id);
-                    return;
-                }
-                OP_PING => {
-                    if stream.write_all(&frame(OP_PONG, &payload)).is_err()
-                        || stream.flush().is_err()
+    let id_sent = Cell::new(false);
+    let keepalive = KeepaliveConfig {
+        interval: KEEPALIVE_INTERVAL,
+        max_silence: Some(MAX_SILENCE),
+    };
+    serve_frames_with_keepalive(
+        &mut stream,
+        buf,
+        &rx,
+        MAX_FRAME_BYTES,
+        Some(keepalive),
+        |s, payload| s.write_all(&frame(OP_BINARY, &payload)).is_ok() && s.flush().is_ok(),
+        |s, op, data| {
+            if op == OP_BINARY {
+                if !id_sent.get() {
+                    let _tok = codec::decode_ws_handshake_token(data);
+                    crate::log!("hydra ws: handshake frame ({}B)", data.len());
+                    if s.write_all(&frame(OP_BINARY, SERVER_ID_FRAME)).is_err()
+                        || s.write_all(&frame(OP_BINARY, KEEPALIVE_PING)).is_err()
+                        || s.flush().is_err()
                     {
-                        cleanup_socket(conn_id);
-                        return;
+                        return FrameAction::Stop;
                     }
-                }
-                OP_PONG => {}
-                0 | OP_TEXT | OP_BINARY => {
-                    if (op == 0 && frag_op == 0) || (op != 0 && frag_op != 0) {
-                        send_close(&mut stream, Some(1002));
-                        cleanup_socket(conn_id);
-                        return;
+                    id_sent.set(true);
+                } else {
+                    let tag = data.first().copied().unwrap_or(0);
+                    if tag != 0x0A {
+                        crate::log!(
+                            "hydra ws: post-handshake binary frame tag=0x{tag:02x} ({}B)",
+                            data.len()
+                        );
                     }
-                    let effective_op = if op == 0 { frag_op } else { op };
-                    if op != 0 {
-                        frag_op = op;
-                        frag_buf.clear();
-                    }
-                    if frag_buf.len().saturating_add(payload.len()) > MAX_FRAME_BYTES {
-                        send_close(&mut stream, Some(1009));
-                        cleanup_socket(conn_id);
-                        return;
-                    }
-                    frag_buf.extend_from_slice(&payload);
-                    if fin {
-                        if effective_op == OP_BINARY {
-                            if !id_sent {
-                                let _tok = codec::decode_ws_handshake_token(&frag_buf);
-                                crate::log!("hydra ws: handshake frame ({}B)", frag_buf.len());
-                                if stream
-                                    .write_all(&frame(OP_BINARY, SERVER_ID_FRAME))
-                                    .is_err()
-                                    || stream.write_all(&frame(OP_BINARY, KEEPALIVE_PING)).is_err()
-                                    || stream.flush().is_err()
-                                {
-                                    cleanup_socket(conn_id);
-                                    return;
-                                }
-                                id_sent = true;
-                                last_ping = Instant::now();
-                            } else {
-                                let tag = frag_buf.first().copied().unwrap_or(0);
-                                if tag != 0x0A {
-                                    crate::log!(
-                                        "hydra ws: post-handshake binary frame tag=0x{tag:02x} ({}B)",
-                                        frag_buf.len()
-                                    );
-                                }
-                            }
-                        }
-                        frag_buf.clear();
-                        frag_op = 0;
-                    }
-                }
-                _ => {
-                    send_close(&mut stream, Some(1002));
-                    cleanup_socket(conn_id);
-                    return;
                 }
             }
-        }
-        if cursor == buf.len() {
-            buf.clear();
-        } else if cursor > 0 {
-            buf.drain(..cursor);
-        }
-
-        match stream.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => {
-                if buf.len().saturating_add(n) > MAX_FRAME_BYTES {
-                    send_close(&mut stream, Some(1009));
-                    cleanup_socket(conn_id);
-                    return;
-                }
-                buf.extend_from_slice(&tmp[..n]);
+            FrameAction::Continue
+        },
+        |s| {
+            if !id_sent.get() {
+                return FrameAction::Continue;
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => break,
-        }
-    }
+            if s.write_all(&frame(OP_BINARY, KEEPALIVE_PING)).is_err() || s.flush().is_err() {
+                FrameAction::Stop
+            } else {
+                FrameAction::Continue
+            }
+        },
+    );
 
     cleanup_socket(conn_id);
 }
@@ -353,7 +256,10 @@ pub fn serve_plain(conn: TcpStream, req: &Request, pending: Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
+    use crate::util::ws::{OP_CLOSE, OP_TEXT, parse_frame};
 
     struct Duplex {
         rx: io::Cursor<Vec<u8>>,
