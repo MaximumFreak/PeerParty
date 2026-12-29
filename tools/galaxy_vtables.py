@@ -123,12 +123,15 @@ def main(root):
                 path = os.path.join(root, v, "galaxy", header)
             if not os.path.exists(path):
                 continue
-            text = strip_comments(open(path, encoding="utf-8", errors="replace").read())
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = strip_comments(fh.read())
             body = class_body(text, cls, extra_qual="GALAXY_DLL_EXPORT")
             if body is not None:
                 raw[v][cls] = methods(body)
             if cls == "IListenerRegistrar":
                 enums[v] = listener_types(text)
+    if not versions:
+        raise SystemExit(f"no SDK version directories found in {root}")
     newest = versions[-1]
     layouts = {cls: [] for cls in CLASSES}
     table = []
@@ -139,7 +142,7 @@ def main(root):
             if ms is None:
                 row.append(None)
                 continue
-            ref = {n: sig for n, sig, _ in raw[newest][cls]}
+            ref = {n: sig for n, sig, _ in raw[newest].get(cls, ())}
             overloaded = {n for n, _, _ in ms if sum(1 for m, _, _ in ms if m == n) > 1}
             names = tuple(
                 n

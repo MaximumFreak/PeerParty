@@ -47,9 +47,14 @@ class Harness:
         self.log("SKIP", *args)
         self.finish(skipped=True)
 
-    def install_excepthook(self):
+    def install_excepthook(self, on_crash=None):
         def _crash(kind, value, tb):
             self.log("FAIL exception", "".join(traceback.format_exception(kind, value, tb)))
+            if on_crash is not None:
+                try:
+                    on_crash()
+                except Exception:
+                    pass
             _write_result(self.dir, self.role, "failed")
             os._exit(1)
 

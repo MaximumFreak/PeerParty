@@ -17,12 +17,6 @@ DOCTEST_EXCLUDE = wg.DOCTEST_EXCLUDE
 linux_doc_crates = wg.linux_doc_crates
 
 
-def __getattr__(name: str) -> object:
-    if name == "DOC_CRATES_LINUX":
-        return wg.DOC_CRATES_LINUX
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 @dataclasses.dataclass(frozen=True)
 class Step:
     name: str

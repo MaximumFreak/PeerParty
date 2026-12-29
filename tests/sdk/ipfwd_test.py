@@ -253,21 +253,26 @@ def send_to_a(r, a_ip, what):
     return n == len(what)
 
 
-def run(name, a_ip, setup, wait):
+def run(name, a_ip, setup, wait, cleanup=None):
     r = Recv()
-    ctx = setup(r)
-    pending = r.post(ctx.get("routine"))
-    check(f"{name}: the receive is pending", pending)
-    check(f"{name}: sent", send_to_a(r, a_ip, name.encode()))
-    ok = wait(r, ctx)
-    check(f"{name}: completed", ok)
-    ip, port = r.sender()
-    check(
-        f"{name}: came from A's stand-in",
-        ok and (ip, port) == (a_ip, PORT),
-        f"{ip}:{port} {r.data.value!r}",
-    )
-    r.close()
+    ctx = None
+    try:
+        ctx = setup(r)
+        pending = r.post(ctx.get("routine"))
+        check(f"{name}: the receive is pending", pending)
+        check(f"{name}: sent", send_to_a(r, a_ip, name.encode()))
+        ok = wait(r, ctx)
+        check(f"{name}: completed", ok)
+        ip, port = r.sender()
+        check(
+            f"{name}: came from A's stand-in",
+            ok and (ip, port) == (a_ip, PORT),
+            f"{ip}:{port} {r.data.value!r}",
+        )
+    finally:
+        if cleanup is not None and ctx is not None:
+            cleanup(r, ctx)
+        r.close()
 
 
 def by_routine(a_ip):
@@ -294,18 +299,25 @@ def by_port(a_ip, ex):
             ok = k32.GetQueuedCompletionStatusEx(
                 ctx["port"], entries, 4, ctypes.byref(n), 15000, False
             )
-            result = bool(ok) and n.value == 1 and entries[0].internal == 0
-        else:
-            n, key, ov = wintypes.DWORD(0), ctypes.c_size_t(0), ctypes.POINTER(OVERLAPPED)()
-            result = bool(
-                k32.GetQueuedCompletionStatus(
-                    ctx["port"], ctypes.byref(n), ctypes.byref(key), ctypes.byref(ov), 15000
-                )
+            return bool(ok) and n.value == 1 and entries[0].internal == 0
+        n, key, ov = wintypes.DWORD(0), ctypes.c_size_t(0), ctypes.POINTER(OVERLAPPED)()
+        return bool(
+            k32.GetQueuedCompletionStatus(
+                ctx["port"], ctypes.byref(n), ctypes.byref(key), ctypes.byref(ov), 15000
             )
-        k32.CloseHandle(ctx["port"])
-        return result
+        )
 
-    run("GetQueuedCompletionStatusEx" if ex else "GetQueuedCompletionStatus", a_ip, setup, wait)
+    def cleanup(r, ctx):
+        if ctx.get("port"):
+            k32.CloseHandle(ctx["port"])
+
+    run(
+        "GetQueuedCompletionStatusEx" if ex else "GetQueuedCompletionStatus",
+        a_ip,
+        setup,
+        wait,
+        cleanup,
+    )
 
 
 def by_result(a_ip, wsa):
@@ -324,7 +336,12 @@ def by_result(a_ip, wsa):
             )
         return bool(k32.GetOverlappedResult(HANDLE(r.s), ctypes.byref(r.ov), ctypes.byref(n), True))
 
-    run("WSAGetOverlappedResult" if wsa else "GetOverlappedResult", a_ip, setup, wait)
+    def cleanup(r, ctx):
+        if r.ov.hEvent:
+            k32.CloseHandle(r.ov.hEvent)
+            r.ov.hEvent = None
+
+    run("WSAGetOverlappedResult" if wsa else "GetOverlappedResult", a_ip, setup, wait, cleanup)
 
 
 def by_threadpool(a_ip):
@@ -343,11 +360,17 @@ def by_threadpool(a_ip):
         return {"io": io}
 
     def wait(r, ctx):
-        ok = k32.WaitForSingleObject(done, 15000) == 0 and results == [0]
-        k32.CloseThreadpoolIo(ctx["io"])
-        return ok
+        return k32.WaitForSingleObject(done, 15000) == 0 and results == [0]
 
-    run("CreateThreadpoolIo", a_ip, setup, wait)
+    def cleanup(r, ctx):
+        if ctx.get("io"):
+            k32.CloseThreadpoolIo(ctx["io"])
+
+    try:
+        run("CreateThreadpoolIo", a_ip, setup, wait, cleanup)
+    finally:
+        if done:
+            k32.CloseHandle(done)
 
 
 def by_bind(a_ip):
@@ -365,12 +388,16 @@ def by_bind(a_ip):
         check("BindIoCompletionCallback: bound", k32.BindIoCompletionCallback(HANDLE(r.s), cb, 0))
         return {}
 
-    run(
-        "BindIoCompletionCallback",
-        a_ip,
-        setup,
-        lambda r, ctx: k32.WaitForSingleObject(done, 15000) == 0 and results == [0],
-    )
+    try:
+        run(
+            "BindIoCompletionCallback",
+            a_ip,
+            setup,
+            lambda r, ctx: k32.WaitForSingleObject(done, 15000) == 0 and results == [0],
+        )
+    finally:
+        if done:
+            k32.CloseHandle(done)
 
 
 BY_BIND_KEEP = []

@@ -30,17 +30,11 @@ if ROLE == "game":
     time.sleep(6)
     sys.exit(0)
 
-RESULTS = []
+from _common import Harness  # noqa: E402
 
-
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a", encoding="utf-8") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-
-
-def check(name, ok, detail=""):
-    RESULTS.append((name, bool(ok)))
-    log("PASS" if ok else "FAIL", name, detail)
+_H = Harness(DIR, ROLE)
+_H.install_excepthook()
+log, check, finish = _H.log, _H.check, _H.finish
 
 
 MENU = float(os.environ.get("PPTEST_STARTER_MENU") or 0)
@@ -83,8 +77,4 @@ check(
     started and started.group(1),
 )
 
-bad = [n for n, ok in RESULTS if not ok]
-log("RESULT", "ok" if not bad else "failed: " + ", ".join(bad))
-with open(os.path.join(DIR, f"{ROLE}.result"), "w") as fh:
-    fh.write("ok" if not bad else "failed: " + ", ".join(bad))
-sys.exit(0 if not bad else 1)
+finish()

@@ -15,6 +15,11 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
 from workspace_graph import ROOT_DEFAULT  # noqa: E402, F401
+from workspace_graph.cycles import (  # noqa: E402
+    _raw_string_hashes,
+    _skip_block_comment,
+    _skip_rust_char_literal,
+)
 
 FILE_SIZE_BASELINE_REL = "tools/file_size_baseline.json"
 UNSAFE_SAFETY_BASELINE_REL = "tools/unsafe_safety_baseline.json"
@@ -187,22 +192,6 @@ CROSS_CRATE_REACH_RE = re.compile(
 )
 OR_ELSE_FALLBACK_RE = re.compile(r"\.or_else\s*\(\s*\|[^|]*\|\s*\Z")
 _VIOLATION_LOC_RE = re.compile(r"^([A-Za-z0-9_./\\-]+):(\d+)(?::|\s)\s*(.*)$")
-
-
-def _skip_block_comment(line: str, i: int, block_depth: int) -> tuple[int, int]:
-    """Advance `i` through a nested `/* ... */` block comment."""
-    n = len(line)
-    while i < n and block_depth > 0:
-        c = line[i]
-        if c == "/" and i + 1 < n and line[i + 1] == "*":
-            block_depth += 1
-            i += 2
-        elif c == "*" and i + 1 < n and line[i + 1] == "/":
-            block_depth -= 1
-            i += 2
-        else:
-            i += 1
-    return i, block_depth
 
 
 def _scan_rust_line(
@@ -472,26 +461,6 @@ def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
         yield i, line, code
 
 
-def _raw_string_hashes(text: str, i: int) -> tuple[int, int] | None:
-    """If a Rust raw string (`r`, `br`, `cr`) starts at `i`, return `(open_end, hashes)`."""
-    n = len(text)
-    ch = text[i]
-    if i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_"):
-        return None
-    if ch == "r":
-        prefix_len = 1
-    elif ch in ("b", "c") and i + 1 < n and text[i + 1] == "r":
-        prefix_len = 2
-    else:
-        return None
-    j = i + prefix_len
-    while j < n and text[j] == "#":
-        j += 1
-    if j < n and text[j] == '"':
-        return j + 1, j - (i + prefix_len)
-    return None
-
-
 def _skip_rust_literal(text: str, i: int) -> int | None:
     """If a Rust raw/normal string or char literal starts at `i`, return index right after it."""
     n = len(text)
@@ -516,12 +485,7 @@ def _skip_rust_literal(text: str, i: int) -> int | None:
         return n
     # Char literal (avoid swallowing Rust lifetimes like `'a` or `'static`).
     if ch == "'":
-        if i + 2 < n and text[i + 1] == "\\":
-            end_q = text.find("'", i + 3)
-            if end_q != -1 and end_q - i <= 11:
-                return end_q + 1
-        elif i + 2 < n and text[i + 2] == "'":
-            return i + 3
+        return _skip_rust_char_literal(text, i)
     return None
 
 
