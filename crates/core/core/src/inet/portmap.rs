@@ -42,16 +42,34 @@ pub fn ssdp_search(
         return Vec::new();
     };
     let _ = sock.set_multicast_ttl_v4(2);
-    for st in [
-        "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
-        "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
-        "urn:schemas-upnp-org:service:WANIPConnection:1",
-        "urn:schemas-upnp-org:service:WANPPPConnection:1",
-    ] {
-        let q = format!(
-            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {st}\r\n\r\n"
-        );
-        let _ = sock.send_to(q.as_bytes(), SSDP);
+    const QUERIES: [&[u8]; 4] = [
+        concat!(
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ",
+            "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+            "\r\n\r\n"
+        )
+        .as_bytes(),
+        concat!(
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ",
+            "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
+            "\r\n\r\n"
+        )
+        .as_bytes(),
+        concat!(
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ",
+            "urn:schemas-upnp-org:service:WANIPConnection:1",
+            "\r\n\r\n"
+        )
+        .as_bytes(),
+        concat!(
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ",
+            "urn:schemas-upnp-org:service:WANPPPConnection:1",
+            "\r\n\r\n"
+        )
+        .as_bytes(),
+    ];
+    for q in QUERIES {
+        let _ = sock.send_to(q, SSDP);
     }
     let mut out: Vec<(Ipv4Addr, String)> = Vec::new();
     let mut until = Instant::now() + wait;
