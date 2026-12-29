@@ -167,15 +167,23 @@ fn names(
         PACKAGE_ID, PACKAGE_VERSION, PACKAGE_VERSION_0, PackageFamilyNameFromId,
         PackageFullNameFromId,
     };
-    let v: Vec<u64> = version.split('.').map(|p| p.parse().unwrap_or(0)).collect();
-    let part = |i: usize| v.get(i).copied().unwrap_or(0) & 0xffff;
-    let packed = (part(0) << 48) | (part(1) << 32) | (part(2) << 16) | part(3);
-    let arch = match arch.to_ascii_lowercase().as_str() {
-        "x86" => 0,
-        "arm" => 5,
-        "neutral" => 11,
-        "arm64" => 12,
-        _ => 9,
+    let mut parts = version
+        .split('.')
+        .map(|p| p.parse::<u64>().unwrap_or(0) & 0xffff);
+    let packed = (parts.next().unwrap_or(0) << 48)
+        | (parts.next().unwrap_or(0) << 32)
+        | (parts.next().unwrap_or(0) << 16)
+        | parts.next().unwrap_or(0);
+    let arch = if arch.eq_ignore_ascii_case("x86") {
+        0
+    } else if arch.eq_ignore_ascii_case("arm") {
+        5
+    } else if arch.eq_ignore_ascii_case("neutral") {
+        11
+    } else if arch.eq_ignore_ascii_case("arm64") {
+        12
+    } else {
+        9
     };
     let (n, p, r) = (wide(name), wide(publisher), wide(resource));
     let id = PACKAGE_ID {
@@ -416,7 +424,7 @@ fn image(pid: u32) -> Option<String> {
     if h.is_null() {
         return None;
     }
-    let mut buf = vec![0u16; 1024];
+    let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: `h` is open with `PROCESS_QUERY_LIMITED_INFORMATION` and `buf` has capacity `len`.
     let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0;
