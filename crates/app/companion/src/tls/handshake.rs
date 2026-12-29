@@ -417,15 +417,12 @@ pub(super) fn build_server_hello(session_id: &[u8], x25519_pub: &[u8; 32]) -> Ve
     body.extend_from_slice(&CIPHER_CHACHA20_POLY1305_SHA256.to_be_bytes());
     body.push(0);
 
-    let mut exts = Vec::with_capacity(46);
-    exts.extend_from_slice(&[0x00, 0x2B, 0x00, 0x02, 0x03, 0x04]);
-    exts.extend_from_slice(&[0x00, 0x33, 0x00, 0x24]);
-    exts.extend_from_slice(&GROUP_X25519.to_be_bytes());
-    exts.extend_from_slice(&32u16.to_be_bytes());
-    exts.extend_from_slice(x25519_pub);
-
-    body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
-    body.extend_from_slice(&exts);
+    body.extend_from_slice(&46u16.to_be_bytes());
+    body.extend_from_slice(&[0x00, 0x2B, 0x00, 0x02, 0x03, 0x04]);
+    body.extend_from_slice(&[0x00, 0x33, 0x00, 0x24]);
+    body.extend_from_slice(&GROUP_X25519.to_be_bytes());
+    body.extend_from_slice(&32u16.to_be_bytes());
+    body.extend_from_slice(x25519_pub);
     wrap_handshake(HS_SERVER_HELLO, &body)
 }
 
@@ -452,11 +449,10 @@ pub(super) fn build_certificate_verify(
     signing_key: &P256SigningKey,
     transcript_hash: &[u8; 32],
 ) -> Vec<u8> {
-    let mut content = Vec::with_capacity(64 + 33 + 1 + 32);
-    content.extend_from_slice(&[0x20u8; 64]);
-    content.extend_from_slice(b"TLS 1.3, server CertificateVerify");
-    content.push(0x00);
-    content.extend_from_slice(transcript_hash);
+    let mut content = [0x20u8; 130];
+    content[64..97].copy_from_slice(b"TLS 1.3, server CertificateVerify");
+    content[97] = 0x00;
+    content[98..130].copy_from_slice(transcript_hash);
     let sig_der = signing_key.sign_der(&content);
 
     let mut body = Vec::with_capacity(4 + sig_der.len());
