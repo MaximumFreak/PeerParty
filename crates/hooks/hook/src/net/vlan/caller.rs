@@ -1,4 +1,5 @@
-use super::*;
+use super::state::HOOKS as VLAN_HOOKS;
+use super::state::*;
 
 /// Returns `(base, end)` of `peerparty_hook.dll` in memory (cached once).
 fn hook_image_range() -> (usize, usize) {

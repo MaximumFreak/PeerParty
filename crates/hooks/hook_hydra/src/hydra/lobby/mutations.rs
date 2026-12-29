@@ -7,12 +7,12 @@ use crate::util::json::Json;
 
 use super::super::config::{account_id_of, local_identity};
 use super::super::{MATCH_NS, ws};
+use super::ops::{
+    broadcast_match_launch, find_remote_lobby, launch_lobby_match, resolve_host_ip, state,
+};
 use super::types::{
     HydraLobby, LobbyMember, MAX_BOTS, MAX_LOBBY_MEMBERS, SEARCH_TIMEOUT, insert_lobby_bounded,
     mark_match_notified,
-};
-use super::{
-    broadcast_match_launch, find_remote_lobby, launch_lobby_match, resolve_host_ip, state,
 };
 
 pub(super) fn apply_lobby_mutation(

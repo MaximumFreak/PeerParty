@@ -3,19 +3,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use super::chunked::{chunked_complete, dechunk, split_http};
-use super::{Mapping, Method, PortMapError, is_lan};
+use super::types::{Control, Mapping, Method, PortMapError, is_lan};
 
 const UPNP_LEASE: u32 = 3600;
 const DESCRIPTION: &str = "peerparty";
 const MAX_HTTP: usize = 256 << 10;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(3);
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Control {
-    pub(super) host: SocketAddr,
-    pub(super) path: String,
-    pub(super) service: String,
-}
 
 pub(super) fn header<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     text.lines().find_map(|l| {

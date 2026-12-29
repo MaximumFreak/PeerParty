@@ -1,6 +1,11 @@
+use peerparty_core::{Identity, redact};
+
 use super::board::*;
+use super::ext_udp::get_or_alloc_ext_alias;
 use super::hooks::*;
+use super::init::peer_id_for_slot;
 use super::routing::*;
+use super::state::*;
 use super::*;
 use windows_sys::Win32::Networking::WinSock::WSAGetLastError;
 

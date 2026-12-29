@@ -47,19 +47,16 @@ use windows_sys::Win32::System::Threading::{
 use super::launch::write_remote;
 use super::{os_error, wide_bytes};
 
+mod error;
 mod pe32;
 
+pub use error::Wow64Error;
 #[cfg(test)]
 use pe32::pe32_table_entry_rva;
 use pe32::{
     find_load_library, hide_import, pe32_has_data_dir, read_bytes, read_u16, read_u32,
     restore_import, write_code,
 };
-
-/// Error returned while parking or injecting a 32-bit (WOW64) process.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct Wow64Error(pub String);
 
 /// How long the loader may take to reach the entry point (antivirus scans included).
 const LOADER_TIMEOUT: Duration = Duration::from_secs(60);

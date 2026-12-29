@@ -1,12 +1,9 @@
 //! ODIN Voice 2.x C ABI stand-in (`odin_initialize` / `odin_v2.h`, 63 exports).
 
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::c_char;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-
-use peerparty_core::sync::traced::Mutex;
-use peerparty_hook_rt::util::json;
 
 use crate::net::{self, Front};
 
@@ -26,165 +23,17 @@ macro_rules! fwd {
 }
 
 mod codec;
+mod dispatch;
 mod events;
 mod misc;
 mod pipeline;
 mod room;
 mod types;
 
+use dispatch::{
+    DISPATCH_LOCK, IN_DISPATCH, STATE, dispatch_calls, free_v2_resources, rpc_notification,
+};
 pub use types::*;
-
-static STATE: LazyLock<Mutex<V2State>> =
-    LazyLock::new(|| Mutex::new("voice.odin.v2.state", V2State::default()));
-
-/// Serializes out-of-lock callback dispatch against `odin_room_free` / `odin_shutdown`
-/// so freed `OdinRoom` / `OdinSocket` / `OdinCipher` pointers are never dereferenced
-/// concurrently. Never acquired while holding `STATE`.
-static DISPATCH_LOCK: LazyLock<Mutex<()>> =
-    LazyLock::new(|| Mutex::new("voice.odin.v2.dispatch", ()));
-
-thread_local! {
-    static IN_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-fn free_v2_resources(cipher_ptr: usize, sockets: Vec<usize>, room_ptr: usize) {
-    if cipher_ptr != 0 {
-        let cp = cipher_ptr as *mut OdinCipher;
-        if readable_ptr(cp)
-            // SAFETY: `readable_ptr` verifies `cp` is readable for `OdinCipher`; `DISPATCH_LOCK` guards teardown.
-            && let Some(free_fn) = unsafe { cp.read_unaligned().free }
-        {
-            // SAFETY: `free_fn` is the host-provided cipher destructor matching `OdinCipher::free`.
-            unsafe { free_fn(cp) };
-        }
-    }
-    for sp in sockets {
-        if sp != 0 {
-            // SAFETY: Each `sp` was allocated via `Box::into_raw(Box::new(OdinSocket { .. }))` and removed from `STATE`.
-            drop(unsafe { Box::from_raw(sp as *mut OdinSocket) });
-        }
-    }
-    if room_ptr != 0 {
-        // SAFETY: `room_ptr` was allocated via `Box::into_raw(Box::new(OdinRoom { .. }))` and removed from `STATE`.
-        drop(unsafe { Box::from_raw(room_ptr as *mut OdinRoom) });
-    }
-}
-
-fn dispatch_calls(calls: Vec<PendingV2Call>) {
-    if calls.is_empty() {
-        return;
-    }
-    let _guard = if IN_DISPATCH.get() {
-        None
-    } else {
-        Some(crate::voice::lock_sdk(
-            &DISPATCH_LOCK,
-            "voice.odin.v2.dispatch",
-        ))
-    };
-    let prev = IN_DISPATCH.replace(true);
-
-    for call in calls {
-        match call {
-            PendingV2Call::Rpc {
-                room_ptr,
-                cb,
-                user_data,
-                json,
-            } => {
-                // SAFETY: `DISPATCH_LOCK` keeps `room_ptr` alive for the duration of this host callback.
-                unsafe {
-                    cb(
-                        room_ptr as *mut OdinRoom,
-                        json.as_ptr(),
-                        user_data as *mut c_void,
-                    );
-                };
-            }
-            PendingV2Call::Datagram {
-                room_ptr,
-                cb,
-                user_data,
-                props,
-                mut bytes,
-                cipher_ptr,
-            } => {
-                if cipher_ptr != 0 {
-                    let cipher = cipher_ptr as *mut OdinCipher;
-                    if readable_ptr(cipher)
-                        // SAFETY: `readable_ptr` verifies `cipher` is readable; `DISPATCH_LOCK` keeps it alive.
-                        && let Some(decrypt) = unsafe { cipher.read_unaligned().decrypt_datagram }
-                    {
-                        let mut plain = vec![0u8; bytes.len().max(1)];
-                        // SAFETY: `cipher`, `bytes`, and `plain` are valid for the stated lengths.
-                        let n = unsafe {
-                            decrypt(
-                                cipher,
-                                props.peer_id,
-                                bytes.as_ptr(),
-                                bytes.len() as u32,
-                                plain.as_mut_ptr(),
-                                plain.len() as u32,
-                            )
-                        };
-                        if n < 0 || (n as usize) > plain.len() {
-                            continue;
-                        }
-                        plain.truncate(n as usize);
-                        bytes = plain;
-                    }
-                }
-                // SAFETY: `DISPATCH_LOCK` keeps `room_ptr` alive; `props` and `bytes` live through the call.
-                unsafe {
-                    cb(
-                        room_ptr as *mut OdinRoom,
-                        &props,
-                        bytes.as_ptr(),
-                        bytes.len() as u32,
-                        user_data as *mut c_void,
-                    );
-                };
-            }
-            PendingV2Call::Socket {
-                socket_ptr,
-                cb,
-                user_data,
-                bytes,
-            } => {
-                // SAFETY: `DISPATCH_LOCK` keeps `socket_ptr` alive; `bytes` lives through the call.
-                unsafe {
-                    cb(
-                        socket_ptr as *mut OdinSocket,
-                        bytes.as_ptr(),
-                        bytes.len() as u32,
-                        user_data as *mut c_void,
-                    );
-                };
-            }
-        }
-    }
-
-    IN_DISPATCH.set(prev);
-    if !prev {
-        let to_free = {
-            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
-            std::mem::take(&mut s.deferred_frees)
-        };
-        for item in to_free {
-            free_v2_resources(item.cipher_ptr, item.sockets, item.room_ptr);
-        }
-    }
-}
-
-fn rpc_notification(method: &str, params: json::Json) -> CString {
-    let s = json::Json::obj(vec![
-        ("jsonrpc", json::Json::str("2.0")),
-        ("method", json::Json::str(method)),
-        ("params", params),
-    ])
-    .to_string();
-    to_cstring(&s)
-}
 
 fn start_pump_thread(stop: Arc<AtomicBool>) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()

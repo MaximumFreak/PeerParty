@@ -1,8 +1,9 @@
 use std::sync::atomic::Ordering;
 
-use super::super::capture;
-use super::dxgi_state::HeldDevice;
-use super::dxgi_tables::{DxgiState, SwapStateTable};
+use super::super::capture::{self, D3d11Capture, D3d12Frames};
+use super::super::d3d11;
+use super::dxgi_state::{DxgiState, HeldDevice, State, evict_swap_nonblocking};
+use super::dxgi_tables::SwapStateTable;
 use super::*;
 use crate::video::com::{Guid, ID3D12Device};
 

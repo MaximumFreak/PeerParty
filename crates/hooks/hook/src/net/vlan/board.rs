@@ -1,4 +1,4 @@
-use super::*;
+use super::state::*;
 use windows_sys::Win32::Foundation::{STILL_ACTIVE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,

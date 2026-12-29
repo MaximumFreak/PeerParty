@@ -1,56 +1,15 @@
 use super::board::{board_mcast_op, board_port_op};
+use super::caller::{caller_is_peerparty, real_interfaces};
+use super::init::init;
 use super::routing::{
     copy_with_addr, is_ipv6_only, is_udp_socket, parse_sa, real_bind_addr, real_sockname,
     rewrite_local_addr,
 };
-use super::*;
+use super::state::*;
 use crate::sys::detour::DetourSlot;
 use crate::sys::win::LastErrorGuard;
 
 // --- Winsock detours (`bind`, `listen`, `getsockname`, `setsockopt`, `closesocket`, `gethostname`) ---
-
-pub(super) type Bind = unsafe extern "system" fn(usize, *const u8, i32) -> i32;
-pub(super) type Listen = unsafe extern "system" fn(usize, i32) -> i32;
-pub(super) type GetSockName = unsafe extern "system" fn(usize, *mut u8, *mut i32) -> i32;
-pub(super) type SetSockOpt = unsafe extern "system" fn(usize, i32, i32, *const u8, i32) -> i32;
-pub(super) type CloseSocket = unsafe extern "system" fn(usize) -> i32;
-pub(super) type GetHostName = unsafe extern "system" fn(*mut u8, i32) -> i32;
-pub(super) type GetHostNameW = unsafe extern "system" fn(*mut u16, i32) -> i32;
-
-/// All armed Winsock and `iphlpapi` detours for virtual LAN isolation.
-///
-/// Every slot is write-once (`DetourSlot`) at hook installation and lock-free on hot-path reads.
-pub(super) struct VlanHooks {
-    pub(super) bind: DetourSlot<Bind>,
-    pub(super) listen: DetourSlot<Listen>,
-    pub(super) getsockname: DetourSlot<GetSockName>,
-    pub(super) setsockopt: DetourSlot<SetSockOpt>,
-    pub(super) closesocket: DetourSlot<CloseSocket>,
-    pub(super) gethostname: DetourSlot<GetHostName>,
-    pub(super) gethostnamew: DetourSlot<GetHostNameW>,
-    pub(super) get_adapters_addresses: DetourSlot<GetAdaptersAddressesFn>,
-    pub(super) get_adapters_info: DetourSlot<GetAdaptersInfoFn>,
-    pub(super) get_ip_addr_table: DetourSlot<GetIpAddrTableFn>,
-}
-
-impl VlanHooks {
-    pub(super) const fn new() -> Self {
-        Self {
-            bind: DetourSlot::new(),
-            listen: DetourSlot::new(),
-            getsockname: DetourSlot::new(),
-            setsockopt: DetourSlot::new(),
-            closesocket: DetourSlot::new(),
-            gethostname: DetourSlot::new(),
-            gethostnamew: DetourSlot::new(),
-            get_adapters_addresses: DetourSlot::new(),
-            get_adapters_info: DetourSlot::new(),
-            get_ip_addr_table: DetourSlot::new(),
-        }
-    }
-}
-
-pub(super) static HOOKS: VlanHooks = VlanHooks::new();
 
 pub fn attach_winsock(exports: &[Export]) -> usize {
     if !enabled() {
@@ -522,18 +481,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 // --- iphlpapi.dll adapter enumeration hooks -------------------------------------------
-
-pub(super) type GetAdaptersAddressesFn = unsafe extern "system" fn(
-    u32,
-    u32,
-    *mut core::ffi::c_void,
-    *mut IP_ADAPTER_ADDRESSES_LH,
-    *mut u32,
-) -> u32;
-pub(super) type GetAdaptersInfoFn =
-    unsafe extern "system" fn(*mut IP_ADAPTER_INFO, *mut u32) -> u32;
-pub(super) type GetIpAddrTableFn =
-    unsafe extern "system" fn(*mut MIB_IPADDRTABLE, *mut u32, i32) -> u32;
 
 pub fn attach_iphlpapi(exports: &[Export]) -> usize {
     if !enabled() {

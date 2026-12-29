@@ -11,7 +11,7 @@ use windows_sys::Win32::System::ProcessStatus::{
 };
 
 use super::super::os_error;
-use super::Wow64Error;
+use super::error::Wow64Error;
 
 /// Returns whether a PE32 optional header of `opt_size` bytes with `num_dirs` data
 /// directories contains `DataDirectory[dir_index]` without reading past the header.

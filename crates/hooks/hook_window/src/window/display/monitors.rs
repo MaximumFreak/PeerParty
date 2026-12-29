@@ -1,5 +1,8 @@
 use super::super::*;
-use super::{pane_mode, patch_devmode, screen_for_caller};
+use super::caller::{
+    DEVMODEA_FULL, DEVMODEW_FULL, DISPLAY, lookup_mode_list, modes_for_caller, patch_devmode,
+    screen_for_caller,
+};
 
 trait DisplayChar: Copy {
     const WIDE: bool;
@@ -465,4 +468,128 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         system_parameters_info_impl(&SYSTEM_PARAMETERS_INFO_A, action, param, pv_param, win_ini)
     }
+}
+
+/// `EnumDisplaySettings*`'s numbered modes (`mode` 0, 1, ...) in a pane (`modes`): the
+/// pane's size at each refresh rate the monitor has at its current resolution, and no
+/// other size, as DXGI's and Direct3D 9's lists are. A game that checks its saved
+/// resolution against the list (or picks the largest) finds the pane's. `call(i, buf)`
+/// is the real call for mode `i`; `dev` names the display. None: not answered here.
+pub(super) fn pane_mode(
+    dev: &str,
+    wide: bool,
+    flags: u32,
+    mode: u32,
+    dm: *mut u8,
+    call: impl Fn(u32, *mut u8) -> i32,
+) -> Option<i32> {
+    if dm.is_null() || mode == ENUM_CURRENT_SETTINGS || mode == ENUM_REGISTRY_SETTINGS {
+        return None;
+    }
+    let cur_mon = pane_monitor().unwrap_or(0);
+    if DISPLAY.mode_lists_monitor.swap(cur_mon, Ordering::AcqRel) != cur_mon {
+        lock_ordered(
+            &DISPLAY.mode_lists,
+            LockLevel::Window,
+            "window.display.mode_lists",
+        )
+        .clear();
+    }
+    let (w, h) = modes_for_caller()?;
+    let (off_size, off_w, off_h, full) = if wide {
+        (
+            DEVMODEW_SIZE,
+            DEVMODEW_PELS_WIDTH,
+            DEVMODEW_PELS_HEIGHT,
+            DEVMODEW_FULL,
+        )
+    } else {
+        (
+            DEVMODEA_SIZE,
+            DEVMODEA_PELS_WIDTH,
+            DEVMODEA_PELS_HEIGHT,
+            DEVMODEA_FULL,
+        )
+    };
+    // SAFETY: `dm` is non-null and Win32 `DEVMODE*` holds `dmSize` at `off_size`.
+    let dm_size = unsafe { (dm.add(off_size) as *const u16).read_unaligned() } as usize;
+    if dm_size < off_h + 4 {
+        return None;
+    }
+    let cached = lookup_mode_list(
+        &lock_ordered(
+            &DISPLAY.mode_lists,
+            LockLevel::Window,
+            "window.display.mode_lists",
+        ),
+        wide,
+        flags,
+        dev,
+        mode,
+    );
+    let (real_opt, list_len) = match cached {
+        Some(hit) => hit,
+        None => {
+            let mut buf = [0u8; 512];
+            let fresh = |buf: &mut [u8; 512]| {
+                buf.fill(0);
+                buf[off_size..off_size + 2].copy_from_slice(&full.to_le_bytes());
+            };
+            let read = |buf: &[u8; 512], off: usize| {
+                u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+            };
+            fresh(&mut buf);
+            if call(ENUM_CURRENT_SETTINGS, buf.as_mut_ptr()) == 0 {
+                return None;
+            }
+            // dmBitsPerPel is just before dmPelsWidth.
+            let cur = (read(&buf, off_w), read(&buf, off_h), read(&buf, off_w - 4));
+            let mut l = Vec::new();
+            for i in 0..4096u32 {
+                fresh(&mut buf);
+                if call(i, buf.as_mut_ptr()) == 0 {
+                    break;
+                }
+                if (read(&buf, off_w), read(&buf, off_h), read(&buf, off_w - 4)) == cur {
+                    l.push(i);
+                }
+            }
+            let entry = (l.get(mode as usize).copied(), l.len());
+            let mut lists = lock_ordered(
+                &DISPLAY.mode_lists,
+                LockLevel::Window,
+                "window.display.mode_lists",
+            );
+            if !lists
+                .iter()
+                .any(|((kw, kf, kd), _)| *kw == wide && *kf == flags && kd == dev)
+            {
+                if lists.len() >= 64 {
+                    lists.pop_front();
+                }
+                lists.push_back(((wide, flags, dev.to_owned()), l));
+            }
+            entry
+        }
+    };
+    if list_len == 0 {
+        return None;
+    }
+    let Some(real) = real_opt else {
+        return Some(0);
+    };
+    let ok = call(real, dm);
+    if ok != 0 {
+        // SAFETY: `dm_size >= off_h + 4` was validated above and `off_w < off_h`.
+        unsafe {
+            (dm.add(off_w) as *mut u32).write_unaligned(w);
+            (dm.add(off_h) as *mut u32).write_unaligned(h);
+        }
+        if !DISPLAY.told_modes.swap(true, Ordering::Relaxed) {
+            log!(
+                "window: the game lists the display's modes (EnumDisplaySettings): each reads as its pane's {w}x{h}, at the monitor's {list_len} refresh rate(s)"
+            );
+        }
+    }
+    Some(ok)
 }

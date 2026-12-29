@@ -5,14 +5,22 @@ use std::sync::atomic::Ordering;
 use peerparty_base::com::ComPtr;
 use peerparty_base::com::d3d11::ID3D11Device;
 
-use super::capture::{self, D3d11Capture, D3d12Frames};
-use super::com::{DxgiSwapChainExt, ID3D12Device, IDXGISwapChain};
-use super::dxgi_tables::{DxgiState, SwapStateTable};
-use super::{d3d11, d3d12};
+use super::super::capture::{self, D3d11Capture, D3d12Frames};
+use super::super::com::{self, DxgiSwapChainExt, ID3D12Device, IDXGISwapChain};
+use super::super::{d3d11, d3d12};
+use super::dxgi_tables::SwapStateTable;
 use crate::log;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 
+pub(super) type DxgiState = super::dxgi_tables::DxgiState<State>;
+
 pub(super) static STATE: DxgiState = DxgiState::new();
+
+thread_local! {
+    /// Inside `early_hooks` or `install`: our own throwaway factory/device creation
+    /// passes straight through the early-entry detours.
+    pub(super) static EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// The swap chain's device, by API (its reference held by the `State`'s `HeldDevice`).
 #[derive(Clone, Copy, PartialEq)]
@@ -439,4 +447,181 @@ pub(super) fn drawer<'a>(
             Kind::Other => Drawer::None,
         }
     }))
+}
+
+type DestructionCallback = unsafe extern "system" fn(*mut std::ffi::c_void);
+
+com::com_interfaces! {
+    /// `ID3DDestructionNotifier` (`{a06eb39a-50da-425b-8c31-4eecd6c270f3}`).
+    struct ID3DDestructionNotifier = peerparty_base::com::Guid(
+        0xa06e_b39a,
+        0x50da,
+        0x425b,
+        [0x8c, 0x31, 0x4e, 0xec, 0xd6, 0xc2, 0x70, 0xf3],
+    );
+}
+
+struct SwapDestructionToken {
+    swap: usize,
+    epoch: u64,
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn swap_destroyed_callback(data: *mut std::ffi::c_void) {
+        if data.is_null() {
+            return;
+        }
+        // SAFETY: `data` was allocated with `Box::into_raw` in `register_swap_destruction_notifier`
+        // and transferred to this one-shot COM destruction callback.
+        let token = unsafe { Box::from_raw(data.cast::<SwapDestructionToken>()) };
+        let _ = std::panic::catch_unwind(|| evict_swap_nonblocking(token.swap, token.epoch));
+    }
+}
+
+/// Registers an `ID3DDestructionNotifier` callback on `swap_ref` so its tracked state
+/// and colour space are evicted automatically when the swap chain is destroyed, without
+/// holding a COM reference to the swap chain. Pairs the raw address with `epoch` so
+/// address reuse before the callback fires cannot evict a newer swap chain.
+/// Must be called outside `STATE.states`.
+pub(super) fn register_swap_destruction_notifier(swap_ref: &ComPtr<IDXGISwapChain>, epoch: u64) {
+    let Some(notifier) = swap_ref.query::<ID3DDestructionNotifier>() else {
+        return;
+    };
+    let token = Box::into_raw(Box::new(SwapDestructionToken {
+        swap: swap_ref.as_raw(),
+        epoch,
+    }));
+    let mut callback_id = 0u32;
+    let hr: i32 = com::com_call!(
+        notifier.as_raw(),
+        3,
+        (
+            swap_destroyed_callback as DestructionCallback => DestructionCallback,
+            token.cast::<std::ffi::c_void>() => *mut std::ffi::c_void,
+            &mut callback_id => *mut u32,
+        ) -> i32
+    );
+    if hr < 0 {
+        // SAFETY: Registration failed so COM never took ownership of `token`.
+        unsafe { drop(Box::from_raw(token)) };
+    }
+}
+
+/// RAII guard that restores resources taken out of `states` during `on_present` and
+/// decrements `State::in_present` even if drawing or capture panics.
+pub(super) struct PresentRestoreGuard<'a> {
+    state: &'a DxgiState,
+    swap: usize,
+    epoch: u64,
+    resize_gen: u64,
+    pub(super) drawer: Option<Drawer>,
+    pub(super) cap11: D3d11Capture,
+    pub(super) cap12: D3d12Frames,
+}
+
+impl<'a> PresentRestoreGuard<'a> {
+    pub(super) fn new(
+        state: &'a DxgiState,
+        swap: usize,
+        epoch: u64,
+        resize_gen: u64,
+        drawer: Option<Drawer>,
+        cap11: D3d11Capture,
+        cap12: D3d12Frames,
+    ) -> Self {
+        Self {
+            state,
+            swap,
+            epoch,
+            resize_gen,
+            drawer,
+            cap11,
+            cap12,
+        }
+    }
+}
+
+impl Drop for PresentRestoreGuard<'_> {
+    fn drop(&mut self) {
+        restore_present_state(
+            self.state,
+            self.swap,
+            self.epoch,
+            self.resize_gen,
+            self.drawer.take(),
+            std::mem::take(&mut self.cap11),
+            std::mem::take(&mut self.cap12),
+        );
+    }
+}
+
+/// Waits briefly for any in-flight `on_present` call on `swap` to return its resources
+/// (and drop any borrowed back-buffer refs), bumps `resize_gen`, and releases D3D12
+/// back-buffer references before DXGI runs `ResizeBuffers` / `ResizeBuffers1`.
+pub(super) fn prepare_resize(state: &DxgiState, swap: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    loop {
+        let mut st = lock_ordered(&state.states, LockLevel::Video, "video.dxgi.states");
+        let Some(s) = st.peek_mut(swap) else {
+            return;
+        };
+        if s.in_present == 0 || std::time::Instant::now() >= deadline {
+            s.resize_gen = s.resize_gen.wrapping_add(1);
+            if let Some(Drawer::D3d12(r)) = &mut s.drawer {
+                r.release_buffers();
+            }
+            return;
+        }
+        drop(st);
+        std::thread::yield_now();
+    }
+}
+
+/// Restores resources taken out of `states` during `on_present`, dropping any stale or
+/// evicted resources (and clearing their capture surface generations) outside the lock.
+pub(super) fn restore_present_state(
+    state: &DxgiState,
+    swap: usize,
+    epoch: u64,
+    resize_gen: u64,
+    mut my_drawer: Option<Drawer>,
+    mut my_cap11: D3d11Capture,
+    mut my_cap12: D3d12Frames,
+) {
+    let (stale_d, stale_c11, stale_c12, clear_gens) = {
+        let mut st = lock_ordered(&state.states, LockLevel::Video, "video.dxgi.states");
+        if let Some(s) = st.peek_mut(swap)
+            && s.epoch == epoch
+        {
+            s.in_present = s.in_present.saturating_sub(1);
+            let sd = if s.drawer.is_none() && s.resize_gen == resize_gen {
+                s.drawer = my_drawer.take();
+                None
+            } else {
+                my_drawer.take()
+            };
+            let sc11 = if s.capture11.generation().is_none() {
+                s.capture11 = std::mem::take(&mut my_cap11);
+                None
+            } else {
+                Some(std::mem::take(&mut my_cap11))
+            };
+            let sc12 = if s.capture12.generation().is_none() {
+                s.capture12 = std::mem::take(&mut my_cap12);
+                None
+            } else {
+                Some(std::mem::take(&mut my_cap12))
+            };
+            (sd, sc11, sc12, Vec::new())
+        } else {
+            let mut gens = Vec::new();
+            gens.extend(my_cap11.generation());
+            gens.extend(my_cap12.generation());
+            (my_drawer, Some(my_cap11), Some(my_cap12), gens)
+        }
+    };
+    if !clear_gens.is_empty() {
+        capture::clear_surface_for(&clear_gens);
+    }
+    drop((stale_d, stale_c11, stale_c12));
 }

@@ -1,3 +1,4 @@
+use super::types::Control;
 use super::*;
 use crate::sync::Mutex;
 use std::io::{Read, Write};
