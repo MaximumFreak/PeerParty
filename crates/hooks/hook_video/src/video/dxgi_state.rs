@@ -300,58 +300,55 @@ pub(in crate::video) fn window_destroyed(hwnd: usize) -> bool {
     true
 }
 
-/// `swap`'s device by API, and its owned COM reference.
-fn kind_of(swap: &ComPtr<IDXGISwapChain>) -> (Kind, HeldDevice) {
-    if let Some(dev) = swap.device_d3d11() {
-        let held = HeldDevice::D3d11(dev);
-        (held.kind(), held)
-    } else if let Some(dev) = swap.device_d3d12() {
-        let held = HeldDevice::D3d12(dev);
-        (held.kind(), held)
-    } else {
-        (Kind::Other, HeldDevice::Other)
+/// Queries `swap`'s underlying device outside `STATE.states` so `GetDevice` and any
+/// temporary COM `Release` never run while holding `LockLevel::Video`. When `hint` is
+/// `Some(Kind::D3d12(_))`, checks D3D12 first so D3D12 games avoid a failing D3D11 QI.
+pub(super) fn query_device(swap: &ComPtr<IDXGISwapChain>, hint: Option<Kind>) -> HeldDevice {
+    match hint {
+        Some(Kind::D3d12(_)) => {
+            if let Some(dev) = swap.device_d3d12() {
+                HeldDevice::D3d12(dev)
+            } else if let Some(dev) = swap.device_d3d11() {
+                HeldDevice::D3d11(dev)
+            } else {
+                HeldDevice::Other
+            }
+        }
+        _ => {
+            if let Some(dev) = swap.device_d3d11() {
+                HeldDevice::D3d11(dev)
+            } else if let Some(dev) = swap.device_d3d12() {
+                HeldDevice::D3d12(dev)
+            } else {
+                HeldDevice::Other
+            }
+        }
     }
 }
 
 /// `swap`'s state (looked up in O(log N) and marked most recently used, or created).
+/// Returns any unused `HeldDevice` so the caller drops its COM reference outside `STATE.states`.
 pub(super) fn state_for<'a>(
     st: &'a mut SwapStateTable<State>,
-    swap_ref: &ComPtr<IDXGISwapChain>,
+    swap: usize,
+    held: HeldDevice,
     window: usize,
     evicted: &mut Vec<State>,
     register_notifier: &mut Option<u64>,
-) -> &'a mut State {
-    let swap = swap_ref.as_raw();
+) -> (&'a mut State, Option<HeldDevice>) {
+    let kind = held.kind();
     let existing_kind = st.peek_mut(swap).map(|s| s.kind);
-    let replacement = match existing_kind {
-        Some(cached_kind) => {
-            // Fast path: check the cached device kind first so D3D12 doesn't pay a failing
-            // `IID_ID3D11DEVICE` QI every frame.
-            let same_device = match cached_kind {
-                Kind::D3d11(dev) => swap_ref.device_d3d11().is_some_and(|d| d.as_raw() == dev),
-                Kind::D3d12(dev) => swap_ref.device_d3d12().is_some_and(|d| d.as_raw() == dev),
-                Kind::Other => false,
-            };
-            if same_device {
-                None
-            } else {
-                let (kind, held) = kind_of(swap_ref);
-                if cached_kind == kind {
-                    None
-                } else {
-                    log!(
-                        "video: a swap chain made where a released one was (another device): its drawing and copying start over"
-                    );
-                    Some((kind, held, false))
-                }
-            }
+    let replace = match existing_kind {
+        Some(cached_kind) if cached_kind == kind => None,
+        Some(_) => {
+            log!(
+                "video: a swap chain made where a released one was (another device): its drawing and copying start over"
+            );
+            Some(false)
         }
-        None => {
-            let (kind, held) = kind_of(swap_ref);
-            Some((kind, held, true))
-        }
+        None => Some(true),
     };
-    if let Some((kind, held, is_new)) = replacement {
+    if let Some(is_new) = replace {
         let epoch = STATE.next_swap_epoch();
         *register_notifier = Some(epoch);
         let was_one = is_new && st.len() == 1;
@@ -376,14 +373,14 @@ pub(super) fn state_for<'a>(
                 "video: the game presents more than one swap chain; each keeps its own drawing and copying"
             );
         }
-        s
+        (s, None)
     } else {
+        let mut held_opt = Some(held);
         let s = st.touch_or_insert(
             swap,
             || {
                 let epoch = STATE.next_swap_epoch();
                 *register_notifier = Some(epoch);
-                let (kind, held) = kind_of(swap_ref);
                 State {
                     swap,
                     epoch,
@@ -394,7 +391,7 @@ pub(super) fn state_for<'a>(
                     drawer: None,
                     capture11: D3d11Capture::default(),
                     capture12: D3d12Frames::default(),
-                    _device: held,
+                    _device: held_opt.take().unwrap_or(HeldDevice::Other),
                 }
             },
             evicted,
@@ -402,7 +399,7 @@ pub(super) fn state_for<'a>(
         if window != 0 {
             s.window = window;
         }
-        s
+        (s, held_opt)
     }
 }
 
@@ -556,8 +553,9 @@ impl Drop for PresentRestoreGuard<'_> {
 }
 
 /// Waits briefly for any in-flight `on_present` call on `swap` to return its resources
-/// (and drop any borrowed back-buffer refs), bumps `resize_gen`, and releases D3D12
-/// back-buffer references before DXGI runs `ResizeBuffers` / `ResizeBuffers1`.
+/// (and drop any borrowed back-buffer refs), bumps `resize_gen`, and takes the drawer out
+/// so COM `Release` and `ID3D11DeviceContext::Flush()` run outside `STATE.states` before
+/// DXGI runs `ResizeBuffers` / `ResizeBuffers1`.
 pub(super) fn prepare_resize(state: &DxgiState, swap: usize) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
     loop {
@@ -567,9 +565,10 @@ pub(super) fn prepare_resize(state: &DxgiState, swap: usize) {
         };
         if s.in_present == 0 || std::time::Instant::now() >= deadline {
             s.resize_gen = s.resize_gen.wrapping_add(1);
-            if let Some(Drawer::D3d12(r)) = &mut s.drawer {
-                r.release_buffers();
-            }
+            let stale = s.drawer.take();
+            drop(st);
+            // `d3d12::Renderer::drop` calls `release_buffers()` (`buffers.clear()` + `flush()`).
+            drop(stale);
             return;
         }
         drop(st);

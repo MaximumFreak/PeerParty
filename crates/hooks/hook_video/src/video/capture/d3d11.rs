@@ -11,6 +11,13 @@ use super::ring::pick_ready;
 use super::state::{Kind, epoch, is_fence_device_removed, pixels, typed, typeless};
 use crate::log;
 
+const DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005u32 as i32;
+const DXGI_ERROR_DEVICE_RESET: i32 = 0x887A_0007u32 as i32;
+
+fn is_device_removed_hr(hr: i32) -> bool {
+    matches!(hr, DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET)
+}
+
 type ReadbackFailedKey = (usize, (u32, u32, u32, u32), u32, u64);
 
 /// A Direct3D 11 game's frames: copied (or resolved) on its own device and context.
@@ -110,7 +117,9 @@ impl D3d11Readback {
         })
     }
 
-    fn capture(&mut self, backbuffer: &ComPtr<ID3D11Texture2D>) {
+    /// Returns `false` when `Map` reports device removed/reset so the caller drops and resets
+    /// this readback state.
+    fn capture(&mut self, backbuffer: &ComPtr<ID3D11Texture2D>) -> bool {
         // Hand over what's done, oldest first: D3D11_MAP_READ with DO_NOT_WAIT answers
         // DXGI_ERROR_WAS_STILL_DRAWING until then.
         let order = if self.staging[1].1 < self.staging[0].1 {
@@ -124,8 +133,17 @@ impl D3d11Readback {
             .zip(busy)
             .filter_map(|(i, b)| b.then_some(i))
         {
-            let Ok(m) = self.ctx.map(&self.staging[i].0, 0, 1, 0x10_0000) else {
-                break;
+            let m = match self.ctx.map(&self.staging[i].0, 0, 1, 0x10_0000) {
+                Ok(m) => m,
+                Err(hr) => {
+                    if is_device_removed_hr(hr) {
+                        log!(
+                            "video: Direct3D 11 readback Map returned {hr:#x} (device removed/reset); resetting readback"
+                        );
+                        return false;
+                    }
+                    break;
+                }
             };
             // SAFETY: `m.data` is valid for `height * m.row_pitch` bytes while the staging texture is mapped.
             unsafe { self.frames.deliver(self.kind, m.data, m.row_pitch as usize) };
@@ -133,10 +151,10 @@ impl D3d11Readback {
             self.staging[i].1 = 0;
         }
         let Some(i) = (0..2).find(|&i| self.staging[i].1 == 0) else {
-            return;
+            return true;
         };
         if !self.frames.wants(self.kind) {
-            return;
+            return true;
         }
         let dst = &self.staging[i].0;
         if let Some(resolve) = self.resolve.as_ref() {
@@ -153,6 +171,7 @@ impl D3d11Readback {
         }
         self.next += 1;
         self.staging[i].1 = self.next;
+        true
     }
 }
 
@@ -196,8 +215,11 @@ impl D3d11Capture {
                     self.readback_failed = Some(want);
                 }
             }
-            if let Some(r) = self.readback.as_mut() {
-                r.capture(&backbuffer);
+            if let Some(r) = self.readback.as_mut()
+                && !r.capture(&backbuffer)
+            {
+                self.readback = None;
+                self.readback_failed = None;
             }
             return;
         }
@@ -262,5 +284,19 @@ impl D3d11Capture {
             r.ctx.copy_resource(dst, &backbuffer);
         }
         r.finish(slot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readback_detects_device_removed_hresults() {
+        assert!(is_device_removed_hr(DXGI_ERROR_DEVICE_REMOVED));
+        assert!(is_device_removed_hr(DXGI_ERROR_DEVICE_RESET));
+        assert!(!is_device_removed_hr(0));
+        // DXGI_ERROR_WAS_STILL_DRAWING
+        assert!(!is_device_removed_hr(0x887A_000Au32 as i32));
     }
 }

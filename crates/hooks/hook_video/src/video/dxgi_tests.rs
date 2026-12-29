@@ -573,3 +573,67 @@ fn deferred_evict_preserves_recycled_swapchain_color_space() {
     assert_eq!(color_space(swap_e, 24), COLOR_SPACE_HDR10);
     STATE.forget_color_space(swap_e);
 }
+
+#[test]
+fn prepare_resize_bumps_gen_and_takes_drawer() {
+    let state = DxgiState::new();
+    let swap = 0x7200_1110usize;
+    {
+        let mut evicted = Vec::new();
+        let mut st = lock_ordered(&state.states, LockLevel::Video, "video.dxgi.states");
+        st.insert(
+            swap,
+            State {
+                swap,
+                epoch: 201,
+                resize_gen: 0,
+                in_present: 0,
+                window: 0,
+                kind: Kind::Other,
+                drawer: Some(Drawer::None),
+                capture11: D3d11Capture::default(),
+                capture12: D3d12Frames::default(),
+                _device: HeldDevice::Other,
+            },
+            &mut evicted,
+        );
+    }
+    prepare_resize(&state, swap);
+    let mut st = lock_ordered(&state.states, LockLevel::Video, "video.dxgi.states");
+    let s = st.peek_mut(swap).expect("swap state remains after resize");
+    assert_eq!(s.resize_gen, 1);
+    assert!(s.drawer.is_none());
+}
+
+#[test]
+fn state_for_returns_unused_device_on_matching_kind() {
+    let mut st = SwapStateTable::new(MAX_STATES);
+    let mut evicted = Vec::new();
+    let mut register_notifier = None;
+    let swap = 0x7200_2220usize;
+
+    let (s, leftover) = state_for(
+        &mut st,
+        swap,
+        HeldDevice::Other,
+        0x10,
+        &mut evicted,
+        &mut register_notifier,
+    );
+    assert!(leftover.is_none());
+    assert!(register_notifier.is_some());
+    assert_eq!(s.window, 0x10);
+
+    register_notifier = None;
+    let (s, leftover) = state_for(
+        &mut st,
+        swap,
+        HeldDevice::Other,
+        0x20,
+        &mut evicted,
+        &mut register_notifier,
+    );
+    assert!(leftover.is_some());
+    assert!(register_notifier.is_none());
+    assert_eq!(s.window, 0x20);
+}
