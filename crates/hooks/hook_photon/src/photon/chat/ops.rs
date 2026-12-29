@@ -69,8 +69,9 @@ impl Chat {
             .and_then(Value::as_i32)
             .unwrap_or(0);
         let after = param(p, key::MSG_IDS).and_then(Value::as_ints);
-        let raw_props = param(p, key::PROPERTIES).and_then(table_of);
-        let props = param(p, key::PROPERTIES).and_then(props_of);
+        let props_val = param(p, key::PROPERTIES);
+        let raw_props = props_val.and_then(table_of);
+        let props = props_val.and_then(props_of);
         let mut results = Vec::new();
         for (i, name) in names.iter().enumerate() {
             let mine = self.channels.get(app).map_or(0, |m| {
@@ -177,21 +178,25 @@ impl Chat {
                 .collect()
         } else {
             let ok_single = results == [true];
-            let mut params = vec![
-                (key::CHANNELS, Value::Strs(names.clone())),
-                (key::SUBSCRIBE_RESULTS, Value::Bools(results)),
-            ];
-            if names.len() == 1
+            let extra = if names.len() == 1
                 && ok_single
                 && let Some(ch) = self.channel(app, &names[0])
                 && (ch.publish_subscribers || !ch.props.is_empty())
             {
-                params.push((key::PROPERTIES, props_value(ch)));
-                if ch.publish_subscribers {
-                    params.push((
-                        key::CHANNEL_SUBSCRIBERS,
-                        Value::Strs(self.subscriber_ids(ch)),
-                    ));
+                let props = props_value(ch);
+                let subs = ch.publish_subscribers.then(|| self.subscriber_ids(ch));
+                Some((props, subs))
+            } else {
+                None
+            };
+            let mut params = vec![
+                (key::CHANNELS, Value::Strs(names)),
+                (key::SUBSCRIBE_RESULTS, Value::Bools(results)),
+            ];
+            if let Some((props, subs)) = extra {
+                params.push((key::PROPERTIES, props));
+                if let Some(subs) = subs {
+                    params.push((key::CHANNEL_SUBSCRIBERS, Value::Strs(subs)));
                 }
             }
             vec![(conn, event(ev::SUBSCRIBE, params))]
@@ -247,10 +252,7 @@ impl Chat {
     }
 
     fn op_publish(&mut self, conn: u64, app: &str, me: &str, p: &Params, out: &mut Events) -> i16 {
-        let Some(name) = param(p, key::CHANNEL)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
+        let Some(name) = param(p, key::CHANNEL).and_then(Value::as_str) else {
             return -6;
         };
         let message = param(p, key::MESSAGE).cloned().unwrap_or(Value::Null);
@@ -259,7 +261,7 @@ impl Chat {
         }
         // Only into a channel one is subscribed to, as Photon Chat has it.
         let Some(ch) = self
-            .channel_mut(app, &name)
+            .channel_mut(app, name)
             .filter(|c| c.subscribers.contains(&conn))
         else {
             return -3;
@@ -272,7 +274,7 @@ impl Chat {
             ch.history.pop_front();
         }
         if let Some(last) = ch.history.back() {
-            let e = messages_event(&name, &[last]);
+            let e = messages_event(name, &[last]);
             for s in &ch.subscribers {
                 out.push((*s, e.clone()));
             }
@@ -400,17 +402,14 @@ impl Chat {
     }
 
     fn op_channel_history(&self, conn: u64, app: &str, p: &Params, out: &mut Events) -> i16 {
-        let Some(name) = param(p, key::CHANNEL)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
+        let Some(name) = param(p, key::CHANNEL).and_then(Value::as_str) else {
             return -6;
         };
         let n = param(p, key::HISTORY_LENGTH)
             .and_then(Value::as_i32)
             .unwrap_or(-1);
         let Some(ch) = self
-            .channel(app, &name)
+            .channel(app, name)
             .filter(|c| c.subscribers.contains(&conn))
         else {
             return -3;
@@ -421,7 +420,7 @@ impl Chat {
             ch.history.iter().rev().take(n as usize).rev().collect()
         };
         if !past.is_empty() {
-            out.push((conn, messages_event(&name, &past)));
+            out.push((conn, messages_event(name, &past)));
         }
         0
     }
