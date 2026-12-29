@@ -371,7 +371,7 @@ ffi_fn! {
         let res = if let Some(local) = st.lobbies.get_mut(&lobby_id) {
             let prev_type = local.r#type;
             let prev_capacity = local.capacity;
-            let prev_attrs = local.build_lan_attrs();
+            let prev_attrs = new_owner_peer.is_some().then(|| local.build_lan_attrs());
             let undo = apply_lobby_update(local, *txn);
             let lan_id = local.lan_id.clone();
             let capacity = local.capacity;
@@ -406,7 +406,10 @@ ffi_fn! {
                     && let Err(e) = lan.promote(&lan_id, owner_peer)
                 {
                     log!("discord: lobby_update lan.promote failed for {lan_id}: {e:?}");
-                    if updated_lan && let Some(mut prev_cur) = lan.lobby(&lan_id) {
+                    if updated_lan
+                        && let Some(prev_attrs) = prev_attrs
+                        && let Some(mut prev_cur) = lan.lobby(&lan_id)
+                    {
                         prev_cur.max_members = prev_capacity;
                         prev_cur.permission = if prev_type == DISCORD_LOBBY_TYPE_PUBLIC {
                             Permission::Public

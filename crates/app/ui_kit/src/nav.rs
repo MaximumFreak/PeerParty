@@ -391,11 +391,10 @@ pub fn register_with(ui: &Ui, resp: &Response, flags: NavFlags) {
     if !ui.is_enabled() {
         return;
     }
-    let is_text_edit = egui::TextEdit::load_state(ui.ctx(), resp.id).is_some();
-    if !resp.sense.senses_click() && !is_text_edit {
+    if !resp.rect.is_finite() || resp.rect.width() <= 0.0 || resp.rect.height() <= 0.0 {
         return;
     }
-    if !resp.rect.is_finite() || resp.rect.width() <= 0.0 || resp.rect.height() <= 0.0 {
+    if !resp.sense.senses_click() && egui::TextEdit::load_state(ui.ctx(), resp.id).is_none() {
         return;
     }
     let ctx = ui.ctx();
