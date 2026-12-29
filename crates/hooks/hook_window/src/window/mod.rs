@@ -711,7 +711,7 @@ pub fn attach_user32(exports: &[Export]) -> usize {
     disable_window_ghosting();
     let mut n = 0;
     STATE.install.call_once(|| {
-        n = hook_exports(exports);
+        n = arm_user32(&crate::sys::detour::Source::Exports(exports));
     });
     n
 }
@@ -730,10 +730,6 @@ fn install_loaded_user32() {
         });
         log!("window: hooked {n} user32 viewport/focus entry points");
     });
-}
-
-fn hook_exports(exports: &[Export]) -> usize {
-    arm_user32(&crate::sys::detour::Source::Exports(exports))
 }
 
 use arm::arm_user32;
