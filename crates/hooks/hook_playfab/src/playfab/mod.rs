@@ -41,7 +41,9 @@ pub(crate) fn new_guid() -> String {
 
 /// Converts `s` to a `CString`, stripping any interior NUL bytes.
 pub(crate) fn cstring(s: &str) -> std::ffi::CString {
-    std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default()
+    std::ffi::CString::new(s)
+        .or_else(|_| std::ffi::CString::new(s.replace('\0', "")))
+        .unwrap_or_default()
 }
 
 /// Generates `resolve(name: &str) -> Option<usize>` for PlayFab export tables.
@@ -236,12 +238,18 @@ fn detect_sdk_in(dir: &std::path::Path, stem: &str) -> Option<String> {
             continue;
         };
         for e in entries.flatten() {
-            let orig = e.file_name().to_string_lossy().into_owned();
-            let name = orig.to_ascii_lowercase();
-            let sdk = name.ends_with(".dll")
-                && (name.starts_with("party") || name.starts_with("playfab"));
+            let fname = e.file_name();
+            let orig = fname.to_string_lossy();
+            let b = orig.as_bytes();
+            let is_dll = b
+                .get(b.len().saturating_sub(4)..)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b".dll"));
+            let sdk = is_dll
+                && (b.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"party"))
+                    || b.get(..7)
+                        .is_some_and(|p| p.eq_ignore_ascii_case(b"playfab")));
             if sdk {
-                return Some(orig);
+                return Some(orig.into_owned());
             }
         }
     }
@@ -251,10 +259,17 @@ fn detect_sdk_in(dir: &std::path::Path, stem: &str) -> Option<String> {
     let managed = data.join("Managed");
     if let Ok(entries) = std::fs::read_dir(&managed) {
         for e in entries.flatten() {
-            let orig = e.file_name().to_string_lossy().into_owned();
-            let name = orig.to_ascii_lowercase();
-            if name.ends_with(".dll") && name.starts_with("playfab") {
-                return Some(orig);
+            let fname = e.file_name();
+            let orig = fname.to_string_lossy();
+            let b = orig.as_bytes();
+            let is_dll = b
+                .get(b.len().saturating_sub(4)..)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b".dll"));
+            if is_dll
+                && b.get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"playfab"))
+            {
+                return Some(orig.into_owned());
             }
         }
     }
@@ -265,8 +280,14 @@ fn detect_sdk_in(dir: &std::path::Path, stem: &str) -> Option<String> {
     {
         for entry in json.get("names").as_arr() {
             if let Some(orig) = entry.as_str() {
-                let name = orig.to_ascii_lowercase();
-                if name.ends_with(".dll") && name.starts_with("playfab") {
+                let b = orig.as_bytes();
+                let is_dll = b
+                    .get(b.len().saturating_sub(4)..)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(b".dll"));
+                if is_dll
+                    && b.get(..7)
+                        .is_some_and(|p| p.eq_ignore_ascii_case(b"playfab"))
+                {
                     return Some(orig.to_string());
                 }
             }
@@ -536,8 +557,11 @@ fn unreachable(host: &str) -> bool {
 /// The address a lookup of `host` should resolve to instead, as text, or None to
 /// leave the lookup alone.
 pub fn redirect(host: &str) -> Option<String> {
+    if !is_host(host) || PROBING.with(|p| p.get()) {
+        return None;
+    }
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    if !is_host(&h) || PROBING.with(|p| p.get()) || !wanted(&h) {
+    if !wanted(&h) {
         return None;
     }
     let ip = crate::https::server()?;

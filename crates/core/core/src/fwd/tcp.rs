@@ -319,11 +319,12 @@ impl Forwarder {
             self.lan.close(peer, Some(socket));
             return;
         };
-        let key = (peer, socket.to_string());
         let is_public = self.lan.peer_trust(peer).is_none_or(|t| t == Trust::Public);
         let (count, public_total) = {
             let st = self.st.lock();
-            if st.tcp.contains_key(&key) || st.connecting.contains(&key) {
+            if st.tcp.contains_key(tcp_key(&(peer, socket)))
+                || st.connecting.contains(tcp_key(&(peer, socket)))
+            {
                 // Asked again while it's open or connecting: the one there stands.
                 return;
             }
@@ -363,6 +364,7 @@ impl Forwarder {
             return;
         };
         let socket = socket.to_string();
+        let key = (peer, socket.clone());
         {
             let mut st = self.st.lock();
             if st.tcp.contains_key(&key) || st.connecting.contains(&key) {
@@ -451,7 +453,7 @@ impl Forwarder {
         let (Ok(read_half), Ok(write_half)) = (stream.try_clone(), stream.try_clone()) else {
             if !opener {
                 let mut st = self.st.lock();
-                st.connecting.remove(&(peer, socket.clone()));
+                st.connecting.remove(tcp_key(&(peer, socket.as_str())));
                 self.sync_incoming_tcp(&st);
                 self.tcp_cv.notify_all();
             }

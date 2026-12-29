@@ -106,7 +106,7 @@ impl OverlayController {
         if let Some(inst) = instances.get(focus) {
             session_ipc::log_pads(input, pads_logged, inst);
         }
-        if guide_opens(prefs) {
+        if guide_opens(prefs) && !pads.homes.is_empty() {
             let split = has_comp && instances.len() > 1;
             let homes: Vec<(Option<usize>, String, bool)> = pads
                 .homes
