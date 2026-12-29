@@ -35,15 +35,20 @@ pub const POLL: Duration = Duration::from_millis(50);
 const MSG_SUBSCRIBE: u64 = 1;
 const MSG_UNSUBSCRIBE: u64 = 2;
 const MSG_EVENT: u64 = 3;
+const MSG_RESYNC: u64 = 4;
 const ERR_OK: u64 = 0;
 const ERR_INVALID_RESOURCE: u64 = 3;
+
+fn resync_message() -> String {
+    Json::Arr(vec![Json::u64(MSG_RESYNC)]).to_string()
+}
 
 const SUBPROTOCOL: &str = "rta.xboxlive.com.V2";
 const MPSD_CONNECTIONS_URI: &str = "https://sessiondirectory.xboxlive.com/connections";
 
 /// Maximum WebSocket message size accepted on an RTA socket.
 const MESSAGE_MAX: usize = 1 << 20;
-/// Maximum queued outbound RTA messages per socket before dropping.
+/// Maximum queued outbound RTA messages per socket before marking for resync.
 const OUT_QUEUE_CAP: usize = 128;
 
 pub(crate) enum Out {
@@ -55,6 +60,7 @@ struct SubEntry {
     sub_id: u64,
     connection_id: Option<String>,
     tx: SyncSender<Out>,
+    needs_resync: bool,
 }
 
 /// Per-instance RTA WebSocket subscription registry.
@@ -106,6 +112,7 @@ impl RtaState {
                 sub_id,
                 connection_id,
                 tx: tx.clone(),
+                needs_resync: false,
             },
         );
         log!("xboxlive rta: sub {sub_id} on conn {conn} for {resource}");
@@ -122,6 +129,20 @@ impl RtaState {
     pub(crate) fn disconnect(&self, conn: u64) {
         let mut subs = super::lock_sdk(&self.subs, "xboxlive.rta.subs");
         subs.retain(|_, e| e.conn != conn);
+    }
+
+    /// Clears and returns whether any subscription on `conn` dropped an outbound event
+    /// while the queue was full and needs a `[4]` Resync frame.
+    pub(crate) fn take_resync(&self, conn: u64) -> bool {
+        let mut subs = super::lock_sdk(&self.subs, "xboxlive.rta.subs");
+        let mut needed = false;
+        for entry in subs.values_mut() {
+            if entry.conn == conn && entry.needs_resync {
+                entry.needs_resync = false;
+                needed = true;
+            }
+        }
+        needed
     }
 
     /// Pushes an MPSD shoulder tap to every active `sessiondirectory/connections` subscriber.
@@ -142,9 +163,10 @@ impl RtaState {
                 ("changeNumber", Json::u64(change_number)),
             ])]),
         )]);
-        let subs = super::lock_sdk(&self.subs, "xboxlive.rta.subs");
+        let mut subs = super::lock_sdk(&self.subs, "xboxlive.rta.subs");
         let mut sent = 0usize;
-        for entry in subs.values() {
+        let mut dropped = 0usize;
+        for entry in subs.values_mut() {
             if entry.connection_id.is_some() {
                 let msg = Json::Arr(vec![
                     Json::u64(MSG_EVENT),
@@ -152,10 +174,22 @@ impl RtaState {
                     tap.clone(),
                 ])
                 .to_string();
-                if entry.tx.try_send(Out::Text(msg)).is_ok() {
-                    sent += 1;
+                match entry.tx.try_send(Out::Text(msg)) {
+                    Ok(()) => sent += 1,
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        entry.needs_resync = true;
+                        dropped += 1;
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => {}
                 }
             }
+        }
+        if dropped > 0 {
+            crate::log::throttled_key(("xboxlive rta full", &resource), 5, |n| {
+                log!(
+                    "xboxlive rta: outbound queue full for {resource} #{change_number}; dropped {dropped} tap(s), marked for resync n={n}"
+                );
+            });
         }
         if sent > 0 {
             crate::log::throttled_key(("xboxlive rta tap", &resource), 5, |n| {
@@ -278,7 +312,15 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
         pending,
         &rx,
         MESSAGE_MAX,
-        |s, Out::Text(t)| write_text_frame(s, &t),
+        |s, Out::Text(t)| {
+            if !write_text_frame(s, &t) {
+                return false;
+            }
+            if rta.take_resync(conn) {
+                return write_text_frame(s, &resync_message());
+            }
+            true
+        },
         |s, _op, payload| {
             let text = String::from_utf8_lossy(payload);
             if let Some(reply) = handle_message(rta, &text, conn, &tx)
@@ -433,5 +475,26 @@ mod tests {
         assert_eq!(j.as_arr()[0].as_u64(), Some(MSG_UNSUBSCRIBE));
         assert_eq!(j.as_arr()[1].as_u64(), Some(7));
         assert_eq!(j.as_arr()[2].as_u64(), Some(ERR_OK));
+    }
+
+    #[test]
+    fn full_outbound_queue_marks_conn_for_resync_and_clears_once() {
+        let rta = RtaState::new();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let conn = 77;
+        let _ = rta.subscribe(
+            conn,
+            "https://sessiondirectory.xboxlive.com/connections/",
+            &tx,
+        );
+        // First tap fills the 1-slot queue without needing a resync.
+        rta.push_shoulder_tap("scid", "tpl", "sess", "branch", 1);
+        assert!(!rta.take_resync(conn));
+        // Second tap hits TrySendError::Full and marks the connection for resync.
+        rta.push_shoulder_tap("scid", "tpl", "sess", "branch", 2);
+        assert!(rta.take_resync(conn));
+        // Subsequent call sees the flag already cleared.
+        assert!(!rta.take_resync(conn));
+        assert_eq!(resync_message(), "[4]");
     }
 }
