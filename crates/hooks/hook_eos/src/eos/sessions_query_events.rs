@@ -375,7 +375,10 @@ struct InfoBlock {
 fn hand_out_details_info(l: &Lobby) -> usize {
     let (info, settings, keep) = hand_out_info(l);
     let p = hand_out(InfoBlock { info, settings }, keep) as *mut InfoBlock;
-    // SAFETY: `hand_out` returned a freshly allocated, properly aligned `InfoBlock`.
+    if p.is_null() {
+        return 0;
+    }
+    // SAFETY: `p` is non-null and points to a freshly allocated, properly aligned `InfoBlock`.
     unsafe {
         (*p).info.Settings = &(*p).settings;
         &(*p).info as *const DetailsInfo as usize
@@ -457,6 +460,7 @@ eos_fn! {
         // SAFETY: `o` is checked non-null above.
         let i = unsafe { (*o).Value } as usize;
         match with_details_ref(h, None, |l| l.attrs.iter().filter(|a| !is_hidden(&a.key)).nth(i).map(hand_out_attr)) {
+            Some(0) => LIMIT_EXCEEDED,
             Some(p) => {
                 // SAFETY: `out` is checked non-null above.
                 unsafe { *out = p };
@@ -472,6 +476,7 @@ eos_fn! {
         // SAFETY: `o` is checked non-null above; `Key` is read as an optional C string.
         let Some(k) = (unsafe { text((*o).Key) }) else { return INVALID_PARAMETERS; };
         match with_details_ref(h, None, |l| l.attrs.iter().find(|a| !is_hidden(&a.key) && a.key.eq_ignore_ascii_case(&k)).map(hand_out_attr)) {
+            Some(0) => LIMIT_EXCEEDED,
             Some(p) => {
                 // SAFETY: `out` is checked non-null above.
                 unsafe { *out = p };
