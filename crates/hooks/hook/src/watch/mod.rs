@@ -666,10 +666,10 @@ fn noteworthy(name: &str) -> bool {
     if sdk::is_anticheat(name) {
         return true;
     }
-    let n = name.to_ascii_lowercase();
-    ["steam", "playfab", "party", "eos", "photon"]
+    let bytes = name.as_bytes();
+    [b"steam".as_slice(), b"playfab", b"party", b"eos", b"photon"]
         .iter()
-        .any(|k| n.contains(k))
+        .any(|k| bytes.windows(k.len()).any(|w| w.eq_ignore_ascii_case(k)))
 }
 
 fn refuse(m: &Mod) -> ! {
