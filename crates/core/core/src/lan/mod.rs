@@ -659,8 +659,11 @@ impl Lan {
         if s.my_presence == kv {
             return;
         }
-        s.my_presence = kv.clone();
-        s.post_all(&Msg::Presence { kv });
+        let msg = Msg::Presence { kv };
+        s.post_all(&msg);
+        if let Msg::Presence { kv } = msg {
+            s.my_presence = kv;
+        }
     }
 
     /// Returns this copy's current presence key-value pairs.
