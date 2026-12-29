@@ -180,3 +180,82 @@ fn merge_visible_rooms_filters_unlisted_and_shadows_lan() {
     let ids: Vec<u64> = visible.into_iter().map(|r| r.unique_id).collect();
     assert_eq!(ids, vec![30, 40]);
 }
+
+#[test]
+fn ensure_lan_room_membership_handles_owner_cached_and_errors() {
+    let mut called = false;
+    assert!(ensure_lan_room_membership(true, false, || {
+        called = true;
+        Ok(())
+    }));
+    assert!(!called);
+
+    assert!(ensure_lan_room_membership(false, true, || {
+        called = true;
+        Ok(())
+    }));
+    assert!(!called);
+
+    assert!(ensure_lan_room_membership(false, false, || {
+        called = true;
+        Ok(())
+    }));
+    assert!(called);
+
+    assert!(ensure_lan_room_membership(false, false, || {
+        Err(peerparty_core::LobbyError::AlreadyIn)
+    }));
+    assert!(!ensure_lan_room_membership(false, false, || {
+        Err(peerparty_core::LobbyError::NotFound)
+    }));
+}
+
+#[test]
+fn persist_and_leave_remote_room_preserves_local_owned_rooms() {
+    let remote_uid = 999_001_001;
+    let local_uid = 999_001_002;
+    let mk = |uid: u64, secret: &str, lan_id: &str| RoomRecord {
+        room_id: (uid & 0xFFFF).max(1) as u16,
+        unique_id: uid,
+        host_ip: String::from("127.0.0.1"),
+        host_port: 32001,
+        region: String::from("lan"),
+        rs_version: String::new(),
+        max_players: 4,
+        kv: HashMap::new(),
+        tags: Vec::new(),
+        sim_slug: String::from("demo"),
+        secret: secret.to_string(),
+        created_at: String::new(),
+        unlisted: false,
+        lan_lobby_id: Some(lan_id.to_string()),
+    };
+
+    // Remote room (empty secret) is persisted and later removed on leave_room_if_remote.
+    persist_remote_room(mk(remote_uid, "", "coh-lan-remote"));
+    {
+        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+        let rec = st.rooms.get(&remote_uid).expect("remote room persisted");
+        assert_eq!(rec.lan_lobby_id.as_deref(), Some("coh-lan-remote"));
+    }
+    leave_room_if_remote(remote_uid);
+    {
+        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+        assert!(!st.rooms.contains_key(&remote_uid));
+    }
+
+    // Local room (non-empty secret) is NOT overwritten or removed by remote helpers.
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+        st.insert_room(local_uid, mk(local_uid, "owner-secret", "coh-lan-local"));
+    }
+    persist_remote_room(mk(local_uid, "", "coh-lan-spoof"));
+    leave_room_if_remote(local_uid);
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+        let rec = st.rooms.get(&local_uid).expect("local room preserved");
+        assert_eq!(rec.secret, "owner-secret");
+        assert_eq!(rec.lan_lobby_id.as_deref(), Some("coh-lan-local"));
+        st.remove_room(local_uid);
+    }
+}

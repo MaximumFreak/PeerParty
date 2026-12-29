@@ -248,6 +248,35 @@ fn reserve_seat_locked(room: &mut RoomRecord) -> Result<(String, String), (u16, 
     Ok((session_id, token))
 }
 
+fn ensure_lan_room_membership(
+    is_owner: bool,
+    already_cached: bool,
+    join: impl FnOnce() -> Result<(), peerparty_core::LobbyError>,
+) -> bool {
+    if is_owner || already_cached {
+        return true;
+    }
+    match join() {
+        Ok(()) | Err(peerparty_core::LobbyError::AlreadyIn) => true,
+        Err(err) => {
+            crate::log!("colyseus rooms: lan.join_by_id failed: {err:?}");
+            false
+        }
+    }
+}
+
+fn join_lan_room(lan_lobby_id: Option<&str>) {
+    let Some(lan_id) = lan_lobby_id.filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let Some(lan) = crate::net::lan_if_started() else {
+        return;
+    };
+    ensure_lan_room_membership(lan.is_owner(lan_id), lan.lobby(lan_id).is_some(), || {
+        lan.join_by_id(ROOM_NS, lan_id).map(|_| ())
+    });
+}
+
 /// Returns whether `peer` is a current member or owner of the LAN lobby mapped to `room_id`.
 pub(super) fn is_lan_peer_in_room(
     lan: &peerparty_core::Lan,
@@ -284,67 +313,71 @@ pub fn claim_ws_seat(
     }
     let sid = clamp_id(session_id);
     let remote = fetch_remote_rooms();
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
-    merge_remote_rooms(&mut st, remote);
+    let claimed = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
+        merge_remote_rooms(&mut st, remote);
 
-    let at_cap = st.rooms.len() >= MAX_ROOMS;
-    let room = match st.rooms.entry(rid.clone()) {
-        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-        std::collections::hash_map::Entry::Vacant(v) => {
-            if at_cap {
+        let at_cap = st.rooms.len() >= MAX_ROOMS;
+        let room = match st.rooms.entry(rid.clone()) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                if at_cap {
+                    return None;
+                }
+                v.insert(RoomRecord {
+                    room_id: rid,
+                    name: "default".to_string(),
+                    max_clients: DEFAULT_MAX_CLIENTS,
+                    locked: false,
+                    private: false,
+                    unlisted: false,
+                    metadata_json: "{}".to_string(),
+                    lan_lobby_id: None,
+                    seats: HashMap::new(),
+                    active_sessions: HashSet::new(),
+                })
+            }
+        };
+
+        if !sid.is_empty()
+            && let Some(expected) = room.seats.get(&sid)
+        {
+            if let Some(tok) = provided_token
+                && !tok.is_empty()
+                && tok != expected
+            {
                 return None;
             }
-            v.insert(RoomRecord {
-                room_id: rid,
-                name: "default".to_string(),
-                max_clients: DEFAULT_MAX_CLIENTS,
-                locked: false,
-                private: false,
-                unlisted: false,
-                metadata_json: "{}".to_string(),
-                lan_lobby_id: None,
-                seats: HashMap::new(),
-                active_sessions: HashSet::new(),
-            })
+            let tok = expected.clone();
+            room.active_sessions.insert(sid.clone());
+            Some((sid, tok, room.lan_lobby_id.clone()))
+        } else if let Some(tok) = provided_token.map(clamp_id).filter(|s| !s.is_empty())
+            && let Some((existing_sid, existing_tok)) = room
+                .seats
+                .iter()
+                .find(|(_, expected)| **expected == tok)
+                .map(|(s, t)| (s.clone(), t.clone()))
+        {
+            room.active_sessions.insert(existing_sid.clone());
+            Some((existing_sid, existing_tok, room.lan_lobby_id.clone()))
+        } else if room.locked
+            || room.seats.len() >= room.max_clients
+            || room.seats.len() >= MAX_SEATS_PER_ROOM
+        {
+            None
+        } else {
+            let final_sid = if sid.is_empty() { gen_id(9) } else { sid };
+            let tok = provided_token
+                .map(clamp_id)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| gen_id(16));
+            room.seats.insert(final_sid.clone(), tok.clone());
+            room.active_sessions.insert(final_sid.clone());
+            Some((final_sid, tok, room.lan_lobby_id.clone()))
         }
     };
-
-    if !sid.is_empty()
-        && let Some(expected) = room.seats.get(&sid)
-    {
-        if let Some(tok) = provided_token
-            && !tok.is_empty()
-            && tok != expected
-        {
-            return None;
-        }
-        let tok = expected.clone();
-        room.active_sessions.insert(sid.clone());
-        return Some((sid, tok));
-    }
-
-    if let Some(tok) = provided_token.map(clamp_id).filter(|s| !s.is_empty())
-        && let Some((existing_sid, existing_tok)) = room
-            .seats
-            .iter()
-            .find(|(_, expected)| **expected == tok)
-            .map(|(s, t)| (s.clone(), t.clone()))
-    {
-        room.active_sessions.insert(existing_sid.clone());
-        return Some((existing_sid, existing_tok));
-    }
-
-    if room.locked || room.seats.len() >= room.max_clients || room.seats.len() >= MAX_SEATS_PER_ROOM
-    {
-        return None;
-    }
-    let final_sid = if sid.is_empty() { gen_id(9) } else { sid };
-    let tok = provided_token
-        .map(clamp_id)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| gen_id(16));
-    room.seats.insert(final_sid.clone(), tok.clone());
-    room.active_sessions.insert(final_sid.clone());
+    let (final_sid, tok, lan_id) = claimed?;
+    join_lan_room(lan_id.as_deref());
     Some((final_sid, tok))
 }
 
@@ -457,13 +490,14 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
     };
     let reserve_and_respond = |st: &mut RoomsState, room_id: &str, missing: (u16, String)| {
         let Some(room) = st.rooms.get_mut(room_id) else {
-            return missing;
+            return (missing, None);
         };
         let (sid, tok) = match reserve_seat_locked(room) {
             Ok(pair) => pair,
-            Err(e) => return e,
+            Err(e) => return (e, None),
         };
-        (200, seat_reservation_json(room, &sid, &tok))
+        let lan_id = room.lan_lobby_id.clone();
+        ((200, seat_reservation_json(room, &sid, &tok)), lan_id)
     };
 
     match action {
@@ -473,7 +507,7 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
                 Err(e) => return e,
             };
             let room_id = created.room_id.clone();
-            let resp = reserve_and_respond(
+            let (resp, _) = reserve_and_respond(
                 &mut st,
                 &room_id,
                 (500, error_json(ERR_MATCHMAKE_UNHANDLED, "room missing")),
@@ -503,24 +537,26 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
                     Err(e) => return e,
                 },
             };
-            let resp = reserve_and_respond(
+            let (resp, existing_lan_id) = reserve_and_respond(
                 &mut st,
                 &room_id,
                 (500, error_json(ERR_MATCHMAKE_UNHANDLED, "room missing")),
             );
             drop(st);
-            if let Some(created) = created_for_lan
-                && let Some(lan_id) = publish_room_to_lan(&created)
-            {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
-                if let Some(r) = st.rooms.get_mut(&room_id) {
-                    r.lan_lobby_id = Some(lan_id);
-                } else {
-                    drop(st);
-                    if let Some(lan) = crate::net::lan_if_started() {
-                        let _ = lan.leave(&lan_id);
+            if let Some(created) = created_for_lan {
+                if let Some(lan_id) = publish_room_to_lan(&created) {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
+                    if let Some(r) = st.rooms.get_mut(&room_id) {
+                        r.lan_lobby_id = Some(lan_id);
+                    } else {
+                        drop(st);
+                        if let Some(lan) = crate::net::lan_if_started() {
+                            let _ = lan.leave(&lan_id);
+                        }
                     }
                 }
+            } else if resp.0 == 200 {
+                join_lan_room(existing_lan_id.as_deref());
             }
             resp
         }
@@ -531,14 +567,19 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
                     error_json(ERR_MATCHMAKE_INVALID_CRITERIA, "no available room"),
                 );
             };
-            reserve_and_respond(
+            let (resp, lan_id) = reserve_and_respond(
                 &mut st,
                 &room_id,
                 (
                     404,
                     error_json(ERR_MATCHMAKE_INVALID_ROOM_ID, "room not found"),
                 ),
-            )
+            );
+            drop(st);
+            if resp.0 == 200 {
+                join_lan_room(lan_id.as_deref());
+            }
+            resp
         }
         "joinById" => {
             let Some(room) = st.rooms.get_mut(&target) else {
@@ -551,7 +592,11 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
                 Ok(pair) => pair,
                 Err(e) => return e,
             };
-            (200, seat_reservation_json(room, &sid, &tok))
+            let lan_id = room.lan_lobby_id.clone();
+            let resp = (200, seat_reservation_json(room, &sid, &tok));
+            drop(st);
+            join_lan_room(lan_id.as_deref());
+            resp
         }
         "reconnect" => {
             let req_token = req
@@ -570,7 +615,13 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
                 .find(|(_, tok)| !req_token.is_empty() && *tok == &req_token)
                 .map(|(sid, tok)| (sid.clone(), tok.clone()));
             match matched {
-                Some((sid, tok)) => (200, seat_reservation_json(room, &sid, &tok)),
+                Some((sid, tok)) => {
+                    let lan_id = room.lan_lobby_id.clone();
+                    let resp = (200, seat_reservation_json(room, &sid, &tok));
+                    drop(st);
+                    join_lan_room(lan_id.as_deref());
+                    resp
+                }
                 None => (
                     404,
                     error_json(ERR_MATCHMAKE_INVALID_ROOM_ID, "invalid reconnection token"),
@@ -741,5 +792,50 @@ mod tests {
                 st.rooms.remove(rid);
             }
         }
+    }
+
+    #[test]
+    fn ensure_lan_room_membership_handles_owner_cached_and_errors() {
+        let mut called = false;
+        assert!(ensure_lan_room_membership(true, false, || {
+            called = true;
+            Ok(())
+        }));
+        assert!(!called);
+
+        assert!(ensure_lan_room_membership(false, true, || {
+            called = true;
+            Ok(())
+        }));
+        assert!(!called);
+
+        assert!(ensure_lan_room_membership(false, false, || {
+            called = true;
+            Ok(())
+        }));
+        assert!(called);
+
+        assert!(ensure_lan_room_membership(false, false, || {
+            Err(peerparty_core::LobbyError::AlreadyIn)
+        }));
+        assert!(!ensure_lan_room_membership(false, false, || {
+            Err(peerparty_core::LobbyError::NotFound)
+        }));
+    }
+
+    #[test]
+    fn merge_remote_rooms_stores_lan_lobby_id_for_join() {
+        let mut st = RoomsState::default();
+        let mut lobby = Lobby::new(ROOM_NS);
+        lobby.id = "col-lan-123".to_string();
+        lobby.max_members = 4;
+        lobby.attrs = vec![
+            crate::util::baas::pub_attr("roomId", "remote-r1"),
+            crate::util::baas::pub_attr("name", "coop"),
+        ];
+        merge_remote_rooms(&mut st, vec![lobby]);
+        let rec = st.rooms.get("remote-r1").expect("remote room merged");
+        assert_eq!(rec.lan_lobby_id.as_deref(), Some("col-lan-123"));
+        assert_eq!(rec.max_clients, 4);
     }
 }
