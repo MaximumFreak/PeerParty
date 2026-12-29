@@ -23,8 +23,8 @@ pub(super) struct ParsedClientHello {
 
 pub(super) fn read_exact_or_eof<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<bool> {
     let mut read = 0;
-    while read < buf.len() {
-        match r.read(&mut buf[read..]) {
+    while let Some(dst) = buf.get_mut(read..).filter(|d| !d.is_empty()) {
+        match r.read(dst) {
             Ok(0) => {
                 if read == 0 {
                     return Ok(false);
@@ -49,7 +49,7 @@ pub(super) fn read_exact_with_deadline<R: Read>(
     set_timeout: &mut impl FnMut(&R, Duration),
 ) -> io::Result<()> {
     let mut read = 0;
-    while read < buf.len() {
+    while let Some(dst) = buf.get_mut(read..).filter(|d| !d.is_empty()) {
         let now = Instant::now();
         if now >= deadline {
             return Err(io::Error::new(
@@ -59,7 +59,7 @@ pub(super) fn read_exact_with_deadline<R: Read>(
         }
         let remaining = deadline.saturating_duration_since(now);
         set_timeout(r, remaining.max(Duration::from_millis(1)));
-        match r.read(&mut buf[read..]) {
+        match r.read(dst) {
             Ok(0) => {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -125,9 +125,14 @@ pub(super) fn read_plaintext_handshake<R: Read>(
         }
         let start = out.len();
         out.resize(start + len, 0);
-        read_exact_with_deadline(r, &mut out[start..], deadline, set_timeout)?;
-        if expected_total.is_none() && out.len() >= 4 {
-            let hs_len = ((out[1] as usize) << 16) | ((out[2] as usize) << 8) | (out[3] as usize);
+        let tail = out.get_mut(start..).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "ClientHello buffer error")
+        })?;
+        read_exact_with_deadline(r, tail, deadline, set_timeout)?;
+        if expected_total.is_none()
+            && let Some([_, b1, b2, b3, ..]) = out.get(..4)
+        {
+            let hs_len = ((*b1 as usize) << 16) | ((*b2 as usize) << 8) | (*b3 as usize);
             if hs_len + 4 > MAX_HANDSHAKE_LEN {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -217,10 +222,11 @@ pub(super) fn read_encrypted_client_finished<R: Read>(
                 "client Finished buffer exceeded limit",
             ));
         }
-        hs_buf.extend_from_slice(&payload[..plain_len]);
-        if hs_buf.len() >= 4 {
-            let need = 4
-                + (((hs_buf[1] as usize) << 16) | ((hs_buf[2] as usize) << 8) | hs_buf[3] as usize);
+        if let Some(chunk) = payload.get(..plain_len) {
+            hs_buf.extend_from_slice(chunk);
+        }
+        if let Some([_, b1, b2, b3, ..]) = hs_buf.get(..4) {
+            let need = 4 + (((*b1 as usize) << 16) | ((*b2 as usize) << 8) | (*b3 as usize));
             if need > MAX_HANDSHAKE_LEN {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -241,21 +247,28 @@ pub(super) fn parse_client_hello(body: &[u8]) -> io::Result<ParsedClientHello> {
         return Err(inv("ClientHello truncated"));
     }
     let mut pos = 34;
-    let sid_len = body[pos] as usize;
+    let sid_len = usize::from(*body.get(pos).ok_or_else(|| inv("ClientHello truncated"))?);
     pos += 1;
-    if pos + sid_len + 2 > body.len() {
-        return Err(inv("ClientHello session_id truncated"));
-    }
-    let session_id = body[pos..pos + sid_len].to_vec();
-    pos += sid_len;
+    let sid_end = pos.saturating_add(sid_len);
+    let session_id = body
+        .get(pos..sid_end)
+        .ok_or_else(|| inv("ClientHello session_id truncated"))?
+        .to_vec();
+    pos = sid_end;
 
-    let cs_len = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
+    let cs_len_bytes: [u8; 2] = body
+        .get(pos..pos.saturating_add(2))
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| inv("ClientHello session_id truncated"))?;
+    let cs_len = u16::from_be_bytes(cs_len_bytes) as usize;
     pos += 2;
-    if pos + cs_len + 1 > body.len() || cs_len % 2 != 0 {
-        return Err(inv("ClientHello cipher_suites invalid"));
-    }
+    let cs_end = pos.saturating_add(cs_len);
+    let cs_slice = body
+        .get(pos..cs_end)
+        .filter(|_| cs_len % 2 == 0)
+        .ok_or_else(|| inv("ClientHello cipher_suites invalid"))?;
     let mut supports_chacha = false;
-    for chunk in body[pos..pos + cs_len].as_chunks::<2>().0 {
+    for chunk in cs_slice.as_chunks::<2>().0 {
         if u16::from_be_bytes([chunk[0], chunk[1]]) == CIPHER_CHACHA20_POLY1305_SHA256 {
             supports_chacha = true;
             break;
@@ -264,19 +277,24 @@ pub(super) fn parse_client_hello(body: &[u8]) -> io::Result<ParsedClientHello> {
     if !supports_chacha {
         return Err(inv("client does not offer TLS_CHACHA20_POLY1305_SHA256"));
     }
-    pos += cs_len;
+    pos = cs_end;
 
-    let comp_len = body[pos] as usize;
-    pos += 1 + comp_len;
-    if pos + 2 > body.len() {
-        return Err(inv("ClientHello extensions missing"));
-    }
-    let ext_total = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
+    let comp_len = usize::from(
+        *body
+            .get(pos)
+            .ok_or_else(|| inv("ClientHello cipher_suites invalid"))?,
+    );
+    pos = pos.saturating_add(1 + comp_len);
+    let ext_len_bytes: [u8; 2] = body
+        .get(pos..pos.saturating_add(2))
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| inv("ClientHello extensions missing"))?;
+    let ext_total = u16::from_be_bytes(ext_len_bytes) as usize;
     pos += 2;
-    if pos + ext_total > body.len() {
+    let ext_end = pos.saturating_add(ext_total);
+    if ext_end > body.len() {
         return Err(inv("ClientHello extensions truncated"));
     }
-    let ext_end = pos + ext_total;
 
     let mut supports_tls13 = false;
     let mut supports_ecdsa_p256 = false;
@@ -284,32 +302,39 @@ pub(super) fn parse_client_hello(body: &[u8]) -> io::Result<ParsedClientHello> {
     let mut x25519_key: Option<[u8; 32]> = None;
 
     while pos + 4 <= ext_end {
-        let etype = u16::from_be_bytes([body[pos], body[pos + 1]]);
-        let elen = u16::from_be_bytes([body[pos + 2], body[pos + 3]]) as usize;
+        let Some(&[e0, e1, l0, l1]) = body.get(pos..pos + 4) else {
+            return Err(inv("ClientHello extension truncated"));
+        };
+        let etype = u16::from_be_bytes([e0, e1]);
+        let elen = u16::from_be_bytes([l0, l1]) as usize;
         pos += 4;
-        if pos + elen > ext_end {
+        let data_end = pos.saturating_add(elen);
+        if data_end > ext_end {
             return Err(inv("ClientHello extension truncated"));
         }
-        let edata = &body[pos..pos + elen];
-        pos += elen;
+        let edata = body
+            .get(pos..data_end)
+            .ok_or_else(|| inv("ClientHello extension truncated"))?;
+        pos = data_end;
 
         match etype {
             // signature_algorithms (13)
-            0x000D if edata.len() >= 2 => {
+            0x000D if let Some([b0, b1, rest @ ..]) = edata.get(..) => {
                 saw_sig_algs = true;
-                let slen = u16::from_be_bytes([edata[0], edata[1]]) as usize;
-                let end = (2 + slen).min(edata.len());
-                for chunk in edata[2..end].as_chunks::<2>().0 {
-                    if u16::from_be_bytes([chunk[0], chunk[1]]) == SIG_ECDSA_SECP256R1_SHA256 {
-                        supports_ecdsa_p256 = true;
+                let slen = u16::from_be_bytes([*b0, *b1]) as usize;
+                let end = slen.min(rest.len());
+                if let Some(sig_slice) = rest.get(..end) {
+                    for chunk in sig_slice.as_chunks::<2>().0 {
+                        if u16::from_be_bytes([chunk[0], chunk[1]]) == SIG_ECDSA_SECP256R1_SHA256 {
+                            supports_ecdsa_p256 = true;
+                        }
                     }
                 }
             }
             // supported_versions (43)
-            0x002B if !edata.is_empty() => {
-                let vlen = edata[0] as usize;
-                if vlen < edata.len() {
-                    for v in edata[1..1 + vlen].as_chunks::<2>().0 {
+            0x002B if let Some((&vlen, rest)) = edata.split_first() => {
+                if let Some(v_slice) = rest.get(..usize::from(vlen)) {
+                    for v in v_slice.as_chunks::<2>().0 {
                         if u16::from_be_bytes([v[0], v[1]]) == TLS_1_3_VERSION {
                             supports_tls13 = true;
                         }
@@ -317,23 +342,30 @@ pub(super) fn parse_client_hello(body: &[u8]) -> io::Result<ParsedClientHello> {
                 }
             }
             // key_share (51)
-            0x0033 if edata.len() >= 2 => {
-                let klen = u16::from_be_bytes([edata[0], edata[1]]) as usize;
-                let mut kp = 2;
-                let key_end = (2 + klen).min(edata.len());
+            0x0033 if let Some([b0, b1, rest @ ..]) = edata.get(..) => {
+                let klen = u16::from_be_bytes([*b0, *b1]) as usize;
+                let mut kp = 0;
+                let key_end = klen.min(rest.len());
                 while kp + 4 <= key_end {
-                    let group = u16::from_be_bytes([edata[kp], edata[kp + 1]]);
-                    let glen = u16::from_be_bytes([edata[kp + 2], edata[kp + 3]]) as usize;
+                    let Some(&[g0, g1, l0, l1]) = rest.get(kp..kp + 4) else {
+                        break;
+                    };
+                    let group = u16::from_be_bytes([g0, g1]);
+                    let glen = u16::from_be_bytes([l0, l1]) as usize;
                     kp += 4;
-                    if kp + glen > key_end {
+                    let gend = kp.saturating_add(glen);
+                    if gend > key_end {
                         break;
                     }
-                    if group == GROUP_X25519 && glen == 32 {
+                    if group == GROUP_X25519
+                        && glen == 32
+                        && let Some(k_slice) = rest.get(kp..kp + 32)
+                    {
                         let mut k = [0u8; 32];
-                        k.copy_from_slice(&edata[kp..kp + 32]);
+                        k.copy_from_slice(k_slice);
                         x25519_key = Some(k);
                     }
-                    kp += glen;
+                    kp = gend;
                 }
             }
             _ => {}

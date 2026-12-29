@@ -365,8 +365,9 @@ pub fn map_display_to_sink(
             s.is_hdmi_or_dp() && s.active_port_available && !claimed_sinks.contains(&s.name)
         })
         .collect();
-    if external_count == 1 && avail_hdmi.len() == 1 {
-        let s = avail_hdmi[0];
+    if external_count == 1
+        && let [s] = avail_hdmi.as_slice()
+    {
         return DisplayAudioRoute {
             sink_name: Some(s.name.clone()),
             sink_description: Some(s.description.clone()),

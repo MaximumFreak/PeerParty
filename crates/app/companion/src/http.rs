@@ -98,10 +98,12 @@ fn read_header_bytes<R: Read>(
             ));
         }
         let search_start = raw.len().saturating_sub(3);
-        raw.extend_from_slice(&buf[..n]);
-        if let Some(rel) = raw[search_start..]
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
+        if let Some(chunk) = buf.get(..n) {
+            raw.extend_from_slice(chunk);
+        }
+        if let Some(rel) = raw
+            .get(search_start..)
+            .and_then(|s| s.windows(4).position(|w| w == b"\r\n\r\n"))
         {
             let header_end = search_start + rel;
             let total_header_len = header_end + 4;
@@ -210,6 +212,10 @@ const CRC32_IEEE_POLY: u32 = 0xEDB8_8320;
 
 const CRC32_TABLE: [u32; 256] = make_crc32_table();
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "compile-time const table init; slice::get_mut is not stable in const fn"
+)]
 const fn make_crc32_table() -> [u32; 256] {
     let mut table = [0u32; 256];
     let mut i = 0usize;
@@ -231,7 +237,8 @@ fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
         let idx = usize::from((crc as u8) ^ b);
-        crc = (crc >> 8) ^ CRC32_TABLE[idx];
+        let entry = CRC32_TABLE.get(idx).copied().unwrap_or(0);
+        crc = (crc >> 8) ^ entry;
     }
     !crc
 }

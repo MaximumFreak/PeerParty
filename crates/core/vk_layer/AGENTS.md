@@ -11,7 +11,7 @@ Native Linux Vulkan implicit capture layer (`libpeerparty_vk_layer.so`) for zero
 
 ## Invariants
 - **FFI panic boundaries:** Wrap every exported Vulkan/GL C entry point in `ffi_fn!` (`crates/core/vk_layer/src/ffi.rs`), verified by `tools/hygiene_check.py`.
-- **Bound C strings & counts:** Validate pointer nullness and bound all `CStr`/extension-count reads from host apps before slicing or copying.
+- **Bound C strings & counts:** Validate pointer nullness and bound all `CStr`/extension-count reads from host apps before slicing or copying; `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]` is enforced crate-wide.
 - **No `hook*` dependency:** Keep `vk_layer` self-contained over `protocol` and `vk_proto` (Linux CI tests `vk_layer_closure` directly).
 - **Fail open:** Any missing socket, unsupported modifier, or import error must cleanly fall back without crashing the game process.
 - **Evict destroyed handles:** Clean up per-surface and per-swapchain maps on `vkDestroySurfaceKHR` / `vkDestroySwapchainKHR` so reused handles never inherit stale flags.

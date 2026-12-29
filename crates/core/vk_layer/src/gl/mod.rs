@@ -280,10 +280,11 @@ pub(crate) fn validate_exported_planes(
         return None;
     }
     let mut planes = [DmabufPlane::default(); MAX_PLANES];
-    for i in 0..pc {
-        let offset = u32::try_from(offsets[i]).ok()?;
-        let stride = u32::try_from(strides[i]).ok().filter(|&s| s > 0)?;
-        planes[i] = DmabufPlane { offset, stride };
+    for ((plane, &raw_offset), &raw_stride) in planes.iter_mut().take(pc).zip(offsets).zip(strides)
+    {
+        let offset = u32::try_from(raw_offset).ok()?;
+        let stride = u32::try_from(raw_stride).ok().filter(|&s| s > 0)?;
+        *plane = DmabufPlane { offset, stride };
     }
     Some((pc, planes))
 }
@@ -338,7 +339,7 @@ pub(crate) fn select_free_slot(seq: u32, ready: &[bool]) -> Option<usize> {
     let start = (seq as usize) % ready.len();
     (0..ready.len())
         .map(|off| (start + off) % ready.len())
-        .find(|&idx| ready[idx])
+        .find(|&idx| ready.get(idx).copied().unwrap_or(false))
 }
 
 #[cfg(target_os = "linux")]

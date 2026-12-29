@@ -121,8 +121,11 @@ pub(super) fn powershell() -> PathBuf {
     let mut buf = [0u16; 260];
     // SAFETY: `buf` is valid for `buf.len()` writable UTF-16 code units.
     let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let system = if n > 0 && n < buf.len() {
-        PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+    let system = if n > 0
+        && n < buf.len()
+        && let Some(units) = buf.get(..n)
+    {
+        PathBuf::from(String::from_utf16_lossy(units))
     } else {
         PathBuf::from(r"C:\Windows\System32")
     };
@@ -220,7 +223,7 @@ impl Report {
         if read_ok == 0 {
             return None;
         }
-        let text = String::from_utf8_lossy(&buf[..got as usize])
+        let text = String::from_utf8_lossy(buf.get(..got as usize)?)
             .trim()
             .to_string();
         (!text.is_empty()).then_some(text)
@@ -238,8 +241,8 @@ impl Drop for Report {
 /// failed. Only to a pipe the launcher made (`REPORT_PIPE`), never a file.
 pub fn report(pipe: &str, why: &str) -> bool {
     use std::io::Write;
-    pipe.starts_with(REPORT_PIPE)
-        && !pipe[REPORT_PIPE.len()..].contains(['\\', '/', '.'])
+    pipe.strip_prefix(REPORT_PIPE)
+        .is_some_and(|rest| !rest.contains(['\\', '/', '.']))
         && std::fs::OpenOptions::new()
             .write(true)
             .open(pipe)
@@ -494,7 +497,12 @@ pub(super) fn reg_values(key: &str) -> Vec<(String, String)> {
         if kind != REG_SZ && kind != REG_EXPAND_SZ {
             continue;
         }
-        let units: Vec<u16> = data[..data_len as usize]
+        let (Some(raw_data), Some(name_units)) =
+            (data.get(..data_len as usize), name.get(..name_len as usize))
+        else {
+            continue;
+        };
+        let units: Vec<u16> = raw_data
             .as_chunks::<2>()
             .0
             .iter()
@@ -502,7 +510,7 @@ pub(super) fn reg_values(key: &str) -> Vec<(String, String)> {
             .take_while(|u| *u != 0)
             .collect();
         out.push((
-            String::from_utf16_lossy(&name[..name_len as usize]),
+            String::from_utf16_lossy(name_units),
             String::from_utf16_lossy(&units),
         ));
     }

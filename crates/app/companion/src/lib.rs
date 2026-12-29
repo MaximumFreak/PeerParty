@@ -12,6 +12,7 @@
     clippy::missing_safety_doc,
     missing_docs
 )]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 pub mod abr;
 pub mod capture;

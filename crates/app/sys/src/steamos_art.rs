@@ -96,7 +96,13 @@ fn blend_over(buf: &mut [u8], w: u32, x: u32, y: u32, col: Rgb, alpha: f32) {
         return;
     }
     let idx = ((y * w + x) * 4) as usize;
-    let da = f32::from(buf[idx + 3]) / 255.0;
+    let Some(px) = buf.get_mut(idx..idx + 4) else {
+        return;
+    };
+    let [r, g, b, a] = px else {
+        return;
+    };
+    let da = f32::from(*a) / 255.0;
     let sa = alpha.clamp(0.0, 1.0);
     let out_a = sa + da * (1.0 - sa);
     if out_a <= 1e-6 {
@@ -104,11 +110,16 @@ fn blend_over(buf: &mut [u8], w: u32, x: u32, y: u32, col: Rgb, alpha: f32) {
     }
     let inv = 1.0 / out_a;
     let d_weight = da * (1.0 - sa);
-    for c in 0..3 {
-        let v = (col[c] * sa + f32::from(buf[idx + c]) * d_weight) * inv;
-        buf[idx + c] = v.round().clamp(0.0, 255.0) as u8;
-    }
-    buf[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    *r = ((col[0] * sa + f32::from(*r) * d_weight) * inv)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    *g = ((col[1] * sa + f32::from(*g) * d_weight) * inv)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    *b = ((col[2] * sa + f32::from(*b) * d_weight) * inv)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    *a = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
 #[derive(Clone, Copy)]
@@ -376,10 +387,12 @@ fn draw_backdrop(buf: &mut [u8], w: u32, h: u32, focal_x: f32, focal_y: f32) {
             let vx = (nx - 0.5) * 2.0;
             let vig = (1.0 - (vx * vx + vy2) * 0.22).clamp(0.58, 1.0);
             let idx = ((y * w + x) * 4) as usize;
-            buf[idx] = (col[0] * vig).round().clamp(0.0, 255.0) as u8;
-            buf[idx + 1] = (col[1] * vig).round().clamp(0.0, 255.0) as u8;
-            buf[idx + 2] = (col[2] * vig).round().clamp(0.0, 255.0) as u8;
-            buf[idx + 3] = 255;
+            if let Some([r, g, b, a]) = buf.get_mut(idx..idx + 4) {
+                *r = (col[0] * vig).round().clamp(0.0, 255.0) as u8;
+                *g = (col[1] * vig).round().clamp(0.0, 255.0) as u8;
+                *b = (col[2] * vig).round().clamp(0.0, 255.0) as u8;
+                *a = 255;
+            }
         }
     }
 }

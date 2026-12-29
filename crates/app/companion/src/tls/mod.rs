@@ -135,8 +135,8 @@ impl TrafficCipher {
         }
         let mut nonce = self.iv;
         let seq_be = self.seq.to_be_bytes();
-        for i in 0..8 {
-            nonce[4 + i] ^= seq_be[i];
+        for (dst, &src) in nonce.iter_mut().skip(4).zip(seq_be.iter()) {
+            *dst ^= src;
         }
         self.seq += 1;
         Ok(nonce)
@@ -163,9 +163,12 @@ impl TrafficCipher {
         let body_start = out.len();
         out.extend_from_slice(plaintext);
         out.push(inner_type);
+        let body = out
+            .get_mut(body_start..)
+            .ok_or_else(|| io::Error::other("tls13 encrypt buffer error"))?;
         let tag = self
             .cipher
-            .encrypt_in_place_detached(Nonce::from_slice(&nonce), &hdr, &mut out[body_start..])
+            .encrypt_in_place_detached(Nonce::from_slice(&nonce), &hdr, body)
             .map_err(|_| io::Error::other("tls13 encrypt failed"))?;
         out.extend_from_slice(tag.as_slice());
         Ok(())
@@ -184,24 +187,26 @@ impl TrafficCipher {
         }
         let nonce = self.next_nonce()?;
         let ct_len = payload.len() - 16;
+        let (ct, tag_slice) = payload
+            .split_at_mut_checked(ct_len)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "tls13 record too short"))?;
         let mut tag_bytes = [0u8; 16];
-        tag_bytes.copy_from_slice(&payload[ct_len..]);
+        tag_bytes.copy_from_slice(tag_slice);
         let tag = Tag::from_slice(&tag_bytes);
         self.cipher
-            .decrypt_in_place_detached(Nonce::from_slice(&nonce), hdr, &mut payload[..ct_len], tag)
+            .decrypt_in_place_detached(Nonce::from_slice(&nonce), hdr, ct, tag)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "tls13 bad record mac"))?;
         // Strip trailing zero padding per RFC 8446 §5.4 to find inner ContentType.
         let mut end = ct_len;
-        while end > 0 && payload[end - 1] == 0 {
+        while end > 0 && ct.get(end - 1) == Some(&0) {
             end -= 1;
         }
-        if end == 0 {
+        let Some(&inner_type) = end.checked_sub(1).and_then(|idx| ct.get(idx)) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "tls13 missing inner content type",
             ));
-        }
-        let inner_type = payload[end - 1];
+        };
         Ok((inner_type, end - 1))
     }
 }
@@ -301,15 +306,22 @@ fn fill_tls_read_buf<R: Read>(
                 }
                 // Handle RFC 8446 §4.6.3 KeyUpdate by rotating the read traffic secret
                 // and flagging the writer to reciprocate when `update_requested == 1`.
-                if plain_len >= 1 && read_buf[0] == HS_KEY_UPDATE {
-                    if plain_len != 5 || read_buf[1..4] != [0x00, 0x00, 0x01] || read_buf[4] > 1 {
+                if plain_len >= 1 && read_buf.first() == Some(&HS_KEY_UPDATE) {
+                    let Some([_, b1, b2, b3, b4]) = read_buf.get(..plain_len) else {
+                        read_buf.clear();
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "invalid tls13 KeyUpdate message",
+                        ));
+                    };
+                    if [*b1, *b2, *b3] != [0x00, 0x00, 0x01] || *b4 > 1 {
                         read_buf.clear();
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "invalid tls13 KeyUpdate message",
                         ));
                     }
-                    let update_requested = read_buf[4] == 1;
+                    let update_requested = *b4 == 1;
                     if let Err(e) = cipher.advance_key_update() {
                         read_buf.clear();
                         return Err(e);
@@ -401,9 +413,13 @@ impl<R: Read> Read for TlsReader<R> {
         {
             return Ok(0);
         }
-        let avail = &self.read_buf[self.read_pos..];
+        let Some(avail) = self.read_buf.get(self.read_pos..) else {
+            return Ok(0);
+        };
         let n = avail.len().min(buf.len());
-        buf[..n].copy_from_slice(&avail[..n]);
+        if let (Some(dst), Some(src)) = (buf.get_mut(..n), avail.get(..n)) {
+            dst.copy_from_slice(src);
+        }
         self.read_pos += n;
         Ok(n)
     }
@@ -421,8 +437,9 @@ impl<W: Write> Write for TlsWriter<W> {
             &self.key_update_requested,
         )?;
         let chunk_len = buf.len().min(MAX_RECORD_PLAINTEXT);
+        let chunk = buf.get(..chunk_len).unwrap_or(buf);
         self.cipher
-            .encrypt_record(REC_APP_DATA, &buf[..chunk_len], &mut self.write_scratch)?;
+            .encrypt_record(REC_APP_DATA, chunk, &mut self.write_scratch)?;
         self.inner.write_all(&self.write_scratch)?;
         Ok(chunk_len)
     }
@@ -457,7 +474,10 @@ impl<S: Read + Write> TlsServerStream<S> {
                 "expected TLS ClientHello",
             ));
         }
-        let parsed = parse_client_hello(&ch_msg[4..])?;
+        let ch_body = ch_msg
+            .get(4..)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "ClientHello truncated"))?;
+        let parsed = parse_client_hello(ch_body)?;
         transcript.update(&ch_msg);
 
         // 2. X25519 ephemeral key exchange (reject non-contributory low-order points).
@@ -563,10 +583,14 @@ impl<S: Read + Write> TlsServerStream<S> {
             &mut set_timeout,
         )?;
         let expected_cfin = compute_finished_verify_data(&c_hs_secret, &server_fin_hash)?;
-        if client_fin.len() != 36
-            || client_fin[0] != HS_FINISHED
-            || !constant_time_eq(&client_fin[4..36], &expected_cfin)
-        {
+        let (Some(&HS_FINISHED), Some(verify_data)) = (client_fin.first(), client_fin.get(4..36))
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "tls13 client Finished verification failed",
+            ));
+        };
+        if client_fin.len() != 36 || !constant_time_eq(verify_data, &expected_cfin) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "tls13 client Finished verification failed",
@@ -644,9 +668,13 @@ impl<S: Read + Write> Read for TlsServerStream<S> {
         {
             return Ok(0);
         }
-        let avail = &self.read_buf[self.read_pos..];
+        let Some(avail) = self.read_buf.get(self.read_pos..) else {
+            return Ok(0);
+        };
         let n = avail.len().min(buf.len());
-        buf[..n].copy_from_slice(&avail[..n]);
+        if let (Some(dst), Some(src)) = (buf.get_mut(..n), avail.get(..n)) {
+            dst.copy_from_slice(src);
+        }
         self.read_pos += n;
         Ok(n)
     }
@@ -664,11 +692,9 @@ impl<S: Read + Write> Write for TlsServerStream<S> {
             &self.key_update_requested,
         )?;
         let chunk_len = buf.len().min(MAX_RECORD_PLAINTEXT);
-        self.write_cipher.encrypt_record(
-            REC_APP_DATA,
-            &buf[..chunk_len],
-            &mut self.write_scratch,
-        )?;
+        let chunk = buf.get(..chunk_len).unwrap_or(buf);
+        self.write_cipher
+            .encrypt_record(REC_APP_DATA, chunk, &mut self.write_scratch)?;
         self.inner.write_all(&self.write_scratch)?;
         Ok(chunk_len)
     }

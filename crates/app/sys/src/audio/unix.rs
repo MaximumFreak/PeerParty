@@ -143,8 +143,8 @@ impl UnixAudioRouter {
             if g.slots.len() < targets.len() {
                 g.slots.resize_with(targets.len(), SlotState::default);
             }
-            for (i, t) in targets.into_iter().enumerate() {
-                g.slots[i].target = t;
+            for (slot, t) in g.slots.iter_mut().zip(targets) {
+                slot.target = t;
             }
             g.dirty_sinks = true;
             g.dirty_streams = true;
@@ -172,10 +172,12 @@ impl UnixAudioRouter {
                     ..SlotState::default()
                 });
             }
-            g.slots[slot].launch_pid = launch_pid;
-            g.slots[slot].monitor_name = monitor_name;
-            g.slots[slot].registered_at = Some(Instant::now());
-            g.slots[slot].ever_matched = false;
+            if let Some(st) = g.slots.get_mut(slot) {
+                st.launch_pid = launch_pid;
+                st.monitor_name = monitor_name;
+                st.registered_at = Some(Instant::now());
+                st.ever_matched = false;
+            }
             g.dirty_streams = true;
         }
         self.ensure_started();
@@ -197,9 +199,9 @@ impl UnixAudioRouter {
                     ..SlotState::default()
                 });
             }
-            for (i, mon) in monitors.into_iter().enumerate() {
-                if g.slots[i].monitor_name != mon {
-                    g.slots[i].monitor_name = mon;
+            for (st, mon) in g.slots.iter_mut().zip(monitors) {
+                if st.monitor_name != mon {
+                    st.monitor_name = mon;
                     changed = true;
                 }
             }
@@ -245,9 +247,11 @@ impl UnixAudioRouter {
             if g.slots.len() <= slot {
                 g.slots.resize_with(slot + 1, SlotState::default);
             }
-            g.slots[slot].restore_default = matches!(target, SlotAudioTarget::SystemDefault);
-            g.slots[slot].target = target.clone();
-            g.slots[slot].pinned_missing_notified = false;
+            if let Some(st) = g.slots.get_mut(slot) {
+                st.restore_default = matches!(target, SlotAudioTarget::SystemDefault);
+                st.target = target.clone();
+                st.pinned_missing_notified = false;
+            }
             g.dirty_streams = true;
         }
         peerparty_rt::logging::shell_note(&format!(
@@ -277,7 +281,10 @@ impl UnixAudioRouter {
                 }
             }
             let pos = choices.iter().position(|c| c == &cur).unwrap_or(0);
-            choices[(pos + 1) % choices.len()].clone()
+            choices
+                .get((pos + 1) % choices.len())
+                .cloned()
+                .unwrap_or(SlotAudioTarget::SystemDefault)
         };
         self.set_slot_target(slot, next.clone());
         next
@@ -289,13 +296,14 @@ impl UnixAudioRouter {
             if g.slots.len() <= slot {
                 g.slots.resize_with(slot + 1, SlotState::default);
             }
-            let st = &mut g.slots[slot];
-            if st.muted && !mute {
-                st.pending_unmute = true;
-            } else if mute {
-                st.pending_unmute = false;
+            if let Some(st) = g.slots.get_mut(slot) {
+                if st.muted && !mute {
+                    st.pending_unmute = true;
+                } else if mute {
+                    st.pending_unmute = false;
+                }
+                st.muted = mute;
             }
-            st.muted = mute;
             g.dirty_streams = true;
         }
         self.ensure_started();

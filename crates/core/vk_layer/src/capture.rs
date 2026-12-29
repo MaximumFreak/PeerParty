@@ -277,7 +277,7 @@ pub(crate) struct SwapchainCapture {
 
 pub(crate) fn close_fds(fds: &[RawFd]) {
     for (i, &fd) in fds.iter().enumerate() {
-        if fd >= 0 && !fds[..i].contains(&fd) {
+        if fd >= 0 && fds.get(..i).is_none_or(|prev| !prev.contains(&fd)) {
             // SAFETY: Deduplicated ownership check prevents closing the same raw fd twice.
             unsafe { libc::close(fd) };
         }
@@ -598,7 +598,9 @@ impl SwapchainCapture {
     }
 
     fn is_slot_ready(&mut self, device: vk::VkDevice, funcs: &CaptureFuncs, idx: usize) -> bool {
-        let slot = &mut self.slots[idx];
+        let Some(slot) = self.slots.get_mut(idx) else {
+            return false;
+        };
         if slot.host_busy {
             return false;
         }
@@ -706,7 +708,9 @@ impl SwapchainCapture {
         }) else {
             return (None, PresentAction::Keep, retired_pool);
         };
-        let slot = &mut self.slots[slot_idx];
+        let Some(slot) = self.slots.get_mut(slot_idx) else {
+            return (None, PresentAction::Keep, retired_pool);
+        };
 
         // SAFETY: `slot` is ready (not in flight) and `cmd` belongs to `self.cmd_pool`.
         if unsafe { (funcs.reset_command_buffer)(slot.cmd, 0) } != vk::VK_SUCCESS {

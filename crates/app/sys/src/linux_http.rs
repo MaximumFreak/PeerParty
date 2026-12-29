@@ -229,7 +229,10 @@ pub fn download_to_file(
             abort_child(&mut child, stderr_handle);
             return Err(HttpError::DownloadTooLarge);
         }
-        if let Err(e) = writer.write_all(&buf[..n]) {
+        let Some(chunk) = buf.get(..n) else {
+            break;
+        };
+        if let Err(e) = writer.write_all(chunk) {
             drop(writer);
             abort_child(&mut child, stderr_handle);
             return Err(os_err("write", e));

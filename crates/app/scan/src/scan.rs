@@ -182,14 +182,12 @@ pub fn steam_dir() -> Option<PathBuf> {
 /// Extracts the next double-quoted VDF token from `s`, borrowing when it contains no `\`.
 fn take_vdf_quoted(s: &str) -> Option<(Cow<'_, str>, &str)> {
     let start = s.find('"')?;
-    let rest = &s[start + 1..];
-    let bytes = rest.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => return Some((Cow::Borrowed(&rest[..i]), &rest[i + 1..])),
+    let rest = s.get(start + 1..)?;
+    for (i, &b) in rest.as_bytes().iter().enumerate() {
+        match b {
+            b'"' => return Some((Cow::Borrowed(rest.get(..i)?), rest.get(i + 1..)?)),
             b'\\' => return take_vdf_quoted_escaped(rest, i),
-            _ => i += 1,
+            _ => {}
         }
     }
     None
@@ -288,10 +286,11 @@ pub fn acf_value(text: &str, key: &str) -> Option<String> {
 
 /// Returns all `steamapps` library directories referenced by `steam`'s `libraryfolders.vdf`.
 pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
-    let mut libs = vec![steam.join("steamapps")];
-    if let Ok(vdf) = fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")) {
+    let first = steam.join("steamapps");
+    let mut libs = vec![first.clone()];
+    if let Ok(vdf) = fs::read_to_string(first.join("libraryfolders.vdf")) {
         let mut seen_lower = HashSet::new();
-        seen_lower.insert(libs[0].as_os_str().as_encoded_bytes().to_ascii_lowercase());
+        seen_lower.insert(first.as_os_str().as_encoded_bytes().to_ascii_lowercase());
         let mut seen_canon = HashSet::new();
         let mut initial_canon_checked = false;
         for line in vdf.lines() {
@@ -304,7 +303,7 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
                 if let Ok(canon) = fs::canonicalize(&lib) {
                     if !initial_canon_checked {
                         initial_canon_checked = true;
-                        if let Ok(ic) = fs::canonicalize(&libs[0]) {
+                        if let Ok(ic) = fs::canonicalize(&first) {
                             seen_canon.insert(ic);
                         }
                     }

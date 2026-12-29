@@ -150,7 +150,7 @@ impl RegKey {
             if rc == 0 {
                 data.truncate(len as usize);
                 out.push((
-                    String::from_utf16_lossy(&name[..name_len as usize]),
+                    String::from_utf16_lossy(name.get(..name_len as usize).unwrap_or(&[])),
                     kind,
                     data,
                 ));
@@ -182,7 +182,9 @@ impl RegKey {
             if rc != 0 {
                 break;
             }
-            out.push(String::from_utf16_lossy(&name[..len as usize]));
+            out.push(String::from_utf16_lossy(
+                name.get(..len as usize).unwrap_or(&[]),
+            ));
         }
         out
     }
@@ -232,7 +234,7 @@ pub fn reg_string(hive: Hive, key: &str, value: &str) -> Option<String> {
     if rc != 0 {
         return None;
     }
-    let units = &buf[..(len as usize / 2).min(buf.len())];
+    let units = buf.get(..(len as usize / 2).min(buf.len())).unwrap_or(&[]);
     Some(String::from_utf16_lossy(strip_trailing_nul(units)))
 }
 

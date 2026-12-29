@@ -7,38 +7,38 @@
 /// Extracts individual NAL unit slices from an H.264 Annex-B byte stream (`00 00 01` / `00 00 00 01`).
 pub fn split_annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
     let mut nals = Vec::new();
-    let len = data.len();
     let mut i = 0;
     let mut cur_start: Option<usize> = None;
-    while i + 2 < len {
-        let b2 = data[i + 2];
+    while let Some(&b2) = data.get(i + 2) {
         if b2 > 1 {
             i += 3;
         } else if b2 == 1 {
-            if data[i] == 0 && data[i + 1] == 0 {
-                let sc_start = if i > 0 && data[i - 1] == 0 && cur_start.is_none_or(|s| i > s) {
-                    i - 1
-                } else {
-                    i
-                };
+            if data.get(i) == Some(&0) && data.get(i + 1) == Some(&0) {
+                let sc_start =
+                    if i > 0 && data.get(i - 1) == Some(&0) && cur_start.is_none_or(|s| i > s) {
+                        i - 1
+                    } else {
+                        i
+                    };
                 if let Some(s) = cur_start
                     && sc_start > s
+                    && let Some(nal) = data.get(s..sc_start)
                 {
-                    nals.push(&data[s..sc_start]);
+                    nals.push(nal);
                 }
                 cur_start = Some(i + 3);
             }
             i += 3;
-        } else if data[i + 1] > 0 {
+        } else if data.get(i + 1).is_some_and(|&b| b > 0) {
             i += 2;
         } else {
             i += 1;
         }
     }
     if let Some(s) = cur_start
-        && len > s
+        && let Some(nal) = data.get(s..).filter(|n| !n.is_empty())
     {
-        nals.push(&data[s..]);
+        nals.push(nal);
     }
     nals
 }
@@ -92,10 +92,10 @@ impl Fmp4Muxer {
         let mut is_idr = false;
         let mut vcl_nals: Vec<&[u8]> = Vec::new();
         for nal in nals {
-            if nal.is_empty() {
+            let Some(&first) = nal.first() else {
                 continue;
-            }
-            let nal_type = nal[0] & 0x1F;
+            };
+            let nal_type = first & 0x1F;
             match nal_type {
                 7 => {
                     if self.sps.as_deref() != Some(nal) {

@@ -12,6 +12,7 @@
     clippy::undocumented_unsafe_blocks,
     clippy::missing_safety_doc
 )]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 #![cfg_attr(
     not(target_os = "linux"),
     expect(dead_code, unused_imports, reason = "used only on Linux targets")

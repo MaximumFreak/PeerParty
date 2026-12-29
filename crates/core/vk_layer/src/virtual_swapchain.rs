@@ -522,7 +522,11 @@ impl VirtualSwapchain {
         self.core.try_acquire(
             false,
             |_| false,
-            |i| Self::poll_slot_gpu_ready(&mut slots[i], device, funcs),
+            |i| {
+                slots
+                    .get_mut(i)
+                    .is_some_and(|slot| Self::poll_slot_gpu_ready(slot, device, funcs))
+            },
         )
     }
 
