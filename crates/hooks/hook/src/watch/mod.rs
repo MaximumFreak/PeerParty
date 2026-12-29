@@ -172,7 +172,7 @@ pub fn init(module: *mut core::ffi::c_void) {
         crate::rallyhere::wanted();
         crate::input::init_from_env();
     }
-    let mods = loaded_modules();
+    let mods = loaded_modules().unwrap_or_default();
     if let Some(m) = mods
         .iter()
         .find(|m| sdk::is_anticheat(&m.name) || sdk::is_anticheat(&m.full))
@@ -389,7 +389,9 @@ fn poll_modules() {
         .spawn(|| {
             loop {
                 std::thread::sleep(EVERY);
-                let mods = loaded_modules();
+                let Some(mods) = loaded_modules() else {
+                    continue;
+                };
                 let live: HashSet<usize> = mods.iter().map(|m| m.base as usize).collect();
                 let (seen, unloaded) = {
                     let s = crate::sys::lock(&STATE.seen);
@@ -698,6 +700,7 @@ fn module_path(module: *mut core::ffi::c_void) -> PathBuf {
 /// (base, full path) of every loaded module.
 pub(crate) fn modules_full() -> Vec<(usize, String)> {
     loaded_modules()
+        .unwrap_or_default()
         .into_iter()
         .map(|m| (m.base as usize, m.full))
         .collect()
@@ -706,6 +709,7 @@ pub(crate) fn modules_full() -> Vec<(usize, String)> {
 /// (base, file name) of every loaded module.
 pub(crate) fn modules() -> Vec<(usize, String)> {
     loaded_modules()
+        .unwrap_or_default()
         .into_iter()
         .map(|m| (m.base as usize, m.name))
         .collect()
