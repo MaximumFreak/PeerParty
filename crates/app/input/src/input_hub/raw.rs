@@ -237,14 +237,16 @@ pub(crate) mod raw_win {
         dy: i32,
     ) -> MouseEvents {
         let mut out = MouseEvents::new();
-        let (down, up) = BUTTONS.iter().fold((0, 0), |(d, u), (bd, bu, b)| {
-            (
-                d | if button_flags & bd != 0 { *b } else { 0 },
-                u | if button_flags & bu != 0 { *b } else { 0 },
-            )
-        });
-        if down | up != 0 {
-            out.push(RawEvent::Buttons { device, down, up });
+        if button_flags & 0x03FF != 0 {
+            let (down, up) = BUTTONS.iter().fold((0, 0), |(d, u), (bd, bu, b)| {
+                (
+                    d | if button_flags & bd != 0 { *b } else { 0 },
+                    u | if button_flags & bu != 0 { *b } else { 0 },
+                )
+            });
+            if down | up != 0 {
+                out.push(RawEvent::Buttons { device, down, up });
+            }
         }
         if button_flags & RI_MOUSE_WHEEL != 0 {
             out.push(RawEvent::Wheel {
