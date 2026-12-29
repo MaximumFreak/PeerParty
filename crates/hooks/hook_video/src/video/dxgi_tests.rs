@@ -1,8 +1,10 @@
 use std::sync::atomic::Ordering;
 
 use super::super::capture;
+use super::dxgi_state::HeldDevice;
+use super::dxgi_tables::{DxgiState, SwapStateTable};
 use super::*;
-use crate::video::com::Guid;
+use crate::video::com::{Guid, ID3D12Device};
 
 #[test]
 fn early_guard_restores_nested_reentrancy_flag() {
