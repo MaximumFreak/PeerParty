@@ -53,8 +53,8 @@ pub(super) use dxgi_redirect::has_early_redirect;
 pub use dxgi_redirect::redirect;
 use dxgi_state::{
     Drawer, EARLY, Kind, PresentRestoreGuard, STATE, collect_generations, drain_pending_evicts,
-    drawer, evict_swap_state, note_color_space, prepare_resize, register_swap_destruction_notifier,
-    state_for,
+    drawer, evict_swap_state, note_color_space, prepare_resize, query_device,
+    register_swap_destruction_notifier, state_for,
 };
 pub(super) use dxgi_state::{color_space, forget, window_destroyed};
 #[cfg(test)]
@@ -272,14 +272,22 @@ fn on_present(swap: usize, lower: bool) {
     // are never nested at `LockLevel::Video`.
     let space = color_space(swap, desc.format);
     let hdr10 = space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
+    // Query the device outside `STATE.states` so `GetDevice` and temporary COM `Release`
+    // never run while holding `LockLevel::Video` (AB-BA deadlock avoidance).
+    let cached_kind = {
+        let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
+        st.peek_mut(swap).map(|s| s.kind)
+    };
+    let held_device = query_device(&swap_ref, cached_kind);
     let mut need_d3d12_install = false;
     let mut register_notifier = None;
     let (kind, mut restore) = {
         let mut evicted = Vec::new();
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
-        let s = state_for(
+        let (s, unused_device) = state_for(
             &mut st,
-            &swap_ref,
+            swap,
+            held_device,
             desc.window,
             &mut evicted,
             &mut register_notifier,
@@ -296,6 +304,7 @@ fn on_present(swap: usize, lower: bool) {
         );
         let kind = s.kind;
         drop(st);
+        drop(unused_device);
         if !evicted.is_empty() {
             capture::clear_surface_for(&collect_generations(&evicted));
             drop(evicted);
@@ -541,9 +550,12 @@ crate::sys::ffi::ffi_fn! {
         // A Direct3D 12 swap chain may present on another queue from here on (the first
         // buffer's): the overlay and the copies follow it. `BufferCount == 0` preserves
         // the existing buffer count (>= 1), so `queues[0]` is still valid when non-null.
-        if hr >= 0 && !queues.is_null() {
-            // SAFETY: `ResizeBuffers1` succeeded and caller passed a non-null `queues` array with at least one entry.
-            let q = unsafe { *queues };
+        if hr >= 0
+            && !queues.is_null()
+            && crate::sys::win::readable(queues as usize, std::mem::size_of::<usize>())
+        {
+            // SAFETY: `ResizeBuffers1` succeeded and `queues` is non-null and verified readable for one pointer.
+            let q = unsafe { std::ptr::read_unaligned(queues) };
             if q != 0 {
                 let _ = std::panic::catch_unwind(|| d3d12::note_swap(swap, q));
             }

@@ -34,9 +34,6 @@ type Execute = unsafe extern "system" fn(usize, u32, *const usize);
 /// How many direct queues are kept (a game has one or two; a few more over its life as
 /// it remakes its device).
 const MAX_QUEUES: usize = 8;
-/// Lock-free cache of non-direct (COMPUTE/COPY) command queues so modern D3D12 engines
-/// don't pay `catch_unwind` + `GetDesc` COM vcalls on every compute/copy submission.
-const MAX_IGNORED: usize = 16;
 /// Maximum tracked `(swap_chain -> queue)` entries before evicting the oldest.
 const MAX_SWAP_QUEUES: usize = 16;
 
@@ -228,8 +225,9 @@ impl SwapQueueTable {
 /// - `queues` (`video.d3d12.queues`) and `swap_queues` (`video.d3d12.swap_queues`) are
 ///   independent leaf `traced::Mutex`es; neither is ever acquired while holding the other,
 ///   and COM `Release` calls always happen after dropping the lock.
-/// - `direct`, `ignored`, and `ignored_next` are lock-free atomics (`Relaxed`) read on
-///   every `ExecuteCommandLists` submission before touching `queues`.
+/// - `direct` and `present_direct` are lock-free atomics (`Relaxed`) read on every
+///   `ExecuteCommandLists` submission before touching `queues`. Non-direct queues are
+///   filtered by `GetDesc().Type` without caching raw addresses (avoiding ABA reuse bugs).
 /// - `has_queues` and `has_swaps` (`Acquire`/`Release`) short-circuit empty lookups
 ///   without taking their mutexes.
 struct D3d12State {
@@ -240,8 +238,6 @@ struct D3d12State {
     direct: [AtomicUsize; MAX_QUEUES],
     /// Lock-free mirror of `queues`'s keys already observed during `dxgi::in_present()`.
     present_direct: [AtomicUsize; MAX_QUEUES],
-    ignored: [AtomicUsize; MAX_IGNORED],
-    ignored_next: AtomicUsize,
     /// Swap chains and the queue each was made on (AddRef'd, kept).
     swap_queues: Mutex<SwapQueueTable>,
     has_swaps: AtomicBool,
@@ -254,8 +250,6 @@ impl D3d12State {
             has_queues: AtomicBool::new(false),
             direct: [const { AtomicUsize::new(0) }; MAX_QUEUES],
             present_direct: [const { AtomicUsize::new(0) }; MAX_QUEUES],
-            ignored: [const { AtomicUsize::new(0) }; MAX_IGNORED],
-            ignored_next: AtomicUsize::new(0),
             swap_queues: Mutex::new("video.d3d12.swap_queues", SwapQueueTable::new()),
             has_swaps: AtomicBool::new(false),
         }
@@ -271,29 +265,6 @@ impl D3d12State {
         self.present_direct
             .iter()
             .any(|d| d.load(Ordering::Relaxed) == queue)
-    }
-
-    fn is_ignored(&self, queue: usize) -> bool {
-        self.ignored
-            .iter()
-            .any(|d| d.load(Ordering::Relaxed) == queue)
-    }
-
-    fn mark_ignored(&self, queue: usize) {
-        let idx = self.ignored_next.fetch_add(1, Ordering::Relaxed) % MAX_IGNORED;
-        self.ignored[idx].store(queue, Ordering::Relaxed);
-    }
-
-    fn clear_ignored(&self) {
-        for slot in &self.ignored {
-            slot.store(0, Ordering::Relaxed);
-        }
-    }
-
-    fn unignore(&self, queue: usize) {
-        for slot in &self.ignored {
-            let _ = slot.compare_exchange(queue, 0, Ordering::Relaxed, Ordering::Relaxed);
-        }
     }
 }
 
@@ -352,7 +323,7 @@ fn install_now() {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn execute_hook(queue: usize, n: u32, lists: *const usize) {
-        if queue != 0 && !STATE.is_ignored(queue) {
+        if queue != 0 {
             let in_present = super::dxgi::in_present();
             let need_note = if in_present {
                 !STATE.is_present_direct(queue)
@@ -371,9 +342,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn note_queue(queue: usize, in_present: bool) {
-    if STATE.is_ignored(queue) {
-        return;
-    }
     if in_present {
         if STATE.is_present_direct(queue) {
             return;
@@ -394,7 +362,6 @@ fn note_queue(queue: usize, in_present: bool) {
     };
     let desc = queue_ref.desc();
     if desc[0] != 0 {
-        STATE.mark_ignored(queue);
         return; // not a direct queue
     }
     let (old, dev) = {
@@ -447,7 +414,6 @@ pub fn note_swap(swap: usize, device: usize) {
     let Some(queue) = device_ref.query::<ID3D12CommandQueue>() else {
         return;
     };
-    STATE.unignore(queue.as_raw());
     let (old, changed) = {
         let mut q = crate::sys::lock(&STATE.swap_queues);
         let res = q.upsert(swap, queue.into_raw());
@@ -487,7 +453,6 @@ pub fn forget_swap(swap: usize) {
     } else {
         None
     };
-    STATE.clear_ignored();
     if let Some(queue) = old {
         // SAFETY: `queue` was owned by `swap_queues` and has now been removed.
         drop(unsafe { ComPtr::<ID3D12CommandQueue>::from_raw(queue) });
@@ -510,7 +475,6 @@ pub fn forget_device(device: usize) {
     } else {
         Vec::new()
     };
-    STATE.clear_ignored();
     for queue in removed {
         // SAFETY: Each `queue` was owned by `queues` and has now been removed.
         drop(unsafe { ComPtr::<ID3D12CommandQueue>::from_raw(queue) });
@@ -812,20 +776,5 @@ mod tests {
 
         assert_eq!(table.remove(0x9999), Some(0xAAAA));
         assert_eq!(table.get(0x9999), None);
-    }
-
-    #[test]
-    fn ignored_queue_cache_tracks_unignores_and_clears() {
-        let state = D3d12State::new();
-        assert!(!state.is_ignored(0x500));
-        state.mark_ignored(0x500);
-        state.mark_ignored(0x600);
-        assert!(state.is_ignored(0x500));
-        assert!(state.is_ignored(0x600));
-        state.unignore(0x500);
-        assert!(!state.is_ignored(0x500));
-        assert!(state.is_ignored(0x600));
-        state.clear_ignored();
-        assert!(!state.is_ignored(0x600));
     }
 }
