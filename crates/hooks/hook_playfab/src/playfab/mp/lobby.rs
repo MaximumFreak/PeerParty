@@ -157,6 +157,57 @@ pub(crate) struct RestUpdate {
     pub owner: Option<String>,
 }
 
+fn split_member_changes(changes: &[(String, Option<String>)]) -> (Vec<Attr>, Vec<String>) {
+    let set = changes
+        .iter()
+        .filter_map(|(k, v)| v.as_ref().map(|v| str_attr(format!("m:{k}"), v, false)))
+        .collect();
+    let remove = changes
+        .iter()
+        .filter(|(_, v)| v.is_none())
+        .map(|(k, _)| format!("m:{k}"))
+        .collect();
+    (set, remove)
+}
+
+fn apply_member_attrs(obj: &mut LobbyObj, set: Vec<Attr>, remove: &[String]) {
+    for a in set {
+        peerparty_core::set_attr(&mut obj.member_attrs, a);
+    }
+    for k in remove {
+        peerparty_core::remove_attr(&mut obj.member_attrs, k);
+    }
+}
+
+fn apply_lobby_meta(
+    now: &mut Lobby,
+    max: Option<u32>,
+    access: Option<u32>,
+    lock: Option<&str>,
+    search: &[(String, Option<String>)],
+    props: &[(String, Option<String>)],
+    owner: Option<&str>,
+) -> Option<PeerId> {
+    if let Some(m) = max {
+        now.max_members = m.clamp(2, 128);
+    }
+    if let Some(a) = access {
+        now.permission = permission_of(a);
+        peerparty_core::set_attr(&mut now.attrs, str_attr("acc".into(), &a.to_string(), true));
+    }
+    if let Some(l) = lock {
+        peerparty_core::set_attr(&mut now.attrs, str_attr("lock".into(), l, true));
+    }
+    apply(&mut now.attrs, "s:", true, search);
+    apply(&mut now.attrs, "l:", false, props);
+    owner.and_then(|o| {
+        now.members
+            .iter()
+            .find(|m| member_entity(m).is_some_and(|(e, _)| e.eq_ignore_ascii_case(o)))
+            .map(|m| m.id)
+    })
+}
+
 /// The REST API's `UpdateLobby` on a lobby this copy is in: what `PFLobbyPostUpdate`
 /// does, minus the completion (the HTTP answer is the result). Err: PlayFab's error name.
 pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
@@ -188,57 +239,25 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
             Some(l) => l,
             None => lan.lobby(id).ok_or("LobbyNotFound")?,
         };
-        if let Some(m) = u.max {
-            now.max_members = m.clamp(2, 128);
-        }
-        if let Some(a) = &u.access {
-            let access = access_of(a);
-            now.permission = permission_of(access);
-            peerparty_core::set_attr(
-                &mut now.attrs,
-                str_attr("acc".into(), &access.to_string(), true),
-            );
-        }
-        if let Some(locked) = u.locked {
-            peerparty_core::set_attr(
-                &mut now.attrs,
-                str_attr("lock".into(), if locked { "1" } else { "0" }, true),
-            );
-        }
-        apply(&mut now.attrs, "s:", true, &u.search);
-        apply(&mut now.attrs, "l:", false, &u.props);
-        if let Some(owner) = &u.owner {
-            promote = now
-                .members
-                .iter()
-                .find(|m| member_entity(m).is_some_and(|(e, _)| e.eq_ignore_ascii_case(owner)))
-                .map(|m| m.id);
-        }
+        promote = apply_lobby_meta(
+            &mut now,
+            u.max,
+            u.access.as_deref().map(access_of),
+            u.locked.map(|locked| if locked { "1" } else { "0" }),
+            &u.search,
+            &u.props,
+            u.owner.as_deref(),
+        );
         trace("UpdateLobby (web API)", || {
             format!("{id} search={:?} props={:?}", u.search, u.props)
         });
         edited = Some(now);
     }
-    let set: Vec<Attr> = u
-        .member
-        .iter()
-        .filter_map(|(k, v)| v.as_ref().map(|v| str_attr(format!("m:{k}"), v, false)))
-        .collect();
-    let remove: Vec<String> = u
-        .member
-        .iter()
-        .filter(|(_, v)| v.is_none())
-        .map(|(k, _)| format!("m:{k}"))
-        .collect();
+    let (set, remove) = split_member_changes(&u.member);
     lan.update(id, edited.as_ref(), &set, &remove)
         .map_err(|_| "LobbyNotFound")?;
     if let Some(obj) = h.and_then(|h| s.lobbies.get_mut(&h)) {
-        for a in set {
-            peerparty_core::set_attr(&mut obj.member_attrs, a);
-        }
-        for k in &remove {
-            peerparty_core::remove_attr(&mut obj.member_attrs, k);
-        }
+        apply_member_attrs(obj, set, &remove);
         obj.dirty = true;
     }
     if let Some(peer) = promote {
@@ -587,42 +606,30 @@ unsafe fn lobby_post_update_impl(
         if !lan.is_owner(&id) {
             result = E_ACCESSDENIED;
         } else if let Some(mut lobby_now) = lan.lobby(&id) {
-            if u.max_members != 0 {
-                // SAFETY: Non-zero `u.max_members` points to a readable `u32` per the PlayFab ABI.
-                lobby_now.max_members =
-                    unsafe { std::ptr::read_unaligned(u.max_members as *const u32) }.clamp(2, 128);
-            }
-            if u.access != 0 {
-                // SAFETY: Non-zero `u.access` points to a readable `u32` per the PlayFab ABI.
-                let access = unsafe { std::ptr::read_unaligned(u.access as *const u32) };
-                lobby_now.permission = permission_of(access);
-                peerparty_core::set_attr(
-                    &mut lobby_now.attrs,
-                    str_attr("acc".into(), &access.to_string(), true),
-                );
-            }
-            if u.lock != 0 {
-                // SAFETY: Non-zero `u.lock` points to a readable `u32` per the PlayFab ABI.
-                let lock = unsafe { std::ptr::read_unaligned(u.lock as *const u32) };
-                peerparty_core::set_attr(
-                    &mut lobby_now.attrs,
-                    str_attr("lock".into(), &lock.to_string(), true),
-                );
-            }
+            // SAFETY: Non-zero `u.max_members`, `u.access`, and `u.lock` point to readable `u32`s per the PlayFab ABI.
+            let max = (u.max_members != 0)
+                .then(|| unsafe { std::ptr::read_unaligned(u.max_members as *const u32) });
+            // SAFETY: Same ABI contract for `u.access`.
+            let access = (u.access != 0)
+                .then(|| unsafe { std::ptr::read_unaligned(u.access as *const u32) });
+            // SAFETY: Same ABI contract for `u.lock`.
+            let lock = (u.lock != 0)
+                .then(|| unsafe { std::ptr::read_unaligned(u.lock as *const u32) }.to_string());
             // SAFETY: Caller guarantees `u.search_*` and `u.lobby_*` hold valid readable string arrays.
             let search = unsafe { pairs(u.search_count, u.search_keys, u.search_values) };
             // SAFETY: Caller guarantees `u.lobby_keys` and non-zero `u.lobby_values` hold `u.lobby_count` strings.
             let props = unsafe { pairs(u.lobby_count, u.lobby_keys, u.lobby_values) };
-            apply(&mut lobby_now.attrs, "s:", true, &search);
-            apply(&mut lobby_now.attrs, "l:", false, &props);
             // SAFETY: Caller guarantees `u.new_owner` is null or a readable `EntityKey`.
-            if let Some((owner, _)) = unsafe { entity_in(u.new_owner as *const EntityKey) } {
-                promote = lobby_now
-                    .members
-                    .iter()
-                    .find(|m| member_entity(m).is_some_and(|(e, _)| e.eq_ignore_ascii_case(&owner)))
-                    .map(|m| m.id);
-            }
+            let owner = unsafe { entity_in(u.new_owner as *const EntityKey) }.map(|(o, _)| o);
+            promote = apply_lobby_meta(
+                &mut lobby_now,
+                max,
+                access,
+                lock.as_deref(),
+                &search,
+                &props,
+                owner.as_deref(),
+            );
             trace("PFLobbyPostUpdate lobby", || {
                 format!("{id} search={search:?} props={props:?}")
             });
@@ -630,15 +637,7 @@ unsafe fn lobby_post_update_impl(
         }
     }
     if result == S_OK {
-        let set: Vec<Attr> = member_changes
-            .iter()
-            .filter_map(|(k, v)| v.as_ref().map(|v| str_attr(format!("m:{k}"), v, false)))
-            .collect();
-        let remove: Vec<String> = member_changes
-            .iter()
-            .filter(|(_, v)| v.is_none())
-            .map(|(k, _)| format!("m:{k}"))
-            .collect();
+        let (set, remove) = split_member_changes(&member_changes);
         if !member_changes.is_empty() {
             trace("PFLobbyPostUpdate member", || {
                 format!("{id} {member_changes:?}")
@@ -646,12 +645,7 @@ unsafe fn lobby_post_update_impl(
         }
         if lan.update(&id, edited.as_ref(), &set, &remove).is_ok() {
             if let Some(obj) = s.lobbies.get_mut(&lobby) {
-                for a in set {
-                    peerparty_core::set_attr(&mut obj.member_attrs, a);
-                }
-                for k in &remove {
-                    peerparty_core::remove_attr(&mut obj.member_attrs, k);
-                }
+                apply_member_attrs(obj, set, &remove);
             }
             if let Some(peer) = promote {
                 let _ = lan.promote(&id, peer);

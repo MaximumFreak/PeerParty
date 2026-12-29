@@ -494,16 +494,14 @@ unsafe fn set_device(
     }
     let new = Selection {
         ty,
-        context: cstring(&context),
-        device_id: cstring(found.as_deref().unwrap_or("")),
+        context: intern_cstr(&mut c.retired, &context),
+        device_id: intern_cstr(&mut c.retired, found.as_deref().unwrap_or("")),
         state,
     };
-    let old = std::mem::replace(if input { &mut c.input } else { &mut c.output }, new);
-    const MAX_RETIRED: usize = 64;
-    c.retired.push_back(old.context);
-    c.retired.push_back(old.device_id);
-    while c.retired.len() > MAX_RETIRED {
-        c.retired.pop_front();
+    if input {
+        c.input = new;
+    } else {
+        c.output = new;
     }
     log!(
         "party-lan chat audio {} selection {ty} -> state {state} (devices allowed={})",
@@ -688,12 +686,7 @@ crate::sys::ffi::ffi_fn! {
             return E_BAD_HANDLE;
         }
         let c = try_party!(local_mut(&mut s, chat));
-        let old = std::mem::replace(&mut c.language, cstring(&language));
-        const MAX_RETIRED: usize = 64;
-        c.retired.push_back(old);
-        if c.retired.len() > MAX_RETIRED {
-            c.retired.pop_front();
-        }
+        c.language = intern_cstr(&mut c.retired, &language);
         let networks = c.networks.clone();
         s.push_with(
             SetLanguageCompleted {

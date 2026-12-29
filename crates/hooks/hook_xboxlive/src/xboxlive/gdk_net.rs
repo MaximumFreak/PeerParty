@@ -236,6 +236,31 @@ pub(super) fn run_local_async(async_block: usize) -> i32 {
 struct HintReg {
     user_cb: ConnectivityHintCallback,
     user_ctx: usize,
+    in_flight: std::sync::atomic::AtomicUsize,
+}
+
+struct InFlightGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+fn hint_reg_idle(ptr: usize) -> bool {
+    // SAFETY: `ptr` is a live deferred `HintReg` still owned by `deferred_hint_regs`.
+    unsafe { &*(ptr as *const HintReg) }
+        .in_flight
+        .load(std::sync::atomic::Ordering::Acquire)
+        == 0
+}
+
+fn reap_deferred_hint_regs(now: std::time::Instant) {
+    let freed = super::state().ui.reap_hint_regs(now, hint_reg_idle);
+    for ptr in freed {
+        // SAFETY: `reap_hint_regs` guaranteed the grace window passed and `in_flight == 0`.
+        unsafe { drop(Box::from_raw(ptr as *mut HintReg)) };
+    }
 }
 
 fn upgrade_connectivity_hint(h: &mut ConnectivityHint, force: bool) -> bool {
@@ -262,8 +287,12 @@ crate::sys::ffi::ffi_fn! {
             return;
         }
         // SAFETY: `ctx` is a valid `HintReg` pointer allocated by `reg_connectivity_hint_changed`
-        // and kept alive until `unreg_connectivity_hint_changed(..., wait=true)` returns.
+        // and kept alive until `unreg_connectivity_hint_changed(..., wait=true)` returns or the
+        // `wait == 0` grace window finishes with `in_flight == 0`.
         let reg = unsafe { &*(ctx as *const HintReg) };
+        reg.in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let _in_flight = InFlightGuard(&reg.in_flight);
         let mut copy = if hint.is_null() {
             ConnectivityHint::default()
         } else {
@@ -312,9 +341,11 @@ crate::sys::ffi::ffi_fn! {
                 orig.call(this, queue, context, Some(user_cb), token)
             });
         }
+        reap_deferred_hint_regs(std::time::Instant::now());
         let reg_ptr = Box::into_raw(Box::new(HintReg {
             user_cb,
             user_ctx: context,
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
         }));
         // SAFETY: Passing our static trampoline and boxed `HintReg` pointer to the original method.
         let hr = REG_HINT.call_or(E_FAIL, |orig| unsafe {
@@ -349,11 +380,16 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: Forwarding caller's arguments verbatim to the original method.
         let ok = UNREG_HINT.call_or(0, |orig| unsafe { orig.call(this, token, wait) });
         if ok != 0
-            && wait != 0
             && let Some(reg_ptr) = super::state().ui.take_hint_reg(token)
         {
-            // SAFETY: `ok != 0 && wait != 0` and unique token ownership guarantee no in-flight callbacks remain.
-            unsafe { drop(Box::from_raw(reg_ptr as *mut HintReg)) };
+            if wait != 0 {
+                // SAFETY: `ok != 0 && wait != 0` and unique token ownership guarantee no in-flight callbacks remain.
+                unsafe { drop(Box::from_raw(reg_ptr as *mut HintReg)) };
+            } else {
+                let now = std::time::Instant::now();
+                super::state().ui.defer_hint_reg(reg_ptr, now);
+                reap_deferred_hint_regs(now);
+            }
         }
         ok
     }
@@ -599,6 +635,44 @@ mod tests {
         ui.insert_hint_reg(2, 0x2000);
         ui.insert_hint_reg(2, 0x3000);
         assert_eq!(ui.take_hint_reg(2), None);
+    }
+
+    #[test]
+    fn deferred_hint_reg_reclaims_only_when_idle_after_grace() {
+        unsafe extern "system" fn noop(_ctx: usize, _hint: *const ConnectivityHint) {}
+
+        let ui = super::super::ui::UiState::new();
+        let start = std::time::Instant::now();
+        // Verify unregistering frees slots so > 1024 registrations never exhaust the cap.
+        for tok in 0..1100u64 {
+            ui.insert_hint_reg(tok, tok as usize + 1);
+            assert_eq!(ui.take_hint_reg(tok), Some(tok as usize + 1));
+        }
+
+        let reg_ptr = Box::into_raw(Box::new(HintReg {
+            user_cb: noop,
+            user_ctx: 0,
+            in_flight: std::sync::atomic::AtomicUsize::new(1),
+        }));
+        let addr = reg_ptr as usize;
+        ui.defer_hint_reg(addr, start);
+
+        // Not freed before grace period even if idle.
+        assert!(ui.reap_hint_regs(start, |_| true).is_empty());
+        // Not freed after grace period while a callback is still in flight.
+        let after_grace = start + super::super::ui::HINT_REG_GRACE;
+        assert!(ui.reap_hint_regs(after_grace, hint_reg_idle).is_empty());
+        // Freed once callback finishes and grace period has elapsed.
+        // SAFETY: `reg_ptr` is still owned by `ui.deferred_hint_regs`.
+        unsafe { &*reg_ptr }
+            .in_flight
+            .store(0, std::sync::atomic::Ordering::Release);
+        let freed = ui.reap_hint_regs(after_grace, hint_reg_idle);
+        assert_eq!(freed, vec![addr]);
+        for ptr in freed {
+            // SAFETY: `reap_hint_regs` transferred ownership back once idle after grace.
+            unsafe { drop(Box::from_raw(ptr as *mut HintReg)) };
+        }
     }
 
     #[test]

@@ -267,7 +267,11 @@ pub unsafe fn session_create(
             unsafe {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), base, 8);
                 fill_title_xnaddr(base.add(8));
-                let _ = create_key(std::ptr::null_mut(), base.add(44));
+                if create_key(std::ptr::null_mut(), base.add(44)) != 0 {
+                    const ERROR_GEN_FAILURE: u32 = 31;
+                    log!("gfwl: XSessionCreate failed to generate session key");
+                    return complete_overlapped(overlapped, ERROR_GEN_FAILURE, 0);
+                }
             }
         }
         sid

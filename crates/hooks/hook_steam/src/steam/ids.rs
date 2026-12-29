@@ -64,8 +64,7 @@ pub fn lan_steam_id(peer: PeerId) -> u64 {
 /// Previous `lan_steam_id` range (`0x8000_0000..=0xFFFF_FFFF`), kept only so existing
 /// saves under earlier PeerParty builds migrate cleanly to the positive-`i32` ID.
 pub fn legacy_lan_steam_id(peer: PeerId) -> u64 {
-    let account = u32::from_le_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]) | 0x8000_0000;
-    (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | account as u64
+    peerparty_protocol::saves::legacy_lan_steam_id(&peer.0)
 }
 
 /// What a LAN player told us in presence.

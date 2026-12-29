@@ -421,8 +421,12 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn destroy(_h: usize, user: usize) -> PartyError {
-        // Kept alive (a game may read a handle in the same batch); just forgotten.
-        with(|s| s.handles.retain(|h| *h != user));
+        with(|s| {
+            s.handles.retain(|h| *h != user);
+            if !s.handles.contains(&user) {
+                s.users.retain(|u| user_ptr(u) != user);
+            }
+        });
         OK
     }
 }
@@ -734,11 +738,11 @@ mod tests {
             assert_eq!(destroy(h, u), OK);
             assert_eq!(login(u, 9), BAD);
 
-            // Recreating a destroyed local or remote chat user reuses its handle and clears
-            // any stale custom context, while recreating a live user preserves its context.
+            // Recreating a destroyed local or remote chat user yields a fresh handle with
+            // cleared custom context, while recreating a live user preserves its context.
             let mut u2 = 0usize;
             assert_eq!(create_local(h, 42, 8, &mut u2), OK);
-            assert_eq!(u2, u);
+            assert_ne!(u2, 0);
             assert_eq!(set_context(u2, 0x1234), OK);
             let mut u3 = 0usize;
             assert_eq!(create_local(h, 42, 9, &mut u3), OK);
@@ -757,7 +761,7 @@ mod tests {
             assert_eq!(destroy(h, r), OK);
             let mut r2 = 0usize;
             assert_eq!(create_remote(h, 99, &mut r2), OK);
-            assert_eq!(r2, r);
+            assert_ne!(r2, 0);
             assert_eq!(get_context(r2, &mut ctx), OK);
             assert_eq!(ctx, 0);
 
@@ -797,6 +801,15 @@ mod tests {
             assert_eq!(start(h, &mut n, &mut list), OK);
             assert_eq!(n, 0);
             assert!(list.is_null());
+
+            // Destroying users removes them from `s.users`, so cycling > 256 distinct XUIDs
+            // never exhausts the cap before cleanup.
+            for x in 1000..1300u64 {
+                let mut tmp = 0usize;
+                assert_eq!(create_remote(h, x, &mut tmp), OK);
+                assert_eq!(destroy(h, tmp), OK);
+            }
+            assert_eq!(cleanup(h), OK);
         }
     }
 }
