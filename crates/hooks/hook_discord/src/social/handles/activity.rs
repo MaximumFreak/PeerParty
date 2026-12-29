@@ -559,21 +559,21 @@ ffi_fn! {
         h: *mut Discord_ClientResult,
         out: *mut Discord_String,
     ) {
-        let text = if !h.is_null() {
+        let text: std::borrow::Cow<'_, str> = if !h.is_null() {
             // SAFETY: Caller guarantees non-null `h` points to a valid `Discord_ClientResult` handle.
             if let Some(d) = unsafe { ref_opaque::<ClientResultData>((*h).opaque) } {
                 if d.successful {
-                    "Ok".to_string()
+                    std::borrow::Cow::Borrowed("Ok")
                 } else if !d.error.is_empty() {
-                    d.error.clone()
+                    std::borrow::Cow::Borrowed(d.error.as_str())
                 } else {
-                    format!("Error({})", d.error_type)
+                    std::borrow::Cow::Owned(format!("Error({})", d.error_type))
                 }
             } else {
-                String::new()
+                std::borrow::Cow::Borrowed("")
             }
         } else {
-            String::new()
+            std::borrow::Cow::Borrowed("")
         };
         // SAFETY: Caller guarantees non-null `out` is a writable `Discord_String` slot.
         unsafe { write_string_out(out, &text) };
