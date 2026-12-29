@@ -44,7 +44,8 @@ const MAX_LOGGED_MISSING_NAMES: usize = 512;
 
 pub fn log_missing_name(name: &str) {
     let mut logged = super::lock_sdk(&LOGGED_MISSING_NAMES, "gfwl.ordinals.logged_missing_names");
-    if logged.len() < MAX_LOGGED_MISSING_NAMES && logged.insert(name.to_string()) {
+    if logged.len() < MAX_LOGGED_MISSING_NAMES && !logged.contains(name) {
+        logged.insert(name.to_string());
         log!("gfwl: gap: unimplemented export {name}");
     }
 }
