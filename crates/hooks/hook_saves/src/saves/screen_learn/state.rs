@@ -245,7 +245,7 @@ pub(super) fn remember(line: &str) {
 pub(crate) fn text_like(path: &str) -> bool {
     let p = path.strip_prefix(r"\\?\").unwrap_or(path);
     let b = p.as_bytes();
-    if b.len() < 4 || !b[0].is_ascii_alphabetic() || b[1] != b':' || !matches!(b[2], b'\\' | b'/') {
+    if !matches!(b, [d, b':', b'\\' | b'/', _, ..] if d.is_ascii_alphabetic()) {
         return false;
     }
     let name = p.rsplit(['\\', '/']).next().unwrap_or("");

@@ -541,30 +541,37 @@ where
         };
         // SAFETY: `addr` was resolved as a function entry matching signature `T`.
         let target: T = unsafe { T::from_ptr(addr as *const ()) };
-        // SAFETY: `target` and `detours[i]` share ABI signature `T` and detour slot `i` is unused.
-        match unsafe { crate::sys::detour::create(target, detours[i]) } {
+        let &detour = detours.get(i)?;
+        let hook_slot = slots.hooks.get(i)?;
+        let set_addr = |addrs: &mut [usize; N], val: usize| {
+            if let Some(a) = addrs.get_mut(i) {
+                *a = val;
+            }
+        };
+        // SAFETY: `target` and `detour` share ABI signature `T` and detour slot `i` is unused.
+        match unsafe { crate::sys::detour::create(target, detour) } {
             Ok(h) => {
-                if slots.hooks[i].as_once_lock().set(h).is_err() {
-                    addrs[i] = usize::MAX;
+                if hook_slot.as_once_lock().set(h).is_err() {
+                    set_addr(&mut addrs, usize::MAX);
                     return None;
                 }
-                let Some(hook) = slots.hooks[i].get() else {
-                    addrs[i] = usize::MAX;
+                let Some(hook) = hook_slot.get() else {
+                    set_addr(&mut addrs, usize::MAX);
                     return None;
                 };
                 before_enable(i);
                 if crate::sys::detour::defer_enable(addr, hook, "input", label) {
-                    addrs[i] = addr;
+                    set_addr(&mut addrs, addr);
                     return Some(i);
                 }
                 // SAFETY: `frozen` suspends other threads while patching `addr` with the initialized detour.
                 if let Err(e) = crate::sys::hook::frozen(addr, || unsafe { hook.enable() }) {
                     log!("input {label}: {e}");
                     // The slot keeps this detour (a DetourSlot), so it can't be handed out again.
-                    addrs[i] = usize::MAX;
+                    set_addr(&mut addrs, usize::MAX);
                     return None;
                 }
-                addrs[i] = addr;
+                set_addr(&mut addrs, addr);
                 Some(i)
             }
             Err(e) => {

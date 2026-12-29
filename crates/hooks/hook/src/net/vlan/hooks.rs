@@ -302,24 +302,28 @@ crate::sys::ffi::ffi_fn! {
                 if (optname == IP_ADD_MEMBERSHIP || optname == IP_DROP_MEMBERSHIP) && !optval.is_null() && optlen >= 8 {
                     // SAFETY: Checked `optval` is non-null and `optlen >= 8`.
                     let b = unsafe { std::slice::from_raw_parts(optval, 8) };
-                    let group = Ipv4Addr::new(b[0], b[1], b[2], b[3]);
-                    let add = optname == IP_ADD_MEMBERSHIP;
-                    board_mcast_op(st, group, port, add);
-                    mark_lan_wanted();
-                    crate::log::throttled_key(("vlan mcast", &group, &port), 2, |n| {
-                        log!("vlan: {} multicast {group}:{port} on slot {} (n={n})", if add { "joined" } else { "left" }, st.slot);
-                    });
+                    if let &[b0, b1, b2, b3, ..] = b {
+                        let group = Ipv4Addr::new(b0, b1, b2, b3);
+                        let add = optname == IP_ADD_MEMBERSHIP;
+                        board_mcast_op(st, group, port, add);
+                        mark_lan_wanted();
+                        crate::log::throttled_key(("vlan mcast", &group, &port), 2, |n| {
+                            log!("vlan: {} multicast {group}:{port} on slot {} (n={n})", if add { "joined" } else { "left" }, st.slot);
+                        });
+                    }
                     return 0;
                 }
                 if optname == IP_MULTICAST_IF && !optval.is_null() && optlen >= 4 {
                     // SAFETY: Checked `optval` is non-null and `optlen >= 4`.
                     let b = unsafe { std::slice::from_raw_parts(optval, 4) };
-                    let ip = Ipv4Addr::new(b[0], b[1], b[2], b[3]);
-                    if ip == st.virtual_ip {
-                        let backing = st.backing_ip.octets();
-                        // SAFETY: `backing` is a 4-byte local `in_addr` matching `optlen = 4`.
-                        let _ = unsafe { real.call(s, level, optname, backing.as_ptr(), 4) };
-                        return 0;
+                    if let &[b0, b1, b2, b3] = b {
+                        let ip = Ipv4Addr::new(b0, b1, b2, b3);
+                        if ip == st.virtual_ip {
+                            let backing = st.backing_ip.octets();
+                            // SAFETY: `backing` is a 4-byte local `in_addr` matching `optlen = 4`.
+                            let _ = unsafe { real.call(s, level, optname, backing.as_ptr(), 4) };
+                            return 0;
+                        }
                     }
                 }
                 if optname == IP_MULTICAST_LOOP && !optval.is_null() && optlen >= 1 {
@@ -527,8 +531,8 @@ pub(super) fn write_ip_str(dst: &mut [i8; 16], ip: Ipv4Addr) {
     let _ = write!(cur, "{ip}");
     let n = 15 - cur.len();
     dst.fill(0);
-    for i in 0..n {
-        dst[i] = buf[i] as i8;
+    for (d, b) in dst.iter_mut().zip(buf.iter().take(n)) {
+        *d = *b as i8;
     }
 }
 
@@ -684,16 +688,22 @@ pub(super) unsafe fn rewrite_ip_addr_table(
     let mut write_idx = 0usize;
     let mut done = false;
     for read_idx in 0..rows.len() {
-        let mut row = rows[read_idx];
+        let Some(mut row) = rows.get(read_idx).copied() else {
+            continue;
+        };
         let ip = Ipv4Addr::from(row.dwAddr.to_ne_bytes());
         if ip.is_loopback() || ip.is_unspecified() {
-            rows[write_idx] = row;
-            write_idx += 1;
+            if let Some(slot) = rows.get_mut(write_idx) {
+                *slot = row;
+                write_idx += 1;
+            }
         } else if !done {
             row.dwAddr = u32::from_ne_bytes(virtual_ip.octets());
             row.dwMask = u32::from_ne_bytes(VLAN_MASK.octets());
-            rows[write_idx] = row;
-            write_idx += 1;
+            if let Some(slot) = rows.get_mut(write_idx) {
+                *slot = row;
+                write_idx += 1;
+            }
             done = true;
         }
     }

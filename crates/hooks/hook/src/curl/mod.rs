@@ -485,13 +485,21 @@ fn install(
     let release_hooked = || {
         crate::sys::lock(&STATE.hooked).retain(|a| *a != setopt && *a != cleanup && *a != reset);
     };
-    let copy = &STATE.copies[i];
+    let (Some(copy), Some(&cleanup_d), Some(&reset_d), Some(&setopt_d)) = (
+        STATE.copies.get(i),
+        CLEANUPS.get(i),
+        RESETS.get(i),
+        SETOPTS.get(i),
+    ) else {
+        release_hooked();
+        return 0;
+    };
     let _ = copy.what.set((kind, module.to_string()));
     let arm = |slot: &DetourSlot<Cleanup>, at: usize, detour: Cleanup, label: &str| {
         slot.try_arm_at(at, detour, "curl", label, late) == Armed::Hooked
     };
     // Cleanup and reset first: by the time setopt notes a handle, its end is seen too.
-    if !arm(&copy.cleanup, cleanup, CLEANUPS[i], "curl_easy_cleanup") {
+    if !arm(&copy.cleanup, cleanup, cleanup_d, "curl_easy_cleanup") {
         release_hooked();
         let _ = STATE
             .used
@@ -499,10 +507,10 @@ fn install(
         log!("curl {module}: curl_easy_cleanup couldn't be hooked; curl_easy_setopt left alone");
         return 0;
     }
-    let reset_armed = arm(&copy.reset, reset, RESETS[i], "curl_easy_reset");
+    let reset_armed = arm(&copy.reset, reset, reset_d, "curl_easy_reset");
     let setopt_armed = copy
         .setopt
-        .try_arm_at(setopt, SETOPTS[i], "curl", "curl_easy_setopt", late)
+        .try_arm_at(setopt, setopt_d, "curl", "curl_easy_setopt", late)
         == Armed::Hooked;
     if !setopt_armed {
         {
@@ -540,7 +548,7 @@ fn install(
 pub(crate) fn split_url(url: &str) -> (&str, &str) {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     match rest.find(['/', '?', '#']) {
-        Some(i) if rest.as_bytes()[i] == b'/' => (&rest[..i], &rest[i..]),
+        Some(i) if rest.as_bytes().get(i) == Some(&b'/') => (&rest[..i], &rest[i..]),
         Some(i) => (&rest[..i], "/"),
         None => (rest, "/"),
     }
@@ -645,7 +653,9 @@ unsafe extern "C" fn setopt<const I: usize>(
 /// # Safety
 /// Must be invoked with a valid libcurl handle and option argument matching `option`.
 unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high: usize) -> u32 {
-    let copy = &STATE.copies[I];
+    let Some(copy) = STATE.copies.get(I) else {
+        return BAD_ARGUMENT;
+    };
     let Some(hook) = copy.setopt.get() else {
         return BAD_ARGUMENT;
     };
@@ -851,7 +861,7 @@ fn keep(h: usize, bytes: &[u8], write: bool) {
         };
         let buf = if write { &mut call.got } else { &mut call.sent };
         let room = max.saturating_sub(buf.len());
-        buf.extend_from_slice(&bytes[..bytes.len().min(room)]);
+        buf.extend_from_slice(bytes.get(..bytes.len().min(room)).unwrap_or(bytes));
     }
 }
 
@@ -910,11 +920,13 @@ unsafe extern "C" fn reset<const I: usize>(h: usize) {
             calls.by_handle.remove(&h)
         };
         crate::sys::lock(&STATE.tls).forget(h);
+        let Some(copy) = STATE.copies.get(I) else {
+            return;
+        };
         if let Some(call) = call.filter(Call::done) {
-            let copy = &STATE.copies[I];
             finish(copy, copy.kind().unwrap_or(Kind::XCurl), call);
         }
-        if let Some(hook) = STATE.copies[I].reset.get() {
+        if let Some(hook) = copy.reset.get() {
             // SAFETY: `hook` is the real `curl_easy_reset` function for this library copy.
             unsafe { hook.call(h) }
         }
@@ -922,7 +934,8 @@ unsafe extern "C" fn reset<const I: usize>(h: usize) {
 }
 
 fn text(bytes: &[u8]) -> String {
-    let s = String::from_utf8_lossy(&bytes[..bytes.len().min(BODY_MAX)]).replace(['\r', '\n'], " ");
+    let s = String::from_utf8_lossy(bytes.get(..bytes.len().min(BODY_MAX)).unwrap_or(bytes))
+        .replace(['\r', '\n'], " ");
     if bytes.len() >= BODY_MAX {
         format!("{s}...")
     } else {
@@ -932,7 +945,9 @@ fn text(bytes: &[u8]) -> String {
 
 unsafe extern "C" fn cleanup<const I: usize>(h: usize) {
     crate::sys::ffi::catch_ffi((), || {
-        let copy = &STATE.copies[I];
+        let Some(copy) = STATE.copies.get(I) else {
+            return;
+        };
         let kind = copy.kind().unwrap_or(Kind::XCurl);
         let call = {
             // The slot itself stays (never freed): a copy made of this handle may still

@@ -125,7 +125,14 @@ pub(in crate::input) fn stop_unowned_rumble(snap: Option<&InputSnapshot>) {
 /// `Policy::BlockAll` (overlay open), and tracks active slots so motors stop on seat swap
 /// or disconnect.
 pub(super) fn set_state(i: usize, pad: u32, v: *mut u8) -> u32 {
-    let Some(h) = GLOBALS.detours.xinput.set_states.hooks[i].get() else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .set_states
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -147,10 +154,8 @@ pub(super) fn set_state(i: usize, pad: u32, v: *mut u8) -> u32 {
                         // unaligned game pointers cannot trigger UB.
                         let (left, right) = unsafe {
                             let b = std::slice::from_raw_parts(v, 4);
-                            (
-                                u16::from_le_bytes([b[0], b[1]]),
-                                u16::from_le_bytes([b[2], b[3]]),
-                            )
+                            let [b0, b1, b2, b3] = b.first_chunk::<4>().copied().unwrap_or([0; 4]);
+                            (u16::from_le_bytes([b0, b1]), u16::from_le_bytes([b2, b3]))
                         };
                         ch.record_virtual_rumble(left, right);
                     }
@@ -189,7 +194,9 @@ pub(crate) fn virtual_capabilities(out: &mut [u8; 20]) {
     out[6] = 0xFF;
     out[7] = 0xFF;
     for at in [8, 10, 12, 14] {
-        out[at..at + 2].copy_from_slice(&0xFFC0u16.to_le_bytes());
+        if let Some(slot) = out.get_mut(at..at + 2) {
+            slot.copy_from_slice(&0xFFC0u16.to_le_bytes());
+        }
     }
     out[16..20].copy_from_slice(&[0xFF; 4]);
 }
@@ -205,7 +212,14 @@ pub(in crate::input) fn caps_log_tag(r: Route, rc: u32) -> u64 {
 }
 
 pub(super) fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 {
-    let Some(h) = GLOBALS.detours.xinput.capabilities.hooks[i].get() else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .capabilities
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -260,7 +274,14 @@ pub(super) fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 
 /// (`XINPUT_CAPABILITIES` + VID, PID, version, unk). Routed like `XInputGetCapabilities`
 /// so games and input libraries don't see other players' controllers through ordinal 108.
 pub(super) fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out: *mut u8) -> u32 {
-    let Some(h) = GLOBALS.detours.xinput.capabilities_ex.hooks[i].get() else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .capabilities_ex
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -317,7 +338,14 @@ pub(super) fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out
 /// `XInputEnable(FALSE)` on focus loss would silently zero every `XInputGetState` read
 /// across the process. Ignore `FALSE` in split-screen.
 pub(super) fn xinput_enable(i: usize, enable: i32) {
-    let Some(h) = GLOBALS.detours.xinput.enables.hooks[i].get() else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .enables
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return;
     };
     if in_xinput() {
@@ -339,7 +367,14 @@ pub(super) fn xinput_enable(i: usize, enable: i32) {
 }
 
 pub(super) fn battery(i: usize, pad: u32, kind: u8, out: *mut u8) -> u32 {
-    let Some(h) = GLOBALS.detours.xinput.batteries.hooks[i].get() else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .batteries
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -381,7 +416,14 @@ pub(super) fn audio_ids(
     capture: *mut u16,
     capture_n: *mut u32,
 ) -> u32 {
-    let Some(h) = GLOBALS.detours.xinput.audio_ids.hooks[i].get() else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .audio_ids
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -429,7 +471,14 @@ pub(super) fn dsound_guids(
     render: *mut [u8; 16],
     capture: *mut [u8; 16],
 ) -> u32 {
-    let Some(h) = GLOBALS.detours.xinput.dsound_guids.hooks[i].get() else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .dsound_guids
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     if in_xinput() {
@@ -471,7 +520,14 @@ pub(super) const ERROR_EMPTY: u32 = 0x10D2;
 pub(super) const ANY_USER: u32 = 0xFF;
 
 pub(super) fn get_keystroke(i: usize, pad: u32, reserved: u32, out: *mut u8) -> u32 {
-    let Some(h) = GLOBALS.detours.xinput.keystrokes.hooks[i].get() else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .keystrokes
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return ERROR_EMPTY;
     };
     if in_xinput() {

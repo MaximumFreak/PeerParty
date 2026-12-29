@@ -317,8 +317,11 @@ crate::sys::ffi::ffi_fn! {
             flags: 0,
             hwnd_target: 0,
         }; 64];
-        patched_buf[..count as usize].copy_from_slice(slice);
-        let patched = &mut patched_buf[..count as usize];
+        let Some(patched) = patched_buf.get_mut(..count as usize) else {
+            // SAFETY: Forwards caller arguments to original `RegisterRawInputDevices`.
+            return unsafe { hook.call(devices, count, cb_size) };
+        };
+        patched.copy_from_slice(slice);
         let fallback = STATE.primary_hwnd.load(Ordering::Relaxed) as isize;
         let mut upgraded = 0usize;
         for d in &mut *patched {

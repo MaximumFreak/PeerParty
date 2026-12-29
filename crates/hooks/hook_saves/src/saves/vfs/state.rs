@@ -170,14 +170,13 @@ pub(super) unsafe fn with_full_path_raw<R>(w: *const u16, f: impl FnOnce(&str) -
     if n == 0 {
         return None;
     }
-    if n < stack.len() {
-        let slice = &stack[..n];
+    if let Some(slice) = stack.get(..n) {
         if slice.iter().all(|c| *c <= 0x7f) {
             let mut ascii = [0u8; 1024];
             for (dst, src) in ascii.iter_mut().zip(slice) {
                 *dst = *src as u8;
             }
-            if let Ok(s) = std::str::from_utf8(&ascii[..n]) {
+            if let Some(s) = ascii.get(..n).and_then(|b| std::str::from_utf8(b).ok()) {
                 return Some(f(s));
             }
         }
@@ -196,8 +195,10 @@ pub(super) unsafe fn with_full_path_raw<R>(w: *const u16, f: impl FnOnce(&str) -
         if m == 0 || m > 1 << 16 {
             return None;
         }
-        if m < buf.len() {
-            let s = String::from_utf16_lossy(&buf[..m]);
+        if let Some(slice) = buf.get(..m)
+            && m < buf.len()
+        {
+            let s = String::from_utf16_lossy(slice);
             return Some(f(&s));
         }
         buf.resize(m + 1, 0);

@@ -227,20 +227,30 @@ fn fill_standby_caps(out: *mut u8, size: u32, wide: bool) -> bool {
     let buf = unsafe { std::slice::from_raw_parts_mut(out, size as usize) };
     buf.fill(0);
     // Microsoft Xbox 360 Controller VID/PID.
-    buf[0..2].copy_from_slice(&0x045Eu16.to_le_bytes());
-    buf[2..4].copy_from_slice(&0x028Eu16.to_le_bytes());
+    if let Some(dst) = buf.get_mut(0..2) {
+        dst.copy_from_slice(&0x045Eu16.to_le_bytes());
+    }
+    if let Some(dst) = buf.get_mut(2..4) {
+        dst.copy_from_slice(&0x028Eu16.to_le_bytes());
+    }
     let name = b"Controller (XBOX 360 For Windows)";
     if wide {
         for (i, &b) in name.iter().take(31).enumerate() {
-            buf[4 + i * 2..6 + i * 2].copy_from_slice(&u16::from(b).to_le_bytes());
+            if let Some(dst) = buf.get_mut(4 + i * 2..6 + i * 2) {
+                dst.copy_from_slice(&u16::from(b).to_le_bytes());
+            }
         }
     } else {
         for (i, &b) in name.iter().take(31).enumerate() {
-            buf[4 + i] = b;
+            if let Some(dst) = buf.get_mut(4 + i) {
+                *dst = b;
+            }
         }
     }
     let put = |buf: &mut [u8], off: usize, val: u32| {
-        buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        if let Some(dst) = buf.get_mut(off..off + 4) {
+            dst.copy_from_slice(&val.to_le_bytes());
+        }
     };
     // X, Y, Z min/max = 0..65535
     for axis in 0..3 {

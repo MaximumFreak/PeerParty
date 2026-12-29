@@ -96,11 +96,13 @@ impl PendingTable {
             return;
         }
         let idx = event_bit_index(event);
-        let prev = self.event_buckets[idx];
-        self.event_buckets[idx] = prev.saturating_add(1);
-        self.event_count += 1;
-        if prev == 0 {
-            self.event_mask |= 1u64 << idx;
+        if let Some(slot) = self.event_buckets.get_mut(idx) {
+            let prev = *slot;
+            *slot = prev.saturating_add(1);
+            self.event_count += 1;
+            if prev == 0 {
+                self.event_mask |= 1u64 << idx;
+            }
         }
     }
 
@@ -114,8 +116,11 @@ impl PendingTable {
             return false;
         }
         let idx = event_bit_index(event);
-        let next = buckets[idx].saturating_sub(1);
-        buckets[idx] = next;
+        let Some(slot) = buckets.get_mut(idx) else {
+            return false;
+        };
+        let next = slot.saturating_sub(1);
+        *slot = next;
         *count = count.saturating_sub(1);
         if next == 0 {
             *mask &= !(1u64 << idx);

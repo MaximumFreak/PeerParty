@@ -3,6 +3,7 @@
 //! BattlEye module stops the process, as does an EOS Anti-Cheat session (eos.rs).
 
 #![deny(clippy::undocumented_unsafe_blocks)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 // Shared infrastructure (re-exported from `peerparty_hook_rt` where extracted).
 pub(crate) use peerparty_hook_rt::{log, log_throttled, util};

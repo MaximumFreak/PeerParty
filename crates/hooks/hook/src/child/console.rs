@@ -38,10 +38,17 @@ pub(super) fn console_program(path: &str) -> Option<bool> {
 
 /// Whether a PE file starting with `head` is a console program.
 pub(super) fn console_subsystem(head: &[u8]) -> Option<bool> {
-    let rd16 = |o: usize| head.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let rd16 = |o: usize| {
+        head.get(o..o + 2)?
+            .try_into()
+            .ok()
+            .map(u16::from_le_bytes)
+    };
     let nt = head
-        .get(0x3c..0x40)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))? as usize;
+        .get(0x3c..0x40)?
+        .try_into()
+        .ok()
+        .map(u32::from_le_bytes)? as usize;
     if rd16(0)? != 0x5a4d || head.get(nt..nt.checked_add(4)?)? != b"PE\0\0" {
         return None;
     }

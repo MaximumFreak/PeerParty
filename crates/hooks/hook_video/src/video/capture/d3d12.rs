@@ -108,15 +108,14 @@ impl D3d12Capture {
             format: self.format,
             color_space,
         };
-        report_replacing(
-            replacing,
-            self.generation,
-            &self.handles[..SLOTS],
-            self.handles[SLOTS],
-            self.handles[SLOTS + 1],
-            kind,
-            api,
-        );
+        let (Some(tex), Some(&content), Some(&release)) = (
+            self.handles.get(..SLOTS),
+            self.handles.get(SLOTS),
+            self.handles.get(SLOTS + 1),
+        ) else {
+            return;
+        };
+        report_replacing(replacing, self.generation, tex, content, release, kind, api);
     }
 
     pub(in crate::video) fn content_fence(&self) -> usize {
@@ -231,8 +230,8 @@ impl D3d12Capture {
         }
         let li = self.lists.iter().position(|l| l.value <= done)?;
         let slot = pick_ready(self.generation, released, done)?;
-        let dst = self.textures[slot].as_ref()?;
-        let entry = &mut self.lists[li];
+        let dst = self.textures.get(slot).and_then(Option::as_ref)?;
+        let entry = self.lists.get_mut(li)?;
         if entry.allocator.reset() < 0 || entry.list.reset(&entry.allocator, 0) < 0 {
             return None;
         }
@@ -409,16 +408,14 @@ impl D3d12Frames {
             }
             if w > 0 && h > 0 && desc.sample_count <= 1 {
                 self.cap = D3d12Capture::new(device, queue, w, h, fmt);
-                if let Some(c) = &self.cap {
-                    report_replacing(
-                        prev_gen,
-                        c.generation,
-                        &c.handles[..SLOTS],
-                        c.handles[SLOTS],
-                        c.handles[SLOTS + 1],
-                        kind,
-                        "d3d12",
-                    );
+                if let Some(c) = &self.cap
+                    && let (Some(tex), Some(&content), Some(&release)) = (
+                        c.handles.get(..SLOTS),
+                        c.handles.get(SLOTS),
+                        c.handles.get(SLOTS + 1),
+                    )
+                {
+                    report_replacing(prev_gen, c.generation, tex, content, release, kind, "d3d12");
                 }
             }
         }

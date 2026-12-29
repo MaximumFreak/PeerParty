@@ -153,7 +153,9 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
                     state_detours(),
                     label,
                     |slot| {
-                        GLOBALS.detours.xinput.states_is_ex[slot].store(is_ex, Ordering::Relaxed);
+                        if let Some(flag) = GLOBALS.detours.xinput.states_is_ex.get(slot) {
+                            flag.store(is_ex, Ordering::Relaxed);
+                        }
                     },
                 )
                 .is_some()
@@ -316,11 +318,32 @@ pub(super) fn xinput_inspect(out: *mut u8) -> Option<XInputSummary> {
     // SAFETY: Caller passes either null (checked above) or a valid readable 16-byte
     // `XINPUT_STATE` buffer returned by `XInputGetState`/`XInputGetStateEx`.
     let s = unsafe { std::slice::from_raw_parts(out, 16) };
-    let pkt = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
-    let btns = u16::from_le_bytes([s[4], s[5]]);
-    let (lt, rt) = (s[6], s[7]);
-    let i16_at = |at: usize| i16::from_le_bytes([s[at], s[at + 1]]);
-    let (lx, ly, rx, ry) = (i16_at(8), i16_at(10), i16_at(12), i16_at(14));
+    let &[
+        p0,
+        p1,
+        p2,
+        p3,
+        b0,
+        b1,
+        lt,
+        rt,
+        lx0,
+        lx1,
+        ly0,
+        ly1,
+        rx0,
+        rx1,
+        ry0,
+        ry1,
+    ] = s.first_chunk::<16>()?;
+    let pkt = u32::from_le_bytes([p0, p1, p2, p3]);
+    let btns = u16::from_le_bytes([b0, b1]);
+    let (lx, ly, rx, ry) = (
+        i16::from_le_bytes([lx0, lx1]),
+        i16::from_le_bytes([ly0, ly1]),
+        i16::from_le_bytes([rx0, rx1]),
+        i16::from_le_bytes([ry0, ry1]),
+    );
     let active = btns != 0
         || lt > 16
         || rt > 16
@@ -393,14 +416,20 @@ pub(super) fn leave_block_all(
 }
 
 fn get_state_passthrough(i: usize, pad: u32, out: *mut u8) -> u32 {
-    if (pad as usize) < 4 {
-        let port = pad as usize;
-        leave_block_all(
-            &GLOBALS.xinput.block_all_bump[port],
-            &GLOBALS.xinput.block_all_pkt_offset[port],
-        );
+    if let (Some(bump), Some(off)) = (
+        GLOBALS.xinput.block_all_bump.get(pad as usize),
+        GLOBALS.xinput.block_all_pkt_offset.get(pad as usize),
+    ) {
+        leave_block_all(bump, off);
     }
-    let Some(h) = GLOBALS.detours.xinput.states.hooks[i].get() else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .states
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     let rc = {
@@ -413,25 +442,32 @@ fn get_state_passthrough(i: usize, pad: u32, out: *mut u8) -> u32 {
         // SAFETY: Non-null `out` was just populated by a successful `XInputGetState`
         // call, so the leading 4-byte `dwPacketNumber` is initialized and writable.
         let raw_pkt = unsafe { u32::from_le_bytes(*(out as *const [u8; 4])) };
-        let pkt_off = GLOBALS.xinput.block_all_pkt_offset[port].load(Ordering::Relaxed);
+        let pkt_off = GLOBALS
+            .xinput
+            .block_all_pkt_offset
+            .get(port)
+            .map_or(0, |a| a.load(Ordering::Relaxed));
         let pkt = raw_pkt.wrapping_add(pkt_off);
         if pkt_off != 0 {
             // SAFETY: Non-null `out` is a writable 16-byte `XINPUT_STATE` buffer.
             unsafe { std::ptr::copy_nonoverlapping(pkt.to_le_bytes().as_ptr(), out, 4) };
         }
-        GLOBALS.xinput.last_pkt[port].store(pkt, Ordering::Relaxed);
+        if let Some(last) = GLOBALS.xinput.last_pkt.get(port) {
+            last.store(pkt, Ordering::Relaxed);
+        }
     }
     rc
 }
 
 fn write_block_all_rest(port: usize, out: *mut u8) {
-    if !out.is_null() {
+    if !out.is_null()
+        && let (Some(last), Some(bump)) = (
+            GLOBALS.xinput.last_pkt.get(port),
+            GLOBALS.xinput.block_all_bump.get(port),
+        )
+    {
         let mut buf = [0u8; 16];
-        let pkt = block_all_packet_number(
-            &GLOBALS.xinput.last_pkt[port],
-            &GLOBALS.xinput.block_all_bump[port],
-            None,
-        );
+        let pkt = block_all_packet_number(last, bump, None);
         buf[0..4].copy_from_slice(&pkt.to_le_bytes());
         // SAFETY: Non-null `out` points to a writable 16-byte `XINPUT_STATE` buffer.
         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
@@ -444,7 +480,14 @@ fn write_block_all_rest(port: usize, out: *mut u8) {
 
 fn get_state_block_all(i: usize, pad: u32, out: *mut u8) -> u32 {
     let port = (pad as usize).min(3);
-    let Some(h) = GLOBALS.detours.xinput.states.hooks[i].get() else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .states
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     // A split-screen copy's controllers stay the ones it has (`seat_or_nothing`), at rest.
@@ -472,16 +515,19 @@ fn get_state_block_all(i: usize, pad: u32, out: *mut u8) -> u32 {
         // SAFETY: `h` is the live detour target for `XInputGetState`/`XInputGetStateEx`.
         unsafe { h.call(real, out) }
     };
-    if rc == 0 && !out.is_null() {
+    if rc == 0
+        && !out.is_null()
+        && let (Some(last), Some(bump), Some(off)) = (
+            GLOBALS.xinput.last_pkt.get(port),
+            GLOBALS.xinput.block_all_bump.get(port),
+            GLOBALS.xinput.block_all_pkt_offset.get(port),
+        )
+    {
         // XINPUT_STATE: bumped rest packet number, then zeroed 12-byte XINPUT_GAMEPAD.
         // SAFETY: Non-null `out` was populated by a successful `XInputGetState` call.
         let real_pkt = unsafe { u32::from_le_bytes(*(out as *const [u8; 4])) };
-        let pkt_off = GLOBALS.xinput.block_all_pkt_offset[port].load(Ordering::Relaxed);
-        let pkt = block_all_packet_number(
-            &GLOBALS.xinput.last_pkt[port],
-            &GLOBALS.xinput.block_all_bump[port],
-            Some(real_pkt.wrapping_add(pkt_off)),
-        );
+        let pkt_off = off.load(Ordering::Relaxed);
+        let pkt = block_all_packet_number(last, bump, Some(real_pkt.wrapping_add(pkt_off)));
         // SAFETY: Non-null `out` points to a writable 16-byte `XINPUT_STATE` buffer.
         unsafe {
             std::ptr::copy_nonoverlapping(pkt.to_le_bytes().as_ptr(), out, 4);
@@ -498,24 +544,43 @@ fn get_state_block_all(i: usize, pad: u32, out: *mut u8) -> u32 {
 fn get_state_virtual_real(i: usize, pad: u32, k: u32, out: *mut u8, snap: &InputSnapshot) -> u32 {
     let port = (pad as usize).min(3);
     let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
-    let is_ex = GLOBALS.detours.xinput.states_is_ex[i].load(Ordering::Relaxed);
-    let pkt_off = GLOBALS.xinput.block_all_pkt_offset[port].load(Ordering::Relaxed);
+    let is_ex = GLOBALS
+        .detours
+        .xinput
+        .states_is_ex
+        .get(i)
+        .is_some_and(|f| f.load(Ordering::Relaxed));
+    let pkt_off = GLOBALS
+        .xinput
+        .block_all_pkt_offset
+        .get(port)
+        .map_or(0, |a| a.load(Ordering::Relaxed));
     if port == 0 && GLOBALS.xinput.was_standby.swap(false, Ordering::Relaxed) {
         log!(
             "input: XInput controller 0 transitioned from cloaked standby to real XInput slot {k}"
         );
     }
-    if GLOBALS.xinput.use_shm[port].load(Ordering::Acquire) {
+    if GLOBALS
+        .xinput
+        .use_shm
+        .get(port)
+        .is_some_and(|f| f.load(Ordering::Acquire))
+    {
         if !out.is_null() {
             let mut buf = [0u8; 16];
-            let off = GLOBALS.xinput.shm_pkt_offset[port]
-                .load(Ordering::Relaxed)
+            let off = GLOBALS
+                .xinput
+                .shm_pkt_offset
+                .get(port)
+                .map_or(0, |a| a.load(Ordering::Relaxed))
                 .wrapping_add(pkt_off);
             pack_xinput_state_for_slot(&vp, is_ex, off, &mut buf);
-            GLOBALS.xinput.last_pkt[port].store(
-                u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
-                Ordering::Relaxed,
-            );
+            if let Some(last) = GLOBALS.xinput.last_pkt.get(port) {
+                last.store(
+                    u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+                    Ordering::Relaxed,
+                );
+            }
             // SAFETY: Non-null `out` points to a writable 16-byte `XINPUT_STATE` buffer.
             unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
             if port == 0 {
@@ -526,7 +591,14 @@ fn get_state_virtual_real(i: usize, pad: u32, k: u32, out: *mut u8, snap: &Input
         note_xinput_active(out);
         return 0;
     }
-    let Some(h) = GLOBALS.detours.xinput.states.hooks[i].get() else {
+    let Some(h) = GLOBALS
+        .detours
+        .xinput
+        .states
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return ERROR_DEVICE_NOT_CONNECTED;
     };
     let rc = {
@@ -543,39 +615,48 @@ fn get_state_virtual_real(i: usize, pad: u32, k: u32, out: *mut u8, snap: &Input
                 // non-null and writable for the 4-byte `dwPacketNumber` prefix.
                 unsafe { std::ptr::copy_nonoverlapping(pkt.to_le_bytes().as_ptr(), out, 4) };
             }
-            GLOBALS.xinput.real_pkt[port].store(raw_pkt, Ordering::Relaxed);
-            GLOBALS.xinput.last_pkt[port].store(pkt, Ordering::Relaxed);
+            if let Some(rp) = GLOBALS.xinput.real_pkt.get(port) {
+                rp.store(raw_pkt, Ordering::Relaxed);
+            }
+            if let Some(lp) = GLOBALS.xinput.last_pkt.get(port) {
+                lp.store(pkt, Ordering::Relaxed);
+            }
             if (port != 0 || SEAT.opening.load(Ordering::Relaxed) == 0)
+                && let Some(dead) = GLOBALS.xinput.dead_since_ms.get(port)
                 && if !real_active && virtual_pad_active(&vp, is_ex) {
-                    should_latch_shm_fallback(
-                        real_active,
-                        true,
-                        since_start_ms(),
-                        &GLOBALS.xinput.dead_since_ms[port],
-                    )
+                    should_latch_shm_fallback(real_active, true, since_start_ms(), dead)
                 } else {
-                    if GLOBALS.xinput.dead_since_ms[port].load(Ordering::Relaxed) != 0 {
-                        GLOBALS.xinput.dead_since_ms[port].store(0, Ordering::Relaxed);
+                    if dead.load(Ordering::Relaxed) != 0 {
+                        dead.store(0, Ordering::Relaxed);
                     }
                     false
                 }
             {
                 let off = raw_pkt.wrapping_add(1).wrapping_sub(vp.packet_number);
-                GLOBALS.xinput.shm_pkt_offset[port].store(off, Ordering::Relaxed);
-                if (k as usize) < 4 {
-                    GLOBALS.xinput.phys_use_shm[k as usize].store(true, Ordering::Release);
+                if let Some(so) = GLOBALS.xinput.shm_pkt_offset.get(port) {
+                    so.store(off, Ordering::Relaxed);
                 }
-                if !GLOBALS.xinput.use_shm[port].swap(true, Ordering::Release) {
+                if let Some(pu) = GLOBALS.xinput.phys_use_shm.get(k as usize) {
+                    pu.store(true, Ordering::Release);
+                }
+                if GLOBALS
+                    .xinput
+                    .use_shm
+                    .get(port)
+                    .is_some_and(|u| !u.swap(true, Ordering::Release))
+                {
                     log!(
                         "input: in-process XInput slot {k} (port {port}) read at rest while the session's input block had live input; serving XInput state from the virtual pad"
                     );
                 }
                 let mut buf = [0u8; 16];
                 pack_xinput_state_for_slot(&vp, is_ex, off.wrapping_add(pkt_off), &mut buf);
-                GLOBALS.xinput.last_pkt[port].store(
-                    u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
-                    Ordering::Relaxed,
-                );
+                if let Some(lp) = GLOBALS.xinput.last_pkt.get(port) {
+                    lp.store(
+                        u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+                        Ordering::Relaxed,
+                    );
+                }
                 // SAFETY: `xinput_inspect(out)` confirmed `out` is non-null and writable
                 // for the 16-byte `XINPUT_STATE` buffer.
                 unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
@@ -627,17 +708,24 @@ fn get_state_virtual_pad(i: usize, pad: u32, out: *mut u8, snap: &InputSnapshot)
     });
     if !out.is_null() {
         let mut buf = [0u8; 16];
-        let pkt_off = GLOBALS.xinput.block_all_pkt_offset[port].load(Ordering::Relaxed);
-        pack_xinput_state_for_slot(
-            &vp,
-            GLOBALS.detours.xinput.states_is_ex[i].load(Ordering::Relaxed),
-            pkt_off,
-            &mut buf,
-        );
-        GLOBALS.xinput.last_pkt[port].store(
-            u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
-            Ordering::Relaxed,
-        );
+        let pkt_off = GLOBALS
+            .xinput
+            .block_all_pkt_offset
+            .get(port)
+            .map_or(0, |a| a.load(Ordering::Relaxed));
+        let is_ex = GLOBALS
+            .detours
+            .xinput
+            .states_is_ex
+            .get(i)
+            .is_some_and(|f| f.load(Ordering::Relaxed));
+        pack_xinput_state_for_slot(&vp, is_ex, pkt_off, &mut buf);
+        if let Some(lp) = GLOBALS.xinput.last_pkt.get(port) {
+            lp.store(
+                u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+                Ordering::Relaxed,
+            );
+        }
         // SAFETY: Non-null `out` points to a writable 16-byte `XINPUT_STATE` buffer.
         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
         if port == 0 {
@@ -670,12 +758,11 @@ fn get_state_virtual_standby(i: usize, out: *mut u8) -> u32 {
 }
 
 fn get_state_virtual(i: usize, pad: u32, out: *mut u8, snap: &InputSnapshot) -> u32 {
-    if (pad as usize) < 4 {
-        let port = pad as usize;
-        leave_block_all(
-            &GLOBALS.xinput.block_all_bump[port],
-            &GLOBALS.xinput.block_all_pkt_offset[port],
-        );
+    if let (Some(bump), Some(off)) = (
+        GLOBALS.xinput.block_all_bump.get(pad as usize),
+        GLOBALS.xinput.block_all_pkt_offset.get(pad as usize),
+    ) {
+        leave_block_all(bump, off);
     }
     GLOBALS.xinput.calls.fetch_add(1, Ordering::Relaxed);
     if pad == 0 {
@@ -691,7 +778,9 @@ fn get_state_virtual(i: usize, pad: u32, out: *mut u8, snap: &InputSnapshot) -> 
         Route::Absent => {
             prime_xinput14();
             GLOBALS.xinput.absent.fetch_add(1, Ordering::Relaxed);
-            GLOBALS.xinput.absent_by_pad[(pad as usize).min(3)].fetch_add(1, Ordering::Relaxed);
+            if let Some(cnt) = GLOBALS.xinput.absent_by_pad.get((pad as usize).min(3)) {
+                cnt.fetch_add(1, Ordering::Relaxed);
+            }
             if pad == 0 {
                 if !snap.any_pad_connected() {
                     if !STATE.log_once.no_seat.swap(true, Ordering::Relaxed) {
@@ -717,7 +806,14 @@ fn get_state_virtual(i: usize, pad: u32, out: *mut u8, snap: &InputSnapshot) -> 
 pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
     if in_xinput() {
         GLOBALS.xinput.reentrant.fetch_add(1, Ordering::Relaxed);
-        let Some(h) = GLOBALS.detours.xinput.states.hooks[i].get() else {
+        let Some(h) = GLOBALS
+            .detours
+            .xinput
+            .states
+            .hooks
+            .get(i)
+            .and_then(|s| s.get())
+        else {
             return ERROR_DEVICE_NOT_CONNECTED;
         };
         // SAFETY: `h` is the live detour target for `XInputGetState`/`XInputGetStateEx`.
@@ -745,12 +841,18 @@ pub(super) fn since_start_us() -> u64 {
 /// detour's own way to the real call: the hooked export would route it as the copy's).
 pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     let idx = slot as usize;
-    if idx < 4 && GLOBALS.xinput.phys_use_shm[idx].load(Ordering::Acquire) {
+    if GLOBALS
+        .xinput
+        .phys_use_shm
+        .get(idx)
+        .is_some_and(|f| f.load(Ordering::Acquire))
+    {
         return None;
     }
-    let now_us = if idx < 4 {
+    let cache_slot = STATE.real_cache.get(idx);
+    let now_us = if let Some(slot_mutex) = cache_slot {
         let now = since_start_us();
-        let c = super::lock_state(&STATE.real_cache[idx], "xinput::real_cache");
+        let c = super::lock_state(slot_mutex, "xinput::real_cache");
         if c.at_us != 0 && now.saturating_sub(c.at_us) < REAL_XINPUT_TTL_US {
             return c.state;
         }
@@ -770,9 +872,11 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     let _g = XInputCall::enter();
     // SAFETY: `s` is a valid writable 20-byte stack buffer, large enough for both
     // `XInputGetState` and `XInputGetStateEx`.
-    let res = (unsafe { h.call(slot, s.as_mut_ptr()) } == 0).then(|| std::array::from_fn(|i| s[i]));
-    if idx < 4 {
-        let mut c = super::lock_state(&STATE.real_cache[idx], "xinput::real_cache");
+    let res = (unsafe { h.call(slot, s.as_mut_ptr()) } == 0)
+        .then(|| s.first_chunk::<16>().copied())
+        .flatten();
+    if let Some(slot_mutex) = cache_slot {
+        let mut c = super::lock_state(slot_mutex, "xinput::real_cache");
         c.at_us = now_us;
         c.state = res;
     }
@@ -781,17 +885,34 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
 
 /// `XINPUT_STATE`'s bytes as a virtual pad on slot `slot`.
 pub(super) fn pad_of_xinput(slot: u8, s: &[u8; 16]) -> VirtualPad {
-    let i16_at = |at: usize| i16::from_le_bytes([s[at], s[at + 1]]);
+    let &[
+        p0,
+        p1,
+        p2,
+        p3,
+        b0,
+        b1,
+        lt,
+        rt,
+        lx0,
+        lx1,
+        ly0,
+        ly1,
+        rx0,
+        rx1,
+        ry0,
+        ry1,
+    ] = s;
     VirtualPad {
         connected: true,
-        buttons: u32::from(u16::from_le_bytes([s[4], s[5]])),
-        left_trigger: s[6],
-        right_trigger: s[7],
-        thumb_lx: i16_at(8),
-        thumb_ly: i16_at(10),
-        thumb_rx: i16_at(12),
-        thumb_ry: i16_at(14),
-        packet_number: u32::from_le_bytes([s[0], s[1], s[2], s[3]]),
+        buttons: u32::from(u16::from_le_bytes([b0, b1])),
+        left_trigger: lt,
+        right_trigger: rt,
+        thumb_lx: i16::from_le_bytes([lx0, lx1]),
+        thumb_ly: i16::from_le_bytes([ly0, ly1]),
+        thumb_rx: i16::from_le_bytes([rx0, rx1]),
+        thumb_ry: i16::from_le_bytes([ry0, ry1]),
+        packet_number: u32::from_le_bytes([p0, p1, p2, p3]),
         xinput_slot: Some(slot),
         non_xinput_slot: None,
         hid_key: 0,

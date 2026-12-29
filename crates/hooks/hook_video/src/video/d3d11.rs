@@ -159,7 +159,7 @@ impl<'a> StateGuard<'a> {
 
 fn uav_span<T>(uavs: &[Option<T>]) -> Option<(usize, usize)> {
     let first = uavs.iter().position(Option::is_some)?;
-    let last = first + uavs[first..].iter().rposition(Option::is_some).unwrap_or(0);
+    let last = first + uavs.get(first..)?.iter().rposition(Option::is_some).unwrap_or(0);
     Some((first, last))
 }
 
@@ -173,13 +173,19 @@ impl Drop for StateGuard<'_> {
             // each append/consume buffer's counter where the game left it.
             let n = last - first + 1;
             let counts = [u32::MAX; UAV_SLOTS_11_1];
-            self.ctx.om_set_render_targets_and_uavs(
-                &self.om.rtvs[..first.min(8)],
-                self.om.dsv.as_ref(),
-                first as u32,
-                &self.om.uavs[first..first + n],
-                &counts[..n],
-            );
+            if let (Some(rtvs), Some(uavs), Some(cnts)) = (
+                self.om.rtvs.get(..first.min(8)),
+                self.om.uavs.get(first..first + n),
+                counts.get(..n),
+            ) {
+                self.ctx.om_set_render_targets_and_uavs(
+                    rtvs,
+                    self.om.dsv.as_ref(),
+                    first as u32,
+                    uavs,
+                    cnts,
+                );
+            }
         } else {
             self.ctx
                 .om_set_render_targets(&self.om.rtvs, self.om.dsv.as_ref());
@@ -189,8 +195,9 @@ impl Drop for StateGuard<'_> {
         self.ctx
             .om_set_depth_stencil_state(self.depth.as_ref(), self.stencil_ref);
         self.ctx.rs_set_state(self.raster.as_ref());
-        self.ctx
-            .rs_set_viewports(&self.vps[..(self.nvp as usize).min(self.vps.len())]);
+        if let Some(vps) = self.vps.get(..(self.nvp as usize).min(self.vps.len())) {
+            self.ctx.rs_set_viewports(vps);
+        }
         self.ctx.ia_set_input_layout_opt(self.layout.as_ref());
         self.ctx.ia_set_primitive_topology(self.topology);
         self.ctx.vs_set_shader_opt(self.vs.as_ref());
@@ -501,7 +508,7 @@ fn shader_code(which: Shader) -> Option<&'static [u8]> {
         Shader::PsScRgb => (3, c"ps_scrgb", c"ps_4_0"),
         Shader::PsPq => (4, c"ps_pq", c"ps_4_0"),
     };
-    CODE[i]
+    CODE.get(i)?
         .get_or_init(|| {
             compile(
                 &format!("#define SDR_WHITE {SDR_WHITE}\n{HLSL}"),

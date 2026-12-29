@@ -52,7 +52,7 @@ pub(super) fn is_dialog(h: HWND) -> bool {
         )
     }
     .max(0) as usize;
-    class[..n.min(class.len())] == DIALOG_CLASS
+    class.get(..n).unwrap_or(&class) == DIALOG_CLASS
 }
 
 pub(super) fn find_own_window() -> usize {

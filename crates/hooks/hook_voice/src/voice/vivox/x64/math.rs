@@ -163,11 +163,18 @@ pub(super) fn position_msg(p: [f64; 3]) -> Vec<u8> {
 
 pub(super) fn parse_position(b: &[u8]) -> Option<[f64; 3]> {
     let b = b.strip_prefix(&[POSITION])?;
+    let chunks = b.as_chunks::<8>().0;
+    let [x, y, z] = *chunks else {
+        return None;
+    };
     if b.len() != 24 {
         return None;
     }
-    let v = |i: usize| f64::from_le_bytes(std::array::from_fn(|j| b[i * 8 + j]));
-    let p = [v(0), v(1), v(2)];
+    let p = [
+        f64::from_le_bytes(x),
+        f64::from_le_bytes(y),
+        f64::from_le_bytes(z),
+    ];
     p.iter().all(|x| x.is_finite()).then_some(p)
 }
 

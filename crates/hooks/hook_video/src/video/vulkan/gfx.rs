@@ -602,7 +602,11 @@ impl Gfx {
             return false;
         };
         let stage_replace = self.staged.is_none_or(|(seq, _)| seq != f.seq)
-            && self.staging[slot].is_some_and(|s| s.3 < need);
+            && self
+                .staging
+                .get(slot)
+                .and_then(|s| *s)
+                .is_some_and(|s| s.3 < need);
         let tex_replace = self.tex.is_none_or(|t| (t.2, t.3) != (f.w, f.h));
         let quad_replace = self.quad.is_none_or(|q| q.3 != (f.w, f.h));
         let view_replace = self
@@ -755,7 +759,7 @@ impl Gfx {
         }
         let combined = ImageDesc {
             sampler: self.sampler,
-            view: t.4[which],
+            view: t.4.get(which).copied().unwrap_or(0),
             layout: SHADER_READ,
         };
         let texture = ImageDesc {
@@ -822,7 +826,7 @@ impl Gfx {
         };
         if let Some((seq, slot)) = self.staged
             && self.uploaded != Some(seq)
-            && let Some(staging) = self.staging[slot]
+            && let Some(staging) = self.staging.get(slot).and_then(|s| *s)
         {
             let (old, src_stage, src_access) = if t.5 {
                 (SHADER_READ, 0x80, 0x20)
@@ -894,17 +898,18 @@ impl Gfx {
         if self.staged.is_some_and(|(seq, _)| seq == f.seq) {
             return true;
         }
-        if self.staging[slot].is_none_or(|s| s.3 < need) {
+        let Some(slot_entry) = self.staging.get_mut(slot) else {
+            return false;
+        };
+        if slot_entry.is_none_or(|s| s.3 < need) {
             // Only drain all fences when replacing an existing buffer in this slot.
-            if self.staging[slot].is_some() {
+            if slot_entry.is_some() {
                 wait();
             }
             let Some((buf, mem, ptr)) = host_buffer(fx, dev, self.phys, need, 0x1) else {
                 return false;
             }; // TRANSFER_SRC
-            if let Some((old_buf, old_mem, _, _)) =
-                self.staging[slot].replace((buf, mem, ptr, need))
-            {
+            if let Some((old_buf, old_mem, _, _)) = slot_entry.replace((buf, mem, ptr, need)) {
                 // SAFETY: `wait()` drained all in-flight command buffers using `old_buf`/`old_mem`.
                 unsafe {
                     (fx.destroy_buffer)(dev, old_buf, 0);
@@ -916,7 +921,7 @@ impl Gfx {
             }
         }
         if !f.writing()
-            && let Some(buf) = self.staging[slot]
+            && let Some(buf) = *slot_entry
         {
             // SAFETY: `buf.2` maps at least `need == row * f.h` bytes and the caller waited on this slot's fence.
             if unsafe { f.copy_to(buf.2, row) } {

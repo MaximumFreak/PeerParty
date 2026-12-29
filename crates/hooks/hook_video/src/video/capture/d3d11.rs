@@ -127,13 +127,16 @@ impl D3d11Readback {
         } else {
             [0, 1]
         };
-        let busy = order.map(|i| self.staging[i].1 != 0);
+        let busy = order.map(|i| self.staging.get(i).is_some_and(|s| s.1 != 0));
         for i in order
             .into_iter()
             .zip(busy)
             .filter_map(|(i, b)| b.then_some(i))
         {
-            let m = match self.ctx.map(&self.staging[i].0, 0, 1, 0x10_0000) {
+            let Some(slot) = self.staging.get_mut(i) else {
+                break;
+            };
+            let m = match self.ctx.map(&slot.0, 0, 1, 0x10_0000) {
                 Ok(m) => m,
                 Err(hr) => {
                     if is_device_removed_hr(hr) {
@@ -147,16 +150,16 @@ impl D3d11Readback {
             };
             // SAFETY: `m.data` is valid for `height * m.row_pitch` bytes while the staging texture is mapped.
             unsafe { self.frames.deliver(self.kind, m.data, m.row_pitch as usize) };
-            self.ctx.unmap(&self.staging[i].0, 0);
-            self.staging[i].1 = 0;
+            self.ctx.unmap(&slot.0, 0);
+            slot.1 = 0;
         }
-        let Some(i) = (0..2).find(|&i| self.staging[i].1 == 0) else {
+        let Some(slot) = self.staging.iter_mut().find(|s| s.1 == 0) else {
             return true;
         };
         if !self.frames.wants(self.kind) {
             return true;
         }
-        let dst = &self.staging[i].0;
+        let dst = &slot.0;
         if let Some(resolve) = self.resolve.as_ref() {
             let format = if typeless(self.src.2) == self.src.2 {
                 typed(self.src.2)
@@ -170,7 +173,7 @@ impl D3d11Readback {
             self.ctx.copy_resource(dst, backbuffer);
         }
         self.next += 1;
-        self.staging[i].1 = self.next;
+        slot.1 = self.next;
         true
     }
 }
@@ -272,7 +275,9 @@ impl D3d11Capture {
         let Some(slot) = pick_ready(r.generation, released, content) else {
             return;
         };
-        let dst = &r.textures[slot];
+        let Some(dst) = r.textures.get(slot) else {
+            return;
+        };
         if src.sample_count > 1 {
             let resolve = if src.format == fmt {
                 typed(fmt)

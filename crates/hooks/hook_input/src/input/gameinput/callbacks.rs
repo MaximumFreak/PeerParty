@@ -218,8 +218,8 @@ pub(super) fn replay_device_callbacks(own_id: usize) {
             let mut ann = r.announced.lock();
             let mut out = Vec::new();
             let mut k = 0;
-            while k < ann.len() {
-                if ann[k].0 != own_id && !is_own_device(ann[k].0) {
+            while let Some(&(id, _, _)) = ann.get(k) {
+                if id != own_id && !is_own_device(id) {
                     out.push(ann.swap_remove(k));
                 } else {
                     k += 1;
@@ -521,7 +521,7 @@ fn register_v0(
     callback: usize,
     token: *mut u64,
 ) -> i32 {
-    let Some(h) = DETOURS.register_v0.hooks[i].get() else {
+    let Some(h) = DETOURS.register_v0.hooks.get(i).and_then(|s| s.get()) else {
         return NOT_FOUND;
     };
     register_reading(
@@ -561,7 +561,7 @@ fn register(
     callback: usize,
     token: *mut u64,
 ) -> i32 {
-    let Some(h) = DETOURS.register.hooks[i].get() else {
+    let Some(h) = DETOURS.register.hooks.get(i).and_then(|s| s.get()) else {
         return NOT_FOUND;
     };
     register_reading(
@@ -703,7 +703,7 @@ fn register_device(
     callback: usize,
     token: *mut u64,
 ) -> i32 {
-    let Some(h) = DETOURS.register_device.hooks[i].get() else {
+    let Some(h) = DETOURS.register_device.hooks.get(i).and_then(|s| s.get()) else {
         return NOT_FOUND;
     };
     register_device_common(
@@ -759,7 +759,12 @@ fn register_device_v4(
     callback: usize,
     token: *mut u64,
 ) -> i32 {
-    let Some(h) = DETOURS.register_device_v4.hooks[i].get() else {
+    let Some(h) = DETOURS
+        .register_device_v4
+        .hooks
+        .get(i)
+        .and_then(|s| s.get())
+    else {
         return NOT_FOUND;
     };
     register_device_common(
@@ -806,7 +811,7 @@ fn stop_device_relay(token: u64) {
 
 fn stop_callback(i: usize, this: usize, token: u64) {
     stop_device_relay(token);
-    if let Some(h) = DETOURS.stop_callback.hooks[i].get() {
+    if let Some(h) = DETOURS.stop_callback.hooks.get(i).and_then(|s| s.get()) {
         // SAFETY: Forwards `StopCallback` to the real method.
         unsafe { h.call(this, token) };
     }
@@ -824,7 +829,7 @@ pub(super) fn unregister_v0_detours() -> [UnregisterV0; 2] {
 }
 
 fn unregister_v0(i: usize, this: usize, token: u64, timeout: u64) -> bool {
-    let Some(h) = DETOURS.unregister_v0.hooks[i].get() else {
+    let Some(h) = DETOURS.unregister_v0.hooks.get(i).and_then(|s| s.get()) else {
         return false;
     };
     // SAFETY: Forwards `UnregisterCallback` (v0) to the real method.
@@ -836,7 +841,7 @@ pub(super) fn unregister_detours() -> [Unregister; 8] {
 }
 
 fn unregister(i: usize, this: usize, token: u64) -> bool {
-    let Some(h) = DETOURS.unregister.hooks[i].get() else {
+    let Some(h) = DETOURS.unregister.hooks.get(i).and_then(|s| s.get()) else {
         return false;
     };
     // SAFETY: Forwards `UnregisterCallback` to the real method.

@@ -86,8 +86,10 @@ impl GameInputReached {
     }
 
     pub(super) fn note(&self, index: usize, reading: usize, newer_only: bool) {
-        if !(newer_only && self.last_handed[index].swap(reading, Ordering::Relaxed) == reading) {
-            self.counts[index].fetch_add(1, Ordering::Relaxed);
+        if let (Some(last), Some(count)) = (self.last_handed.get(index), self.counts.get(index))
+            && !(newer_only && last.swap(reading, Ordering::Relaxed) == reading)
+        {
+            count.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -95,7 +97,7 @@ impl GameInputReached {
         self.last_handed
             .iter()
             .for_each(|l| l.store(0, Ordering::Relaxed));
-        [0, 1, 2].map(|i| self.counts[i].swap(0, Ordering::Relaxed))
+        self.counts.each_ref().map(|c| c.swap(0, Ordering::Relaxed))
     }
 }
 

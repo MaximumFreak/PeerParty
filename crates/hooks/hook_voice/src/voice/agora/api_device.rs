@@ -20,14 +20,10 @@ fn parse_vec3(val: &Json) -> Option<[f32; 3]> {
     let Json::Arr(items) = val else {
         return None;
     };
-    if items.len() < 3 {
+    let [x, y, z, ..] = items.as_slice() else {
         return None;
-    }
-    Some([
-        items[0].as_f64()? as f32,
-        items[1].as_f64()? as f32,
-        items[2].as_f64()? as f32,
-    ])
+    };
+    Some([x.as_f64()? as f32, y.as_f64()? as f32, z.as_f64()? as f32])
 }
 
 pub(super) fn target_channel_id(st: &AgoraState, doc: &Json) -> Option<String> {

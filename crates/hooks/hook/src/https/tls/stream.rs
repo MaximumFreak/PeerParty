@@ -61,7 +61,7 @@ pub(in crate::https) fn read_more(sock: &mut TcpStream, into: &mut Vec<u8>) -> i
         match sock.read(&mut chunk) {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(n) => {
-                into.extend_from_slice(&chunk[..n]);
+                into.extend_from_slice(chunk.get(..n).unwrap_or(&chunk));
                 return Ok(());
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -118,16 +118,19 @@ impl TlsStream {
 
 /// Extracts the lowercase ASCII SNI hostname from a TLS ClientHello record, if present.
 pub(super) fn parse_client_hello_sni(buf: &[u8]) -> Option<String> {
-    if buf.len() < 9 || buf[0] != 0x16 || buf[1] != 0x03 {
+    let &[0x16, 0x03, _, rl0, rl1, ..] = buf else {
+        return None;
+    };
+    if buf.len() < 9 {
         return None;
     }
-    let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+    let rec_len = u16::from_be_bytes([rl0, rl1]) as usize;
     let rec_end = 5usize.checked_add(rec_len)?;
     let rec = buf.get(5..rec_end)?;
-    if rec.len() < 4 || rec[0] != 0x01 {
+    let &[0x01, hl0, hl1, hl2, ..] = rec else {
         return None;
-    }
-    let hs_len = ((rec[1] as usize) << 16) | ((rec[2] as usize) << 8) | (rec[3] as usize);
+    };
+    let hs_len = ((hl0 as usize) << 16) | ((hl1 as usize) << 8) | (hl2 as usize);
     let body = rec.get(4..4usize.checked_add(hs_len)?)?;
 
     // Skip client_version (2) + random (32).
@@ -151,22 +154,21 @@ pub(super) fn parse_client_hello_sni(buf: &[u8]) -> Option<String> {
     let exts = body.get(pos..ext_end)?;
 
     let mut epos = 0usize;
-    while epos + 4 <= exts.len() {
-        let etype = u16::from_be_bytes([exts[epos], exts[epos + 1]]);
-        let elen = u16::from_be_bytes([exts[epos + 2], exts[epos + 3]]) as usize;
+    while let Some(&[et0, et1, el0, el1]) = exts.get(epos..epos + 4) {
+        let etype = u16::from_be_bytes([et0, et1]);
+        let elen = u16::from_be_bytes([el0, el1]) as usize;
         epos += 4;
         let data = exts.get(epos..epos.checked_add(elen)?)?;
         epos += elen;
         if etype == 0x0000 {
-            if data.len() < 2 {
+            let &[ll0, ll1, ..] = data else {
                 return None;
-            }
-            let list_len = u16::from_be_bytes([data[0], data[1]]) as usize;
+            };
+            let list_len = u16::from_be_bytes([ll0, ll1]) as usize;
             let list = data.get(2..2usize.checked_add(list_len)?)?;
             let mut lpos = 0usize;
-            while lpos + 3 <= list.len() {
-                let name_type = list[lpos];
-                let name_len = u16::from_be_bytes([list[lpos + 1], list[lpos + 2]]) as usize;
+            while let Some(&[name_type, nl0, nl1]) = list.get(lpos..lpos + 3) {
+                let name_len = u16::from_be_bytes([nl0, nl1]) as usize;
                 lpos += 3;
                 let name_bytes = list.get(lpos..lpos.checked_add(name_len)?)?;
                 lpos += name_len;
@@ -196,8 +198,8 @@ fn handshake(
         while incoming.len() < 5 {
             read_more(sock, incoming)?;
         }
-        if incoming[0] == 0x16 {
-            let rec_len = u16::from_be_bytes([incoming[3], incoming[4]]) as usize;
+        if let &[0x16, _, _, rl0, rl1, ..] = incoming.as_slice() {
+            let rec_len = u16::from_be_bytes([rl0, rl1]) as usize;
             let need = 5usize.saturating_add(rec_len);
             if need > MAX_HANDSHAKE {
                 return Err(io::Error::other("handshake too long"));
@@ -318,8 +320,10 @@ impl TlsStream {
 
     /// Flushes any queued encrypted bytes to the underlying socket.
     pub fn flush_outgoing(&mut self) -> io::Result<()> {
-        while self.outgoing_pos < self.outgoing.len() {
-            match self.sock.write(&self.outgoing[self.outgoing_pos..]) {
+        while let Some(rem) = self.outgoing.get(self.outgoing_pos..)
+            && !rem.is_empty()
+        {
+            match self.sock.write(rem) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => self.outgoing_pos += n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -488,7 +492,9 @@ impl Read for TlsStream {
             return Ok(0);
         }
         let n = out.len().min(self.plain.len());
-        out[..n].copy_from_slice(&self.plain[..n]);
+        if let (Some(dst), Some(src)) = (out.get_mut(..n), self.plain.get(..n)) {
+            dst.copy_from_slice(src);
+        }
         self.plain.drain(..n);
         Ok(n)
     }
@@ -505,9 +511,11 @@ impl Write for TlsStream {
         let max = (self.sizes.cbMaximumMessage as usize).max(1);
         let header = self.sizes.cbHeader as usize;
         let trailer = self.sizes.cbTrailer as usize;
-        let chunk = &data[..data.len().min(max)];
+        let chunk = data.get(..data.len().min(max)).unwrap_or(data);
         self.outgoing.resize(header + chunk.len() + trailer, 0);
-        self.outgoing[header..header + chunk.len()].copy_from_slice(chunk);
+        if let Some(dst) = self.outgoing.get_mut(header..header + chunk.len()) {
+            dst.copy_from_slice(chunk);
+        }
         let base = self.outgoing.as_mut_ptr();
         let mut bufs = [
             buf(SECBUFFER_STREAM_HEADER, base, header),

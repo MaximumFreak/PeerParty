@@ -613,7 +613,7 @@ impl Renderer {
         if self.buffers.len() <= i {
             self.buffers.resize_with(i + 1, || None);
         }
-        self.buffers[i] = Some(WrappedBuffer { rtv, tex });
+        *self.buffers.get_mut(i)? = Some(WrappedBuffer { rtv, tex });
         Some(i)
     }
 
@@ -626,7 +626,7 @@ impl Renderer {
     }
 
     fn draw_wrapped(&mut self, idx: usize, w: u32, h: u32, f: &Frame, hdr10: bool) -> bool {
-        let Some(buf) = self.buffers[idx].as_ref() else {
+        let Some(buf) = self.buffers.get(idx).and_then(Option::as_ref) else {
             return false;
         };
         let Some(rtv) = buf.rtv.as_ref() else {

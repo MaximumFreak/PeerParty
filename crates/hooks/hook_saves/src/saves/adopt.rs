@@ -205,9 +205,10 @@ fn other_slot_gfwl_xuids() -> Vec<u64> {
 
 /// How a GFWL XUID shows up in a path: 16-digit padded hex, unpadded hex, or decimal.
 fn xuid_names(own: u64, from: u64) -> Vec<(String, String)> {
-    let mut v = vec![(format!("{own:016x}"), format!("{from:016x}"))];
+    let p = (format!("{own:016x}"), format!("{from:016x}"));
+    let mut v = vec![p.clone()];
     let (a, b) = (format!("{own:x}"), format!("{from:x}"));
-    if a != v[0].0 || b != v[0].1 {
+    if a != p.0 || b != p.1 {
         v.push((a, b));
     }
     v.push((own.to_string(), from.to_string()));

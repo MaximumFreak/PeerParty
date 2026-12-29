@@ -273,10 +273,7 @@ pub(super) fn rename_target(info: *const u8, size: u32) -> Option<(usize, usize,
         .unwrap_or(&name)
         .to_string();
     let bytes = plain.as_bytes();
-    let full = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/');
+    let full = matches!(bytes, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
     full.then_some((name_at, len, plain))
 }
 
@@ -315,9 +312,13 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `rename_target` verified `info` is readable for at least `name_at` bytes, and `buf` is freshly allocated and disjoint.
                 unsafe { std::ptr::copy_nonoverlapping(info, buf.as_mut_ptr(), name_at) };
                 let len_at = name_at - 4;
-                buf[len_at..name_at].copy_from_slice(&((w.len() * 2) as u32).to_le_bytes());
+                if let Some(dst) = buf.get_mut(len_at..name_at) {
+                    dst.copy_from_slice(&((w.len() * 2) as u32).to_le_bytes());
+                }
                 for (i, c) in w.iter().enumerate() {
-                    buf[name_at + i * 2..name_at + i * 2 + 2].copy_from_slice(&c.to_le_bytes());
+                    if let Some(dst) = buf.get_mut(name_at + i * 2..name_at + i * 2 + 2) {
+                        dst.copy_from_slice(&c.to_le_bytes());
+                    }
                 }
                 crate::log_throttled!(8, |_| log!("saves: a handle's rename onto {target} goes to {new}"));
                 // SAFETY: `buf` holds a valid header copied from `info` followed by the routed UTF-16 path of length `buf.len()`.

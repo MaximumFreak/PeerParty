@@ -447,10 +447,13 @@ impl CpuFrames {
                     return false;
                 };
                 let Some(slot) = r.pick() else { return false };
+                let Some(tex) = r.textures.get(slot) else {
+                    return false;
+                };
                 // SAFETY: `bits` is valid for `kind.height` rows of `pitch_u32` bytes per caller contract.
                 unsafe {
                     r.ctx
-                        .update_subresource(&r.textures[slot], 0, bits.cast(), pitch_u32, 0);
+                        .update_subresource(tex, 0, bits.cast(), pitch_u32, 0);
                 }
                 r.finish(slot);
                 true
@@ -515,15 +518,13 @@ impl CpuFrames {
                         );
                     }
                 }
-                // SAFETY: `scratch` holds `h` rows of `row` bytes matching `r.textures[slot]`.
+                let Some(tex) = r.textures.get(slot) else {
+                    return false;
+                };
+                // SAFETY: `scratch` holds `h` rows of `row` bytes matching `tex`.
                 unsafe {
-                    r.ctx.update_subresource(
-                        &r.textures[slot],
-                        0,
-                        scratch.as_ptr().cast(),
-                        row as u32,
-                        0,
-                    );
+                    r.ctx
+                        .update_subresource(tex, 0, scratch.as_ptr().cast(), row as u32, 0);
                 }
                 r.finish(slot);
                 true
@@ -537,9 +538,20 @@ const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
 fn format_token_hex(bytes: &[u8]) -> [u8; 8] {
     let mut out = [0u8; 8];
-    for (i, &b) in bytes.iter().take(4).enumerate() {
-        out[i * 2] = HEX_LOWER[usize::from(b >> 4)];
-        out[i * 2 + 1] = HEX_LOWER[usize::from(b & 0x0F)];
+    for ([hi, lo], &b) in out
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(bytes.iter().take(4))
+    {
+        *hi = HEX_LOWER
+            .get(usize::from(b >> 4))
+            .copied()
+            .unwrap_or(b'0');
+        *lo = HEX_LOWER
+            .get(usize::from(b & 0x0F))
+            .copied()
+            .unwrap_or(b'0');
     }
     out
 }

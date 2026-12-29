@@ -379,7 +379,10 @@ fn handle_room_data(
             };
             let cb = room.callback;
             if let Some(rp) = room.peers.get_mut(&peer) {
-                let payload = bytes[1..bytes.len().min(1 + MAX_USER_DATA)].to_vec();
+                let payload = bytes
+                    .get(1..bytes.len().min(1 + MAX_USER_DATA))
+                    .unwrap_or(&[])
+                    .to_vec();
                 if let Some(cb) = cb {
                     rp.user_data = payload.clone();
                     pending.push((
@@ -399,7 +402,10 @@ fn handle_room_data(
             let Some(room) = s.rooms.get_mut(&handle) else {
                 return;
             };
-            let payload = bytes[1..bytes.len().min(1 + MAX_USER_DATA)].to_vec();
+            let payload = bytes
+                .get(1..bytes.len().min(1 + MAX_USER_DATA))
+                .unwrap_or(&[])
+                .to_vec();
             if let Some(cb) = room.callback {
                 room.room_user_data = payload.clone();
                 pending.push((
@@ -425,7 +431,7 @@ fn handle_room_data(
             let Some(room) = s.rooms.get_mut(&handle) else {
                 return;
             };
-            let payload = &bytes[1..bytes.len().min(1 + MAX_MSG_LEN)];
+            let payload = bytes.get(1..bytes.len().min(1 + MAX_MSG_LEN)).unwrap_or(&[]);
             room.stats.udp_rx_datagrams = room.stats.udp_rx_datagrams.saturating_add(1);
             room.stats.udp_rx_bytes = room.stats.udp_rx_bytes.saturating_add(payload.len() as u64);
             if let Some(cb) = room.callback {

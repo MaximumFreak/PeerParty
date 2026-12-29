@@ -74,9 +74,9 @@ pub(super) fn device_of(h: usize) -> Option<device::Hid> {
     {
         let mut known = lock_state(&STATE.known, "input.hid.known");
         if let Some(i) = known.iter().position(|(k, _)| *k == h) {
-            let hid = known[i].1;
+            let hid = known.get(i).and_then(|&(_, d)| d);
             // Most recently used last: the one dropped when full is the longest unread.
-            let last = known.len() - 1;
+            let last = known.len().saturating_sub(1);
             if i != last
                 && let Some(e) = known.remove(i)
             {

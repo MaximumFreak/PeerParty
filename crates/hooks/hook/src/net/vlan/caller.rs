@@ -47,7 +47,7 @@ fn is_system_net_module(addr: usize) -> bool {
     let mut buf = [0u16; 260];
     // SAFETY: `m` is a valid module handle (non-null, unchanged refcount while executing) and `buf` is 260 `u16`s.
     let len = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let name = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
+    let name = String::from_utf16_lossy(buf.get(..len).unwrap_or(&buf)).to_ascii_lowercase();
     let file = name.rsplit('\\').next().unwrap_or(&name);
     let is_net = matches!(
         file,
@@ -98,7 +98,7 @@ pub(crate) fn caller_is_peerparty() -> bool {
         )
     } as usize;
     let start = 1.min(n);
-    for &f in &frames[start..n] {
+    for &f in frames.get(start..n).unwrap_or(&[]) {
         let a = f as usize;
         if a == 0 {
             return false;
@@ -148,7 +148,7 @@ pub(super) fn real_hostname() -> String {
         )
     };
     if ok != 0 && len > 0 {
-        String::from_utf16_lossy(&buf[..len as usize])
+        String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&buf))
     } else {
         String::new()
     }

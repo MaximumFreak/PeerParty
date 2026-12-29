@@ -366,9 +366,9 @@ pub(super) fn record_cursor_shape(cursor: isize) {
         let evicted = if held != 0 && held != cursor {
             let slot = own.held_next % own.held_copies.len();
             own.held_next = own.held_next.wrapping_add(1);
-            let old = own.held_copies[slot];
-            own.held_copies[slot] = held;
-            old
+            own.held_copies
+                .get_mut(slot)
+                .map_or(0, |entry| std::mem::replace(entry, held))
         } else {
             0
         };

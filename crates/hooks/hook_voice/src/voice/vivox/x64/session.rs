@@ -161,9 +161,11 @@ impl State {
             req::CONNECTOR_CREATE => {
                 // SAFETY: `req` is a valid Vivox `connector_create` request struct.
                 let handle = unsafe { rd_str(req, CONNECTOR_CREATE_HANDLE) };
-                outs[0]
-                    .str(CONNECTOR_RESP_HANDLE, &handle)
-                    .str(CONNECTOR_RESP_VERSION, "peerparty");
+                if let Some(first) = outs.first_mut() {
+                    first
+                        .str(CONNECTOR_RESP_HANDLE, &handle)
+                        .str(CONNECTOR_RESP_VERSION, "peerparty");
+                }
             }
             req::CONNECTOR_INITIATE_SHUTDOWN => {}
             req::ACCOUNT_ANONYMOUS_LOGIN => self.handle_login(req, &mut outs),
@@ -171,7 +173,9 @@ impl State {
             req::SESSIONGROUP_ADD_SESSION => match self.join(req, &mut ops) {
                 Ok(evts) => outs.extend(evts),
                 Err(code) => {
-                    outs[0].i32(RESP_RETURN_CODE, 1).i32(RESP_STATUS_CODE, code);
+                    if let Some(first) = outs.first_mut() {
+                        first.i32(RESP_RETURN_CODE, 1).i32(RESP_STATUS_CODE, code);
+                    }
                 }
             },
             req::SESSIONGROUP_REMOVE_SESSION => {
@@ -179,8 +183,8 @@ impl State {
                 let h = unsafe { rd_str(req, REMOVE_SESSION) };
                 if self.sessions.contains_key(&h) {
                     outs.extend(self.leave(&h, &mut ops));
-                } else {
-                    outs[0]
+                } else if let Some(first) = outs.first_mut() {
+                    first
                         .i32(RESP_RETURN_CODE, 1)
                         .i32(RESP_STATUS_CODE, E_NO_EXIST);
                 }
@@ -241,12 +245,20 @@ impl State {
                 let (snap, chosen) =
                     dev.unwrap_or_else(|| (voice::snapshot(), voice::chosen(output)));
                 self.devices_seen = snap.version;
-                fill_devices(&mut outs[0], snap.side(output), &chosen);
+                if let Some(first) = outs.first_mut() {
+                    fill_devices(first, snap.side(output), &chosen);
+                }
             }
             req::AUX_SET_CAPTURE_DEVICE | req::AUX_SET_RENDER_DEVICE => {
-                self.handle_set_device(req, kind == req::AUX_SET_RENDER_DEVICE, dev, &mut outs[0]);
+                if let Some(first) = outs.first_mut() {
+                    self.handle_set_device(req, kind == req::AUX_SET_RENDER_DEVICE, dev, first);
+                }
             }
-            req::ACCOUNT_CONTROL_COMMUNICATIONS => self.handle_control_comms(req, &mut outs[0]),
+            req::ACCOUNT_CONTROL_COMMUNICATIONS => {
+                if let Some(first) = outs.first_mut() {
+                    self.handle_control_comms(req, first);
+                }
+            }
             _ => {
                 crate::log::gap(
                     "vivox",
@@ -272,9 +284,11 @@ impl State {
         const MAX_ACCOUNTS: usize = 32;
         if self.accounts.len() >= MAX_ACCOUNTS && !self.accounts.contains_key(&handle) {
             log!("vivox: account cap ({MAX_ACCOUNTS}) reached; ignoring login for {name}");
-            outs[0]
-                .i32(RESP_RETURN_CODE, 1)
-                .i32(RESP_STATUS_CODE, E_INVALID_ARGUMENT);
+            if let Some(first) = outs.first_mut() {
+                first
+                    .i32(RESP_RETURN_CODE, 1)
+                    .i32(RESP_STATUS_CODE, E_INVALID_ARGUMENT);
+            }
             return;
         }
         log!("vivox: logged in as {name} ({display})");
@@ -718,17 +732,18 @@ pub(super) fn fill_devices(o: &mut Out, side: &voice::Side, chosen: &voice::Choi
     }
     o.owned.push(list);
     // A device's own entry, or the default entry `fallback`.
+    let dev_at = |i: usize| devs.get(i).copied().unwrap_or(0);
     let find = |id: Option<&str>, fallback: usize| {
         id.and_then(|id| {
             entries
                 .iter()
                 .position(|e| e.2 == DEVICE_SPECIFIC && e.0 == id)
         })
-        .map_or(devs[fallback], |i| devs[i])
+        .map_or_else(|| dev_at(fallback), dev_at)
     };
     let current = match chosen {
-        voice::Choice::System => devs[0],
-        voice::Choice::Communications => devs[1],
+        voice::Choice::System => dev_at(0),
+        voice::Choice::Communications => dev_at(1),
         voice::Choice::Device(id) => find(Some(id), 1),
     };
     o.i32(DEVICES_COUNT, devs.len() as i32)

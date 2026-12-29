@@ -25,14 +25,14 @@ pub(super) fn connect_patched_by() -> Option<String> {
     if crate::net::ipfwd::connect_prologue().is_some_and(|ours| ours == code) {
         return None;
     }
-    let target = match code[0] {
-        0xE9 => Some(
+    let target = match code {
+        &[0xE9, d0, d1, d2, d3, ..] => Some(
             f.wrapping_add(5)
-                .wrapping_add(i32::from_le_bytes(code[1..5].try_into().ok()?) as isize as usize),
+                .wrapping_add(i32::from_le_bytes([d0, d1, d2, d3]) as isize as usize),
         ),
         #[cfg(target_arch = "x86_64")]
-        0xFF if code[1] == 0x25 => {
-            let rel = i32::from_le_bytes(code[2..6].try_into().ok()?) as isize as usize;
+        &[0xFF, 0x25, d0, d1, d2, d3, ..] => {
+            let rel = i32::from_le_bytes([d0, d1, d2, d3]) as isize as usize;
             let slot = f.wrapping_add(6).wrapping_add(rel);
             crate::sys::read::readable(slot, 8).then(|| {
                 // SAFETY: `readable(slot, 8)` confirmed 8 readable bytes at `slot`.
@@ -83,7 +83,7 @@ pub(super) fn connect_patched_by() -> Option<String> {
             // SAFETY: `by` is a valid module handle from `GetModuleHandleExW` and `buf` holds 260 `u16` elements.
             let len =
                 unsafe { GetModuleFileNameW(by as _, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-            let path = String::from_utf16_lossy(&buf[..len]);
+            let path = String::from_utf16_lossy(buf.get(..len).unwrap_or(&buf));
             path.rsplit('\\').next().unwrap_or(&path).to_string()
         }
         None => "code outside any module".to_string(),

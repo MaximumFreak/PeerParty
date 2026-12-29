@@ -394,12 +394,12 @@ fn prepare_entry(
     dev: usize,
     e: usize,
     with_busy: bool,
-) -> (SubmitEntry, Option<Arc<AtomicBool>>) {
+) -> Option<(SubmitEntry, Option<Arc<AtomicBool>>)> {
+    let en = c.entries.get(e)?;
     let busy = with_busy.then(|| {
-        c.entries[e].busy.store(true, Ordering::Release);
-        c.entries[e].busy.clone()
+        en.busy.store(true, Ordering::Release);
+        en.busy.clone()
     });
-    let en = &c.entries[e];
     let id = SubmitEntry {
         dev,
         e,
@@ -407,7 +407,7 @@ fn prepare_entry(
         fence: en.fence,
         sem: en.sem,
     };
-    (id, busy)
+    Some((id, busy))
 }
 
 fn capture_locked(
@@ -513,15 +513,21 @@ fn capture_locked_with(
     let slot = if content_sem.is_some() {
         ring.pick()?
     } else {
-        ring.pick_except(|s| c.in_flight[s].load(Ordering::Acquire) == generation)?
+        ring.pick_except(|s| {
+            c.in_flight
+                .get(s)
+                .is_some_and(|a| a.load(Ordering::Acquire) == generation)
+        })?
     };
     let e =
         peerparty_vk_proto::vk_swapchain::pick_round_robin_slot(c.entries.len(), c.next, |i| {
-            !c.entries[i].gpu_pending && !c.entries[i].busy.load(Ordering::Acquire)
+            c.entries
+                .get(i)
+                .is_some_and(|en| !en.gpu_pending && !en.busy.load(Ordering::Acquire))
         })?;
     c.next = (e + 1) % c.entries.len();
-    let (cmd, fence) = (c.entries[e].cmd, c.entries[e].fence);
-    let dst = c.images[slot].0;
+    let (cmd, fence) = c.entries.get(e).map(|en| (en.cmd, en.fence))?;
+    let dst = c.images.get(slot)?.0;
     let more = c.more.as_ref()?;
     let (before, after) =
         peerparty_vk_proto::vk_swapchain::CaptureCopyBarriers::new(image, dst, family, true, false)
@@ -546,10 +552,12 @@ fn capture_locked_with(
     let submit_fn = fx.submit;
     // Reserve the entry before releasing `STATE.world`; non-timeline uses `busy` so
     // `reclaim_gpu` cannot reuse `cmd`/`fence` before the worker job is queued.
-    let (entry, busy) = prepare_entry(c, dev, e, content_sem.is_none());
+    let (entry, busy) = prepare_entry(c, dev, e, content_sem.is_none())?;
     let outcome = if let Some(content_sem) = content_sem {
         let ready = c.ring.as_mut()?.next_content_value();
-        c.entries[e].gpu_pending = true;
+        if let Some(en) = c.entries.get_mut(e) {
+            en.gpu_pending = true;
+        }
         SubmitOutcome::Timeline {
             generation,
             slot,
@@ -557,7 +565,9 @@ fn capture_locked_with(
             content_sem,
         }
     } else {
-        c.in_flight[slot].store(generation, Ordering::Release);
+        if let Some(a) = c.in_flight.get(slot) {
+            a.store(generation, Ordering::Release);
+        }
         SubmitOutcome::Publish {
             generation,
             slot,
@@ -635,8 +645,9 @@ fn submit_copy(
         if let SubmitOutcome::Publish {
             slot, in_flight, ..
         } = &outcome
+            && let Some(a) = in_flight.get(*slot)
         {
-            in_flight[*slot].store(0, Ordering::Release);
+            a.store(0, Ordering::Release);
         }
         if let Some(busy) = busy {
             busy.store(false, Ordering::Release);
@@ -701,18 +712,24 @@ fn submit_copy(
         }) {
             // The command buffer was already submitted to the GPU: mark it `gpu_pending` so
             // `reclaim_gpu` / `idle` wait for its fence before resetting or destroying it.
-            c.entries[id.e].busy.store(false, Ordering::Release);
-            c.entries[id.e].gpu_pending = true;
-            if let Some((slot, _)) = in_flight_ref {
-                c.in_flight[slot].store(0, Ordering::Release);
+            if let Some(en) = c.entries.get_mut(id.e) {
+                en.busy.store(false, Ordering::Release);
+                en.gpu_pending = true;
+            }
+            if let Some((slot, _)) = in_flight_ref
+                && let Some(a) = c.in_flight.get(slot)
+            {
+                a.store(0, Ordering::Release);
             }
         }
     } else {
         if let Some(busy) = busy {
             busy.store(false, Ordering::Release);
         }
-        if let Some((slot, in_flight)) = in_flight_ref {
-            in_flight[slot].store(0, Ordering::Release);
+        if let Some((slot, in_flight)) = in_flight_ref
+            && let Some(a) = in_flight.get(slot)
+        {
+            a.store(0, Ordering::Release);
         }
     }
     Some(id.sem)
@@ -918,11 +935,15 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         let e = peerparty_vk_proto::vk_swapchain::pick_round_robin_slot(
             c.entries.len(),
             c.next,
-            |i| !c.entries[i].gpu_pending && !c.entries[i].busy.load(Ordering::Acquire),
+            |i| {
+                c.entries
+                    .get(i)
+                    .is_some_and(|en| !en.gpu_pending && !en.busy.load(Ordering::Acquire))
+            },
         )?;
         c.next = (e + 1) % c.entries.len();
-        let (cmd, fence) = (c.entries[e].cmd, c.entries[e].fence);
-        let (buffer, mem, bits, coherent) = r.buffers[e];
+        let (cmd, fence) = c.entries.get(e).map(|en| (en.cmd, en.fence))?;
+        let (buffer, mem, bits, coherent) = r.buffers.get(e).copied()?;
         let more = c.more.as_ref()?;
         let (before_bar, after_bar) =
             peerparty_vk_proto::vk_swapchain::ReadbackCopyBarriers::new(image).to_raw();
@@ -984,7 +1005,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
             },
         };
         // Reserve via `busy` so `reclaim_gpu` cannot reuse `cmd`/`fence` before worker enqueue.
-        let (entry, busy) = prepare_entry(c, dev, e, true);
+        let (entry, busy) = prepare_entry(c, dev, e, true)?;
         (entry, done, busy, fx.submit)
     };
     submit_copy(

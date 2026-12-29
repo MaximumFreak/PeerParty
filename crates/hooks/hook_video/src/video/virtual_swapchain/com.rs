@@ -463,7 +463,7 @@ crate::sys::ffi::ffi_fn! {
                         return DXGI_ERROR_INVALID_CALL;
                     }
                     ring.as_ref()
-                        .and_then(|r| r.textures[buffer as usize].as_ref())
+                        .and_then(|r| r.textures.get(buffer as usize).and_then(Option::as_ref))
                         .map(ComPtrExt::as_unknown)
                 }
                 Backend::D3d11 {
@@ -484,7 +484,7 @@ crate::sys::ffi::ffi_fn! {
                     let tex = ring.as_ref().and_then(|r| {
                         r.msaa_backbuffer
                             .as_ref()
-                            .or_else(|| r.textures[target_slot].as_ref())
+                            .or_else(|| r.textures.get(target_slot).and_then(Option::as_ref))
                     });
                     if tex.is_some() {
                         *last_returned_slot = target_slot;

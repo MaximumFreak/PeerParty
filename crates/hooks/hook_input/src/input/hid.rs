@@ -264,8 +264,9 @@ fn handle_cache_get(h: usize) -> Option<HandleKind> {
     }
     let key = h as u64;
     let base = handle_cache_bucket(h);
-    for i in 0..HANDLE_CACHE_WAYS {
-        let entry = STATE.handle_cache.slots[base + i].load(Ordering::Acquire);
+    let bucket = STATE.handle_cache.slots.get(base..base + HANDLE_CACHE_WAYS)?;
+    for slot in bucket {
+        let entry = slot.load(Ordering::Acquire);
         if entry != 0 && (entry >> 2) == key {
             return unpack_handle_kind(entry);
         }
@@ -279,28 +280,33 @@ fn handle_cache_put(h: usize, kind: HandleKind) {
     };
     let key = h as u64;
     let base = handle_cache_bucket(h);
+    let Some(bucket) = STATE.handle_cache.slots.get(base..base + HANDLE_CACHE_WAYS) else {
+        return;
+    };
     let mut empty_idx = None;
     let mut non_hid_idx = None;
     let cursor = STATE.handle_cache.victim.load(Ordering::Relaxed);
     for offset in 0..HANDLE_CACHE_WAYS {
         let i = (cursor + offset) & (HANDLE_CACHE_WAYS - 1);
-        let entry = STATE.handle_cache.slots[base + i].load(Ordering::Relaxed);
+        let Some(slot) = bucket.get(i) else { continue };
+        let entry = slot.load(Ordering::Relaxed);
         if entry == 0 {
             if empty_idx.is_none() {
-                empty_idx = Some(base + i);
+                empty_idx = Some(i);
             }
             continue;
         }
         if (entry >> 2) == key {
-            STATE.handle_cache.slots[base + i].store(packed, Ordering::Release);
+            slot.store(packed, Ordering::Release);
             return;
         }
         if non_hid_idx.is_none() && (entry & 0b11) == u64::from(HandleKind::NonHid as u8) {
-            non_hid_idx = Some(base + i);
+            non_hid_idx = Some(i);
         }
     }
     if let Some(idx) = empty_idx
-        && STATE.handle_cache.slots[idx]
+        && let Some(slot) = bucket.get(idx)
+        && slot
             .compare_exchange(0, packed, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
     {
@@ -308,17 +314,15 @@ fn handle_cache_put(h: usize, kind: HandleKind) {
     }
     // Prefer evicting a NonHid slot over an active Hid controller slot.
     let victim = non_hid_idx.map_or_else(
-        || {
-            let v =
-                STATE.handle_cache.victim.fetch_add(1, Ordering::Relaxed) & (HANDLE_CACHE_WAYS - 1);
-            base + v
-        },
+        || STATE.handle_cache.victim.fetch_add(1, Ordering::Relaxed) & (HANDLE_CACHE_WAYS - 1),
         |idx| {
             STATE.handle_cache.victim.fetch_add(1, Ordering::Relaxed);
             idx
         },
     );
-    STATE.handle_cache.slots[victim].store(packed, Ordering::Release);
+    if let Some(slot) = bucket.get(victim) {
+        slot.store(packed, Ordering::Release);
+    }
 }
 
 /// Removes `h` from `HANDLE_CACHE`, bumps `HANDLE_CACHE_EPOCH`, and returns the evicted
@@ -331,16 +335,18 @@ fn handle_cache_remove(h: usize) -> Option<HandleKind> {
     let key = h as u64;
     let base = handle_cache_bucket(h);
     let mut removed = None;
-    for i in 0..HANDLE_CACHE_WAYS {
-        let entry = STATE.handle_cache.slots[base + i].load(Ordering::Acquire);
-        if entry != 0
-            && (entry >> 2) == key
-            && STATE.handle_cache.slots[base + i]
-                .compare_exchange(entry, 0, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-            && removed.is_none()
-        {
-            removed = unpack_handle_kind(entry);
+    if let Some(bucket) = STATE.handle_cache.slots.get(base..base + HANDLE_CACHE_WAYS) {
+        for slot in bucket {
+            let entry = slot.load(Ordering::Acquire);
+            if entry != 0
+                && (entry >> 2) == key
+                && slot
+                    .compare_exchange(entry, 0, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                && removed.is_none()
+            {
+                removed = unpack_handle_kind(entry);
+            }
         }
     }
     STATE.handle_cache.epoch.fetch_add(1, Ordering::AcqRel);
@@ -369,8 +375,10 @@ fn verdict_cache_has_handle_or_writer(h: usize) -> bool {
         return false;
     }
     let base = (handle_hash(h) & (VERDICT_CACHE_BUCKETS - 1)) * VERDICT_CACHE_WAYS;
-    for i in 0..VERDICT_CACHE_WAYS {
-        let slot = &STATE.verdict_cache.slots[base + i];
+    let Some(bucket) = STATE.verdict_cache.slots.get(base..base + VERDICT_CACHE_WAYS) else {
+        return false;
+    };
+    for slot in bucket {
         let s = slot.seq.load(Ordering::Acquire);
         if (s & 1) != 0 || (s != 0 && slot.handle.load(Ordering::Relaxed) == h) {
             return true;
@@ -454,8 +462,8 @@ fn verdict_cache_get(h: usize, epoch: u32, stamp: u64) -> Option<(Read, u64)> {
         return None;
     }
     let base = (handle_hash(h) & (VERDICT_CACHE_BUCKETS - 1)) * VERDICT_CACHE_WAYS;
-    for i in 0..VERDICT_CACHE_WAYS {
-        let slot = &STATE.verdict_cache.slots[base + i];
+    let bucket = STATE.verdict_cache.slots.get(base..base + VERDICT_CACHE_WAYS)?;
+    for slot in bucket {
         if let Some((v, own_key)) = SeqLock::new(&slot.seq).try_read_once(true, |_| {
             if slot.handle.load(Ordering::Relaxed) != h
                 || slot.epoch.load(Ordering::Relaxed) != epoch
@@ -479,34 +487,36 @@ fn verdict_cache_put(h: usize, epoch: u32, hc_epoch: u32, stamp: u64, r: Read, o
         return;
     }
     let base = (handle_hash(h) & (VERDICT_CACHE_BUCKETS - 1)) * VERDICT_CACHE_WAYS;
+    let Some(bucket) = STATE.verdict_cache.slots.get(base..base + VERDICT_CACHE_WAYS) else {
+        return;
+    };
     let mut target = None;
     let mut stale_idx = None;
-    for i in 0..VERDICT_CACHE_WAYS {
-        let slot = &STATE.verdict_cache.slots[base + i];
+    for (i, slot) in bucket.iter().enumerate() {
         let s = slot.seq.load(Ordering::Acquire);
         if (s & 1) != 0 {
             continue;
         }
         if s == 0 {
             if stale_idx.is_none() {
-                stale_idx = Some(base + i);
+                stale_idx = Some(i);
             }
             continue;
         }
         if slot.handle.load(Ordering::Relaxed) == h {
-            target = Some(base + i);
+            target = Some(i);
             break;
         }
         if stale_idx.is_none() && slot.epoch.load(Ordering::Relaxed) != epoch {
-            stale_idx = Some(base + i);
+            stale_idx = Some(i);
         }
     }
     let idx = target.or(stale_idx).unwrap_or_else(|| {
-        let v =
-            STATE.verdict_cache.victim.fetch_add(1, Ordering::Relaxed) & (VERDICT_CACHE_WAYS - 1);
-        base + v
+        STATE.verdict_cache.victim.fetch_add(1, Ordering::Relaxed) & (VERDICT_CACHE_WAYS - 1)
     });
-    let slot = &STATE.verdict_cache.slots[idx];
+    let Some(slot) = bucket.get(idx) else {
+        return;
+    };
     SeqLock::new(&slot.seq).try_write(|| {
         if STATE.handle_cache.epoch.load(Ordering::Acquire) != hc_epoch
             || STATE.verdict_cache.epoch.load(Ordering::Acquire) != epoch

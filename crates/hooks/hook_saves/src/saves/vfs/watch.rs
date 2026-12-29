@@ -238,9 +238,8 @@ fn same_or_under_bs(path: &str, base: &str) -> bool {
 fn same_or_under_bs_ascii_ci(path: &str, base: &str) -> bool {
     let pb = path.as_bytes();
     let bb = base.as_bytes();
-    pb.len() >= bb.len()
-        && pb[..bb.len()].eq_ignore_ascii_case(bb)
-        && (pb.len() == bb.len() || pb[bb.len()] == b'\\')
+    pb.get(..bb.len()).is_some_and(|p| p.eq_ignore_ascii_case(bb))
+        && (pb.len() == bb.len() || pb.get(bb.len()) == Some(&b'\\'))
 }
 
 fn registry_matches<'a>(path: &str, keys: impl IntoIterator<Item = &'a str>) -> bool {

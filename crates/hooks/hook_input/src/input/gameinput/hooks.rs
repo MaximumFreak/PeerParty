@@ -43,7 +43,7 @@ fn create_detours() -> [Create; 2] {
 }
 
 fn create(i: usize, out: *mut usize) -> i32 {
-    let Some(h) = DETOURS.create.hooks[i].get() else {
+    let Some(h) = DETOURS.create.hooks.get(i).and_then(|s| s.get()) else {
         return NOT_FOUND;
     };
     // SAFETY: Forwards the caller's `GameInputCreate` out-pointer to the real export.
@@ -60,7 +60,7 @@ fn initialize_detours() -> [Initialize; 2] {
 }
 
 fn initialize(i: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
-    let Some(h) = DETOURS.initialize.hooks[i].get() else {
+    let Some(h) = DETOURS.initialize.hooks.get(i).and_then(|s| s.get()) else {
         return NOT_FOUND;
     };
     // SAFETY: Forwards the caller's `GameInputInitialize` arguments to the real export.
@@ -161,7 +161,7 @@ pub(super) fn versions() -> Vec<Found> {
 /// the hook would hook the object it makes, which `versions` does itself).
 pub(super) fn call_create(addr: usize, out: &mut usize) -> i32 {
     let i = DETOURS.create.addrs.lock().iter().position(|a| *a == addr);
-    match i.and_then(|i| DETOURS.create.hooks[i].get()) {
+    match i.and_then(|i| DETOURS.create.hooks.get(i).and_then(|s| s.get())) {
         // SAFETY: Calls the real `GameInputCreate` trampoline with valid stack out-pointer.
         Some(h) => unsafe { h.call(out) },
         // SAFETY: `addr` is the `GameInputCreate` export address matching `Create`.
@@ -176,7 +176,7 @@ fn call_initialize(addr: usize, iid: &[u8; 16], out: &mut usize) -> i32 {
         .lock()
         .iter()
         .position(|a| *a == addr);
-    match i.and_then(|i| DETOURS.initialize.hooks[i].get()) {
+    match i.and_then(|i| DETOURS.initialize.hooks.get(i).and_then(|s| s.get())) {
         // SAFETY: Calls the real `GameInputInitialize` trampoline with valid GUID and out-pointer.
         Some(h) => unsafe { h.call(iid, out) },
         // SAFETY: `addr` is the `GameInputInitialize` export address matching `Initialize`.

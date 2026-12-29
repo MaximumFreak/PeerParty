@@ -539,25 +539,23 @@ pub(super) struct UnpackedV2Datagram<'a> {
 }
 
 pub(super) fn unpack_v2_audio_datagram(bytes: &[u8]) -> Option<UnpackedV2Datagram<'_>> {
-    if bytes.len() < 19 || &bytes[0..4] != DATAGRAM_MAGIC {
+    let (header, mut rest) = bytes.split_first_chunk::<19>()?;
+    if header.get(..4) != Some(DATAGRAM_MAGIC) {
         return None;
     }
-    let channel_mask = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
-    let channels = (bytes[16] as usize).clamp(1, 2);
-    let is_opus = bytes[17] != 0;
-    let pos_count = bytes[18] as usize;
-    let header_end = 19usize.checked_add(pos_count.checked_mul(20)?)?;
-    if bytes.len() < header_end {
-        return None;
-    }
+    let channel_mask = u64::from_le_bytes(header.get(8..16)?.try_into().ok()?);
+    let channels = (header[16] as usize).clamp(1, 2);
+    let is_opus = header[17] != 0;
+    let pos_count = header[18] as usize;
     let mut positions = BTreeMap::new();
-    let mut cursor = 19;
     for _ in 0..pos_count {
-        let mask = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().ok()?);
-        let x = f32::from_le_bytes(bytes[cursor + 8..cursor + 12].try_into().ok()?);
-        let y = f32::from_le_bytes(bytes[cursor + 12..cursor + 16].try_into().ok()?);
-        let z = f32::from_le_bytes(bytes[cursor + 16..cursor + 20].try_into().ok()?);
-        cursor += 20;
+        let (&[m0, m1, m2, m3, m4, m5, m6, m7, x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3],
+            tail) = rest.split_first_chunk::<20>()?;
+        rest = tail;
+        let mask = u64::from_le_bytes([m0, m1, m2, m3, m4, m5, m6, m7]);
+        let x = f32::from_le_bytes([x0, x1, x2, x3]);
+        let y = f32::from_le_bytes([y0, y1, y2, y3]);
+        let z = f32::from_le_bytes([z0, z1, z2, z3]);
         if x.is_finite() && y.is_finite() && z.is_finite() {
             positions.insert(mask, OdinPosition { x, y, z });
         }
@@ -567,7 +565,7 @@ pub(super) fn unpack_v2_audio_datagram(bytes: &[u8]) -> Option<UnpackedV2Datagra
         channels,
         is_opus,
         positions,
-        payload: &bytes[header_end..],
+        payload: rest,
     })
 }
 

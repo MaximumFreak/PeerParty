@@ -69,10 +69,16 @@ pub fn services() -> &'static [&'static HttpsService] {
 }
 
 /// The service a request's `Host` header names.
+#[expect(
+    clippy::expect_used,
+    reason = "crate::hub::HTTPS is a statically non-empty slice"
+)]
 pub fn service_for(host: Option<&str>) -> &'static HttpsService {
     let all = services();
     host.and_then(|h| all.iter().find(|s| (s.is_host)(h)))
-        .unwrap_or(&all[all.len() - 1])
+        .or_else(|| all.last())
+        .copied()
+        .expect("HTTPS service list is non-empty")
 }
 
 /// Every name the certificate carries, each once.

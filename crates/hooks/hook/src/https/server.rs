@@ -214,10 +214,10 @@ fn read_request<S: Read + Write>(
         if n == 0 {
             return Ok(None);
         }
-        pending.extend_from_slice(&chunk[..n]);
+        pending.extend_from_slice(chunk.get(..n).unwrap_or(&chunk));
     };
     let (method, path, headers) = {
-        let head = String::from_utf8_lossy(&pending[..head_end]);
+        let head = String::from_utf8_lossy(pending.get(..head_end).unwrap_or(pending));
         let mut lines = head.split("\r\n");
         let request_line = lines.next().unwrap_or_default();
         let mut parts = request_line.split_whitespace();
@@ -264,7 +264,7 @@ fn read_request<S: Read + Write>(
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        pending.extend_from_slice(&chunk[..n]);
+        pending.extend_from_slice(chunk.get(..n).unwrap_or(&chunk));
     }
     req.body = take_prefix(pending, len);
     Ok(Some(req))
@@ -290,7 +290,7 @@ fn read_chunked<S: Read>(stream: &mut S, pending: &mut Vec<u8>) -> io::Result<Ve
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        pending.extend_from_slice(&chunk[..n]);
+        pending.extend_from_slice(chunk.get(..n).unwrap_or(&chunk));
     }
     Ok(body.into_body())
 }

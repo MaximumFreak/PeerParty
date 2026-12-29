@@ -34,20 +34,29 @@ impl DisplayChar for u16 {
             if c == 0 {
                 break;
             }
-            buf[n] = c;
+            let Some(slot) = buf.get_mut(n) else {
+                break;
+            };
+            *slot = c;
             n += 1;
         }
         // Each UTF-16 unit encodes to at most 3 UTF-8 bytes (<= 192 bytes for n <= 64).
         let mut utf8 = [0u8; 256];
         let mut pos = 0;
-        for ch in std::char::decode_utf16(buf[..n].iter().copied()) {
+        let units = buf.get(..n).unwrap_or(&buf);
+        for ch in std::char::decode_utf16(units.iter().copied()) {
             let mut c = ch.unwrap_or(char::REPLACEMENT_CHARACTER);
             if c.is_ascii() {
                 c.make_ascii_lowercase();
             }
-            pos += c.encode_utf8(&mut utf8[pos..]).len();
+            if let Some(dst) = utf8.get_mut(pos..) {
+                pos += c.encode_utf8(dst).len();
+            }
         }
-        f(std::str::from_utf8(&utf8[..pos]).unwrap_or(""))
+        f(utf8
+            .get(..pos)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .unwrap_or(""))
     }
 }
 
@@ -73,9 +82,13 @@ impl DisplayChar for u8 {
         let bytes = unsafe { std::slice::from_raw_parts(dev, n) };
         if let Ok(s) = std::str::from_utf8(bytes) {
             let mut buf = [0u8; 64];
-            buf[..n].copy_from_slice(s.as_bytes());
-            buf[..n].make_ascii_lowercase();
-            f(std::str::from_utf8(&buf[..n]).unwrap_or(""))
+            if let Some(dst) = buf.get_mut(..n) {
+                dst.copy_from_slice(s.as_bytes());
+                dst.make_ascii_lowercase();
+                f(std::str::from_utf8(dst).unwrap_or(""))
+            } else {
+                f("")
+            }
         } else {
             let owned = String::from_utf8_lossy(bytes).to_ascii_lowercase();
             f(&owned)
@@ -533,10 +546,14 @@ pub(super) fn pane_mode(
             let mut buf = [0u8; 512];
             let fresh = |buf: &mut [u8; 512]| {
                 buf.fill(0);
-                buf[off_size..off_size + 2].copy_from_slice(&full.to_le_bytes());
+                if let Some(dst) = buf.get_mut(off_size..off_size + 2) {
+                    dst.copy_from_slice(&full.to_le_bytes());
+                }
             };
             let read = |buf: &[u8; 512], off: usize| {
-                u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+                buf.get(off..off + 4)
+                    .and_then(|s| s.try_into().ok())
+                    .map_or(0, u32::from_le_bytes)
             };
             fresh(&mut buf);
             if call(ENUM_CURRENT_SETTINGS, buf.as_mut_ptr()) == 0 {

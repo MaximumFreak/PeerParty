@@ -348,7 +348,9 @@ pub fn clamp_logical_processor_info(
 
     let mut write_idx = 0usize;
     for read_idx in 0..entries.len() {
-        let mut entry = entries[read_idx];
+        let Some(mut entry) = entries.get(read_idx).copied() else {
+            continue;
+        };
         let keep = match entry.relationship {
             RELATION_PROCESSOR_CORE
             | RELATION_NUMA_NODE
@@ -359,8 +361,8 @@ pub fn clamp_logical_processor_info(
             }
             _ => true,
         };
-        if keep {
-            entries[write_idx] = entry;
+        if keep && let Some(slot) = entries.get_mut(write_idx) {
+            *slot = entry;
             write_idx += 1;
         }
     }
@@ -430,7 +432,9 @@ pub fn clamp_logical_processor_info_ex(buf: &mut [u8], cap: u32) -> usize {
         if size < EX_HEADER_SIZE || off + size > buf.len() {
             break;
         }
-        let rec = &buf[off..off + size];
+        let Some(rec) = buf.get(off..off + size) else {
+            break;
+        };
         if let Some((_, arr_off, count, _)) = affinity_array_bounds(rel, rec) {
             if rel == RELATION_PROCESSOR_CORE {
                 has_core_records = true;
@@ -479,7 +483,9 @@ pub fn clamp_logical_processor_info_ex(buf: &mut [u8], cap: u32) -> usize {
                 break;
             }
             if rel == RELATION_PROCESSOR_CORE {
-                let rec = &buf[scan..scan + size];
+                let Some(rec) = buf.get(scan..scan + size) else {
+                    break;
+                };
                 if let Some((_, arr_off, count, _)) = affinity_array_bounds(rel, rec) {
                     for i in 0..count {
                         if remaining == 0 {
@@ -544,7 +550,9 @@ pub fn clamp_logical_processor_info_ex(buf: &mut [u8], cap: u32) -> usize {
         }
 
         let keep = {
-            let rec = &mut buf[read_off..read_off + size];
+            let Some(rec) = buf.get_mut(read_off..read_off + size) else {
+                break;
+            };
             if rel == RELATION_GROUP {
                 clamp_group_relationship(rec, cap, allowed_g0);
                 true
@@ -642,8 +650,9 @@ fn clamp_group_relationship(rec: &mut [u8], cap: u32, allowed_g0: Option<usize>)
             break;
         }
         let g_off = 32 + i * PROCESSOR_GROUP_INFO_SIZE;
-        let g_max = rec[g_off];
-        let g_active = rec[g_off + 1];
+        let (Some(&g_max), Some(&g_active)) = (rec.get(g_off), rec.get(g_off + 1)) else {
+            break;
+        };
         let Some(g_mask) = read_usize(rec, g_off + 40) else {
             break;
         };
@@ -672,8 +681,12 @@ fn clamp_group_relationship(rec: &mut [u8], cap: u32, allowed_g0: Option<usize>)
             .min(u8::MAX as u32) as u8;
             let rem_u8 = remaining.min(u8::MAX as u32) as u8;
             let new_max = g_max.min(rem_u8).max(new_active);
-            rec[g_off] = new_max;
-            rec[g_off + 1] = new_active;
+            if let Some(slot) = rec.get_mut(g_off) {
+                *slot = new_max;
+            }
+            if let Some(slot) = rec.get_mut(g_off + 1) {
+                *slot = new_active;
+            }
             write_usize(rec, g_off + 40, new_mask);
             remaining = remaining.saturating_sub(new_active as u32);
         } else {

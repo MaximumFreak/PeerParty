@@ -45,7 +45,7 @@ fn res_word(k: &str) -> bool {
     let mut from = 0;
     while let Some(off) = k[from..].find("res") {
         let i = from + off;
-        let before = i == 0 || !b[i - 1].is_ascii_alphabetic();
+        let before = i == 0 || !b.get(i - 1).is_some_and(u8::is_ascii_alphabetic);
         let after = b.get(i + 3).is_none_or(|c| {
             matches!(c, b'x' | b'y' | b'w' | b'h' | b'_' | b'.' | b'-' | b' ') || c.is_ascii_digit()
         });
@@ -80,7 +80,7 @@ pub(crate) fn screen_word(k: &str) -> bool {
 /// The name of the section around line `line` of `t`: the nearest `[name]`, `name {` /
 /// `"name": {` or `<name>` above it, lowercase (None: none within 30 lines).
 fn section_of(lines: &[&[u8]], line: usize) -> Option<String> {
-    for l in lines[..line.min(lines.len())].iter().rev().take(30) {
+    for l in lines.get(..line).unwrap_or(lines).iter().rev().take(30) {
         let s = String::from_utf8_lossy(l);
         let s = s.trim();
         let header = (s.starts_with('[') && s.ends_with(']'))

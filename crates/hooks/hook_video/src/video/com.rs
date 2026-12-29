@@ -863,9 +863,9 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
         // ref for each non-zero RTV/DSV/UAV pointer written into the output arrays.
         unsafe {
             SavedOutputMerger {
-                rtvs: std::array::from_fn(|i| ComPtr::from_raw(raw_rtvs[i])),
+                rtvs: raw_rtvs.map(|p| ComPtr::from_raw(p)),
                 dsv: ComPtr::from_raw(raw_dsv),
-                uavs: std::array::from_fn(|i| ComPtr::from_raw(raw_uavs[i])),
+                uavs: raw_uavs.map(|p| ComPtr::from_raw(p)),
             }
         }
     }
