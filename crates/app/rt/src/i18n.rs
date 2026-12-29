@@ -285,10 +285,18 @@ pub fn trf(key: &'static str, args: &[(&str, String)]) -> String {
             Some(n) => {
                 let lang = LANGS.get(i).or_else(|| LANGS.first()).map_or("en", |l| l.0);
                 let form = plural(lang, n);
-                lookup(i, &format!("{key}.{form}"))
-                    .or_else(|| lookup(i, &format!("{key}.other")))
-                    .or_else(|| lookup(i, &format!("{key}.many")))
-                    .or_else(|| lookup(i, key))
+                let mut buf = String::with_capacity(key.len() + 6);
+                buf.push_str(key);
+                buf.push('.');
+                let base_len = buf.len();
+                for suffix in [form, "other", "many"] {
+                    buf.truncate(base_len);
+                    buf.push_str(suffix);
+                    if let Some(s) = lookup(i, &buf) {
+                        return Some(s);
+                    }
+                }
+                lookup(i, key)
             }
             None => lookup(i, key),
         }
