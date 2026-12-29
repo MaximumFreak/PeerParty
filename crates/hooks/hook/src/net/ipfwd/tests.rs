@@ -675,3 +675,38 @@ fn take_pending_on_and_overlapped_reused_update_event_counts() {
     assert_eq!(PENDING.event_pending_count(), 0);
     assert!(!PENDING.any_pending());
 }
+
+#[test]
+fn forget_socket_drops_pending_but_preserves_queued_routine() {
+    let _guard = scoped_ipfwd_test();
+    let ev = 0x7777usize;
+    PENDING.note_pending(
+        301,
+        Pending {
+            socket: 10,
+            from: 0x1000,
+            cap: 16,
+            routine: Some(routine),
+            event: ev,
+        },
+    );
+    PENDING.insert_routine(301, routine);
+    PENDING.note_pending(
+        302,
+        Pending {
+            socket: 20,
+            from: 0x2000,
+            cap: 16,
+            routine: None,
+            event: 0,
+        },
+    );
+
+    PENDING.forget_socket(10);
+    assert!(!PENDING.contains(301));
+    assert!(PENDING.contains(302));
+    assert_eq!(PENDING.event_pending_count(), 0);
+    assert_eq!(PENDING.event_mask_bits(), 0);
+    assert_eq!(PENDING.routines_len(), 1);
+    assert!(PENDING.take_routine(301).is_some());
+}
