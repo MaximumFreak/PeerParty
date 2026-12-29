@@ -411,7 +411,13 @@ mod win {
         }
         // SAFETY: `raw` was returned by `from_gc` and is released once here.
         unsafe { release(raw) };
-        (vid, pid, non_roamable, display.trim().to_string())
+        let trimmed = display.trim();
+        let display = if trimmed.len() == display.len() {
+            display
+        } else {
+            trimmed.to_string()
+        };
+        (vid, pid, non_roamable, display)
     }
 
     pub(super) fn run(list: Arc<Mutex<Vec<WgiPad>>>, stop: Arc<AtomicBool>) {
@@ -453,6 +459,7 @@ mod win {
                     let hr_size = unsafe { get_size(view, &mut n) };
                     if hr_size >= 0 {
                         let count = (n as usize).min(MAX_WGI_PADS);
+                        out.reserve(count);
                         for idx in 0..count {
                             let mut gp = 0usize;
                             // SAFETY: `view` is live, `idx < n`, and `gp` is a valid out-pointer.

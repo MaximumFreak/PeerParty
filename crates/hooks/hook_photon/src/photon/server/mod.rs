@@ -115,10 +115,11 @@ fn resp(code: u8, ret: i16, debug: Option<&str>, params: Params) -> Response {
 }
 
 fn random_string(n: usize, charset: &[u8]) -> String {
-    random_bytes(n)
-        .iter()
-        .map(|b| charset[*b as usize % charset.len()] as char)
-        .collect()
+    let mut s = String::with_capacity(n);
+    for b in random_bytes(n) {
+        s.push(charset[b as usize % charset.len()] as char);
+    }
+    s
 }
 
 fn new_token() -> String {
