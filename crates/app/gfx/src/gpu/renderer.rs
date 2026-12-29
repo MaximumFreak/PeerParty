@@ -74,6 +74,9 @@ pub(super) struct Renderer {
     pub(super) drawn_scratch: Vec<(usize, usize)>,
 }
 
+// SAFETY: `Renderer` is owned and used exclusively by the single compositor render thread.
+unsafe impl Send for Renderer {}
+
 impl Drop for Renderer {
     fn drop(&mut self) {
         self.egui = None;

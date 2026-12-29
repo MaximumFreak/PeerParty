@@ -290,8 +290,6 @@ pub(super) struct DisplayProbe {
     pub(super) seen: Mutex<Option<(usize, Display)>>,
 }
 
-use super::renderer::Renderer;
-
 impl DisplayProbe {
     pub(super) fn start(monitor: usize) -> Arc<DisplayProbe> {
         let p = Arc::new(DisplayProbe {
@@ -322,9 +320,6 @@ impl DisplayProbe {
             .map(|(_, d)| d)
     }
 }
-
-// SAFETY: `Renderer` is owned and used exclusively by the single compositor render thread.
-unsafe impl Send for Renderer {}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Display {

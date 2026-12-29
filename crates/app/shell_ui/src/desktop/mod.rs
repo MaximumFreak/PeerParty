@@ -32,12 +32,24 @@ mod welcome;
 mod welcome_steps;
 
 pub(crate) use actions_helpers::{brand_mark, file_uri, source_name};
-pub(crate) use chrome::{first_focus, hover_in};
 pub(crate) use icon_loader::*;
 pub(crate) use library::state::*;
 pub(crate) use session_mgr::*;
 pub(crate) use settings_sync::*;
 pub(crate) use state::*;
+
+/// Takes the focus for the first control of a page when asked.
+pub(crate) fn first_focus(r: &egui::Response, flag: &mut bool) {
+    if std::mem::take(flag) {
+        r.request_focus();
+        r.scroll_to_me(Some(egui::Align::Center));
+    }
+}
+
+/// The pointer, if it's over `rect`.
+pub(crate) fn hover_in(ui: &egui::Ui, rect: egui::Rect) -> Option<egui::Pos2> {
+    ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p))
+}
 
 pub(crate) type App = DesktopState;
 pub(crate) type View = ShellTab;

@@ -2,7 +2,7 @@
 
 use peerparty_core::{Lobby, Member, PeerId};
 
-use super::{CONTRACT_VERSION, jattr, merge_json, meta, peer_device_token, set_field, text};
+use super::types::{CONTRACT_VERSION, jattr, merge_json, meta, peer_device_token, set_field, text};
 use crate::util::json::Json;
 
 pub(super) fn default_constants(max_members: u32, my_xuid: u64) -> Json {

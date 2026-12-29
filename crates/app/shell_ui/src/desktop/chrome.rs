@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, Key, Margin, Pos2, Rect, pos2, vec2};
+use eframe::egui::{self, Color32, Key, Margin, Rect, pos2, vec2};
 
 use crate::desktop::{DesktopState, SnackTone, fx, input_stage, nav, widgets};
 #[cfg(not(windows))]
@@ -474,19 +474,6 @@ impl DesktopState {
             self.steamos.on_steamos,
         )
     }
-}
-
-/// Takes the focus for the first control of a page when asked.
-pub(crate) fn first_focus(r: &egui::Response, flag: &mut bool) {
-    if std::mem::take(flag) {
-        r.request_focus();
-        r.scroll_to_me(Some(egui::Align::Center));
-    }
-}
-
-/// The pointer, if it's over `rect`.
-pub(crate) fn hover_in(ui: &egui::Ui, rect: Rect) -> Option<Pos2> {
-    ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p))
 }
 
 /// Paints the shared bloom, shadow, spotlight, and top hairline chrome behind a modal card.

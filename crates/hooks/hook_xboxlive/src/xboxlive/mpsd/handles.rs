@@ -4,7 +4,8 @@ use std::collections::VecDeque;
 
 use peerparty_core::{Lobby, set_attr};
 
-use super::{StoredHandle, attr_json, jattr, meta, search_scid, session_id, set_field, text};
+use super::crud::search_scid;
+use super::types::{StoredHandle, attr_json, jattr, meta, session_id, set_field, text};
 use crate::log;
 use crate::net;
 use crate::util::json::Json;

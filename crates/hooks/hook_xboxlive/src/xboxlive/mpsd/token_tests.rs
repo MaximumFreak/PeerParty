@@ -1,6 +1,7 @@
 use super::crud::is_canonical_u64;
 use super::peer_device_token;
-use peerparty_core::PeerId;
+use super::types::permission_from_visibility;
+use peerparty_core::{PeerId, Permission};
 
 #[test]
 fn peer_device_token_matches_lowercase_format_and_edges() {
@@ -107,21 +108,21 @@ fn session_id_and_permission_ascii_case_folding_parity() {
     }
 
     for (raw, expected) in [
-        ("private", super::Permission::Unlisted),
-        ("Private", super::Permission::Unlisted),
-        ("LOCAL", super::Permission::Unlisted),
-        ("open", super::Permission::Public),
-        ("", super::Permission::Public),
-        ("p", super::Permission::Public),
-        ("privaté", super::Permission::Public),
+        ("private", Permission::Unlisted),
+        ("Private", Permission::Unlisted),
+        ("LOCAL", Permission::Unlisted),
+        ("open", Permission::Public),
+        ("", Permission::Public),
+        ("p", Permission::Public),
+        ("privaté", Permission::Public),
     ] {
         let j = super::Json::parse(&format!(r#"{{"system":{{"visibility":"{raw}"}}}}"#))
             .unwrap_or(super::Json::Null);
-        assert_eq!(super::permission_from_visibility(&j), expected, "{raw}");
+        assert_eq!(permission_from_visibility(&j), expected, "{raw}");
     }
     assert_eq!(
-        super::permission_from_visibility(&super::Json::Null),
-        super::Permission::Public
+        permission_from_visibility(&super::Json::Null),
+        Permission::Public
     );
 }
 

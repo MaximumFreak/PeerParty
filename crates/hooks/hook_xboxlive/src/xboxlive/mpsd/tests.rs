@@ -1,6 +1,7 @@
-use peerparty_core::Member;
+use peerparty_core::{Lobby, Member, PeerId};
 
 use super::render::{default_constants, default_member_json, default_properties, render_summary};
+use super::types::*;
 use super::*;
 
 #[test]
