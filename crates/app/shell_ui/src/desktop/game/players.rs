@@ -53,23 +53,27 @@ impl DesktopState {
 
     fn split_screen_section(&mut self, ui: &mut egui::Ui, key: &str, o: &mut GameOptions) {
         let physical_monitors = monitors(ui.ctx(), &self.backend);
-        let mut preview_monitors = physical_monitors.clone();
-        if o.split_companion {
-            preview_monitors.push(peerparty_rt::display::MonitorInfo {
-                bounds: peerparty_rt::display::MonitorBounds {
-                    x: 16_384,
-                    y: 0,
-                    width: 1920,
-                    height: 1080,
-                    dpi: 96,
-                },
-                name: t!("companion.title").to_string(),
-                refresh_hz: 60,
-                primary: false,
-            });
-        }
-        let layout = split_layout_selector(ui, o, &preview_monitors);
-        split_layout_preview(ui, o, &preview_monitors, layout);
+        let preview_monitors: std::borrow::Cow<'_, [peerparty_rt::display::MonitorInfo]> =
+            if o.split_companion {
+                let mut m = physical_monitors.clone();
+                m.push(peerparty_rt::display::MonitorInfo {
+                    bounds: peerparty_rt::display::MonitorBounds {
+                        x: 16_384,
+                        y: 0,
+                        width: 1920,
+                        height: 1080,
+                        dpi: 96,
+                    },
+                    name: t!("companion.title").to_string(),
+                    refresh_hz: 60,
+                    primary: false,
+                });
+                std::borrow::Cow::Owned(m)
+            } else {
+                std::borrow::Cow::Borrowed(&physical_monitors)
+            };
+        let monitors_layout = split_layout_selector(ui, o, &preview_monitors);
+        split_layout_preview(ui, o, &preview_monitors, monitors_layout);
         #[cfg(unix)]
         split_gamescope_note(ui, physical_monitors.len(), &self.backend);
         ui.add_space(4.0);
@@ -324,7 +328,7 @@ fn split_layout_selector(
     ui: &mut egui::Ui,
     o: &mut GameOptions,
     monitors: &[peerparty_rt::display::MonitorInfo],
-) -> String {
+) -> bool {
     ui.add_space(8.0);
     label_tip(ui, t!("game.split_layout"), t!("game.split_screen_note"));
     let mut layout = o.effective_split_layout();
@@ -357,7 +361,7 @@ fn split_layout_selector(
     ) {
         o.split_layout = layout.to_string();
     }
-    layout.to_string()
+    layout == "monitors"
 }
 
 /// Live Visual Layout & Multi-Monitor Preview: shows every player's pane across connected
@@ -368,7 +372,7 @@ fn split_layout_preview(
     ui: &mut egui::Ui,
     o: &mut GameOptions,
     monitors: &[peerparty_rt::display::MonitorInfo],
-    layout: String,
+    monitors_layout: bool,
 ) {
     let player_count = usize::from(o.players.clamp(
         2,
@@ -378,7 +382,7 @@ fn split_layout_preview(
     let mon_order = ordered_monitor_indices(monitors.len(), o.split_monitor);
     let preview_preset = resolve_layout_preset(o);
     let mut preview_slots = preview_preset.to_slots_for(player_count, mon_count);
-    let show_mon_count = if preview_slots.iter().any(|s| s.monitor > 0) || layout == "monitors" {
+    let show_mon_count = if preview_slots.iter().any(|s| s.monitor > 0) || monitors_layout {
         mon_count
     } else {
         1

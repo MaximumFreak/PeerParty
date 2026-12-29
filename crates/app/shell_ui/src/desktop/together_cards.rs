@@ -402,16 +402,16 @@ impl App {
             if p.public {
                 widgets::divider(ui);
                 let fallback = if p.name.trim().is_empty() {
-                    t!("together.public_name_hint").to_string()
+                    t!("together.public_name_hint")
                 } else {
-                    p.name.clone()
+                    p.name.as_str()
                 };
                 widgets::setting(
                     ui,
                     t!("together.public_name"),
                     t!("together.public_name_sub"),
                     |ui| {
-                        widgets::text_field(ui, &mut p.public_name, &fallback, 200.0, 32);
+                        widgets::text_field(ui, &mut p.public_name, fallback, 200.0, 32);
                     },
                 );
                 widgets::divider(ui);

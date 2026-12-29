@@ -460,7 +460,7 @@ impl DirectEngine {
         hotkey_match: impl Fn(u8) -> bool,
         mut on_hotkey_release: impl FnMut(&mut [u8; 256], &DirectKbTarget),
     ) -> KbStep {
-        let Some(target) = self.routing.keyboards.get(&device).cloned() else {
+        let Some(target) = self.routing.keyboards.get(&device) else {
             return KbStep::Ignored;
         };
         if self.routing.paused || !target.active {
@@ -480,7 +480,7 @@ impl DirectEngine {
         if down && hotkey_match(vk) && state[0x10] != 0 && state[0x11] == 0 && state[0x12] == 0 {
             state[vk as usize] = 0;
             DIRECT.record_overlay_request(target.instance_idx);
-            on_hotkey_release(state, &target);
+            on_hotkey_release(state, target);
             return KbStep::HotkeyTriggered;
         }
         if let Some(fk) = target.mapping.fast_keyboard() {
@@ -494,7 +494,7 @@ impl DirectEngine {
         let is_alt = state[0x12] != 0;
         KbStep::Applied {
             #[cfg(windows)]
-            target,
+            target: target.clone(),
             #[cfg(windows)]
             is_alt,
         }
@@ -503,14 +503,20 @@ impl DirectEngine {
     /// Routes mouse motion, button, and wheel events into `FastMouseBlock`.
     #[cfg(windows)]
     pub(crate) fn apply_mouse(&mut self, device: u64, events: &[RawEvent]) -> Option<MouseApplied> {
-        let (target, pos_key) = self.resolve_mouse_target(device)?;
+        let (target, pos_key) = resolve_mouse_target(&self.routing, device)?;
         if self.routing.paused || !target.active {
-            self.release_paused_buttons(&target, pos_key, events);
+            release_paused_buttons(&mut self.mouse_buttons, target, pos_key, events);
             return None;
         }
-        let (pos, moved) = self.apply_mouse_shm(&target, pos_key, events);
-        Some(MouseApplied {
+        let (pos, moved) = apply_mouse_shm(
+            &mut self.mouse_pos,
+            &mut self.mouse_buttons,
             target,
+            pos_key,
+            events,
+        );
+        Some(MouseApplied {
+            target: target.clone(),
             pos_key,
             pos,
             moved,
@@ -520,101 +526,103 @@ impl DirectEngine {
     /// Routes mouse motion, button, and wheel events into `FastMouseBlock` (Unix).
     #[cfg(unix)]
     pub(crate) fn apply_mouse(&mut self, device: u64, events: &[RawEvent]) {
-        let Some((target, pos_key)) = self.resolve_mouse_target(device) else {
+        let Some((target, pos_key)) = resolve_mouse_target(&self.routing, device) else {
             return;
         };
         if self.routing.paused || !target.active {
-            self.release_paused_buttons(&target, pos_key, events);
+            release_paused_buttons(&mut self.mouse_buttons, target, pos_key, events);
             return;
         }
-        self.apply_mouse_shm(&target, pos_key, events);
+        apply_mouse_shm(
+            &mut self.mouse_pos,
+            &mut self.mouse_buttons,
+            target,
+            pos_key,
+            events,
+        );
     }
+}
 
-    fn resolve_mouse_target(&self, device: u64) -> Option<(DirectMouseTarget, u64)> {
-        match self.routing.mice.get(&device) {
-            Some(t) => Some((t.clone(), device)),
-            None => self
-                .routing
-                .shared_mouse
-                .as_ref()
-                .map(|t| (t.clone(), 0u64)),
-        }
+fn resolve_mouse_target(routing: &DirectRouting, device: u64) -> Option<(&DirectMouseTarget, u64)> {
+    match routing.mice.get(&device) {
+        Some(t) => Some((t, device)),
+        None => routing.shared_mouse.as_ref().map(|t| (t, 0u64)),
     }
+}
 
-    fn release_paused_buttons(
-        &mut self,
-        target: &DirectMouseTarget,
-        pos_key: u64,
-        events: &[RawEvent],
-    ) {
-        for &ev in events {
-            if let RawEvent::Buttons { up, .. } = ev
-                && up != 0
-            {
-                if let Some(held) = self.mouse_buttons.get_mut(&pos_key) {
-                    *held &= !up;
-                }
-                if let Some(fm) = target.mapping.fast_mouse() {
-                    fm.record_buttons(0, up);
-                }
-            }
-        }
-    }
-
-    fn apply_mouse_shm(
-        &mut self,
-        target: &DirectMouseTarget,
-        pos_key: u64,
-        events: &[RawEvent],
-    ) -> ((i32, i32), bool) {
-        let w = target.client_w.max(1);
-        let h = target.client_h.max(1);
-        let pos = self
-            .mouse_pos
-            .entry(pos_key)
-            .or_insert((w as i32 / 2, h as i32 / 2));
-        if target.virtual_cursor
-            && let Some(fm) = target.mapping.fast_mouse()
+fn release_paused_buttons(
+    mouse_buttons: &mut HashMap<u64, u32>,
+    target: &DirectMouseTarget,
+    pos_key: u64,
+    events: &[RawEvent],
+) {
+    for &ev in events {
+        if let RawEvent::Buttons { up, .. } = ev
+            && up != 0
         {
-            let shm_pos = fm.cursor_xy();
-            if shm_pos != *pos {
-                *pos = shm_pos;
+            if let Some(held) = mouse_buttons.get_mut(&pos_key) {
+                *held &= !up;
+            }
+            if let Some(fm) = target.mapping.fast_mouse() {
+                fm.record_buttons(0, up);
             }
         }
-        let mut moved = false;
-        for &ev in events {
-            match ev {
-                RawEvent::Motion { dx, dy, .. } => {
-                    if target.virtual_cursor {
-                        pos.0 = pos.0.saturating_add(dx).clamp(0, w as i32 - 1);
-                        pos.1 = pos.1.saturating_add(dy).clamp(0, h as i32 - 1);
-                        if let Some(fm) = target.mapping.fast_mouse() {
-                            fm.record_motion(dx, dy, pos.0, pos.1);
-                        }
-                    } else if let Some(fm) = target.mapping.fast_mouse() {
-                        // Live OS cursor mode: write raw deltas at full hardware polling
-                        // rate without touching `cursor_packed` (live OS cursor owns that).
-                        fm.record_delta(dx, dy);
-                    }
-                    moved = true;
-                }
-                RawEvent::Buttons { down, up, .. } => {
-                    let held = self.mouse_buttons.entry(pos_key).or_insert(0);
-                    *held = (*held | down) & !up;
-                    if let Some(fm) = target.mapping.fast_mouse() {
-                        fm.record_buttons(down, up);
-                    }
-                }
-                RawEvent::Wheel { delta, .. } => {
-                    if let Some(fm) = target.mapping.fast_mouse() {
-                        fm.record_wheel(delta);
-                    }
-                }
-                RawEvent::Key { .. } => {}
-            }
-        }
-        (*pos, moved)
     }
+}
+
+fn apply_mouse_shm(
+    mouse_pos: &mut HashMap<u64, (i32, i32)>,
+    mouse_buttons: &mut HashMap<u64, u32>,
+    target: &DirectMouseTarget,
+    pos_key: u64,
+    events: &[RawEvent],
+) -> ((i32, i32), bool) {
+    let w = target.client_w.max(1);
+    let h = target.client_h.max(1);
+    let pos = mouse_pos
+        .entry(pos_key)
+        .or_insert((w as i32 / 2, h as i32 / 2));
+    if target.virtual_cursor
+        && let Some(fm) = target.mapping.fast_mouse()
+    {
+        let shm_pos = fm.cursor_xy();
+        if shm_pos != *pos {
+            *pos = shm_pos;
+        }
+    }
+    let mut moved = false;
+    for &ev in events {
+        match ev {
+            RawEvent::Motion { dx, dy, .. } => {
+                if target.virtual_cursor {
+                    pos.0 = pos.0.saturating_add(dx).clamp(0, w as i32 - 1);
+                    pos.1 = pos.1.saturating_add(dy).clamp(0, h as i32 - 1);
+                    if let Some(fm) = target.mapping.fast_mouse() {
+                        fm.record_motion(dx, dy, pos.0, pos.1);
+                    }
+                } else if let Some(fm) = target.mapping.fast_mouse() {
+                    // Live OS cursor mode: write raw deltas at full hardware polling
+                    // rate without touching `cursor_packed` (live OS cursor owns that).
+                    fm.record_delta(dx, dy);
+                }
+                moved = true;
+            }
+            RawEvent::Buttons { down, up, .. } => {
+                let held = mouse_buttons.entry(pos_key).or_insert(0);
+                *held = (*held | down) & !up;
+                if let Some(fm) = target.mapping.fast_mouse() {
+                    fm.record_buttons(down, up);
+                }
+            }
+            RawEvent::Wheel { delta, .. } => {
+                if let Some(fm) = target.mapping.fast_mouse() {
+                    fm.record_wheel(delta);
+                }
+            }
+            RawEvent::Key { .. } => {}
+        }
+    }
+    (*pos, moved)
 }
 
 #[cfg(test)]
