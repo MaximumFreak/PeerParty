@@ -126,9 +126,14 @@ unsafe fn call_find_command_base(cvar: usize, slot: usize, name: *const c_char) 
     vtable_call!(cvar, slot, (name => *const c_char) -> usize)
 }
 
+/// Whether `w`x`h` is a valid size for Source's `mat_setvideomode` command.
+fn valid_videomode_size(w: u32, h: u32) -> bool {
+    (320..=16384).contains(&w) && (200..=16384).contains(&h)
+}
+
 /// Formats `mat_setvideomode <w> <h> 1\0` (windowed), or `None` if the size is invalid.
 fn format_videomode_cmd(w: u32, h: u32) -> Option<String> {
-    if w < 320 || h < 200 || w > 16384 || h > 16384 {
+    if !valid_videomode_size(w, h) {
         return None;
     }
     Some(format!("mat_setvideomode {w} {h} 1\0"))
@@ -141,7 +146,7 @@ fn source_loaded() -> bool {
 
 /// Schedules a debounced Source live resize to `w`x`h` if Source modules are loaded.
 pub(super) fn on_pane_resized(w: u32, h: u32) {
-    if format_videomode_cmd(w, h).is_none() || !source_loaded() {
+    if !valid_videomode_size(w, h) || !source_loaded() {
         return;
     }
     let now = Instant::now();

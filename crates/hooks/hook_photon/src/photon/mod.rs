@@ -226,8 +226,13 @@ pub fn redirect(host: &str) -> Option<String> {
     if let IpAddr::V4(v4) = ip {
         note_given(v4);
     }
-    let h = host.trim_end_matches('.').to_ascii_lowercase();
-    crate::log::throttled_key(("photon redirect", &h, ip), 2, |n| {
+    let trimmed = host.trim_end_matches('.');
+    let h: std::borrow::Cow<'_, str> = if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(trimmed.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(trimmed)
+    };
+    crate::log::throttled_key(("photon redirect", h.as_ref(), ip), 2, |n| {
         log!("photon {h} -> {ip} ({whose}) n={n}");
     });
     Some(ip.to_string())
@@ -269,19 +274,15 @@ fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<ChosenHost> {
     let lan = hosts
         .iter()
         .filter_map(|c| {
+            let direct = c.direct?;
             let ip = if forwarding {
                 IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id))
             } else {
-                c.direct?
+                direct
             };
-            c.direct.map(|_| ChosenHost {
-                id: c.id,
-                ip,
-                name: c.name.clone(),
-                public: false,
-            })
+            Some((c, ip, false))
         })
-        .min_by_key(|h| h.id);
+        .min_by_key(|(c, _, _)| c.id);
     lan.or_else(|| {
         if !forwarding {
             return None;
@@ -290,15 +291,20 @@ fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<ChosenHost> {
             .iter()
             .filter(|c| c.direct.is_none())
             .filter_map(|c| match c.shown {
-                Some(IpAddr::V4(v4)) if peerparty_core::fwd::is_routable(v4) => Some(ChosenHost {
-                    id: c.id,
-                    ip: IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id)),
-                    name: c.name.clone(),
-                    public: c.public,
-                }),
+                Some(IpAddr::V4(v4)) if peerparty_core::fwd::is_routable(v4) => Some((
+                    c,
+                    IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id)),
+                    c.public,
+                )),
                 _ => None,
             })
-            .min_by_key(|h| (h.public, h.id))
+            .min_by_key(|(c, _, public)| (*public, c.id))
+    })
+    .map(|(c, ip, public)| ChosenHost {
+        id: c.id,
+        ip,
+        name: c.name.clone(),
+        public,
     })
 }
 

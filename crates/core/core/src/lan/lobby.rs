@@ -147,31 +147,23 @@ pub(super) enum Settled {
 /// term's owner (the lobby changing hands as we asked).
 pub(super) fn settle(answers: &[(PeerId, JoinResult, crate::lobby::Claim, bool)]) -> Settled {
     let friends = answers.iter().any(|a| !a.3);
-    let counted: Vec<usize> = answers
-        .iter()
-        .enumerate()
-        .filter_map(|(i, a)| (!(friends && a.3)).then_some(i))
-        .collect();
-    let Some((&first, first_claim)) = counted
-        .first()
-        .and_then(|i| answers.get(*i).map(|a| (i, a.2)))
-    else {
-        return Settled::Nobody;
-    };
-    if counted
-        .iter()
-        .any(|i| answers.get(*i).is_some_and(|a| a.2.key != first_claim.key))
-    {
-        return Settled::Disputed;
+    let mut best: Option<(usize, crate::lobby::Claim)> = None;
+    for (i, a) in answers.iter().enumerate() {
+        if friends && a.3 {
+            continue;
+        }
+        match best {
+            None => best = Some((i, a.2)),
+            Some((_, first_claim)) if a.2.key != first_claim.key => {
+                return Settled::Disputed;
+            }
+            Some((_, best_claim)) if a.2.term > best_claim.term => {
+                best = Some((i, a.2));
+            }
+            Some(_) => {}
+        }
     }
-    let best = counted
-        .iter()
-        .copied()
-        .fold(first, |b, i| match (answers.get(i), answers.get(b)) {
-            (Some(ai), Some(ab)) if ai.2.term > ab.2.term => i,
-            _ => b,
-        });
-    Settled::Take(best)
+    best.map_or(Settled::Nobody, |(i, _)| Settled::Take(i))
 }
 
 /// The lobby secret a member may receive in `Msg::State`: always for the member
@@ -451,14 +443,16 @@ impl Lan {
         for a in member_set {
             crate::lobby::set_attr(&mut mine.attrs, a.clone());
         }
-        let attrs = mine.attrs.clone();
-        held.wanted = (!owner).then(|| attrs.clone());
-        let lobby = held.lobby.clone();
         if owner {
+            held.wanted = None;
+            let lobby = held.lobby.clone();
             s.broadcast(&lobby);
         } else {
+            let attrs = mine.attrs.clone();
+            let target = held.lobby.owner;
+            held.wanted = Some(attrs.clone());
             s.send_to(
-                lobby.owner,
+                target,
                 &Msg::MemberAttrs {
                     lobby: id.into(),
                     attrs,
