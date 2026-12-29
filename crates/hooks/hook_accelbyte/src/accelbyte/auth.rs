@@ -1,7 +1,6 @@
 //! AccelByte IAM v3/v4 OAuth authentication, user profiles, basic time/profile,
 //! legal compliance stubs, and strict store/IAP refusal.
 
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use peerparty_core::PeerId;
