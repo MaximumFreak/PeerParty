@@ -20,7 +20,9 @@ use super::types::{
     OdinMediaStreamHandle, OdinReturnCode, OdinRoomConnectionState,
     OdinRoomConnectionStateChangeReason, OdinRoomHandle, OdinUserDataTarget, OwnedEvent, RoomState,
 };
-use super::{STATE, dispatch_events, do_startup, error_text, read_cstr, to_cstring};
+use super::{
+    STATE, dispatch_events, do_startup, error_text, read_cstr, to_cstring, wait_for_dispatch,
+};
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn odin_error_format(error: OdinReturnCode, buf: *mut c_char, buf_len: usize) -> usize {
@@ -111,6 +113,7 @@ crate::sys::ffi::ffi_fn! {
         {
             let _ = handle.join();
         }
+        wait_for_dispatch();
         if let Some(lan) = net::lan() {
             for r in rooms_to_leave {
                 voice::leave(lan, &r);
@@ -159,71 +162,61 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn odin_room_close(room: OdinRoomHandle) -> OdinReturnCode {
-        if !active() {
-            fwd!(odin_room_close, unsafe extern "C" fn(OdinRoomHandle) -> OdinReturnCode, room);
-            return ERR_NOT_INITIALIZED;
-        }
-        let (voice_room, pending) = {
-            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
-            let Some(r) = s.rooms.get_mut(&room) else {
-                return ERR_INVALID_HANDLE;
-            };
-            let vr = if r.joined {
-                r.joined = false;
-                Some(r.voice_room.clone())
-            } else {
-                None
-            };
-            let mut evs = Vec::new();
-            if let Some(cb) = r.callback
-                && vr.is_some()
-            {
-                evs.push((
-                    room,
-                    cb,
-                    OwnedEvent::RoomConnectionStateChanged {
-                        state: OdinRoomConnectionState::Disconnecting,
-                        reason: OdinRoomConnectionStateChangeReason::ClientRequested,
-                    },
-                ));
-                evs.push((
-                    room,
-                    cb,
-                    OwnedEvent::RoomConnectionStateChanged {
-                        state: OdinRoomConnectionState::Disconnected,
-                        reason: OdinRoomConnectionStateChangeReason::ClientRequested,
-                    },
-                ));
-            }
-            let to_remove: Vec<OdinMediaStreamHandle> = r
-                .peers
-                .values()
-                .filter_map(|p| p.media_handle)
-                .collect();
-            r.peers.clear();
-            for mh in to_remove {
-                s.streams.remove(&mh);
-            }
-            (vr, evs)
+pub(super) fn close_room_inner(room: OdinRoomHandle) -> OdinReturnCode {
+    let (voice_room, pending) = {
+        let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
+        let Some(r) = s.rooms.get_mut(&room) else {
+            return ERR_INVALID_HANDLE;
         };
-        if let (Some(lan), Some(vr)) = (net::lan(), voice_room) {
-            voice::leave(lan, &vr);
+        let vr = if r.joined {
+            r.joined = false;
+            Some(r.voice_room.clone())
+        } else {
+            None
+        };
+        let mut evs = Vec::new();
+        if let Some(cb) = r.callback
+            && vr.is_some()
+        {
+            evs.push((
+                room,
+                cb,
+                OwnedEvent::RoomConnectionStateChanged {
+                    state: OdinRoomConnectionState::Disconnecting,
+                    reason: OdinRoomConnectionStateChangeReason::ClientRequested,
+                },
+            ));
+            evs.push((
+                room,
+                cb,
+                OwnedEvent::RoomConnectionStateChanged {
+                    state: OdinRoomConnectionState::Disconnected,
+                    reason: OdinRoomConnectionStateChangeReason::ClientRequested,
+                },
+            ));
         }
-        dispatch_events(pending);
-        OK
+        let to_remove: Vec<OdinMediaStreamHandle> =
+            r.peers.values().filter_map(|p| p.media_handle).collect();
+        r.peers.clear();
+        for mh in to_remove {
+            s.streams.remove(&mh);
+        }
+        (vr, evs)
+    };
+    if let (Some(lan), Some(vr)) = (net::lan(), voice_room) {
+        voice::leave(lan, &vr);
     }
+    if pending.is_empty() {
+        wait_for_dispatch();
+    } else {
+        dispatch_events(pending);
+    }
+    OK
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn odin_room_destroy(room: OdinRoomHandle) -> OdinReturnCode {
-        if !active() {
-            fwd!(odin_room_destroy, unsafe extern "C" fn(OdinRoomHandle) -> OdinReturnCode, room);
-            return ERR_NOT_INITIALIZED;
-        }
-        // SAFETY: Forwarding the room handle directly to `odin_room_close`, which handles invalid handles safely.
-        let _ = unsafe { odin_room_close(room) };
+pub(super) fn destroy_room_inner(room: OdinRoomHandle) -> OdinReturnCode {
+    let _ = close_room_inner(room);
+    let res = {
         let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
         if s.rooms.remove(&room).is_some() {
             for stream in s.streams.values_mut() {
@@ -235,6 +228,49 @@ crate::sys::ffi::ffi_fn! {
         } else {
             ERR_INVALID_HANDLE
         }
+    };
+    if res == OK {
+        wait_for_dispatch();
+    }
+    res
+}
+
+pub(super) fn set_event_callback_inner(
+    room: OdinRoomHandle,
+    callback: Option<EventCallback>,
+    extra_data: *mut c_void,
+) -> OdinReturnCode {
+    {
+        let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
+        let Some(r) = s.rooms.get_mut(&room) else {
+            return ERR_INVALID_HANDLE;
+        };
+        r.callback = callback.map(|func| CallbackSlot {
+            func,
+            extra: extra_data as usize,
+        });
+    }
+    wait_for_dispatch();
+    OK
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_close(room: OdinRoomHandle) -> OdinReturnCode {
+        if !active() {
+            fwd!(odin_room_close, unsafe extern "C" fn(OdinRoomHandle) -> OdinReturnCode, room);
+            return ERR_NOT_INITIALIZED;
+        }
+        close_room_inner(room)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_destroy(room: OdinRoomHandle) -> OdinReturnCode {
+        if !active() {
+            fwd!(odin_room_destroy, unsafe extern "C" fn(OdinRoomHandle) -> OdinReturnCode, room);
+            return ERR_NOT_INITIALIZED;
+        }
+        destroy_room_inner(room)
     }
 }
 
@@ -254,15 +290,7 @@ crate::sys::ffi::ffi_fn! {
             );
             return ERR_NOT_INITIALIZED;
         }
-        let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
-        let Some(r) = s.rooms.get_mut(&room) else {
-            return ERR_INVALID_HANDLE;
-        };
-        r.callback = callback.map(|func| CallbackSlot {
-            func,
-            extra: extra_data as usize,
-        });
-        OK
+        set_event_callback_inner(room, callback, extra_data)
     }
 }
 
