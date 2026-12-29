@@ -305,18 +305,6 @@ pub fn forget(channel: &str) {
     super::state().wire.forget(channel);
 }
 
-fn subscribe(channel: &str, conn: u64, tx: &SyncSender<Out>, closed: &Arc<AtomicBool>) -> bool {
-    super::state().wire.subscribe(channel, conn, tx, closed)
-}
-
-fn unsubscribe(channel: Option<&str>, conn: u64) {
-    super::state().wire.unsubscribe(channel, conn);
-}
-
-fn offset_of(channel: &str) -> u64 {
-    super::state().wire.offset_of(channel)
-}
-
 // ---- Centrifuge ----
 
 fn subscribe_result(channel: &str) -> Json {
@@ -326,7 +314,10 @@ fn subscribe_result(channel: &str) -> Json {
         ("recoverable", Json::Bool(false)),
         ("epoch", Json::str("peerparty")),
         ("recovered", Json::Bool(false)),
-        ("offset", Json::Num(offset_of(channel) as f64)),
+        (
+            "offset",
+            Json::Num(super::state().wire.offset_of(channel) as f64),
+        ),
         ("positioned", Json::Bool(false)),
     ])
 }
@@ -349,7 +340,7 @@ fn commands(text: &str, conn: u64, tx: &SyncSender<Out>, closed: &Arc<AtomicBool
             let mut subs = Vec::new();
             if let Json::Obj(requested) = cmd.get("connect").get("subs") {
                 for (ch, _) in requested.iter().take(MAX_CHANNELS) {
-                    if subscribe(ch, conn, tx, closed) {
+                    if super::state().wire.subscribe(ch, conn, tx, closed) {
                         subs.push((ch.clone(), subscribe_result(ch)));
                     }
                 }
@@ -375,7 +366,7 @@ fn commands(text: &str, conn: u64, tx: &SyncSender<Out>, closed: &Arc<AtomicBool
                 .get("channel")
                 .as_str()
                 .unwrap_or_default();
-            if subscribe(ch, conn, tx, closed) {
+            if super::state().wire.subscribe(ch, conn, tx, closed) {
                 Json::obj(vec![("id", id), ("subscribe", subscribe_result(ch))])
             } else {
                 Json::obj(vec![
@@ -395,7 +386,7 @@ fn commands(text: &str, conn: u64, tx: &SyncSender<Out>, closed: &Arc<AtomicBool
                 .get("channel")
                 .as_str()
                 .unwrap_or_default();
-            unsubscribe(Some(ch), conn);
+            super::state().wire.unsubscribe(Some(ch), conn);
             Json::obj(vec![("id", id), ("unsubscribe", Json::obj(vec![]))])
         } else if !cmd.get("ping").is_null() {
             Json::obj(vec![("id", id), ("ping", Json::obj(vec![]))])
@@ -488,7 +479,7 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
             FrameAction::Continue
         },
     );
-    unsubscribe(None, conn);
+    super::state().wire.unsubscribe(None, conn);
     log!("ugs wire: socket {conn} closed");
 }
 
@@ -547,7 +538,7 @@ mod tests {
                 .get("unsubscribe")
                 .is_null()
         );
-        unsubscribe(None, 77);
+        super::super::state().wire.unsubscribe(None, 77);
         publish("lobby:pre", "{}");
         assert!(rx.try_recv().is_err());
     }

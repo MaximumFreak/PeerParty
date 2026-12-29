@@ -248,6 +248,33 @@ impl RoomCore {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared throttle+format helper for Fusion 2 bit and 2.1 byte parse failures"
+    )]
+    pub(super) fn log_parse_failed(
+        log: &mut Vec<String>,
+        label: &str,
+        parse_failures: &mut u32,
+        actor: i32,
+        part: &str,
+        unit: &str,
+        at: usize,
+        total: usize,
+        object: Option<u32>,
+    ) {
+        *parse_failures = parse_failures.saturating_add(1);
+        let n = *parse_failures;
+        // The first few, then every power of two: a client this server misreads sends
+        // one every tick.
+        if n <= 4 || n.is_power_of_two() {
+            let obj = object.map(|o| format!(", object {o}")).unwrap_or_default();
+            log.push(format!(
+                "photon: {label} packet from actor {actor} didn't parse ({part}, at {unit} {at} of {total}{obj}; {n} so far)"
+            ));
+        }
+    }
+
     /// Assigns a player slot for `actor`, preferring its Join-reserved slot.
     /// `one_based` is false for Fusion 1/2 (`0..players`) and true for Fusion 2.1 (`1..`).
     pub(super) fn assign_player(

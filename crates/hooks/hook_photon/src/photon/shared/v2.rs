@@ -381,17 +381,17 @@ impl Server {
 
     fn parse_failed(&mut self, actor: i32, part: &str, at: usize, len: usize, object: Option<u32>) {
         let Some(s) = self.v2.as_mut() else { return };
-        s.parse_failures += 1;
-        let n = s.parse_failures;
-        // The first few, then every power of two: a client this server misreads sends
-        // one every tick.
-        if n <= 4 || n.is_power_of_two() {
-            let obj = object.map(|o| format!(", object {o}")).unwrap_or_default();
-            self.log.push(format!(
-                "photon: Fusion 2 Shared packet from actor {actor} didn't parse ({part}, at bit {at} of {}{obj}; {n} so far)",
-                len * 8
-            ));
-        }
+        RoomCore::log_parse_failed(
+            &mut self.log,
+            "Fusion 2 Shared",
+            &mut s.parse_failures,
+            actor,
+            part,
+            "bit",
+            at,
+            len * 8,
+            object,
+        );
     }
 
     /// The client's tick against the session clock, for the time feedback.

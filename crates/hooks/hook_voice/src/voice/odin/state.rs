@@ -517,6 +517,23 @@ pub fn push_ring(ring: &mut VecDeque<f32>, samples: &[f32], max_samples: usize) 
     ring.extend(samples);
 }
 
+/// Drain up to `out.len()` float samples from a ring buffer, zero-padding any remainder.
+pub fn read_ring_into(ring: &mut VecDeque<f32>, out: &mut [f32]) -> usize {
+    let n = ring.len().min(out.len());
+    if n > 0 {
+        let (s1, s2) = ring.as_slices();
+        let c1 = s1.len().min(n);
+        out[..c1].copy_from_slice(&s1[..c1]);
+        let c2 = n - c1;
+        if c2 > 0 {
+            out[c1..n].copy_from_slice(&s2[..c2]);
+        }
+        ring.drain(..n);
+    }
+    out[n..].fill(0.0);
+    n
+}
+
 /// Generate a local 44-character Base64 access key (32 bytes -> 44 Base64 chars) matching
 /// ODIN's access key format for local LAN token generation.
 pub fn generate_access_key() -> String {
