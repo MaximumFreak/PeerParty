@@ -327,6 +327,14 @@ pub(in crate::pad) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<S
     }
 }
 
+#[cfg(any(windows, test))]
+fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// Classifies a HID controller by its top-level usage, simulation axes, and product name.
 #[cfg(any(windows, test))]
 pub(in crate::pad) fn classify_kind(
@@ -343,14 +351,13 @@ pub(in crate::pad) fn classify_kind(
             _ => DeviceKind::Joystick,
         };
     }
-    let lower = product.to_ascii_lowercase();
     if has_steering
         || [
             "wheel", "driving", "racing", "pedals", "g29", "g920", "g923", "t300", "t150", "t248",
             "fanatec", "moza", "simagic",
         ]
         .iter()
-        .any(|k| lower.contains(k))
+        .any(|k| contains_ascii_ci(product, k.as_bytes()))
     {
         return DeviceKind::Wheel;
     }
@@ -359,11 +366,14 @@ pub(in crate::pad) fn classify_kind(
         "x52", "x56",
     ]
     .iter()
-    .any(|k| lower.contains(k))
+    .any(|k| contains_ascii_ci(product, k.as_bytes()))
     {
         return DeviceKind::FlightStick;
     }
-    if has_throttle || (usage == 0x04 && (lower.contains("joystick") || lower.contains("stick"))) {
+    if has_throttle
+        || (usage == 0x04
+            && (contains_ascii_ci(product, b"joystick") || contains_ascii_ci(product, b"stick")))
+    {
         return DeviceKind::Joystick;
     }
     DeviceKind::Gamepad
@@ -410,9 +420,12 @@ pub(in crate::pad) fn should_keep_ig(
     expect(dead_code, reason = "used only on Windows targets")
 )]
 pub(in crate::pad) fn ig_index_in_path(path: &str) -> Option<u8> {
-    let lower = path.to_ascii_lowercase();
-    let at = lower.find("&ig_")? + 4;
-    let digits = lower.get(at..at + 2)?;
+    let at = path
+        .as_bytes()
+        .windows(4)
+        .position(|w| w.eq_ignore_ascii_case(b"&ig_"))?
+        + 4;
+    let digits = path.get(at..at + 2)?;
     u8::from_str_radix(digits, 16).ok().filter(|&n| n < 4)
 }
 

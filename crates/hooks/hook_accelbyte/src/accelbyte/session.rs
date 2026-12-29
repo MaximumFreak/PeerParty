@@ -47,11 +47,17 @@ fn json_error(status: u16, code: i64, msg: &str) -> (u16, String) {
 }
 
 fn permission_from_joinability(raw: &str) -> Permission {
-    match raw.to_ascii_uppercase().as_str() {
-        "OPEN" => Permission::Public,
-        "FRIENDS_OF_MEMBERS" | "FRIENDS_OF_LEADER" | "FRIENDS_OF_FRIENDS" => Permission::Friends,
-        "INVITE_ONLY" | "CLOSED" => Permission::InviteOnly,
-        _ => Permission::Public,
+    if raw.eq_ignore_ascii_case("OPEN") {
+        Permission::Public
+    } else if raw.eq_ignore_ascii_case("FRIENDS_OF_MEMBERS")
+        || raw.eq_ignore_ascii_case("FRIENDS_OF_LEADER")
+        || raw.eq_ignore_ascii_case("FRIENDS_OF_FRIENDS")
+    {
+        Permission::Friends
+    } else if raw.eq_ignore_ascii_case("INVITE_ONLY") || raw.eq_ignore_ascii_case("CLOSED") {
+        Permission::InviteOnly
+    } else {
+        Permission::Public
     }
 }
 
@@ -433,18 +439,15 @@ fn my_joined_lobbies(lan_ns: &str) -> Vec<Lobby> {
 
 fn join_by_code(ns: &str, lan_ns: &str, is_party: bool, req: &Request) -> (u16, String) {
     note_namespace(ns);
-    let code = std::str::from_utf8(&req.body)
-        .ok()
-        .and_then(Json::parse)
-        .and_then(|j| j.get_str("code").map(str::to_string))
-        .unwrap_or_default();
+    let body = std::str::from_utf8(&req.body).ok().and_then(Json::parse);
+    let code = body.as_ref().and_then(|j| j.get_str("code")).unwrap_or("");
     if code.is_empty() {
         return json_error(400, 20002, "missing join code");
     }
     let found = search_lan_sync(lan_ns);
     let target = found
         .into_iter()
-        .find(|l| lobby_attr_str(l, "code").is_some_and(|c| c.eq_ignore_ascii_case(&code)));
+        .find(|l| lobby_attr_str(l, "code").is_some_and(|c| c.eq_ignore_ascii_case(code)));
     match target.and_then(|l| join_lan_sync(lan_ns, &l.id)) {
         Some(lobby) => (200, session_resp_json(ns, &lobby, is_party)),
         None => json_error(404, 20041, "join code not found"),
