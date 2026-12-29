@@ -204,23 +204,23 @@ pub(super) fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) ->
 
 /// A code with its middle hidden: "PP1-AB12-••••-••••-9F".
 pub(super) fn masked(code: &str) -> String {
-    let parts: Vec<&str> = code.split('-').collect();
-    if parts.len() < 3 {
+    let total = code.split('-').count();
+    if total < 3 {
         return "•".repeat(code.chars().count().min(12));
     }
-    let last = parts.len() - 1;
-    parts
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            if i <= 1 || i == last {
-                p.to_string()
-            } else {
-                "•".repeat(p.chars().count())
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("-")
+    let last = total - 1;
+    let mut out = String::with_capacity(code.len());
+    for (i, p) in code.split('-').enumerate() {
+        if i > 0 {
+            out.push('-');
+        }
+        if i <= 1 || i == last {
+            out.push_str(p);
+        } else {
+            out.extend(std::iter::repeat_n('•', p.chars().count()));
+        }
+    }
+    out
 }
 
 /// Interactive click-to-copy monospace room code pill shared by Play Together and Welcome.
@@ -517,8 +517,7 @@ impl App {
                         let n = idx + 2;
                         if n <= configured {
                             let slot = (n - 1) as u32;
-                            let saved = p.local_name(slot).to_string();
-                            let mut val = saved.clone();
+                            let mut val = p.local_name(slot).to_string();
                             ui.allocate_ui_with_layout(
                                 egui::vec2(cell_w, 52.0),
                                 egui::Layout::top_down(egui::Align::Min),
@@ -540,7 +539,7 @@ impl App {
                                     });
                                 },
                             );
-                            if val != saved {
+                            if val != p.local_name(slot) {
                                 p.set_local_name(slot, val);
                             }
                         } else {

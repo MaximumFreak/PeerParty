@@ -88,12 +88,11 @@ impl Fmp4Muxer {
 
     /// Feeds one H.264 Annex-B access unit. Returns `(optional_init_segment, optional_fragment)`.
     pub fn mux_access_unit(&mut self, annex_b: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-        let nals = split_annex_b_nals(annex_b);
         let mut is_idr = false;
-        let mut vcl_nals: Vec<&[u8]> = Vec::new();
-        for nal in nals {
+        let mut vcl_nals = split_annex_b_nals(annex_b);
+        vcl_nals.retain(|&nal| {
             let Some(&first) = nal.first() else {
-                continue;
+                return false;
             };
             let nal_type = first & 0x1F;
             match nal_type {
@@ -102,21 +101,23 @@ impl Fmp4Muxer {
                         self.sps = Some(nal.to_vec());
                         self.init_sent = false;
                     }
+                    false
                 }
                 8 => {
                     if self.pps.as_deref() != Some(nal) {
                         self.pps = Some(nal.to_vec());
                         self.init_sent = false;
                     }
+                    false
                 }
                 5 => {
                     is_idr = true;
-                    vcl_nals.push(nal);
+                    true
                 }
-                1..=4 | 6 => vcl_nals.push(nal),
-                _ => {}
+                1..=4 | 6 => true,
+                _ => false,
             }
-        }
+        });
         let init_seg = if !self.init_sent
             && let (Some(sps), Some(pps)) = (self.sps.as_deref(), self.pps.as_deref())
         {
