@@ -215,6 +215,7 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
     if !events.is_empty() {
         let mut pending_meta_updates = Vec::new();
         let mut pending_evicted_lan = Vec::new();
+        let mut pending_accept = Vec::new();
         {
             let mut st = lock_social(state, "discord.social.pump");
             for ev in events {
@@ -223,9 +224,17 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
                     ev,
                     &mut pending_meta_updates,
                     &mut pending_evicted_lan,
+                    &mut pending_accept,
                 );
             }
             pending_evicted_lan.retain(|id| !st.lan_to_social_lobby.contains_key(id));
+        }
+        if !pending_accept.is_empty()
+            && let Some(ln) = lan()
+        {
+            for (peer, socket) in pending_accept {
+                ln.accept(peer, &socket);
+            }
         }
         if !pending_evicted_lan.is_empty()
             && let Some(ln) = lan()
@@ -362,6 +371,7 @@ pub(crate) fn handle_lan_event(
     ev: Event,
     pending_meta_updates: &mut Vec<PendingJoinMetaUpdate>,
     pending_evicted_lan: &mut Vec<String>,
+    pending_accept: &mut Vec<(peerparty_core::PeerId, String)>,
 ) {
     match ev {
         Event::PeerJoined(peer) => {
@@ -426,7 +436,12 @@ pub(crate) fn handle_lan_event(
             connect,
             lobby,
         } => handle_invite(st, from, connect, lobby),
-        Event::ChanRequest { .. } | Event::ChanOpen { .. } | Event::ChanClosed { .. } => {}
+        Event::ChanRequest { peer, socket } => {
+            if socket == SOCK_SOCIAL_LOBBY_MSG || socket == SOCK_SOCIAL_DM {
+                pending_accept.push((peer, socket));
+            }
+        }
+        Event::ChanOpen { .. } | Event::ChanClosed { .. } => {}
     }
 }
 

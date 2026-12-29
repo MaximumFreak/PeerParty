@@ -191,6 +191,7 @@ fn handle_lan_event_ignores_foreign_namespaces() {
         on_network_message: None,
     });
 
+    let mut pending_accept = Vec::new();
     handle_lan_event(
         &mut st,
         Event::MemberStatus {
@@ -198,6 +199,7 @@ fn handle_lan_event_ignores_foreign_namespaces() {
             member: PeerId([1; 16]),
             status: MemberStatus::Joined,
         },
+        &mut pending_accept,
     );
     handle_lan_event(
         &mut st,
@@ -205,6 +207,7 @@ fn handle_lan_event_ignores_foreign_namespaces() {
             lobby: "foreign-steam-lobby".into(),
             member: PeerId([1; 16]),
         },
+        &mut pending_accept,
     );
     handle_lan_event(
         &mut st,
@@ -213,6 +216,7 @@ fn handle_lan_event_ignores_foreign_namespaces() {
             connect: "steam-connect".into(),
             lobby: Some(Lobby::new("steam.lobby")),
         },
+        &mut pending_accept,
     );
     assert!(st.queue.is_empty());
 
@@ -227,7 +231,9 @@ fn handle_lan_event_ignores_foreign_namespaces() {
             member: PeerId([1; 16]),
             status: MemberStatus::Closed,
         },
+        &mut pending_accept,
     );
+    assert!(pending_accept.is_empty());
     assert!(!st.lobby_network_connected.contains(&999));
     assert!(st.lobby_channels.is_empty());
     assert_eq!(st.queue.len(), 1);
@@ -501,6 +507,7 @@ fn member_status_disconnect_clears_local_and_remote_membership() {
     st.lobby_channels.insert((lid, 0), true);
 
     // Remote peer leaves -> removed from cached members, self stays connected.
+    let mut pending_accept = Vec::new();
     handle_lan_event(
         &mut st,
         Event::MemberStatus {
@@ -508,6 +515,7 @@ fn member_status_disconnect_clears_local_and_remote_membership() {
             member: other_peer,
             status: MemberStatus::Disconnected,
         },
+        &mut pending_accept,
     );
     let local = st.lobbies.get(&lid).expect("lobby present");
     assert!(local.connected);
@@ -522,6 +530,7 @@ fn member_status_disconnect_clears_local_and_remote_membership() {
             member: self_peer,
             status: MemberStatus::Kicked,
         },
+        &mut pending_accept,
     );
     let local = st.lobbies.get(&lid).expect("lobby present");
     assert!(!local.connected);
@@ -774,4 +783,36 @@ fn can_dispatch_lobby_packet_checks_lobby_membership_and_network() {
     assert!(!crate::discord::can_dispatch_lobby_packet(
         &st, lid, member_uid, true
     ));
+}
+
+#[test]
+fn core_chan_request_accepts_only_game_sdk_sockets() {
+    let _g = crate::test_guard();
+    let mut st = State::new(DISCORD_VERSION_3, 42);
+    let mut pending_accept = Vec::new();
+    let peer = PeerId([5; 16]);
+    for sock in [
+        crate::discord::state::SOCK_LOBBY_CHAT,
+        crate::discord::state::SOCK_LOBBY_NET,
+        crate::discord::state::SOCK_NET,
+        "dsoc:dmsg",
+        "foreign.socket",
+    ] {
+        handle_lan_event(
+            &mut st,
+            Event::ChanRequest {
+                peer,
+                socket: sock.to_string(),
+            },
+            &mut pending_accept,
+        );
+    }
+    assert_eq!(
+        pending_accept,
+        vec![
+            (peer, crate::discord::state::SOCK_LOBBY_CHAT.to_string()),
+            (peer, crate::discord::state::SOCK_LOBBY_NET.to_string()),
+            (peer, crate::discord::state::SOCK_NET.to_string()),
+        ]
+    );
 }
