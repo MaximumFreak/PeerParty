@@ -8,7 +8,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
-use retour::GenericDetour;
 
 use super::{Policy, arm_detour, module, proc_addr};
 use crate::log;
@@ -264,37 +263,46 @@ fn fill_standby_caps(out: *mut u8, size: u32, wide: bool) -> bool {
     true
 }
 
+fn caps_id(id: usize) -> Option<u32> {
+    u32::try_from(id).ok()
+}
+
 /// `joyGetDevCaps`' first argument is a `UINT_PTR` id (`WAVE_MAPPER`-style -1 asks for
 /// the joystick control panel's: left alone).
-fn caps(h: &GenericDetour<GetDevCaps>, id: usize, caps: *mut u8, size: u32, wide: bool) -> u32 {
-    if id != usize::MAX {
-        let joy = which(id as u32);
-        if joy == Joy::Absent {
-            return JOYERR_UNPLUGGED;
+fn caps(slot: &DetourSlot<GetDevCaps>, id: usize, caps: *mut u8, size: u32, wide: bool) -> u32 {
+    slot.call_or(JOYERR_UNPLUGGED, |h| {
+        if id != usize::MAX {
+            let Some(id_u32) = caps_id(id) else {
+                return JOYERR_UNPLUGGED;
+            };
+            let joy = which(id_u32);
+            if joy == Joy::Absent {
+                return JOYERR_UNPLUGGED;
+            }
+            // SAFETY: Forwards the caller's `joyGetDevCaps` arguments verbatim to the real entry point.
+            let rc = unsafe { h.call(id, caps, size) };
+            if rc != JOYERR_NOERROR
+                && matches!(joy, Joy::Rest | Joy::Pad(_))
+                && fill_standby_caps(caps, size, wide)
+            {
+                return JOYERR_NOERROR;
+            }
+            return rc;
         }
-        // SAFETY: Forwards the caller's `joyGetDevCaps` arguments verbatim to the real entry point.
-        let rc = unsafe { h.call(id, caps, size) };
-        if rc != JOYERR_NOERROR
-            && matches!(joy, Joy::Rest | Joy::Pad(_))
-            && fill_standby_caps(caps, size, wide)
-        {
-            return JOYERR_NOERROR;
-        }
-        return rc;
-    }
-    // SAFETY: Forwards the `UINT_PTR(-1)` control-panel query verbatim to the real entry point.
-    unsafe { h.call(id, caps, size) }
+        // SAFETY: Forwards the `UINT_PTR(-1)` control-panel query verbatim to the real entry point.
+        unsafe { h.call(id, caps, size) }
+    })
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn caps_w(id: usize, out: *mut u8, size: u32) -> u32 {
-        DETOURS.caps_w.call_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, true))
+        caps(&DETOURS.caps_w, id, out, size, true)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn caps_a(id: usize, out: *mut u8, size: u32) -> u32 {
-        DETOURS.caps_a.call_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, false))
+        caps(&DETOURS.caps_a, id, out, size, false)
     }
 }
 
@@ -339,5 +347,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(which_for(0, &plain, &Policy::Virtual(plain)), Joy::Absent);
+    }
+
+    #[test]
+    fn caps_id_rejects_out_of_range_values() {
+        assert_eq!(caps_id(0), Some(0));
+        assert_eq!(caps_id(u32::MAX as usize), Some(u32::MAX));
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(caps_id(0x1_0000_0000), None);
+            assert_eq!(caps_id(usize::MAX), None);
+        }
     }
 }

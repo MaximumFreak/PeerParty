@@ -155,6 +155,58 @@ fn ex_track_rejects_overflow_and_allows_retrack_when_full() {
     STATE.ex_pending.lock().clear();
 }
 
+#[test]
+fn track_pending_rejects_overflow_and_allows_retrack_when_full() {
+    let _turn = crate::overlay::test_turn();
+    {
+        let mut p = STATE.pending.lock();
+        p.clear();
+        STATE.pending_any.store(false, Ordering::Release);
+    }
+    // SAFETY: `Overlapped` is a plain-old-data Win32 struct valid when zeroed.
+    let mut ols: Vec<Overlapped> = (0..66).map(|_| unsafe { std::mem::zeroed() }).collect();
+    for (i, ol) in ols[..64].iter_mut().enumerate() {
+        assert!(track_pending(ol, 0x3000 + i, 0x4000 + i, true));
+    }
+    assert!(STATE.pending_any.load(Ordering::Acquire));
+
+    // Re-tracking an already-present OVERLAPPED succeeds while at capacity.
+    assert!(track_pending(&mut ols[0], 0x3100, 0x4100, false));
+    // A distinct OVERLAPPED is rejected without evicting slot 0 or slot 63.
+    assert!(!track_pending(&mut ols[64], 0x3040, 0x4040, true));
+
+    {
+        let p = STATE.pending.lock();
+        assert_eq!(p.len(), 64);
+        assert!(
+            p.iter()
+                .any(|&(o, h, b, s)| o == &ols[0] as *const Overlapped as usize
+                    && h == 0x3100
+                    && b == 0x4100
+                    && !s)
+        );
+        assert!(
+            p.iter()
+                .any(|&(o, h, _, _)| o == &ols[63] as *const Overlapped as usize && h == 0x303F)
+        );
+        assert!(
+            !p.iter()
+                .any(|&(o, _, _, _)| o == &ols[64] as *const Overlapped as usize)
+        );
+    }
+
+    // Forgetting slot 0 frees capacity for slot 64.
+    super::io::forget(&mut ols[0]);
+    assert!(track_pending(&mut ols[64], 0x3040, 0x4040, true));
+    assert!(!track_pending(&mut ols[65], 0x3041, 0x4041, true));
+
+    {
+        let mut p = STATE.pending.lock();
+        p.clear();
+        STATE.pending_any.store(false, Ordering::Release);
+    }
+}
+
 /// Closing the overlay clears overlay-held overlapped reads while keeping in-flight
 /// cloaked standby reads tracked so they still receive resting bytes on completion.
 #[test]

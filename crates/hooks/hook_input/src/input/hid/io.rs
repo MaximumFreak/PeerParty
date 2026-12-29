@@ -105,13 +105,7 @@ crate::sys::ffi::ffi_fn! {
                 };
                 overwrite_standby_rest(h, outb, n);
             } else if err_guard.saved() == ERROR_IO_PENDING {
-                let mut p = lock_state(&STATE.pending, "input.hid.pending");
-                p.retain(|(o, _, _, _)| *o != ol as usize);
-                if p.len() >= 64 {
-                    p.pop_front();
-                }
-                p.push_back((ol as usize, h, outb as usize, true));
-                STATE.pending_any.store(true, Ordering::Release);
+                track_pending(ol, h, outb as usize, true);
             }
             drop(err_guard);
             return ok;
@@ -232,18 +226,28 @@ crate::sys::ffi::ffi_fn! {
                     hold(h, buf, n);
                 }
             } else if err_guard.saved() == ERROR_IO_PENDING && !ol.is_null() {
-                let mut p = lock_state(&STATE.pending, "input.hid.pending");
-                p.retain(|(o, _, _, _)| *o != ol as usize);
-                if p.len() >= 64 {
-                    p.pop_front();
-                }
-                p.push_back((ol as usize, h, buf as usize, read_now == Read::Standby));
-                STATE.pending_any.store(true, Ordering::Release);
+                track_pending(ol, h, buf as usize, read_now == Read::Standby);
             }
         }
         drop(err_guard);
         ok
     }
+}
+
+const MAX_PENDING: usize = 64;
+
+/// Tracks an in-flight overlapped HID read/ioctl so `on_overlapped_result` can overwrite
+/// its buffer on completion. Returns `false` when the bounded table is full with other live
+/// entries instead of evicting the oldest live entry.
+pub(super) fn track_pending(ol: *mut Overlapped, h: usize, buf: usize, standby: bool) -> bool {
+    let mut p = lock_state(&STATE.pending, "input.hid.pending");
+    p.retain(|(o, _, _, _)| *o != ol as usize);
+    if p.len() >= MAX_PENDING {
+        return false;
+    }
+    p.push_back((ol as usize, h, buf, standby));
+    STATE.pending_any.store(true, Ordering::Release);
+    true
 }
 
 pub(super) fn forget(ol: *mut Overlapped) {

@@ -38,7 +38,7 @@ mod tests;
 pub(crate) use io::on_overlapped_result;
 use io::{device_io_control, read_file, read_file_ex, write_file, write_file_ex};
 #[cfg(test)]
-use io::{ex_forget, ex_track, held_done};
+use io::{ex_forget, ex_track, held_done, track_pending};
 #[cfg(test)]
 use judge::device_of;
 pub(in crate::input) use judge::reopened;
