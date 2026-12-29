@@ -179,16 +179,14 @@ fn tidy(lan: &peerparty_core::Lan) {
     let expired: Vec<String> = {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.api.state");
         let mut to_destroy = Vec::new();
-        let mut active_matches = std::collections::HashSet::new();
         s.tickets.retain(|id, t| {
-            let linger_expired = t
-                .matched
-                .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() > MATCH_LINGER);
-            let retention_expired = t
-                .matched
-                .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() > TICKET_RETENTION);
+            let (linger_expired, retention_expired) = match &t.matched {
+                Some((_, at)) => {
+                    let elapsed = at.elapsed();
+                    (elapsed > MATCH_LINGER, elapsed > TICKET_RETENTION)
+                }
+                None => (false, false),
+            };
             let canceled_expired = t.canceled.is_some()
                 && t.started.elapsed()
                     > Duration::from_secs(t.give_up.clamp(0.0, 3600.0) as u64) + MATCH_LINGER;
@@ -196,16 +194,17 @@ fn tidy(lan: &peerparty_core::Lan) {
                 t.cleaned = true;
                 to_destroy.push(id.clone());
             }
-            if retention_expired || canceled_expired {
-                return false;
-            }
-            if let Some((mid, _)) = &t.matched {
-                active_matches.insert(mid.clone());
-            }
-            true
+            !(retention_expired || canceled_expired)
         });
-        s.matches.retain(|mid, _| active_matches.contains(mid));
         let state = &mut *s;
+        let active_matches: std::collections::HashSet<&str> = state
+            .tickets
+            .values()
+            .filter_map(|t| t.matched.as_ref().map(|(mid, _)| mid.as_str()))
+            .collect();
+        state
+            .matches
+            .retain(|mid, _| active_matches.contains(mid.as_str()));
         let matches = &state.matches;
         state.match_order.retain(|mid| matches.contains_key(mid));
         if s.tickets.len() > MAX_TICKETS {
@@ -258,19 +257,15 @@ pub(super) fn get_ticket(body: &Json) -> (u16, String) {
     let Some(lan) = net::lan() else {
         return error(503, "ServiceUnavailable", 1123, "no LAN");
     };
-    let id = body
-        .get("TicketId")
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    if !advance(lan, &id) {
+    let id = body.get("TicketId").as_str().unwrap_or_default();
+    if !advance(lan, id) {
         return error(400, "MatchmakingTicketNotFound", 2053, "Ticket not found.");
     }
     let s = crate::playfab::lock_sdk(&STATE, "playfab.api.state");
-    let Some(t) = s.tickets.get(&id) else {
+    let Some(t) = s.tickets.get(id) else {
         return error(400, "MatchmakingTicketNotFound", 2053, "Ticket not found.");
     };
-    ok(ticket_json(&id, t))
+    ok(ticket_json(id, t))
 }
 
 /// Matches a waiting ticket if its pair is on the LAN, or cancels it once it has waited
@@ -399,9 +394,20 @@ pub(super) fn find_match(me: &View, all: &[View]) -> Option<(String, Vec<View>)>
 /// tickets as well, or pairing tickets the rules keep apart (a different password, two
 /// hosts), is ignored and `me` goes on matching as usual.
 fn names_me(named: &View, me: &View) -> bool {
-    let mut ids = [me.id.as_str(), named.id.as_str()];
-    ids.sort();
-    named.id != me.id && named.matched == ids.join("+") && compatible(&me.data, &named.data)
+    if named.id == me.id {
+        return false;
+    }
+    let (a, b) = if me.id <= named.id {
+        (me.id.as_str(), named.id.as_str())
+    } else {
+        (named.id.as_str(), me.id.as_str())
+    };
+    named
+        .matched
+        .strip_prefix(a)
+        .and_then(|rest| rest.strip_prefix('+'))
+        .is_some_and(|rest| rest == b)
+        && compatible(&me.data, &named.data)
 }
 
 /// Keys that describe a player rather than what they're looking for.

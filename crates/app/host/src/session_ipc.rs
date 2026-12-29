@@ -142,33 +142,44 @@ pub(super) fn handle_message(i: usize, msg: HookMsg, ctx: IpcMessageCtx<'_>) -> 
             // Its handles come out of the copy's process now, while they're still
             // open there (the hook keeps two sets back), or its pixel file is mapped.
             if let Some(c) = compositor.as_mut() {
-                let how = if m.pixels.is_some() {
-                    "pixels"
-                } else {
-                    "shared textures"
-                };
-                let what = format!(
-                    "{}x{} {how} (format {}, colour space {}, {}, set {})",
-                    m.width, m.height, m.format, m.color_space, m.api, m.generation
-                );
-                // Each new set in a burst isn't worth a line: the first few, then now and then.
-                let n = m.generation;
-                let line = if c.set_frames(i, &m, inst.ring.clone()) {
-                    format!(
-                        "session: player {}'s frames come as {what}: the window draws them",
-                        i + 1
-                    )
-                } else {
+                let ok = c.set_frames(i, &m, inst.ring.clone());
+                if !ok {
                     eprintln!(
                         "peerparty: session: player {}'s frames couldn't be shared with the window; its window is shown instead",
                         i + 1
                     );
-                    format!(
-                        "session: player {}'s frames ({what}) couldn't be opened by the window: its window's thumbnail is shown instead",
-                        i + 1
-                    )
-                };
+                }
+                // Each new set in a burst isn't worth a line: the first few, then now and then.
+                let n = m.generation;
                 if n <= 3 || n.is_power_of_two() {
+                    let how = if m.pixels.is_some() {
+                        "pixels"
+                    } else {
+                        "shared textures"
+                    };
+                    let line = if ok {
+                        format!(
+                            "session: player {}'s frames come as {}x{} {how} (format {}, colour space {}, {}, set {}): the window draws them",
+                            i + 1,
+                            m.width,
+                            m.height,
+                            m.format,
+                            m.color_space,
+                            m.api,
+                            m.generation
+                        )
+                    } else {
+                        format!(
+                            "session: player {}'s frames ({}x{} {how} (format {}, colour space {}, {}, set {})) couldn't be opened by the window: its window's thumbnail is shown instead",
+                            i + 1,
+                            m.width,
+                            m.height,
+                            m.format,
+                            m.color_space,
+                            m.api,
+                            m.generation
+                        )
+                    };
                     peerparty_rt::logging::note(inst.pid, &line);
                 }
             }
