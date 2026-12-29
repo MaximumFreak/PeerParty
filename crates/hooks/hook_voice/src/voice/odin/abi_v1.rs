@@ -274,24 +274,29 @@ fn handle_room_data(
             let pos = hello.pos.map(|[x, y, _]| [x, y]);
             if let Some(room) = s.rooms.get_mut(&handle) {
                 let cb = room.callback;
+                let (user_data, event_user_data) = if cb.is_some() {
+                    (hello.user_data.clone(), Some(hello.user_data))
+                } else {
+                    (hello.user_data, None)
+                };
                 room.peers.insert(
                     peer,
                     RemotePeer {
                         lan_peer: peer,
                         odin_id,
-                        user_data: hello.user_data.clone(),
+                        user_data,
                         pos,
                         media_handle: Some(mh),
                         active: false,
                     },
                 );
-                if let Some(cb) = cb {
+                if let (Some(cb), Some(peer_user_data)) = (cb, event_user_data) {
                     pending.push((
                         handle,
                         cb,
                         OwnedEvent::PeerJoined {
                             peer_id: odin_id,
-                            peer_user_data: hello.user_data,
+                            peer_user_data,
                             user_id: to_cstring(&hello.user_id),
                         },
                     ));
@@ -307,45 +312,43 @@ fn handle_room_data(
             }
         }
         wire::PEER_USER_DATA => {
-            let payload = bytes[1..]
-                .iter()
-                .copied()
-                .take(MAX_USER_DATA)
-                .collect::<Vec<_>>();
-            if let Some(room) = s.rooms.get_mut(&handle) {
-                let cb = room.callback;
-                if let Some(rp) = room.peers.get_mut(&peer) {
+            let Some(room) = s.rooms.get_mut(&handle) else {
+                return;
+            };
+            let cb = room.callback;
+            if let Some(rp) = room.peers.get_mut(&peer) {
+                let payload = bytes[1..bytes.len().min(1 + MAX_USER_DATA)].to_vec();
+                if let Some(cb) = cb {
                     rp.user_data = payload.clone();
-                    if let Some(cb) = cb {
-                        pending.push((
-                            handle,
-                            cb,
-                            OwnedEvent::PeerUserDataChanged {
-                                peer_id: rp.odin_id,
-                                peer_user_data: payload,
-                            },
-                        ));
-                    }
+                    pending.push((
+                        handle,
+                        cb,
+                        OwnedEvent::PeerUserDataChanged {
+                            peer_id: rp.odin_id,
+                            peer_user_data: payload,
+                        },
+                    ));
+                } else {
+                    rp.user_data = payload;
                 }
             }
         }
         wire::ROOM_USER_DATA => {
-            let payload = bytes[1..]
-                .iter()
-                .copied()
-                .take(MAX_USER_DATA)
-                .collect::<Vec<_>>();
-            if let Some(room) = s.rooms.get_mut(&handle) {
+            let Some(room) = s.rooms.get_mut(&handle) else {
+                return;
+            };
+            let payload = bytes[1..bytes.len().min(1 + MAX_USER_DATA)].to_vec();
+            if let Some(cb) = room.callback {
                 room.room_user_data = payload.clone();
-                if let Some(cb) = room.callback {
-                    pending.push((
-                        handle,
-                        cb,
-                        OwnedEvent::RoomUserDataChanged {
-                            room_user_data: payload,
-                        },
-                    ));
-                }
+                pending.push((
+                    handle,
+                    cb,
+                    OwnedEvent::RoomUserDataChanged {
+                        room_user_data: payload,
+                    },
+                ));
+            } else {
+                room.room_user_data = payload;
             }
         }
         wire::POSITION => {
@@ -357,29 +360,25 @@ fn handle_room_data(
             }
         }
         wire::MESSAGE => {
-            let payload = bytes[1..]
-                .iter()
-                .copied()
-                .take(MAX_MSG_LEN)
-                .collect::<Vec<_>>();
-            if let Some(room) = s.rooms.get_mut(&handle) {
-                room.stats.udp_rx_datagrams = room.stats.udp_rx_datagrams.saturating_add(1);
-                room.stats.udp_rx_bytes =
-                    room.stats.udp_rx_bytes.saturating_add(payload.len() as u64);
+            let Some(room) = s.rooms.get_mut(&handle) else {
+                return;
+            };
+            let payload = &bytes[1..bytes.len().min(1 + MAX_MSG_LEN)];
+            room.stats.udp_rx_datagrams = room.stats.udp_rx_datagrams.saturating_add(1);
+            room.stats.udp_rx_bytes = room.stats.udp_rx_bytes.saturating_add(payload.len() as u64);
+            if let Some(cb) = room.callback {
                 let odin_id = room
                     .peers
                     .get(&peer)
                     .map_or_else(|| peer_id_u64(peer), |rp| rp.odin_id);
-                if let Some(cb) = room.callback {
-                    pending.push((
-                        handle,
-                        cb,
-                        OwnedEvent::MessageReceived {
-                            peer_id: odin_id,
-                            data: payload,
-                        },
-                    ));
-                }
+                pending.push((
+                    handle,
+                    cb,
+                    OwnedEvent::MessageReceived {
+                        peer_id: odin_id,
+                        data: payload.to_vec(),
+                    },
+                ));
             }
         }
         _ => {}
@@ -575,16 +574,14 @@ fn pump_once(lan: &Lan) {
         let handles: Vec<OdinRoomHandle> = s.rooms.keys().copied().collect();
 
         for handle in handles {
-            let Some((voice_room, joined)) = s
+            let Some(voice_room) = s
                 .rooms
                 .get(&handle)
-                .map(|r| (r.voice_room.clone(), r.joined))
+                .filter(|r| r.joined)
+                .map(|r| r.voice_room.clone())
             else {
                 continue;
             };
-            if !joined {
-                continue;
-            }
             for ev in voice::take(&voice_room) {
                 handle_room_event(
                     &mut s,
