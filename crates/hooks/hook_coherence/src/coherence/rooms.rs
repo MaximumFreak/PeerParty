@@ -621,6 +621,7 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
                     room_matches_filters(r, Some(&region), Some(&sim_slug), &req_tags)
                         && (rs::connected_players_for_room(r.unique_id) as i32) < r.max_players
                 }) {
+                    persist_remote_room(existing.clone());
                     return (
                         200,
                         Json::obj(vec![("room", room_to_json(&existing, false))]).to_string(),
@@ -749,6 +750,92 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
             404,
             error_json("ERR_ROOMS_NOT_FOUND", "room route not found"),
         ),
+    }
+}
+
+fn ensure_lan_room_membership(
+    is_owner: bool,
+    already_cached: bool,
+    join: impl FnOnce() -> Result<(), peerparty_core::LobbyError>,
+) -> bool {
+    if is_owner || already_cached {
+        return true;
+    }
+    match join() {
+        Ok(()) | Err(peerparty_core::LobbyError::AlreadyIn) => true,
+        Err(err) => {
+            crate::log!("coherence rooms: lan.join_by_id failed: {err:?}");
+            false
+        }
+    }
+}
+
+fn join_lan_room_lobby(lan_lobby_id: Option<&str>) {
+    let Some(lan_id) = lan_lobby_id.filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let Some(lan) = crate::net::lan_if_started() else {
+        return;
+    };
+    ensure_lan_room_membership(lan.is_owner(lan_id), lan.lobby(lan_id).is_some(), || {
+        lan.join_by_id(ROOM_NS, lan_id).map(|_| ())
+    });
+}
+
+fn persist_remote_room(rec: RoomRecord) {
+    let lan_id = rec.lan_lobby_id.clone();
+    let evicted = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+        if st.rooms.contains_key(&rec.unique_id) {
+            Vec::new()
+        } else {
+            st.insert_room(rec.unique_id, rec)
+        }
+    };
+    leave_lan_lobbies(evicted);
+    join_lan_room_lobby(lan_id.as_deref());
+}
+
+/// Ensures a remote `ROOM_NS` room discovered via LAN is persisted in `st.rooms`
+/// and joined on the LAN engine so `RS_SOCK` relay works in both directions.
+pub(super) fn ensure_remote_room_joined(room_uid: u64) {
+    if crate::net::lan_if_started().is_none() {
+        return;
+    }
+    let existing = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+        st.rooms
+            .get(&room_uid)
+            .map(|r| (r.lan_lobby_id.clone(), !r.secret.is_empty()))
+    };
+    match existing {
+        Some((lan_id, false)) => join_lan_room_lobby(lan_id.as_deref()),
+        Some((_, true)) => {}
+        None => {
+            if let Some(rec) = search_lan_rooms()
+                .into_iter()
+                .find(|r| r.unique_id == room_uid)
+            {
+                persist_remote_room(rec);
+            }
+        }
+    }
+}
+
+/// Leaves the `ROOM_NS` LAN lobby and forgets a remote room record when the last
+/// local RS client disconnects from it.
+pub(super) fn leave_room_if_remote(room_uid: u64) {
+    let lan_id = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+        let is_remote = st.rooms.get(&room_uid).is_some_and(|r| r.secret.is_empty());
+        if is_remote {
+            st.remove_room(room_uid).and_then(|r| r.lan_lobby_id)
+        } else {
+            None
+        }
+    };
+    if let Some(lid) = lan_id {
+        leave_lan_lobbies(vec![lid]);
     }
 }
 

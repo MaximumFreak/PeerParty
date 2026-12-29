@@ -273,6 +273,7 @@ fn handle_oob(
             }
             let udp = st.udp_socket.clone();
             drop(st);
+            super::rooms::ensure_remote_room_joined(room_uid);
             send_to_sink(udp.as_deref(), &sink, &resp);
             Some(cid)
         }
@@ -355,9 +356,16 @@ fn handle_oob(
             existing_client_id
         }
         OOB_DISCONNECT_REQ => {
-            if let Some(cid) = existing_client_id {
+            let left_room = if let Some(cid) = existing_client_id {
                 let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
-                let _ = remove_client(&mut st, cid);
+                remove_client(&mut st, cid).and_then(|r| {
+                    (!st.clients.values().any(|c| c.room_uid == r.room_uid)).then_some(r.room_uid)
+                })
+            } else {
+                None
+            };
+            if let Some(room_uid) = left_room {
+                super::rooms::leave_room_if_remote(room_uid);
             }
             None
         }
@@ -716,9 +724,16 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
         }
     }
 
-    if let Some(cid) = client_id {
+    let left_room = if let Some(cid) = client_id {
         let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
-        let _ = remove_client(&mut st, cid);
+        remove_client(&mut st, cid).and_then(|r| {
+            (!st.clients.values().any(|c| c.room_uid == r.room_uid)).then_some(r.room_uid)
+        })
+    } else {
+        None
+    };
+    if let Some(room_uid) = left_room {
+        super::rooms::leave_room_if_remote(room_uid);
     }
 }
 
