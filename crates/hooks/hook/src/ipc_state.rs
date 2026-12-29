@@ -244,12 +244,14 @@ fn build_peers_json(
                 // A dedicated server goes by the name it advertises, if it has one.
                 let server = crate::net::is_server_peer(p);
                 let this_pc = on_this_pc(p);
-                let name = presence
-                    .iter()
-                    .find(|(k, v)| {
-                        server && k == crate::net::SERVER_NAME_KEY && !v.trim().is_empty()
-                    })
-                    .map_or(name, |(_, v)| v.clone());
+                let name = if server {
+                    presence
+                        .iter()
+                        .find(|(k, v)| k == crate::net::SERVER_NAME_KEY && !v.trim().is_empty())
+                        .map_or(name, |(_, v)| v.clone())
+                } else {
+                    name
+                };
                 Json::obj(vec![
                     ("id", Json::str(p.hex())),
                     ("name", Json::str(name)),
@@ -359,7 +361,7 @@ fn build_internet_json(
 
 /// What the overlay shows, as one line of JSON.
 pub(super) fn state() -> String {
-    let mut fields: Vec<(&str, Json)> = Vec::new();
+    let mut fields: Vec<(&str, Json)> = Vec::with_capacity(25);
     fields.push(("pid", Json::u64(u64::from(std::process::id()))));
     fields.push((
         "lan",
