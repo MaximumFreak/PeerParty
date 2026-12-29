@@ -13,7 +13,7 @@ use super::builders::{
     build_notify_player_join_completed, build_notify_player_state_change,
 };
 use super::state::{
-    CMD_GM_ADVANCE_GAME_STATE, CMD_GM_CANCEL_MATCHMAKING, CMD_GM_CREATE_GAME,
+    BlazeHub, CMD_GM_ADVANCE_GAME_STATE, CMD_GM_CANCEL_MATCHMAKING, CMD_GM_CREATE_GAME,
     CMD_GM_CREATE_OR_JOIN_GAME, CMD_GM_DESTROY_GAME, CMD_GM_FINALIZE_GAME_CREATION,
     CMD_GM_GET_GAME_DATA_FROM_ID, CMD_GM_GET_GAME_LIST_SNAPSHOT, CMD_GM_JOIN_GAME,
     CMD_GM_LEAVE_GAME_BY_GROUP, CMD_GM_REMOVE_PLAYER, CMD_GM_RESET_DEDICATED_SERVER,
@@ -483,6 +483,15 @@ fn create_local_game(
     local_uid: i64,
     fields: &[(TdfTag, TdfValue)],
 ) -> Result<LocalGame, ()> {
+    create_local_game_in(hub(), me, local_uid, fields)
+}
+
+fn create_local_game_in(
+    target_hub: &BlazeHub,
+    me: PeerId,
+    local_uid: i64,
+    fields: &[(TdfTag, TdfValue)],
+) -> Result<LocalGame, ()> {
     let name = find_field(fields, "GNAM")
         .and_then(TdfValue::as_str)
         .filter(|s| !s.is_empty())
@@ -499,7 +508,7 @@ fn create_local_game(
     if attrs.len() > MAX_GAME_ATTRS {
         attrs = attrs.into_iter().take(MAX_GAME_ATTRS).collect();
     }
-    let host_net = hub().net_info.lock().clone();
+    let host_net = target_hub.net_info.lock().clone();
 
     let seq = NEXT_GAME_ID.fetch_add(1, Ordering::Relaxed);
     let peer_mix = ((local_uid as u64).wrapping_mul(0x9E37_79B9) & 0xFF) << 23;
@@ -522,7 +531,7 @@ fn create_local_game(
     };
 
     const MAX_GAMES: usize = 64;
-    if hub().games.lock().len() >= MAX_GAMES {
+    if target_hub.games.lock().len() >= MAX_GAMES {
         crate::log!("blaze: game limit reached ({MAX_GAMES}); rejecting create_local_game");
         return Err(());
     }
@@ -535,7 +544,7 @@ fn create_local_game(
         }
     }
 
-    let mut games = hub().games.lock();
+    let mut games = target_hub.games.lock();
     if !games.contains_key(&gid) && games.len() >= MAX_GAMES {
         drop(games);
         if let Some(lan) = crate::net::lan() {
@@ -747,17 +756,11 @@ mod tests {
 
     #[test]
     fn create_local_game_rejects_when_max_games_reached() {
-        let mut inserted = Vec::new();
+        let test_hub = BlazeHub::new();
         {
-            let mut games = hub().games.lock();
+            let mut games = test_hub.games.lock();
             for i in 0..64i64 {
                 let gid = 900_000 + i;
-                if games.len() >= 64 {
-                    break;
-                }
-                if games.contains_key(&gid) {
-                    continue;
-                }
                 games.insert(
                     gid,
                     LocalGame {
@@ -772,16 +775,9 @@ mod tests {
                         host_net: NetInfo::default(),
                     },
                 );
-                inserted.push(gid);
             }
         }
-        let res = create_local_game(PeerId([0x11; 16]), 42, &[]);
-        {
-            let mut games = hub().games.lock();
-            for gid in inserted {
-                games.remove(&gid);
-            }
-        }
+        let res = create_local_game_in(&test_hub, PeerId([0x11; 16]), 42, &[]);
         assert!(res.is_err());
     }
 }

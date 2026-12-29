@@ -356,6 +356,14 @@ fn apply_host_promotion_updates_host_uid_and_net_info() {
         );
     }
 
+    struct GameCleanup(i64);
+    impl Drop for GameCleanup {
+        fn drop(&mut self) {
+            hub().games.lock().remove(&self.0);
+        }
+    }
+    let _cleanup = GameCleanup(gid);
+
     assert!(apply_host_promotion(gid, 200, promoted_net.clone()));
     assert!(!apply_host_promotion(777_778, 200, promoted_net.clone()));
 
