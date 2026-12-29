@@ -411,9 +411,7 @@ pub fn encode_endpoint_info(
     w.write_message_always(1, &svc);
     w.write_string(2, host);
     w.write_i32(3, port);
-    if scheme != 0 {
-        w.write_i32(4, scheme);
-    }
+    w.write_i32(4, scheme);
     w.into_bytes()
 }
 
