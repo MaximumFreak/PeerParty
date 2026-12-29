@@ -275,8 +275,10 @@ pub fn build_encrypted(
     hmac_key: &[u8; 32],
     iv: &[u8; IV_LEN],
 ) -> Vec<u8> {
+    let cmds = &cmds[..cmds.len().min(u8::MAX as usize)];
+    let count = u8::try_from(cmds.len()).unwrap_or(u8::MAX);
     let mut pt = Vec::with_capacity(5 + cmds.iter().map(Cmd::wire_len).sum::<usize>());
-    pt.push(cmds.len() as u8);
+    pt.push(count);
     pt.extend_from_slice(&hdr.sent_time.to_be_bytes());
     for c in cmds {
         c.write(&mut pt);
@@ -294,10 +296,12 @@ pub fn build_encrypted(
 }
 
 pub fn build(hdr: &Header, cmds: &[Cmd]) -> Vec<u8> {
+    let cmds = &cmds[..cmds.len().min(u8::MAX as usize)];
+    let count = u8::try_from(cmds.len()).unwrap_or(u8::MAX);
     let mut w = Vec::with_capacity(HEADER + 4 + cmds.iter().map(Cmd::wire_len).sum::<usize>());
     w.extend_from_slice(&hdr.peer_id.to_be_bytes());
     w.push(if hdr.crc { CRC_TYPE } else { 0 });
-    w.push(cmds.len() as u8);
+    w.push(count);
     w.extend_from_slice(&hdr.sent_time.to_be_bytes());
     w.extend_from_slice(&hdr.challenge.to_be_bytes());
     if hdr.crc {

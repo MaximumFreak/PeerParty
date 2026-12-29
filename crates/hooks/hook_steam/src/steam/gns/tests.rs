@@ -265,12 +265,15 @@ fn in_process_loopback_ip_connect_accept_send_receive_and_close() {
     // SAFETY: Releases the message returned by `receive`.
     unsafe { (m.release.unwrap())(out[0]) };
 
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        hc,
-        0,
-        "done"
-    ));
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            hc,
+            0,
+            "done"
+        )
+        .0
+    );
     assert_eq!(
         crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").conns[&hs].state,
         CLOSED_BY_PEER
@@ -280,12 +283,15 @@ fn in_process_loopback_ip_connect_accept_send_receive_and_close() {
             .pair
             .is_none()
     );
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        hs,
-        0,
-        "done"
-    ));
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            hs,
+            0,
+            "done"
+        )
+        .0
+    );
     crate::steam::lock_sdk(&STATE.inner, "steam.gns.s")
         .listens
         .remove(&lh);
@@ -339,7 +345,7 @@ fn server_shutdown_cleans_up_server_listens_and_connections() {
         },
     );
     let hs = s.conns[&hc].pair.unwrap();
-    assert!(cleanup_server(&mut s));
+    assert!(cleanup_server(&mut s).0);
     assert!(!s.listens.contains_key(&ls));
     assert!(s.listens.contains_key(&lc));
     assert!(!s.conns.contains_key(&hs));
@@ -450,18 +456,24 @@ fn receive_conn_fast_path_and_multi_conn_receive_behave_consistently() {
         2
     );
 
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        hc,
-        0,
-        "done"
-    ));
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        hs,
-        0,
-        "done"
-    ));
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            hc,
+            0,
+            "done"
+        )
+        .0
+    );
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            hs,
+            0,
+            "done"
+        )
+        .0
+    );
     crate::steam::lock_sdk(&STATE.inner, "steam.gns.s")
         .listens
         .remove(&lh);

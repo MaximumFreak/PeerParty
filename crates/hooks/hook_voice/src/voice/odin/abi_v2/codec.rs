@@ -242,7 +242,7 @@ crate::sys::ffi::ffi_fn! {
                 || crate::voice::lock_sdk(&STATE, "voice.odin.v2.state")
                     .decoders
                     .get(&id)
-                    .is_some_and(|d| d.ptr == ptr);
+                    .is_some_and(|d| silent_notify_still_valid(d, ptr, cb, ud, mask));
             if alive {
                 // SAFETY: `cb` is the host-registered decoder event callback; `ptr` is the live decoder handle.
                 unsafe { cb(ptr as *mut OdinDecoder, mask, ud as *mut c_void) };
@@ -253,7 +253,20 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-fn write_matching_positions(
+pub(super) fn silent_notify_still_valid(
+    d: &DecoderState,
+    ptr: usize,
+    cb: OdinDecoderEventCallback,
+    ud: usize,
+    mask: i32,
+) -> bool {
+    d.ptr == ptr
+        && d.event_cb
+            .is_some_and(|(cur_cb, cur_ud)| std::ptr::fn_addr_eq(cur_cb, cb) && cur_ud == ud)
+        && (d.event_filter & mask) != 0
+}
+
+pub(super) fn write_matching_positions(
     positions: &BTreeMap<u64, OdinPosition>,
     channel_mask: u64,
     out_positions: *mut OdinPosition,
@@ -942,49 +955,5 @@ mod tests {
         assert_eq!(read_ring_into(&mut ring, &mut rest), 1);
         assert_eq!(rest, [0.4, 0.0, 0.0]);
         assert!(ring.is_empty());
-    }
-
-    #[test]
-    fn write_matching_positions_counts_writes_and_reports_overflow() {
-        let p1 = OdinPosition {
-            x: 1.0,
-            y: 2.0,
-            z: 3.0,
-        };
-        let p2 = OdinPosition {
-            x: 4.0,
-            y: 5.0,
-            z: 6.0,
-        };
-        let mut positions = BTreeMap::new();
-        positions.insert(0b0001, p1);
-        positions.insert(0b0010, OdinPosition::default());
-        positions.insert(0b0100, p2);
-
-        // Null buffer reports exact count with fits = false (even on 0 matches).
-        assert_eq!(
-            write_matching_positions(&positions, 0b0101, std::ptr::null_mut(), 4),
-            (2, false)
-        );
-        assert_eq!(
-            write_matching_positions(&positions, 0b1000, std::ptr::null_mut(), 0),
-            (0, false)
-        );
-
-        // Overflow writes up to cap and reports total count with fits = false.
-        let mut small = [OdinPosition::default(); 1];
-        assert_eq!(
-            write_matching_positions(&positions, 0b0101, small.as_mut_ptr(), small.len()),
-            (2, false)
-        );
-        assert_eq!(small[0], p1);
-
-        // Exact fit writes all matching entries with fits = true.
-        let mut exact = [OdinPosition::default(); 2];
-        assert_eq!(
-            write_matching_positions(&positions, 0b0101, exact.as_mut_ptr(), exact.len()),
-            (2, true)
-        );
-        assert_eq!(exact, [p1, p2]);
     }
 }

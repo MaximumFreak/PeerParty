@@ -46,11 +46,45 @@ pub(super) fn listen(
     h
 }
 
+/// Deferred LAN-side cleanup returned by [`close_conn`] so callers release
+/// `STATE.inner` before acquiring `Lan.state`.
+pub(super) struct CloseLanAction {
+    peer: PeerId,
+    socket: String,
+    reason_payload: Option<Vec<u8>>,
+}
+
+impl CloseLanAction {
+    pub(super) fn execute(self) {
+        let Some(lan) = lan() else {
+            return;
+        };
+        if let Some(why) = self.reason_payload {
+            lan.send(
+                self.peer,
+                &self.socket,
+                CONTROL,
+                &why,
+                peerparty_core::SendOpts::RELIABLE_NO_ACCEPT.with_allow_delayed(false),
+            );
+        }
+        lan.close(self.peer, Some(&self.socket));
+        lan.clear(Some(self.peer), Some(&self.socket));
+    }
+}
+
 /// Ends a connection from our side: the peer hears why, the handle is gone.
-pub(super) fn close_conn(s: &mut State, h: u32, reason: i32, debug: &str) -> bool {
+/// Returns whether the connection existed along with any deferred LAN cleanup
+/// that the caller must run after dropping `STATE.inner`.
+pub(super) fn close_conn(
+    s: &mut State,
+    h: u32,
+    reason: i32,
+    debug: &str,
+) -> (bool, Option<CloseLanAction>) {
     let reason = if reason == 0 { END_APP_GENERIC } else { reason };
     let Some(c) = s.conns.remove(&h) else {
-        return false;
+        return (false, None);
     };
     if let Some(other) = c.pair {
         if let Some(o) = s.conns.get_mut(&other) {
@@ -59,25 +93,22 @@ pub(super) fn close_conn(s: &mut State, h: u32, reason: i32, debug: &str) -> boo
             o.end_debug = debug.into();
             set_state(s, other, CLOSED_BY_PEER);
         }
-        return true;
+        return (true, None);
     }
-    if let (Some(p), Some(lan)) = (c.peer, lan()) {
-        if c.state == CONNECTED || c.state == CONNECTING {
+    let lan_action = c.peer.map(|peer| {
+        let reason_payload = (c.state == CONNECTED || c.state == CONNECTING).then(|| {
             let mut why = Vec::with_capacity(4 + debug.len());
             why.extend_from_slice(&reason.to_le_bytes());
             why.extend_from_slice(debug.as_bytes());
-            lan.send(
-                p,
-                &c.socket,
-                CONTROL,
-                &why,
-                peerparty_core::SendOpts::RELIABLE_NO_ACCEPT.with_allow_delayed(false),
-            );
+            why
+        });
+        CloseLanAction {
+            peer,
+            socket: c.socket,
+            reason_payload,
         }
-        lan.close(p, Some(&c.socket));
-        lan.clear(Some(p), Some(&c.socket));
-    }
-    true
+    });
+    (true, lan_action)
 }
 
 const MAX_SEND_MANY: usize = 4096;
@@ -338,23 +369,37 @@ vtable_group! {
         }
         "CloseConnection" fn close_connection(_this: usize, h: u32, reason: i32, debug: *const c_char, _linger: bool) -> bool {
             let debug = crate::sys::read::cstr(debug as usize).unwrap_or_default();
-            let closed = close_conn(&mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"), h, reason, &debug);
+            let (closed, lan_action) = close_conn(
+                &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+                h,
+                reason,
+                &debug,
+            );
+            if let Some(action) = lan_action {
+                action.execute();
+            }
             log!("steam-lan gns close {h:#x} reason={reason} {debug:?} -> {closed}");
             closed
         }
         "CloseListenSocket" fn close_listen(_this: usize, h: u32) -> bool {
-            let kv = {
+            let (kv, lan_actions) = {
                 let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
                 if s.listens.remove(&h).is_none() {
                     return false;
                 }
                 // Its accepted connections close with it.
                 let mine: Vec<u32> = s.conns.iter().filter(|(_, c)| c.listen == h).map(|(k, _)| *k).collect();
+                let mut actions = Vec::new();
                 for c in mine {
-                    close_conn(&mut s, c, END_APP_GENERIC, "Listen socket closed");
+                    if let (_, Some(action)) = close_conn(&mut s, c, END_APP_GENERIC, "Listen socket closed") {
+                        actions.push(action);
+                    }
                 }
-                ports_presence(s.listens.values())
+                (ports_presence(s.listens.values()), actions)
             };
+            for action in lan_actions {
+                action.execute();
+            }
             net::set_presence("gns", kv);
             true
         }

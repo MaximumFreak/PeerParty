@@ -113,18 +113,24 @@ fn configure_lanes_and_send_messages_propagate_lane() {
     // SAFETY: Releases the message returned by `receive`.
     unsafe { (r2.release.unwrap())(out[0]) };
 
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        a,
-        0,
-        "done"
-    ));
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        b,
-        0,
-        "done"
-    ));
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            a,
+            0,
+            "done"
+        )
+        .0
+    );
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            b,
+            0,
+            "done"
+        )
+        .0
+    );
     flush();
 }
 
@@ -175,12 +181,15 @@ fn socket_pair_assigns_peer_identities_and_propagates_reliable_flag() {
     }
 
     // Closing with reason 0 normalizes to END_APP_GENERIC on the peer.
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        a,
-        0,
-        ""
-    ));
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            a,
+            0,
+            ""
+        )
+        .0
+    );
     {
         let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
         assert_eq!(s.conns[&b].state, CLOSED_BY_PEER);
@@ -192,12 +201,15 @@ fn socket_pair_assigns_peer_identities_and_propagates_reliable_flag() {
         unsafe { configure_lanes(0, b, 2, std::ptr::null(), std::ptr::null()) },
         INVALID_STATE
     );
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        b,
-        0,
-        ""
-    ));
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            b,
+            0,
+            ""
+        )
+        .0
+    );
     flush();
 }
 
@@ -225,18 +237,24 @@ fn configure_lanes_rejects_reducing_lane_count() {
         unsafe { configure_lanes(0, a, 4, std::ptr::null(), std::ptr::null()) },
         OK
     );
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        a,
-        0,
-        ""
-    ));
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        b,
-        0,
-        ""
-    ));
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            a,
+            0,
+            ""
+        )
+        .0
+    );
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            b,
+            0,
+            ""
+        )
+        .0
+    );
     flush();
 }
 
@@ -341,18 +359,24 @@ fn connection_user_data_option_applies_at_creation_and_set_config_value() {
         0
     );
 
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        hc,
-        0,
-        ""
-    ));
-    assert!(close_conn(
-        &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
-        hs,
-        0,
-        ""
-    ));
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            hc,
+            0,
+            ""
+        )
+        .0
+    );
+    assert!(
+        close_conn(
+            &mut crate::steam::lock_sdk(&STATE.inner, "steam.gns.s"),
+            hs,
+            0,
+            ""
+        )
+        .0
+    );
     crate::steam::lock_sdk(&STATE.inner, "steam.gns.s")
         .listens
         .remove(&lh);

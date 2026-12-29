@@ -211,19 +211,22 @@ pub(super) fn announce_ready(server: bool) {
 /// Resets game-server GNS state when the local game server logs off or shuts down so a
 /// restarted listen server in the same process receives ready callbacks again and stale
 /// server listen sockets don't linger.
-pub(super) fn cleanup_server(s: &mut State) -> bool {
+pub(super) fn cleanup_server(s: &mut State) -> (bool, Vec<CloseLanAction>) {
     let conns: Vec<u32> = s
         .conns
         .iter()
         .filter(|(_, c)| c.server)
         .map(|(h, _)| *h)
         .collect();
+    let mut actions = Vec::new();
     for h in conns {
-        close_conn(s, h, END_APP_GENERIC, "server shut down");
+        if let (_, Some(action)) = close_conn(s, h, END_APP_GENERIC, "server shut down") {
+            actions.push(action);
+        }
     }
     let had_ip = s.listens.values().any(|l| l.server && l.ip_port.is_some());
     s.listens.retain(|_, l| !l.server);
-    had_ip
+    (had_ip, actions)
 }
 
 pub fn on_server_shutdown() {
@@ -233,10 +236,15 @@ pub fn on_server_shutdown() {
         !(PENDING_AUTH_SERVER | PENDING_RELAY_SERVER),
         Ordering::AcqRel,
     );
-    let kv = {
+    let (kv, lan_actions) = {
         let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-        cleanup_server(&mut s).then(|| ports_presence(s.listens.values()))
+        let (had_ip, actions) = cleanup_server(&mut s);
+        let kv = had_ip.then(|| ports_presence(s.listens.values()));
+        (kv, actions)
     };
+    for action in lan_actions {
+        action.execute();
+    }
     if let Some(kv) = kv {
         net::set_presence("gns", kv);
     }

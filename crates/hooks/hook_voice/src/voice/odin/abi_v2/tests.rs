@@ -502,3 +502,109 @@ fn in_dispatch_guard_releases_dispatch_lock_before_cipher_free() {
     assert!(!IN_DISPATCH.get());
     drop(cipher);
 }
+
+#[test]
+fn silent_notify_still_valid_rejects_cleared_or_replaced_callback() {
+    extern "C" fn cb_a(_dec: *mut OdinDecoder, _ev: i32, _ud: *mut c_void) {}
+    extern "C" fn cb_b(_dec: *mut OdinDecoder, _ev: i32, _ud: *mut c_void) {}
+
+    let mask = OdinAudioEvents::IsSilentChanged as i32;
+    let ptr = 0x1000usize;
+    let ud = 0x2000usize;
+    let mut dec = DecoderState {
+        ptr,
+        pipeline_ptr: 0,
+        sample_rate: 48_000,
+        channels: 1,
+        pcm_out: std::collections::VecDeque::new(),
+        active_channels: 0,
+        positions: std::collections::BTreeMap::new(),
+        is_silent: true,
+        stats: OdinDecoderStats::default(),
+        event_filter: mask,
+        event_cb: Some((cb_a, ud)),
+        opus: None,
+    };
+
+    assert!(super::codec::silent_notify_still_valid(
+        &dec, ptr, cb_a, ud, mask
+    ));
+
+    // Different decoder pointer (reused handle id).
+    assert!(!super::codec::silent_notify_still_valid(
+        &dec,
+        ptr + 8,
+        cb_a,
+        ud,
+        mask
+    ));
+
+    // Callback cleared inside `notify`.
+    dec.event_cb = None;
+    assert!(!super::codec::silent_notify_still_valid(
+        &dec, ptr, cb_a, ud, mask
+    ));
+
+    // Callback replaced with a different function.
+    dec.event_cb = Some((cb_b, ud));
+    assert!(!super::codec::silent_notify_still_valid(
+        &dec, ptr, cb_a, ud, mask
+    ));
+
+    // Callback kept, user_data replaced.
+    dec.event_cb = Some((cb_a, ud + 1));
+    assert!(!super::codec::silent_notify_still_valid(
+        &dec, ptr, cb_a, ud, mask
+    ));
+
+    // Callback and user_data kept, filter bit cleared.
+    dec.event_cb = Some((cb_a, ud));
+    dec.event_filter = 0;
+    assert!(!super::codec::silent_notify_still_valid(
+        &dec, ptr, cb_a, ud, mask
+    ));
+}
+
+#[test]
+fn write_matching_positions_counts_writes_and_reports_overflow() {
+    let p1 = OdinPosition {
+        x: 1.0,
+        y: 2.0,
+        z: 3.0,
+    };
+    let p2 = OdinPosition {
+        x: 4.0,
+        y: 5.0,
+        z: 6.0,
+    };
+    let mut positions = BTreeMap::new();
+    positions.insert(0b0001, p1);
+    positions.insert(0b0010, OdinPosition::default());
+    positions.insert(0b0100, p2);
+
+    // Null buffer reports exact count with fits = false (even on 0 matches).
+    assert_eq!(
+        super::codec::write_matching_positions(&positions, 0b0101, std::ptr::null_mut(), 4),
+        (2, false)
+    );
+    assert_eq!(
+        super::codec::write_matching_positions(&positions, 0b1000, std::ptr::null_mut(), 0),
+        (0, false)
+    );
+
+    // Overflow writes up to cap and reports total count with fits = false.
+    let mut small = [OdinPosition::default(); 1];
+    assert_eq!(
+        super::codec::write_matching_positions(&positions, 0b0101, small.as_mut_ptr(), small.len()),
+        (2, false)
+    );
+    assert_eq!(small[0], p1);
+
+    // Exact fit writes all matching entries with fits = true.
+    let mut exact = [OdinPosition::default(); 2];
+    assert_eq!(
+        super::codec::write_matching_positions(&positions, 0b0101, exact.as_mut_ptr(), exact.len()),
+        (2, true)
+    );
+    assert_eq!(exact, [p1, p2]);
+}
