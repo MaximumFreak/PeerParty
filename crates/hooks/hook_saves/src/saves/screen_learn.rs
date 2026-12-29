@@ -156,7 +156,14 @@ pub fn note_frames(w: u32, h: u32) {
         .spawn(move || {
             super::BUSY.with(|b| b.set(true));
             std::thread::sleep(LOOK_AFTER);
-            let _ = std::panic::catch_unwind(|| learn(w, h));
+            if let Err(panic) = std::panic::catch_unwind(|| learn(w, h)) {
+                let msg = panic
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("non-string panic payload");
+                crate::log!("screen: peerparty-screen-learn panicked for {w}x{h}: {msg}");
+            }
         })
     {
         crate::log!("screen: failed to spawn peerparty-screen-learn thread: {err}");

@@ -68,11 +68,7 @@ pub(crate) mod gfwl {
 
         pub fn peer_xuid(peer: PeerId) -> u64 {
             peerparty_hook_rt::host::bridge::<super::super::GfwlBridge>().map_or_else(
-                || {
-                    let low =
-                        u32::from_le_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]) as u64;
-                    0x0009_0000_0000_0000 | low.max(1)
-                },
+                || peerparty_protocol::saves::lan_gfwl_xuid(&peer.0),
                 |b| (b.peer_xuid)(peer),
             )
         }
@@ -130,19 +126,13 @@ pub(crate) mod steam {
 
         pub fn lan_steam_id(peer: PeerId) -> u64 {
             peerparty_hook_rt::host::bridge::<super::super::SteamBridge>().map_or_else(
-                || {
-                    let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
-                    let account = (u32::from_le_bytes(b) & 0x07FF_FFFF) | 0x7800_0000;
-                    (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
-                },
+                || peerparty_protocol::saves::lan_steam_id(&peer.0),
                 |b| (b.lan_steam_id)(peer),
             )
         }
 
         pub fn legacy_lan_steam_id(peer: PeerId) -> u64 {
-            let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
-            let account = u32::from_le_bytes(b) | 0x8000_0000;
-            (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
+            peerparty_protocol::saves::legacy_lan_steam_id(&peer.0)
         }
     }
 }

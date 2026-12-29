@@ -824,15 +824,16 @@ pub(super) fn note_own_hid_read(key: u64) {
         if cur == key {
             return;
         }
-        if cur == 0
-            && slot
-                .compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
-        {
-            return;
+        if cur == 0 {
+            match slot.compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return,
+                Err(actual) if actual == key => return,
+                Err(_) => {}
+            }
         }
     }
-    STATE.own_hid_read[0].store(key, Ordering::Relaxed);
+    // Table is full: never overwrite slot 0 (which `primary_own_hid_read` reads) or evict
+    // an already-recorded native controller key.
 }
 
 pub(super) fn own_hid_read(key: u64) -> bool {
@@ -892,5 +893,41 @@ pub(super) fn route_with(pad: u32, snap: &InputSnapshot, own_hid: u64) -> Route 
         Some(k) => Route::Real(u32::from(k)),
         None if vp.hid_key != 0 && vp.hid_key == own_hid => Route::Absent,
         None => Route::Virtual,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_own_hid_read_does_not_overwrite_slot_zero_when_full() {
+        let _turn = crate::overlay::test_turn();
+        let saved: Vec<u64> = STATE
+            .own_hid_read
+            .iter()
+            .map(|s| s.swap(0, Ordering::Relaxed))
+            .collect();
+        let cap = STATE.own_hid_read.len();
+        for i in 1..=cap {
+            note_own_hid_read(i as u64);
+        }
+        assert_eq!(primary_own_hid_read(), 1);
+        for i in 1..=cap {
+            assert!(own_hid_read(i as u64));
+        }
+
+        // Duplicate key is ignored; overflow key must not clobber slot 0 or any existing slot.
+        note_own_hid_read(1);
+        note_own_hid_read((cap + 1) as u64);
+        assert_eq!(primary_own_hid_read(), 1);
+        assert!(!own_hid_read((cap + 1) as u64));
+        for i in 1..=cap {
+            assert!(own_hid_read(i as u64));
+        }
+
+        for (slot, val) in STATE.own_hid_read.iter().zip(saved) {
+            slot.store(val, Ordering::Relaxed);
+        }
     }
 }
