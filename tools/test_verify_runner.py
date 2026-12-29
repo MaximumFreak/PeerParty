@@ -160,6 +160,10 @@ class VerifyRunnerTests(unittest.TestCase):
             mock.patch.object(verify, "detect_nextest") as mock_nextest,
             mock.patch.object(verify, "detect_cargo_deny") as mock_deny,
             mock.patch.object(verify, "detect_cargo_machete") as mock_machete,
+            mock.patch.object(verify, "detect_actionlint", return_value=True),
+            mock.patch.object(verify, "detect_shellcheck", return_value=True),
+            mock.patch.object(verify, "detect_ruff", return_value=True),
+            mock.patch.object(verify, "detect_typos", return_value=True),
             contextlib.redirect_stdout(buf),
         ):
             rc = verify.main(["--linux", "--fix", "--no-cargo", "--dry-run", "--json"])
