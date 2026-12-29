@@ -86,25 +86,7 @@ struct GpStore {
     buddy_inbox: VecDeque<(u64, u32, String)>,
 }
 
-fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
-    let n = needle.as_bytes();
-    if n.is_empty() {
-        return true;
-    }
-    let h = haystack.as_bytes();
-    if n.len() > h.len() {
-        return false;
-    }
-    let first = n[0].to_ascii_lowercase();
-    let end = h.len() - n.len();
-    for i in 0..=end {
-        if h[i].to_ascii_lowercase() == first && h[i + 1..i + n.len()].eq_ignore_ascii_case(&n[1..])
-        {
-            return true;
-        }
-    }
-    false
-}
+use peerparty_hook_rt::util::baas::contains_ascii_ci;
 
 impl GpStore {
     fn new() -> Self {

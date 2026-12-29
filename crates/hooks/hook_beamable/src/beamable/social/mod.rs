@@ -609,8 +609,12 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                     .map(|p| p.id.clone())
             };
             if let Some(id) = party_id {
-                let _ =
-                    remove_member_from_party(&id, player_id, &local_pid, *player_id != local_pid);
+                return remove_member_from_party(
+                    &id,
+                    player_id,
+                    &local_pid,
+                    *player_id != local_pid,
+                );
             }
             (200, "{}".to_string())
         }

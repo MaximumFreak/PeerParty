@@ -336,10 +336,11 @@ fn lobbies_stats_returns_counts_with_sort_key_present() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let id1 = "lob-stats-test-1".to_string();
     let id2 = "lob-stats-test-2".to_string();
-    let make = |id: &str, name: &str, players: usize| LobbyRec {
+    let id3 = "lob-stats-test-3".to_string();
+    let make = |id: &str, name: &str, region: &str, players: usize| LobbyRec {
         id: id.to_string(),
         name: name.to_string(),
-        region: "stats-r".into(),
+        region: region.into(),
         tag: "stats-t".into(),
         max_players: 4,
         closed: false,
@@ -370,10 +371,14 @@ fn lobbies_stats_returns_counts_with_sort_key_present() {
     };
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
-        st.lobbies.insert(id1.clone(), make(&id1, "z-lobby", 2));
-        st.lobbies.insert(id2.clone(), make(&id2, "a-lobby", 3));
+        st.lobbies
+            .insert(id1.clone(), make(&id1, "z-lobby", "stats-r", 2));
+        st.lobbies
+            .insert(id2.clone(), make(&id2, "a-lobby", "stats-r", 3));
+        st.lobbies
+            .insert(id3.clone(), make(&id3, "other-lobby", "other-r", 7));
     }
-    let body = r#"{"filter":{"type":"and","children":[{"type":"equals","key":"region","val":"stats-r"}]},"sort":{"key":"name","order":"desc"}}"#;
+    let body = r#"{"filter":{"op":"and","value":[{"op":"eq","key":"region","value":["stats-r"]}]},"sort":{"key":"name","order":"desc"}}"#;
     let (code, resp) = handle_lobbies("POST", "/lobbies/stats", body);
     assert_eq!(code, 200);
     let parsed = Json::parse(&resp);
@@ -389,5 +394,6 @@ fn lobbies_stats_returns_counts_with_sort_key_present() {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
         st.lobbies.remove(&id1);
         st.lobbies.remove(&id2);
+        st.lobbies.remove(&id3);
     }
 }

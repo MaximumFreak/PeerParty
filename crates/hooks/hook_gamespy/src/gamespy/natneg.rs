@@ -367,8 +367,10 @@ mod tests {
         p.extend_from_slice(&cookie.to_be_bytes());
         p.push(0); // port_type
         p.push(client_index);
+        p.push(0); // use_gameport
         p.extend_from_slice(&[127, 0, 0, 1]);
         p.extend_from_slice(&27901u16.to_be_bytes());
+        debug_assert_eq!(p.len(), 21);
         p
     }
 

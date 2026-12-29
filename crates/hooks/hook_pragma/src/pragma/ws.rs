@@ -198,7 +198,6 @@ pub fn serve_stream<S: Read + Write>(
         write_http_error(&mut stream, "400 Bad Request", r#"{"error":"bad request"}"#);
         return;
     };
-    let _token = extract_ws_token(req);
     let host = req.header("host").unwrap_or("api.pragma.gg").to_string();
 
     let conn_id = next_conn_id();

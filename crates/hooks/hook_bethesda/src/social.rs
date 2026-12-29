@@ -185,8 +185,7 @@ pub fn handle_friends(clean_path: &str, body: &Json) -> Option<(u16, Json)> {
                 .get_str("query")
                 .or_else(|| body.get_str("name"))
                 .unwrap_or("")
-                .trim()
-                .as_bytes();
+                .trim();
             let matches: Vec<Json> = current_lan_friends()
                 .into_iter()
                 .filter(|f| {
@@ -212,14 +211,7 @@ pub fn handle_friends(clean_path: &str, body: &Json) -> Option<(u16, Json)> {
     }
 }
 
-/// Zero-allocation ASCII case-insensitive substring check.
-fn contains_ascii_ci(hay: &str, needle: &[u8]) -> bool {
-    needle.is_empty()
-        || hay
-            .as_bytes()
-            .windows(needle.len())
-            .any(|w| w.eq_ignore_ascii_case(needle))
-}
+use crate::util::baas::contains_ascii_ci;
 
 #[cfg(test)]
 mod tests {
@@ -227,11 +219,11 @@ mod tests {
 
     #[test]
     fn contains_ascii_ci_handles_case_empty_short_and_utf8() {
-        assert!(contains_ascii_ci("Alice_01", b""));
-        assert!(contains_ascii_ci("Alice_01", b"ALICE"));
-        assert!(contains_ascii_ci("café_Bob", b"bOb"));
-        assert!(!contains_ascii_ci("", b"a"));
-        assert!(!contains_ascii_ci("al", b"alice"));
-        assert!(!contains_ascii_ci("café", b"cafe"));
+        assert!(contains_ascii_ci("Alice_01", ""));
+        assert!(contains_ascii_ci("Alice_01", "ALICE"));
+        assert!(contains_ascii_ci("café_Bob", "bOb"));
+        assert!(!contains_ascii_ci("", "a"));
+        assert!(!contains_ascii_ci("al", "alice"));
+        assert!(!contains_ascii_ci("café", "cafe"));
     }
 }
