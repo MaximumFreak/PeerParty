@@ -162,8 +162,8 @@ pub fn authenticate(req: &Request, query: &[(String, String)]) -> (u16, String) 
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let mut prof = ensure_profile(&default_name);
-    {
+    let prof = ensure_profile(&default_name);
+    let username = {
         let mut guard = lock_ordered(&state().profile, LockLevel::SdkState, "nakama.profile");
         let p = guard.get_or_insert_with(|| prof.clone());
         if let Some(u) = requested_username {
@@ -185,10 +185,10 @@ pub fn authenticate(req: &Request, query: &[(String, String)]) -> (u16, String) 
             }
         }
         p.update_time = now_iso();
-        prof = p.clone();
-    }
+        p.username.clone()
+    };
 
-    mint_session_response(&uid, &prof.username)
+    mint_session_response(&uid, &username)
 }
 
 fn mint_session_response(uid: &str, username: &str) -> (u16, String) {

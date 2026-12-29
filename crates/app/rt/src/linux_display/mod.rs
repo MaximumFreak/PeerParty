@@ -95,9 +95,13 @@ pub fn filter_phantom_monitors(mut monitors: Vec<MonitorInfo>) -> Vec<MonitorInf
     if monitors.iter().any(|m| !is_phantom_output(&m.name)) {
         monitors.retain(|m| !is_phantom_output(&m.name));
         if !monitors.iter().any(|m| m.primary)
-            && let Some(top_left) = monitors
-                .iter_mut()
-                .min_by_key(|m| (m.bounds.x, m.bounds.y, m.name.clone()))
+            && let Some(top_left) = monitors.iter_mut().min_by(|a, b| {
+                (a.bounds.x, a.bounds.y, a.name.as_str()).cmp(&(
+                    b.bounds.x,
+                    b.bounds.y,
+                    b.name.as_str(),
+                ))
+            })
         {
             top_left.primary = true;
         }
