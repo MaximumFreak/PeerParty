@@ -166,21 +166,28 @@ pub(super) fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
 }
 
 pub(super) fn classify_kind(product: &str, keys: &[u8; 96]) -> DeviceKind {
-    let lower = product.to_ascii_lowercase();
     let has = |code: u16| {
         keys.get(usize::from(code / 8))
             .is_some_and(|b| b & (1 << (code % 8)) != 0)
     };
+    let contains_ascii_ci = |hay: &str, needle: &[u8]| {
+        hay.as_bytes()
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
+    };
     // BTN_GEAR_DOWN (0x150) / BTN_GEAR_UP (0x151) or steering-wheel product names.
     if has(0x150)
         || has(0x151)
-        || lower.contains("wheel")
-        || lower.contains("driving force")
-        || lower.contains("fanatec")
+        || contains_ascii_ci(product, b"wheel")
+        || contains_ascii_ci(product, b"driving force")
+        || contains_ascii_ci(product, b"fanatec")
     {
         return DeviceKind::Wheel;
     }
-    if lower.contains("hotas") || lower.contains("flight") || lower.contains("joystick") {
+    if contains_ascii_ci(product, b"hotas")
+        || contains_ascii_ci(product, b"flight")
+        || contains_ascii_ci(product, b"joystick")
+    {
         return DeviceKind::FlightStick;
     }
     DeviceKind::Gamepad

@@ -135,11 +135,23 @@ impl Proto {
         };
         let encrypt =
             key.filter(|_| !matches!(k, kind::INIT | kind::INIT_RESPONSE | kind::DISCONNECT));
-        let mut out = vec![MAGIC, k | if encrypt.is_some() { 0x80 } else { 0 }];
-        match encrypt {
-            Some(aes) => out.extend_from_slice(&aes.encrypt_cbc(&p)),
-            None => out.extend_from_slice(&p),
-        }
+        let out = match encrypt {
+            Some(aes) => {
+                let payload = aes.encrypt_cbc(&p);
+                let mut out = Vec::with_capacity(2 + payload.len());
+                out.push(MAGIC);
+                out.push(k | 0x80);
+                out.extend_from_slice(&payload);
+                out
+            }
+            None => {
+                let mut out = Vec::with_capacity(2 + p.len());
+                out.push(MAGIC);
+                out.push(k);
+                out.extend_from_slice(&p);
+                out
+            }
+        };
         Ok(out)
     }
 
