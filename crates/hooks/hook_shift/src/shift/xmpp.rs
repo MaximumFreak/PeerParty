@@ -416,6 +416,7 @@ fn serve_tcp(sock: TcpStream) {
             if !claimed_primary {
                 claimed_primary = true;
                 PRIMARY_CONN_GEN.store(conn_gen, Ordering::Relaxed);
+                crate::host::net::subscribe(crate::host::net::Front::Shift);
             } else {
                 let _ = PRIMARY_CONN_GEN.compare_exchange(
                     0,
@@ -429,6 +430,7 @@ fn serve_tcp(sock: TcpStream) {
             && PRIMARY_CONN_GEN.load(Ordering::Relaxed) == conn_gen
             && let Some(lan) = crate::host::net::lan()
         {
+            drain_chan_requests(lan);
             while let Some(pkt) = lan.receive_where(None, |s| s == XMPP_SOCKET) {
                 if !lan.knows(pkt.peer) || pkt.data.len() > MAX_STANZA_LEN {
                     continue;
@@ -463,6 +465,41 @@ fn serve_tcp(sock: TcpStream) {
                 continue;
             }
             Err(_) => return,
+        }
+    }
+}
+
+/// Returns whether `ev` is an incoming LAN channel request for [`XMPP_SOCKET`].
+pub(super) fn is_xmpp_chan_request(ev: &peerparty_core::Event) -> bool {
+    matches!(ev, peerparty_core::Event::ChanRequest { socket, .. } if socket == XMPP_SOCKET)
+}
+
+/// Returns the `(peer, socket)` to accept when `ev` is an [`XMPP_SOCKET`] request
+/// for a peer known to the LAN.
+pub(super) fn chan_request_to_accept(
+    ev: &peerparty_core::Event,
+    knows_peer: impl FnOnce(PeerId) -> bool,
+) -> Option<(PeerId, &str)> {
+    if let peerparty_core::Event::ChanRequest { peer, socket } = ev
+        && socket == XMPP_SOCKET
+        && knows_peer(*peer)
+    {
+        Some((*peer, socket.as_str()))
+    } else {
+        None
+    }
+}
+
+/// Drains pending [`XMPP_SOCKET`] channel requests from `Front::Shift` and accepts
+/// them for known peers, leaving lobby search/join events queued for `session.rs`.
+fn drain_chan_requests(lan: &peerparty_core::Lan) {
+    while let Some(ev) = crate::host::net::take_one(
+        crate::host::net::Front::Shift,
+        is_xmpp_chan_request,
+        super::session::is_lobby_event,
+    ) {
+        if let Some((peer, socket)) = chan_request_to_accept(&ev, |p| lan.knows(p)) {
+            lan.accept(peer, socket);
         }
     }
 }

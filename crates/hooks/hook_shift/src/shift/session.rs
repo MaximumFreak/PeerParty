@@ -380,8 +380,12 @@ fn handle_session(req: &Request, path: &str) -> (&'static str, u16, String) {
     }
 }
 
-fn waited_for(e: &Event) -> bool {
+pub(super) fn is_lobby_event(e: &Event) -> bool {
     matches!(e, Event::SearchDone { .. } | Event::JoinDone { .. })
+}
+
+fn waited_for(e: &Event) -> bool {
+    is_lobby_event(e) || super::xmpp::is_xmpp_chan_request(e)
 }
 
 /// Queries all visible SHiFT lobbies across the LAN (ours and connected peers').
