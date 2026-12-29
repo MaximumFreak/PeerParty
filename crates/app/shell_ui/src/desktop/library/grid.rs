@@ -311,6 +311,7 @@ impl App {
             .is_some_and(|c| c.anticheat.is_some());
         let live_lbl = t!("library.live");
         let ac_lbl = t!("library.anticheat");
+        let players_lbl = (!running && !anticheat && players > 1).then(|| format!("{players}P"));
         let right_badge_w = if running {
             p.layout_no_wrap(live_lbl.into(), theme::strong(10.5), theme::GOOD)
                 .size()
@@ -322,8 +323,8 @@ impl App {
                 .x
                 + 14.0)
                 .min(88.0)
-        } else if players > 1 {
-            p.layout_no_wrap(format!("{players}P"), theme::strong(11.0), Color32::WHITE)
+        } else if let Some(lbl) = players_lbl.as_deref() {
+            p.layout_no_wrap(lbl.into(), theme::strong(11.0), Color32::WHITE)
                 .size()
                 .x
                 + 14.0
@@ -351,8 +352,8 @@ impl App {
             paint_live_badge(p, right_pos, right_badge_w, live_lbl);
         } else if anticheat {
             widgets::badge_capped(p, right_pos, ac_lbl, theme::WARN, false, 88.0);
-        } else if players > 1 {
-            widgets::badge(p, right_pos, &format!("{players}P"), ACCENT, false);
+        } else if let Some(lbl) = players_lbl.as_deref() {
+            widgets::badge(p, right_pos, lbl, ACCENT, false);
         }
     }
 

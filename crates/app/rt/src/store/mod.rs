@@ -280,8 +280,9 @@ impl Settings {
 
     fn parse(text: &str) -> Option<Settings> {
         let v: serde_json::Value = serde_json::from_str(text).ok()?;
-        let mut s: Settings = serde_json::from_value(v.clone()).ok()?;
-        if v.get("ui_version").is_none() {
+        let missing_version = v.get("ui_version").is_none();
+        let mut s: Settings = serde_json::from_value(v).ok()?;
+        if missing_version {
             s.ui_version = 0;
         }
         Some(s)
