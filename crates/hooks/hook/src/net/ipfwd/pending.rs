@@ -381,7 +381,7 @@ impl PendingState {
 
     /// An overlapped receive finished (`ok`: successfully): its sender is fixed.
     pub(super) fn completed(&self, ov: usize, ok: bool) -> Option<Pending> {
-        // SAFETY: `finish_pending` checks `from` readability for `cap` bytes before calling `fix_from`.
+        // SAFETY: `finish_pending` checks `from` writability for `cap` bytes before calling `fix_from`.
         self.completed_with(ov, ok, |s, from, fromlen| unsafe {
             fix_from(s, from, fromlen);
         })
@@ -400,7 +400,7 @@ impl PendingState {
     /// A completion on socket `s`: only a receive noted on that socket is taken.
     pub(super) fn completed_on(&self, s: usize, ov: usize, ok: bool) -> Option<Pending> {
         let p = self.take_pending_on(s, ov)?;
-        // SAFETY: `finish_pending` checks `from` readability for `cap` bytes before calling `fix_from`.
+        // SAFETY: `finish_pending` checks `from` writability for `cap` bytes before calling `fix_from`.
         Some(finish_pending(p, ok, |sock, from, fromlen| unsafe {
             fix_from(sock, from, fromlen);
         }))
@@ -474,8 +474,8 @@ pub(super) static PENDING: PendingState = PendingState::new();
 fn finish_pending(p: Pending, ok: bool, fix: impl FnOnce(usize, *mut u8, *mut i32)) -> Pending {
     // fix_from checks the buffer still holds one of the forwarder's loopback aliases
     // or a virtual LAN backing address, so one the game has reused since is left alone;
-    // one no longer there isn't read.
-    if ok && p.cap > 0 && crate::sys::read::readable(p.from, p.cap as usize) {
+    // one no longer writable isn't touched.
+    if ok && p.cap > 0 && crate::sys::win::writable(p.from, p.cap as usize) {
         let mut len = p.cap;
         fix(p.socket, p.from as *mut u8, &mut len);
     }

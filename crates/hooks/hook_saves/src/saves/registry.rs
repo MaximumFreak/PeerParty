@@ -41,6 +41,9 @@ mod tests;
 
 /// Access that writes: set value, create subkey (KEY_WRITE, KEY_ALL_ACCESS), delete.
 const WRITE_ACCESS: u32 = 0x2 | 0x4 | 0x1_0000 | 0x0200_0000 | 0x1000_0000 | 0x4000_0000;
+/// `ERROR_ACCESS_DENIED`, returned when a non-slot-0 copy tries to mutate `HKCU` or
+/// `HKCU\Software` directly with a null/empty subkey.
+const ERROR_ACCESS_DENIED: i32 = 5;
 /// `ERROR_GEN_FAILURE`, returned if a detour fires before its trampoline is stored.
 const ERROR_GEN_FAILURE: i32 = 31;
 
@@ -479,7 +482,10 @@ fn subkey_write_impl<C: RegChar>(
     skip_null: bool,
     call: impl FnOnce(isize, *const C) -> i32,
 ) -> i32 {
-    if skip_null && sub.is_null() {
+    if skip_null && (sub.is_null() || C::read(sub).is_none_or(|s| s.is_empty())) {
+        if (key == HKCU || followed(key)) && vfs::state().is_some_and(|st| st.slot != 0) {
+            return ERROR_ACCESS_DENIED;
+        }
         return call(key, sub);
     }
     own!(key, sub, true, keep);
@@ -638,7 +644,8 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = DELETE_TREE_W.get() else {
             return ERROR_GEN_FAILURE;
         };
-        // No subkey: the key itself, which a routed open made the player's already.
+        // No subkey: the key itself, which a routed open made the player's already
+        // (unless it is `HKCU` or a followed `HKCU\Software` handle, which `subkey_write_impl` guards).
         // SAFETY: Forwards original arguments (with routed `k`/`s`) to the armed `RegDeleteTreeW` trampoline.
         subkey_write_impl(key, sub, true, |k, s| unsafe { real.call(k, s) })
     }
