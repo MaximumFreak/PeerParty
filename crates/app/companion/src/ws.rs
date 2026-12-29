@@ -268,8 +268,9 @@ fn read_frame_inner<R: Read>(
             ));
         }
         let remaining = max_payload.saturating_sub(payload.len());
+        // Control frames may be up to 125 bytes even when remaining message budget is smaller.
         let Some((c_fin, c_op, c_data)) =
-            read_single_raw_frame(r, remaining, deadline, set_timeout)?
+            read_single_raw_frame(r, remaining.max(125), deadline, set_timeout)?
         else {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -298,6 +299,12 @@ fn read_frame_inner<R: Read>(
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "expected websocket continuation frame",
+            ));
+        }
+        if c_data.len() > remaining {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "websocket frame exceeds limit",
             ));
         }
         payload.extend_from_slice(&c_data);
@@ -449,3 +456,48 @@ fn base64_encode(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod control_frame_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn push_masked(wire: &mut Vec<u8>, first_byte: u8, mask: [u8; 4], payload: &[u8]) {
+        wire.push(first_byte);
+        wire.push(0x80 | (payload.len() as u8));
+        wire.extend_from_slice(&mask);
+        for (i, &b) in payload.iter().enumerate() {
+            wire.push(b ^ mask.get(i & 3).copied().unwrap_or(0));
+        }
+    }
+
+    #[test]
+    fn interleaved_ping_allowed_when_remaining_below_125() {
+        let mask = [0x11u8, 0x22, 0x33, 0x44];
+        let ping_body = b"ping-payload";
+        let mut wire = Vec::new();
+        // Fragment 1 fills max_payload (3 bytes), leaving remaining == 0.
+        push_masked(&mut wire, OP_BINARY, mask, b"abc");
+        // Interleaved Ping with 12 bytes (> remaining == 0, <= 125).
+        push_masked(&mut wire, 0x80 | OP_PING, mask, ping_body);
+        // Final empty continuation frame completes the message.
+        push_masked(&mut wire, 0x80, mask, b"");
+
+        let mut seen_ping = Vec::new();
+        let mut cur = Cursor::new(wire);
+        let frame = read_frame_with_ping(&mut cur, 3, |p| seen_ping.extend_from_slice(p))
+            .expect("read fragmented with interleaved ping")
+            .expect("frame");
+        assert_eq!(frame.opcode, OP_BINARY);
+        assert_eq!(frame.payload, b"abc");
+        assert_eq!(seen_ping, ping_body);
+
+        // An oversized continuation frame when remaining == 0 must still be rejected.
+        let mut bad = Vec::new();
+        push_masked(&mut bad, OP_BINARY, mask, b"abc");
+        push_masked(&mut bad, 0x80, mask, b"x");
+        let mut bad_cur = Cursor::new(bad);
+        let err = read_frame(&mut bad_cur, 3).expect_err("oversized continuation must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+}

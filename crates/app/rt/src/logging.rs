@@ -475,11 +475,40 @@ fn recent_lock_path(file: &Path) -> PathBuf {
     file.with_file_name(name)
 }
 
+const MAX_RECENT_READ_BYTES: u64 = 2 * 1024 * 1024;
+
+fn read_tail_lines(file: &Path, max_bytes: u64) -> std::io::Result<(String, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(file)?;
+    let len = f.metadata()?.len();
+    let truncated = len > max_bytes;
+    if truncated {
+        f.seek(SeekFrom::End(-(max_bytes as i64)))?;
+    }
+    let mut buf = Vec::with_capacity(len.min(max_bytes) as usize);
+    f.take(max_bytes).read_to_end(&mut buf)?;
+    let slice = if truncated {
+        // Drop the partial first line (and any split UTF-8 prefix).
+        let start = buf
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(buf.len(), |i| i + 1);
+        buf.get(start..).unwrap_or_default()
+    } else {
+        buf.as_slice()
+    };
+    Ok((String::from_utf8_lossy(slice).into_owned(), truncated))
+}
+
 /// Appends `line` to `file` in one write, then, once the file has `2 * keep` lines, cuts
 /// it to its last `keep` through a new file renamed over it: a reader sees the old file
 /// or the new one, whole. An advisory lock file (`<file>.lock`) serializes concurrent
 /// PeerParty processes across the append, read, and trim-rename sequence.
 pub fn note_recent(file: &Path, line: &str, keep: usize) {
+    note_recent_bounded(file, line, keep, MAX_RECENT_READ_BYTES);
+}
+
+fn note_recent_bounded(file: &Path, line: &str, keep: usize, max_bytes: u64) {
     static TRIM_LOCK: peerparty_base::sync::Mutex<()> = peerparty_base::sync::Mutex::new(());
     let _guard = TRIM_LOCK.lock();
     let lock_path = recent_lock_path(file);
@@ -495,9 +524,9 @@ pub fn note_recent(file: &Path, line: &str, keep: usize) {
         use std::io::Write;
         let _ = f.write_all(format!("{line}\n").as_bytes());
     }
-    if let Ok(text) = fs::read_to_string(file) {
+    if let Ok((text, truncated)) = read_tail_lines(file, max_bytes) {
         let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
-        if lines.len() >= keep * 2 {
+        if !lines.is_empty() && (truncated || lines.len() >= keep * 2) {
             static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let tmp = file.with_extension(format!("tsv.{}.{seq}.tmp", std::process::id()));
@@ -517,3 +546,39 @@ pub fn note_recent(file: &Path, line: &str, keep: usize) {
 #[cfg(test)]
 #[path = "logging_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod bounded_recent_tests {
+    use super::*;
+
+    #[test]
+    fn note_recent_bounded_drops_partial_first_line_and_trims() -> std::io::Result<()> {
+        let dir = env::temp_dir().join(format!(
+            "peerparty-rt-recent-bounded-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let file = dir.join("recent.tsv");
+
+        let seed = concat!(
+            "1000\t/very/long/path/with/utf8/\u{00e9}\u{00e9}\u{00e9}/app0.exe\n",
+            "1001\tapp1.exe\n",
+            "1002\tapp2.exe\n",
+        );
+        fs::write(&file, seed)?;
+
+        let (tail_text, truncated) = read_tail_lines(&file, 45)?;
+        assert!(truncated);
+        let tail_lines: Vec<&str> = tail_text.lines().collect();
+        assert_eq!(tail_lines, vec!["1001\tapp1.exe", "1002\tapp2.exe"]);
+
+        note_recent_bounded(&file, "1003\tapp3.exe", 2, 45);
+        let after = fs::read_to_string(&file)?;
+        let after_lines: Vec<&str> = after.lines().collect();
+        assert_eq!(after_lines, vec!["1002\tapp2.exe", "1003\tapp3.exe"]);
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}
