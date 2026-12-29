@@ -170,14 +170,14 @@ fn name_w(p: *const u16) -> Option<String> {
     if p.is_null() {
         return None;
     }
-    let mut v = Vec::with_capacity(64);
-    for i in 0..256 {
+    let mut buf = [0u16; 256];
+    for (i, slot) in buf.iter_mut().enumerate() {
         // SAFETY: `p` is a non-null NUL-terminated UTF-16 registry value name from the caller.
         let c = unsafe { *p.add(i) };
         if c == 0 {
-            return Some(String::from_utf16_lossy(&v));
+            return Some(String::from_utf16_lossy(&buf[..i]));
         }
-        v.push(c);
+        *slot = c;
     }
     None
 }
@@ -186,14 +186,14 @@ fn name_a(p: *const u8) -> Option<String> {
     if p.is_null() {
         return None;
     }
-    let mut v = Vec::with_capacity(64);
-    for i in 0..256 {
+    let mut buf = [0u8; 256];
+    for (i, slot) in buf.iter_mut().enumerate() {
         // SAFETY: `p` is a non-null NUL-terminated ANSI registry value name from the caller.
         let c = unsafe { *p.add(i) };
         if c == 0 {
-            return Some(String::from_utf8_lossy(&v).into_owned());
+            return Some(String::from_utf8_lossy(&buf[..i]).into_owned());
         }
-        v.push(c);
+        *slot = c;
     }
     None
 }
@@ -224,8 +224,8 @@ fn unity_pane() -> Option<(u32, u32)> {
 
 /// A read of value `name` succeeded with `data` (`len` bytes of type `kind`): the pane's
 /// size goes in its place when it's the saved width or height.
-fn patch(name: Option<String>, kind: *const u32, data: *mut u8, len: *const u32) {
-    let Some(which) = name.as_deref().and_then(screen_value) else {
+fn patch(name: Option<&str>, kind: *const u32, data: *mut u8, len: *const u32) {
+    let Some(which) = name.and_then(screen_value) else {
         return;
     };
     let Some(v) = pane_value(which) else { return };
@@ -265,9 +265,9 @@ fn patch(name: Option<String>, kind: *const u32, data: *mut u8, len: *const u32)
 
 /// Whether a write of value `name` doesn't happen (a split-screen copy's screen settings,
 /// not the build's defaults).
-fn skip_write(name: Option<String>) -> bool {
+fn skip_write(name: Option<&str>) -> bool {
     let Some(n) = name else { return false };
-    if !screen_value(&n).is_some_and(|s| s != Screen::Default) || unity_pane().is_none() {
+    if !screen_value(n).is_some_and(|s| s != Screen::Default) || unity_pane().is_none() {
         return false;
     }
     if !STATE.told_write.swap(true, Ordering::Relaxed) {
@@ -357,13 +357,19 @@ crate::sys::ffi::ffi_fn! {
         let rc = HOOKS.query_w.call_or(2, |real| unsafe { real.call(key, name, reserved, kind, data, len) });
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
-            patch(name_w(name), kind, data, len);
+            let val_name = name_w(name);
+            patch(val_name.as_deref(), kind, data, len);
             // SAFETY: Pointers come from the succeeded `RegQueryValueExW` call.
             unsafe {
-                crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
+                crate::saves::screen_learn::reg_read(key, None, val_name, kind, data, len);
             }
+            return rc;
         }
-        missing(name_w(name), kind, data, len, rc)
+        if rc == 2 {
+            missing(name_w(name), kind, data, len, rc)
+        } else {
+            rc
+        }
     }
 }
 
@@ -373,13 +379,19 @@ crate::sys::ffi::ffi_fn! {
         let rc = HOOKS.query_a.call_or(2, |real| unsafe { real.call(key, name, reserved, kind, data, len) });
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
-            patch(name_a(name), kind, data, len);
+            let val_name = name_a(name);
+            patch(val_name.as_deref(), kind, data, len);
             // SAFETY: Pointers come from the succeeded `RegQueryValueExA` call.
             unsafe {
-                crate::saves::screen_learn::reg_read(key, None, name_a(name), kind, data, len);
+                crate::saves::screen_learn::reg_read(key, None, val_name, kind, data, len);
             }
+            return rc;
         }
-        missing(name_a(name), kind, data, len, rc)
+        if rc == 2 {
+            missing(name_a(name), kind, data, len, rc)
+        } else {
+            rc
+        }
     }
 }
 
@@ -394,20 +406,26 @@ crate::sys::ffi::ffi_fn! {
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             let sub_ptr = eff_sub.as_ref().map_or(sub, Vec::as_ptr);
-            patch(name_w(name), kind, data, len);
+            let val_name = name_w(name);
+            patch(val_name.as_deref(), kind, data, len);
             // SAFETY: Pointers come from the succeeded `RegGetValueW` call.
             unsafe {
                 crate::saves::screen_learn::reg_read(
                     eff_key,
                     name_w(sub_ptr),
-                    name_w(name),
+                    val_name,
                     kind,
                     data,
                     len,
                 );
             }
+            return rc;
         }
-        missing(name_w(name), kind, data, len, rc)
+        if rc == 2 {
+            missing(name_w(name), kind, data, len, rc)
+        } else {
+            rc
+        }
     }
 }
 
@@ -422,10 +440,11 @@ crate::sys::ffi::ffi_fn! {
         let rc = HOOKS.enum_w.call_or(259, |real| unsafe { real.call(key, i, name, name_len, reserved, kind, data, len) });
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
-            patch(name_w(name), kind, data, len);
+            let val_name = name_w(name);
+            patch(val_name.as_deref(), kind, data, len);
             // SAFETY: Pointers come from the succeeded `RegEnumValueW` call.
             unsafe {
-                crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
+                crate::saves::screen_learn::reg_read(key, None, val_name, kind, data, len);
             }
         }
         rc
@@ -436,7 +455,8 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_w(key: isize, name: *const u16, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32 {
         let skip = {
             let _err = LastErrorGuard::new();
-            skip_write(name_w(name)) || crate::saves::screen_learn::reg_skip_write(key, name_w(name))
+            let val_name = name_w(name);
+            skip_write(val_name.as_deref()) || crate::saves::screen_learn::reg_skip_write(key, val_name)
         };
         if skip {
             return ERROR_SUCCESS;
@@ -450,7 +470,8 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_a(key: isize, name: *const u8, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32 {
         let skip = {
             let _err = LastErrorGuard::new();
-            skip_write(name_a(name)) || crate::saves::screen_learn::reg_skip_write(key, name_a(name))
+            let val_name = name_a(name);
+            skip_write(val_name.as_deref()) || crate::saves::screen_learn::reg_skip_write(key, val_name)
         };
         if skip {
             return ERROR_SUCCESS;

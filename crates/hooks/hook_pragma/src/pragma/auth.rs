@@ -423,23 +423,28 @@ pub fn handle_authenticate_http(body: &str) -> (u16, String) {
 
 /// Dispatches `AccountRpc.*`, `PlayerSessionRpc.*`, `PartnerSessionRpc.*`, and `SessionRpc.*`.
 pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, String) {
-    let (peer, social_id, name, disc) = local_identity();
-    let player_id = player_id_of(peer);
-    let resp_type = response_type_for(rpc_type);
-
     match rpc_type {
         "AccountRpc.AuthenticateOrCreateV2Request"
         | "AccountRpc.AuthenticateOrCreateV1Request"
-        | "AccountRpc.AuthenticateV1Request" => (
-            200,
-            rpc_response(request_id, &resp_type, issue_auth_payload(Some(payload))),
-        ),
+        | "AccountRpc.AuthenticateV1Request" => {
+            let resp_type = response_type_for(rpc_type);
+            (
+                200,
+                rpc_response(request_id, &resp_type, issue_auth_payload(Some(payload))),
+            )
+        }
         "AccountRpc.GetAccountV1Request" | "AccountRpc.ViewAccountV1Request" => {
+            let (peer, social_id, name, disc) = local_identity();
+            let player_id = player_id_of(peer);
+            let resp_type = response_type_for(rpc_type);
             let acct = account_payload_json(&social_id, &player_id, &name, &disc);
             let body = Json::obj(vec![("pragmaAccount", acct.clone()), ("account", acct)]);
             (200, rpc_response(request_id, &resp_type, body))
         }
         "AccountRpc.GetDisplayNameForPlayerIdV1Request" => {
+            let (peer, _, name, disc) = local_identity();
+            let player_id = player_id_of(peer);
+            let resp_type = response_type_for(rpc_type);
             let requested = payload
                 .get_str("playerId")
                 .or_else(|| payload.get_str("pragmaPlayerId"))
@@ -452,6 +457,8 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
             (200, rpc_response(request_id, &resp_type, body))
         }
         "AccountRpc.UpdateDisplayNameV1Request" => {
+            let (_, social_id, name, disc) = local_identity();
+            let resp_type = response_type_for(rpc_type);
             let requested = payload
                 .get_str("displayName")
                 .or_else(|| payload.get("displayName").get_str("displayName"))
@@ -471,6 +478,7 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
             (200, rpc_response(request_id, &resp_type, body))
         }
         "AccountRpc.GetPublicIdProvidersV1Request" => {
+            let resp_type = response_type_for(rpc_type);
             let body = Json::obj(vec![(
                 "idProviders",
                 Json::Arr(vec![
@@ -485,12 +493,14 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
         "PlayerSessionRpc.HeartbeatV1Request"
         | "PartnerSessionRpc.HeartbeatV1Request"
         | "SessionRpc.HeartbeatV1Request" => {
+            let resp_type = response_type_for(rpc_type);
             let body = Json::obj(vec![("serverTimeMillis", Json::int(unix_now() * 1000))]);
             (200, rpc_response(request_id, &resp_type, body))
         }
         "PlayerSessionRpc.UpdateSessionBaggageV1Request"
         | "PartnerSessionRpc.UpdateSessionBaggageV1Request"
         | "SessionRpc.UpdateSessionBaggageV1Request" => {
+            let resp_type = response_type_for(rpc_type);
             let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.auth");
             for (k, v) in payload.get("baggage").as_obj() {
                 let key = clamp_str(k, MAX_BAGGAGE_KEY_LEN);
@@ -500,10 +510,10 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
                 if st.baggage.len() >= MAX_BAGGAGE_ENTRIES && !st.baggage.contains_key(&key) {
                     break;
                 }
-                let val_raw = v
-                    .as_str()
-                    .map(String::from)
-                    .unwrap_or_else(|| v.to_string());
+                let val_raw: std::borrow::Cow<'_, str> = match v.as_str() {
+                    Some(s) => std::borrow::Cow::Borrowed(s),
+                    None => std::borrow::Cow::Owned(v.to_string()),
+                };
                 let val = clamp_str(&val_raw, MAX_BAGGAGE_VAL_LEN);
                 st.baggage.insert(key, val);
             }
@@ -522,10 +532,13 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
         }
         "PlayerSessionRpc.RefreshSessionV1Request"
         | "PartnerSessionRpc.RefreshSessionV1Request"
-        | "SessionRpc.RefreshSessionV1Request" => (
-            200,
-            rpc_response(request_id, &resp_type, issue_auth_payload(None)),
-        ),
+        | "SessionRpc.RefreshSessionV1Request" => {
+            let resp_type = response_type_for(rpc_type);
+            (
+                200,
+                rpc_response(request_id, &resp_type, issue_auth_payload(None)),
+            )
+        }
         _ => (
             404,
             rpc_error(
