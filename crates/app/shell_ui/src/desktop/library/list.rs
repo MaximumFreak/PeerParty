@@ -397,8 +397,9 @@ impl App {
         } else {
             0.0
         };
-        let pw = if players > 1 && !running && ac_w == 0.0 {
-            p.layout_no_wrap(format!("{players}P"), theme::strong(11.0), Color32::WHITE)
+        let players_lbl = (!running && ac_w == 0.0 && players > 1).then(|| format!("{players}P"));
+        let pw = if let Some(lbl) = players_lbl.as_deref() {
+            p.layout_no_wrap(lbl.into(), theme::strong(11.0), Color32::WHITE)
                 .size()
                 .x
                 + 14.0
@@ -439,11 +440,11 @@ impl App {
                 false,
                 110.0,
             );
-        } else if pw > 0.0 {
+        } else if let Some(lbl) = players_lbl.as_deref() {
             widgets::badge(
                 p,
                 pos2(right_anchor - bw - 6.0 - pw, badge_y),
-                &format!("{players}P"),
+                lbl,
                 ACCENT,
                 false,
             );
