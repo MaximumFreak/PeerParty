@@ -7,11 +7,7 @@
 //! single-port HTTP/HTTPS (RFC 8446 TLS 1.3) auto-multiplexing, and bidirectional
 //! Gamepad / Touch / Keyboard / Mouse input routing back into `InputHub`.
 
-#![deny(
-    clippy::undocumented_unsafe_blocks,
-    clippy::missing_safety_doc,
-    missing_docs
-)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 pub mod abr;

@@ -3,11 +3,19 @@
 Native Linux Vulkan implicit capture layer (`libpeerparty_vk_layer.so`) for zero-copy DMA-BUF split-screen capture.
 
 ## Key Modules
-- `crates/core/vk_layer/src/lib.rs`: layer exports and lifecycle entry points.
-- `crates/core/vk_layer/src/ffi.rs`: `ffi_fn!` panic boundary macro for Vulkan C ABI entry points.
-- `crates/core/vk_layer/src/capture.rs`, `virtual_swapchain.rs`, `pace.rs`, `vram.rs`, `ipc.rs`: capture ring, virtual swapchain, pacing, VRAM budget clamping, and `SCM_RIGHTS` Unix socket IPC.
-- `crates/core/vk_layer/src/linux/`: Vulkan dispatch hooks (`dispatch.rs`), lifecycle (`lifecycle.rs`), and swapchain management (`swapchain.rs`).
-- `crates/core/vk_layer/src/gl/`: OpenGL interop capture path.
+- `crates/core/vk_layer/src/lib.rs`: layer exports (`is_layer_enabled`, Linux Vulkan/GL C ABI re-exports), active swapchain tracking, and internal allocation guard.
+- Cross-platform modules:
+  - `crates/core/vk_layer/src/ffi.rs`: `ffi_fn!` panic boundary macro for Vulkan/GL C ABI entry points.
+  - `crates/core/vk_layer/src/vk.rs`: Vulkan C ABI constants, types, and loader negotiation structs.
+  - `crates/core/vk_layer/src/vram.rs`: VRAM budget clamping helpers.
+  - `crates/core/vk_layer/src/gl/`: OpenGL interop capture path (`mod.rs`, `tests.rs`, `tests_sync_relay.rs`, and `imp/` containing `capture.rs`, `capture_ops.rs`, `export.rs`, `hooks.rs`, `surface.rs`, `symbols.rs`, `sys.rs`, `vk_alloc.rs`, `vk_alloc_init.rs`).
+- Linux-gated modules (`#[cfg(target_os = "linux")]`):
+  - `crates/core/vk_layer/src/capture.rs`, `capture_alloc.rs`, `capture_tests.rs`: DMA-BUF capture ring allocation and frame copy.
+  - `crates/core/vk_layer/src/virtual_swapchain.rs`, `virtual_swapchain_tests.rs`: virtual swapchain implementation.
+  - `crates/core/vk_layer/src/pace.rs`: frame pacing.
+  - `crates/core/vk_layer/src/sync.rs`: synchronization helpers.
+  - `crates/core/vk_layer/src/ipc.rs`, `ipc_tests.rs`: `SCM_RIGHTS` Unix domain socket IPC.
+  - `crates/core/vk_layer/src/linux/`: Vulkan dispatch hooks (`dispatch.rs`), DRM format modifiers (`drm_modifiers.rs`), lifecycle (`lifecycle.rs`), swapchain management (`swapchain.rs`, `swapchain_ext.rs`, `swapchain_present.rs`), and virtual hook tests (`virtual_hook_tests*.rs`).
 
 ## Invariants
 - **FFI panic boundaries:** Wrap every exported Vulkan/GL C entry point in `ffi_fn!` (`crates/core/vk_layer/src/ffi.rs`), verified by `tools/hygiene_check.py`.
