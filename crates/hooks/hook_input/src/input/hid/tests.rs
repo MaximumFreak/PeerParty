@@ -71,8 +71,9 @@ fn a_held_device_reads_its_kept_report() {
     );
 }
 
-/// `ex_pending` is capped at 64 entries (evicting the oldest when full, matching `pending`),
-/// and forgetting a failed read removes its entry so its stale callback never fires.
+/// `ex_pending` is bounded at 64 live entries without evicting already-armed `held_done`
+/// callbacks: entries past 64 return `false` so `read_file_ex` passes the caller's routine
+/// straight through, and forgetting a failed read frees its slot so its stale callback never fires.
 #[test]
 fn ex_pending_keeps_all_inflight_and_forgets_on_failure() {
     let _turn = crate::overlay::test_turn();
@@ -81,29 +82,38 @@ fn ex_pending_keeps_all_inflight_and_forgets_on_failure() {
         CALLS.fetch_add(1, Ordering::Relaxed);
     }
 
+    STATE.ex_pending.lock().clear();
     CALLS.store(0, Ordering::Relaxed);
     // SAFETY: `Overlapped` is a plain-old-data Win32 struct valid when zeroed.
     let mut ols: Vec<Overlapped> = (0..80).map(|_| unsafe { std::mem::zeroed() }).collect();
-    for (i, ol) in ols.iter_mut().enumerate() {
-        ex_track(ol, 0x1000 + i, std::ptr::null_mut(), count_done);
+    for (i, ol) in ols[..64].iter_mut().enumerate() {
+        assert!(ex_track(ol, 0x1000 + i, std::ptr::null_mut(), count_done));
     }
-
-    // Oldest 16 entries (0..16) were evicted to keep the queue bounded at 64.
-    for ol in &mut ols[..16] {
+    // Entries beyond 64 must be refused rather than evicting any already-armed entry.
+    for (i, ol) in ols[64..].iter_mut().enumerate() {
+        assert!(!ex_track(ol, 0x1040 + i, std::ptr::null_mut(), count_done));
+    }
+    // Rejected entries were not tracked, so `held_done` does not run for them.
+    for ol in &mut ols[64..] {
         // SAFETY: `ol` is a valid `Overlapped` pointer.
         unsafe { held_done(1, 0, ol) };
     }
     assert_eq!(CALLS.load(Ordering::Relaxed), 0);
 
     // Simulates `real.call(...) == 0`: forgetting a retained entry removes it so `held_done` won't fire.
-    ex_forget(&mut ols[16]);
-    // SAFETY: `&mut ols[16]` is a valid `Overlapped` pointer for this test callback.
-    unsafe { held_done(1, 0, &mut ols[16]) };
+    ex_forget(&mut ols[0]);
+    // SAFETY: `&mut ols[0]` is a valid `Overlapped` pointer for this test callback.
+    unsafe { held_done(1, 0, &mut ols[0]) };
     assert_eq!(CALLS.load(Ordering::Relaxed), 0);
 
-    // Re-track slot 16 and complete the remaining 64 in-flight reads; all 64 callbacks must fire.
-    ex_track(&mut ols[16], 0x1010, std::ptr::null_mut(), count_done);
-    for ol in &mut ols[16..] {
+    // Freed slot can be tracked again, and all 64 armed callbacks must fire.
+    assert!(ex_track(
+        &mut ols[0],
+        0x1000,
+        std::ptr::null_mut(),
+        count_done
+    ));
+    for ol in &mut ols[..64] {
         // SAFETY: `ol` is a valid `Overlapped` pointer tracked above.
         unsafe { held_done(1, 0, ol) };
     }
@@ -117,7 +127,7 @@ fn ex_pending_keeps_all_inflight_and_forgets_on_failure() {
 }
 
 #[test]
-fn ex_take_preserves_fifo_eviction_order() {
+fn ex_track_rejects_overflow_and_allows_retrack_when_full() {
     let _turn = crate::overlay::test_turn();
     unsafe extern "system" fn noop(_err: u32, _bytes: u32, _ol: *mut Overlapped) {}
 
@@ -125,26 +135,23 @@ fn ex_take_preserves_fifo_eviction_order() {
     // SAFETY: `Overlapped` is a plain-old-data Win32 struct valid when zeroed.
     let mut ols: Vec<Overlapped> = (0..66).map(|_| unsafe { std::mem::zeroed() }).collect();
     for (i, ol) in ols[..64].iter_mut().enumerate() {
-        ex_track(ol, 0x2000 + i, std::ptr::null_mut(), noop);
+        assert!(ex_track(ol, 0x2000 + i, std::ptr::null_mut(), noop));
     }
 
-    // Remove an entry near the front; `remove` must keep the newest entry (slot 63) at the back
-    // so subsequent evictions drop slot 1 (oldest remaining), not slot 63.
-    assert!(ex_take(&mut ols[0]).is_some());
-    ex_track(&mut ols[64], 0x2040, std::ptr::null_mut(), noop);
-    // Queue is full again (1..=64). Tracking slot 65 must evict slot 1, leaving slot 63 and 64.
-    ex_track(&mut ols[65], 0x2041, std::ptr::null_mut(), noop);
+    // Re-tracking an already-present OVERLAPPED succeeds while at capacity.
+    assert!(ex_track(&mut ols[0], 0x2100, std::ptr::null_mut(), noop));
+    // A distinct OVERLAPPED is rejected without evicting slot 0 or slot 63.
+    assert!(!ex_track(&mut ols[64], 0x2040, std::ptr::null_mut(), noop));
 
-    assert!(
-        ex_take(&mut ols[1]).is_none(),
-        "oldest entry should be evicted"
-    );
-    assert!(
-        ex_take(&mut ols[63]).is_some(),
-        "newest pre-take entry must not be evicted"
-    );
+    // Completing slot 0 frees capacity for slot 64 while slot 63 remains tracked.
+    let taken = ex_take(&mut ols[0]).expect("slot 0 must not be evicted");
+    assert_eq!(taken.1, 0x2100);
+    assert!(ex_track(&mut ols[64], 0x2040, std::ptr::null_mut(), noop));
+    assert!(!ex_track(&mut ols[65], 0x2041, std::ptr::null_mut(), noop));
+
+    assert!(ex_take(&mut ols[63]).is_some());
     assert!(ex_take(&mut ols[64]).is_some());
-    assert!(ex_take(&mut ols[65]).is_some());
+    assert!(ex_take(&mut ols[65]).is_none());
     STATE.ex_pending.lock().clear();
 }
 

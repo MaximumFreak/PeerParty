@@ -259,13 +259,18 @@ pub(super) fn forget(ol: *mut Overlapped) {
 
 const MAX_EX_PENDING: usize = 64;
 
-pub(super) fn ex_track(ol: *mut Overlapped, h: usize, buf: *mut u8, f: Completion) {
+/// Tracks an in-flight `ReadFileEx` read so `held_done` can swap its buffer and forward
+/// the caller's completion routine. Returns `false` when the bounded table is full with
+/// other live entries so the caller passes the original routine through instead of
+/// evicting an already-armed `held_done` entry and dropping its callback.
+pub(super) fn ex_track(ol: *mut Overlapped, h: usize, buf: *mut u8, f: Completion) -> bool {
     let mut p = lock_state(&STATE.ex_pending, "input.hid.ex_pending");
     p.retain(|(o, _, _, _)| *o != ol as usize);
     if p.len() >= MAX_EX_PENDING {
-        p.pop_front();
+        return false;
     }
     p.push_back((ol as usize, h, buf as usize, f as usize));
+    true
 }
 
 pub(super) fn ex_forget(ol: *mut Overlapped) {
@@ -298,7 +303,12 @@ crate::sys::ffi::ffi_fn! {
                 0
             }
             (Read::Held | Read::Standby, Some(f)) if !ol.is_null() => {
-                ex_track(ol, h, buf, f);
+                if !ex_track(ol, h, buf, f) {
+                    // Table is full: never evict an already-armed `held_done` entry;
+                    // pass the caller's completion routine straight through instead.
+                    // SAFETY: `real` is the live detour target for `ReadFileEx`.
+                    return unsafe { real.call(h, buf, len, ol, done) };
+                }
                 // SAFETY: `real` is the live detour target for `ReadFileEx`.
                 let ok = unsafe { real.call(h, buf, len, ol, Some(held_done)) };
                 if ok == 0 {
