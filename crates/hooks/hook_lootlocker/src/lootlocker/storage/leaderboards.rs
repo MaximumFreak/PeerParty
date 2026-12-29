@@ -50,8 +50,8 @@ pub fn handle_leaderboards(
         .strip_prefix("/game/v1/leaderboards/")
         .or_else(|| clean_path.strip_prefix("/game/leaderboards/"))
         .unwrap_or("");
-    let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
-    let Some(raw_board) = parts.first().copied() else {
+    let mut parts = rest.split('/').filter(|s| !s.is_empty());
+    let Some(raw_board) = parts.next() else {
         return (404, error_json("missing leaderboard key"));
     };
     let board_key = clamp_key(raw_board);
@@ -61,7 +61,7 @@ pub fn handle_leaderboards(
 
     let me = local_identity();
 
-    match (method, parts.get(1).copied(), parts.get(2).copied()) {
+    match (method, parts.next(), parts.next()) {
         ("POST", Some("submit"), None) => {
             let Some(req) = Json::parse(body) else {
                 return (400, error_json("invalid json payload"));
@@ -314,14 +314,9 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
         .strip_prefix("/game/v1/player/progressions")
         .or_else(|| clean_path.strip_prefix("/game/player/progressions"))
         .unwrap_or("");
-    let parts: Vec<&str> = tail.split('/').filter(|s| !s.is_empty()).collect();
+    let mut parts = tail.split('/').filter(|s| !s.is_empty());
 
-    match (
-        method,
-        parts.first().copied(),
-        parts.get(1).copied(),
-        parts.get(2).copied(),
-    ) {
+    match (method, parts.next(), parts.next(), parts.next()) {
         ("GET", None, None, None) => {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
             ensure_loaded(&mut st, &me.player_ulid);

@@ -248,26 +248,37 @@ pub fn extract_attr(xml: &str, name: &str) -> Option<String> {
 }
 
 pub(super) fn extract_element_text(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}");
     let bytes = xml.as_bytes();
     let mut offset = 0;
-    while let Some(rel) = xml[offset..].find(&open) {
+    while let Some(rel) = xml[offset..].find('<') {
         let start = offset + rel;
-        let after_name = start + open.len();
-        if bytes
-            .get(after_name)
-            .is_some_and(|b| *b == b'>' || *b == b'/' || b.is_ascii_whitespace())
-        {
-            let tag_end = find_tag_end(bytes, start)?;
-            if tag_end > start + 1 && bytes[tag_end - 1] == b'/' {
-                return Some(String::new());
+        let name_start = start + 1;
+        if xml[name_start..].starts_with(tag) {
+            let after_name = name_start + tag.len();
+            if bytes
+                .get(after_name)
+                .is_some_and(|b| *b == b'>' || *b == b'/' || b.is_ascii_whitespace())
+            {
+                let tag_end = find_tag_end(bytes, start)?;
+                if tag_end > start + 1 && bytes[tag_end - 1] == b'/' {
+                    return Some(String::new());
+                }
+                let after_open = tag_end + 1;
+                let mut close_offset = after_open;
+                while let Some(crel) = xml[close_offset..].find("</") {
+                    let close_start = close_offset + crel;
+                    let close_name_start = close_start + 2;
+                    if let Some(after_tag) = xml[close_name_start..].strip_prefix(tag)
+                        && after_tag.starts_with('>')
+                    {
+                        return Some(xml_unescape(xml[after_open..close_start].trim()));
+                    }
+                    close_offset = close_name_start;
+                }
+                return None;
             }
-            let after_open = tag_end + 1;
-            let close = format!("</{tag}>");
-            let end = xml[after_open..].find(&close)?;
-            return Some(xml_unescape(xml[after_open..after_open + end].trim()));
         }
-        offset = after_name;
+        offset = name_start;
     }
     None
 }
@@ -322,7 +333,7 @@ pub(super) fn rewrite_from_and_to(xml: &str, from: &str, to: &str) -> String {
     };
     let head = &xml[..open_end];
     let tail = &xml[open_end..];
-    let stripped = strip_attr(&strip_attr(head, "from"), "to");
+    let stripped = strip_attrs(head, &["from", "to"]);
     let insert_at = stripped
         .strip_suffix('/')
         .map_or(stripped.len(), |s| s.len());
@@ -336,6 +347,10 @@ pub(super) fn rewrite_from_and_to(xml: &str, from: &str, to: &str) -> String {
 }
 
 pub(super) fn strip_attr(head: &str, name: &str) -> String {
+    strip_attrs(head, &[name])
+}
+
+fn strip_attrs(head: &str, names: &[&str]) -> String {
     let bytes = head.as_bytes();
     let mut out = String::with_capacity(head.len());
     let mut i = 0;
@@ -392,7 +407,7 @@ pub(super) fn strip_attr(head: &str, name: &str) -> String {
                 }
             }
         }
-        if !key.eq_ignore_ascii_case(name) {
+        if !names.iter().any(|n| key.eq_ignore_ascii_case(n)) {
             out.push_str(&head[ws_start..i]);
         }
     }
