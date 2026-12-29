@@ -466,3 +466,66 @@ fn keep_aspect_guards_zero_and_overflowing_dimensions() {
         next
     );
 }
+
+#[test]
+fn keep_aspect_returns_next_when_room_is_zero() {
+    let screen = (1920, 1080);
+    let next = NormRect::clamped(1000, 1000, 4000, 3000);
+    let cases = [
+        (
+            NormRect {
+                x: 0,
+                y: 1000,
+                w: 0,
+                h: 3000,
+            },
+            Edges {
+                left: true,
+                ..Default::default()
+            },
+        ),
+        (
+            NormRect {
+                x: NORM_SCALE,
+                y: 1000,
+                w: 0,
+                h: 3000,
+            },
+            Edges {
+                right: true,
+                ..Default::default()
+            },
+        ),
+        (
+            NormRect {
+                x: 1000,
+                y: 0,
+                w: 3000,
+                h: 0,
+            },
+            Edges {
+                top: true,
+                ..Default::default()
+            },
+        ),
+        (
+            NormRect {
+                x: 1000,
+                y: NORM_SCALE,
+                w: 3000,
+                h: 0,
+            },
+            Edges {
+                bottom: true,
+                ..Default::default()
+            },
+        ),
+    ];
+    for (start, edges) in cases {
+        assert_eq!(
+            keep_aspect(start, next, edges, 16.0 / 9.0, screen),
+            next,
+            "zero room for start={start:?} edges={edges:?}"
+        );
+    }
+}
