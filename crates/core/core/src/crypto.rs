@@ -126,22 +126,27 @@ impl Keys {
 
     /// Like `seal_in_place`, over a caller-owned slice with at least `ad_len + plain_len + 16`
     /// bytes: `buf[ad_len..ad_len + plain_len]` is sealed in place, the 16-byte tag is written
-    /// right after it, and the total sealed length is returned.
+    /// right after it, and the total sealed length is returned. Returns `None` without mutating
+    /// `buf` if `buf` is shorter than `ad_len + plain_len + 16` or if the length overflows.
     pub fn seal_in_place_slice(
         &self,
         counter: u64,
         buf: &mut [u8],
         ad_len: usize,
         plain_len: usize,
-    ) -> usize {
-        let end = ad_len + plain_len;
+    ) -> Option<usize> {
+        let end = ad_len.checked_add(plain_len)?;
+        let total = end.checked_add(16)?;
+        if buf.len() < total {
+            return None;
+        }
         let (head_and_plain, tag_out) = buf.split_at_mut(end);
         let (ad, msg) = head_and_plain.split_at_mut(ad_len);
         let tag = self.seal_detached(counter, ad, msg);
         if let Some(dst) = tag_out.get_mut(..16) {
             dst.copy_from_slice(&tag);
         }
-        end + 16
+        Some(total)
     }
 
     /// Opens `sealed` with associated data `ad` using the receiving key and `counter`.
@@ -292,6 +297,47 @@ mod tests {
         // Valid open decrypts in place and matches `open`.
         let plain = kb.open_in_place_slice(42, b"header", &mut buf).unwrap();
         assert_eq!(plain, b"payload bytes");
+    }
+
+    #[test]
+    fn seal_in_place_slice_rejects_short_buf_and_overflow() {
+        let psk = random_array::<32>();
+        let (a, b) = (Ephemeral::new(), Ephemeral::new());
+        let ka = Keys::derive(&psk, &a, &b.blob).unwrap();
+        let kb = Keys::derive(&psk, &b, &a.blob).unwrap();
+
+        let ad = b"header";
+        let plain = b"payload bytes";
+        let mut short = Vec::with_capacity(ad.len() + plain.len() + 15);
+        short.extend_from_slice(ad);
+        short.extend_from_slice(plain);
+        short.resize(ad.len() + plain.len() + 15, 0xaa);
+        let snapshot = short.clone();
+
+        assert_eq!(
+            ka.seal_in_place_slice(9, &mut short, ad.len(), plain.len()),
+            None
+        );
+        assert_eq!(short, snapshot);
+        assert_eq!(ka.seal_in_place_slice(9, &mut short, usize::MAX, 1), None);
+        assert_eq!(short, snapshot);
+
+        let mut exact = Vec::with_capacity(ad.len() + plain.len() + 16);
+        exact.extend_from_slice(ad);
+        exact.extend_from_slice(plain);
+        exact.resize(ad.len() + plain.len() + 16, 0);
+        let sealed_len = ka
+            .seal_in_place_slice(9, &mut exact, ad.len(), plain.len())
+            .unwrap();
+        assert_eq!(sealed_len, ad.len() + plain.len() + 16);
+        assert_eq!(
+            &exact[ad.len()..sealed_len],
+            ka.seal(9, ad, plain).as_slice()
+        );
+        assert_eq!(
+            kb.open_in_place_slice(9, ad, &mut exact[ad.len()..sealed_len]),
+            Some(&plain[..])
+        );
     }
 
     #[test]

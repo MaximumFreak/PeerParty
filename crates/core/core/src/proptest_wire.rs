@@ -209,8 +209,10 @@ proptest! {
             buf[..ad.len()].copy_from_slice(&ad);
             buf[ad.len()..ad.len() + plain.len()].copy_from_slice(&plain);
             let total = ka.seal_in_place_slice(counter, &mut buf, ad.len(), plain.len());
-            prop_assert_eq!(total, ad.len() + sealed.len());
-            prop_assert_eq!(&buf[ad.len()..total], sealed.as_slice());
+            prop_assert_eq!(total, Some(ad.len() + sealed.len()));
+            if let Some(total) = total {
+                prop_assert_eq!(&buf[ad.len()..total], sealed.as_slice());
+            }
 
             // Valid open matches plaintext.
             prop_assert_eq!(kb.open(counter, &ad, &sealed), Some(plain.clone()));

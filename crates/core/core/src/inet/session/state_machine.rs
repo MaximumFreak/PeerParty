@@ -181,7 +181,9 @@ impl SessionTx {
             if fill(&mut stack).is_none() {
                 return;
             }
-            let n = keys.seal_in_place_slice(c, &mut stack, ad, plain_len);
+            let Some(n) = keys.seal_in_place_slice(c, &mut stack, ad, plain_len) else {
+                return;
+            };
             if let Some(pkt) = stack.get(..n) {
                 cx.send_session(to, relay_tok, pkt);
             }
@@ -624,7 +626,9 @@ impl Session {
             } else {
                 return;
             }
-            let n = keys.seal_in_place_slice(c, &mut stack, ad, plain.len());
+            let Some(n) = keys.seal_in_place_slice(c, &mut stack, ad, plain.len()) else {
+                return;
+            };
             if let Some(pkt) = stack.get(..n) {
                 cx.send_session(to, relay_tok, pkt);
             }
@@ -659,7 +663,9 @@ impl Session {
             return;
         };
         cb.copy_from_slice(&c.to_le_bytes());
-        let n = keys.seal_in_place_slice(c, buf, AD, plain_len);
+        let Some(n) = keys.seal_in_place_slice(c, buf, AD, plain_len) else {
+            return;
+        };
         let relay_tok = (self.path == self.addr)
             .then_some(self.relay_token)
             .flatten();

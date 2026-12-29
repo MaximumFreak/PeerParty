@@ -339,18 +339,6 @@ impl Inner {
         true
     }
 
-    /// Single-item convenience wrapper over `receive_chan_data_batch` for unreliable
-    /// `Msg::ChanData` datagrams (`ordered = false`).
-    fn receive_chan_data(&self, conn: &Arc<Conn>, socket: &str, channel: u8, data: &[u8]) {
-        self.receive_chan_data_batch(&[crate::mesh::ChanDataItem {
-            conn: conn.clone(),
-            socket,
-            channel,
-            reliable: false,
-            data,
-        }]);
-    }
-
     /// Batched fast path for unreliable `Msg::ChanData` datagrams: acquires `Inner::state`
     /// once per UDP burst, stamps a single `Instant::now()`, pushes all packets, and calls
     /// `arrived.notify_all()` at most once.
@@ -618,7 +606,13 @@ impl Sink for Inner {
     }
 
     fn chan_data(&self, conn: &Arc<Conn>, socket: &str, channel: u8, _reliable: bool, data: &[u8]) {
-        self.receive_chan_data(conn, socket, channel, data);
+        self.receive_chan_data_batch(&[crate::mesh::ChanDataItem {
+            conn: conn.clone(),
+            socket,
+            channel,
+            reliable: false,
+            data,
+        }]);
     }
 
     fn chan_data_batch(&self, items: &[crate::mesh::ChanDataItem<'_>]) {

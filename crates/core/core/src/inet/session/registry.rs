@@ -207,7 +207,13 @@ impl<'a> SessionRegistry<'a> {
         now: Instant,
         acts: &mut ActBuf,
     ) -> Option<Arc<SessionSlot>> {
-        let is_full = self.sh.sessions.read().len() >= self.sh.max_sessions;
+        let is_full = {
+            let ss = self.sh.sessions.read();
+            if let Some(cur) = ss.get(&from).cloned() {
+                return Some(cur);
+            }
+            ss.len() >= self.sh.max_sessions
+        };
         let mut evicted: Option<(SocketAddr, Arc<SessionSlot>)> = None;
         if is_full {
             // A handshake from a live address beats a punch to one that has
