@@ -148,14 +148,19 @@ fn device_extensions(phys: usize) -> Vec<String> {
     if unsafe { f(phys, std::ptr::null(), &mut n, std::ptr::null_mut()) } != 0 {
         return Vec::new();
     }
-    let mut props = vec![[0u8; 260]; n as usize];
-    // SAFETY: `props` has capacity for `n` `VkExtensionProperties` entries.
+    let count = (n as usize).min(MAX_DEVICE_EXTENSIONS);
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut props = vec![[0u8; 260]; count];
+    n = count as u32;
+    // SAFETY: `props` has capacity for `count` `VkExtensionProperties` entries.
     if unsafe { f(phys, std::ptr::null(), &mut n, props.as_mut_ptr()) } < 0 {
         return Vec::new();
     }
     props
         .iter()
-        .take(n as usize)
+        .take((n as usize).min(count))
         .filter_map(|p| CStr::from_bytes_until_nul(&p[..256]).ok())
         .map(|c| c.to_string_lossy().into_owned())
         .collect()
