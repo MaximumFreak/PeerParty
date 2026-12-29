@@ -711,25 +711,47 @@ pub(crate) fn ensure_pump() {
     });
 }
 
+pub(crate) fn should_accept_chan(socket: &str) -> bool {
+    socket == super::BUDDY_SOCK
+}
+
+pub(crate) fn handle_lan_event(lan: Option<&Lan>, ev: Event) {
+    match ev {
+        Event::SearchDone { search, results } => {
+            searches().complete(search, results);
+        }
+        Event::PeerJoined(peer) => {
+            let name = lan
+                .and_then(|l| {
+                    l.peers()
+                        .into_iter()
+                        .find(|(id, _)| *id == peer)
+                        .map(|(_, name)| name)
+                })
+                .unwrap_or_default();
+            gp::note_lan_peer(peer, &name);
+        }
+        Event::ChanRequest { peer, socket } if should_accept_chan(&socket) => {
+            if let Some(l) = lan {
+                l.accept(peer, &socket);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn pump_loop() {
+    let mut pkts = Vec::new();
     loop {
+        let lan = crate::net::lan_if_started();
         for ev in crate::net::take(Front::GameSpy) {
-            match ev {
-                Event::SearchDone { search, results } => {
-                    searches().complete(search, results);
-                }
-                Event::PeerJoined(peer) => {
-                    let name = crate::net::lan_if_started()
-                        .and_then(|lan| {
-                            lan.peers()
-                                .into_iter()
-                                .find(|(id, _)| *id == peer)
-                                .map(|(_, name)| name)
-                        })
-                        .unwrap_or_default();
-                    gp::note_lan_peer(peer, &name);
-                }
-                _ => {}
+            handle_lan_event(lan, ev);
+        }
+        if let Some(l) = lan {
+            pkts.clear();
+            l.receive_batch_where(None, 32, should_accept_chan, &mut pkts);
+            for pkt in pkts.drain(..) {
+                gp::deliver_buddy_message(pkt.peer, &pkt.data);
             }
         }
         crate::net::wait_events(Front::GameSpy, Duration::from_millis(50));
