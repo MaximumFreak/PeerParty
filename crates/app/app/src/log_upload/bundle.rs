@@ -71,9 +71,13 @@ pub(super) fn build_bundle(log_dir: &Path) -> Result<LogBundle, LogUploadError> 
             continue;
         };
         let slice = if truncated {
-            // Advance to the next newline so we don't split a UTF-8 sequence or line mid-way.
-            let nl = bytes.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
-            &bytes[nl.min(bytes.len())..]
+            // Advance to the next newline so we don't split a UTF-8 sequence or line mid-way;
+            // drop the entire tail when no newline is present.
+            let nl = bytes
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |i| i + 1);
+            bytes.get(nl..).unwrap_or_default()
         } else {
             bytes.as_slice()
         };
@@ -216,4 +220,34 @@ fn system_info_text(manifest: &[String]) -> String {
         out.push('\n');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_single_line_without_newline_is_dropped() {
+        let dir = std::env::temp_dir().join(format!(
+            "peerparty-bundle-single-line-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let single = "a".repeat(MAX_FILE_BYTES + 128);
+        fs::write(dir.join("single.log"), &single).expect("write single.log");
+        assert!(
+            build_bundle(&dir).is_err(),
+            "single truncated line without newline should be dropped"
+        );
+
+        fs::write(dir.join("good.log"), "hello\n").expect("write good.log");
+        let bundle = build_bundle(&dir).expect("bundle with good.log");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(bundle.log_count, 1);
+        assert!(bundle.files.contains_key("good.log"));
+        assert!(!bundle.files.contains_key("single.log"));
+    }
 }
