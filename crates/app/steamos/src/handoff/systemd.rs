@@ -1,12 +1,18 @@
 //! Appliance systemd unit/drop-in generation, Plasma/Gamescope session switching, and fallbacks.
 
+use std::borrow::Cow;
+
 use super::*;
 
 /// Formats an executable path for a Freedesktop `.desktop` `Exec=` field (`%` escaped as
 /// `%%`, quoted and escaped when containing whitespace or reserved characters).
 pub(crate) fn desktop_exec_arg(exe: &Path) -> String {
     let raw = exe.to_string_lossy();
-    let escaped_pct = raw.replace('%', "%%");
+    let escaped_pct = if raw.contains('%') {
+        Cow::Owned(raw.replace('%', "%%"))
+    } else {
+        Cow::Borrowed(raw.as_ref())
+    };
     let needs_quote = escaped_pct.is_empty()
         || escaped_pct.chars().any(|c| {
             c.is_whitespace()
@@ -41,7 +47,7 @@ pub(crate) fn desktop_exec_arg(exe: &Path) -> String {
         out.push('"');
         out
     } else {
-        escaped_pct
+        escaped_pct.into_owned()
     }
 }
 
@@ -63,13 +69,17 @@ pub fn autostart_desktop_content(exe: &Path) -> String {
 /// `$` escaped as `$$`, quoted when the path contains whitespace or special characters).
 pub fn systemd_exec_start(exe: &Path) -> String {
     let raw = exe.to_string_lossy();
-    let escaped_pct = raw.replace('%', "%%");
+    let escaped_pct = if raw.contains('%') {
+        Cow::Owned(raw.replace('%', "%%"))
+    } else {
+        Cow::Borrowed(raw.as_ref())
+    };
     let needs_quote = escaped_pct.is_empty()
         || escaped_pct
             .chars()
             .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | ';' | '$'));
-    let exec_bin = if needs_quote {
-        let mut out = String::with_capacity(escaped_pct.len() + 2);
+    let mut out = if needs_quote {
+        let mut out = String::with_capacity(escaped_pct.len() + 2 + " --resume-handoff".len());
         out.push('"');
         for c in escaped_pct.chars() {
             if c == '$' {
@@ -84,9 +94,12 @@ pub fn systemd_exec_start(exe: &Path) -> String {
         out.push('"');
         out
     } else {
-        escaped_pct
+        let mut out = String::with_capacity(escaped_pct.len() + " --resume-handoff".len());
+        out.push_str(&escaped_pct);
+        out
     };
-    format!("{exec_bin} --resume-handoff")
+    out.push_str(" --resume-handoff");
+    out
 }
 
 /// Drop-in content that cleanly skips a Plasma desktop chrome unit while PeerParty's

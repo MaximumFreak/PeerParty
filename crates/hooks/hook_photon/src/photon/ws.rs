@@ -146,31 +146,29 @@ pub fn accept(s: &mut (impl Read + Write)) -> io::Result<Handshake> {
 
 /// Answers an already-read WebSocket upgrade request header on `s` (101).
 pub(crate) fn accept_head(head: &[u8], s: &mut impl Write) -> io::Result<Handshake> {
-    let text = String::from_utf8_lossy(head).into_owned();
+    let text = String::from_utf8_lossy(head);
     let mut lines = text.split("\r\n");
     let target = lines
         .next()
         .and_then(|l| l.split(' ').nth(1))
-        .unwrap_or("/")
-        .to_string();
+        .unwrap_or("/");
     let mut key = None;
     let mut protocols = String::new();
     for l in lines {
         let Some((k, v)) = l.split_once(':') else {
             continue;
         };
-        match k.trim().to_ascii_lowercase().as_str() {
-            "sec-websocket-key" => key = Some(v.trim().to_string()),
-            "sec-websocket-protocol" => {
-                let v = v.trim();
-                if !v.is_empty() {
-                    if !protocols.is_empty() {
-                        protocols.push_str(", ");
-                    }
-                    protocols.push_str(v);
+        let k = k.trim();
+        if k.eq_ignore_ascii_case("sec-websocket-key") {
+            key = Some(v.trim());
+        } else if k.eq_ignore_ascii_case("sec-websocket-protocol") {
+            let v = v.trim();
+            if !v.is_empty() {
+                if !protocols.is_empty() {
+                    protocols.push_str(", ");
                 }
+                protocols.push_str(v);
             }
-            _ => {}
         }
     }
     let Some(key) = key else {
@@ -188,14 +186,16 @@ pub(crate) fn accept_head(head: &[u8], s: &mut impl Write) -> io::Result<Handsha
     let chosen = ["GpBinaryV18", "GpBinaryV16"]
         .into_iter()
         .find(|p| offered.contains(p));
-    let accept = crate::util::ws::accept_key(&key);
+    let accept = crate::util::ws::accept_key(key);
     let mut reply = format!(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n"
     );
     if let Some(p) = chosen {
-        reply += &format!("Sec-WebSocket-Protocol: {p}\r\n");
+        reply.push_str("Sec-WebSocket-Protocol: ");
+        reply.push_str(p);
+        reply.push_str("\r\n");
     }
-    reply += "\r\n";
+    reply.push_str("\r\n");
     s.write_all(reply.as_bytes())?;
     let proto = if chosen == Some("GpBinaryV16") {
         Proto::V16
