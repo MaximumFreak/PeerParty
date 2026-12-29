@@ -223,16 +223,18 @@ pub fn query_param(raw_path: &str, key: &str) -> Option<String> {
 pub fn query_params_all(raw_path: &str, key: &str) -> Vec<String> {
     let (_, params) = crate::util::http::split_path_query(raw_path);
     let array_key = format!("{key}[]");
-    params
-        .into_iter()
-        .filter(|(k, _)| k.eq_ignore_ascii_case(key) || k.eq_ignore_ascii_case(&array_key))
-        .flat_map(|(_, v)| {
-            v.split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (k, v) in params {
+        if k.eq_ignore_ascii_case(key) || k.eq_ignore_ascii_case(&array_key) {
+            for part in v.split(',') {
+                let trimmed = part.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    out
 }
 
 pub use crate::util::http::url_decode as percent_decode;
@@ -559,8 +561,13 @@ fn parse_canonical_ids(filters: &[String]) -> HashSet<u64> {
     filters
         .iter()
         .filter_map(|f| {
-            let n = f.parse::<u64>().ok()?;
-            (n.to_string() == *f).then_some(n)
+            let canonical = f == "0"
+                || (!f.is_empty() && !f.starts_with('0') && f.bytes().all(|b| b.is_ascii_digit()));
+            if canonical {
+                f.parse::<u64>().ok()
+            } else {
+                None
+            }
         })
         .collect()
 }
