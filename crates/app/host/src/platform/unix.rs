@@ -36,9 +36,7 @@ pub mod crate_exports {
     pub use peerparty_gfx::vkblit;
 }
 
-// ---------------------------------------------------------------------------
 // IPC pipe transport (loopback TCP + cross-thread Commands)
-// ---------------------------------------------------------------------------
 
 pub(crate) struct PipeWakeup(SocketAddr);
 
@@ -92,9 +90,7 @@ impl Pipe {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Instance & shared-memory allocation
-// ---------------------------------------------------------------------------
 
 pub(crate) struct InstancePlatform {
     /// Original Linux host PID spawned for this copy (preserved even when a Proton/Wine
@@ -206,9 +202,7 @@ pub(crate) fn create_input_block_for_slot(endpoint: &IpcEndpoint, slot: u32) -> 
     }
 }
 
-// ---------------------------------------------------------------------------
 // Cursor, DPI & launch handoff
-// ---------------------------------------------------------------------------
 
 /// Current OS mouse pointer coordinates relative to `mon` (physical pixels), if available.
 pub(crate) fn current_cursor_rel_to(mon_idx: usize, mon: MonitorBounds) -> Option<(i32, i32)> {
@@ -263,9 +257,7 @@ pub(crate) fn dismiss_launch_curtain() {
     peerparty_steamos::handoff::signal_curtain_dismiss();
 }
 
-// ---------------------------------------------------------------------------
 // System overlay, input capture & direct mouse routing
-// ---------------------------------------------------------------------------
 
 pub(crate) fn is_steam_overlay_active() -> bool {
     crate_exports::x11::gamescope_steam_overlay_active()
@@ -317,9 +309,7 @@ pub(crate) fn make_direct_mouse_target(
     }
 }
 
-// ---------------------------------------------------------------------------
 // PipeWire per-display audio routing
-// ---------------------------------------------------------------------------
 
 pub(crate) fn configure_session_audio(
     host: &mut SessionHost,
@@ -415,9 +405,7 @@ pub(crate) fn pane_audio_output_label(
         .then(|| audio_state.slot_output_label(i))
 }
 
-// ---------------------------------------------------------------------------
 // Studio, Shell, Overlay & Perf HUD platform hooks
-// ---------------------------------------------------------------------------
 
 #[derive(Default)]
 pub(crate) struct StudioPlatformState {

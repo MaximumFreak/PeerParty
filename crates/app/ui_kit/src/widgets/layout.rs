@@ -228,7 +228,12 @@ pub fn chip(ui: &mut Ui, label: &str, count: Option<usize>, selected: bool) -> R
     let w = g.size().x + 26.0 + cg.as_ref().map_or(0.0, |c| c.size().x + 8.0);
     let id = ui.make_persistent_id(("chip", label));
     let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
-    let resp = ui.interact(rect, id, Sense::click());
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let resp = ui.interact(rect, id, sense);
     let resp = if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {

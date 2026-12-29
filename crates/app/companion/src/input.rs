@@ -162,6 +162,9 @@ impl CompanionInputState {
             let had_pad = g.pad.connected;
             g.pad = VirtualPad::default();
             g.mouse.buttons = 0;
+            g.mouse.delta_x = 0;
+            g.mouse.delta_y = 0;
+            g.mouse.wheel_delta = 0;
             g.mouse.active = false;
             g.keyboard = VirtualKeyboard::default();
             if had_pad {
@@ -461,6 +464,10 @@ mod tests {
         let after = st.snapshot();
         assert!(!after.any_active);
         assert!(!after.pad.connected);
+        assert_eq!(after.mouse.buttons, 0);
+        assert_eq!(after.mouse.delta_x, 0);
+        assert_eq!(after.mouse.delta_y, 0);
+        assert_eq!(after.mouse.wheel_delta, 0);
     }
 
     #[test]

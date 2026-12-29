@@ -138,15 +138,14 @@ impl Overlay {
         let (page_before, mode_before) = (self.page.clone(), self.players_mode);
         let tabs = self.tabs();
         let tab_i = tabs.iter().position(|p| *p == self.page.tab()).unwrap_or(0);
+        if nav.close {
+            out.push(Cmd::Close);
+            return (rows, tabs, tab_i);
+        }
         if nav.next_tab || nav.prev_tab {
             let n = tabs.len() as i32;
             let i = (tab_i as i32 + if nav.next_tab { 1 } else { -1 }).rem_euclid(n) as usize;
             self.open(tabs[i].clone(), false);
-        }
-        if nav.close {
-            out.push(Cmd::Close);
-            let tab_i = tabs.iter().position(|p| *p == self.page.tab()).unwrap_or(0);
-            return (rows, tabs, tab_i);
         }
         if nav.act.back {
             match self.parent() {
@@ -353,5 +352,21 @@ mod tests {
         // Padded rect is (-20, -25) to (140, 103); clamped origin is (0, 0).
         assert_eq!(o.panel_px(1.0), Some([0, 0, 140, 103]));
         assert_eq!(o.panel_px(2.0), Some([0, 0, 280, 206]));
+    }
+
+    #[test]
+    fn close_with_tab_switch_does_not_mutate_page() {
+        let mut o = Overlay::new("Sample".into());
+        let initial_page = o.page.clone();
+        let mut prefs = Prefs::default();
+        let mut out = Vec::new();
+        let nav = Nav {
+            close: true,
+            next_tab: true,
+            ..Nav::default()
+        };
+        o.process_frame_nav_at(nav, &mut prefs, &mut out, Instant::now());
+        assert_eq!(o.page, initial_page);
+        assert!(out.iter().any(|c| matches!(c, Cmd::Close)));
     }
 }

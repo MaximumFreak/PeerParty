@@ -54,8 +54,15 @@ fn same_file(listed: &str, file: &str) -> bool {
     name.eq_ignore_ascii_case(file)
 }
 
+fn strip_sha256_prefix(s: &str) -> &str {
+    match s.get(..7) {
+        Some(p) if p.eq_ignore_ascii_case("sha256:") => s.get(7..).unwrap_or(s),
+        _ => s,
+    }
+}
+
 /// The SHA-256 for `file` in a checksum file, and its size if the file gives one. `None`
-/// if it has none for `file`, or names another file.
+/// if it has none for `file`, names another file, or gives conflicting duplicate hashes.
 pub fn read_checksum(text: &str, file: &str) -> Option<([u8; 32], Option<u64>)> {
     let (mut sha, mut size, mut other) = (None, None, false);
     for line in text
@@ -68,7 +75,14 @@ pub fn read_checksum(text: &str, file: &str) -> Option<([u8; 32], Option<u64>)> 
             .map(|(a, b)| (a, b.trim()))
             .unwrap_or((line, ""));
         if first.eq_ignore_ascii_case("sha256") || first.eq_ignore_ascii_case("sha256:") {
-            sha = unhex::<32>(rest.trim_start_matches("sha256:")).or(sha);
+            if let Some(h) = unhex::<32>(strip_sha256_prefix(rest)) {
+                if let Some(prev) = sha
+                    && prev != h
+                {
+                    return None;
+                }
+                sha = Some(h);
+            }
         } else if first.eq_ignore_ascii_case("size") {
             size = rest.parse().ok().or(size);
         } else if first.eq_ignore_ascii_case("file") || first.eq_ignore_ascii_case("name") {
@@ -76,11 +90,16 @@ pub fn read_checksum(text: &str, file: &str) -> Option<([u8; 32], Option<u64>)> 
         } else if first.eq_ignore_ascii_case("version")
             || first.eq_ignore_ascii_case("peerparty-release")
         {
-        } else if let Some(h) = unhex::<32>(first.trim_start_matches("sha256:"))
+        } else if let Some(h) = unhex::<32>(strip_sha256_prefix(first))
             && (rest.is_empty() || same_file(rest, file))
         {
             // sha256sum's form: the hash, then the file it is for (or nothing). Lines
             // for other files are skipped.
+            if let Some(prev) = sha
+                && prev != h
+            {
+                return None;
+            }
             sha = Some(h);
         }
     }
@@ -166,6 +185,43 @@ mod tests {
         assert_eq!(read_checksum(&text3, "peerparty.exe"), Some((h, Some(7))));
         assert_eq!(
             read_checksum("PEErPaRtY-ReLeAsE 1\n", "peerparty.exe"),
+            None
+        );
+    }
+
+    #[test]
+    fn handles_uppercase_sha256_prefix_and_duplicate_lines() {
+        let h = sha256(b"exe");
+        let h2 = sha256(b"other");
+        let x = hex(&h);
+        let x2 = hex(&h2);
+        // Case-insensitive `sha256:` prefix in both value and standalone forms.
+        assert_eq!(
+            read_checksum(&format!("SHA256:{x}  peerparty.exe\n"), "peerparty.exe"),
+            Some((h, None))
+        );
+        assert_eq!(
+            read_checksum(&format!("sha256 SHA256:{x}\n"), "peerparty.exe"),
+            Some((h, None))
+        );
+        // Identical duplicate hash lines are accepted.
+        assert_eq!(
+            read_checksum(
+                &format!("{x}  peerparty.exe\n{x}  peerparty.exe\n"),
+                "peerparty.exe"
+            ),
+            Some((h, None))
+        );
+        // Conflicting duplicate hash lines for the same file are rejected.
+        assert_eq!(
+            read_checksum(
+                &format!("{x}  peerparty.exe\n{x2}  peerparty.exe\n"),
+                "peerparty.exe"
+            ),
+            None
+        );
+        assert_eq!(
+            read_checksum(&format!("sha256 {x}\nsha256 {x2}\n"), "peerparty.exe"),
             None
         );
     }

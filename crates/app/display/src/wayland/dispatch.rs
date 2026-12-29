@@ -190,17 +190,40 @@ impl WlState {
             self.shared.idle_hide_cursor.load(Ordering::Acquire),
             self.last_mouse_at.elapsed(),
         );
-        if want_hidden != self.cur_cursor_hidden {
-            self.cur_cursor_hidden = want_hidden;
-            if let (Some(ptr), Some(serial)) = (&self.pointer, self.pointer_enter_serial) {
-                if want_hidden {
-                    ptr.set_cursor(serial, None, 0, 0);
-                } else if let Some(dev) = &self.cursor_shape_dev {
-                    dev.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
-                }
+        let (next_hidden, action) = cursor_visibility_action(
+            want_hidden,
+            self.cur_cursor_hidden,
+            self.pointer.is_some() && self.pointer_enter_serial.is_some(),
+            self.cursor_shape_dev.is_some(),
+        );
+        self.cur_cursor_hidden = next_hidden;
+        if let (Some(hide), Some(ptr), Some(serial)) =
+            (action, &self.pointer, self.pointer_enter_serial)
+        {
+            if hide {
+                ptr.set_cursor(serial, None, 0, 0);
+            } else if let Some(dev) = &self.cursor_shape_dev {
+                dev.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
             }
         }
     }
+}
+
+pub(super) fn cursor_visibility_action(
+    want_hidden: bool,
+    cur_hidden: bool,
+    has_pointer_and_serial: bool,
+    has_cursor_shape_dev: bool,
+) -> (bool, Option<bool>) {
+    if want_hidden == cur_hidden || !has_pointer_and_serial {
+        return (cur_hidden, None);
+    }
+    if !has_cursor_shape_dev {
+        // Without wp_cursor_shape_manager_v1 we cannot restore the default cursor shape,
+        // so do not hide it and keep `cur_hidden` accurate if it was already hidden.
+        return (cur_hidden, None);
+    }
+    (want_hidden, Some(want_hidden))
 }
 
 delegate_noop!(WlState: ignore wl_compositor::WlCompositor);
