@@ -159,19 +159,37 @@ impl PresentPNextSlice {
             };
         }
 
+        // Collect recognized per-swapchain nodes in forward chain order while tracking
+        // the trailing non-per-swapchain suffix after the last per-swapchain node, then
+        // link back-to-front onto `trailing_suffix` so the resulting `pNext` chain
+        // preserves the caller's original ordering instead of reversing it.
+        // Note: arbitrary non-per-swapchain nodes before the last per-swapchain node
+        // cannot be cloned without knowing their struct sizes and cannot be mutated through
+        // `*const c_void`, so only the trailing non-per-swapchain suffix is linked directly.
         let mut has_per_swapchain = false;
         let mut trailing_suffix: *const c_void = std::ptr::null();
+        let mut ordered: Vec<(u32, *const VkBaseInStructure)> = Vec::new();
         let mut cur = orig_p_next.cast::<VkBaseInStructure>();
         for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
             if cur.is_null() {
                 break;
             }
             // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
-            let next = unsafe { (*cur).p_next };
+            let s_type = unsafe { (*cur).s_type };
             // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
-            if is_per_swapchain_present_pnext(unsafe { (*cur).s_type }) {
+            let next = unsafe { (*cur).p_next };
+            if is_per_swapchain_present_pnext(s_type) {
                 has_per_swapchain = true;
                 trailing_suffix = next.cast::<c_void>();
+                if matches!(
+                    s_type,
+                    VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT
+                        | VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT
+                        | VK_STRUCTURE_TYPE_PRESENT_ID_KHR
+                        | VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
+                ) {
+                    ordered.push((s_type, cur));
+                }
             }
             cur = next;
         }
@@ -188,33 +206,6 @@ impl PresentPNextSlice {
         let mut fence_nodes = Vec::new();
         let mut mode_nodes = Vec::new();
         let mut id_nodes = Vec::new();
-
-        // Collect recognized per-swapchain nodes in forward chain order first, then link
-        // back-to-front onto `trailing_suffix` so the resulting `pNext` chain preserves
-        // the caller's original ordering instead of reversing it.
-        // Note: arbitrary non-per-swapchain nodes before the last per-swapchain node
-        // cannot be cloned without knowing their struct sizes and cannot be mutated through
-        // `*const c_void`, so only the trailing non-per-swapchain suffix is linked directly.
-        let mut ordered: Vec<(u32, *const VkBaseInStructure)> = Vec::new();
-        let mut cur = orig_p_next.cast::<VkBaseInStructure>();
-        for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
-            if cur.is_null() {
-                break;
-            }
-            // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
-            let s_type = unsafe { (*cur).s_type };
-            if matches!(
-                s_type,
-                VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT
-                    | VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT
-                    | VK_STRUCTURE_TYPE_PRESENT_ID_KHR
-                    | VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
-            ) {
-                ordered.push((s_type, cur));
-            }
-            // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
-            cur = unsafe { (*cur).p_next };
-        }
 
         unsafe fn remap_slice<T: Copy + Default>(
             src_ptr: *const T,

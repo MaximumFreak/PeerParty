@@ -112,12 +112,12 @@ pub fn is_store_or_billing_path(path: &str) -> bool {
     if REFUSED_SEGMENTS.iter().any(|seg| normalized.contains(seg)) {
         return true;
     }
-    let raw_lower = path
+    let mut raw_lower = path
         .split(['?', '#'])
         .next()
         .unwrap_or(path)
-        .replace('\\', "/")
-        .to_ascii_lowercase();
+        .replace('\\', "/");
+    raw_lower.make_ascii_lowercase();
     REFUSED_SEGMENTS.iter().any(|seg| raw_lower.contains(seg))
 }
 

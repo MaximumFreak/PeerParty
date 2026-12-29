@@ -212,6 +212,11 @@ unsafe fn query_slot_planes(
     Some((drm_mod, plane_count, planes))
 }
 
+struct NegotiatedMods<'a> {
+    entries: &'a [(u64, u32)],
+    candidates: &'a [u64],
+}
+
 unsafe fn allocate_dmabuf_slot(
     device: vk::VkDevice,
     funcs: &CaptureFuncs,
@@ -219,7 +224,7 @@ unsafe fn allocate_dmabuf_slot(
     spec: &DmabufImageSpec<'_>,
     can_drm_mod: bool,
     use_fence_fd: bool,
-    negotiated: &[(u64, u32)],
+    mods: &NegotiatedMods<'_>,
 ) -> Option<(
     ExportedSlotResources,
     RawFd,
@@ -227,10 +232,9 @@ unsafe fn allocate_dmabuf_slot(
     usize,
     [DmabufPlane; MAX_PLANES],
 )> {
-    let mod_candidates: Vec<u64> = negotiated.iter().map(|&(m, _)| m).collect();
     // SAFETY: Caller guarantees `device` and `funcs` are valid.
     let (image, used_drm_mod) =
-        unsafe { create_dmabuf_image(device, funcs, spec, can_drm_mod, &mod_candidates) }?;
+        unsafe { create_dmabuf_image(device, funcs, spec, can_drm_mod, mods.candidates) }?;
 
     let mut cleanup = SlotCleanup {
         device,
@@ -282,7 +286,7 @@ unsafe fn allocate_dmabuf_slot(
 
     // SAFETY: `image` is bound on `device`.
     let (drm_mod, plane_count, planes) =
-        unsafe { query_slot_planes(device, funcs, image, used_drm_mod, negotiated) }?;
+        unsafe { query_slot_planes(device, funcs, image, used_drm_mod, mods.entries) }?;
 
     let fd_info = vk::VkMemoryGetFdInfoKHR {
         s_type: vk::VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
@@ -374,6 +378,11 @@ pub(crate) unsafe fn allocate_dmabuf_slot_set(
     let mut surface_plane_count = 1usize;
     let mut surface_planes = [DmabufPlane::default(); MAX_PLANES];
 
+    let mod_candidates: Vec<u64> = negotiated.iter().map(|&(m, _)| m).collect();
+    let mods = NegotiatedMods {
+        entries: negotiated,
+        candidates: &mod_candidates,
+    };
     for _ in 0..SLOTS {
         // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
         let Some((slot, fd, drm_mod, plane_count, planes)) = (unsafe {
@@ -384,7 +393,7 @@ pub(crate) unsafe fn allocate_dmabuf_slot_set(
                 spec,
                 can_drm_mod,
                 use_fence_fd,
-                negotiated,
+                &mods,
             )
         }) else {
             close_fds(&export_fds);
