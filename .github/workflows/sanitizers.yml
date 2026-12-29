@@ -257,6 +257,52 @@ jobs:
           RUSTFLAGS: "--cfg loom"
         run: cargo test --locked -p peerparty_protocol --test loom_frame_ring --release
 
+  loom-base:
+    name: Loom (peerparty_base)
+    needs: changes
+    if: needs.changes.outputs.sanitizers == 'true' && (github.event_name != 'pull_request' || github.event.action != 'labeled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read pinned Rust channel
+        id: channel
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
+          if [ -z "$channel" ]; then
+            echo "Failed to read channel from rust-toolchain.toml" >&2
+            exit 1
+          fi
+          echo "rust_channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned Linux Rust toolchain
+        id: rustup_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/${{ steps.channel.outputs.rust_channel }}*
+          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.channel.outputs.rust_channel }}
+
+      - name: Install pinned Linux Rust toolchain
+        uses: ./.github/actions/install-rustup-toolchain
+        with:
+          channel: ${{ steps.channel.outputs.rust_channel }}
+          set-minimal-profile: "true"
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: sanitizers-loom-base-v1
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
+
+      - name: Run loom model-checking tests (peerparty_base)
+        env:
+          RUSTFLAGS: "--cfg loom"
+        run: cargo test --locked -p peerparty_base --test loom_traced_mutex --test loom_seqlock --release
+
   coverage:
     name: Coverage (Tier 0/1 + Tier 2a + Linux hooks; vk_layer in ci.yml)
     needs: changes
