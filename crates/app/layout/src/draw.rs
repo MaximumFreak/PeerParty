@@ -360,8 +360,10 @@ impl LayoutStudio {
                             }
                             for (label, preset, tip) in preset_list(count, mon_count) {
                                 let is_cur = preset.to_slots_for(count, mon_count) == self.slots;
-                                let focused =
-                                    toolbar_focus == Some(&ToolbarItem::Preset(preset.clone()));
+                                let focused = matches!(
+                                    toolbar_focus,
+                                    Some(ToolbarItem::Preset(p)) if *p == preset
+                                );
                                 if pill_button_ex(
                                     ui,
                                     PillButton {

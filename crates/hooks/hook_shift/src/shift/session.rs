@@ -119,7 +119,7 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
         || lower.contains("/party")
         || lower.contains("/parties")
     {
-        return Some(handle_session(req, path));
+        return Some(handle_session(req, path, &lower));
     }
 
     None
@@ -244,7 +244,7 @@ fn parse_presence_kv(body: &[u8]) -> Option<Vec<(String, String)>> {
     (!out.is_empty()).then_some(out)
 }
 
-fn handle_session(req: &Request, path: &str) -> (&'static str, u16, String) {
+fn handle_session(req: &Request, path: &str, lower: &str) -> (&'static str, u16, String) {
     let Some(lan) = crate::host::net::lan() else {
         return (
             "session.unavailable",
@@ -256,7 +256,6 @@ fn handle_session(req: &Request, path: &str) -> (&'static str, u16, String) {
             .to_string(),
         );
     };
-    let lower = path.to_ascii_lowercase();
     let id_in_path = extract_session_id(path);
     let method = req.method.as_str();
 
@@ -524,25 +523,21 @@ pub fn apply_body_attrs(lobby: &mut Lobby, body: &[u8]) {
 /// Extracts a session/lobby/ticket ID segment following a collection segment in `path`.
 pub(crate) fn extract_session_id(path: &str) -> Option<String> {
     let base = path.split('?').next().unwrap_or(path);
-    let segs: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).take(12).collect();
     let collections = [
         "sessions", "session", "lobbies", "lobby", "tickets", "ticket", "parties", "party",
         "matches", "match",
     ];
-    for i in 0..segs.len() {
-        let lower = segs[i].to_ascii_lowercase();
-        if collections.contains(&lower.as_str())
-            && let Some(&next) = segs.get(i + 1)
+    let reserved = ["search", "browse", "create", "join", "leave", "me"];
+    let mut prev: Option<&str> = None;
+    for seg in base.split('/').filter(|s| !s.is_empty()).take(12) {
+        if let Some(p) = prev
+            && collections.iter().any(|c| p.eq_ignore_ascii_case(c))
+            && !reserved.iter().any(|r| seg.eq_ignore_ascii_case(r))
+            && seg.len() <= 128
         {
-            let next_lower = next.to_ascii_lowercase();
-            if !matches!(
-                next_lower.as_str(),
-                "search" | "browse" | "create" | "join" | "leave" | "me"
-            ) && next.len() <= 128
-            {
-                return Some(next.to_string());
-            }
+            return Some(seg.to_string());
         }
+        prev = Some(seg);
     }
     None
 }
