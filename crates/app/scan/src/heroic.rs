@@ -107,7 +107,7 @@ pub fn store_cache_titles(text: &str) -> HashMap<String, String> {
     else {
         return HashMap::new();
     };
-    let mut out = HashMap::new();
+    let mut out = HashMap::with_capacity(list.len());
     for g in list {
         let Some(app_name) = g
             .get("app_name")

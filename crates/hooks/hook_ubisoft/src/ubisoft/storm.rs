@@ -51,11 +51,11 @@ impl RelayPeers {
         }
     }
 
-    fn record_and_targets(&mut self, sender: SocketAddr) -> Vec<SocketAddr> {
-        self.record_and_targets_at(sender, Instant::now())
+    fn record(&mut self, sender: SocketAddr) {
+        self.record_at(sender, Instant::now());
     }
 
-    fn record_and_targets_at(&mut self, sender: SocketAddr, now: Instant) -> Vec<SocketAddr> {
+    fn record_at(&mut self, sender: SocketAddr, now: Instant) {
         if let Some(ts) = self.peers.get_mut(&sender)
             && now.saturating_duration_since(*ts) < RELAY_PEER_TTL
         {
@@ -77,6 +77,14 @@ impl RelayPeers {
             self.order.push_back(sender);
             self.peers.insert(sender, now);
         }
+    }
+
+    fn record_and_targets(&mut self, sender: SocketAddr) -> Vec<SocketAddr> {
+        self.record_and_targets_at(sender, Instant::now())
+    }
+
+    fn record_and_targets_at(&mut self, sender: SocketAddr, now: Instant) -> Vec<SocketAddr> {
+        self.record_at(sender, now);
         let mut targets = Vec::with_capacity(self.peers.len().saturating_sub(1));
         for (&addr, &ts) in &self.peers {
             if addr != sender && now.saturating_duration_since(ts) < RELAY_PEER_TTL {
@@ -159,20 +167,14 @@ pub fn handle_storm_udp_relay(packet: &[u8], peer: SocketAddr) -> Vec<(SocketAdd
         return Vec::new();
     }
     if packet.starts_with(b"udp:/") || packet.starts_with(b"NAT") || packet.len() <= 16 {
-        let _ = relay_peers().lock().record_and_targets(peer);
-        return handle_storm_udp(packet, peer)
-            .into_iter()
-            .map(|p| (peer, p))
-            .collect();
+        relay_peers().lock().record(peer);
+        return handle_storm_udp(packet, peer).map_or_else(Vec::new, |p| vec![(peer, p)]);
     }
     let targets = relay_peers().lock().record_and_targets(peer);
     if !targets.is_empty() {
         return targets.into_iter().map(|t| (t, packet.to_vec())).collect();
     }
-    handle_storm_udp(packet, peer)
-        .into_iter()
-        .map(|p| (peer, p))
-        .collect()
+    handle_storm_udp(packet, peer).map_or_else(Vec::new, |p| vec![(peer, p)])
 }
 
 /// Handles a single Storm / Quazal NAT-Echo UDP datagram.
@@ -191,9 +193,9 @@ pub fn handle_storm_udp(packet: &[u8], peer: SocketAddr) -> Option<Vec<u8>> {
         std::net::IpAddr::V6(_) => Ipv4Addr::LOCALHOST,
     };
     if packet.starts_with(b"udp:/") || packet.starts_with(b"NAT") || packet.len() <= 16 {
-        let mut out = format!("udp:/address={ipv4};port={}", peer.port()).into_bytes();
-        out.push(0u8);
-        return Some(out);
+        let mut out = String::with_capacity(40);
+        let _ = write!(out, "udp:/address={ipv4};port={}\0", peer.port());
+        return Some(out.into_bytes());
     }
     let mut out = Vec::with_capacity(packet.len() + 6);
     out.extend_from_slice(packet);
@@ -329,7 +331,7 @@ pub fn handle_http(
     }
 
     // 1. Store / commerce / subscription / wallet endpoints: strictly forbidden (LEGAL.md).
-    if has_nul || is_store_path(&norm) || is_store_path(&lower) {
+    if has_nul || is_store_path(&norm) || (norm != lower && is_store_path(&lower)) {
         return (
             403,
             r#"{"errorCode":403,"message":"Store and commerce endpoints are disabled on LAN"}"#
@@ -338,7 +340,7 @@ pub fn handle_http(
     }
 
     // 2. Entitlement / ownership / inventory / reward / unlock endpoints: strictly empty (LEGAL.md).
-    if is_entitlement_path(&norm) || is_entitlement_path(&lower) {
+    if is_entitlement_path(&norm) || (norm != lower && is_entitlement_path(&lower)) {
         return (
             200,
             r#"{"entitlements":[],"items":[],"rewards":[],"unlocks":[],"actions":[]}"#.to_string(),
@@ -349,11 +351,12 @@ pub fn handle_http(
     if lower.contains("onlineconfigservice") || lower.contains("getonlineconfig") {
         let sandbox_url = format!("prudp:/address={server_ip};port={auth_port}");
         let ws_url = format!("https://{server_ip}/");
-        let body = format!(
-            r#"[{{"Name":"SandboxUrl","Values":[{}]}},{{"Name":"SandboxUrlWS","Values":[{}]}},{{"Name":"uplay_DownloadIndexUrl","Values":[]}},{{"Name":"ConnectionTimeout","Values":["30000"]}}]"#,
-            json_str(&sandbox_url),
-            json_str(&ws_url)
-        );
+        let mut body = String::with_capacity(192 + sandbox_url.len() + ws_url.len());
+        body.push_str(r#"[{"Name":"SandboxUrl","Values":["#);
+        crate::util::json::push_json_str(&mut body, &sandbox_url);
+        body.push_str(r#"]},{"Name":"SandboxUrlWS","Values":["#);
+        crate::util::json::push_json_str(&mut body, &ws_url);
+        body.push_str(r#"]},{"Name":"uplay_DownloadIndexUrl","Values":[]},{"Name":"ConnectionTimeout","Values":["30000"]}]"#);
         return (200, body);
     }
 
@@ -389,13 +392,15 @@ pub fn handle_http(
     // 8. Storm NAT / Relay discovery endpoints.
     if lower.contains("/nat") || lower.contains("/relay") || lower.contains("/storm") {
         let nat_url = format!("udp:/address={server_ip};port={storm_port}");
-        let body = format!(
-            r#"{{"natType":"Open","address":{},"port":{},"relayUrl":{},"echoUrl":{}}}"#,
-            json_str(&lan_ip.to_string()),
-            storm_port,
-            json_str(&nat_url),
-            json_str(&nat_url)
+        let mut body = String::with_capacity(96 + nat_url.len() * 2);
+        let _ = write!(
+            body,
+            r#"{{"natType":"Open","address":"{lan_ip}","port":{storm_port},"relayUrl":"#
         );
+        crate::util::json::push_json_str(&mut body, &nat_url);
+        body.push_str(r#","echoUrl":"#);
+        crate::util::json::push_json_str(&mut body, &nat_url);
+        body.push('}');
         return (200, body);
     }
 
@@ -406,11 +411,14 @@ pub fn handle_http(
     {
         let sandbox_url = format!("prudp:/address={server_ip};port={auth_port}");
         let ws_url = format!("wss://{server_ip}/v1/notifications");
-        let body = format!(
-            r#"{{"parameters":{{"SandboxUrl":{},"WebSocketUrl":{},"StormPort":{},"ConnectionTimeout":30000,"Features":["matchmaking","sessions","presence"]}}}}"#,
-            json_str(&sandbox_url),
-            json_str(&ws_url),
-            storm_port
+        let mut body = String::with_capacity(192 + sandbox_url.len() + ws_url.len());
+        body.push_str(r#"{"parameters":{"SandboxUrl":"#);
+        crate::util::json::push_json_str(&mut body, &sandbox_url);
+        body.push_str(r#","WebSocketUrl":"#);
+        crate::util::json::push_json_str(&mut body, &ws_url);
+        let _ = write!(
+            body,
+            r#","StormPort":{storm_port},"ConnectionTimeout":30000,"Features":["matchmaking","sessions","presence"]}}}}"#
         );
         return (200, body);
     }
@@ -418,12 +426,15 @@ pub fn handle_http(
         let sandbox_url = format!("prudp:/address={server_ip};port={auth_port}");
         let ws_url = format!("wss://{server_ip}/v1/notifications");
         let nat_url = format!("udp:/address={server_ip};port={storm_port}");
-        let body = format!(
-            r#"{{"configuration":{{"sandboxUrl":{},"websocketUrl":{},"natRelayUrl":{},"features":{{"multiplayer":true,"matchmaking":true,"presence":true,"store":false}},"events":{{"enabled":false}},"gatewayResources":{{}}}}}}"#,
-            json_str(&sandbox_url),
-            json_str(&ws_url),
-            json_str(&nat_url),
-        );
+        let mut body =
+            String::with_capacity(240 + sandbox_url.len() + ws_url.len() + nat_url.len());
+        body.push_str(r#"{"configuration":{"sandboxUrl":"#);
+        crate::util::json::push_json_str(&mut body, &sandbox_url);
+        body.push_str(r#","websocketUrl":"#);
+        crate::util::json::push_json_str(&mut body, &ws_url);
+        body.push_str(r#","natRelayUrl":"#);
+        crate::util::json::push_json_str(&mut body, &nat_url);
+        body.push_str(r#","features":{"multiplayer":true,"matchmaking":true,"presence":true,"store":false},"events":{"enabled":false},"gatewayResources":{}}}"#);
         return (200, body);
     }
 
@@ -486,17 +497,28 @@ fn build_session_json(req: &Request, server_ip: Ipv4Addr) -> String {
     let ticket = format!("PP_UBI_TICKET_{uuid}");
     let session_id = format!("pp-ubi-sess-{uuid}");
     let session_key = "UFBfVUJJX1NFU1NJT05fS0VZ";
-    format!(
-        r#"{{"platformType":"uplay","ticket":{},"twoFactorAuthenticationTicket":null,"profileId":{},"userId":{},"nameOnPlatform":{},"environment":"Prod","expiration":"2099-01-01T00:00:00.0000000Z","spaceId":{},"clientIp":{},"clientIpCountry":"US","serverTime":"2026-01-01T00:00:00.0000000Z","sessionId":{},"sessionKey":{},"rememberMeTicket":null}}"#,
-        json_str(&ticket),
-        json_str(&uuid),
-        json_str(&uuid),
-        json_str(&name),
-        json_str(app_id),
-        json_str(&server_ip.to_string()),
-        json_str(&session_id),
-        json_str(session_key),
-    )
+    let mut out = String::with_capacity(
+        384 + ticket.len() + uuid.len() * 2 + name.len() + app_id.len() + session_id.len(),
+    );
+    out.push_str(r#"{"platformType":"uplay","ticket":"#);
+    crate::util::json::push_json_str(&mut out, &ticket);
+    out.push_str(r#","twoFactorAuthenticationTicket":null,"profileId":"#);
+    crate::util::json::push_json_str(&mut out, &uuid);
+    out.push_str(r#","userId":"#);
+    crate::util::json::push_json_str(&mut out, &uuid);
+    out.push_str(r#","nameOnPlatform":"#);
+    crate::util::json::push_json_str(&mut out, &name);
+    out.push_str(r#","environment":"Prod","expiration":"2099-01-01T00:00:00.0000000Z","spaceId":"#);
+    crate::util::json::push_json_str(&mut out, app_id);
+    let _ = write!(
+        out,
+        r#","clientIp":"{server_ip}","clientIpCountry":"US","serverTime":"2026-01-01T00:00:00.0000000Z","sessionId":"#
+    );
+    crate::util::json::push_json_str(&mut out, &session_id);
+    out.push_str(r#","sessionKey":"#);
+    crate::util::json::push_json_str(&mut out, session_key);
+    out.push_str(r#","rememberMeTicket":null}"#);
+    out
 }
 
 fn build_profile_obj(uuid: &str, name: &str) -> String {
@@ -553,11 +575,9 @@ fn is_uuid_like(s: &str) -> bool {
 }
 
 fn extract_session_ref(path: &str) -> Option<(SessionRef, Option<u32>)> {
-    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    let idx = segs
-        .iter()
-        .position(|s| s.eq_ignore_ascii_case("sessions"))?;
-    let id_seg = *segs.get(idx + 1)?;
+    let mut segs = path.split('/').filter(|s| !s.is_empty());
+    let _ = segs.find(|s| s.eq_ignore_ascii_case("sessions"))?;
+    let id_seg = segs.next()?;
     let session_ref = if let Ok(n) = id_seg.parse::<u32>() {
         SessionRef::Numeric(n)
     } else if is_uuid_like(id_seg) {
@@ -566,10 +586,10 @@ fn extract_session_ref(path: &str) -> Option<(SessionRef, Option<u32>)> {
         return None;
     };
     let target_player = if segs
-        .get(idx + 2)
+        .next()
         .is_some_and(|s| s.eq_ignore_ascii_case("players"))
     {
-        segs.get(idx + 3).and_then(|p| p.parse::<u32>().ok())
+        segs.next().and_then(|p| p.parse::<u32>().ok())
     } else {
         None
     };
