@@ -410,7 +410,7 @@ impl QuazalEndpoint {
                 }
 
                 // Reassemble fragmented TYPE_DATA payloads (`fragment_id != 0` = more chunks follow).
-                let full_payload = {
+                let full_payload: std::borrow::Cow<'_, [u8]> = {
                     let st = self.peer_state(peer);
                     if pkt.fragment_id != 0 {
                         if !st.frag_dropping {
@@ -434,14 +434,14 @@ impl QuazalEndpoint {
                         if st.frag_buf.len().saturating_add(pkt.payload.len()) <= rmc::MAX_RMC_SIZE
                         {
                             st.frag_buf.extend_from_slice(&pkt.payload);
-                            std::mem::take(&mut st.frag_buf)
+                            std::borrow::Cow::Owned(std::mem::take(&mut st.frag_buf))
                         } else {
                             st.frag_buf.clear();
                             st.record_seq(pkt.seq_id, replies.clone());
                             return replies;
                         }
                     } else {
-                        pkt.payload.clone()
+                        std::borrow::Cow::Borrowed(&pkt.payload)
                     }
                 };
 
@@ -451,7 +451,7 @@ impl QuazalEndpoint {
                 let (reqs, encrypted) = if !plain_reqs.is_empty() {
                     (plain_reqs, false)
                 } else {
-                    let mut decrypted = full_payload;
+                    let mut decrypted = full_payload.into_owned();
                     let mut trial_rc4 = self.peer_state(peer).rc4_in.clone();
                     trial_rc4.apply(&mut decrypted);
                     let dec_reqs = rmc::parse_rmc_requests(&decrypted);
@@ -485,20 +485,16 @@ impl QuazalEndpoint {
                 }
 
                 // Fragment oversized outbound payloads across multiple PRUDP DATA packets.
+                let st = self.peer_state(peer);
                 for (frag_id, chunk) in
                     prudp::fragment_payload(&combined_resp, MAX_FRAGMENT_PAYLOAD)
                 {
-                    let seq_id = {
-                        let st = self.peer_state(peer);
-                        let s = st.server_seq;
-                        st.server_seq = st.server_seq.wrapping_add(1).max(1);
-                        s
-                    };
+                    let seq_id = st.server_seq;
+                    st.server_seq = st.server_seq.wrapping_add(1).max(1);
                     let data_pkt = prudp::build_data(&pkt, seq_id, frag_id, chunk);
                     replies.push(data_pkt.encode_with_csum_len(csum_key, csum4));
                 }
-                self.peer_state(peer)
-                    .record_seq(pkt.seq_id, replies.clone());
+                st.record_seq(pkt.seq_id, replies.clone());
             }
             _ => {}
         }
