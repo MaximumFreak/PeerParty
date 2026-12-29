@@ -36,19 +36,24 @@ struct EglSlotExport {
 /// underlying Linux DMA-BUF object (`st_dev`, `st_ino`). When true, closes duplicate
 /// plane fds `fds[1..plane_count]` and returns `Some(fds[0])`.
 unsafe fn collapse_single_bo_fds(fds: &[c_int], plane_count: usize) -> Option<RawFd> {
-    if plane_count == 0 || fds.len() < plane_count || fds[0] < 0 {
+    if plane_count == 0 {
+        return None;
+    }
+    let plane_fds = fds.get(..plane_count)?;
+    let &fd0 = plane_fds.first()?;
+    if fd0 < 0 {
         return None;
     }
     if plane_count == 1 {
-        return Some(fds[0]);
+        return Some(fd0);
     }
     // SAFETY: `libc::stat` is plain-old-data and valid as all zeroes prior to `fstat`.
     let mut st0: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `fds[0]` is non-negative and `st0` is a valid mutable out-parameter.
-    if unsafe { libc::fstat(fds[0], &mut st0) } != 0 {
+    // SAFETY: `fd0` is non-negative and `st0` is a valid mutable out-parameter.
+    if unsafe { libc::fstat(fd0, &mut st0) } != 0 {
         return None;
     }
-    for &fd in &fds[1..plane_count] {
+    for &fd in plane_fds.get(1..)? {
         if fd < 0 {
             return None;
         }
@@ -62,13 +67,15 @@ unsafe fn collapse_single_bo_fds(fds: &[c_int], plane_count: usize) -> Option<Ra
             return None;
         }
     }
-    for (i, &fd) in fds[..plane_count].iter().enumerate().skip(1) {
-        if !fds[..i].contains(&fd) {
-            // SAFETY: Duplicate fd refers to the same inode as `fds[0]` and is not closed earlier.
+    for (i, &fd) in plane_fds.iter().enumerate().skip(1) {
+        if let Some(prev) = plane_fds.get(..i)
+            && !prev.contains(&fd)
+        {
+            // SAFETY: Duplicate fd refers to the same inode as `fd0` and is not closed earlier.
             unsafe { libc::close(fd) };
         }
     }
-    Some(fds[0])
+    Some(fd0)
 }
 
 struct EglSlotExportCtx<'a> {

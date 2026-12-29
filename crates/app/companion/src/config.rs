@@ -251,10 +251,11 @@ pub fn generate_token() -> String {
     let mut out = String::with_capacity(32);
     for chunk in raw.as_chunks::<3>().0 {
         let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(TABLE[((n >> 6) & 63) as usize] as char);
-        out.push(TABLE[(n & 63) as usize] as char);
+        for shift in [18u32, 12, 6, 0] {
+            if let Some(&ch) = TABLE.get(((n >> shift) & 63) as usize) {
+                out.push(ch as char);
+            }
+        }
     }
     out
 }
@@ -267,8 +268,10 @@ pub fn generate_pin() -> String {
     let mut out = String::with_capacity(6);
     while out.len() < 6 {
         for b in peerparty_base::random_array::<16>() {
-            if b < LIMIT {
-                out.push(ALPHABET[(b as usize) % ALPHABET.len()] as char);
+            if b < LIMIT
+                && let Some(&ch) = ALPHABET.get((b as usize) % ALPHABET.len())
+            {
+                out.push(ch as char);
                 if out.len() == 6 {
                     break;
                 }

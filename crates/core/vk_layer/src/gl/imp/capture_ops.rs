@@ -337,7 +337,9 @@ unsafe fn export_slot_sync(
     slot_idx: usize,
     vk_alloc: Option<&GlxVkAllocator>,
 ) -> (RawFd, GlSlotSync) {
-    let slot = &mut cap.slots[slot_idx];
+    let Some(slot) = cap.slots.get_mut(slot_idx) else {
+        return (-1, GlSlotSync::Ready);
+    };
     let sync_outcome = if cap.is_egl
         && cap.has_native_fence
         && let Some(egl) = egl_funcs()
@@ -441,8 +443,8 @@ fn publish_frame_and_decide_swap_skip(
     };
     let send_fds = if sync_fd >= 0 { &[sync_fd][..] } else { &[] };
     let send_ok = client.send_msg(&DmabufMsg::Frame(frame), send_fds).is_ok();
-    if send_ok {
-        cap.slots[slot_idx].host_busy = true;
+    if send_ok && let Some(slot) = cap.slots.get_mut(slot_idx) {
+        slot.host_busy = true;
     }
     let pace_ring = client.pace_ring();
     let (dmabuf_active, compositor_live, pace_active) =
@@ -548,7 +550,10 @@ pub(in crate::gl::imp) unsafe fn capture_current_frame(
     for (i, r) in ready.iter_mut().take(count).enumerate() {
         *r = cap.is_slot_ready(&gl, i);
     }
-    let Some(slot_idx) = select_free_slot(cap.seq, &ready[..count]) else {
+    let Some(slot_idx) = ready
+        .get(..count)
+        .and_then(|r| select_free_slot(cap.seq, r))
+    else {
         reset_swap_skip(entry, size);
         return GlCaptureResult {
             pace_ring: client.pace_ring(),
@@ -556,12 +561,20 @@ pub(in crate::gl::imp) unsafe fn capture_current_frame(
         };
     };
 
-    let slot_fbo = cap.slots[slot_idx].fbo;
+    let Some(slot_fbo) = cap.slots.get(slot_idx).map(|s| s.fbo) else {
+        reset_swap_skip(entry, size);
+        return GlCaptureResult {
+            pace_ring: client.pace_ring(),
+            skip_real_swap: false,
+        };
+    };
     // SAFETY: Active GL context with valid `slot_fbo` and `rect`.
     unsafe { blit_backbuffer_to_slot(gl, cap, slot_fbo, rect) };
     // SAFETY: Active GL context with valid `slot_idx`.
     let (sync_fd, slot_sync) = unsafe { export_slot_sync(gl, cap, slot_idx, vk_alloc.as_ref()) };
-    cap.slots[slot_idx].sync = slot_sync;
+    if let Some(slot) = cap.slots.get_mut(slot_idx) {
+        slot.sync = slot_sync;
+    }
 
     publish_frame_and_decide_swap_skip(client, entry, slot_idx, sync_fd, size)
 }

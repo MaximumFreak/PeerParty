@@ -187,7 +187,10 @@ impl QrCode {
 
     /// Returns whether the module at `(x, y)` is dark.
     pub fn get(&self, x: usize, y: usize) -> bool {
-        self.modules[y * self.size + x]
+        self.modules
+            .get(y * self.size + x)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Renders the QR code using Unicode half-blocks (`█`, `▀`, `▄`, ` `) with a
@@ -268,16 +271,18 @@ fn build_codewords(spec: &VersionSpec, data: &[u8]) -> Vec<u8> {
     let mut ec_blocks: Vec<Vec<u8>> = Vec::with_capacity(spec.g1_blocks + spec.g2_blocks);
     let mut off = 0;
     for _ in 0..spec.g1_blocks {
-        let blk = &raw[off..off + spec.g1_data];
-        off += spec.g1_data;
-        data_blocks.push(blk);
-        ec_blocks.push(rs_remainder(blk, &poly));
+        if let Some(blk) = raw.get(off..off + spec.g1_data) {
+            off += spec.g1_data;
+            data_blocks.push(blk);
+            ec_blocks.push(rs_remainder(blk, &poly));
+        }
     }
     for _ in 0..spec.g2_blocks {
-        let blk = &raw[off..off + spec.g2_data];
-        off += spec.g2_data;
-        data_blocks.push(blk);
-        ec_blocks.push(rs_remainder(blk, &poly));
+        if let Some(blk) = raw.get(off..off + spec.g2_data) {
+            off += spec.g2_data;
+            data_blocks.push(blk);
+            ec_blocks.push(rs_remainder(blk, &poly));
+        }
     }
 
     // Interleave data codewords, then EC codewords.
@@ -286,14 +291,16 @@ fn build_codewords(spec: &VersionSpec, data: &[u8]) -> Vec<u8> {
         Vec::with_capacity(total_data + (spec.g1_blocks + spec.g2_blocks) * spec.ec_per_block);
     for i in 0..max_data {
         for blk in &data_blocks {
-            if i < blk.len() {
-                out.push(blk[i]);
+            if let Some(&b) = blk.get(i) {
+                out.push(b);
             }
         }
     }
     for i in 0..spec.ec_per_block {
         for ec in &ec_blocks {
-            out.push(ec[i]);
+            if let Some(&b) = ec.get(i) {
+                out.push(b);
+            }
         }
     }
     out
@@ -317,13 +324,15 @@ fn gf_mul(mut a: u8, mut b: u8) -> u8 {
 
 fn rs_generator(degree: usize) -> Vec<u8> {
     let mut poly = vec![0u8; degree];
-    poly[degree - 1] = 1;
+    if let Some(last) = poly.last_mut() {
+        *last = 1;
+    }
     let mut root = 1u8;
     for _ in 0..degree {
         for j in 0..degree {
-            poly[j] = gf_mul(poly[j], root);
-            if j + 1 < degree {
-                poly[j] ^= poly[j + 1];
+            let next = poly.get(j + 1).copied().unwrap_or(0);
+            if let Some(slot) = poly.get_mut(j) {
+                *slot = gf_mul(*slot, root) ^ next;
             }
         }
         root = gf_mul(root, 2);
@@ -337,7 +346,10 @@ fn rs_remainder(data: &[u8], poly: &[u8]) -> Vec<u8> {
         return rem;
     }
     for &b in data {
-        let factor = b ^ rem[0];
+        let Some(&r0) = rem.first() else {
+            break;
+        };
+        let factor = b ^ r0;
         rem.rotate_left(1);
         if let Some(last) = rem.last_mut() {
             *last = 0;
@@ -353,9 +365,19 @@ fn build_function_matrix(spec: &VersionSpec, size: usize) -> (Vec<bool>, Vec<boo
     let mut m = vec![false; size * size];
     let mut f = vec![false; size * size];
     let set = |m: &mut [bool], f: &mut [bool], x: usize, y: usize, dark: bool| {
-        m[y * size + x] = dark;
-        f[y * size + x] = true;
+        if let Some(cell) = m.get_mut(y * size + x) {
+            *cell = dark;
+        }
+        if let Some(flag) = f.get_mut(y * size + x) {
+            *flag = true;
+        }
     };
+    let set_func = |f: &mut [bool], x: usize, y: usize| {
+        if let Some(flag) = f.get_mut(y * size + x) {
+            *flag = true;
+        }
+    };
+    let is_func_at = |f: &[bool], x: usize, y: usize| f.get(y * size + x).copied().unwrap_or(false);
 
     // Finder patterns (7x7) + 1-module white separator.
     for &(ox, oy) in &[
@@ -384,7 +406,7 @@ fn build_function_matrix(spec: &VersionSpec, size: usize) -> (Vec<bool>, Vec<boo
     // Alignment patterns (5x5), skipping corners that overlap finders.
     for &cy in spec.align {
         for &cx in spec.align {
-            if f[cy * size + cx] {
+            if is_func_at(&f, cx, cy) {
                 continue;
             }
             for dy in -2isize..=2 {
@@ -405,10 +427,10 @@ fn build_function_matrix(spec: &VersionSpec, size: usize) -> (Vec<bool>, Vec<boo
     // Timing patterns.
     for i in 8..size - 8 {
         let dark = i % 2 == 0;
-        if !f[6 * size + i] {
+        if !is_func_at(&f, i, 6) {
             set(&mut m, &mut f, i, 6, dark);
         }
-        if !f[i * size + 6] {
+        if !is_func_at(&f, 6, i) {
             set(&mut m, &mut f, 6, i, dark);
         }
     }
@@ -419,15 +441,15 @@ fn build_function_matrix(spec: &VersionSpec, size: usize) -> (Vec<bool>, Vec<boo
     // Reserve format info cells (written after masking).
     for i in 0..9 {
         if i != 6 {
-            f[8 * size + i] = true;
-            f[i * size + 8] = true;
+            set_func(&mut f, i, 8);
+            set_func(&mut f, 8, i);
         }
     }
     for i in 0..8 {
-        f[8 * size + (size - 1 - i)] = true;
+        set_func(&mut f, size - 1 - i, 8);
     }
     for i in 0..7 {
-        f[(size - 1 - i) * size + 8] = true;
+        set_func(&mut f, 8, size - 1 - i);
     }
 
     // Version info for V7+ (18-bit BCH(18, 6), generator 0x1F25).
@@ -470,23 +492,28 @@ fn format_info_bits(mask: u8) -> u16 {
 fn write_format_bits(m: &mut [bool], size: usize, mask: u8) {
     let bits = format_info_bits(mask);
     let bit = |i: usize| ((bits >> i) & 1) != 0;
+    let put = |m: &mut [bool], x: usize, y: usize, val: bool| {
+        if let Some(cell) = m.get_mut(y * size + x) {
+            *cell = val;
+        }
+    };
 
     // Copy 1 around top-left finder: bits 14..=7 across row 8, bits 6..=0 up col 8.
     let tl_row = [0, 1, 2, 3, 4, 5, 7, 8];
     for (idx, &x) in tl_row.iter().enumerate() {
-        m[8 * size + x] = bit(14 - idx);
+        put(m, x, 8, bit(14 - idx));
     }
     let tl_col = [7, 5, 4, 3, 2, 1, 0];
     for (idx, &y) in tl_col.iter().enumerate() {
-        m[y * size + 8] = bit(6 - idx);
+        put(m, 8, y, bit(6 - idx));
     }
 
     // Copy 2: bits 14..=8 up bottom-left col 8, bits 7..=0 across top-right row 8.
     for idx in 0..7 {
-        m[(size - 1 - idx) * size + 8] = bit(14 - idx);
+        put(m, 8, size - 1 - idx, bit(14 - idx));
     }
     for idx in 0..8 {
-        m[8 * size + (size - 8 + idx)] = bit(7 - idx);
+        put(m, size - 8 + idx, 8, bit(7 - idx));
     }
 }
 
@@ -504,14 +531,18 @@ fn place_data_bits(mut m: Vec<bool>, is_func: &[bool], size: usize, codewords: &
             let y = if upward { size - 1 - step } else { step };
             for dx in 0..2 {
                 let x = (right - dx) as usize;
-                if !is_func[y * size + x] {
+                let idx = y * size + x;
+                if !is_func.get(idx).copied().unwrap_or(true) {
                     let dark = if bit_idx < total_bits {
-                        let byte = codewords[bit_idx / 8];
-                        ((byte >> (7 - (bit_idx % 8))) & 1) != 0
+                        codewords
+                            .get(bit_idx / 8)
+                            .is_some_and(|&byte| ((byte >> (7 - (bit_idx % 8))) & 1) != 0)
                     } else {
                         false
                     };
-                    m[y * size + x] = dark;
+                    if let Some(cell) = m.get_mut(idx) {
+                        *cell = dark;
+                    }
                     bit_idx += 1;
                 }
             }
@@ -526,7 +557,8 @@ fn apply_mask(unmasked: &[bool], is_func: &[bool], size: usize, mask: u8) -> Vec
     let mut m = unmasked.to_vec();
     for y in 0..size {
         for x in 0..size {
-            if is_func[y * size + x] {
+            let idx = y * size + x;
+            if is_func.get(idx).copied().unwrap_or(true) {
                 continue;
             }
             let flip = match mask {
@@ -539,8 +571,8 @@ fn apply_mask(unmasked: &[bool], is_func: &[bool], size: usize, mask: u8) -> Vec
                 6 => ((x * y) % 2 + (x * y) % 3).is_multiple_of(2),
                 _ => ((x + y) % 2 + (x * y) % 3).is_multiple_of(2),
             };
-            if flip {
-                m[y * size + x] = !m[y * size + x];
+            if flip && let Some(cell) = m.get_mut(idx) {
+                *cell = !*cell;
             }
         }
     }
@@ -549,12 +581,13 @@ fn apply_mask(unmasked: &[bool], is_func: &[bool], size: usize, mask: u8) -> Vec
 
 fn penalty_score(m: &[bool], size: usize) -> u32 {
     let mut score = 0u32;
+    let at = |x: usize, y: usize| m.get(y * size + x).copied().unwrap_or(false);
 
     // Rule 1: 5+ consecutive same-color modules in rows and columns.
     for y in 0..size {
         let mut run = 1u32;
         for x in 1..size {
-            if m[y * size + x] == m[y * size + x - 1] {
+            if at(x, y) == at(x - 1, y) {
                 run += 1;
                 if run == 5 {
                     score += 3;
@@ -569,7 +602,7 @@ fn penalty_score(m: &[bool], size: usize) -> u32 {
     for x in 0..size {
         let mut run = 1u32;
         for y in 1..size {
-            if m[y * size + x] == m[(y - 1) * size + x] {
+            if at(x, y) == at(x, y - 1) {
                 run += 1;
                 if run == 5 {
                     score += 3;
@@ -585,11 +618,8 @@ fn penalty_score(m: &[bool], size: usize) -> u32 {
     // Rule 2: 2x2 same-color blocks.
     for y in 0..size - 1 {
         for x in 0..size - 1 {
-            let c = m[y * size + x];
-            if c == m[y * size + x + 1]
-                && c == m[(y + 1) * size + x]
-                && c == m[(y + 1) * size + x + 1]
-            {
+            let c = at(x, y);
+            if c == at(x + 1, y) && c == at(x, y + 1) && c == at(x + 1, y + 1) {
                 score += 3;
             }
         }
@@ -604,18 +634,16 @@ fn penalty_score(m: &[bool], size: usize) -> u32 {
     ];
     for y in 0..size {
         for x in 0..=size.saturating_sub(11) {
-            let slice = &m[y * size + x..y * size + x + 11];
-            if slice == P1 || slice == P2 {
+            if let Some(slice) = m.get(y * size + x..y * size + x + 11)
+                && (slice == P1 || slice == P2)
+            {
                 score += 40;
             }
         }
     }
     for x in 0..size {
         for y in 0..=size.saturating_sub(11) {
-            let mut col = [false; 11];
-            for k in 0..11 {
-                col[k] = m[(y + k) * size + x];
-            }
+            let col = std::array::from_fn::<bool, 11, _>(|k| at(x, y + k));
             if col == P1 || col == P2 {
                 score += 40;
             }

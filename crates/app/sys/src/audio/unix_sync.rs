@@ -57,7 +57,7 @@ pub(super) fn desired_p1_default_pin(
     if !any_routing_active || slots_cfg.len() < 2 {
         return None;
     }
-    let (_, p1_sink) = explicit_slot_sink(&slots_cfg[0], snap)?;
+    let (_, p1_sink) = explicit_slot_sink(slots_cfg.first()?, snap)?;
     let other_distinct = slots_cfg
         .iter()
         .skip(1)
@@ -470,6 +470,7 @@ pub(super) fn sync_streams_once(lock: &Mutex<SharedState>) {
     for si in &streams {
         if let Some((sl, how)) =
             match_stream_slot(si, inp.host_pid, inp.slots_cfg.len(), &slot_pid_sets)
+            && let (Some(cfg), Some(des)) = (inp.slots_cfg.get(sl), desired.get(sl))
         {
             matched_slots.insert(sl);
             apply_slot_stream(
@@ -478,8 +479,8 @@ pub(super) fn sync_streams_once(lock: &Mutex<SharedState>) {
                     si,
                     sl,
                     how,
-                    want_mute: inp.slots_cfg[sl].muted,
-                    target: desired[sl].target.as_ref(),
+                    want_mute: cfg.muted,
+                    target: des.target.as_ref(),
                 },
                 &mut slot_mute_failed,
                 &mut slot_move_failed,
@@ -565,7 +566,7 @@ fn maybe_log_unmatched(
             && !s.ever_matched
             && s.registered_at
                 .is_some_and(|t| t.elapsed() >= Duration::from_secs(10))
-            && desired[i].target.is_some()
+            && desired.get(i).is_some_and(|d| d.target.is_some())
             && !matched_slots.contains(&i)
     });
     if missing_any {

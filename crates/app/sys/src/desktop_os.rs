@@ -204,8 +204,10 @@ pub fn vk_to_text(vk: u32, shift: bool, ctrl: bool, alt: bool) -> Option<String>
                 0x04,
             )
         };
-        if n > 0 {
-            let s = String::from_utf16_lossy(&buf[..n as usize]);
+        if n > 0
+            && let Some(units) = buf.get(..n as usize)
+        {
+            let s = String::from_utf16_lossy(units);
             let clean: String = s.chars().filter(|c| !c.is_control()).collect();
             if !clean.is_empty() {
                 return Some(clean);
@@ -220,7 +222,7 @@ pub fn vk_to_text(vk: u32, shift: bool, ctrl: bool, alt: bool) -> Option<String>
             0x30..=0x39 => {
                 let d = (vk - 0x30) as usize;
                 if shift {
-                    b")!@#$%^&*("[d] as char
+                    b")!@#$%^&*(".get(d).copied().unwrap_or(b'0' + d as u8) as char
                 } else {
                     (b'0' + d as u8) as char
                 }

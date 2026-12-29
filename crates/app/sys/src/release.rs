@@ -41,7 +41,9 @@ pub fn sha256_file(path: &Path) -> std::io::Result<([u8; 32], u64)> {
             Err(e) => return Err(e),
         };
         size += n as u64;
-        h.update(&buf[..n]);
+        if let Some(chunk) = buf.get(..n) {
+            h.update(chunk);
+        }
     }
     Ok((h.finalize().into(), size))
 }

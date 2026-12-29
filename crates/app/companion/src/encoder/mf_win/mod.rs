@@ -520,8 +520,12 @@ fn rgba_to_nv12_bt709_inner<const BGRA: bool>(
         .enumerate()
     {
         let (y0, y1) = y_pair.split_at_mut(w);
-        let r0 = &src[(cy * 2) * stride..(cy * 2) * stride + row_bytes];
-        let r1 = &src[(cy * 2 + 1) * stride..(cy * 2 + 1) * stride + row_bytes];
+        let (Some(r0), Some(r1)) = (
+            src.get((cy * 2) * stride..(cy * 2) * stride + row_bytes),
+            src.get((cy * 2 + 1) * stride..(cy * 2 + 1) * stride + row_bytes),
+        ) else {
+            return;
+        };
         let (r0_chunks, r0_rem) = r0.as_chunks::<8>();
         let (r1_chunks, r1_rem) = r1.as_chunks::<8>();
         let (y0_chunks, y0_rem) = y0.as_chunks_mut::<2>();
@@ -560,8 +564,9 @@ fn rgba_to_nv12_bt709_inner<const BGRA: bool>(
             *o1 = rgb_to_y_bt709(r1t, g1t, b1t);
         }
     }
-    if h & 1 == 1 {
-        let last_row = &src[(h - 1) * stride..(h - 1) * stride + row_bytes];
+    if h & 1 == 1
+        && let Some(last_row) = src.get((h - 1) * stride..(h - 1) * stride + row_bytes)
+    {
         for (p, y_out) in last_row.as_chunks::<4>().0.iter().zip(y_tail.iter_mut()) {
             let (r, g, b) = load_rgb::<BGRA>(*p);
             *y_out = rgb_to_y_bt709(r, g, b);

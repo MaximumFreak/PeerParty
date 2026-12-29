@@ -7,6 +7,7 @@
     clippy::missing_safety_doc,
     missing_docs
 )]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 pub mod anticheat;
 pub mod audio;

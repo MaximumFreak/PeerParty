@@ -42,7 +42,7 @@ pub fn accept_key(client_key: &str) -> String {
 /// allocating and copying the payload into a contiguous temporary buffer.
 pub fn write_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> io::Result<()> {
     let (hdr, hdr_len) = encode_frame_header(opcode, payload.len());
-    write_all_vectored(w, &hdr[..hdr_len], payload)
+    write_all_vectored(w, hdr.get(..hdr_len).unwrap_or(&hdr), payload)
 }
 
 /// Writes an unmasked server-to-client WebSocket frame whose payload is logically
@@ -55,7 +55,7 @@ pub fn write_frame_with_prefix<W: Write>(
 ) -> io::Result<()> {
     let len = prefix.len().saturating_add(payload.len());
     let (hdr, hdr_len) = encode_frame_header(opcode, len);
-    write_all_vectored_3(w, &hdr[..hdr_len], prefix, payload)
+    write_all_vectored_3(w, hdr.get(..hdr_len).unwrap_or(&hdr), prefix, payload)
 }
 
 fn encode_frame_header(opcode: u8, len: usize) -> ([u8; 10], usize) {
@@ -92,16 +92,17 @@ fn write_all_vectored_3<W: Write>(
     let prefix_end = hdr_len.saturating_add(prefix.len());
     let mut off = 0usize;
     while off < prefix_end {
-        let res = if off < hdr_len {
+        let res = if let Some(h_rest) = hdr.get(off..) {
             let bufs = [
-                IoSlice::new(&hdr[off..]),
+                IoSlice::new(h_rest),
                 IoSlice::new(prefix),
                 IoSlice::new(payload),
             ];
             w.write_vectored(&bufs)
         } else {
-            let p_off = off - hdr_len;
-            let bufs = [IoSlice::new(&prefix[p_off..]), IoSlice::new(payload)];
+            let p_off = off.saturating_sub(hdr_len);
+            let p_rest = prefix.get(p_off..).unwrap_or_default();
+            let bufs = [IoSlice::new(p_rest), IoSlice::new(payload)];
             w.write_vectored(&bufs)
         };
         match res {
@@ -116,9 +117,9 @@ fn write_all_vectored_3<W: Write>(
             Err(e) => return Err(e),
         }
     }
-    let rem = off - prefix_end;
-    if rem < payload.len() {
-        w.write_all(&payload[rem..])
+    let rem = off.saturating_sub(prefix_end);
+    if let Some(tail) = payload.get(rem..).filter(|t| !t.is_empty()) {
+        w.write_all(tail)
     } else {
         Ok(())
     }
@@ -130,8 +131,8 @@ fn write_all_vectored<W: Write>(w: &mut W, hdr: &[u8], payload: &[u8]) -> io::Re
     }
     let hdr_len = hdr.len();
     let mut off = 0usize;
-    while off < hdr_len {
-        let bufs = [IoSlice::new(&hdr[off..]), IoSlice::new(payload)];
+    while let Some(h_rest) = hdr.get(off..).filter(|h| !h.is_empty()) {
+        let bufs = [IoSlice::new(h_rest), IoSlice::new(payload)];
         match w.write_vectored(&bufs) {
             Ok(0) => {
                 return Err(io::Error::new(
@@ -144,9 +145,9 @@ fn write_all_vectored<W: Write>(w: &mut W, hdr: &[u8], payload: &[u8]) -> io::Re
             Err(e) => return Err(e),
         }
     }
-    let rem = off - hdr_len;
-    if rem < payload.len() {
-        w.write_all(&payload[rem..])
+    let rem = off.saturating_sub(hdr_len);
+    if let Some(tail) = payload.get(rem..).filter(|t| !t.is_empty()) {
+        w.write_all(tail)
     } else {
         Ok(())
     }
@@ -216,9 +217,9 @@ fn read_exact_with_deadline<R: Read>(
     set_timeout: &mut impl FnMut(&R, Duration),
 ) -> io::Result<()> {
     let mut read = 0usize;
-    while read < buf.len() {
+    while let Some(dst) = buf.get_mut(read..).filter(|d| !d.is_empty()) {
         apply_deadline(r, deadline, set_timeout)?;
-        match r.read(&mut buf[read..]) {
+        match r.read(dst) {
             Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "ws closed")),
             Ok(n) => read += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -380,7 +381,7 @@ fn unmask_payload(payload: &mut [u8], mask: [u8; 4]) {
         *chunk = word.to_ne_bytes();
     }
     for (i, b) in rem.iter_mut().enumerate() {
-        *b ^= mask[i & 3];
+        *b ^= mask.get(i & 3).copied().unwrap_or(0);
     }
 }
 
@@ -424,36 +425,22 @@ fn read_first_byte<R: Read>(
 
 fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let enc = |idx: u32| TABLE.get((idx & 63) as usize).copied().unwrap_or(b'=');
     let (chunks, rem) = bytes.as_chunks::<3>();
     let cap = (chunks.len() + usize::from(!rem.is_empty())) * 4;
     let mut out = Vec::with_capacity(cap);
     for &[a, b, c] in chunks {
         let n = (u32::from(a) << 16) | (u32::from(b) << 8) | u32::from(c);
-        out.extend_from_slice(&[
-            TABLE[(n >> 18) as usize & 63],
-            TABLE[(n >> 12) as usize & 63],
-            TABLE[(n >> 6) as usize & 63],
-            TABLE[n as usize & 63],
-        ]);
+        out.extend_from_slice(&[enc(n >> 18), enc(n >> 12), enc(n >> 6), enc(n)]);
     }
     match *rem {
         [a] => {
             let n = u32::from(a) << 16;
-            out.extend_from_slice(&[
-                TABLE[(n >> 18) as usize & 63],
-                TABLE[(n >> 12) as usize & 63],
-                b'=',
-                b'=',
-            ]);
+            out.extend_from_slice(&[enc(n >> 18), enc(n >> 12), b'=', b'=']);
         }
         [a, b] => {
             let n = (u32::from(a) << 16) | (u32::from(b) << 8);
-            out.extend_from_slice(&[
-                TABLE[(n >> 18) as usize & 63],
-                TABLE[(n >> 12) as usize & 63],
-                TABLE[(n >> 6) as usize & 63],
-                b'=',
-            ]);
+            out.extend_from_slice(&[enc(n >> 18), enc(n >> 12), enc(n >> 6), b'=']);
         }
         _ => {}
     }

@@ -58,10 +58,9 @@ const PV_RESERVED_PREFIXES: &[&str] = &[
 /// Returns `true` when `path` lies under a `pressure-vessel` reserved container prefix.
 pub fn is_container_reserved_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
-    PV_RESERVED_PREFIXES
-        .iter()
-        .copied()
-        .any(|prefix| s == prefix || (s.starts_with(prefix) && s.as_bytes()[prefix.len()] == b'/'))
+    PV_RESERVED_PREFIXES.iter().copied().any(|prefix| {
+        s == prefix || (s.starts_with(prefix) && s.as_bytes().get(prefix.len()) == Some(&b'/'))
+    })
 }
 
 /// Joins unique, non-empty paths outside `home` (and outside `pressure-vessel` reserved

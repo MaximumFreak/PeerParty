@@ -71,27 +71,45 @@ pub fn query_cpu_sets() -> Vec<CpuSetEntry> {
         return Vec::new();
     }
     let len = (needed as usize).min(buf.len());
-    parse_cpu_sets(&buf[..len])
+    parse_cpu_sets(buf.get(..len).unwrap_or(&[]))
 }
 
 /// Parses a raw buffer filled by `GetSystemCpuSetInformation`.
 fn parse_cpu_sets(buf: &[u8]) -> Vec<CpuSetEntry> {
     let mut out = Vec::new();
     let mut off = 0usize;
-    while off + 20 <= buf.len() {
-        let size =
-            u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
+    while let Some(hdr) = buf.get(off..off + 20) {
+        let Some(size_bytes) = hdr.get(0..4).and_then(|s| s.try_into().ok()) else {
+            break;
+        };
+        let size = u32::from_le_bytes(size_bytes) as usize;
         if size < 20 || off.checked_add(size).is_none_or(|end| end > buf.len()) {
             break;
         }
-        let kind = u32::from_le_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]]);
+        let (
+            Some(kind_b),
+            Some(id_b),
+            Some(group_b),
+            Some(&logical_index),
+            Some(&core_index),
+            Some(&llc_index),
+            Some(&efficiency_class),
+        ) = (
+            hdr.get(4..8).and_then(|s| s.try_into().ok()),
+            hdr.get(8..12).and_then(|s| s.try_into().ok()),
+            hdr.get(12..14).and_then(|s| s.try_into().ok()),
+            hdr.get(14),
+            hdr.get(15),
+            hdr.get(16),
+            hdr.get(18),
+        )
+        else {
+            break;
+        };
+        let kind = u32::from_le_bytes(kind_b);
         if kind == 0 {
-            let id = u32::from_le_bytes([buf[off + 8], buf[off + 9], buf[off + 10], buf[off + 11]]);
-            let group = u16::from_le_bytes([buf[off + 12], buf[off + 13]]);
-            let logical_index = buf[off + 14];
-            let core_index = buf[off + 15];
-            let llc_index = buf[off + 16];
-            let efficiency_class = buf[off + 18];
+            let id = u32::from_le_bytes(id_b);
+            let group = u16::from_le_bytes(group_b);
             out.push(CpuSetEntry {
                 id,
                 group,
@@ -153,7 +171,9 @@ pub fn partition_cpu_sets(sets: &[CpuSetEntry], instances: usize) -> Vec<Vec<u32
             for cores in eff_map.values().rev() {
                 for (c_idx, core_threads) in cores.iter().enumerate() {
                     let target = start + (c_idx % slice_len);
-                    out[target].extend_from_slice(core_threads);
+                    if let Some(slot) = out.get_mut(target) {
+                        slot.extend_from_slice(core_threads);
+                    }
                 }
             }
         }
@@ -169,7 +189,9 @@ pub fn partition_cpu_sets(sets: &[CpuSetEntry], instances: usize) -> Vec<Vec<u32
         }
         for cores in by_eff.into_values().rev() {
             for (c_idx, core_threads) in cores.into_iter().enumerate() {
-                out[c_idx % instances].extend(core_threads);
+                if let Some(slot) = out.get_mut(c_idx % instances) {
+                    slot.extend(core_threads);
+                }
             }
         }
     }

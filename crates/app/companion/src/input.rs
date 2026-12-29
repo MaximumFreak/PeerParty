@@ -339,8 +339,13 @@ pub fn merge_into_snapshot(
     }
     if remote.keyboard.active {
         dst.keyboard.active = true;
-        for i in 0..KEY_WORDS {
-            dst.keyboard.keys[i] |= remote.keyboard.keys[i];
+        for (dst_w, src_w) in dst
+            .keyboard
+            .keys
+            .iter_mut()
+            .zip(remote.keyboard.keys.iter())
+        {
+            *dst_w |= *src_w;
         }
     }
     if remote.mouse.active {
@@ -360,11 +365,11 @@ pub fn merge_into_snapshot(
 fn set_key_bit(keys: &mut [u32; KEY_WORDS], vk: usize, down: bool) {
     let word = vk / 32;
     let bit = 1u32 << (vk % 32);
-    if word < KEY_WORDS {
+    if let Some(slot) = keys.get_mut(word) {
         if down {
-            keys[word] |= bit;
+            *slot |= bit;
         } else {
-            keys[word] &= !bit;
+            *slot &= !bit;
         }
     }
 }
@@ -372,7 +377,7 @@ fn set_key_bit(keys: &mut [u32; KEY_WORDS], vk: usize, down: bool) {
 fn key_bit_down(keys: &[u32; KEY_WORDS], vk: usize) -> bool {
     let word = vk / 32;
     let bit = 1u32 << (vk % 32);
-    word < KEY_WORDS && (keys[word] & bit) != 0
+    keys.get(word).is_some_and(|&w| (w & bit) != 0)
 }
 
 fn merge_pad(dst: &mut VirtualPad, src: &VirtualPad) {

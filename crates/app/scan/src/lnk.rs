@@ -60,21 +60,21 @@ struct ParsedLnk {
 
 #[cfg(any(windows, test))]
 fn rd16(b: &[u8], o: usize) -> Option<u16> {
-    let s = b.get(o..o.checked_add(2)?)?;
-    Some(u16::from_le_bytes([s[0], s[1]]))
+    let s: [u8; 2] = b.get(o..o.checked_add(2)?)?.try_into().ok()?;
+    Some(u16::from_le_bytes(s))
 }
 
 #[cfg(any(windows, test))]
 fn rd32(b: &[u8], o: usize) -> Option<u32> {
-    let s = b.get(o..o.checked_add(4)?)?;
-    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    let s: [u8; 4] = b.get(o..o.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(s))
 }
 
 #[cfg(any(windows, test))]
 fn read_ansi_z(buf: &[u8], start: usize) -> Option<String> {
     let tail = buf.get(start..)?;
     let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
-    let bytes = &tail[..end];
+    let bytes = tail.get(..end)?;
     match std::str::from_utf8(bytes) {
         Ok(s) => Some(s.to_string()),
         Err(_) => Some(bytes.iter().map(|&b| b as char).collect()),
@@ -239,7 +239,7 @@ fn parse_lnk(data: &[u8]) -> Option<ParsedLnk> {
         if li_size < 28 || li_end > data.len() {
             return None;
         }
-        target = parse_link_info(&data[pos..li_end]);
+        target = parse_link_info(data.get(pos..li_end)?);
         pos = li_end;
     }
 
@@ -273,11 +273,20 @@ fn parse_lnk(data: &[u8]) -> Option<ParsedLnk> {
             if block_end > data.len() {
                 break;
             }
-            if block_size >= ENV_VAR_BLOCK_SIZE && rd32(data, pos + 4) == Some(ENV_VAR_BLOCK_SIG) {
-                let block = &data[pos..block_end];
-                let raw = read_utf16_z(&block[0x10C..0x314], 0)
+            if block_size >= ENV_VAR_BLOCK_SIZE
+                && rd32(data, pos + 4) == Some(ENV_VAR_BLOCK_SIG)
+                && let Some(block) = data.get(pos..block_end)
+            {
+                let raw = block
+                    .get(0x10C..0x314)
+                    .and_then(|s| read_utf16_z(s, 0))
                     .filter(|s| !s.is_empty())
-                    .or_else(|| read_ansi_z(&block[0x08..0x10C], 0).filter(|s| !s.is_empty()));
+                    .or_else(|| {
+                        block
+                            .get(0x08..0x10C)
+                            .and_then(|s| read_ansi_z(s, 0))
+                            .filter(|s| !s.is_empty())
+                    });
                 if let Some(raw) = raw {
                     let expanded = expand_env_vars(&raw);
                     if !expanded.is_empty() {
@@ -343,9 +352,12 @@ pub fn norm_path(path: &Path) -> String {
         cow
     };
     let raw_unc: String;
-    let raw: &str = if owned.len() >= 8 && owned.as_bytes()[..8].eq_ignore_ascii_case(br"\\?\UNC\")
+    let raw: &str = if owned
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(br"\\?\UNC\"))
     {
-        raw_unc = format!(r"\\{}", &owned[8..]);
+        raw_unc = format!(r"\\{}", owned.get(8..).unwrap_or_default());
         &raw_unc
     } else if let Some(rest) = owned.strip_prefix(r"\\?\") {
         rest
@@ -361,12 +373,7 @@ pub fn norm_path(path: &Path) -> String {
     };
     let mut drive: Option<&str> = None;
     for (i, seg) in trimmed.split('\\').enumerate() {
-        if i == 0
-            && !is_unc
-            && seg.len() == 2
-            && seg.as_bytes()[0].is_ascii_alphabetic()
-            && seg.as_bytes()[1] == b':'
-        {
+        if i == 0 && !is_unc && matches!(seg.as_bytes(), [d, b':'] if d.is_ascii_alphabetic()) {
             drive = Some(seg);
             continue;
         }

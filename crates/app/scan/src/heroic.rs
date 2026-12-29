@@ -65,11 +65,10 @@ impl Seen {
 
 /// Checks whether a manifest path string is absolute on either Unix or Windows.
 fn is_abs_path_str(p: &str) -> bool {
-    let bytes = p.as_bytes();
-    let win_drive = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/');
+    let win_drive = matches!(
+        p.as_bytes(),
+        [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()
+    );
     p.starts_with('/') || win_drive || Path::new(p).is_absolute()
 }
 

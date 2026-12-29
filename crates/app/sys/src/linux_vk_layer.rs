@@ -43,8 +43,12 @@ fn json_escape(s: &str) -> String {
             c if (c as u32) < 0x20 => {
                 let b = c as u8;
                 out.push_str("\\u00");
-                out.push(HEX[(b >> 4) as usize] as char);
-                out.push(HEX[(b & 0x0f) as usize] as char);
+                if let (Some(&hi), Some(&lo)) =
+                    (HEX.get((b >> 4) as usize), HEX.get((b & 0x0f) as usize))
+                {
+                    out.push(hi as char);
+                    out.push(lo as char);
+                }
             }
             c => out.push(c),
         }

@@ -287,8 +287,10 @@ impl DmabufClient {
             ));
         }
         let fd = self.stream.as_raw_fd();
-        while self.pending_off < self.pending_send.len() {
-            match send_raw_nonblocking(fd, &self.pending_send[self.pending_off..], &[]) {
+        while let Some(rem) = self.pending_send.get(self.pending_off..)
+            && !rem.is_empty()
+        {
+            match send_raw_nonblocking(fd, rem, &[]) {
                 Ok(n) => self.pending_off += n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
                 Err(e) => {
@@ -324,19 +326,23 @@ impl DmabufClient {
                 "invalid dmabuf payload or fd count",
             ));
         }
-        self.send_buf[..4].copy_from_slice(&(payload_len as u32).to_le_bytes());
+        if let Some(hdr) = self.send_buf.get_mut(..4) {
+            hdr.copy_from_slice(&(payload_len as u32).to_le_bytes());
+        }
 
         let fd = self.stream.as_raw_fd();
         let mut sent = 0usize;
-        while sent < self.send_buf.len() {
+        while let Some(rem) = self.send_buf.get(sent..)
+            && !rem.is_empty()
+        {
             let chunk_fds = if sent == 0 { fds } else { &[] };
-            match send_raw_nonblocking(fd, &self.send_buf[sent..], chunk_fds) {
+            match send_raw_nonblocking(fd, rem, chunk_fds) {
                 Ok(n) => sent += n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     if sent == 0 {
                         return Err(e);
                     }
-                    self.pending_send.extend_from_slice(&self.send_buf[sent..]);
+                    self.pending_send.extend_from_slice(rem);
                     self.pending_off = 0;
                     return Ok(());
                 }
@@ -471,7 +477,9 @@ impl DmabufClient {
                             "dmabuf recvmsg exceeded max pending fds",
                         ));
                     }
-                    self.recv_buf.extend_from_slice(&tmp[..n as usize]);
+                    if let Some(chunk) = tmp.get(..n as usize) {
+                        self.recv_buf.extend_from_slice(chunk);
+                    }
                 } else if n == 0 {
                     self.mark_dead();
                     return Err(io::Error::new(
@@ -493,9 +501,11 @@ impl DmabufClient {
             }
 
             let mut consumed = 0usize;
-            while self.recv_buf.len() - consumed >= 4 {
-                let b = &self.recv_buf[consumed..consumed + 4];
-                let len = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
+            while let Some(hdr) = self.recv_buf.get(consumed..consumed + 4) {
+                let Ok(hdr_arr) = <[u8; 4]>::try_from(hdr) else {
+                    break;
+                };
+                let len = u32::from_le_bytes(hdr_arr) as usize;
                 if len == 0 || len > MAX_MSG_BYTES {
                     self.recv_buf.clear();
                     self.mark_dead();
@@ -504,10 +514,10 @@ impl DmabufClient {
                         "invalid dmabuf frame length",
                     ));
                 }
-                if self.recv_buf.len() - consumed < 4 + len {
+                let Some(payload) = self.recv_buf.get(consumed + 4..consumed + 4 + len) else {
                     break;
-                }
-                match DmabufMsg::decode(&self.recv_buf[consumed + 4..consumed + 4 + len]) {
+                };
+                match DmabufMsg::decode(payload) {
                     Some(DmabufMsg::Release(rel)) => on_event(DmabufEvent::Release(rel)),
                     Some(DmabufMsg::HostCaps(caps)) => self.state = ClientState::Ready(caps),
                     Some(DmabufMsg::SurfaceReject(rej)) => {

@@ -112,18 +112,18 @@ fn extract_from_reader<R: Read + Seek>(r: &mut R, target_size: u32) -> Option<Rg
 }
 
 fn u16_le(b: &[u8], off: usize) -> Option<u16> {
-    let s = b.get(off..off + 2)?;
-    Some(u16::from_le_bytes([s[0], s[1]]))
+    let s: [u8; 2] = b.get(off..off + 2)?.try_into().ok()?;
+    Some(u16::from_le_bytes(s))
 }
 
 fn u32_le(b: &[u8], off: usize) -> Option<u32> {
-    let s = b.get(off..off + 4)?;
-    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    let s: [u8; 4] = b.get(off..off + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(s))
 }
 
 fn i32_le(b: &[u8], off: usize) -> Option<i32> {
-    let s = b.get(off..off + 4)?;
-    Some(i32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    let s: [u8; 4] = b.get(off..off + 4)?.try_into().ok()?;
+    Some(i32::from_le_bytes(s))
 }
 
 fn read_exact_at<R: Read + Seek>(
@@ -344,8 +344,11 @@ fn parse_group_icon_dir(data: &[u8]) -> Option<Vec<GroupIconEntry>> {
     for i in 0..count {
         let off = 6 + i * 14;
         let e = data.get(off..off + 14)?;
-        let w = if e[0] == 0 { 256 } else { u32::from(e[0]) };
-        let h = if e[1] == 0 { 256 } else { u32::from(e[1]) };
+        let [w_byte, h_byte, ..] = *e else {
+            return None;
+        };
+        let w = if w_byte == 0 { 256 } else { u32::from(w_byte) };
+        let h = if h_byte == 0 { 256 } else { u32::from(h_byte) };
         out.push(GroupIconEntry {
             width: w,
             height: h,
@@ -408,11 +411,13 @@ fn decode_icon_blob(blob: &[u8], target_size: u32) -> Option<Rgba> {
 
 fn decode_png(blob: &[u8]) -> Option<Rgba> {
     // Check IHDR dimensions before decompressing so a malformed PNG cannot allocate huge buffers.
-    if blob.len() < 24 || &blob[12..16] != b"IHDR" {
+    if blob.get(12..16) != Some(b"IHDR") {
         return None;
     }
-    let w = u32::from_be_bytes([blob[16], blob[17], blob[18], blob[19]]);
-    let h = u32::from_be_bytes([blob[20], blob[21], blob[22], blob[23]]);
+    let w_bytes: [u8; 4] = blob.get(16..20)?.try_into().ok()?;
+    let h_bytes: [u8; 4] = blob.get(20..24)?.try_into().ok()?;
+    let w = u32::from_be_bytes(w_bytes);
+    let h = u32::from_be_bytes(h_bytes);
     if w == 0 || h == 0 || w > MAX_ICON_DIM || h > MAX_ICON_DIM {
         return None;
     }
@@ -478,35 +483,36 @@ fn decode_dib(blob: &[u8]) -> Option<Rgba> {
 
     for y in 0..h_usize {
         let src_y = if top_down { y } else { h_usize - 1 - y };
-        let row = &xor_data[src_y * xor_stride..(src_y + 1) * xor_stride];
+        let row = xor_data.get(src_y * xor_stride..(src_y + 1) * xor_stride)?;
         for x in 0..w_usize {
             let dst = (y * w_usize + x) * 4;
+            let dst_px = pixels.get_mut(dst..dst + 4)?;
             match bpp {
                 32 => {
                     let s = x * 4;
-                    pixels[dst] = row[s + 2];
-                    pixels[dst + 1] = row[s + 1];
-                    pixels[dst + 2] = row[s];
-                    pixels[dst + 3] = row[s + 3];
+                    let [b, g, r, a] = *row.get(s..s + 4)? else {
+                        return None;
+                    };
+                    dst_px.copy_from_slice(&[r, g, b, a]);
                 }
                 24 => {
                     let s = x * 3;
-                    pixels[dst] = row[s + 2];
-                    pixels[dst + 1] = row[s + 1];
-                    pixels[dst + 2] = row[s];
-                    pixels[dst + 3] = 255;
+                    let [b, g, r] = *row.get(s..s + 3)? else {
+                        return None;
+                    };
+                    dst_px.copy_from_slice(&[r, g, b, 255]);
                 }
                 8 | 4 | 1 => {
                     let idx = match bpp {
-                        8 => usize::from(row[x]),
+                        8 => usize::from(*row.get(x)?),
                         4 => {
-                            let byte = row[x / 2];
+                            let byte = *row.get(x / 2)?;
                             usize::from(if x % 2 == 0 { byte >> 4 } else { byte & 0x0f })
                         }
-                        _ => usize::from((row[x / 8] >> (7 - (x % 8))) & 1),
+                        _ => usize::from((*row.get(x / 8)? >> (7 - (x % 8))) & 1),
                     };
-                    if let Some(c) = palette.get(idx * 4..idx * 4 + 4) {
-                        pixels[dst..dst + 4].copy_from_slice(&[c[2], c[1], c[0], 255]);
+                    if let Some(&[b, g, r, _]) = palette.get(idx * 4..idx * 4 + 4) {
+                        dst_px.copy_from_slice(&[r, g, b, 255]);
                     }
                 }
                 _ => return None,
@@ -524,11 +530,13 @@ fn decode_dib(blob: &[u8]) -> Option<Rgba> {
         if let Some(mask) = blob.get(mask_off..mask_off.checked_add(mask_bytes)?) {
             for y in 0..h_usize {
                 let src_y = if top_down { y } else { h_usize - 1 - y };
-                let row = &mask[src_y * mask_stride..(src_y + 1) * mask_stride];
+                let row = mask.get(src_y * mask_stride..(src_y + 1) * mask_stride)?;
                 for x in 0..w_usize {
-                    let transparent = ((row[x / 8] >> (7 - (x % 8))) & 1) != 0;
+                    let transparent = ((row.get(x / 8)? >> (7 - (x % 8))) & 1) != 0;
                     let dst = (y * w_usize + x) * 4;
-                    pixels[dst + 3] = if transparent { 0 } else { 255 };
+                    if let Some(alpha) = pixels.get_mut(dst + 3) {
+                        *alpha = if transparent { 0 } else { 255 };
+                    }
                 }
             }
         } else if bpp == 32 {

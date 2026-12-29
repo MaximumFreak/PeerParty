@@ -209,7 +209,9 @@ fn read_response_bytes(req: &H, max: usize) -> Result<Vec<u8>, HttpError> {
         if n == 0 {
             break;
         }
-        let chunk = &buf[..n as usize];
+        let chunk = buf
+            .get(..n as usize)
+            .ok_or_else(|| err("reading the answer"))?;
         if out.len().saturating_add(chunk.len()) > max {
             return Err(HttpError::AnswerTooLong);
         }
@@ -266,7 +268,7 @@ pub fn download_to_file(
         ) != 0)
             .then(|| {
                 let len = (cl_bytes as usize / std::mem::size_of::<u16>()).min(cl_buf.len());
-                String::from_utf16_lossy(&cl_buf[..len])
+                String::from_utf16_lossy(cl_buf.get(..len).unwrap_or(&[]))
                     .trim_matches(char::from(0))
                     .trim()
                     .parse::<u64>()
@@ -310,12 +312,13 @@ pub fn download_to_file(
                 if downloaded > max {
                     return Err(HttpError::DownloadTooLarge);
                 }
-                writer
-                    .write_all(&buf[..n as usize])
-                    .map_err(|source| HttpError::Os {
-                        what: "write",
-                        source,
-                    })?;
+                let chunk = buf
+                    .get(..n as usize)
+                    .ok_or_else(|| err("reading the download"))?;
+                writer.write_all(chunk).map_err(|source| HttpError::Os {
+                    what: "write",
+                    source,
+                })?;
                 on_progress(downloaded, total);
             }
             writer.flush().map_err(|source| HttpError::Os {

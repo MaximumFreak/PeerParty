@@ -172,7 +172,9 @@ impl GlSurfaceCapture {
     }
 
     pub(super) fn is_slot_ready(&mut self, gl: &GlFuncs, idx: usize) -> bool {
-        let slot = &mut self.slots[idx];
+        let Some(slot) = self.slots.get_mut(idx) else {
+            return false;
+        };
         if slot.host_busy {
             return false;
         }

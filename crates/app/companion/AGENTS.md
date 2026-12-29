@@ -16,7 +16,7 @@ Ultra-low-latency Companion Screen streaming server, hardware/tile video encoder
 - `crates/app/companion/src/web/`: embedded gzip-compressed PWA client featuring WebGPU + WGSL FidelityFX CAS, WebGL2 + GLSL CAS, WebCodecs realtime `VideoDecoder`, MSE low-latency fMP4, multi-touch virtual gamepad, Gamepad API + rumble, Pointer Lock, Wake Lock, and live glass-to-glass frame-time HUD.
 
 ## Invariants
-- **Documented unsafe:** `#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc, missing_docs)]`.
+- **Documented unsafe & bounds checking:** `#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc, missing_docs)]` and `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]`.
 - **No app-folder DLL loads:** All Windows Media Foundation / D3D11 / DXGI DLLs load dynamically via `LOAD_LIBRARY_SEARCH_SYSTEM32`.
 - **Own socket registration:** Register every `TcpListener::bind` and `UdpSocket::bind` via `peerparty_base::own::{tcp,udp}`.
 - **Address redaction:** Never log raw remote client addresses; route any client endpoint logs through `peerparty_base::redact`.

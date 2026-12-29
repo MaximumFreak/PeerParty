@@ -11,7 +11,7 @@ Game library discovery, shortcut/LNK parsing, main executable detection, Steam A
 - `crates/app/scan/src/steamid.rs`: Steam AppID lookup helpers.
 
 ## Invariants
-- **Pure safe Rust:** `#![forbid(unsafe_code)]` is enforced crate-wide; do not introduce `unsafe`.
+- **Pure safe Rust:** `#![forbid(unsafe_code)]` and `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]` are enforced crate-wide; do not introduce `unsafe` or unchecked indexing/slicing in non-test code.
 - **No game names:** Fixtures and heuristics describe generic patterns/SDK files, never real game titles.
 - **No game-file mutation:** Discovery is strictly read-only; save isolation writes only to PeerParty-managed slot paths.
 

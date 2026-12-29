@@ -25,8 +25,8 @@ pub fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 fn prefer_private_after_first(out: &mut [Ipv4Addr]) {
-    if out.len() > 1 {
-        out[1..].sort_by_key(|ip| !ip.is_private());
+    if let Some(rest) = out.get_mut(1..) {
+        rest.sort_by_key(|ip| !ip.is_private());
     }
 }
 

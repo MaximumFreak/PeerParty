@@ -570,9 +570,9 @@ impl AcquireDriver for LinuxAcquireDriver<'_> {
             }; 8];
             let mut poll_fd_len = 0usize;
             if let Some(client_ref) = client.as_ref()
-                && poll_fd_len < poll_fds.len()
+                && let Some(slot) = poll_fds.get_mut(poll_fd_len)
             {
-                poll_fds[poll_fd_len] = libc::pollfd {
+                *slot = libc::pollfd {
                     fd: client_ref.raw_fd(),
                     events: libc::POLLIN,
                     revents: 0,
@@ -580,10 +580,10 @@ impl AcquireDriver for LinuxAcquireDriver<'_> {
                 poll_fd_len += 1;
             }
             for fd in vsc.collect_wait_fds() {
-                if poll_fd_len >= poll_fds.len() {
+                let Some(slot) = poll_fds.get_mut(poll_fd_len) else {
                     break;
-                }
-                poll_fds[poll_fd_len] = libc::pollfd {
+                };
+                *slot = libc::pollfd {
                     fd,
                     events: libc::POLLIN,
                     revents: 0,

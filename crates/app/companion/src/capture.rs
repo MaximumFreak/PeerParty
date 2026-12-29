@@ -466,10 +466,13 @@ impl FrameTap {
             for y in 0..(h / 2) {
                 let top = y * row_bytes;
                 let bot = (h - 1 - y) * row_bytes;
-                self.dmabuf_row_scratch
-                    .copy_from_slice(&self.scratch[top..top + row_bytes]);
+                if let Some(top_row) = self.scratch.get(top..top + row_bytes) {
+                    self.dmabuf_row_scratch.copy_from_slice(top_row);
+                }
                 self.scratch.copy_within(bot..bot + row_bytes, top);
-                self.scratch[bot..bot + row_bytes].copy_from_slice(&self.dmabuf_row_scratch);
+                if let Some(bot_row) = self.scratch.get_mut(bot..bot + row_bytes) {
+                    bot_row.copy_from_slice(&self.dmabuf_row_scratch);
+                }
             }
         }
 
@@ -713,15 +716,12 @@ mod win_d3d {
             }
             // ID3D11DeviceContext::CopyResource = slot 47.
             type CopyFn = unsafe extern "system" fn(usize, usize, usize);
+            let src_tex = o.textures.get(slot)?;
             // SAFETY: Vtable slot 47 of `ID3D11DeviceContext` is `CopyResource`.
             unsafe {
                 let vtbl = *(self.ctx.as_raw() as *const *const usize);
                 let copy_fn: CopyFn = std::mem::transmute::<usize, CopyFn>(*vtbl.add(47));
-                copy_fn(
-                    self.ctx.as_raw(),
-                    o.staging.as_raw(),
-                    o.textures[slot].as_raw(),
-                );
+                copy_fn(self.ctx.as_raw(), o.staging.as_raw(), src_tex.as_raw());
             }
             let rel_val = if signal_release {
                 let completed = o.release.completed_value();
@@ -818,7 +818,8 @@ mod win_d3d {
                         let row = unsafe {
                             std::slice::from_raw_parts(mapped.data.add(src_off), row_bytes)
                         };
-                        dst[dst_off..dst_off + row_bytes].copy_from_slice(row);
+                        let dst_row = dst.get_mut(dst_off..dst_off + row_bytes)?;
+                        dst_row.copy_from_slice(row);
                     }
                 }
                 matches!(o.format, 87 | 91)

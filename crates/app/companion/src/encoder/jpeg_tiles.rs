@@ -90,15 +90,27 @@ impl DirtyTileEncoder {
         } else {
             200 - 2 * i32::from(q)
         };
-        for i in 0..64 {
-            let yv = ((i32::from(BASE_LUMA_QT[i]) * scale + 50) / 100).clamp(1, 255);
-            let cv = ((i32::from(BASE_CHROMA_QT[i]) * scale + 50) / 100).clamp(1, 255);
-            self.qt_y[i] = yv;
-            self.qt_c[i] = cv;
-            self.qt_y_recip[i] = quant_recip(yv);
-            self.qt_c_recip[i] = quant_recip(cv);
-            self.qt_y_u8[i] = yv as u8;
-            self.qt_c_u8[i] = cv as u8;
+        for (i, (&base_y, &base_c)) in BASE_LUMA_QT.iter().zip(BASE_CHROMA_QT.iter()).enumerate() {
+            let yv = ((i32::from(base_y) * scale + 50) / 100).clamp(1, 255);
+            let cv = ((i32::from(base_c) * scale + 50) / 100).clamp(1, 255);
+            if let Some(s) = self.qt_y.get_mut(i) {
+                *s = yv;
+            }
+            if let Some(s) = self.qt_c.get_mut(i) {
+                *s = cv;
+            }
+            if let Some(s) = self.qt_y_recip.get_mut(i) {
+                *s = quant_recip(yv);
+            }
+            if let Some(s) = self.qt_c_recip.get_mut(i) {
+                *s = quant_recip(cv);
+            }
+            if let Some(s) = self.qt_y_u8.get_mut(i) {
+                *s = yv as u8;
+            }
+            if let Some(s) = self.qt_c_u8.get_mut(i) {
+                *s = cv as u8;
+            }
         }
     }
 
@@ -166,8 +178,10 @@ impl DirtyTileEncoder {
                 let tw = (width - x0).min(TILE_SIZE);
                 let h = hash_tile(pixels, stride, x0, y0, tw, th);
                 let idx = ty * cols + tx;
-                if full || intra_row == Some(ty) || self.prev_hashes[idx] != h {
-                    self.prev_hashes[idx] = h;
+                if let Some(prev) = self.prev_hashes.get_mut(idx)
+                    && (full || intra_row == Some(ty) || *prev != h)
+                {
+                    *prev = h;
                     self.dirty_tiles.push((tx, ty));
                 }
             }
@@ -207,7 +221,9 @@ impl DirtyTileEncoder {
         let mut out = Vec::with_capacity(dirty_len * 1400 + 8);
         out.extend_from_slice(&u16::try_from(dirty_len).ok()?.to_le_bytes());
         for i in 0..dirty_len {
-            let (tx, ty) = self.dirty_tiles[i];
+            let Some(&(tx, ty)) = self.dirty_tiles.get(i) else {
+                continue;
+            };
             let x0 = tx * TILE_SIZE;
             let y0 = ty * TILE_SIZE;
             let tw = (width - x0).min(TILE_SIZE);
@@ -306,7 +322,9 @@ fn hash_tile(pixels: &[u8], stride: usize, x0: usize, y0: usize, tw: usize, th: 
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for dy in 0..th {
         let row_start = (y0 + dy) * stride + x0 * 4;
-        let row = &pixels[row_start..row_start + tw * 4];
+        let Some(row) = pixels.get(row_start..row_start + tw * 4) else {
+            break;
+        };
         let (pairs, rem) = row.as_chunks::<8>();
         for chunk in pairs {
             h ^= u64::from_ne_bytes(*chunk);
@@ -344,7 +362,10 @@ fn sample_mcu_420_interior<const BGRA: bool>(
     let row_base = base_y * stride + base_x * 4;
     for dy in 0..16 {
         let off = row_base + dy * stride;
-        let (chunks, _) = pixels[off..off + 64].as_chunks::<4>();
+        let Some(row_slice) = pixels.get(off..off + 64) else {
+            return;
+        };
+        let (chunks, _) = row_slice.as_chunks::<4>();
         let (by, ly, cy) = (dy >> 3, dy & 7, dy >> 1);
         for (dx, px) in chunks.iter().enumerate() {
             let (r, g, b) = if BGRA {
@@ -356,15 +377,28 @@ fn sample_mcu_420_interior<const BGRA: bool>(
             let y = ((19_595 * r + 38_470 * g + 7_471 * b + 32_768) >> 16) - 128;
             let cb = (-11_056 * r - 21_712 * g + 32_768 * b + 32_768) >> 16;
             let cr = (32_768 * r - 27_440 * g - 5_328 * b + 32_768) >> 16;
-            y_mcu[by * 2 + (dx >> 3)][ly * 8 + (dx & 7)] = y;
+            if let Some(slot) = y_mcu
+                .get_mut(by * 2 + (dx >> 3))
+                .and_then(|blk| blk.get_mut(ly * 8 + (dx & 7)))
+            {
+                *slot = y;
+            }
             let cidx = cy * 8 + (dx >> 1);
-            cb_sum[cidx] += cb;
-            cr_sum[cidx] += cr;
+            if let Some(slot) = cb_sum.get_mut(cidx) {
+                *slot += cb;
+            }
+            if let Some(slot) = cr_sum.get_mut(cidx) {
+                *slot += cr;
+            }
         }
     }
-    for i in 0..64 {
-        cb_block[i] = cb_sum[i] >> 2;
-        cr_block[i] = cr_sum[i] >> 2;
+    for ((cb_out, cr_out), (&cb_s, &cr_s)) in cb_block
+        .iter_mut()
+        .zip(cr_block.iter_mut())
+        .zip(cb_sum.iter().zip(cr_sum.iter()))
+    {
+        *cb_out = cb_s >> 2;
+        *cr_out = cr_s >> 2;
     }
 }
 
@@ -433,18 +467,13 @@ fn sample_mcu_420_clamped(
         for dx in 0..16 {
             let sx = x0 + (mcu_x + dx).min(tw - 1);
             let off = row_off + sx * 4;
+            let Some(&[p0, p1, p2, ..]) = pixels.get(off..off + 3) else {
+                return;
+            };
             let (r, g, b) = if is_bgra {
-                (
-                    i32::from(pixels[off + 2]),
-                    i32::from(pixels[off + 1]),
-                    i32::from(pixels[off]),
-                )
+                (i32::from(p2), i32::from(p1), i32::from(p0))
             } else {
-                (
-                    i32::from(pixels[off]),
-                    i32::from(pixels[off + 1]),
-                    i32::from(pixels[off + 2]),
-                )
+                (i32::from(p0), i32::from(p1), i32::from(p2))
             };
             // ITU-R BT.601 full-range JFIF RGB -> YCbCr shifted to [-128, 127].
             let y = ((19_595 * r + 38_470 * g + 7_471 * b + 32_768) >> 16) - 128;
@@ -453,15 +482,28 @@ fn sample_mcu_420_clamped(
 
             let bx = dx >> 3;
             let lx = dx & 7;
-            y_mcu[by * 2 + bx][ly * 8 + lx] = y;
+            if let Some(slot) = y_mcu
+                .get_mut(by * 2 + bx)
+                .and_then(|blk| blk.get_mut(ly * 8 + lx))
+            {
+                *slot = y;
+            }
             let cidx = cy * 8 + (dx >> 1);
-            cb_sum[cidx] += cb;
-            cr_sum[cidx] += cr;
+            if let Some(slot) = cb_sum.get_mut(cidx) {
+                *slot += cb;
+            }
+            if let Some(slot) = cr_sum.get_mut(cidx) {
+                *slot += cr;
+            }
         }
     }
-    for i in 0..64 {
-        cb_block[i] = cb_sum[i] >> 2;
-        cr_block[i] = cr_sum[i] >> 2;
+    for ((cb_out, cr_out), (&cb_s, &cr_s)) in cb_block
+        .iter_mut()
+        .zip(cr_block.iter_mut())
+        .zip(cb_sum.iter().zip(cr_sum.iter()))
+    {
+        *cb_out = cb_s >> 2;
+        *cr_out = cr_s >> 2;
     }
 }
 
@@ -469,16 +511,13 @@ fn sample_mcu_420_clamped(
 fn fdct_8x8(block: &mut [i32; 64]) {
     let mut tmp = [0.0f32; 64];
     // Horizontal 1D DCT
-    for row in 0..8 {
-        let r = row * 8;
-        let x0 = block[r] as f32;
-        let x1 = block[r + 1] as f32;
-        let x2 = block[r + 2] as f32;
-        let x3 = block[r + 3] as f32;
-        let x4 = block[r + 4] as f32;
-        let x5 = block[r + 5] as f32;
-        let x6 = block[r + 6] as f32;
-        let x7 = block[r + 7] as f32;
+    for (row_in, row_out) in block
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(tmp.as_chunks_mut::<8>().0.iter_mut())
+    {
+        let [x0, x1, x2, x3, x4, x5, x6, x7] = row_in.map(|v| v as f32);
 
         let s0 = x0 + x7;
         let s1 = x1 + x6;
@@ -494,26 +533,35 @@ fn fdct_8x8(block: &mut [i32; 64]) {
         let e2 = s0 - s3;
         let e3 = s1 - s2;
 
-        tmp[r] = (e0 + e1) * 0.353_553_38;
-        tmp[r + 4] = (e0 - e1) * 0.353_553_38;
-        tmp[r + 2] = e2 * 0.461_939_75 + e3 * 0.191_341_71;
-        tmp[r + 6] = e2 * 0.191_341_71 - e3 * 0.461_939_75;
+        row_out[0] = (e0 + e1) * 0.353_553_38;
+        row_out[4] = (e0 - e1) * 0.353_553_38;
+        row_out[2] = e2 * 0.461_939_75 + e3 * 0.191_341_71;
+        row_out[6] = e2 * 0.191_341_71 - e3 * 0.461_939_75;
 
-        tmp[r + 1] = d0 * 0.490_392_63 + d1 * 0.415_734_8 + d2 * 0.277_785_12 + d3 * 0.097_545_16;
-        tmp[r + 3] = d0 * 0.415_734_8 - d1 * 0.097_545_16 - d2 * 0.490_392_63 - d3 * 0.277_785_12;
-        tmp[r + 5] = d0 * 0.277_785_12 - d1 * 0.490_392_63 + d2 * 0.097_545_16 + d3 * 0.415_734_8;
-        tmp[r + 7] = d0 * 0.097_545_16 - d1 * 0.277_785_12 + d2 * 0.415_734_8 - d3 * 0.490_392_63;
+        row_out[1] = d0 * 0.490_392_63 + d1 * 0.415_734_8 + d2 * 0.277_785_12 + d3 * 0.097_545_16;
+        row_out[3] = d0 * 0.415_734_8 - d1 * 0.097_545_16 - d2 * 0.490_392_63 - d3 * 0.277_785_12;
+        row_out[5] = d0 * 0.277_785_12 - d1 * 0.490_392_63 + d2 * 0.097_545_16 + d3 * 0.415_734_8;
+        row_out[7] = d0 * 0.097_545_16 - d1 * 0.277_785_12 + d2 * 0.415_734_8 - d3 * 0.490_392_63;
     }
     // Vertical 1D DCT
+    let tmp_rows = tmp.as_chunks::<8>().0;
+    let blk_rows = block.as_chunks_mut::<8>().0;
     for col in 0..8 {
-        let x0 = tmp[col];
-        let x1 = tmp[col + 8];
-        let x2 = tmp[col + 16];
-        let x3 = tmp[col + 24];
-        let x4 = tmp[col + 32];
-        let x5 = tmp[col + 40];
-        let x6 = tmp[col + 48];
-        let x7 = tmp[col + 56];
+        let get_t = |r: usize| {
+            tmp_rows
+                .get(r)
+                .and_then(|row| row.get(col))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let x0 = get_t(0);
+        let x1 = get_t(1);
+        let x2 = get_t(2);
+        let x3 = get_t(3);
+        let x4 = get_t(4);
+        let x5 = get_t(5);
+        let x6 = get_t(6);
+        let x7 = get_t(7);
 
         let s0 = x0 + x7;
         let s1 = x1 + x6;
@@ -529,23 +577,48 @@ fn fdct_8x8(block: &mut [i32; 64]) {
         let e2 = s0 - s3;
         let e3 = s1 - s2;
 
-        block[col] = ((e0 + e1) * 0.353_553_38).round() as i32;
-        block[col + 32] = ((e0 - e1) * 0.353_553_38).round() as i32;
-        block[col + 16] = (e2 * 0.461_939_75 + e3 * 0.191_341_71).round() as i32;
-        block[col + 48] = (e2 * 0.191_341_71 - e3 * 0.461_939_75).round() as i32;
+        let set_b = |rows: &mut [[i32; 8]], r: usize, val: i32| {
+            if let Some(slot) = rows.get_mut(r).and_then(|row| row.get_mut(col)) {
+                *slot = val;
+            }
+        };
+        set_b(blk_rows, 0, ((e0 + e1) * 0.353_553_38).round() as i32);
+        set_b(blk_rows, 4, ((e0 - e1) * 0.353_553_38).round() as i32);
+        set_b(
+            blk_rows,
+            2,
+            (e2 * 0.461_939_75 + e3 * 0.191_341_71).round() as i32,
+        );
+        set_b(
+            blk_rows,
+            6,
+            (e2 * 0.191_341_71 - e3 * 0.461_939_75).round() as i32,
+        );
 
-        block[col + 8] =
+        set_b(
+            blk_rows,
+            1,
             (d0 * 0.490_392_63 + d1 * 0.415_734_8 + d2 * 0.277_785_12 + d3 * 0.097_545_16).round()
-                as i32;
-        block[col + 24] =
+                as i32,
+        );
+        set_b(
+            blk_rows,
+            3,
             (d0 * 0.415_734_8 - d1 * 0.097_545_16 - d2 * 0.490_392_63 - d3 * 0.277_785_12).round()
-                as i32;
-        block[col + 40] =
+                as i32,
+        );
+        set_b(
+            blk_rows,
+            5,
             (d0 * 0.277_785_12 - d1 * 0.490_392_63 + d2 * 0.097_545_16 + d3 * 0.415_734_8).round()
-                as i32;
-        block[col + 56] = (d0 * 0.097_545_16 - d1 * 0.277_785_12 + d2 * 0.415_734_8
-            - d3 * 0.490_392_63)
-            .round() as i32;
+                as i32,
+        );
+        set_b(
+            blk_rows,
+            7,
+            (d0 * 0.097_545_16 - d1 * 0.277_785_12 + d2 * 0.415_734_8 - d3 * 0.490_392_63).round()
+                as i32,
+        );
     }
 }
 
@@ -572,41 +645,52 @@ fn encode_block(
     bw: &mut BitWriter<'_>,
 ) {
     let mut zz = [0i32; 64];
-    for i in 0..64 {
-        zz[i] = quant_coeff(dct[ZIGZAG[i]], qt[i], qt_recip[i]);
+    for (((dst, &zi), &q), &recip) in zz
+        .iter_mut()
+        .zip(ZIGZAG.iter())
+        .zip(qt.iter())
+        .zip(qt_recip.iter())
+    {
+        if let Some(&d) = dct.get(zi) {
+            *dst = quant_coeff(d, q, recip);
+        }
     }
     let dc = zz[0];
     let diff = dc - *prev_dc;
     *prev_dc = dc;
     let (cat, bits) = encode_vli(diff);
-    let (code, len) = dc_table[cat.min(11) as usize];
-    bw.put_bits(u32::from(code), len);
+    if let Some(&(code, len)) = dc_table.get(cat.min(11) as usize) {
+        bw.put_bits(u32::from(code), len);
+    }
     if cat > 0 {
         bw.put_bits(u32::from(bits), cat);
     }
 
     let mut last_nz = 63usize;
-    while last_nz > 0 && zz[last_nz] == 0 {
+    while last_nz > 0 && zz.get(last_nz) == Some(&0) {
         last_nz -= 1;
     }
     let mut run = 0u8;
-    for &val in &zz[1..=last_nz] {
-        if val == 0 {
-            run += 1;
-            if run == 16 {
-                let (c, l) = ac_table[0xF0];
-                bw.put_bits(u32::from(c), l);
+    if let Some(ac_slice) = zz.get(1..=last_nz) {
+        for &val in ac_slice {
+            if val == 0 {
+                run += 1;
+                if run == 16 {
+                    let (c, l) = ac_table[0xF0];
+                    bw.put_bits(u32::from(c), l);
+                    run = 0;
+                }
+            } else {
+                // Baseline Annex K AC Huffman tables define categories 1..=10 (magnitudes <= 1023).
+                let clamped = val.clamp(-1023, 1023);
+                let (cat, bits) = encode_vli(clamped);
+                let sym = ((run as usize) << 4) | (cat as usize);
+                if let Some(&(c, l)) = ac_table.get(sym) {
+                    bw.put_bits(u32::from(c), l);
+                }
+                bw.put_bits(u32::from(bits), cat);
                 run = 0;
             }
-        } else {
-            // Baseline Annex K AC Huffman tables define categories 1..=10 (magnitudes <= 1023).
-            let clamped = val.clamp(-1023, 1023);
-            let (cat, bits) = encode_vli(clamped);
-            let sym = ((run as usize) << 4) | (cat as usize);
-            let (c, l) = ac_table[sym];
-            bw.put_bits(u32::from(c), l);
-            bw.put_bits(u32::from(bits), cat);
-            run = 0;
         }
     }
     if last_nz < 63 {
@@ -702,6 +786,10 @@ const AC_CHROMA_VALS: [u8; 162] = [
     0xF9, 0xFA,
 ];
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "compile-time const Huffman table init; slice::get/get_mut are not stable in const fn"
+)]
 const fn build_huff_table<const N: usize>(bits: &[u8; 16], vals: &[u8]) -> [(u16, u8); N] {
     let mut table = [(0u16, 0u8); N];
     let mut code = 0u32;
@@ -734,6 +822,21 @@ const AC_CHROMA_CODES: [(u16, u8); 256] = build_huff_table(&AC_CHROMA_BITS, &AC_
 // Pre-assembled single DHT marker containing all 4 Annex K Huffman tables (420 bytes).
 const STANDARD_DHT_BLOCK: [u8; 420] = build_dht_block();
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "compile-time const DHT table init; slice::get/get_mut are not stable in const fn"
+)]
+const fn copy_bytes_const(dst: &mut [u8], pos: &mut usize, src: &[u8]) {
+    let mut i = 0;
+    while i < src.len() {
+        if *pos < dst.len() {
+            dst[*pos] = src[i];
+        }
+        *pos += 1;
+        i += 1;
+    }
+}
+
 const fn build_dht_block() -> [u8; 420] {
     let mut buf = [0u8; 420];
     let len: u16 = 418;
@@ -743,65 +846,21 @@ const fn build_dht_block() -> [u8; 420] {
     buf[3] = (len & 0xFF) as u8;
     let mut p = 4;
     // DC Luma (0x00)
-    buf[p] = 0x00;
-    p += 1;
-    let mut i = 0;
-    while i < 16 {
-        buf[p] = DC_LUMA_BITS[i];
-        p += 1;
-        i += 1;
-    }
-    i = 0;
-    while i < 12 {
-        buf[p] = DC_LUMA_VALS[i];
-        p += 1;
-        i += 1;
-    }
+    copy_bytes_const(&mut buf, &mut p, &[0x00]);
+    copy_bytes_const(&mut buf, &mut p, &DC_LUMA_BITS);
+    copy_bytes_const(&mut buf, &mut p, &DC_LUMA_VALS);
     // AC Luma (0x10)
-    buf[p] = 0x10;
-    p += 1;
-    i = 0;
-    while i < 16 {
-        buf[p] = AC_LUMA_BITS[i];
-        p += 1;
-        i += 1;
-    }
-    i = 0;
-    while i < 162 {
-        buf[p] = AC_LUMA_VALS[i];
-        p += 1;
-        i += 1;
-    }
+    copy_bytes_const(&mut buf, &mut p, &[0x10]);
+    copy_bytes_const(&mut buf, &mut p, &AC_LUMA_BITS);
+    copy_bytes_const(&mut buf, &mut p, &AC_LUMA_VALS);
     // DC Chroma (0x01)
-    buf[p] = 0x01;
-    p += 1;
-    i = 0;
-    while i < 16 {
-        buf[p] = DC_CHROMA_BITS[i];
-        p += 1;
-        i += 1;
-    }
-    i = 0;
-    while i < 12 {
-        buf[p] = DC_CHROMA_VALS[i];
-        p += 1;
-        i += 1;
-    }
+    copy_bytes_const(&mut buf, &mut p, &[0x01]);
+    copy_bytes_const(&mut buf, &mut p, &DC_CHROMA_BITS);
+    copy_bytes_const(&mut buf, &mut p, &DC_CHROMA_VALS);
     // AC Chroma (0x11)
-    buf[p] = 0x11;
-    p += 1;
-    i = 0;
-    while i < 16 {
-        buf[p] = AC_CHROMA_BITS[i];
-        p += 1;
-        i += 1;
-    }
-    i = 0;
-    while i < 162 {
-        buf[p] = AC_CHROMA_VALS[i];
-        p += 1;
-        i += 1;
-    }
+    copy_bytes_const(&mut buf, &mut p, &[0x11]);
+    copy_bytes_const(&mut buf, &mut p, &AC_CHROMA_BITS);
+    copy_bytes_const(&mut buf, &mut p, &AC_CHROMA_VALS);
     buf
 }
 

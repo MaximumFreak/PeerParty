@@ -271,56 +271,57 @@ pub fn encode_server_state(state: &ServerStateMsg) -> Vec<u8> {
 
 /// Parses a bounded binary client message. Returns `None` on malformed or oversized input.
 pub fn decode_client_msg(data: &[u8]) -> Option<ClientMsg> {
-    if data.is_empty() || data.len() > MAX_CLIENT_MSG_BYTES {
+    if data.len() > MAX_CLIENT_MSG_BYTES {
         return None;
     }
-    match data[0] {
+    let (&tag, body) = data.split_first()?;
+    match tag {
         MSG_HELLO => {
-            let hello: ClientHello = serde_json::from_slice(&data[1..]).ok()?;
+            let hello: ClientHello = serde_json::from_slice(body).ok()?;
             Some(ClientMsg::Hello(hello))
         }
-        MSG_PING if data.len() >= 9 => {
-            let client_send_us = u64::from_le_bytes(data[1..9].try_into().ok()?);
+        MSG_PING => {
+            let client_send_us = u64::from_le_bytes(body.get(..8)?.try_into().ok()?);
             Some(ClientMsg::Ping { client_send_us })
         }
-        MSG_TELEMETRY if data.len() >= 26 => Some(ClientMsg::Telemetry {
-            rtt_us: u32::from_le_bytes(data[1..5].try_into().ok()?),
-            jitter_us: u32::from_le_bytes(data[5..9].try_into().ok()?),
-            decode_us: u32::from_le_bytes(data[9..13].try_into().ok()?),
-            render_us: u32::from_le_bytes(data[13..17].try_into().ok()?),
-            fps_x10: u16::from_le_bytes(data[17..19].try_into().ok()?),
-            dropped: u16::from_le_bytes(data[19..21].try_into().ok()?),
-            decode_queue: data[21],
-            rx_kbps: u32::from_le_bytes(data[22..26].try_into().ok()?),
+        MSG_TELEMETRY => Some(ClientMsg::Telemetry {
+            rtt_us: u32::from_le_bytes(body.get(0..4)?.try_into().ok()?),
+            jitter_us: u32::from_le_bytes(body.get(4..8)?.try_into().ok()?),
+            decode_us: u32::from_le_bytes(body.get(8..12)?.try_into().ok()?),
+            render_us: u32::from_le_bytes(body.get(12..16)?.try_into().ok()?),
+            fps_x10: u16::from_le_bytes(body.get(16..18)?.try_into().ok()?),
+            dropped: u16::from_le_bytes(body.get(18..20)?.try_into().ok()?),
+            decode_queue: *body.get(20)?,
+            rx_kbps: u32::from_le_bytes(body.get(21..25)?.try_into().ok()?),
         }),
-        MSG_PLI if data.len() >= 5 => {
-            let last_good_seq = u32::from_le_bytes(data[1..5].try_into().ok()?);
+        MSG_PLI => {
+            let last_good_seq = u32::from_le_bytes(body.get(..4)?.try_into().ok()?);
             Some(ClientMsg::Pli { last_good_seq })
         }
-        MSG_INPUT_PAD if data.len() >= 15 => Some(ClientMsg::InputPad {
-            buttons: u32::from_le_bytes(data[1..5].try_into().ok()?),
-            left_trigger: data[5],
-            right_trigger: data[6],
-            thumb_lx: i16::from_le_bytes(data[7..9].try_into().ok()?),
-            thumb_ly: i16::from_le_bytes(data[9..11].try_into().ok()?),
-            thumb_rx: i16::from_le_bytes(data[11..13].try_into().ok()?),
-            thumb_ry: i16::from_le_bytes(data[13..15].try_into().ok()?),
+        MSG_INPUT_PAD => Some(ClientMsg::InputPad {
+            buttons: u32::from_le_bytes(body.get(0..4)?.try_into().ok()?),
+            left_trigger: *body.get(4)?,
+            right_trigger: *body.get(5)?,
+            thumb_lx: i16::from_le_bytes(body.get(6..8)?.try_into().ok()?),
+            thumb_ly: i16::from_le_bytes(body.get(8..10)?.try_into().ok()?),
+            thumb_rx: i16::from_le_bytes(body.get(10..12)?.try_into().ok()?),
+            thumb_ry: i16::from_le_bytes(body.get(12..14)?.try_into().ok()?),
         }),
-        MSG_INPUT_MOUSE if data.len() >= 17 => Some(ClientMsg::InputMouse {
-            is_relative: (data[1] & 1) != 0,
-            x: i32::from_le_bytes(data[2..6].try_into().ok()?),
-            y: i32::from_le_bytes(data[6..10].try_into().ok()?),
-            dx: i16::from_le_bytes(data[10..12].try_into().ok()?),
-            dy: i16::from_le_bytes(data[12..14].try_into().ok()?),
-            wheel: i16::from_le_bytes(data[14..16].try_into().ok()?),
-            buttons: data[16],
+        MSG_INPUT_MOUSE => Some(ClientMsg::InputMouse {
+            is_relative: (*body.first()? & 1) != 0,
+            x: i32::from_le_bytes(body.get(1..5)?.try_into().ok()?),
+            y: i32::from_le_bytes(body.get(5..9)?.try_into().ok()?),
+            dx: i16::from_le_bytes(body.get(9..11)?.try_into().ok()?),
+            dy: i16::from_le_bytes(body.get(11..13)?.try_into().ok()?),
+            wheel: i16::from_le_bytes(body.get(13..15)?.try_into().ok()?),
+            buttons: *body.get(15)?,
         }),
-        MSG_INPUT_KEY if data.len() >= 4 => Some(ClientMsg::InputKey {
-            down: data[1] != 0,
-            vk: u16::from_le_bytes(data[2..4].try_into().ok()?),
+        MSG_INPUT_KEY => Some(ClientMsg::InputKey {
+            down: *body.first()? != 0,
+            vk: u16::from_le_bytes(body.get(1..3)?.try_into().ok()?),
         }),
         MSG_RESIZE => {
-            let resize: ClientResize = serde_json::from_slice(&data[1..]).ok()?;
+            let resize: ClientResize = serde_json::from_slice(body).ok()?;
             Some(ClientMsg::Resize(resize))
         }
         _ => None,

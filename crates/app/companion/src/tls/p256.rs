@@ -86,27 +86,21 @@ const ONE: U256 = U256([1, 0, 0, 0]);
 impl U256 {
     fn from_be_bytes(b: &[u8; 32]) -> Self {
         let mut limbs = [0u64; 4];
-        for (i, limb) in limbs.iter_mut().enumerate() {
-            let off = (3 - i) * 8;
-            *limb = u64::from_be_bytes([
-                b[off],
-                b[off + 1],
-                b[off + 2],
-                b[off + 3],
-                b[off + 4],
-                b[off + 5],
-                b[off + 6],
-                b[off + 7],
-            ]);
+        for (limb, chunk) in limbs.iter_mut().rev().zip(b.as_chunks::<8>().0.iter()) {
+            *limb = u64::from_be_bytes(*chunk);
         }
         Self(limbs)
     }
 
     fn to_be_bytes(self) -> [u8; 32] {
         let mut out = [0u8; 32];
-        for (i, &limb) in self.0.iter().enumerate() {
-            let off = (3 - i) * 8;
-            out[off..off + 8].copy_from_slice(&limb.to_be_bytes());
+        for (&limb, chunk) in self
+            .0
+            .iter()
+            .rev()
+            .zip(out.as_chunks_mut::<8>().0.iter_mut())
+        {
+            *chunk = limb.to_be_bytes();
         }
         out
     }
@@ -116,13 +110,15 @@ impl U256 {
     }
 
     fn bit(self, idx: usize) -> bool {
-        ((self.0[idx / 64] >> (idx % 64)) & 1) != 0
+        self.0
+            .get(idx / 64)
+            .is_some_and(|&limb| ((limb >> (idx % 64)) & 1) != 0)
     }
 
     fn cmp_ge(self, other: Self) -> bool {
-        for i in (0..4).rev() {
-            if self.0[i] != other.0[i] {
-                return self.0[i] > other.0[i];
+        for (&a, &b) in self.0.iter().rev().zip(other.0.iter().rev()) {
+            if a != b {
+                return a > b;
             }
         }
         true
@@ -131,9 +127,9 @@ impl U256 {
     fn add_raw(self, other: Self) -> (Self, bool) {
         let mut out = [0u64; 4];
         let mut carry = 0u128;
-        for i in 0..4 {
-            let sum = u128::from(self.0[i]) + u128::from(other.0[i]) + carry;
-            out[i] = sum as u64;
+        for ((dst, &a), &b) in out.iter_mut().zip(self.0.iter()).zip(other.0.iter()) {
+            let sum = u128::from(a) + u128::from(b) + carry;
+            *dst = sum as u64;
             carry = sum >> 64;
         }
         (Self(out), carry != 0)
@@ -142,14 +138,14 @@ impl U256 {
     fn sub_raw(self, other: Self) -> (Self, bool) {
         let mut out = [0u64; 4];
         let mut borrow = 0u128;
-        for i in 0..4 {
-            let a = u128::from(self.0[i]);
-            let b = u128::from(other.0[i]) + borrow;
+        for ((dst, &a_limb), &b_limb) in out.iter_mut().zip(self.0.iter()).zip(other.0.iter()) {
+            let a = u128::from(a_limb);
+            let b = u128::from(b_limb) + borrow;
             if a >= b {
-                out[i] = (a - b) as u64;
+                *dst = (a - b) as u64;
                 borrow = 0;
             } else {
-                out[i] = ((1u128 << 64) + a - b) as u64;
+                *dst = ((1u128 << 64) + a - b) as u64;
                 borrow = 1;
             }
         }
@@ -175,13 +171,16 @@ impl U256 {
         for (i, &a_limb) in self.0.iter().enumerate() {
             let mut carry = 0u128;
             let a = u128::from(a_limb);
-            for (j, &b_limb) in other.0.iter().enumerate() {
-                let idx = i + j;
-                let prod = a * u128::from(b_limb) + u128::from(out[idx]) + carry;
-                out[idx] = prod as u64;
-                carry = prod >> 64;
+            if let Some(out_slice) = out.get_mut(i..i + 4) {
+                for (dst, &b_limb) in out_slice.iter_mut().zip(other.0.iter()) {
+                    let prod = a * u128::from(b_limb) + u128::from(*dst) + carry;
+                    *dst = prod as u64;
+                    carry = prod >> 64;
+                }
             }
-            out[i + 4] = carry as u64;
+            if let Some(slot) = out.get_mut(i + 4) {
+                *slot = carry as u64;
+            }
         }
         out
     }
@@ -189,9 +188,9 @@ impl U256 {
     /// FIPS 186-4 section D.2.3 NIST P-256 Solinas reduction modulo `P`.
     fn reduce_p256(t: [u64; 8]) -> Self {
         let mut c = [0i64; 16];
-        for (i, &w) in t.iter().enumerate() {
-            c[i * 2] = (w & 0xFFFF_FFFF) as i64;
-            c[i * 2 + 1] = (w >> 32) as i64;
+        for (pair, &w) in c.as_chunks_mut::<2>().0.iter_mut().zip(t.iter()) {
+            pair[0] = (w & 0xFFFF_FFFF) as i64;
+            pair[1] = (w >> 32) as i64;
         }
 
         // Combined s1 + 2*s2 + 2*s3 + s4 + s5 - s6 - s7 - s8 - s9 in base 2^32.
@@ -209,9 +208,9 @@ impl U256 {
 
         let mut carry = 0i64;
         let mut out32 = [0u32; 8];
-        for i in 0..8 {
-            let v = acc[i] + carry;
-            out32[i] = (v & 0xFFFF_FFFF) as u32;
+        for (dst, &a) in out32.iter_mut().zip(acc.iter()) {
+            let v = a + carry;
+            *dst = (v & 0xFFFF_FFFF) as u32;
             carry = v >> 32;
         }
 
@@ -253,9 +252,11 @@ impl U256 {
             let prod = hi.mul_wide(NEG_N);
             let mut next = [0u64; 8];
             let mut carry = 0u128;
-            for (i, out_limb) in next.iter_mut().enumerate() {
-                let lo_limb = if i < 4 { u128::from(t[i]) } else { 0u128 };
-                let sum = lo_limb + u128::from(prod[i]) + carry;
+            for (i, ((out_limb, &t_limb), &p_limb)) in
+                next.iter_mut().zip(t.iter()).zip(prod.iter()).enumerate()
+            {
+                let lo_limb = if i < 4 { u128::from(t_limb) } else { 0u128 };
+                let sum = lo_limb + u128::from(p_limb) + carry;
                 *out_limb = sum as u64;
                 carry = sum >> 64;
             }
@@ -544,8 +545,8 @@ fn hmac_sha256_parts(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
 
 fn der_unsigned_int(be: &[u8; 32]) -> Vec<u8> {
     let first_nz = be.iter().position(|&b| b != 0).unwrap_or(31);
-    let slice = &be[first_nz..];
-    let need_pad = (slice[0] & 0x80) != 0;
+    let slice = be.get(first_nz..).unwrap_or(be.as_slice());
+    let need_pad = slice.first().is_some_and(|&b| (b & 0x80) != 0);
     let mut out = Vec::with_capacity(2 + slice.len() + usize::from(need_pad));
     out.push(0x02);
     out.push((slice.len() + usize::from(need_pad)) as u8);

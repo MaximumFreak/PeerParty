@@ -65,11 +65,11 @@ fn starts_with_any(s: &[u8], prefixes: &[&[u8]]) -> bool {
 
 fn matches_bounded_word(s: &[u8], word: &[u8]) -> bool {
     let mut offset = 0;
-    while let Some(pos) = find_bytes(&s[offset..], word) {
+    while let Some(pos) = s.get(offset..).and_then(|tail| find_bytes(tail, word)) {
         let start = offset + pos;
         let end = start + word.len();
-        let before_ok = start == 0 || is_sep(s[start - 1]);
-        let after_ok = end == s.len() || is_sep(s[end]);
+        let before_ok = start == 0 || s.get(start - 1).is_some_and(|&b| is_sep(b));
+        let after_ok = end == s.len() || s.get(end).is_some_and(|&b| is_sep(b));
         if before_ok && after_ok {
             return true;
         }
@@ -89,12 +89,14 @@ fn matches_crash(s: &[u8]) -> bool {
         b"rpt",
     ];
     let mut offset = 0;
-    while let Some(pos) = find_bytes(&s[offset..], b"crash") {
-        let mut rest = &s[offset + pos + b"crash".len()..];
-        if let Some(&first) = rest.first()
+    while let Some(pos) = s.get(offset..).and_then(|tail| find_bytes(tail, b"crash")) {
+        let Some(mut rest) = s.get(offset + pos + b"crash".len()..) else {
+            break;
+        };
+        if let Some((&first, tail)) = rest.split_first()
             && is_sep(first)
         {
-            rest = &rest[1..];
+            rest = tail;
         }
         if starts_with_any(rest, TAILS) {
             return true;
@@ -107,12 +109,17 @@ fn matches_crash(s: &[u8]) -> bool {
 fn matches_language(s: &[u8]) -> bool {
     const TAILS: &[&[u8]] = &[b"changer", b"selector", b"select", b"setup"];
     let mut offset = 0;
-    while let Some(pos) = find_bytes(&s[offset..], b"language") {
-        let mut rest = &s[offset + pos + b"language".len()..];
-        if let Some(&first) = rest.first()
+    while let Some(pos) = s
+        .get(offset..)
+        .and_then(|tail| find_bytes(tail, b"language"))
+    {
+        let Some(mut rest) = s.get(offset + pos + b"language".len()..) else {
+            break;
+        };
+        if let Some((&first, tail)) = rest.split_first()
             && is_lang_sep(first)
         {
-            rest = &rest[1..];
+            rest = tail;
         }
         if starts_with_any(rest, TAILS) {
             return true;
@@ -125,10 +132,15 @@ fn matches_language(s: &[u8]) -> bool {
 /// Programs that are never the game (whole `.exe` name, ASCII case ignored).
 fn is_main_not(name: &str) -> bool {
     let raw = name.as_bytes();
-    if raw.len() < 4 || !raw[raw.len() - 4..].eq_ignore_ascii_case(b".exe") {
+    let Some(split) = raw.len().checked_sub(4) else {
+        return false;
+    };
+    let (Some(stem), Some(ext)) = (raw.get(..split), raw.get(split..)) else {
+        return false;
+    };
+    if !ext.eq_ignore_ascii_case(b".exe") {
         return false;
     }
-    let stem = &raw[..raw.len() - 4];
     if stem.contains(&b'\n') {
         return false;
     }
@@ -230,7 +242,7 @@ fn is_main_not(name: &str) -> bool {
     let base = s.strip_suffix(b"64").unwrap_or(s);
     for word in [b"updater".as_slice(), b"patcher"] {
         if let Some(prefix) = base.strip_suffix(word)
-            && (prefix.is_empty() || is_sep(prefix[prefix.len() - 1]))
+            && prefix.last().is_none_or(|&b| is_sep(b))
         {
             return true;
         }
@@ -423,7 +435,7 @@ fn find_renderer_tag(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
         }
         let i = from + offset;
         if let Some(tag_end) = match_renderer_tag_at(bytes, i, true, true) {
-            let start = if i > from && is_lang_sep(bytes[i - 1]) {
+            let start = if i > from && bytes.get(i - 1).is_some_and(|&prev| is_lang_sep(prev)) {
                 i - 1
             } else {
                 i
@@ -448,11 +460,14 @@ fn without_tags(name: &str) -> String {
     };
     let mut out = String::with_capacity(name.len());
     loop {
-        out.push_str(&name[from..start]);
+        if let Some(part) = name.get(from..start) {
+            out.push_str(part);
+        }
         // The match ends with the separator after the tag, or at the end of the name
         // (a tag never ends in a separator character).
-        let last = bytes[end - 1];
-        if is_lang_sep(last) {
+        if let Some(&last) = end.checked_sub(1).and_then(|idx| bytes.get(idx))
+            && is_lang_sep(last)
+        {
             out.push(last as char);
         }
         from = end;
@@ -464,7 +479,9 @@ fn without_tags(name: &str) -> String {
             None => break,
         }
     }
-    out.push_str(&name[from..]);
+    if let Some(tail) = name.get(from..) {
+        out.push_str(tail);
+    }
     out
 }
 
@@ -594,14 +611,12 @@ fn build(exe: &Path, len: u64) -> Option<Build> {
         .read_to_end(&mut head)
         .ok()?;
     let rd16 = |o: usize| {
-        o.checked_add(2)
-            .and_then(|end| head.get(o..end))
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        let s: [u8; 2] = head.get(o..o.checked_add(2)?)?.try_into().ok()?;
+        Some(u16::from_le_bytes(s))
     };
     let rd32 = |o: usize| {
-        o.checked_add(4)
-            .and_then(|end| head.get(o..end))
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        let s: [u8; 4] = head.get(o..o.checked_add(4)?)?.try_into().ok()?;
+        Some(u32::from_le_bytes(s))
     };
     let nt = usize::try_from(rd32(0x3c)?).ok()?;
     if rd16(0)? != 0x5a4d || rd32(nt)? != 0x4550 {
