@@ -53,6 +53,7 @@ mod instance;
 mod overlay_render;
 pub mod perf;
 pub mod pipe;
+mod pipe_platform;
 mod platform;
 mod prefs_sync;
 mod render;

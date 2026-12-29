@@ -452,6 +452,7 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                     members = [
                       "crates/core/base",
                       "crates/app/input",
+                      "crates/hooks/hook_input",
                       "crates/hooks/hook_demo",
                       "crates/app/app",
                     ]
@@ -462,6 +463,7 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             manifests = {
                 "crates/core/base": '[package]\nname = "peerparty_base"\n[dependencies]\npeerparty = { path = "../../app/app" }\n',
                 "crates/app/input": '[package]\nname = "peerparty_input"\n[dependencies]\npeerparty_hook_demo = { path = "../../hooks/hook_demo" }\n',
+                "crates/hooks/hook_input": '[package]\nname = "peerparty_hook_input"\n[dependencies]\npeerparty_hook_demo = { path = "../hook_demo" }\n',
                 "crates/hooks/hook_demo": '[package]\nname = "peerparty_hook_demo"\n[dependencies]\n',
                 "crates/app/app": '[package]\nname = "peerparty"\n[dependencies]\n',
             }
@@ -472,12 +474,16 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 (mdir / "src/lib.rs").write_text("// ok\n", encoding="utf-8")
             g_bad = wg.load_workspace(root)
             errs = wg.check_tier_direction(g_bad)
-            self.assertEqual(len(errs), 2, errs)
+            self.assertEqual(len(errs), 3, errs)
             self.assertTrue(
                 any("crates/core/base" in e and "crates/app/app" in e for e in errs), errs
             )
             self.assertTrue(
                 any("crates/app/input" in e and "crates/hooks/hook_demo" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("crates/hooks/hook_input" in e and "crates/hooks/hook_demo" in e for e in errs),
+                errs,
             )
 
 

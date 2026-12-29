@@ -10,6 +10,7 @@ from .graph import WorkspaceGraph
 ARCHITECTURE_MAP_REL = "docs/architecture-map.md"
 TIER0_MEMBERS = ("base", "protocol", "vk_proto")
 TIER1_MEMBERS = ("core", "rt", "hook_rt", "vk_layer")
+TIER2B_MEMBERS = ("hook_input", "hook_video", "hook_window", "hook_voice", "hook_saves")
 TIER3_MEMBERS = ("host", "hook", "app")
 
 
@@ -34,19 +35,21 @@ def detect_unsafe_policy(root: pathlib.Path, member: str) -> str:
 
 def _classify_tiers(
     graph: WorkspaceGraph,
-) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+) -> tuple[list[str], list[str], list[str], list[str], list[str], list[str]]:
     t0 = [m for name in TIER0_MEMBERS if (m := graph.find_member(name))]
     t1 = [m for name in TIER1_MEMBERS if (m := graph.find_member(name))]
     t3 = [m for name in TIER3_MEMBERS if (m := graph.find_member(name))]
     t2a = [m for m in graph.app_members if m not in t1 and m not in t3]
-    t2b = [m for m in graph.hook_members if m not in t1 and m not in t3]
-    return t0, t1, t2a, t2b, t3
+    t2b = [m for name in TIER2B_MEMBERS if (m := graph.find_member(name))]
+    t2b_set = set(t2b)
+    t2c = [m for m in graph.hook_members if m not in t1 and m not in t3 and m not in t2b_set]
+    return t0, t1, t2a, t2b, t2c, t3
 
 
 def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
-    """Verify no workspace crate depends on a crate in a strictly higher tier (0 -> 1 -> 2a/2b -> 3)
-    or across sibling tiers (2a <-> 2b)."""
-    t0, t1, t2a, t2b, t3 = _classify_tiers(graph)
+    """Verify no workspace crate depends on a crate in a strictly higher tier
+    (0 -> 1 -> 2a/2b -> 2c -> 3) or across app/hook sibling tracks (2a <-> 2b/2c)."""
+    t0, t1, t2a, t2b, t2c, t3 = _classify_tiers(graph)
 
     tier_rank: dict[str, int] = {}
     tier_label: dict[str, str] = {}
@@ -55,7 +58,8 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
         (1, "1", t1),
         (2, "2a", t2a),
         (2, "2b", t2b),
-        (3, "3", t3),
+        (3, "2c", t2c),
+        (4, "3", t3),
     ):
         for m in members:
             tier_rank[m] = rank
@@ -73,7 +77,12 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
                 errors.append(
                     f"{m} (tier {tier_label[m]}) depends on higher-tier {dep} (tier {tier_label[dep]})"
                 )
-            elif (tier_label[m], tier_label[dep]) in (("2a", "2b"), ("2b", "2a")):
+            elif (tier_label[m], tier_label[dep]) in (
+                ("2a", "2b"),
+                ("2b", "2a"),
+                ("2a", "2c"),
+                ("2c", "2a"),
+            ):
                 errors.append(
                     f"{m} (tier {tier_label[m]}) depends on sibling tier {dep} (tier {tier_label[dep]})"
                 )
@@ -81,8 +90,8 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
 
 
 def render_architecture_map(graph: WorkspaceGraph) -> str:
-    """Render the deterministic 4-tier workspace architecture & dependency map."""
-    t0, t1, t2a, t2b, t3 = _classify_tiers(graph)
+    """Render the deterministic tiered workspace architecture & dependency map."""
+    t0, t1, t2a, t2b, t2c, t3 = _classify_tiers(graph)
 
     tiers = [
         ("Tier 0 — Foundations", "Zero-layer wire types, primitives, and shared constants.", t0),
@@ -97,9 +106,14 @@ def render_architecture_map(graph: WorkspaceGraph) -> str:
             t2a,
         ),
         (
-            "Tier 2b — Extracted Hook Layers",
-            "SDK, service, video, input, voice, window, and save hook crates.",
+            "Tier 2b — Hook Primitives",
+            "Shared input, video, window, voice, and save hook crates used by SDK stand-ins.",
             t2b,
+        ),
+        (
+            "Tier 2c — SDK Stand-Ins",
+            "Service and platform SDK hook crates (may depend on Tier 2b primitives).",
+            t2c,
         ),
         ("Tier 3 — Composition Roots", "Top-level session host, injected DLL, and binary.", t3),
     ]

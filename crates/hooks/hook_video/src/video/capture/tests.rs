@@ -11,7 +11,7 @@ use windows_sys::Win32::Foundation::HANDLE;
 
 use super::super::d3d12::d3d12_com::{
     D3d11Device1Ext, D3d11Device5Ext, D3d12CommandQueueExt, D3d12DescriptorHeapExt, D3d12DeviceExt,
-    D3d12GraphicsCommandListExt, HeapProperties, ID3D11Device1, ID3D12Device,
+    D3d12GraphicsCommandListExt, HeapProperties, ID3D11Device1, ID3D12Device, ResourceDesc,
 };
 use super::cloak::{CLOAK, should_cloak_pane};
 use super::d3d12::{STATE_COMMON, barrier};

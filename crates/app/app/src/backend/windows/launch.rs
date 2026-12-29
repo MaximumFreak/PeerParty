@@ -48,7 +48,6 @@ use session::remaining_wait_ms;
 pub use session::run_time;
 use session::{
     SESSION_EXIT_WAIT_TIMEOUT, SessionCopy, is_unified_launch_canceled, run_packaged, session_exit,
-    should_hide_xlive,
 };
 
 #[cfg(test)]

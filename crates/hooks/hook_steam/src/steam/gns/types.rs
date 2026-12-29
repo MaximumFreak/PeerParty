@@ -1,7 +1,11 @@
 //! Steamworks GNS ABI structs (`Identity`, `IpAddr`, `ConnInfo`, `Message`, `ConfigValue`)
 //! and identity/IP conversion helpers.
 
-use super::{IDENTITY_STEAMID, PeerId, peer_of};
+use peerparty_core::PeerId;
+
+use crate::steam::lan::peer_of;
+
+pub(in crate::steam) const IDENTITY_STEAMID: i32 = 16;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]

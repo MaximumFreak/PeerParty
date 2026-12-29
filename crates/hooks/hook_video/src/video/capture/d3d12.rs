@@ -8,26 +8,11 @@ use super::super::d3d12::d3d12_com::{
     Barrier, D3d12CommandAllocatorExt, D3d12CommandQueueExt, D3d12DeviceExt, D3d12FenceExt,
     D3d12GraphicsCommandListExt, D3d12ResourceExt, DxgiSwapChain3Ext, HeapProperties,
     ID3D12CommandAllocator, ID3D12CommandQueue, ID3D12Device, ID3D12Fence,
-    ID3D12GraphicsCommandList, ID3D12Resource, IDXGISwapChain3,
+    ID3D12GraphicsCommandList, ID3D12Resource, IDXGISwapChain3, ResourceDesc,
 };
 use super::ring::{pick_ready, publish, report_replacing, retire};
 use super::state::{GENERIC_ALL, Kind, epoch, is_fence_device_removed, next_generation, typeless};
 use crate::log;
-
-#[repr(C)]
-pub(in crate::video) struct ResourceDesc {
-    pub dimension: u32,
-    pub alignment: u64,
-    pub width: u64,
-    pub height: u32,
-    pub depth: u16,
-    pub mips: u16,
-    pub format: u32,
-    pub sample_count: u32,
-    pub sample_quality: u32,
-    pub layout: u32,
-    pub flags: u32,
-}
 
 pub(super) const STATE_COMMON: u32 = 0;
 const STATE_COPY_DEST: u32 = 0x400;

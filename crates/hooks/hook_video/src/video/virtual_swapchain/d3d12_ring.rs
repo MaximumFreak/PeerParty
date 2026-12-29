@@ -7,8 +7,9 @@ use super::types::{
     DXGI_USAGE_UNORDERED_ACCESS, GENERIC_ALL, STATE_COMMON, fence_completed, wait_fence_idle,
 };
 use crate::log;
-use crate::video::capture::{self, Kind as CaptureKind, ResourceDesc};
+use crate::video::capture::{self, Kind as CaptureKind};
 use crate::video::com::ID3D12Device;
+use crate::video::d3d12::d3d12_com::ResourceDesc;
 
 #[repr(C)]
 pub(super) struct HeapProperties {

@@ -1,10 +1,17 @@
 //! Connection establishment, local listen matching, loopback pairing, and IP listener discovery.
 
-use super::{
-    CB_STATUS, CONNECTING, CreateOpts, END_NO_CONNECTION, Instant, IpAddr, KEY_GS_IP_PORTS,
-    KEY_IP_PORTS, Lan, Listen, PROBLEM, PeerId, STATE, State, Wait, ip_addr, lan, local_id, log,
-    my_steam_id, new_conn, new_handle, peer_of, set_state,
+use std::time::Instant;
+
+use peerparty_core::{Lan, PeerId};
+
+use crate::log;
+use crate::steam::lan::{my_steam_id, peer_of};
+
+use super::state::{
+    CB_STATUS, CONNECTING, CreateOpts, END_NO_CONNECTION, KEY_GS_IP_PORTS, KEY_IP_PORTS, Listen,
+    PROBLEM, STATE, State, Wait, lan, local_id, new_conn, new_handle, set_state,
 };
+use super::types::{IpAddr, ip_addr};
 
 /// Finds a local listen socket for `kind` ("p2p" or "ip") and `port`, preferring an exact
 /// port match over a port-0 wildcard (when `allow_wildcard` is true) and preferring

@@ -7,7 +7,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use peerparty_host as host;
-use peerparty_protocol::env as penv;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, TerminateProcess, WaitForSingleObject,
@@ -202,31 +201,4 @@ pub unsafe fn run_time(process: HANDLE) -> Option<std::time::Duration> {
     let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
     let ticks = t(exited).checked_sub(t(created))?;
     Some(std::time::Duration::from_nanos(ticks * 100))
-}
-
-pub(super) fn should_hide_xlive(exe: &Path, cwd: &Path, env: &ChildEnv) -> bool {
-    let network = env
-        .get(penv::NETWORK)
-        .map(|v| v.to_string_lossy().into_owned());
-    let skip = env
-        .get(penv::SKIP)
-        .map(|v| v.to_string_lossy().into_owned());
-    if !crate::backend::windows::should_hide_xlive_env(
-        env.is_set(penv::ACTIVE),
-        network.as_deref(),
-        skip.as_deref(),
-    ) {
-        return false;
-    }
-    let sys_root = env
-        .get("SystemRoot")
-        .unwrap_or_else(|| OsString::from(r"C:\Windows"));
-    let path = env.get("PATH");
-    !crate::backend::windows::xlive_on_disk_at(
-        exe,
-        Some(cwd),
-        Path::new(&sys_root),
-        true,
-        path.as_deref(),
-    )
 }

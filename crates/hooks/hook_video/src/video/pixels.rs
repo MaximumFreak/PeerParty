@@ -22,7 +22,8 @@ use peerparty_protocol::frame_ring::{bytes_per_pixel, pixels_size, slot_bytes};
 use peerparty_protocol::ipc::SurfaceMsg;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 
-use super::capture::{self, D3d11Ring, Kind, private_device, typeless};
+use super::capture::d3d11_ring::{D3d11Ring, private_device};
+use super::capture::{self, Kind, typeless};
 use crate::log;
 
 /// One generation's pixel file, mapped for writing. The file goes when its last handle
