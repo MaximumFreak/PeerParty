@@ -72,7 +72,11 @@ pub fn detect_env(wine_ver: Option<&str>, get_env: impl Fn(&str) -> Option<Strin
     let one = |k: &str| get_env(k).is_some_and(|v| v.trim() == "1");
     let proton = set("STEAM_COMPAT_DATA_PATH")
         || set("STEAM_COMPAT_CLIENT_INSTALL_PATH")
-        || get_env("WINEPREFIX").is_some_and(|p| p.to_ascii_lowercase().contains("compatdata"))
+        || get_env("WINEPREFIX").is_some_and(|p| {
+            p.as_bytes()
+                .windows(10)
+                .any(|w| w.eq_ignore_ascii_case(b"compatdata"))
+        })
         || set("SteamGameId");
     let gamescope = set("GAMESCOPE_WAYLAND_DISPLAY")
         || get_env("XDG_CURRENT_DESKTOP")
