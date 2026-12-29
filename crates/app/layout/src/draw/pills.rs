@@ -153,7 +153,8 @@ impl LayoutStudio {
                             });
                         });
                     let pr_card = out.response.rect;
-                    let mut bg = vec![
+                    let mut bg = Vec::with_capacity(if is_sel { 2 } else { 1 });
+                    bg.push(
                         egui::Shadow {
                             offset: [0, 5],
                             blur: 16,
@@ -162,7 +163,7 @@ impl LayoutStudio {
                         }
                         .as_shape(pr_card, 9.0)
                         .into(),
-                    ];
+                    );
                     if is_sel {
                         bg.push(fx::glow_shape(
                             pr_card,
