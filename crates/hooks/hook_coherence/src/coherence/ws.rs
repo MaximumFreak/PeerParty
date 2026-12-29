@@ -65,7 +65,7 @@ fn next_resume_id() -> String {
 
 /// Formats a coherence Cloud WebSocket text frame (`<ResponseMeta>\n<body>`).
 pub fn format_ws_frame(id: i64, request_id: &str, code: u16, body: &str) -> String {
-    let meta = Json::obj(vec![
+    let mut meta = Json::obj(vec![
         ("id", Json::int(id)),
         ("requestId", Json::str(request_id)),
         ("code", Json::int(i64::from(code))),
@@ -73,7 +73,10 @@ pub fn format_ws_frame(id: i64, request_id: &str, code: u16, body: &str) -> Stri
         ("resume_id", Json::str(next_resume_id())),
     ])
     .to_string();
-    format!("{meta}\n{body}")
+    meta.reserve(1 + body.len());
+    meta.push('\n');
+    meta.push_str(body);
+    meta
 }
 
 /// Broadcasts a server push notification (`id: 0`, `requestId: topic`) to all connected

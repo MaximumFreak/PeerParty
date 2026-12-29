@@ -222,16 +222,16 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
     let mut st = lock_loaded(&player_id);
 
     if path == "/cloudstorage/delete" && method == "POST" {
-        let prev_objects = st.objects.clone();
         let prev_rev = st.rev;
-        let mut changed = false;
+        let mut removed: Vec<(String, StoredObject)> = Vec::new();
         for id in req.get("object_ids").as_arr().iter().take(MAX_OBJECTS) {
             if let Some(key) = id.as_str()
-                && st.objects.remove(key).is_some()
+                && let Some(old) = st.objects.remove(key)
             {
-                changed = true;
+                removed.push((key.to_string(), old));
             }
         }
+        let changed = !removed.is_empty();
         let pending = changed.then(|| {
             st.rev = st.rev.saturating_add(1);
             (st.rev, snapshot_json(&st))
@@ -243,7 +243,9 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
             let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
             if st.rev == my_rev && st.loaded_for.as_deref() == Some(player_id.as_str()) {
                 st.rev = prev_rev;
-                st.objects = prev_objects;
+                for (k, v) in removed {
+                    st.objects.insert(k, v);
+                }
             }
             return (
                 500,

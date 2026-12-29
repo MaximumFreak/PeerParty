@@ -197,7 +197,9 @@ vtable_group! {
         }
         "SetLobbyData" fn set_lobby_data(_this: usize, lobby: u64, key: *const c_char, value: *const c_char) -> bool {
             let (k, v) = (s(key), s(value));
-            crate::steam::lan::dump("set-lobby-data", None, format!("{k}={v}").as_bytes());
+            if crate::steam::lan::dump_max() > 0 {
+                crate::steam::lan::dump("set-lobby-data", None, format!("{k}={v}").as_bytes());
+            }
             crate::log::throttled_key(("steam-lan set lobby data", &k), 3, |n| {
                 log!("steam-lan SetLobbyData {k}={} n={n}", v.chars().take(120).collect::<String>());
             });
