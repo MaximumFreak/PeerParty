@@ -162,17 +162,21 @@ fn apply_member_meta_ops(
     for op in ops {
         match op {
             MetaOp::Set(k, v) => {
-                prev_keys
-                    .entry(k.clone())
-                    .or_insert_with(|| entry.get(&k).cloned());
-                entry.insert(k.clone(), v.clone());
+                if !prev_keys.contains_key(&k) {
+                    prev_keys.insert(k.clone(), entry.get(&k).cloned());
+                }
+                if let Some(slot) = entry.get_mut(&k) {
+                    slot.clone_from(&v);
+                } else {
+                    entry.insert(k.clone(), v.clone());
+                }
                 net_ops.insert(k, Some(v));
             }
             MetaOp::Delete(k) => {
-                prev_keys
-                    .entry(k.clone())
-                    .or_insert_with(|| entry.get(&k).cloned());
-                entry.remove(&k);
+                let removed = entry.remove(&k);
+                if !prev_keys.contains_key(&k) {
+                    prev_keys.insert(k.clone(), removed);
+                }
                 net_ops.insert(k, None);
             }
         }

@@ -191,6 +191,9 @@ impl<'a> BitReader<'a> {
         self.bits(1).map(|v| v != 0)
     }
     pub fn bytes(&mut self, n: usize) -> Option<Vec<u8>> {
+        if self.left() < n.saturating_mul(8) {
+            return None;
+        }
         (0..n).map(|_| self.u8()).collect()
     }
     pub fn array(&mut self) -> Option<Option<Vec<u8>>> {
@@ -205,8 +208,12 @@ impl<'a> BitReader<'a> {
             return Some(None);
         }
         let n = self.u16()? as usize;
-        self.bytes(n)
-            .map(|b| Some(String::from_utf8_lossy(&b).into_owned()))
+        self.bytes(n).map(|b| {
+            Some(
+                String::from_utf8(b)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+            )
+        })
     }
 }
 
