@@ -56,14 +56,16 @@ impl State {
             .map(|(id, _)| id.clone())
             .collect();
         for id in due {
-            if let Some(lobby) = self
+            if let Some((lobby, secret)) = self
                 .lobbies
                 .get(&id)
                 .filter(|h| h.role == Role::Hosting)
-                .map(|h| h.lobby.clone())
+                .map(|h| (h.lobby.clone(), h.secret))
             {
-                self.broadcast(&lobby);
-                self.stranger_casts.insert(id, (now, false));
+                Self::broadcast_peers(&mut self.peers, &lobby, secret);
+                if let Some(entry) = self.stranger_casts.get_mut(&id) {
+                    *entry = (now, false);
+                }
             }
         }
         let lobbies = &self.lobbies;
