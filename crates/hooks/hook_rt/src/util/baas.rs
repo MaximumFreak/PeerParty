@@ -171,8 +171,24 @@ fn dir_has_sdk(dir: &Path, sdk: DetectedSdk) -> bool {
     false
 }
 
+/// Returns whether `haystack` contains `needle` using ASCII case-insensitive matching
+/// without allocating.
+pub fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+const MAX_SDK_SUBDIRS: usize = 64;
+
 /// Scans `root`, Unity `*_Data/{Managed,Plugins}`, and Godot `data_*` subfolders
-/// (up to 64 direct children) for modules matching `sdk`.
+/// for modules matching `sdk`.
+///
+/// Only matching candidate subdirectories count toward the subdir scan cap so large
+/// flat directories with many sibling files cannot hide the SDK folder.
 pub fn dir_tree_has_sdk(root: &Path, sdk: DetectedSdk) -> bool {
     if dir_has_sdk(root, sdk) {
         return true;
@@ -180,15 +196,27 @@ pub fn dir_tree_has_sdk(root: &Path, sdk: DetectedSdk) -> bool {
     let Ok(entries) = std::fs::read_dir(root) else {
         return false;
     };
-    for entry in entries.flatten().take(64) {
+    let mut subdirs_checked = 0usize;
+    for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let is_unity = name.ends_with("_data");
+        let is_godot = name.starts_with("data_");
+        if !is_unity && !is_godot {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
         let path = entry.path();
-        if name.ends_with("_data") {
-            if dir_has_sdk(&path.join("Managed"), sdk) || dir_has_sdk(&path.join("Plugins"), sdk) {
-                return true;
-            }
-        } else if name.starts_with("data_") && dir_has_sdk(&path, sdk) {
+        if (is_unity
+            && (dir_has_sdk(&path.join("Managed"), sdk) || dir_has_sdk(&path.join("Plugins"), sdk)))
+            || (is_godot && dir_has_sdk(&path, sdk))
+        {
             return true;
+        }
+        subdirs_checked += 1;
+        if subdirs_checked >= MAX_SDK_SUBDIRS {
+            break;
         }
     }
     false
@@ -828,5 +856,29 @@ mod tests {
         assert_eq!(map.get("a"), Some(&20));
         assert_eq!(map.get("c"), Some(&3));
         assert_eq!(order.iter().copied().collect::<Vec<_>>(), vec!["a", "c"]);
+    }
+
+    #[test]
+    fn contains_ascii_ci_handles_empty_mixed_case_and_utf8() {
+        assert!(contains_ascii_ci("", ""));
+        assert!(contains_ascii_ci("hello", ""));
+        assert!(!contains_ascii_ci("ab", "abc"));
+        assert!(contains_ascii_ci("MyGame_Data", "game_data"));
+        assert!(contains_ascii_ci("caf\u{00e9}_SDK", "sdk"));
+        assert!(!contains_ascii_ci("caf\u{00e9}", "CAF\u{00c9}"));
+    }
+
+    #[test]
+    fn dir_tree_has_sdk_finds_sdk_past_64_sibling_files() {
+        let base = std::env::temp_dir().join(format!("peerparty-baas-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let managed = base.join("Game_Data").join("Managed");
+        std::fs::create_dir_all(&managed).unwrap();
+        for i in 0..100 {
+            std::fs::write(base.join(format!("sibling_{i:03}.txt")), b"").unwrap();
+        }
+        std::fs::write(managed.join("Nakama.dll"), b"").unwrap();
+        assert!(dir_tree_has_sdk(&base, DetectedSdk::Nakama));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

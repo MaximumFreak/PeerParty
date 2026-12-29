@@ -55,7 +55,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    for attempt in 0..5 {
+    let mut attempt = 0u64;
+    loop {
         match std::fs::rename(&tmp, path) {
             Ok(()) => return Ok(()),
             Err(e) => {
@@ -65,14 +66,44 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
                     let _ = std::fs::remove_file(&tmp);
                     return Err(e);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(2 * (attempt as u64 + 1)));
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(2 * attempt));
             }
         }
     }
-    let _ = std::fs::remove_file(&tmp);
-    Err(std::io::Error::other(
-        "atomic rename retry loop exited unexpectedly",
-    ))
+}
+
+/// Persists `payload` to `path` only if `rev` is strictly greater than the last persisted
+/// revision stored in `lock` (monotonic-`rev` guard).
+///
+/// Enforces `max_bytes` before writing atomically via [`write_atomic`]. Returns `Ok(true)`
+/// if the new revision was written, or `Ok(false)` if an equal or newer revision has
+/// already been persisted.
+pub fn write_json_rev_atomic(
+    path: &Path,
+    lock: &peerparty_core::sync::traced::Mutex<u64>,
+    lock_name: &'static str,
+    rev: u64,
+    payload: &[u8],
+    max_bytes: u64,
+) -> std::io::Result<bool> {
+    let mut last_rev = crate::sys::lock_order::lock_ordered(
+        lock,
+        crate::sys::lock_order::LockLevel::SdkState,
+        lock_name,
+    );
+    if rev <= *last_rev {
+        return Ok(false);
+    }
+    if payload.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "snapshot exceeds maximum allowed size",
+        ));
+    }
+    write_atomic(path, payload)?;
+    *last_rev = rev;
+    Ok(true)
 }
 
 /// `%LOCALAPPDATA%\peerparty`, PeerParty's folder for the player's data, or the folder
@@ -252,6 +283,47 @@ mod tests {
         assert_eq!(read_bounded(&bad_utf8, 8).unwrap(), vec![0xff, 0xfe]);
         let err = read_to_string_bounded(&bad_utf8, 8).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_json_rev_atomic_enforces_monotonic_rev_and_max_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "pp_write_rev_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("store.json");
+        let rev_lock = peerparty_core::sync::traced::Mutex::new("test.store.rev", 0u64);
+
+        assert!(!write_json_rev_atomic(&path, &rev_lock, "test.store.rev", 0, b"{}", 64).unwrap());
+        assert!(
+            write_json_rev_atomic(&path, &rev_lock, "test.store.rev", 1, b"{\"v\":1}", 64).unwrap()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"v\":1}");
+
+        // Equal or older revision is skipped without overwriting.
+        assert!(
+            !write_json_rev_atomic(&path, &rev_lock, "test.store.rev", 1, b"{\"v\":9}", 64)
+                .unwrap()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"v\":1}");
+
+        // Oversized payload errors without advancing revision or overwriting.
+        let err = write_json_rev_atomic(&path, &rev_lock, "test.store.rev", 2, b"123456789", 4)
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"v\":1}");
+
+        // Subsequent valid write at rev 2 succeeds.
+        assert!(
+            write_json_rev_atomic(&path, &rev_lock, "test.store.rev", 2, b"{\"v\":2}", 64).unwrap()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"v\":2}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
