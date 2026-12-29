@@ -635,9 +635,9 @@ fn join_root(root: &str, rel: &str) -> String {
             format!("{base}/{tail}")
         }
     } else {
-        let base = normalize(root);
+        let base = normalize_cow(root);
         if rel.is_empty() {
-            base
+            base.into_owned()
         } else {
             let tail = rel.replace('/', "\\");
             format!(
@@ -656,12 +656,12 @@ pub fn real_path(roots: &Roots, zone: Zone, rel: &str) -> Option<String> {
         return None;
     }
     let root = match zone {
-        Zone::LocalLow => roots.local_low.clone(),
-        Zone::Local => roots.local.clone(),
-        Zone::Roaming => roots.roaming.clone(),
-        Zone::Documents => roots.documents.clone(),
-        Zone::SavedGames => roots.saved_games.clone(),
-        Zone::GameDir => roots.game_dir.clone(),
+        Zone::LocalLow => roots.local_low.as_deref(),
+        Zone::Local => roots.local.as_deref(),
+        Zone::Roaming => roots.roaming.as_deref(),
+        Zone::Documents => roots.documents.as_deref(),
+        Zone::SavedGames => roots.saved_games.as_deref(),
+        Zone::GameDir => roots.game_dir.as_deref(),
         Zone::Other => {
             let (i, rest) = rel.split_once(['\\', '/']).unwrap_or((rel, ""));
             let base = roots.extra.get(i.parse::<usize>().ok()?)?;
@@ -669,7 +669,7 @@ pub fn real_path(roots: &Roots, zone: Zone, rel: &str) -> Option<String> {
         }
         Zone::SteamUserdata => None,
     }?;
-    Some(join_root(&root, rel))
+    Some(join_root(root, rel))
 }
 
 /// A later player's path for `rel` in `zone`.

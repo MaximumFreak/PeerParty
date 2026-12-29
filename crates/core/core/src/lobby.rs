@@ -35,6 +35,15 @@ impl Value {
             Value::Str(s) => s.clone(),
         }
     }
+
+    fn text_cow(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Value::Bool(b) => std::borrow::Cow::Owned(b.to_string()),
+            Value::Int(i) => std::borrow::Cow::Owned(i.to_string()),
+            Value::Double(d) => std::borrow::Cow::Owned(d.to_string()),
+            Value::Str(s) => std::borrow::Cow::Borrowed(s.as_str()),
+        }
+    }
 }
 
 /// A key-value attribute attached to a lobby or member.
@@ -207,7 +216,9 @@ pub fn lobby_key(secret: &[u8; 32]) -> [u8; 32] {
 }
 
 fn transcript(key: &[u8; 32], id: &str, owner: PeerId, term: u64) -> Vec<u8> {
-    let mut t = b"peerparty lobby owner\0".to_vec();
+    const PREFIX: &[u8] = b"peerparty lobby owner\0";
+    let mut t = Vec::with_capacity(PREFIX.len() + key.len() + 4 + id.len() + owner.0.len() + 8);
+    t.extend_from_slice(PREFIX);
     t.extend_from_slice(key);
     t.extend_from_slice(&(id.len() as u32).to_le_bytes());
     t.extend_from_slice(id.as_bytes());
@@ -409,11 +420,16 @@ pub fn matches(lobby: &Lobby, q: &Query) -> bool {
     }
     q.filters.iter().all(|f| match f {
         // Buckets double as join codes, which players type in any case.
-        Filter::Bucket { op, value } => compare(
-            &Value::Str(lobby.bucket.to_ascii_lowercase()),
-            *op,
-            &Value::Str(value.to_ascii_lowercase()),
-        ),
+        Filter::Bucket { op, value } => match *op {
+            Op::Eq => lobby.bucket.eq_ignore_ascii_case(value),
+            Op::Ne => !lobby.bucket.eq_ignore_ascii_case(value),
+            Op::Distance => true,
+            _ => compare(
+                &Value::Str(lobby.bucket.to_ascii_lowercase()),
+                *op,
+                &Value::Str(value.to_ascii_lowercase()),
+            ),
+        },
         Filter::MinMembers(n) => lobby.members.len() as i64 >= *n,
         Filter::MinSlots(n) => lobby.open_slots() as i64 >= *n,
         Filter::Attr { key, op, value } => match lobby.attr(key) {
@@ -443,14 +459,14 @@ fn compare(have: &Value, op: Op, want: &Value) -> bool {
         Op::Le => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
         Op::Distance => true,
         Op::AnyOf => {
-            let have_t = have.text();
-            want.text().split(';').any(|v| v.trim() == have_t)
+            let have_t = have.text_cow();
+            want.text_cow().split(';').any(|v| v.trim() == &*have_t)
         }
         Op::NotAnyOf => {
-            let have_t = have.text();
-            !want.text().split(';').any(|v| v.trim() == have_t)
+            let have_t = have.text_cow();
+            !want.text_cow().split(';').any(|v| v.trim() == &*have_t)
         }
-        Op::Contains => have.text().contains(&want.text()),
+        Op::Contains => have.text_cow().contains(&*want.text_cow()),
     }
 }
 

@@ -213,9 +213,12 @@ impl Game {
             ),
         ];
         for k in &self.lobby_props {
-            let key = Value::Str(k.clone());
-            if let Some(v) = table_get(&self.custom, &key) {
-                t.push((key, v.clone()));
+            if let Some((_, v)) = self
+                .custom
+                .iter()
+                .find(|(ck, _)| matches!(ck, Value::Str(s) if s == k))
+            {
+                t.push((Value::Str(k.clone()), v.clone()));
             }
         }
         t
