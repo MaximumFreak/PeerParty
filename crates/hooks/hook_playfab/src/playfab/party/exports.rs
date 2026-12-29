@@ -85,7 +85,10 @@ pub(super) static NOTED: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new("playfab.party.noted", HashSet::new()));
 
 pub(super) fn note(name: &str) {
-    if crate::sys::lock(&NOTED).insert(name.to_string()) {
+    let mut noted = crate::sys::lock(&NOTED);
+    if !noted.contains(name) {
+        noted.insert(name.to_string());
+        drop(noted);
         crate::log::gap(
             "party",
             &format!("{name} (not carried on the LAN, reports unsupported)"),
@@ -366,22 +369,32 @@ crate::sys::ffi::ffi_fn! {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         pump(&mut s);
         let (n, p) = s.start_batch();
-        if n > 0 {
-            let kinds: Vec<u32> = s
-                .in_flight
-                .back()
-                .map(|b| {
-                    b.changes
-                        .iter()
-                        // SAFETY: Every queued change starts with a `u32` type tag inside `_data`.
-                        .map(|c| unsafe { *(c.ptr as *const u32) })
-                        .filter(|t| *t != ENDPOINT_MESSAGE_RECEIVED && *t != DATA_BUFFERS_RETURNED)
-                        .collect()
+        if n > 0
+            && s.in_flight.back().is_some_and(|b| {
+                b.changes.iter().any(|c| {
+                    // SAFETY: Every queued change starts with a `u32` type tag inside `_data`.
+                    let t = unsafe { *(c.ptr as *const u32) };
+                    t != ENDPOINT_MESSAGE_RECEIVED && t != DATA_BUFFERS_RETURNED
                 })
-                .unwrap_or_default();
-            if !kinds.is_empty() {
-                trace("state changes", || format!("{kinds:?}"));
-            }
+            })
+        {
+            trace("state changes", || {
+                let kinds: Vec<u32> = s
+                    .in_flight
+                    .back()
+                    .map(|b| {
+                        b.changes
+                            .iter()
+                            // SAFETY: Every queued change starts with a `u32` type tag inside `_data`.
+                            .map(|c| unsafe { *(c.ptr as *const u32) })
+                            .filter(|t| {
+                                *t != ENDPOINT_MESSAGE_RECEIVED && *t != DATA_BUFFERS_RETURNED
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                format!("{kinds:?}")
+            });
         }
         // SAFETY: Caller guarantees `count` and `changes` are valid for writes if non-null.
         unsafe {
