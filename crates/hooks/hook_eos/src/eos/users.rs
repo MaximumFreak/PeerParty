@@ -588,8 +588,9 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: `account_ptr` was checked non-null above; `ids::text` validates UTF-8.
         let wanted = unsafe { ids::text(account_ptr) }.unwrap_or_default();
         let wanted = wanted.trim();
-        let (kind, ext) = if wanted.eq_ignore_ascii_case(&peer.hex()) {
-            (EAT_EPIC, peer.hex())
+        let peer_hex = peer.hex();
+        let (kind, ext) = if wanted.eq_ignore_ascii_case(&peer_hex) {
+            (EAT_EPIC, peer_hex)
         } else if external_id(peer, EAT_XBL).as_deref() == Some(wanted) {
             (EAT_XBL, wanted.to_string())
         } else if external_id(peer, EAT_STEAM).as_deref() == Some(wanted) {

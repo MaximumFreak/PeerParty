@@ -67,52 +67,64 @@ pub use state::{entity_id, entity_of};
 /// business, so they fail as unavailable, as they would offline, rather than getting the
 /// empty success other unimplemented calls get. Names are matched without regard to case.
 fn store_call(path: &str) -> bool {
-    const VERBS: &[&str] = &[
-        "purchaseitem",
-        "startpurchase",
-        "payforpurchase",
-        "confirmpurchase",
-        "getpurchase",
-        "getpaymenttoken",
-        "restoreiospurchases",
-        "refundpurchase",
-        "resolvepurchasedispute",
-        "redeem",
-        "unlockcontainer",
-        "consume",
-        "validate",
-        "grant",
-        "opentrade",
-        "accepttrade",
-        "canceltrade",
-        "modifyitemuses",
-        "moveitemto",
-        "revokeinventoryitem",
-        "updateuserinventoryitem",
+    const VERBS: &[&[u8]] = &[
+        b"purchaseitem",
+        b"startpurchase",
+        b"payforpurchase",
+        b"confirmpurchase",
+        b"getpurchase",
+        b"getpaymenttoken",
+        b"restoreiospurchases",
+        b"refundpurchase",
+        b"resolvepurchasedispute",
+        b"redeem",
+        b"unlockcontainer",
+        b"consume",
+        b"validate",
+        b"grant",
+        b"opentrade",
+        b"accepttrade",
+        b"canceltrade",
+        b"modifyitemuses",
+        b"moveitemto",
+        b"revokeinventoryitem",
+        b"updateuserinventoryitem",
     ];
-    let path = path.to_ascii_lowercase();
     let Some((service, name)) = path.trim_start_matches('/').split_once('/') else {
         return false;
     };
-    match service {
-        "client" | "server" => {
-            // The legacy matchmaker's ticket, not a store item.
-            name != "redeemmatchmakerticket"
-                && (VERBS.iter().any(|p| name.starts_with(p))
-                    || (name.ends_with("virtualcurrency") && !name.starts_with("get")))
-        }
-        "admin" => true,
-        "inventory" => !name.starts_with("get"),
-        _ => false,
+    let name_bytes = name.as_bytes();
+    let starts = |p: &[u8]| {
+        name_bytes
+            .get(..p.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(p))
+    };
+    let ends = |s: &[u8]| {
+        name_bytes
+            .len()
+            .checked_sub(s.len())
+            .and_then(|i| name_bytes.get(i..))
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(s))
+    };
+    if service.eq_ignore_ascii_case("client") || service.eq_ignore_ascii_case("server") {
+        // The legacy matchmaker's ticket, not a store item.
+        !name.eq_ignore_ascii_case("redeemmatchmakerticket")
+            && (VERBS.iter().any(|p| starts(p)) || (ends(b"virtualcurrency") && !starts(b"get")))
+    } else if service.eq_ignore_ascii_case("admin") {
+        true
+    } else if service.eq_ignore_ascii_case("inventory") {
+        !starts(b"get")
+    } else {
+        false
     }
 }
 
 /// Answers one request: (HTTP status, JSON body).
 pub fn handle(req: &Request) -> (u16, String) {
-    let path = req.path.split('?').next().unwrap_or_default().to_string();
+    let path = req.path.split('?').next().unwrap_or_default();
     let (norm, has_nul) = peerparty_hook_rt::util::http::normalize_refusal_path(&req.path);
-    if has_nul || store_call(&norm) || store_call(&path) {
-        crate::log::throttled_key(("playfab store", &path), 3, |n| {
+    if has_nul || store_call(&norm) || store_call(path) {
+        crate::log::throttled_key(("playfab store", path), 3, |n| {
             log!("playfab {path} n={n}: a store call, answered as unavailable");
         });
         return error(503, "ServiceUnavailable", 1123, "The store isn't reachable");
@@ -126,22 +138,22 @@ pub fn handle(req: &Request) -> (u16, String) {
             "PeerParty's LAN isn't running",
         );
     }
-    crate::log::throttled_key(("playfab", &path), 3, |n| log!("playfab {path} n={n}"));
+    crate::log::throttled_key(("playfab", path), 3, |n| log!("playfab {path} n={n}"));
     let now = iso(SystemTime::now());
     let title_id = title_id_of(req, &body);
-    if let Some(resp) = handle_client(&path, &body, &title_id, &now) {
+    if let Some(resp) = handle_client(path, &body, &title_id, &now) {
         return resp;
     }
-    if let Some(resp) = handle_economy_and_profile(&path, &body) {
+    if let Some(resp) = handle_economy_and_profile(path, &body) {
         return resp;
     }
-    if let Some(resp) = handle_lobby(&path, &body) {
+    if let Some(resp) = handle_lobby(path, &body) {
         return resp;
     }
-    if let Some(resp) = handle_match(&path, &body) {
+    if let Some(resp) = handle_match(path, &body) {
         return resp;
     }
-    let data = empty_result(&path, &body, &now);
+    let data = empty_result(path, &body, &now);
     let shaped = if matches!(&data, Json::Obj(p) if !p.is_empty()) {
         "its result's empty fields"
     } else {
@@ -360,14 +372,10 @@ fn handle_lobby(path: &str, body: &Json) -> Option<(u16, String)> {
             )
         }
         "/Lobby/JoinArrangedLobby" => {
-            let arrangement = body
-                .get("ArrangementString")
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
+            let arrangement = body.get("ArrangementString").as_str().unwrap_or_default();
             let c = create_settings(body);
             lobby_result(
-                crate::playfab::mp::rest_join_arranged(&arrangement, c)
+                crate::playfab::mp::rest_join_arranged(arrangement, c)
                     .map(|id| Json::obj(vec![("LobbyId", Json::str(id))])),
             )
         }
@@ -409,20 +417,12 @@ fn handle_match(path: &str, body: &Json) -> Option<(u16, String)> {
         "/Match/GetMatchmakingTicket" => get_ticket(body),
         "/Match/GetMatch" => get_match(body),
         "/Match/CancelMatchmakingTicket" => {
-            let id = body
-                .get("TicketId")
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
+            let id = body.get("TicketId").as_str().unwrap_or_default();
             cancel(|tid, _| tid == id, "Requested");
             ok(Json::Obj(vec![]))
         }
         "/Match/CancelAllMatchmakingTicketsForPlayer" => {
-            let queue = body
-                .get("QueueName")
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
+            let queue = body.get("QueueName").as_str().unwrap_or_default();
             cancel(|_, t| queue.is_empty() || t.queue == queue, "Requested");
             ok(Json::Obj(vec![]))
         }
@@ -529,13 +529,9 @@ fn update_user_data(body: &Json, publisher: bool) -> (u16, String) {
 
 /// A leaderboard of this player's own score (other players' scores live on PlayFab).
 fn leaderboard(body: &Json, title_id: &str, from_top: bool) -> (u16, String) {
-    let name = body
-        .get("StatisticName")
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
+    let name = body.get("StatisticName").as_str().unwrap_or_default();
     let start = body.get("StartPosition").as_f64().unwrap_or(0.0);
-    let value = with_saved(|s| s.stats.get(&name).copied());
+    let value = with_saved(|s| s.stats.get(name).copied());
     let entries = match value {
         Some(v) if !from_top || start <= 0.0 => vec![Json::obj(vec![
             ("PlayFabId", Json::str(playfab_id())),
