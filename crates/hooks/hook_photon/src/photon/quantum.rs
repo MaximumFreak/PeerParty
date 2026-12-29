@@ -87,8 +87,10 @@ pub struct OutEvent {
 pub type Out = Vec<OutEvent>;
 
 pub fn is_plugin_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("quantum") || lower.contains("deterministic")
+    let b = name.as_bytes();
+    b.windows(7).any(|w| w.eq_ignore_ascii_case(b"quantum"))
+        || b.windows(13)
+            .any(|w| w.eq_ignore_ascii_case(b"deterministic"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,8 +315,8 @@ impl Plugin {
                 self.last_clock_ms = now;
                 let server_secs = elapsed_ms as f64 / 1000.0;
                 let payload = encode_clock_correct(server_secs, 1.0);
-                for &actor in self.peers.keys() {
-                    if self.peers.get(&actor).is_some_and(|p| p.started) {
+                for (&actor, peer) in &self.peers {
+                    if peer.started {
                         out.push(OutEvent {
                             to: actor,
                             code: PROTOCOL_EVENT,
@@ -329,14 +331,14 @@ impl Plugin {
     }
 
     fn handle_inputs(&mut self, sender: i32, bytes: &[u8], now: i64) -> Out {
+        let fixed_size = (self.mode == ProtocolMode::V3).then(|| self.v3_input_fixed_size());
         let Some(peer) = self.peers.get(&sender) else {
             return Vec::new();
         };
-        let owned_slots = peer.slots.clone();
-        let inputs = if self.mode == ProtocolMode::V3 {
-            decode_inputs_v3(bytes, self.v3_input_fixed_size())
-        } else {
-            decode_inputs(bytes)
+        let owned_slots = &peer.slots;
+        let inputs = match fixed_size {
+            Some(sz) => decode_inputs_v3(bytes, sz),
+            None => decode_inputs(bytes),
         };
         for mut inp in inputs {
             if !owned_slots.contains(&inp.player_index) {
@@ -462,23 +464,25 @@ impl Plugin {
     }
 
     fn all_active_inputs_ready(&self, tick: i32) -> bool {
-        let active_slots: Vec<i32> = self
-            .peers
-            .values()
-            .filter(|p| p.started && !p.waiting_for_snapshot)
-            .flat_map(|p| p.slots.iter().copied())
-            .collect();
-        if active_slots.is_empty() {
-            return false;
-        }
         let Some(map) = self.pending_inputs.get(&tick) else {
             return false;
         };
-        active_slots.iter().all(|slot| map.contains_key(slot))
+        let mut any_active = false;
+        for peer in self.peers.values() {
+            if peer.started && !peer.waiting_for_snapshot {
+                for slot in &peer.slots {
+                    any_active = true;
+                    if !map.contains_key(slot) {
+                        return false;
+                    }
+                }
+            }
+        }
+        any_active
     }
 
     fn emit_verified_tick(&mut self, tick: i32, now: i64, out: &mut Out) {
-        let received = self.pending_inputs.remove(&tick).unwrap_or_default();
+        let mut received = self.pending_inputs.remove(&tick).unwrap_or_default();
         if self.mode == ProtocolMode::V3 {
             let total_slots = self.timing.player_count.clamp(1, MAX_SLOTS as i32);
             let mut verified = Vec::with_capacity(total_slots as usize);
@@ -491,8 +495,8 @@ impl Plugin {
                     .v3_slots
                     .get(slot as usize)
                     .is_some_and(Option::is_some);
-                let mut entry = if let Some(inp) = received.get(&slot) {
-                    inp.clone()
+                let mut entry = if let Some(inp) = received.remove(&slot) {
+                    inp
                 } else if occupied {
                     if let Some(prev) = self.last_repeatable.get(&slot) {
                         TickInput {
@@ -577,18 +581,22 @@ impl Plugin {
             .player_count
             .max(used_slots)
             .clamp(1, MAX_SLOTS as i32);
-        let active_slots: Vec<i32> = self
-            .peers
-            .values()
-            .filter(|p| p.started)
-            .flat_map(|p| p.slots.iter().copied())
-            .collect();
+        let mut active_mask = 0u64;
+        for peer in self.peers.values() {
+            if peer.started {
+                for &slot in &peer.slots {
+                    if (0..MAX_SLOTS as i32).contains(&slot) {
+                        active_mask |= 1u64 << slot;
+                    }
+                }
+            }
+        }
 
         let mut verified = Vec::with_capacity(total_slots as usize);
         for slot in 0..total_slots {
-            if let Some(inp) = received.get(&slot) {
-                verified.push(inp.clone());
-            } else if active_slots.contains(&slot) {
+            if let Some(inp) = received.remove(&slot) {
+                verified.push(inp);
+            } else if (active_mask & (1u64 << slot)) != 0 {
                 // Active player didn't arrive before hard tolerance: repeat last repeatable or send empty replaced input.
                 if let Some(prev) = self.last_repeatable.get(&slot) {
                     verified.push(TickInput {
