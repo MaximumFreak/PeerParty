@@ -168,16 +168,17 @@ impl State {
             });
             JoinResult::Ok
         };
-        let lobby = held.lobby.clone();
+        let claim = held.lobby.claim;
+        let lobby = (result == JoinResult::Ok).then(|| held.lobby.clone());
         self.send_to(
             from,
             &Msg::JoinReply {
                 lobby: id.clone(),
                 result,
-                claim: lobby.claim,
+                claim,
             },
         );
-        if result == JoinResult::Ok {
+        if let Some(lobby) = lobby {
             self.broadcast(&lobby);
             self.events.push_back(Event::MemberStatus {
                 lobby: id,

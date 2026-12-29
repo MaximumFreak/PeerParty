@@ -179,7 +179,8 @@ impl<'a> R<'a> {
         Some(self.take(n)?.to_vec())
     }
     pub(super) fn str(&mut self) -> Option<String> {
-        String::from_utf8(self.bytes()?).ok()
+        let n = self.u32()? as usize;
+        std::str::from_utf8(self.take(n)?).ok().map(str::to_owned)
     }
     pub(super) fn id(&mut self) -> Option<PeerId> {
         Some(PeerId(self.take(16)?.try_into().ok()?))
