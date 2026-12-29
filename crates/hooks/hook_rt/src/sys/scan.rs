@@ -185,7 +185,7 @@ pub fn find(base: usize, pattern: &Pattern) -> Found {
     let Ok(ranges) = (unsafe { pe::code_ranges(base as *const u8) }) else {
         return Found::Nowhere;
     };
-    let mut found = Vec::new();
+    let mut found = Vec::with_capacity(3);
     for (at, len) in ranges {
         if !crate::sys::read::readable(at, len) {
             continue;

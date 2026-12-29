@@ -327,10 +327,13 @@ impl Notice {
 
     /// The `note` message: its code and arguments, and its English as `title` / `detail`.
     pub fn to_json(&self) -> Json {
-        let mut pairs = vec![
-            ("t", Json::str("note")),
-            ("code", Json::str(self.code.as_str())),
-        ];
+        let cap = 4
+            + usize::from(self.name.is_some())
+            + usize::from(self.count.is_some())
+            + usize::from(self.reason.is_some());
+        let mut pairs = Vec::with_capacity(cap);
+        pairs.push(("t", Json::str("note")));
+        pairs.push(("code", Json::str(self.code.as_str())));
         if let Some(n) = &self.name {
             pairs.push(("name", Json::str(n.as_str())));
         }

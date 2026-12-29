@@ -248,7 +248,11 @@ pub fn run_session(
         return;
     }
     prepare(&prefs);
-    let inputs: Vec<SlotInput> = instances.iter().map(|l| l.input.clone()).collect();
+    let inputs: Vec<SlotInput> = if look.all_inputs.is_empty() {
+        instances.iter().map(|l| l.input.clone()).collect()
+    } else {
+        Vec::new()
+    };
     let copies: Vec<InstanceConn> = instances
         .into_iter()
         .map(InstanceConn::from_launch)
