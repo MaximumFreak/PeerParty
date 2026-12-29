@@ -20,6 +20,11 @@ pub fn box_opaque<T: 'static>(val: T) -> *mut c_void {
     ptr
 }
 
+#[cfg(test)]
+pub(crate) fn is_opaque_live(ptr: *mut c_void) -> bool {
+    LIVE_OPAQUES.lock().contains_key(&(ptr as usize))
+}
+
 /// Drops the boxed value stored in `slot` if it was allocated by [`box_opaque`]
 /// with type `T`, then clears `slot` to null.
 ///

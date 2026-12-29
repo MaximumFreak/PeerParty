@@ -304,16 +304,18 @@ unsafe impl Send for Owned {}
 /// be given a field inside it (an attribute with its data beside it), so `release`
 /// takes any address within the value.
 pub(crate) fn hand_out<T: 'static>(value: T, strings: Vec<std::ffi::CString>) -> usize {
+    let mut owned = crate::sys::lock(&STATE.owned);
+    if owned.map.len() >= MAX_OWNED {
+        crate::log::throttled("eos.owned_full", 1, |n| {
+            log!(
+                "eos-lan owned handle table full ({MAX_OWNED}), refusing eviction to avoid UAF n={n}"
+            );
+        });
+        return 0;
+    }
     let b = Box::new(value);
     let p = &*b as *const T as usize;
-    let mut owned = crate::sys::lock(&STATE.owned);
     if !owned.map.contains_key(&p) {
-        while owned.map.len() >= MAX_OWNED {
-            let Some(oldest) = owned.order.pop_front() else {
-                break;
-            };
-            owned.map.remove(&oldest);
-        }
         owned.order.push_back(p);
     }
     owned.map.insert(
@@ -767,7 +769,14 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: Forwarding `platform` to the original `EOS_Platform_Tick` detour target.
         DETOURS.tick.call_or((), |hook| unsafe { hook.call(platform) });
         let _err = LastErrorGuard::new();
-        let _ = std::panic::catch_unwind(pump);
+        if let Err(panic) = std::panic::catch_unwind(pump) {
+            let msg = panic
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("non-string panic");
+            log!("eos-lan pump panicked: {msg}");
+        }
     }
 }
 
@@ -872,5 +881,29 @@ mod tests {
         remove_listener(id_a);
         assert!(any);
         assert_eq!(called, vec![(1, 10)]);
+    }
+
+    #[test]
+    fn hand_out_refuses_eviction_when_full_until_released() {
+        let _guard = test_lock();
+        let mut held = Vec::new();
+        while crate::sys::lock(&STATE.owned).map.len() < MAX_OWNED {
+            let p = hand_out(42u64, Vec::new());
+            assert_ne!(p, 0);
+            held.push(p);
+        }
+        let first = held[0];
+        assert_eq!(hand_out(99u64, Vec::new()), 0, "must not evict live handle");
+        assert!(
+            crate::sys::lock(&STATE.owned).map.contains_key(&first),
+            "oldest live handle must remain alive"
+        );
+        release(first);
+        let replacement = hand_out(100u64, Vec::new());
+        assert_ne!(replacement, 0, "freed slot must allow new handle");
+        release(replacement);
+        for p in held.into_iter().skip(1) {
+            release(p);
+        }
     }
 }

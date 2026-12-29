@@ -178,16 +178,9 @@ pub fn generate_lobby_id(seq: u64) -> DiscordLobbyId {
     v as DiscordLobbyId
 }
 
-pub fn generate_lobby_secret(lobby_id: DiscordLobbyId) -> String {
-    let mut h = peerparty_core::hash::Fnv1a64::new();
-    h.write_bytes(&lobby_id.to_le_bytes());
-    h.write_bytes(
-        &std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos() as u64)
-            .to_le_bytes(),
-    );
-    format!("pp{:016x}", h.finish_u64())
+pub fn generate_lobby_secret(_lobby_id: DiscordLobbyId) -> String {
+    let bytes: [u8; 8] = peerparty_core::crypto::random_array();
+    format!("pp{:016x}", u64::from_le_bytes(bytes))
 }
 
 pub fn make_user(id: DiscordUserId, name: &str) -> DiscordUser {

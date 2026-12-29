@@ -398,6 +398,37 @@ fn collect_tail_messages(
         .unwrap_or_default()
 }
 
+struct ScopedResult(Discord_ClientResult);
+impl Drop for ScopedResult {
+    fn drop(&mut self) {
+        // SAFETY: `self.0.opaque` was allocated via `box_opaque::<ClientResultData>` and borrowed
+        // only for the duration of the synchronous C callback.
+        unsafe { drop_opaque::<ClientResultData>(&mut self.0.opaque) };
+    }
+}
+
+struct ScopedMessages(Vec<Discord_MessageHandle>);
+impl Drop for ScopedMessages {
+    fn drop(&mut self) {
+        for h in &mut self.0 {
+            // SAFETY: Each `h.opaque` was allocated via `box_opaque::<MessageData>` and borrowed
+            // only for the duration of the synchronous C callback.
+            unsafe { drop_opaque::<MessageData>(&mut h.opaque) };
+        }
+    }
+}
+
+struct ScopedSummaries(Vec<Discord_UserMessageSummary>);
+impl Drop for ScopedSummaries {
+    fn drop(&mut self) {
+        for h in &mut self.0 {
+            // SAFETY: Each `h.opaque` was allocated via `box_opaque::<UserMessageSummaryData>`
+            // and borrowed only for the duration of the synchronous C callback.
+            unsafe { drop_opaque::<UserMessageSummaryData>(&mut h.opaque) };
+        }
+    }
+}
+
 pub(super) fn deliver_messages_cb(
     client: *mut Discord_Client,
     msgs: Vec<MessageData>,
@@ -408,25 +439,26 @@ pub(super) fn deliver_messages_cb(
     let boxed = CallbackBox::new(cb, free, ud);
     let run = move || {
         if let Some(f) = boxed.func {
-            let mut res = Discord_ClientResult {
+            let mut res = ScopedResult(Discord_ClientResult {
                 opaque: box_opaque(ClientResultData::ok()),
-            };
-            let mut handles: Vec<Discord_MessageHandle> = msgs
-                .into_iter()
-                .map(|m| Discord_MessageHandle {
-                    opaque: box_opaque(m),
-                })
-                .collect();
+            });
+            let mut handles = ScopedMessages(
+                msgs.into_iter()
+                    .map(|m| Discord_MessageHandle {
+                        opaque: box_opaque(m),
+                    })
+                    .collect(),
+            );
             let span = Discord_MessageHandleSpan {
-                ptr: if handles.is_empty() {
+                ptr: if handles.0.is_empty() {
                     std::ptr::null_mut()
                 } else {
-                    handles.as_mut_ptr()
+                    handles.0.as_mut_ptr()
                 },
-                size: handles.len(),
+                size: handles.0.len(),
             };
             // SAFETY: `f` is the caller-supplied C callback; `handles` and `res` stay alive for the call.
-            unsafe { f(&mut res, span, boxed.user_data()) };
+            unsafe { f(&mut res.0, span, boxed.user_data()) };
         }
     };
     if let Some(state) = client_state(client) {
@@ -502,25 +534,27 @@ ffi_fn! {
         let boxed = CallbackBox::new(cb, free, ud);
         let run = move || {
             if let Some(f) = boxed.func {
-                let mut res = Discord_ClientResult {
+                let mut res = ScopedResult(Discord_ClientResult {
                     opaque: box_opaque(ClientResultData::ok()),
-                };
-                let mut handles: Vec<Discord_UserMessageSummary> = summaries
-                    .into_iter()
-                    .map(|s| Discord_UserMessageSummary {
-                        opaque: box_opaque(s),
-                    })
-                    .collect();
+                });
+                let mut handles = ScopedSummaries(
+                    summaries
+                        .into_iter()
+                        .map(|s| Discord_UserMessageSummary {
+                            opaque: box_opaque(s),
+                        })
+                        .collect(),
+                );
                 let span = Discord_UserMessageSummarySpan {
-                    ptr: if handles.is_empty() {
+                    ptr: if handles.0.is_empty() {
                         std::ptr::null_mut()
                     } else {
-                        handles.as_mut_ptr()
+                        handles.0.as_mut_ptr()
                     },
-                    size: handles.len(),
+                    size: handles.0.len(),
                 };
                 // SAFETY: `f` is the caller-supplied C callback; `handles` and `res` stay alive for the call.
-                unsafe { f(&mut res, span, boxed.user_data()) };
+                unsafe { f(&mut res.0, span, boxed.user_data()) };
             }
         };
         if let Some(state) = client_state(client) {
@@ -622,5 +656,114 @@ mod tests {
             .map(|m| m.id)
             .collect();
         assert_eq!(all, vec![1, 3, 4, 6]);
+    }
+
+    #[test]
+    fn deliver_messages_and_summaries_drop_borrowed_opaques_after_callback() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static MSG_RES_PTR: AtomicUsize = AtomicUsize::new(0);
+        static MSG_HANDLE_PTR: AtomicUsize = AtomicUsize::new(0);
+        static SUM_RES_PTR: AtomicUsize = AtomicUsize::new(0);
+        static SUM_HANDLE_PTR: AtomicUsize = AtomicUsize::new(0);
+
+        unsafe extern "C" fn on_msgs(
+            res: *mut Discord_ClientResult,
+            span: Discord_MessageHandleSpan,
+            _ud: *mut c_void,
+        ) {
+            // SAFETY: `res` and `span` are valid for the duration of the callback.
+            unsafe {
+                MSG_RES_PTR.store((*res).opaque as usize, Ordering::Relaxed);
+                if span.size > 0 && !span.ptr.is_null() {
+                    MSG_HANDLE_PTR.store((*span.ptr).opaque as usize, Ordering::Relaxed);
+                }
+            }
+        }
+
+        unsafe extern "C" fn on_sums(
+            res: *mut Discord_ClientResult,
+            span: Discord_UserMessageSummarySpan,
+            _ud: *mut c_void,
+        ) {
+            // SAFETY: `res` and `span` are valid for the duration of the callback.
+            unsafe {
+                SUM_RES_PTR.store((*res).opaque as usize, Ordering::Relaxed);
+                if span.size > 0 && !span.ptr.is_null() {
+                    SUM_HANDLE_PTR.store((*span.ptr).opaque as usize, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let _g = crate::test_guard();
+        MSG_RES_PTR.store(0, Ordering::Relaxed);
+        MSG_HANDLE_PTR.store(0, Ordering::Relaxed);
+        SUM_RES_PTR.store(0, Ordering::Relaxed);
+        SUM_HANDLE_PTR.store(0, Ordering::Relaxed);
+
+        let msg = mk_msg(1, 2);
+        deliver_messages_cb(
+            std::ptr::null_mut(),
+            vec![msg.clone()],
+            Some(on_msgs),
+            None,
+            std::ptr::null_mut(),
+        );
+        let m_res = MSG_RES_PTR.load(Ordering::Relaxed) as *mut c_void;
+        let m_h = MSG_HANDLE_PTR.load(Ordering::Relaxed) as *mut c_void;
+        assert!(!m_res.is_null() && !m_h.is_null());
+        assert!(!crate::social::handles::is_opaque_live(m_res));
+        assert!(!crate::social::handles::is_opaque_live(m_h));
+
+        // SAFETY: Testing `Discord_Client_GetUserMessageSummaries` opaque cleanup.
+        unsafe {
+            let mut client = Discord_Client::default();
+            Discord_Client_Init(&mut client);
+            if let Some(st) = client_state(&mut client) {
+                st.lock().store_message(msg);
+            }
+            Discord_Client_GetUserMessageSummaries(
+                &mut client,
+                Some(on_sums),
+                None,
+                std::ptr::null_mut(),
+            );
+            Discord_RunCallbacks();
+            Discord_Client_Drop(&mut client);
+        }
+        let s_res = SUM_RES_PTR.load(Ordering::Relaxed) as *mut c_void;
+        let s_h = SUM_HANDLE_PTR.load(Ordering::Relaxed) as *mut c_void;
+        assert!(!s_res.is_null() && !s_h.is_null());
+        assert!(!crate::social::handles::is_opaque_live(s_res));
+        assert!(!crate::social::handles::is_opaque_live(s_h));
+    }
+
+    #[test]
+    fn reset_callbacks_joins_pump_thread_and_prevents_duplicates() {
+        let _g = crate::test_guard();
+        // SAFETY: Testing free-threaded pump lifecycle coordination.
+        unsafe {
+            Discord_ResetCallbacks();
+            assert!(crate::social::state::PUMP_THREAD.lock().is_none());
+
+            Discord_SetFreeThreaded();
+            let first_id = crate::social::state::PUMP_THREAD
+                .lock()
+                .as_ref()
+                .map(|h| h.thread().id());
+            assert!(first_id.is_some());
+
+            // Calling SetFreeThreaded again must keep the same thread rather than spawning a second.
+            Discord_SetFreeThreaded();
+            let second_id = crate::social::state::PUMP_THREAD
+                .lock()
+                .as_ref()
+                .map(|h| h.thread().id());
+            assert_eq!(first_id, second_id);
+
+            Discord_ResetCallbacks();
+            assert!(crate::social::state::PUMP_THREAD.lock().is_none());
+            assert!(!crate::social::state::FREE_THREADED.load(Ordering::Acquire));
+        }
     }
 }
