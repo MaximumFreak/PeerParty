@@ -144,17 +144,16 @@ pub mod input {
             slot.store(down, Ordering::Release);
         }
         // Mirror L/R modifiers onto generic Shift/Ctrl/Alt VKs expected by `host/mod.rs`.
-        match vk {
-            0xA0 | 0xA1 => {
-                KEYS_DOWN[0x10].store(key_down(0xA0) || key_down(0xA1), Ordering::Release);
-            }
-            0xA2 | 0xA3 => {
-                KEYS_DOWN[0x11].store(key_down(0xA2) || key_down(0xA3), Ordering::Release);
-            }
-            0xA4 | 0xA5 => {
-                KEYS_DOWN[0x12].store(key_down(0xA4) || key_down(0xA5), Ordering::Release);
-            }
-            _ => {}
+        let mirror = match vk {
+            0xA0 | 0xA1 => Some((0x10usize, key_down(0xA0) || key_down(0xA1))),
+            0xA2 | 0xA3 => Some((0x11usize, key_down(0xA2) || key_down(0xA3))),
+            0xA4 | 0xA5 => Some((0x12usize, key_down(0xA4) || key_down(0xA5))),
+            _ => None,
+        };
+        if let Some((idx, pressed)) = mirror
+            && let Some(slot) = KEYS_DOWN.get(idx)
+        {
+            slot.store(pressed, Ordering::Release);
         }
         if is_captured() {
             if accepts_input_from(monitor) {

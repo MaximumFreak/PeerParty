@@ -163,7 +163,7 @@ fn no_ip(s: &str) -> String {
     let port_end = |from: usize| -> usize {
         if b.get(from) == Some(&b':') {
             let mut j = from + 1;
-            while j < b.len() && b[j].is_ascii_digit() {
+            while b.get(j).is_some_and(u8::is_ascii_digit) {
                 j += 1;
             }
             if j > from + 1 {
@@ -172,18 +172,21 @@ fn no_ip(s: &str) -> String {
         }
         from
     };
-    while i < b.len() {
+    while let Some(&cur) = b.get(i) {
         // Bracketed IPv6, with optional %zone and :port (e.g. "[2001:db8::1]:5000").
-        if b[i] == b'['
-            && let Some(rel) = s[i + 1..].find(']')
+        if cur == b'['
+            && let Some(after) = s.get(i + 1..)
+            && let Some(rel) = after.find(']')
         {
             let close = i + 1 + rel;
-            let inside = &s[i + 1..close];
+            let inside = s.get(i + 1..close).unwrap_or_default();
             let host = inside.split('%').next().unwrap_or(inside);
             if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
                 let end = port_end(close + 1);
                 if !peerparty_base::redact::is_local(std::net::IpAddr::V6(v6)) {
-                    out.push_str(&s[last..i]);
+                    if let Some(prefix) = s.get(last..i) {
+                        out.push_str(prefix);
+                    }
                     out.push_str("hidden");
                     last = end;
                 }
@@ -191,14 +194,17 @@ fn no_ip(s: &str) -> String {
                 continue;
             }
         }
+        let prev = i.checked_sub(1).and_then(|idx| b.get(idx)).copied();
         // IPv4 dotted quad, with optional :port.
-        if b[i].is_ascii_digit()
-            && (i == 0 || !(b[i - 1].is_ascii_digit() || b[i - 1] == b'.'))
+        if cur.is_ascii_digit()
+            && prev.is_none_or(|p| !(p.is_ascii_digit() || p == b'.'))
             && let Some((v4, quad_end)) = parse_ipv4_quad(b, i)
         {
             let end = port_end(quad_end);
             if !peerparty_base::redact::is_local(std::net::IpAddr::V4(v4)) {
-                out.push_str(&s[last..i]);
+                if let Some(prefix) = s.get(last..i) {
+                    out.push_str(prefix);
+                }
                 out.push_str("hidden");
                 last = end;
             }
@@ -206,20 +212,26 @@ fn no_ip(s: &str) -> String {
             continue;
         }
         // Bare IPv6 run (at least two colons, optional trailing punctuation or %zone).
-        if (b[i].is_ascii_hexdigit() || b[i] == b':')
-            && (i == 0 || !(b[i - 1].is_ascii_hexdigit() || b[i - 1] == b'.'))
+        if (cur.is_ascii_hexdigit() || cur == b':')
+            && prev.is_none_or(|p| !(p.is_ascii_hexdigit() || p == b'.'))
         {
             let mut run_start = i;
-            if b[run_start] == b':' && b.get(run_start + 1) != Some(&b':') {
+            if b.get(run_start) == Some(&b':') && b.get(run_start + 1) != Some(&b':') {
                 run_start += 1;
             }
             let mut end = run_start;
-            while end < b.len() && (b[end].is_ascii_hexdigit() || matches!(b[end], b':' | b'.')) {
+            while b
+                .get(end)
+                .is_some_and(|ch| ch.is_ascii_hexdigit() || matches!(ch, b':' | b'.'))
+            {
                 end += 1;
             }
-            let trimmed = s[run_start..end].trim_end_matches('.');
+            let trimmed = s
+                .get(run_start..end)
+                .unwrap_or_default()
+                .trim_end_matches('.');
             let word = if trimmed.ends_with(':') && !trimmed.ends_with("::") {
-                &trimmed[..trimmed.len() - 1]
+                trimmed.strip_suffix(':').unwrap_or(trimmed)
             } else {
                 trimmed
             };
@@ -227,8 +239,9 @@ fn no_ip(s: &str) -> String {
             let mut stop = v6_end;
             if v6_end == end && b.get(end) == Some(&b'%') {
                 stop = end + 1;
-                while stop < b.len()
-                    && (b[stop].is_ascii_alphanumeric() || matches!(b[stop], b'-' | b'_'))
+                while b
+                    .get(stop)
+                    .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
                 {
                     stop += 1;
                 }
@@ -237,7 +250,9 @@ fn no_ip(s: &str) -> String {
                 && let Ok(v6) = word.parse::<std::net::Ipv6Addr>()
             {
                 if !peerparty_base::redact::is_local(std::net::IpAddr::V6(v6)) {
-                    out.push_str(&s[last..run_start]);
+                    if let Some(prefix) = s.get(last..run_start) {
+                        out.push_str(prefix);
+                    }
                     out.push_str("hidden");
                     last = stop;
                 }
@@ -250,7 +265,9 @@ fn no_ip(s: &str) -> String {
     if last == 0 {
         return s.to_string();
     }
-    out.push_str(&s[last..]);
+    if let Some(tail) = s.get(last..) {
+        out.push_str(tail);
+    }
     out
 }
 
@@ -265,13 +282,13 @@ fn parse_ipv4_quad(b: &[u8], i: usize) -> Option<(std::net::Ipv4Addr, usize)> {
             j += 1;
         }
         let start = j;
-        while j < b.len() && b[j].is_ascii_digit() && j - start < 3 {
+        while j - start < 3 && b.get(j).is_some_and(u8::is_ascii_digit) {
             j += 1;
         }
         if j == start {
             return None;
         }
-        *slot = std::str::from_utf8(&b[start..j]).ok()?.parse().ok()?;
+        *slot = std::str::from_utf8(b.get(start..j)?).ok()?.parse().ok()?;
     }
     if b.get(j).is_some_and(u8::is_ascii_digit)
         || (b.get(j) == Some(&b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit))

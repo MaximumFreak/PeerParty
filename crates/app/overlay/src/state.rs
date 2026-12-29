@@ -116,7 +116,10 @@ impl Overlay {
     /// Distinct player accent color matching Layout Studio and Shell UI.
     pub fn player_accent(&self) -> Color32 {
         let colors = peerparty_layout::PLAYER_COLORS;
-        colors[self.player_slot() % colors.len()]
+        colors
+            .get(self.player_slot() % colors.len())
+            .copied()
+            .unwrap_or(Color32::WHITE)
     }
 
     /// Opens the overlay at `page`, optionally entering invite mode on the Players page.
@@ -150,8 +153,10 @@ impl Overlay {
             self.sel = i;
         } else {
             let at = self.sel;
-            if let Some(i) = (0..rows.len())
-                .filter(|&i| rows[i].selectable)
+            if let Some(i) = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| r.selectable.then_some(i))
                 .min_by_key(|&i| i.abs_diff(at))
             {
                 self.sel = i;

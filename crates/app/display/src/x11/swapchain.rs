@@ -199,16 +199,14 @@ pub(super) fn make_swap(
 /// Resolves the Vulkan swapchain extent from `VkSurfaceCapabilitiesKHR` without panicking
 /// when a transitional or minimized surface reports `maxImageExtent == 0` or `min > max`.
 fn resolve_swapchain_extent(caps: &[u32; 13], size: (u32, u32)) -> Option<(u32, u32)> {
-    let extent = if caps[2] != u32::MAX {
-        (caps[2], caps[3])
+    let &[_, _, cur_w, cur_h, min_w, min_h, max_w, max_h, ..] = caps;
+    let extent = if cur_w != u32::MAX {
+        (cur_w, cur_h)
     } else {
-        if caps[6] == 0 || caps[7] == 0 || caps[4] > caps[6] || caps[5] > caps[7] {
+        if max_w == 0 || max_h == 0 || min_w > max_w || min_h > max_h {
             return None;
         }
-        (
-            size.0.clamp(caps[4], caps[6]),
-            size.1.clamp(caps[5], caps[7]),
-        )
+        (size.0.clamp(min_w, max_w), size.1.clamp(min_h, max_h))
     };
     (extent.0 > 0 && extent.1 > 0).then_some(extent)
 }
@@ -237,8 +235,23 @@ pub fn make_swap_for(
         cleanup_old(b, &mut old);
         return None;
     }
-    let can_render_target = (caps[12] & 0x10 != 0) && b.has_gpu_compositor();
-    let can_transfer_dst = caps[12] & 0x2 != 0;
+    let [
+        cap_min_images,
+        cap_max_images,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        cap_transform,
+        cap_alpha,
+        cap_usage,
+    ] = caps;
+    let can_render_target = (cap_usage & 0x10 != 0) && b.has_gpu_compositor();
+    let can_transfer_dst = cap_usage & 0x2 != 0;
     if !can_render_target && !can_transfer_dst {
         eprintln!(
             "peerparty: session: the window's swap chain supports neither render target nor transfer"
@@ -262,10 +275,14 @@ pub fn make_swap_for(
     }
     formats.truncate(n as usize);
     // BGRA or RGBA, UNORM, sRGB-encoded.
-    let Some(format) = formats
+    let Some([fmt_code, fmt_space]) = formats
         .iter()
-        .find(|f| f[0] == 44 && f[1] == 0)
-        .or_else(|| formats.iter().find(|f| f[0] == 37 && f[1] == 0))
+        .find(|&&[code, space]| code == 44 && space == 0)
+        .or_else(|| {
+            formats
+                .iter()
+                .find(|&&[code, space]| code == 37 && space == 0)
+        })
         .copied()
     else {
         cleanup_old(b, &mut old);
@@ -275,10 +292,10 @@ pub fn make_swap_for(
         cleanup_old(b, &mut old);
         return None;
     };
-    let alpha = if caps[11] & 1 != 0 {
+    let alpha = if cap_alpha & 1 != 0 {
         1
     } else {
-        caps[11] & caps[11].wrapping_neg()
+        cap_alpha.isolate_lowest_one()
     };
     if alpha == 0 {
         cleanup_old(b, &mut old);
@@ -305,12 +322,12 @@ pub fn make_swap_for(
         VK_PRESENT_MODE_FIFO_KHR
     };
     let mut min_images = if mode == VK_PRESENT_MODE_MAILBOX_KHR {
-        caps[0].max(3)
+        cap_min_images.max(3)
     } else {
-        caps[0].max(2)
+        cap_min_images.max(2)
     };
-    if caps[1] != 0 {
-        min_images = min_images.min(caps[1]);
+    if cap_max_images != 0 {
+        min_images = min_images.min(cap_max_images);
     }
     let usage =
         (if can_render_target { 0x10 } else { 0 }) | (if can_transfer_dst { 0x2 } else { 0 });
@@ -321,8 +338,8 @@ pub fn make_swap_for(
         flags: 0,
         surface,
         min_images,
-        format: format[0],
-        color_space: format[1],
+        format: fmt_code,
+        color_space: fmt_space,
         width: extent.0,
         height: extent.1,
         layers: 1,
@@ -330,7 +347,7 @@ pub fn make_swap_for(
         sharing: 0,
         family_count: 0,
         families: 0,
-        transform: caps[10],
+        transform: cap_transform,
         alpha,
         mode,
         clipped: 1,
@@ -388,7 +405,7 @@ pub fn make_swap_for(
             unsafe {
                 for r in rendered
                     .into_iter()
-                    .chain(acquired[..built_acq].iter().copied())
+                    .chain(acquired.iter().take(built_acq).copied())
                 {
                     (b.fx.destroy_semaphore)(b.dev, r, 0);
                 }
@@ -396,7 +413,9 @@ pub fn make_swap_for(
             }
             return None;
         };
-        acquired[built_acq] = s;
+        if let Some(slot) = acquired.get_mut(built_acq) {
+            *slot = s;
+        }
         built_acq += 1;
     }
     let image_layouts = vec![UNDEFINED; images.len()];
@@ -406,7 +425,7 @@ pub fn make_swap_for(
         image_layouts,
         rendered,
         acquired,
-        format: format[0],
+        format: fmt_code,
         present_mode: mode,
         can_render_target,
         size: extent,

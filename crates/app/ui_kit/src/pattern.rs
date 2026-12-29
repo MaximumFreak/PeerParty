@@ -226,12 +226,20 @@ fn go(n: &Node, s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
         Node::Repeat(inner, many) => return repeat(inner, *many, s, i, k),
         Node::Start => return i == 0 && k(i),
         Node::End => return i == s.len() && k(i),
-        _ if i >= s.len() => None,
-        Node::Byte(b) => one(s[i].eq_ignore_ascii_case(b)),
-        Node::Any => one(s[i] != b'\n'),
-        Node::Digit => one(s[i].is_ascii_digit()),
+        Node::Byte(b) => {
+            let Some(&c) = s.get(i) else { return false };
+            one(c.eq_ignore_ascii_case(b))
+        }
+        Node::Any => {
+            let Some(&c) = s.get(i) else { return false };
+            one(c != b'\n')
+        }
+        Node::Digit => {
+            let Some(&c) = s.get(i) else { return false };
+            one(c.is_ascii_digit())
+        }
         Node::Set(ranges) => {
-            let c = s[i];
+            let Some(&c) = s.get(i) else { return false };
             one(ranges.iter().any(|&(lo, hi)| {
                 (lo..=hi).contains(&c)
                     || (lo..=hi).contains(&c.to_ascii_lowercase())

@@ -183,7 +183,9 @@ impl NvmlHandle {
             let rc = unsafe { f(self.dev, buf.as_mut_ptr().cast(), buf.len() as u32) };
             if rc == 0 {
                 let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-                out.gpu_name = String::from_utf8_lossy(&buf[..len]).trim().to_string();
+                if let Some(slice) = buf.get(..len) {
+                    out.gpu_name = String::from_utf8_lossy(slice).trim().to_string();
+                }
             }
         }
         if out.gpu_pct.is_none()
@@ -252,7 +254,7 @@ pub(super) fn collect_nvml_process_vram(
 ) -> HashMap<u32, u64> {
     let mut map = HashMap::new();
     let record = |map: &mut HashMap<u32, u64>, buf: &[NvmlProcessInfo], count: u32| {
-        for info in &buf[..(count as usize).min(buf.len())] {
+        for info in buf.iter().take(count as usize) {
             if info.pid != 0 && info.used_gpu_memory != u64::MAX {
                 map.insert(info.pid, info.used_gpu_memory);
             }

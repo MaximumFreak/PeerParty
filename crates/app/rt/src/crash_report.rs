@@ -197,29 +197,28 @@ fn extract_attr(attrs: &str, attr_name: &str) -> Option<String> {
     let bytes = attrs.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
             i += 1;
         }
         let key_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'='
-            && bytes[i] != b'/'
+        while bytes
+            .get(i)
+            .is_some_and(|b| !b.is_ascii_whitespace() && *b != b'=' && *b != b'/')
         {
             i += 1;
         }
-        let key = &attrs[key_start..i];
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        let key = attrs.get(key_start..i)?;
+        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
             i += 1;
         }
-        if i >= bytes.len() || bytes[i] != b'=' {
+        if bytes.get(i) != Some(&b'=') {
             if i == key_start {
                 i += 1;
             }
             continue;
         }
         i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
             i += 1;
         }
         let quote = *bytes.get(i)?;
@@ -228,13 +227,13 @@ fn extract_attr(attrs: &str, attr_name: &str) -> Option<String> {
         }
         i += 1;
         let val_start = i;
-        while i < bytes.len() && bytes[i] != quote {
+        while bytes.get(i).is_some_and(|b| *b != quote) {
             i += 1;
         }
         if i >= bytes.len() {
             return None;
         }
-        let val = &attrs[val_start..i];
+        let val = attrs.get(val_start..i)?;
         i += 1;
         if key == attr_name {
             return Some(unescape_xml(val));
@@ -430,10 +429,10 @@ mod win {
             }
             let units = (written as usize / 2).min(buf.len());
             let mut end = units;
-            while end > 0 && buf[end - 1] == 0 {
+            while end > 0 && buf.get(end - 1) == Some(&0) {
                 end -= 1;
             }
-            Some(String::from_utf16_lossy(&buf[..end]))
+            Some(String::from_utf16_lossy(buf.get(..end)?))
         }
 
         fn find_once(&self, exe_name: &str, pid: u32, code: u32) -> Option<String> {
@@ -468,7 +467,7 @@ mod win {
             };
             let count = (returned as usize).min(events.len());
             let mut found = None;
-            for &ev in &events[..count] {
+            for &ev in events.iter().take(count) {
                 if ev == 0 {
                     continue;
                 }

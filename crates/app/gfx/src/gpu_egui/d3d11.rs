@@ -303,7 +303,9 @@ impl D3d11Egui {
         ns: usize,
         cache: &EguiTextureCache,
     ) {
-        let map = &mut self.textures[ns];
+        let Some(map) = self.textures.get_mut(ns) else {
+            return;
+        };
         map.retain(|id, _| cache.get(id).is_some());
         for (&id, c) in cache.iter() {
             if c.byte_len().is_none() {
@@ -409,14 +411,19 @@ impl D3d11Egui {
         };
         self.sync_textures(&dev, &ctx, ns, cache);
         let cache_key = (layer_rev, target_size.0, target_size.1);
+        let Some(mesh_slot) = self.meshes.get(ns) else {
+            return;
+        };
         let hit = egui_mesh_cache_hit(
             layer_rev,
-            &self.meshes[ns].cached_key,
+            &mesh_slot.cached_key,
             &cache_key,
-            self.meshes[ns].vb.is_some() && self.meshes[ns].ib.is_some(),
+            mesh_slot.vb.is_some() && mesh_slot.ib.is_some(),
         );
         if !hit {
-            let mesh_slot = &mut self.meshes[ns];
+            let Some(mesh_slot) = self.meshes.get_mut(ns) else {
+                return;
+            };
             build_egui_batches(
                 layer,
                 target_size,
@@ -479,7 +486,9 @@ impl D3d11Egui {
             mesh_slot.cached_key = cache_key;
         }
 
-        let mesh_slot = &self.meshes[ns];
+        let Some(mesh_slot) = self.meshes.get(ns) else {
+            return;
+        };
         let (Some(vb), Some(ib)) = (mesh_slot.vb.as_ref(), mesh_slot.ib.as_ref()) else {
             return;
         };
@@ -537,7 +546,9 @@ impl D3d11Egui {
         ctx.ps_set_constant_buffer(0, &self.cb);
         ctx.ps_set_sampler(0, sampler.as_deref());
 
-        let map = &self.textures[ns];
+        let Some(map) = self.textures.get(ns) else {
+            return;
+        };
         let mut bound_tex: Option<egui::TextureId> = None;
         let mut bound_scissor: Option<[i32; 4]> = None;
         for b in &mesh_slot.batches {

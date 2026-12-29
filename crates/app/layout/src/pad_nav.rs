@@ -68,7 +68,7 @@ impl LayoutStudio {
         if items.is_empty() {
             None
         } else {
-            Some(items[index.min(items.len() - 1)].clone())
+            items.get(index.min(items.len() - 1)).cloned()
         }
     }
 
@@ -230,13 +230,12 @@ impl LayoutStudio {
             self.pad.mode = PadMode::Adjust;
             self.pad.moving = false;
             // Edited by its picture, as a mouse grab is (`picture_rect`).
-            if let Some(pic) = picture_rect(
-                &self.slots[i],
-                info.pictures.get(i).copied().flatten(),
-                info.screen,
-            ) {
-                self.slots[i].rect = pic;
-                self.slots[i].keep_picture = true;
+            if let Some(slot) = self.slots.get_mut(i)
+                && let Some(pic) =
+                    picture_rect(slot, info.pictures.get(i).copied().flatten(), info.screen)
+            {
+                slot.rect = pic;
+                slot.keep_picture = true;
                 actions.push(StudioAction::Commit(self.slots.clone()));
             }
             self.dirty = true;
@@ -257,15 +256,17 @@ impl LayoutStudio {
         }
         if pf.pressed & pad::NORTH != 0
             && let Some(i) = selected
+            && let Some(slot) = self.slots.get_mut(i)
         {
-            self.slots[i].fit = self.slots[i].fit.next();
+            slot.fit = slot.fit.next();
             actions.push(StudioAction::Commit(self.slots.clone()));
             self.dirty = true;
         }
         if pf.pressed & pad::WEST != 0
             && let Some(i) = selected
+            && let Some(slot) = self.slots.get_mut(i)
         {
-            self.slots[i].aspect = self.slots[i].aspect.next();
+            slot.aspect = slot.aspect.next();
             actions.push(StudioAction::Commit(self.slots.clone()));
             self.dirty = true;
         }
@@ -290,14 +291,16 @@ impl LayoutStudio {
                 .position(|(_, p, _)| p.to_slots_for(self.slots.len(), mon_count) == cur_slots)
                 .unwrap_or(0);
             let next_idx = nav::step_index_wrap(cur_idx, presets.len(), bumper);
-            let next = presets[next_idx].1.clone();
-            self.slots = next.to_slots_for(self.slots.len(), mon_count);
-            self.active_monitor = self
-                .slots
-                .get(self.selected)
-                .map_or(0, |s| slot_monitor(s, mon_count));
-            actions.push(StudioAction::Preset(next));
-            self.dirty = true;
+            if let Some((_, next, _)) = presets.get(next_idx) {
+                let next = next.clone();
+                self.slots = next.to_slots_for(self.slots.len(), mon_count);
+                self.active_monitor = self
+                    .slots
+                    .get(self.selected)
+                    .map_or(0, |s| slot_monitor(s, mon_count));
+                actions.push(StudioAction::Preset(next));
+                self.dirty = true;
+            }
         }
         if pf.pressed & pad::BACK != 0 {
             self.rotate_selected(mon_count, actions);
@@ -319,8 +322,11 @@ impl LayoutStudio {
         info: &StudioInfo,
     ) {
         let has_above = selected.is_some_and(|cur| {
-            let cur_mon = slot_monitor(&self.slots[cur], mon_count);
-            let c = self.slots[cur].rect;
+            let Some(cur_slot) = self.slots.get(cur) else {
+                return false;
+            };
+            let cur_mon = slot_monitor(cur_slot, mon_count);
+            let c = cur_slot.rect;
             let cy = f32::from(c.y) + f32::from(c.h) * 0.5;
             self.slots.iter().enumerate().any(|(i, s)| {
                 i != cur
@@ -368,7 +374,10 @@ impl LayoutStudio {
         }
         if pf.pressed & pad::SOUTH != 0 {
             let mon_count = info.monitor_count.max(1);
-            match items[idx].clone() {
+            let Some(item) = items.get(idx).cloned() else {
+                return;
+            };
+            match item {
                 ToolbarItem::Monitor(m) => {
                     self.set_active_monitor(m, mon_count);
                 }
@@ -477,13 +486,17 @@ impl LayoutStudio {
             let my = (-pf.pad.ry * speed * pf.dt).round() as i32;
             if mx != 0 || my != 0 {
                 bring_to_front(&mut self.slots, i, mon_count);
-                let cur = self.slots[i].rect;
-                let next = move_rect_by(&self.slots, i, cur, mx, my, self.snap && !fine, mon_count);
-                if next != cur {
-                    self.slots[i].rect = next;
-                    self.pad.moving = true;
-                    actions.push(StudioAction::Preview(self.slots.clone()));
-                    self.dirty = true;
+                if let Some(cur) = self.slots.get(i).map(|s| s.rect) {
+                    let next =
+                        move_rect_by(&self.slots, i, cur, mx, my, self.snap && !fine, mon_count);
+                    if next != cur
+                        && let Some(slot) = self.slots.get_mut(i)
+                    {
+                        slot.rect = next;
+                        self.pad.moving = true;
+                        actions.push(StudioAction::Preview(self.slots.clone()));
+                        self.dirty = true;
+                    }
                 }
             }
         } else if self.pad.moving {
@@ -517,9 +530,11 @@ impl LayoutStudio {
         let Some(i) = self.selected_on_active_monitor(monitor_count) else {
             return;
         };
-        self.slots[i].rotate_cw();
-        actions.push(StudioAction::Commit(self.slots.clone()));
-        self.dirty = true;
+        if let Some(slot) = self.slots.get_mut(i) {
+            slot.rotate_cw();
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
     }
 
     /// Moves the currently selected pane to the next monitor (when 2+ monitors exist and
@@ -541,7 +556,10 @@ impl LayoutStudio {
         let Some(i) = self.selected_on_active_monitor(mon_count) else {
             return;
         };
-        let cur_m = slot_monitor(&self.slots[i], mon_count);
+        let Some(slot) = self.slots.get(i) else {
+            return;
+        };
+        let cur_m = slot_monitor(slot, mon_count);
         let next_m = nav::step_index_wrap(cur_m, mon_count, delta);
         move_pane_to_monitor(&mut self.slots, i, next_m, mon_count);
         self.active_monitor = next_m;

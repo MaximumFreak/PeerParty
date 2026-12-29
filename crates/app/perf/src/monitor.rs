@@ -483,7 +483,7 @@ pub(crate) fn estimate_1pct_low(history: &[f32], current_fps: f32) -> f32 {
     }
     let idx = (live.len() / 20).min(live.len() - 1);
     live.select_nth_unstable_by(idx, f32::total_cmp);
-    live[idx].min(current_fps)
+    live.get(idx).map_or(current_fps, |&v| v.min(current_fps))
 }
 
 /// Classifies a copy's active capture path without falsely flagging loading panes as

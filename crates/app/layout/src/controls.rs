@@ -266,12 +266,10 @@ pub(super) fn paint_snap_guides(
     };
     match drag {
         Some(DragMode::Divider { divider, .. }) => {
-            if let Some(&i) = divider.neg.first()
-                && i < slots.len()
-            {
+            if let Some(slot) = divider.neg.first().and_then(|&i| slots.get(i)) {
                 match divider.axis {
-                    Axis::Vertical => push_if_snapped(slots[i].rect.right(), &[], &mut xs),
-                    Axis::Horizontal => push_if_snapped(slots[i].rect.bottom(), &[], &mut ys),
+                    Axis::Vertical => push_if_snapped(slot.rect.right(), &[], &mut xs),
+                    Axis::Horizontal => push_if_snapped(slot.rect.bottom(), &[], &mut ys),
                 }
             }
         }

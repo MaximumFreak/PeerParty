@@ -349,9 +349,17 @@ impl Blitter {
         let mut props = [0u8; 520];
         // SAFETY: `props` is 520 bytes matching `VkPhysicalDeviceMemoryProperties`.
         unsafe { mem_props(phys, props.as_mut_ptr()) };
-        let count = u32::from_le_bytes(props[0..4].try_into().ok()?).min(32);
+        let count = u32::from_le_bytes(props.get(0..4)?.try_into().ok()?).min(32);
         let mem_types = (0..count as usize)
-            .map(|i| u32::from_le_bytes(std::array::from_fn(|j| props[4 + i * 8 + j])))
+            .filter_map(|i| {
+                let start = 4 + i * 8;
+                let end = start + 4;
+                props
+                    .get(start..end)?
+                    .try_into()
+                    .ok()
+                    .map(u32::from_le_bytes)
+            })
             .collect();
         let (pool, fences, cmds) = Self::create_sync_and_cmds(&fx, dev, family)?;
         let gfx = Gfx::new(dev, &d);
@@ -448,8 +456,9 @@ impl Blitter {
     }
 
     pub(super) fn memory_type(&self, bits: u64, wanted: u32) -> Option<u32> {
-        (0..self.mem_types.len() as u32)
-            .find(|&i| bits & (1 << i) != 0 && self.mem_types[i as usize] & wanted == wanted)
+        self.mem_types.iter().enumerate().find_map(|(i, &flags)| {
+            (i < 64 && bits & (1 << i) != 0 && flags & wanted == wanted).then_some(i as u32)
+        })
     }
 
     pub(super) fn alloc(&self, reqs: [u64; 3], wanted: &[u32]) -> Option<u64> {
@@ -604,14 +613,18 @@ impl Blitter {
     pub fn wait_slot(&mut self) -> bool {
         const FENCE_WAIT_NS: u64 = 1_000_000_000;
         let s = self.slot;
-        if self.in_flight[s] {
+        let (Some(&in_flight), Some(&fence)) = (self.in_flight.get(s), self.fences.get(s)) else {
+            return false;
+        };
+        if in_flight {
             // SAFETY: `self.dev` and `self.fences[s]` are valid handles (`s < FRAMES`).
-            let r =
-                unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, FENCE_WAIT_NS) };
+            let r = unsafe { (self.fx.wait_fences)(self.dev, 1, &fence, 1, FENCE_WAIT_NS) };
             if r != 0 {
                 return false;
             }
-            self.in_flight[s] = false;
+            if let Some(slot_flag) = self.in_flight.get_mut(s) {
+                *slot_flag = false;
+            }
             #[cfg(unix)]
             self.finish_slot_dmabuf(s);
             self.finish_slot_egui(s);
@@ -624,13 +637,17 @@ impl Blitter {
     pub fn wait(&mut self) {
         const FENCE_WAIT_NS: u64 = 1_000_000_000;
         for s in 0..FRAMES {
-            if self.in_flight[s] {
+            let (Some(&in_flight), Some(&fence)) = (self.in_flight.get(s), self.fences.get(s))
+            else {
+                continue;
+            };
+            if in_flight {
                 // SAFETY: `self.dev` and `self.fences[s]` are valid handles (`s < FRAMES`).
-                let r = unsafe {
-                    (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, FENCE_WAIT_NS)
-                };
+                let r = unsafe { (self.fx.wait_fences)(self.dev, 1, &fence, 1, FENCE_WAIT_NS) };
                 if r == 0 {
-                    self.in_flight[s] = false;
+                    if let Some(slot_flag) = self.in_flight.get_mut(s) {
+                        *slot_flag = false;
+                    }
                     #[cfg(unix)]
                     self.finish_slot_dmabuf(s);
                     self.finish_slot_egui(s);
@@ -647,8 +664,10 @@ impl Blitter {
             // SAFETY: `self.dev` is a valid Vulkan device handle.
             if unsafe { (self.fx.device_idle)(self.dev) } == 0 {
                 for s in 0..FRAMES {
-                    if self.in_flight[s] {
-                        self.in_flight[s] = false;
+                    if self.in_flight.get(s).copied().unwrap_or(false) {
+                        if let Some(slot_flag) = self.in_flight.get_mut(s) {
+                            *slot_flag = false;
+                        }
                         #[cfg(unix)]
                         self.finish_slot_dmabuf(s);
                         self.finish_slot_egui(s);
@@ -697,7 +716,9 @@ impl Blitter {
         if !self.wait_slot() {
             return false;
         }
-        let cmd = self.cmds[self.slot];
+        let Some(&cmd) = self.cmds.get(self.slot) else {
+            return false;
+        };
         // SAFETY: `cmd` belongs to the waited slot; `image` and `buffer` are caller-provided valid handles.
         unsafe {
             (self.fx.reset_cmd)(cmd, 0);
@@ -763,10 +784,9 @@ impl Drop for Blitter {
         if let Some(g) = self.gfx.take() {
             g.destroy(self.dev, Some(&self.fx));
         }
-        for i in 0..FRAMES {
-            if let Some(old) = self.overlay_stage[i].take() {
-                self.destroy_overlay_stage(old);
-            }
+        let stages = std::mem::replace(&mut self.overlay_stage, [const { None }; FRAMES]);
+        for old in stages.into_iter().flatten() {
+            self.destroy_overlay_stage(old);
         }
         // SAFETY: All child resources have been destroyed above; destroys fences, pool, device, and instance once on drop.
         unsafe {

@@ -35,7 +35,10 @@ pub const PLAYER_COLORS: [Color32; 16] = [
 
 /// Accent RGBA bytes `[r, g, b, a]` for player `i`.
 pub fn player_accent_rgba(i: usize) -> [u8; 4] {
-    let c = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+    let c = PLAYER_COLORS
+        .get(i % PLAYER_COLORS.len())
+        .copied()
+        .unwrap_or(Color32::WHITE);
     [c.r(), c.g(), c.b(), 255]
 }
 

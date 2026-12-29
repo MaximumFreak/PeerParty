@@ -9,7 +9,7 @@ Shared `egui` UI primitives modularized from `app` (`peerparty_ui_kit`): theme t
 - `crates/app/ui_kit/src/pattern.rs`: lightweight pattern-matching helpers for UI filtering.
 
 ## Invariants
-- **Strict safety & docs policy:** `#![forbid(unsafe_code)]` and `#![deny(missing_docs)]` apply to the entire crate.
+- **Strict safety & docs policy:** `#![forbid(unsafe_code)]`, `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]`, and workspace `missing_docs` apply to the entire crate.
 - **No app/host upward dependencies:** Keep `ui_kit` at Tier 2a; do not depend on `layout`, `overlay`, `shell_ui`, `host`, or `app`.
 - **Cross-platform UI primitives:** Avoid OS-only assumptions so both desktop UI and in-game shell renderers can share every widget.
 

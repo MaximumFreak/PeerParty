@@ -278,7 +278,9 @@ impl Overlay {
     /// their voice once they're with you), X invites them here, Y their details.
     pub(super) fn peer_row(&self, i: usize) -> Row {
         let st = &self.state;
-        let p = &st.peers[i];
+        let Some(p) = st.peers.get(i) else {
+            return Row::info("", "");
+        };
         let (name, detail) = (p.name.clone(), self.peer_detail(p));
         let details = (Action::Profile(i), t!("overlay.details"));
         let r = if p.server {
@@ -408,9 +410,9 @@ impl Overlay {
                 )
                 .second(Action::Decline(k), t!("overlay.dismiss"))
             } else {
-                let detail = from.map_or_else(
+                let detail = from.and_then(|i| st.peers.get(i)).map_or_else(
                     || t!("overlay.invite_answer").to_string(),
-                    |i| self.peer_detail(&st.peers[i]),
+                    |p| self.peer_detail(p),
                 );
                 let r = Row::action(
                     invite_text(&inv.name, &inv.kind),
@@ -449,11 +451,13 @@ impl Overlay {
         ];
         for (title, belongs) in groups {
             // A server can't be invited anywhere.
-            let members: Vec<usize> = (0..st.peers.len())
-                .filter(|&i| {
-                    belongs(&st.peers[i])
-                        && !listed.contains(&i)
-                        && !(st.peers[i].server && self.invite_mode())
+            let members: Vec<usize> = st
+                .peers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    (belongs(p) && !listed.contains(&i) && !(p.server && self.invite_mode()))
+                        .then_some(i)
                 })
                 .collect();
             if members.is_empty() {

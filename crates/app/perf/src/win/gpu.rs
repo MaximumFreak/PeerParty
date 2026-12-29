@@ -60,15 +60,30 @@ impl D3dkmtQueryStatistics {
     }
 
     fn u32_at(&self, off: usize) -> u32 {
-        u32::from_le_bytes(std::array::from_fn(|i| self.result[off + i]))
+        let bytes = self
+            .result
+            .get(off..off + 4)
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or([0; 4]);
+        u32::from_le_bytes(bytes)
     }
 
     fn u64_at(&self, off: usize) -> u64 {
-        u64::from_le_bytes(std::array::from_fn(|i| self.result[off + i]))
+        let bytes = self
+            .result
+            .get(off..off + 8)
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or([0; 8]);
+        u64::from_le_bytes(bytes)
     }
 
     fn i64_at(&self, off: usize) -> i64 {
-        i64::from_le_bytes(std::array::from_fn(|i| self.result[off + i]))
+        let bytes = self
+            .result
+            .get(off..off + 8)
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or([0; 8]);
+        i64::from_le_bytes(bytes)
     }
 }
 

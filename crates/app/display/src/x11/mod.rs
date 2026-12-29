@@ -584,7 +584,10 @@ impl LinuxWindow {
         if self.dmabufs.len() <= i {
             self.dmabufs.resize(i + 1, None);
         }
-        let same = match (&self.dmabufs[i], &dmabuf) {
+        let Some(slot) = self.dmabufs.get_mut(i) else {
+            return;
+        };
+        let same = match (slot.as_ref(), &dmabuf) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
@@ -592,7 +595,7 @@ impl LinuxWindow {
         if same {
             return;
         }
-        if let Some(old) = self.dmabufs[i].take() {
+        if let Some(old) = slot.take() {
             old.set_wake(None);
             old.bind_ring(None);
         }
@@ -609,7 +612,7 @@ impl LinuxWindow {
             let s = self.shared.clone();
             d.set_wake(Some(Arc::new(move || s.wake())));
         }
-        self.dmabufs[i] = dmabuf;
+        *slot = dmabuf;
         self.push();
     }
 
@@ -623,22 +626,25 @@ impl LinuxWindow {
         if self.surfaces.len() <= i {
             self.surfaces.resize(i + 1, (None, None, false));
         }
-        let same_ring = match (&self.surfaces[i].0, &ring) {
+        let Some(slot) = self.surfaces.get_mut(i) else {
+            return;
+        };
+        let same_ring = match (&slot.0, &ring) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
-        let same_frames = match (&self.surfaces[i].1, &frames) {
+        let same_frames = match (&slot.1, &frames) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
-        if same_ring && same_frames && self.surfaces[i].2 == preview {
+        if same_ring && same_frames && slot.2 == preview {
             return;
         }
-        self.surfaces[i] = (ring, frames, preview);
+        *slot = (ring, frames, preview);
         if !preview && let Some(d) = self.dmabufs.get(i).and_then(Option::as_ref) {
-            d.bind_ring(self.surfaces[i].0.clone());
+            d.bind_ring(slot.0.clone());
         }
         self.push();
     }

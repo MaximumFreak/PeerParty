@@ -323,7 +323,9 @@ impl FrameCoalescer {
             let mut bits = gone;
             while bits != 0 {
                 let idx = bits.trailing_zeros() as usize;
-                self.missed[idx] = 0;
+                if let Some(m) = self.missed.get_mut(idx) {
+                    *m = 0;
+                }
                 bits &= bits - 1;
             }
         }
@@ -422,7 +424,9 @@ impl FrameCoalescer {
             while arrived != 0 {
                 let idx = arrived.trailing_zeros() as usize;
                 self.expected_mask |= 1u64 << idx;
-                self.missed[idx] = 0;
+                if let Some(m) = self.missed.get_mut(idx) {
+                    *m = 0;
+                }
                 arrived &= arrived - 1;
             }
             if is_late_peer_catchup {
@@ -432,12 +436,14 @@ impl FrameCoalescer {
                 let mut next_missed_mask = 0u64;
                 while missing != 0 {
                     let idx = missing.trailing_zeros() as usize;
-                    self.missed[idx] = self.missed[idx].saturating_add(1);
-                    if self.missed[idx] >= COALESCE_MISS_LIMIT {
-                        self.expected_mask &= !(1u64 << idx);
-                        self.missed[idx] = 0;
-                    } else {
-                        next_missed_mask |= 1u64 << idx;
+                    if let Some(m) = self.missed.get_mut(idx) {
+                        *m = m.saturating_add(1);
+                        if *m >= COALESCE_MISS_LIMIT {
+                            self.expected_mask &= !(1u64 << idx);
+                            *m = 0;
+                        } else {
+                            next_missed_mask |= 1u64 << idx;
+                        }
                     }
                     missing &= missing - 1;
                 }

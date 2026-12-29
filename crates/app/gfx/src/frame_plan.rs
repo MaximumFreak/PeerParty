@@ -401,17 +401,26 @@ pub fn plan_partial_composite(
         }
     }
     for (k, (cur, old)) in current.iter().zip(h.panes.iter()).enumerate() {
-        dirty_flags[k] = !cur.same_content(old);
+        if let Some(flag) = dirty_flags.get_mut(k) {
+            *flag = !cur.same_content(old);
+        }
     }
     // If a lower-z pane is dirty and a higher-z pane overlaps it, redraw the higher-z
     // pane on top so z-order stays intact.
     for a in 0..current.len() {
-        if !dirty_flags[a] {
+        if dirty_flags.get(a) != Some(&true) {
             continue;
         }
+        let Some(cur_a) = current.get(a) else {
+            continue;
+        };
         for b in (a + 1)..current.len() {
-            if !dirty_flags[b] && rects_overlap(current[a].dest, current[b].dest) {
-                dirty_flags[b] = true;
+            if dirty_flags.get(b) == Some(&false)
+                && let Some(cur_b) = current.get(b)
+                && rects_overlap(cur_a.dest, cur_b.dest)
+                && let Some(flag) = dirty_flags.get_mut(b)
+            {
+                *flag = true;
             }
         }
     }

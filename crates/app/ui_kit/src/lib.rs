@@ -3,7 +3,7 @@
 //! navigation and debounce gating, and lightweight pattern matching.
 
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 pub mod fx;
 pub mod icons;

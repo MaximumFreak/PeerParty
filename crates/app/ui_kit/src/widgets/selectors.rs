@@ -46,8 +46,9 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T
         ));
         x += w;
     }
-    if let Some(picked) = options.iter().position(|(v, _)| *v == *value) {
-        let target = rects[picked];
+    if let Some(picked) = options.iter().position(|(v, _)| *v == *value)
+        && let Some(&target) = rects.get(picked)
+    {
         let seg_id = track_resp.id.with("seg-pill");
         let dt = if theme::effects() { 0.18 } else { 0.0 };
         let rel_x =

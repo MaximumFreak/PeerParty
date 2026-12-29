@@ -221,10 +221,8 @@ impl WakePipe {
                 }
             }
         }
-        Some(WakePipe {
-            read_fd: fds[0],
-            write_fd: fds[1],
-        })
+        let [read_fd, write_fd] = fds;
+        Some(WakePipe { read_fd, write_fd })
     }
 
     pub(super) fn wake(&self) {

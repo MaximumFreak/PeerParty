@@ -289,7 +289,9 @@ pub(super) fn signal_post_present(
         let Some(&(slot, _)) = slot_opt.as_ref() else {
             continue;
         };
-        let p = &mut panes[i];
+        let Some(p) = panes.get_mut(i) else {
+            continue;
+        };
         if p.draw.preview || p.draw.dest.width == 0 || p.draw.dest.height == 0 {
             continue;
         }
@@ -302,7 +304,11 @@ pub(super) fn signal_post_present(
         }
         // The previous set's frame (drawn while the new one has none), or the last
         // frame of a set the copy has moved on from, isn't released.
-        let Some(o) = p.opened.as_mut().filter(|o| !o.pixels && taken[i]) else {
+        let Some(o) = p
+            .opened
+            .as_mut()
+            .filter(|o| !o.pixels && taken.get(i).copied().unwrap_or(false))
+        else {
             continue;
         };
         if let Some(release_fence) = o.release.as_ref() {

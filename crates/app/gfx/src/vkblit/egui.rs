@@ -420,7 +420,10 @@ impl VulkanEgui {
     }
 
     pub(super) fn finish_slot(&mut self, slot: usize, dev: usize, fx: &DeviceFns, g: &Gfx) {
-        for old in self.retired[slot].drain(..) {
+        let Some(retired) = self.retired.get_mut(slot) else {
+            return;
+        };
+        for old in retired.drain(..) {
             // SAFETY: Called only after the fence for `slot` has signaled, so no GPU work references these retired resources.
             unsafe {
                 if old.set != 0 {
@@ -439,14 +442,10 @@ impl VulkanEgui {
         if let Some(fx) = fx {
             for s in 0..FRAMES {
                 self.finish_slot(s, dev, fx, g);
-                for buf in [
-                    self.upload_stage[s].take(),
-                    self.vb[s].take(),
-                    self.ib[s].take(),
-                ]
-                .into_iter()
-                .flatten()
-                {
+                let upload = self.upload_stage.get_mut(s).and_then(Option::take);
+                let vb = self.vb.get_mut(s).and_then(Option::take);
+                let ib = self.ib.get_mut(s).and_then(Option::take);
+                for buf in [upload, vb, ib].into_iter().flatten() {
                     // SAFETY: Called during teardown after waiting for all in-flight submissions.
                     unsafe {
                         (fx.destroy_buffer)(dev, buf.buffer, 0);
@@ -561,12 +560,14 @@ impl Blitter {
         // 1. Retire textures removed from this cache (leaving other caches warm in VRAM).
         egui.textures.retain(|&(cid, id), old| {
             if cid == cache_id && cache.get(&id).is_none() {
-                egui.retired[slot].push(RetiredTex {
-                    image: old.image,
-                    mem: old.mem,
-                    view: old.view,
-                    set: old.set,
-                });
+                if let Some(retired) = egui.retired.get_mut(slot) {
+                    retired.push(RetiredTex {
+                        image: old.image,
+                        mem: old.mem,
+                        view: old.view,
+                        set: old.set,
+                    });
+                }
                 false
             } else {
                 true
@@ -596,8 +597,10 @@ impl Blitter {
                 None => true,
             };
             if need_alloc {
-                if let Some(old) = egui.textures.remove(&tex_key) {
-                    egui.retired[slot].push(RetiredTex {
+                if let Some(old) = egui.textures.remove(&tex_key)
+                    && let Some(retired) = egui.retired.get_mut(slot)
+                {
+                    retired.push(RetiredTex {
                         image: old.image,
                         mem: old.mem,
                         view: old.view,
@@ -637,13 +640,9 @@ impl Blitter {
         }
 
         if total_bytes > 0
-            && ensure_host_buf(
-                self,
-                &mut egui.upload_stage[slot],
-                total_bytes,
-                VK_BUFFER_USAGE_TRANSFER_SRC,
-            )
-            && let Some(stage) = egui.upload_stage[slot].as_ref()
+            && let Some(upload_slot) = egui.upload_stage.get_mut(slot)
+            && ensure_host_buf(self, upload_slot, total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC)
+            && let Some(stage) = upload_slot.as_ref()
         {
             let dst_base = stage.mapped;
             let mut off: usize = 0;
@@ -669,11 +668,19 @@ impl Blitter {
 
         // 3. Build and upload vertex/index buffers only when `cache_id`, `layer_rev`, or `size` changed.
         let key = (cache_id, layer_rev, size.0, size.1);
+        let (Some(slot_key), Some(slot_batches), Some(vb_slot), Some(ib_slot)) = (
+            egui.slot_key.get_mut(slot),
+            egui.slot_batches.get_mut(slot),
+            egui.vb.get_mut(slot),
+            egui.ib.get_mut(slot),
+        ) else {
+            return false;
+        };
         let hit = egui_mesh_cache_hit(
             layer_rev,
-            &egui.slot_key[slot],
+            slot_key,
             &key,
-            egui.vb[slot].is_some() && egui.ib[slot].is_some(),
+            vb_slot.is_some() && ib_slot.is_some(),
         );
         if !hit {
             build_egui_batches(
@@ -681,32 +688,24 @@ impl Blitter {
                 size,
                 &mut egui.verts_scratch,
                 &mut egui.idxs_scratch,
-                &mut egui.slot_batches[slot],
+                slot_batches,
             );
-            if egui.slot_batches[slot].is_empty() {
-                egui.slot_key[slot] = key;
+            if slot_batches.is_empty() {
+                *slot_key = key;
                 return true;
             }
             let vb_bytes = egui.verts_scratch.len() * std::mem::size_of::<EguiVertex>();
             let ib_bytes = egui.idxs_scratch.len() * std::mem::size_of::<u32>();
-            if !ensure_host_buf(
-                self,
-                &mut egui.vb[slot],
-                vb_bytes,
-                VK_BUFFER_USAGE_VERTEX_BUFFER,
-            ) || !ensure_host_buf(
-                self,
-                &mut egui.ib[slot],
-                ib_bytes,
-                VK_BUFFER_USAGE_INDEX_BUFFER,
-            ) {
-                egui.slot_batches[slot].clear();
-                egui.slot_key[slot] = (0, 0, 0, 0);
+            if !ensure_host_buf(self, vb_slot, vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER)
+                || !ensure_host_buf(self, ib_slot, ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER)
+            {
+                slot_batches.clear();
+                *slot_key = (0, 0, 0, 0);
                 return false;
             }
-            let (Some(vb), Some(ib)) = (egui.vb[slot].as_ref(), egui.ib[slot].as_ref()) else {
-                egui.slot_batches[slot].clear();
-                egui.slot_key[slot] = (0, 0, 0, 0);
+            let (Some(vb), Some(ib)) = (vb_slot.as_ref(), ib_slot.as_ref()) else {
+                slot_batches.clear();
+                *slot_key = (0, 0, 0, 0);
                 return false;
             };
             // SAFETY: `vb[slot]` and `ib[slot]` are persistently mapped buffers allocated for at least `vb_bytes` and `ib_bytes`.
@@ -722,7 +721,7 @@ impl Blitter {
                     ib_bytes,
                 );
             }
-            egui.slot_key[slot] = key;
+            *slot_key = key;
         }
         true
     }
@@ -735,7 +734,12 @@ impl Blitter {
         if egui.pending_uploads.is_empty() {
             return;
         }
-        let Some(stage_buf) = egui.upload_stage[slot].as_ref().map(|b| b.buffer) else {
+        let Some(stage_buf) = egui
+            .upload_stage
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map(|b| b.buffer)
+        else {
             egui.pending_uploads.clear();
             return;
         };
@@ -812,19 +816,25 @@ impl Blitter {
         let (Some(g), Some(egui)) = (self.gfx.as_ref(), self.egui.as_mut()) else {
             return;
         };
-        if egui.slot_batches[slot].is_empty() {
+        if egui.slot_batches.get(slot).is_none_or(Vec::is_empty) {
             return;
         }
         let (Some(vb_buf), Some(ib_buf)) = (
-            egui.vb[slot].as_ref().map(|b| b.buffer),
-            egui.ib[slot].as_ref().map(|b| b.buffer),
+            egui.vb.get(slot).and_then(Option::as_ref).map(|b| b.buffer),
+            egui.ib.get(slot).and_then(Option::as_ref).map(|b| b.buffer),
         ) else {
             return;
         };
         let Some(pipe) = egui.pipeline_for(self.dev, g, target_format, pass) else {
             return;
         };
-        let cache_id = egui.slot_key[slot].0;
+        let Some(slot_batches) = egui.slot_batches.get(slot) else {
+            return;
+        };
+        let Some(slot_key) = egui.slot_key.get(slot) else {
+            return;
+        };
+        let cache_id = slot_key.0;
         let screen_size = [size.0 as f32, size.1 as f32];
         let zero_off = 0u64;
         // SAFETY: `cmd` is inside an active compatible render pass, and `pipe`, `vb_buf`, `ib_buf`, descriptor sets, and push data are all live.
@@ -842,7 +852,7 @@ impl Blitter {
             (g.f.bind_index_buffer)(cmd, ib_buf, 0, VK_INDEX_TYPE_UINT32);
             let mut last_scissor: Option<[u32; 4]> = None;
             let mut last_tex: Option<egui::TextureId> = None;
-            for batch in &egui.slot_batches[slot] {
+            for batch in slot_batches {
                 let Some(tex) = egui
                     .textures
                     .get(&(cache_id, batch.tex_id))

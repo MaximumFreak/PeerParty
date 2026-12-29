@@ -593,7 +593,10 @@ impl Renderer {
             && rows.len() >= height.saturating_mul(stride);
         if valid {
             for y in 0..height {
-                let from = &rows[y * stride..y * stride + n];
+                let start = y.saturating_mul(stride);
+                let Some(from) = start.checked_add(n).and_then(|end| rows.get(start..end)) else {
+                    break;
+                };
                 // SAFETY: `valid` ensures `mapped.data` is non-null, `n <= stride`, `n <= pitch`,
                 // and `rows.len() >= height * stride`, so each row copy is in bounds and disjoint.
                 unsafe {
@@ -654,15 +657,20 @@ impl Renderer {
             return Some(o);
         }
         for i in 0..SLOTS {
-            let tex = self.dev1.open_shared_resource1(s.textures[i]).ok()?;
+            let &handle = s.textures.get(i)?;
+            let tex = self.dev1.open_shared_resource1(handle).ok()?;
             // D3D11_SHADER_RESOURCE_VIEW_DESC: TEXTURE2D, mip 0, one level.
             let desc: [u32; 6] = [format, 4, 0, 1, 0, 0];
             let srv = self
                 .dev
                 .create_shader_resource_view_with_desc(&tex, &desc)
                 .ok()?;
-            o.tex[i] = Some(tex);
-            o.srv[i] = Some(srv);
+            if let Some(slot_tex) = o.tex.get_mut(i) {
+                *slot_tex = Some(tex);
+            }
+            if let Some(slot_srv) = o.srv.get_mut(i) {
+                *slot_srv = Some(srv);
+            }
         }
         let content_fence = self.dev5.open_shared_fence(s.content).ok()?;
         let release_fence = self.dev5.open_shared_fence(s.release).ok()?;

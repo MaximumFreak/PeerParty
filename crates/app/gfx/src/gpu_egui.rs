@@ -283,10 +283,13 @@ impl EguiTextureCache {
                             else {
                                 break;
                             };
-                            if dst_end > existing.rgba.len() || src_end > src.len() {
+                            let (Some(dst_slice), Some(src_slice)) = (
+                                existing.rgba.get_mut(dst_off..dst_end),
+                                src.get(src_off..src_end),
+                            ) else {
                                 break;
-                            }
-                            existing.rgba[dst_off..dst_end].copy_from_slice(&src[src_off..src_end]);
+                            };
+                            dst_slice.copy_from_slice(src_slice);
                         }
                         existing.options = img_delta.options;
                         existing.rev = rev;

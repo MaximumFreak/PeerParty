@@ -183,7 +183,7 @@ pub fn diagnose_issues(
     if active_fps.len() >= 2 {
         let mut worst: Option<(&CopyPerf, &CopyPerf, f32)> = None;
         for (idx, a) in active_fps.iter().enumerate() {
-            for b in &active_fps[idx + 1..] {
+            for b in active_fps.iter().skip(idx + 1) {
                 let (hi, lo) = if a.fps >= b.fps { (*a, *b) } else { (*b, *a) };
                 let diff = hi.fps - lo.fps;
                 if diff < 10.0 || lo.fps >= hi.fps * 0.80 {

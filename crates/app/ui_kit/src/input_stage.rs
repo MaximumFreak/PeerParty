@@ -85,7 +85,7 @@ pub fn next_unassigned_pane(
     };
     let pane_at = |pos: usize| {
         if !pane_rects.is_empty() {
-            pane_rects[pos].0
+            pane_rects.get(pos).map_or(pos, |&(idx, _)| idx)
         } else {
             pos
         }
@@ -128,14 +128,16 @@ pub fn step_target_pane(
     count: usize,
 ) -> usize {
     let total = count.max(1);
-    if pane_rects.len() == 1 {
-        return pane_rects[0].0;
+    if let [only] = pane_rects {
+        return only.0;
     }
-    if pane_rects.len() >= 2 {
+    if let [first, ..] = pane_rects
+        && pane_rects.len() >= 2
+    {
         let cur_idx = if pane_rects.iter().any(|(i, _)| *i == current) {
             current
         } else {
-            pane_rects[0].0
+            first.0
         };
         if let Some((_, cur_r)) = pane_rects.iter().find(|(i, _)| *i == cur_idx) {
             let c = cur_r.center();
@@ -173,7 +175,9 @@ pub fn step_target_pane(
                 } else {
                     (pos + pane_rects.len() - 1) % pane_rects.len()
                 };
-                return pane_rects[next_pos].0;
+                if let Some(&(idx, _)) = pane_rects.get(next_pos) {
+                    return idx;
+                }
             }
         }
     }
@@ -213,11 +217,21 @@ pub fn kbm_label(
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut buf = [0u8; 24];
     let plen = prefix.len();
-    buf[..plen].copy_from_slice(prefix);
-    for i in 0..16 {
-        buf[plen + i] = HEX[((key >> ((15 - i) * 4)) & 0xf) as usize];
+    if let Some(dst) = buf.get_mut(..plen) {
+        dst.copy_from_slice(prefix);
+    } else {
+        return kbm_fallback_label(key, kind);
     }
-    if let Ok(tok) = std::str::from_utf8(&buf[..plen + 16])
+    for i in 0..16 {
+        if let (Some(dst), Some(&ch)) = (
+            buf.get_mut(plen + i),
+            HEX.get(((key >> ((15 - i) * 4)) & 0xf) as usize),
+        ) {
+            *dst = ch;
+        }
+    }
+    if let Some(slice) = buf.get(..plen + 16)
+        && let Ok(tok) = std::str::from_utf8(slice)
         && let Some(label) = names.get(tok)
     {
         return label.clone();
@@ -259,7 +273,7 @@ pub fn layout_pane_chips(widths: &[f32], avail_w: f32, gap: f32) -> Vec<Vec<(usi
         return Vec::new();
     }
     let use_horizontal =
-        avail_w >= 320.0 && widths.len() >= 2 && widths[0] + gap + widths[1] <= avail_w;
+        avail_w >= 320.0 && matches!(widths, [w0, w1, ..] if *w0 + gap + *w1 <= avail_w);
     if !use_horizontal {
         return widths
             .iter()

@@ -145,7 +145,9 @@ impl Overlay {
         if nav.next_tab || nav.prev_tab {
             let n = tabs.len() as i32;
             let i = (tab_i as i32 + if nav.next_tab { 1 } else { -1 }).rem_euclid(n) as usize;
-            self.open(tabs[i].clone(), false);
+            if let Some(tab) = tabs.get(i) {
+                self.open(tab.clone(), false);
+            }
         }
         if nav.act.back {
             match self.parent() {

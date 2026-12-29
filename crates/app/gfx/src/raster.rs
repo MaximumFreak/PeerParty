@@ -54,8 +54,12 @@ impl Canvas {
         }
         let [x0, y0, x1, y1] = clamp_rect(r, self.w, self.h);
         for y in y0..y1 {
-            let row = y * self.w;
-            self.px[row + x0..row + x1].copy_from_slice(&from.px[row + x0..row + x1]);
+            let range = y.saturating_mul(self.w) + x0..y.saturating_mul(self.w) + x1;
+            let (Some(dst), Some(src)) = (self.px.get_mut(range.clone()), from.px.get(range))
+            else {
+                break;
+            };
+            dst.copy_from_slice(src);
         }
     }
 
@@ -64,7 +68,9 @@ impl Canvas {
         let c = clamp_rect(r, self.w, self.h);
         let mut out = Vec::with_capacity((c[2] - c[0]) * (c[3] - c[1]));
         for y in c[1]..c[3] {
-            out.extend_from_slice(&self.px[y * self.w + c[0]..y * self.w + c[2]]);
+            if let Some(src) = self.px.get(y * self.w + c[0]..y * self.w + c[2]) {
+                out.extend_from_slice(src);
+            }
         }
         (c, out)
     }
@@ -77,33 +83,37 @@ impl Canvas {
         }
         let n = x1 - x0;
         for (i, y) in (*y0..*y1).enumerate() {
-            self.px[y * self.w + x0..y * self.w + x1].copy_from_slice(&px[i * n..i * n + n]);
+            let dst = self.px.get_mut(y * self.w + x0..y * self.w + x1);
+            let (Some(dst), Some(src)) = (dst, px.get(i * n..i * n + n)) else {
+                break;
+            };
+            dst.copy_from_slice(src);
         }
     }
 
     /// Draws `sprite` (premultiplied) over this canvas with its top-left at (x, y).
     pub fn blend_in(&mut self, sprite: &Canvas, x: i32, y: i32) {
-        for sy in 0..sprite.h {
-            let ty = y + sy as i32;
-            if ty < 0 || ty >= self.h as i32 {
-                continue;
+        let (x0, y0) = (x.max(0) as usize, y.max(0) as usize);
+        let sx0 = (-x).max(0) as usize;
+        let sy0 = (-y).max(0) as usize;
+        for sy in sy0..sprite.h {
+            let ty = y0 + (sy - sy0);
+            if ty >= self.h {
+                break;
             }
-            for sx in 0..sprite.w {
-                let tx = x + sx as i32;
-                if tx < 0 || tx >= self.w as i32 {
-                    continue;
+            for sx in sx0..sprite.w {
+                let tx = x0 + (sx - sx0);
+                if tx >= self.w {
+                    break;
                 }
-                let s = sprite.px[sy * sprite.w + sx];
-                let a = (s >> 24) as u8;
-                if a > 0 {
-                    let dst = &mut self.px[ty as usize * self.w + tx as usize];
-                    blend_u8(
-                        dst,
-                        ((s >> 16) & 0xff) as u8,
-                        ((s >> 8) & 0xff) as u8,
-                        (s & 0xff) as u8,
-                        a,
-                    );
+                if let (Some(&s), Some(dst)) = (
+                    sprite.px.get(sy * sprite.w + sx),
+                    self.px.get_mut(ty * self.w + tx),
+                ) {
+                    let a = (s >> 24) as u8;
+                    if a > 0 {
+                        blend_u8(dst, (s >> 16) as u8, (s >> 8) as u8, s as u8, a);
+                    }
                 }
             }
         }
@@ -215,7 +225,12 @@ pub fn damage(
         .take(max_suf)
         .take_while(|(a, b)| a == b)
         .count();
-    let (om, nm) = (&old[pre..old.len() - suf], &new[pre..new.len() - suf]);
+    let (Some(om), Some(nm)) = (
+        old.get(pre..old.len().saturating_sub(suf)),
+        new.get(pre..new.len().saturating_sub(suf)),
+    ) else {
+        return Vec::new();
+    };
     // In between: walk both in order, pairing up equal shapes (a greedy match, which is
     // all a moved highlight needs) and marking the rest.
     let mut rects: Vec<[i32; 4]> = Vec::new();
@@ -235,19 +250,22 @@ pub fn damage(
     };
     let mut j = 0;
     for a in om {
-        match nm[j..].iter().position(|b| b == a) {
+        let rest = nm.get(j..).unwrap_or_default();
+        match rest.iter().position(|b| b == a) {
             Some(k) => {
-                for b in &nm[j..j + k] {
-                    add(shape_px(b, ppp));
-                }
+                rest.get(..k)
+                    .into_iter()
+                    .flatten()
+                    .for_each(|b| add(shape_px(b, ppp)));
                 j += k + 1;
             }
             None => add(shape_px(a, ppp)),
         }
     }
-    for b in &nm[j..] {
-        add(shape_px(b, ppp));
-    }
+    nm.get(j..)
+        .into_iter()
+        .flatten()
+        .for_each(|b| add(shape_px(b, ppp)));
     // A few rectangles at most: past that, one around them all.
     if rects.len() > 6 {
         let all = rects.iter().fold([0; 4], |acc, r| union(acc, *r));
@@ -289,30 +307,23 @@ impl Textures {
             match d.pos {
                 Some([x0, y0]) => {
                     if let Some(t) = self.map.get_mut(id) {
-                        let x_end = (x0 + w).min(t.w);
-                        let y_end = (y0 + h).min(t.h);
-                        let cw = x_end.saturating_sub(x0);
-                        let ch = y_end.saturating_sub(y0);
+                        let cw = (x0 + w).min(t.w).saturating_sub(x0);
+                        let ch = (y0 + h).min(t.h).saturating_sub(y0);
                         for y in 0..ch {
-                            let src_row = y * w;
-                            let dst_row = (y0 + y) * t.w + x0;
+                            let (src_row, dst_row) = (y * w, (y0 + y) * t.w + x0);
                             for x in 0..cw {
-                                t.rgba[dst_row + x] = img.pixels[src_row + x].to_array();
+                                if let (Some(dst), Some(src)) =
+                                    (t.rgba.get_mut(dst_row + x), img.pixels.get(src_row + x))
+                                {
+                                    *dst = src.to_array();
+                                }
                             }
                         }
                     }
                 }
                 None => {
-                    let pixels: Vec<[u8; 4]> = img.pixels.iter().map(|c| c.to_array()).collect();
-                    self.map.insert(
-                        *id,
-                        Texture {
-                            w,
-                            h,
-                            rgba: pixels,
-                            linear,
-                        },
-                    );
+                    let rgba = img.pixels.iter().map(|c| c.to_array()).collect();
+                    self.map.insert(*id, Texture { w, h, rgba, linear });
                 }
             }
         }
@@ -362,12 +373,14 @@ impl Textures {
                 continue;
             }
             for tri in mesh.indices.as_chunks::<3>().0 {
-                let v = [
-                    &mesh.vertices[tri[0] as usize],
-                    &mesh.vertices[tri[1] as usize],
-                    &mesh.vertices[tri[2] as usize],
-                ];
-                triangle(canvas, tex, v, ppp, origin, (cx0, cy0, cx1, cy1));
+                let (Some(v0), Some(v1), Some(v2)) = (
+                    mesh.vertices.get(tri[0] as usize),
+                    mesh.vertices.get(tri[1] as usize),
+                    mesh.vertices.get(tri[2] as usize),
+                ) else {
+                    continue;
+                };
+                triangle(canvas, tex, [v0, v1, v2], ppp, origin, (cx0, cy0, cx1, cy1));
             }
         }
     }
@@ -421,15 +434,15 @@ fn sample_bilinear_q16(
     let w11 = wx * wy;
     let row0 = yi * tw;
     let row1 = yj * tw;
-    let p00 = rgba[row0 + xi];
-    let p10 = rgba[row0 + xj];
-    let p01 = rgba[row1 + xi];
-    let p11 = rgba[row1 + xj];
+    let p00 = rgba.get(row0 + xi).copied().unwrap_or([0; 4]);
+    let p10 = rgba.get(row0 + xj).copied().unwrap_or([0; 4]);
+    let p01 = rgba.get(row1 + xi).copied().unwrap_or([0; 4]);
+    let p11 = rgba.get(row1 + xj).copied().unwrap_or([0; 4]);
     let lerp = |c: usize| -> u8 {
-        let s = u32::from(p00[c]) * w00
-            + u32::from(p10[c]) * w10
-            + u32::from(p01[c]) * w01
-            + u32::from(p11[c]) * w11;
+        let s = u32::from(p00.get(c).copied().unwrap_or(0)) * w00
+            + u32::from(p10.get(c).copied().unwrap_or(0)) * w10
+            + u32::from(p01.get(c).copied().unwrap_or(0)) * w01
+            + u32::from(p11.get(c).copied().unwrap_or(0)) * w11;
         ((s + 32_768) >> 16) as u8
     };
     [lerp(0), lerp(1), lerp(2), lerp(3)]
@@ -446,7 +459,7 @@ fn sample_nearest_q16(
 ) -> [u8; 4] {
     let xi = (tx_q16 >> UV_SHIFT).clamp(0, max_x as i64) as usize;
     let yi = (ty_q16 >> UV_SHIFT).clamp(0, max_y as i64) as usize;
-    rgba[yi * tw + xi]
+    rgba.get(yi * tw + xi).copied().unwrap_or([0; 4])
 }
 
 #[inline]
@@ -507,10 +520,10 @@ fn triangle(
     clip: (i32, i32, i32, i32),
 ) {
     let fix = |x: f32| (x * SUB as f32).round() as i64;
-    let mut p: [(i64, i64); 3] = [0, 1, 2].map(|i| {
+    let mut p: [(i64, i64); 3] = v.map(|vert| {
         (
-            fix(v[i].pos.x * ppp - origin.0),
-            fix(v[i].pos.y * ppp - origin.1),
+            fix(vert.pos.x * ppp - origin.0),
+            fix(vert.pos.y * ppp - origin.1),
         )
     });
     let mut v = v;
@@ -563,9 +576,17 @@ fn triangle(
         return;
     }
     // Per-pixel steps of the weights along a row, for interpolating colour and texture.
-    let dw = [0, 1, 2].map(|i| (e[i].0 * SUB) as f64 * inv);
-    let dcq =
-        [0, 1, 2, 3].map(|i| to_q16(col[0][i] * dw[0] + col[1][i] * dw[1] + col[2][i] * dw[2]));
+    let dw = e.map(|edge| (edge.0 * SUB) as f64 * inv);
+    let interp_col = |w: [f64; 3], off: [i64; 4]| {
+        let ch = |i: usize, o: i64| {
+            let v = col[0].get(i).copied().unwrap_or(0.0) * w[0]
+                + col[1].get(i).copied().unwrap_or(0.0) * w[1]
+                + col[2].get(i).copied().unwrap_or(0.0) * w[2];
+            to_q16(v).wrapping_add(o)
+        };
+        [ch(0, off[0]), ch(1, off[1]), ch(2, off[2]), ch(3, off[3])]
+    };
+    let dcq = interp_col(dw, [0; 4]);
     let tex_info = valid_tex.map(|t| {
         let (tw, th) = (t.w, t.h);
         let (tw_f, th_f) = (tw as f64, th as f64);
@@ -595,11 +616,11 @@ fn triangle(
         let py = y as i64 * SUB + half;
         let (mut lo, mut hi) = (min_x as i64, max_x as i64 - 1);
         let mut row = [0i64; 3];
-        for (k, &(ea, eb, ec, bias)) in e.iter().enumerate() {
+        for (slot_row, &(ea, eb, ec, bias)) in row.iter_mut().zip(e.iter()) {
             // E at the centre of pixel x: ea * (x * SUB + half) + eb * py + ec = r + s * x.
             let r = ea * half + eb * py + ec;
             let s = ea * SUB;
-            row[k] = r;
+            *slot_row = r;
             // Inside: r + s * x >= bias.
             if s > 0 {
                 lo = lo.max(ceil_div(bias - r, s));
@@ -615,7 +636,9 @@ fn triangle(
         }
         let (x0, x1) = (lo as usize, hi as usize + 1);
         let base = y as usize * w;
-        let span = &mut canvas.px[base + x0..base + x1];
+        let Some(span) = canvas.px.get_mut(base + x0..base + x1) else {
+            continue;
+        };
         if let Some(v) = opaque {
             span.fill(v);
             continue;
@@ -686,10 +709,7 @@ fn triangle(
                     ty = ty.wrapping_add(dty);
                 }
             } else {
-                let mut cq = [0, 1, 2, 3].map(|i| {
-                    to_q16(col[0][i] * w0r + col[1][i] * w1r + col[2][i] * w2r)
-                        .wrapping_add(dcq[i].wrapping_mul(lo))
-                });
+                let mut cq = interp_col([w0r, w1r, w2r], dcq.map(|d| d.wrapping_mul(lo)));
                 for dst in span.iter_mut() {
                     let s = if linear {
                         sample_bilinear_q16(rgba, tw, t_max_x, t_max_y, tx, ty)
@@ -701,21 +721,18 @@ fn triangle(
                     blend_u8(dst, c[0], c[1], c[2], c[3]);
                     tx = tx.wrapping_add(dtx);
                     ty = ty.wrapping_add(dty);
-                    for i in 0..4 {
-                        cq[i] = cq[i].wrapping_add(dcq[i]);
+                    for (q, &dq) in cq.iter_mut().zip(dcq.iter()) {
+                        *q = q.wrapping_add(dq);
                     }
                 }
             }
         } else {
-            let mut cq = [0, 1, 2, 3].map(|i| {
-                to_q16(col[0][i] * w0r + col[1][i] * w1r + col[2][i] * w2r)
-                    .wrapping_add(dcq[i].wrapping_mul(lo))
-            });
+            let mut cq = interp_col([w0r, w1r, w2r], dcq.map(|d| d.wrapping_mul(lo)));
             for dst in span.iter_mut() {
                 let c = cq.map(|q| (q >> UV_SHIFT).clamp(0, 255) as u8);
                 blend_u8(dst, c[0], c[1], c[2], c[3]);
-                for i in 0..4 {
-                    cq[i] = cq[i].wrapping_add(dcq[i]);
+                for (q, &dq) in cq.iter_mut().zip(dcq.iter()) {
+                    *q = q.wrapping_add(dq);
                 }
             }
         }
@@ -780,22 +797,14 @@ mod tests {
         assert!((b as i32 - 127).abs() <= 1, "{b}");
     }
 
+    fn mk_tex(w: usize, h: usize, rgba: Vec<[u8; 4]>, linear: bool) -> Texture {
+        Texture { w, h, rgba, linear }
+    }
+
     #[test]
     fn sample_empty_or_truncated_texture_returns_zero() {
-        let empty = Texture {
-            w: 0,
-            h: 0,
-            rgba: Vec::new(),
-            linear: true,
-        };
-        assert_eq!(sample(&empty, 0.5, 0.5), [0; 4]);
-
-        let truncated = Texture {
-            w: 4,
-            h: 4,
-            rgba: vec![[255; 4]; 2],
-            linear: false,
-        };
+        assert_eq!(sample(&mk_tex(0, 0, Vec::new(), true), 0.5, 0.5), [0; 4]);
+        let truncated = mk_tex(4, 4, vec![[255; 4]; 2], false);
         assert_eq!(sample(&truncated, 0.5, 0.5), [0; 4]);
     }
 
@@ -925,12 +934,7 @@ mod tests {
 
     #[test]
     fn non_pow2_1x1_and_truncated_textures_are_safe() {
-        let one = Texture {
-            w: 1,
-            h: 1,
-            rgba: vec![[100, 150, 200, 255]],
-            linear: true,
-        };
+        let one = mk_tex(1, 1, vec![[100, 150, 200, 255]], true);
         assert_eq!(sample(&one, -5.0, 5.0), [100, 150, 200, 255]);
         assert_eq!(sample(&one, f32::NAN, 0.5), [100, 150, 200, 255]);
 
@@ -947,12 +951,7 @@ mod tests {
             triangle(&mut canvas, Some(t), tri, 1.0, (0.0, 0.0), (0, 0, 37, 29));
         }
 
-        let truncated = Texture {
-            w: 8,
-            h: 8,
-            rgba: vec![[255; 4]; 3],
-            linear: true,
-        };
+        let truncated = mk_tex(8, 8, vec![[255; 4]; 3], true);
         let mut canvas = Canvas::new(16, 16);
         let t = Some(&truncated);
         triangle(&mut canvas, t, tri, 1.0, (0.0, 0.0), (0, 0, 16, 16));

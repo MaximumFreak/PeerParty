@@ -167,19 +167,12 @@ pub(super) fn fallback_arrow_bgra(accent: [u8; 4]) -> Vec<u8> {
     for (y, row) in MASK.iter().enumerate() {
         for (x, ch) in row.bytes().enumerate() {
             let i = (y * W + x) * 4;
+            let Some(px) = out.get_mut(i..i + 4) else {
+                continue;
+            };
             match ch {
-                b'W' => {
-                    out[i] = 255;
-                    out[i + 1] = 255;
-                    out[i + 2] = 255;
-                    out[i + 3] = 255;
-                }
-                b'X' => {
-                    out[i] = accent[2];
-                    out[i + 1] = accent[1];
-                    out[i + 2] = accent[0];
-                    out[i + 3] = 255;
-                }
+                b'W' => px.copy_from_slice(&[255, 255, 255, 255]),
+                b'X' => px.copy_from_slice(&[accent[2], accent[1], accent[0], 255]),
                 _ => {}
             }
         }

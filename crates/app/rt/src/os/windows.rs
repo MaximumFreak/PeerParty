@@ -57,7 +57,7 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
         } != 0;
         if ok {
             result = Some(PathBuf::from(String::from_utf16_lossy(
-                &buf[..len as usize],
+                buf.get(..len as usize).unwrap_or(&buf),
             )));
             break;
         }
@@ -222,8 +222,10 @@ pub fn languages() -> Vec<String> {
         }
         let mut buf = [0u16; 85];
         let n = GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32);
-        if n > 1 {
-            out.push(String::from_utf16_lossy(&buf[..n as usize - 1]));
+        if n > 1
+            && let Some(slice) = buf.get(..(n as usize).saturating_sub(1))
+        {
+            out.push(String::from_utf16_lossy(slice));
         }
     }
     out

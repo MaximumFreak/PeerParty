@@ -143,12 +143,20 @@ impl LayoutStudio {
         };
 
         for &i in order {
-            let pr = to_canvas(shown[i]);
-            let color = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+            let Some(&shown_rect) = shown.get(i) else {
+                continue;
+            };
+            let pr = to_canvas(shown_rect);
+            let color = PLAYER_COLORS
+                .get(i % PLAYER_COLORS.len())
+                .copied()
+                .unwrap_or(Color32::WHITE);
             let is_sel = i == self.selected;
             let is_swap = swap_target.is_some_and(|(_, t)| t == i);
-            if pictures[i].is_some() {
-                paint_bars(p, to_canvas(self.slots[i].rect), pr, color);
+            if pictures.get(i).and_then(|x| *x).is_some()
+                && let Some(slot) = self.slots.get(i)
+            {
+                paint_bars(p, to_canvas(slot.rect), pr, color);
             }
 
             if pad_adjust && !is_sel {
@@ -230,14 +238,14 @@ impl LayoutStudio {
             style,
         } = args;
         let i = self.selected;
-        let pr = norm_to_egui(self.slots[i].rect, canvas_size).translate(origin);
-        let phys = self.slots[i]
-            .rect
-            .to_pane_rect(info.screen.0, info.screen.1);
-        let (vw, vh) =
-            self.slots[i].virtual_size_for(phys.width, phys.height, info.screen.0, info.screen.1);
-        let pw = (f32::from(self.slots[i].rect.w) / f32::from(NORM_SCALE) * 100.0).round() as u32;
-        let ph = (f32::from(self.slots[i].rect.h) / f32::from(NORM_SCALE) * 100.0).round() as u32;
+        let Some(slot) = self.slots.get(i) else {
+            return;
+        };
+        let pr = norm_to_egui(slot.rect, canvas_size).translate(origin);
+        let phys = slot.rect.to_pane_rect(info.screen.0, info.screen.1);
+        let (vw, vh) = slot.virtual_size_for(phys.width, phys.height, info.screen.0, info.screen.1);
+        let pw = (f32::from(slot.rect.w) / f32::from(NORM_SCALE) * 100.0).round() as u32;
+        let ph = (f32::from(slot.rect.h) / f32::from(NORM_SCALE) * 100.0).round() as u32;
         let center = pr.center();
         egui::Area::new(egui::Id::unique("studio-adjust-card"))
             .order(egui::Order::Foreground)
@@ -377,9 +385,10 @@ impl LayoutStudio {
             let pos = d
                 .neg
                 .first()
-                .map(|&i| match d.axis {
-                    Axis::Vertical => self.slots[i].rect.right(),
-                    Axis::Horizontal => self.slots[i].rect.bottom(),
+                .and_then(|&i| self.slots.get(i))
+                .map(|slot| match d.axis {
+                    Axis::Vertical => slot.rect.right(),
+                    Axis::Horizontal => slot.rect.bottom(),
                 })
                 .unwrap_or(d.pos);
             let pct_a = (f32::from(pos) / f32::from(NORM_SCALE) * 100.0).round() as u32;

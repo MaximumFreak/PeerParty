@@ -156,11 +156,17 @@ impl LayoutStudio {
         // Where each pane's picture is when it leaves black bars: the box, the handles
         // and the grab are the picture's, and the bars are empty room.
         let picture = |i: usize| info.pictures.get(i).copied().flatten();
-        let pictures: Vec<Option<NormRect>> = (0..count)
-            .map(|i| picture_rect(&self.slots[i], picture(i), info.screen))
+        let pictures: Vec<Option<NormRect>> = self
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(i, slot)| picture_rect(slot, picture(i), info.screen))
             .collect();
-        let shown: Vec<NormRect> = (0..count)
-            .map(|i| pictures[i].unwrap_or(self.slots[i].rect))
+        let shown: Vec<NormRect> = self
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(i, slot)| pictures.get(i).copied().flatten().unwrap_or(slot.rect))
             .collect();
         let fitted = fit_pictures_on(
             &self.slots,
@@ -213,7 +219,7 @@ impl LayoutStudio {
                     .is_some_and(|s| slot_monitor(s, mon_count) == active_mon)
             })
             .collect();
-        order.sort_by_key(|&i| (self.slots[i].z, i));
+        order.sort_by_key(|&i| (self.slots.get(i).map_or(0, |s| s.z), i));
 
         self.draw_pane_pills(
             ui,
@@ -527,8 +533,8 @@ impl LayoutStudio {
                 Some(DragMode::Resize { edges, .. }) => Some(edges_cursor(*edges)),
                 Some(DragMode::Move { .. }) => Some(egui::CursorIcon::Grabbing),
                 None if !over_ui && canvas.contains(self.cursor) => {
-                    if let Some(di) = hovered_divider {
-                        Some(match dividers[di].axis {
+                    if let Some(div) = hovered_divider.and_then(|di| dividers.get(di)) {
+                        Some(match div.axis {
                             Axis::Vertical => egui::CursorIcon::ResizeHorizontal,
                             Axis::Horizontal => egui::CursorIcon::ResizeVertical,
                         })
@@ -552,9 +558,9 @@ impl LayoutStudio {
         }
 
         if pressed_now && !over_ui && in_canvas {
-            if let Some(di) = hovered_divider {
+            if let Some(div) = hovered_divider.and_then(|di| dividers.get(di)) {
                 self.drag = Some(DragMode::Divider {
-                    divider: dividers[di].clone(),
+                    divider: div.clone(),
                     start_slots: self.slots.clone(),
                 });
                 self.dirty = true;
@@ -564,14 +570,17 @@ impl LayoutStudio {
                 mon_count,
                 local_cursor,
                 canvas_size,
-            ) {
+            ) && let (Some(&start_rect), Some(slot)) =
+                (shown.get(pane), self.slots.get(pane))
+            {
+                let pane_rect = slot.rect;
+                let orig_keep_picture = slot.keep_picture;
                 self.selected = pane;
                 // A pane with black bars is grabbed by its picture: dragged, it becomes
                 // the picture's size, and the bars' room is free.
-                let start_rect = shown[pane];
                 bring_to_front(&mut self.slots, pane, mon_count);
                 if edges.any() {
-                    let locked = pictures[pane].is_some() || self.slots[pane].keep_picture;
+                    let locked = pictures.get(pane).and_then(|x| *x).is_some() || orig_keep_picture;
                     let aspect = (locked && !self.kbm.alt_down)
                         .then(|| picture(pane))
                         .flatten()
@@ -590,8 +599,8 @@ impl LayoutStudio {
                         start_rect,
                         anchor: local_cursor,
                         swap_target: None,
-                        pane_rect: self.slots[pane].rect,
-                        orig_keep_picture: self.slots[pane].keep_picture,
+                        pane_rect,
+                        orig_keep_picture,
                     });
                 }
                 self.dirty = true;
@@ -646,10 +655,12 @@ impl LayoutStudio {
                     if let Some(a) = aspect {
                         next_rect = keep_aspect(start_rect, next_rect, edges, a, info.screen);
                     }
-                    if next_rect != self.slots[pane].rect {
-                        self.slots[pane].rect = next_rect;
+                    if let Some(slot) = self.slots.get_mut(pane)
+                        && next_rect != slot.rect
+                    {
+                        slot.rect = next_rect;
                         // Resized freely (Alt held), it's a shape of its own now.
-                        self.slots[pane].keep_picture = aspect.is_some();
+                        slot.keep_picture = aspect.is_some();
                         preview_changed = true;
                     }
                 }
@@ -669,7 +680,9 @@ impl LayoutStudio {
                         snap_on,
                         mon_count,
                     );
-                    self.slots[pane].keep_picture |= start_rect != pane_rect;
+                    if let Some(slot) = self.slots.get_mut(pane) {
+                        slot.keep_picture |= start_rect != pane_rect;
+                    }
                     let swap_target = find_swap_target(
                         &self.slots,
                         pane,
@@ -684,8 +697,10 @@ impl LayoutStudio {
                     {
                         *st = swap_target;
                     }
-                    if next_rect != self.slots[pane].rect {
-                        self.slots[pane].rect = next_rect;
+                    if let Some(slot) = self.slots.get_mut(pane)
+                        && next_rect != slot.rect
+                    {
+                        slot.rect = next_rect;
                         preview_changed = true;
                     }
                 }

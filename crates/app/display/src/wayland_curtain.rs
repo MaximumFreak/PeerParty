@@ -87,18 +87,21 @@ fn blend_xrgb(dst: &mut XrgbBuf<'_>, x: i32, y: i32, rgba: (u8, u8, u8, f32)) {
         return;
     }
     let off = (y as usize * dst.w + x as usize) * 4;
+    let Some([px_b, px_g, px_r, px_a]) = dst.buf.get_mut(off..off + 4) else {
+        return;
+    };
     let a = a.clamp(0.0, 1.0);
     let inv = 1.0 - a;
-    dst.buf[off] = (dst.buf[off] as f32 * inv + b as f32 * a)
+    *px_b = (*px_b as f32 * inv + b as f32 * a)
         .round()
         .clamp(0.0, 255.0) as u8;
-    dst.buf[off + 1] = (dst.buf[off + 1] as f32 * inv + g as f32 * a)
+    *px_g = (*px_g as f32 * inv + g as f32 * a)
         .round()
         .clamp(0.0, 255.0) as u8;
-    dst.buf[off + 2] = (dst.buf[off + 2] as f32 * inv + r as f32 * a)
+    *px_r = (*px_r as f32 * inv + r as f32 * a)
         .round()
         .clamp(0.0, 255.0) as u8;
-    dst.buf[off + 3] = 0xff;
+    *px_a = 0xff;
 }
 
 fn draw_centered_text(dst: &mut XrgbBuf<'_>, text: &str, style: CurtainTextStyle) {
@@ -163,10 +166,12 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
             let g = 14.0 + glow * 19.0;
             let b = 21.0 + glow * 34.0;
             let off = (y * w + x) * 4;
-            out[off] = b.round().clamp(0.0, 255.0) as u8;
-            out[off + 1] = g.round().clamp(0.0, 255.0) as u8;
-            out[off + 2] = r.round().clamp(0.0, 255.0) as u8;
-            out[off + 3] = 0xff;
+            if let Some([px_b, px_g, px_r, px_a]) = out.get_mut(off..off + 4) {
+                *px_b = b.round().clamp(0.0, 255.0) as u8;
+                *px_g = g.round().clamp(0.0, 255.0) as u8;
+                *px_r = r.round().clamp(0.0, 255.0) as u8;
+                *px_a = 0xff;
+            }
         }
     }
 
@@ -183,13 +188,16 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
     for iy in 0..icon_size {
         for ix in 0..icon_size {
             let s = (iy * icon_size + ix) * 4;
-            let a = icon_rgba[s + 3] as f32 / 255.0;
+            let Some(&[ir, ig, ib, ia]) = icon_rgba.get(s..s + 4) else {
+                continue;
+            };
+            let a = ia as f32 / 255.0;
             if a > 0.0 {
                 blend_xrgb(
                     &mut dst,
                     icon_x0 + ix as i32,
                     icon_y0 + iy as i32,
-                    (icon_rgba[s], icon_rgba[s + 1], icon_rgba[s + 2], a),
+                    (ir, ig, ib, a),
                 );
             }
         }

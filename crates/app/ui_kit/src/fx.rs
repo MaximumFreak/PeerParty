@@ -34,13 +34,15 @@ pub fn outline(rect: Rect, r: f32, per: usize, side: [usize; 2]) -> Vec<Pos2> {
     let mut out = Vec::with_capacity(4 * (per + 1) + 2 * (side[0] + side[1]));
     for (i, c) in corners.iter().enumerate() {
         // The straight edge leading into this corner (from the previous corner's end).
-        let prev = corners[(i + 3) % 4]
-            .last()
+        let prev = corners
+            .get((i + 3) % 4)
+            .and_then(|corner| corner.last())
             .copied()
             .unwrap_or(rect.center());
+        let first = c.first().copied().unwrap_or(prev);
         let n = if i % 2 == 0 { side[0] } else { side[1] };
         for k in 1..=n {
-            out.push(prev + (c[0] - prev) * (k as f32 / (n + 1) as f32));
+            out.push(prev + (first - prev) * (k as f32 / (n + 1) as f32));
         }
         out.extend_from_slice(c);
     }
@@ -271,20 +273,24 @@ pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32
     ts.sort_by(|a, b| a.total_cmp(b));
     ts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
     let color_at = |t: f32| -> Color32 {
-        if t <= stops[0].0 {
-            return stops[0].1;
+        let Some(&(first_t, first_c)) = stops.first() else {
+            return Color32::TRANSPARENT;
+        };
+        if t <= first_t {
+            return first_c;
         }
         for w in stops.windows(2) {
-            if t <= w[1].0 {
-                let k = if w[1].0 > w[0].0 {
-                    (t - w[0].0) / (w[1].0 - w[0].0)
+            let &[a, b] = w else { continue };
+            if t <= b.0 {
+                let k = if b.0 > a.0 {
+                    (t - a.0) / (b.0 - a.0)
                 } else {
                     1.0
                 };
-                return theme::mix(w[0].1, w[1].1, k);
+                return theme::mix(a.1, b.1, k);
             }
         }
-        stops[stops.len() - 1].1
+        stops.last().map_or(first_c, |&(_, c)| c)
     };
     // How far the corner pulls the edge in at a point along the axis.
     let inset = |a: f32| -> f32 {
@@ -376,7 +382,9 @@ fn jag(a: Pos2, b: Pos2, rough: f32, levels: usize, next: &mut impl FnMut() -> f
     for _ in 0..levels {
         let mut out = Vec::with_capacity(pts.len() * 2);
         for w in pts.windows(2) {
-            let (p0, p1) = (w[0], w[1]);
+            let &[p0, p1] = w else {
+                continue;
+            };
             let d = p1 - p0;
             let n = vec2(-d.y, d.x).normalized();
             out.push(p0);
@@ -455,12 +463,18 @@ pub fn electric_edge(p: &Painter, rect: Rect, r: f32, t: f32, seed: u64, color: 
         let mut pts = Vec::with_capacity(span + 1);
         for j in 0..=span {
             let i = (start + j) % n;
-            let (prev, nxt) = (edge[(i + n - 1) % n], edge[(i + 1) % n]);
+            let (Some(&prev), Some(&nxt), Some(&cur)) = (
+                edge.get((i + n - 1) % n),
+                edge.get((i + 1) % n),
+                edge.get(i),
+            ) else {
+                continue;
+            };
             let d = nxt - prev;
             let normal = vec2(d.y, -d.x).normalized();
             // Tapered at both ends so the arc grows out of the edge and back into it.
             let taper = (std::f32::consts::PI * j as f32 / span.max(1) as f32).sin();
-            pts.push(edge[i] + normal * next() * 3.2 * taper);
+            pts.push(cur + normal * next() * 3.2 * taper);
         }
         strike(p, pts, color, strength, 1.1);
     }
