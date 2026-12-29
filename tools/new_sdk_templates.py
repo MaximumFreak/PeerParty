@@ -363,7 +363,7 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
      - Document `MODE_{upper}` (`PEERPARTY_MODE_{upper}`) (required by env-vars-doc hygiene check).
   10. AGENTS.md & docs/design.md:
      - Bump the workspace crate count in `AGENTS.md` (`The workspace has N crates` and `Scoped subsystem guides (N crates)`; done automatically by `--wire`). `docs/architecture-map.md` owns the per-crate guide index.
-     - Bump the Tier 2b crate count in `docs/design.md` (done automatically by `--wire`).
+     - Bump the Tier 2c crate count in `docs/design.md` (done automatically by `--wire`).
   11. docs/architecture-map.md:
      - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`.
   12. Verify:
@@ -425,7 +425,7 @@ def format_remaining_checklist(
         )
     if "docs/design.md" not in done_docs:
         items.append(
-            "docs/design.md:\n     - Bump the Tier 2b crate count (`N Tier 2b crates total`)."
+            "docs/design.md:\n     - Bump the Tier 2c crate count (`N Tier 2c crates total`)."
         )
     if "docs/architecture-map.md" not in done_docs:
         items.append(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import sys
@@ -15,6 +16,7 @@ import workspace_graph as wg  # noqa: E402
 
 from .common import (  # noqa: E402
     CI_IMAGE_TAG_RE,
+    MODULE_CYCLES_BASELINE_REL,
     STALE_SCRIPT_PATH_RE,
     _extract_rust_block,
     _scan_rust_line,
@@ -911,4 +913,63 @@ def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
                     "crates/app/app/build_support/workspace.rs: ROOT_WATCH_FILES out of sync with "
                     f"tools/workspace_graph.py HOOK_ROOT_FILES ({'; '.join(parts)})"
                 )
+    return errors
+
+
+def check_crate_cycles(root: pathlib.Path, graph: wg.WorkspaceGraph | None = None) -> list[str]:
+    """Fail if any non-dev crate-level dependency cycle exists in the workspace."""
+    if graph is None:
+        graph = wg.load_workspace(root)
+    cycles = wg.find_crate_cycles(graph)
+    return [f"Crate dependency cycle: {' <-> '.join(scc)}" for scc in cycles]
+
+
+def check_module_cycles(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    baseline_path: pathlib.Path | None = None,
+) -> list[str]:
+    """Ratchet intra-crate module import cycles against `tools/module_cycles_baseline.json`."""
+    bp = baseline_path if baseline_path is not None else (root / MODULE_CYCLES_BASELINE_REL)
+    if not bp.is_file():
+        return [
+            f"{MODULE_CYCLES_BASELINE_REL}: baseline file missing "
+            "(generate from `python3 tools/workspace_graph.py cycles`)"
+        ]
+    try:
+        raw = json.loads(bp.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return [f"{MODULE_CYCLES_BASELINE_REL}: invalid JSON ({exc})"]
+    if not isinstance(raw, dict):
+        return [
+            f"{MODULE_CYCLES_BASELINE_REL}: expected JSON object mapping crate -> list of cycles"
+        ]
+
+    baseline: dict[str, set[tuple[str, ...]]] = {}
+    for crate, sccs in raw.items():
+        if not isinstance(sccs, list):
+            return [f"{MODULE_CYCLES_BASELINE_REL}: expected list of cycles for `{crate}`"]
+        baseline[str(crate)] = {tuple(sorted(str(m) for m in scc)) for scc in sccs}
+
+    actual_raw = wg.find_module_cycles(root, members)
+    actual: dict[str, set[tuple[str, ...]]] = {
+        crate: {tuple(sorted(scc)) for scc in sccs} for crate, sccs in actual_raw.items()
+    }
+
+    errors: list[str] = []
+    for crate, sccs in sorted(actual.items()):
+        allowed = baseline.get(crate, set())
+        for scc in sorted(sccs - allowed):
+            errors.append(
+                f"{crate}: new intra-crate module cycle {' <-> '.join(scc)} "
+                f"(not in {MODULE_CYCLES_BASELINE_REL})"
+            )
+    for crate, allowed in sorted(baseline.items()):
+        found = actual.get(crate, set())
+        for scc in sorted(allowed - found):
+            errors.append(
+                f"{MODULE_CYCLES_BASELINE_REL}: stale cycle entry in {crate}: "
+                f"{' <-> '.join(scc)} (remove it)"
+            )
     return errors

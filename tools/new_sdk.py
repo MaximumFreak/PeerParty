@@ -286,24 +286,27 @@ def _count_workspace_crates(cargo_toml_text: str) -> int | None:
     return len(re.findall(r'"([^"]+)"', m.group(1)))
 
 
-def _count_tier2b_crates(cargo_toml_text: str) -> int | None:
-    """Count Tier 2b hook crates (`crates/hooks/hook_*`, excluding `hook_rt`) in `Cargo.toml`."""
+def _count_tier2c_crates(cargo_toml_text: str) -> int | None:
+    """Count Tier 2c SDK stand-in crates (`crates/hooks/hook_*`, excluding `hook_rt` and Tier 2b primitives) in `Cargo.toml`."""
     m = re.search(r"members\s*=\s*\[([^\]]*)\]", cargo_toml_text)
     if not m:
         return None
     items = re.findall(r'"([^"]+)"', m.group(1))
+    tier2b_set = set(wg.TIER2B_MEMBERS)
     return sum(
         1
         for item in items
-        if item.startswith("crates/hooks/hook_") and item != "crates/hooks/hook_rt"
+        if item.startswith("crates/hooks/hook_")
+        and item != "crates/hooks/hook_rt"
+        and item.rsplit("/", 1)[-1] not in tier2b_set
     )
 
 
-def _sync_design_tier2b_count(text: str, actual_count: int) -> str | None:
-    """Set `N Tier 2b crates total` in `docs/design.md` to `actual_count` if different."""
-    m = re.search(r"(\()(\d+)( Tier 2b crates total\b)", text)
+def _sync_design_tier2c_count(text: str, actual_count: int) -> str | None:
+    """Set `N Tier 2c crates total` in `docs/design.md` to `actual_count` if different."""
+    m = re.search(r"(\()(\d+)( Tier 2c crates total\b)", text)
     if not m:
-        _warn_missing_anchor("docs/design.md", "(N Tier 2b crates total)")
+        _warn_missing_anchor("docs/design.md", "(N Tier 2c crates total)")
         return None
     if int(m.group(2)) == actual_count:
         return None
@@ -362,10 +365,10 @@ def wire_workspace(
             wired.append(rel)
     design_path = root / "docs" / "design.md"
     if projected_cargo_text is not None and design_path.is_file():
-        actual_count = _count_tier2b_crates(projected_cargo_text)
+        actual_count = _count_tier2c_crates(projected_cargo_text)
         if actual_count is not None:
             orig = design_path.read_text(encoding="utf-8")
-            updated = _sync_design_tier2b_count(orig, actual_count)
+            updated = _sync_design_tier2c_count(orig, actual_count)
             if updated is not None and updated != orig:
                 if not dry_run:
                     design_path.write_text(updated, encoding="utf-8", newline="\n")
@@ -482,10 +485,10 @@ def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> se
                 in_sync.add("AGENTS.md")
     design_path = root / "docs" / "design.md"
     if cargo_text is not None and design_path.is_file():
-        actual_count = _count_tier2b_crates(cargo_text)
+        actual_count = _count_tier2c_crates(cargo_text)
         if actual_count is not None:
             design_text = design_path.read_text(encoding="utf-8")
-            m = re.search(r"\((\d+) Tier 2b crates total\b", design_text)
+            m = re.search(r"\((\d+) Tier 2c crates total\b", design_text)
             if m and int(m.group(1)) == actual_count:
                 in_sync.add("docs/design.md")
     if not dry_run:

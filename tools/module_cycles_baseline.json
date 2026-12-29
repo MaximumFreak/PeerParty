@@ -1,0 +1,141 @@
+{
+  "crates/app/input": [
+    [
+      "pad",
+      "wgi_pads"
+    ]
+  ],
+  "crates/app/overlay": [
+    [
+      "tests_render",
+      "tests_state"
+    ]
+  ],
+  "crates/app/steamos": [
+    [
+      "artwork",
+      "install"
+    ]
+  ],
+  "crates/app/ui_kit": [
+    [
+      "nav",
+      "widgets"
+    ]
+  ],
+  "crates/core/core": [
+    [
+      "id",
+      "identity_key"
+    ]
+  ],
+  "crates/core/vk_layer": [
+    [
+      "gl::imp::capture",
+      "gl::imp::export",
+      "gl::imp::hooks",
+      "gl::imp::surface",
+      "gl::imp::symbols"
+    ]
+  ],
+  "crates/hooks/hook": [
+    [
+      "invite::delivery",
+      "invite::learned"
+    ]
+  ],
+  "crates/hooks/hook_beamable": [
+    [
+      "beamable::lobbies",
+      "beamable::social",
+      "beamable::ws"
+    ]
+  ],
+  "crates/hooks/hook_braincloud": [
+    [
+      "braincloud::lobbies",
+      "braincloud::social",
+      "braincloud::ws"
+    ]
+  ],
+  "crates/hooks/hook_coherence": [
+    [
+      "coherence::lobbies",
+      "coherence::rooms",
+      "coherence::ws"
+    ]
+  ],
+  "crates/hooks/hook_hydra": [
+    [
+      "hydra::lobby",
+      "hydra::ws"
+    ]
+  ],
+  "crates/hooks/hook_input": [
+    [
+      "input::gameinput::callbacks",
+      "input::gameinput::device",
+      "input::gameinput::reading"
+    ],
+    [
+      "input::seat",
+      "input::xinput",
+      "input::xinput_prime"
+    ]
+  ],
+  "crates/hooks/hook_nakama": [
+    [
+      "nakama::rt::handlers",
+      "nakama::rt::lan_sync"
+    ]
+  ],
+  "crates/hooks/hook_normcore": [
+    [
+      "normcore::client",
+      "normcore::matcher",
+      "normcore::room",
+      "normcore::ws"
+    ]
+  ],
+  "crates/hooks/hook_photon": [
+    [
+      "photon::shared::conn",
+      "photon::shared::handlers"
+    ]
+  ],
+  "crates/hooks/hook_playfab": [
+    [
+      "playfab::mp::exports",
+      "playfab::mp::lobby"
+    ]
+  ],
+  "crates/hooks/hook_pragma": [
+    [
+      "pragma::multiplayer",
+      "pragma::social",
+      "pragma::ws"
+    ]
+  ],
+  "crates/hooks/hook_rallyhere": [
+    [
+      "rallyhere::instance",
+      "rallyhere::session"
+    ]
+  ],
+  "crates/hooks/hook_steam": [
+    [
+      "steam::gns::messages",
+      "steam::gns::sockets"
+    ],
+    [
+      "steam::obj::exports",
+      "steam::obj::netutils"
+    ]
+  ],
+  "crates/hooks/hook_video": [
+    [
+      "video::fullscreen::fit",
+      "video::fullscreen::state"
+    ]
+  ]
+}

@@ -24,6 +24,7 @@ from workspace_graph.cycles import (  # noqa: E402
 FILE_SIZE_BASELINE_REL = "tools/file_size_baseline.json"
 UNSAFE_SAFETY_BASELINE_REL = "tools/unsafe_safety_baseline.json"
 FN_SIZE_BASELINE_REL = "tools/fn_size_baseline.json"
+MODULE_CYCLES_BASELINE_REL = "tools/module_cycles_baseline.json"
 DEFAULT_MAX_FILE_LINES = 1000
 DEFAULT_MAX_FN_LINES = 250
 HEADROOM_SLACK = 25

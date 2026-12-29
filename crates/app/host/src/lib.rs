@@ -6,10 +6,12 @@
 //!   Home / Xbox Guide button (any controller's) or View + Menu held, while the game is
 //!   in front; or the game
 //!   itself (its invite dialog, its friends button).
-//! - While open: keyboard and mouse come from low-level hooks (input.rs), controllers are
-//!   read here (pad.rs) and held back from the game by the hook; the pages (ui.rs) are
-//!   drawn by egui into a software canvas (raster.rs), shown in a layered window over the
-//!   game (window.rs) or, for exclusive fullscreen, inside the game's frames (frame.rs).
+//! - While open: keyboard and mouse come from low-level hooks (`crates/app/input/src/input.rs`),
+//!   controllers are read there (`crates/app/input/src/pad/mod.rs`) and held back from the game
+//!   by the hook; the pages (`crates/app/overlay/src/render.rs`) are drawn by egui into a
+//!   software canvas (`crates/app/gfx/src/raster.rs`), shown in a layered window over the game
+//!   (`crates/app/display/src/window.rs`) or, for exclusive fullscreen, inside the game's
+//!   frames (`crates/app/gfx/src/frame.rs`).
 //! - Closed: nothing is drawn and nothing is hooked. Corner notifications (an invite, a
 //!   player arriving) are drawn alone in a small window.
 //!
@@ -21,12 +23,12 @@
 //! (`run`), or several sharing the screen (`run_session`). Its parts:
 //!
 //! - instance.rs (`InstanceConn`): each copy's connection, state, frame and input blocks.
-//! - input_hub.rs (`InputHub`): the controllers, keyboards and mice, read once for all
-//!   of them, and what each copy's virtual input block says.
+//! - `crates/app/input/src/input_hub/mod.rs` (`InputHub`): the controllers, keyboards and
+//!   mice, read once for all of them, and what each copy's virtual input block says.
 //! - overlay_render.rs (`OverlayRenderer`): drawing the overlay and its notifications.
 //! - firewall_watch.rs (`FirewallWatcher`) and prefs_sync.rs (`PrefsSync`): the firewall
 //!   checks and fixes, and saving the overlay's settings changes.
-//! - compositor.rs (`CompositorWindow`): split screen as panes of one window.
+//! - compositor/mod.rs (`CompositorWindow`): split screen as panes of one window.
 //!
 //! Each copy has an overlay of its own (`PaneOverlay`): its own state, pages and
 //! notifications, drawn over its own pane, and commands go to its own hook. In a
@@ -34,10 +36,10 @@
 //! copy was given, while the others play on; the PC's keyboard and mouse work the
 //! overlay of the copy in front (`focus`).
 //!
-//! The desktop around the game is desktop.rs's (the game's window, the foreground, the
-//! keyboard). On Linux the game runs under Wine, usually in Gamescope: the overlay is
-//! drawn inside its frames only, worked with controllers (evdev), and the keyboard
-//! hooks, the window over the game and Game Bar are stand-ins (unix.rs).
+//! The desktop around the game is `crates/app/display/src/desktop.rs`'s (the game's window,
+//! the foreground, the keyboard). On Linux the game runs under Wine, usually in Gamescope:
+//! the overlay is drawn inside its frames only, worked with controllers (evdev), and the
+//! keyboard hooks, the window over the game and Game Bar are stand-ins (platform/unix.rs).
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing))]

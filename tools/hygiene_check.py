@@ -43,6 +43,7 @@ from hygiene import (  # noqa: E402, F401
     HEADROOM_SLACK,
     INLINE_RAW_ADDR_FMT_RE,
     LOG_OR_NOTE_RE,
+    MODULE_CYCLES_BASELINE_REL,
     NIGHTLY_PIN_RE,
     NIGHTLY_PIN_WORKFLOWS,
     OR_ELSE_FALLBACK_RE,
@@ -76,6 +77,7 @@ from hygiene import (  # noqa: E402, F401
     check_brittle_unwraps,
     check_catalog_sync,
     check_ci_image_tags,
+    check_crate_cycles,
     check_cross_crate_reaches,
     check_doc_index_completeness,
     check_doc_links,
@@ -87,6 +89,7 @@ from hygiene import (  # noqa: E402, F401
     check_ip_redaction,
     check_last_error_guard,
     check_locale_sync,
+    check_module_cycles,
     check_nightly_pins,
     check_own_socket_registration,
     check_py_file_sizes,
@@ -502,15 +505,29 @@ def check_repo(
             try:
                 _graph = _wg.load_workspace(root)
                 _tier_errors = _wg.check_tier_direction(_graph)
+                _crate_cycle_errors = check_crate_cycles(root, graph=_graph)
             except (AssertionError, FileNotFoundError, KeyError, ValueError) as exc:
                 _tier_errors = [
                     f"workspace_graph tier-direction check failed: {type(exc).__name__}: {exc}"
                 ]
+                _crate_cycle_errors = []
             record(
                 "tier-direction",
                 "Workspace architecture tier-direction violations",
                 _tier_errors,
-                "Move shared dependency to a lower tier or invert dependency (0 -> 1 -> 2a/2b -> 3)",
+                "Move shared dependency to a lower tier or invert dependency (0 -> 1 -> 2a/2b -> 2c -> 3)",
+            )
+            record(
+                "crate-cycles",
+                "Workspace crate dependency cycles",
+                _crate_cycle_errors,
+                "Break the crate dependency cycle (run `python3 tools/workspace_graph.py cycles`)",
+            )
+            record(
+                "module-cycles",
+                "Intra-crate module import cycle ratchet violations",
+                check_module_cycles(root, members),
+                f"Break the new module cycle or update {MODULE_CYCLES_BASELINE_REL} when removing a cycle",
             )
             record(
                 "architecture-map",

@@ -22,3 +22,12 @@ Partition the workspace into four strict dependency tiers (`0 -> 1 -> 2a/2b -> 3
 - Changes to one SDK stand-in only recompile that Tier 2b crate and `peerparty_hook`, never unrelated app or core crates.
 - Pure-HTTP BaaS stand-ins enforce `#![forbid(unsafe_code)]`, confining `unsafe` auditing to documented crates.
 - Adding or moving a crate requires keeping `tools/workspace_graph.py`, `docs/architecture-map.md`, `AGENTS.md`, and CI workflows in sync (verified by hygiene checks).
+
+## Evolution / Amendment
+
+The hook layer originally grouped under Tier 2b has since been split into two strictly ordered sub-tiers (`0 -> 1 -> 2a/2b -> 2c -> 3`, enforced by `tools/workspace_graph/arch_map.py`):
+
+- **Tier 2b — Hook Primitives:** shared interception crates (`hook_input`, `hook_video`, `hook_window`, `hook_voice`, `hook_saves`).
+- **Tier 2c — SDK Stand-Ins:** per-SDK/service BaaS and platform hook crates (may depend on Tier 2b primitives, never vice versa).
+
+The original ADR text above is preserved as historical context.
