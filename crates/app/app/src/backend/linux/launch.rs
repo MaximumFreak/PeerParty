@@ -553,10 +553,10 @@ fn slot_wineprefix_path<'a>(slot_compat: &'a Path, slot_pfx: &'a Path, is_umu: b
 /// enabled even for 1 player.
 fn slot_capture_and_focus_spoof(count: u32, compositor: Option<&str>) -> (bool, bool) {
     let compositor_capture = !compositor.is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "dwm" | "off" | "none"
-        )
+        let t = v.trim();
+        t.eq_ignore_ascii_case("dwm")
+            || t.eq_ignore_ascii_case("off")
+            || t.eq_ignore_ascii_case("none")
     });
     let focus_spoof = count > 1 || compositor_capture;
     (compositor_capture, focus_spoof)

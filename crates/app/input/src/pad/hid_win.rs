@@ -245,6 +245,7 @@ pub(in crate::pad) fn hid_paths() -> Vec<String> {
         return Vec::new();
     }
     let mut paths = Vec::new();
+    let mut buf = [0u32; 256];
     for i in 0.. {
         // SAFETY: `SP_DEVICE_INTERFACE_DATA` is a plain C struct where zero-init is valid.
         let mut iface: SP_DEVICE_INTERFACE_DATA = unsafe { std::mem::zeroed() };
@@ -255,7 +256,7 @@ pub(in crate::pad) fn hid_paths() -> Vec<String> {
         if enum_ok == 0 {
             break;
         }
-        let mut buf = vec![0u32; 256];
+        buf.fill(0);
         let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
         // SAFETY: `buf` is 1024 bytes aligned to 4 bytes, large enough for `SP_DEVICE_INTERFACE_DETAIL_DATA_W`.
         unsafe { (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32 };
@@ -265,7 +266,7 @@ pub(in crate::pad) fn hid_paths() -> Vec<String> {
                 set,
                 &iface,
                 detail,
-                std::mem::size_of_val(buf.as_slice()) as u32,
+                std::mem::size_of_val(&buf) as u32,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
             )
@@ -363,7 +364,11 @@ pub(in crate::pad) fn xinput_product(vid: u16, pid: u16) -> Option<String> {
     };
     hid_paths()
         .into_iter()
-        .filter(|p| p.to_ascii_lowercase().contains("ig_"))
+        .filter(|p| {
+            p.as_bytes()
+                .windows(3)
+                .any(|w| w.eq_ignore_ascii_case(b"ig_"))
+        })
         .find_map(|path| {
             let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
             // No access asked: enough for its attributes and strings, and never refused.

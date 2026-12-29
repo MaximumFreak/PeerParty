@@ -140,10 +140,29 @@ impl HostWindow {
         secondary: bool,
     ) -> Option<HostWindow> {
         static CLASS: std::sync::Once = std::sync::Once::new();
-        let class: Vec<u16> = "peerparty-compositor"
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
+        const CLASS_NAME: &[u16] = &[
+            b'p' as u16,
+            b'e' as u16,
+            b'e' as u16,
+            b'r' as u16,
+            b'p' as u16,
+            b'a' as u16,
+            b'r' as u16,
+            b't' as u16,
+            b'y' as u16,
+            b'-' as u16,
+            b'c' as u16,
+            b'o' as u16,
+            b'm' as u16,
+            b'p' as u16,
+            b'o' as u16,
+            b's' as u16,
+            b'i' as u16,
+            b't' as u16,
+            b'o' as u16,
+            b'r' as u16,
+            0,
+        ];
         let title_text = if title.trim().is_empty() {
             "PeerParty"
         } else {
@@ -160,11 +179,11 @@ impl HostWindow {
                 hCursor: unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
                 // SAFETY: `BLACK_BRUSH` is a built-in stock GDI brush.
                 hbrBackground: unsafe { GetStockObject(BLACK_BRUSH) } as HBRUSH,
-                lpszClassName: class.as_ptr(),
+                lpszClassName: CLASS_NAME.as_ptr(),
                 // SAFETY: `WNDCLASSW` is plain-old-data where all zeroes is a valid default.
                 ..unsafe { std::mem::zeroed() }
             };
-            // SAFETY: `wc` is initialized with a valid NUL-terminated `class` name and `proc`.
+            // SAFETY: `wc` is initialized with a valid NUL-terminated `CLASS_NAME` and `proc`.
             unsafe { RegisterClassW(&wc) };
         });
         let first_output = compositor_hwnds().lock().is_empty();
@@ -183,11 +202,11 @@ impl HostWindow {
         } else {
             WS_EX_APPWINDOW
         };
-        // SAFETY: `class` and `title_w` are NUL-terminated UTF-16 and `class` was registered above.
+        // SAFETY: `CLASS_NAME` and `title_w` are NUL-terminated UTF-16 and `CLASS_NAME` was registered above.
         let hwnd = unsafe {
             CreateWindowExW(
                 ex_style,
-                class.as_ptr(),
+                CLASS_NAME.as_ptr(),
                 title_w.as_ptr(),
                 if hidden {
                     COMPOSITOR_STYLE & !WS_VISIBLE
