@@ -459,7 +459,7 @@ impl State {
                         self.blocked.remove(n);
                     }
                 }
-                uris.clone()
+                self.blocked_uris()
             }
             COMMS_LIST => self.blocked_uris(),
             COMMS_CLEAR => {
@@ -618,7 +618,7 @@ impl State {
         outs
     }
 
-    fn blocked_uris(&self) -> String {
+    pub(super) fn blocked_uris(&self) -> String {
         let domain = self
             .sessions
             .values()

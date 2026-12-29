@@ -367,6 +367,55 @@ impl SpliceBuf {
     }
 }
 
+/// Drains available bytes from `src` into `buf`. Returns `false` on fatal error.
+fn drain_read(
+    src: &mut impl Read,
+    buf: &mut SpliceBuf,
+    eof: &mut bool,
+    made_progress: &mut bool,
+) -> bool {
+    while !*eof && buf.has_space() {
+        match src.read(buf.writable()) {
+            Ok(0) => {
+                *eof = true;
+                *made_progress = true;
+                break;
+            }
+            Ok(n) => {
+                buf.produce(n);
+                *made_progress = true;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+enum Drain {
+    Done,
+    Blocked,
+    Closed,
+}
+
+/// Flushes buffered bytes from `buf` into `dst`.
+fn drain_write(dst: &mut impl Write, buf: &mut SpliceBuf, made_progress: &mut bool) -> Drain {
+    while !buf.is_empty() {
+        match dst.write(buf.readable()) {
+            Ok(0) => return Drain::Closed,
+            Ok(n) => {
+                buf.consume(n);
+                *made_progress = true;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Drain::Blocked,
+            Err(_) => return Drain::Closed,
+        }
+    }
+    Drain::Done
+}
+
 /// Copies both ways in a single non-blocking `poll` / `WSAPoll` loop until either side
 /// closes and its buffered bytes flush.
 pub fn splice(client: &mut impl SpliceStream, mut up: TcpStream) {
@@ -389,51 +438,14 @@ pub fn splice(client: &mut impl SpliceStream, mut up: TcpStream) {
     'run: loop {
         let mut made_progress = false;
 
-        while !client_eof && c2u.has_space() {
-            match client.read(c2u.writable()) {
-                Ok(0) => {
-                    client_eof = true;
-                    made_progress = true;
-                    break;
-                }
-                Ok(n) => {
-                    c2u.produce(n);
-                    made_progress = true;
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(_) => break 'run,
-            }
-        }
-
-        while !c2u.is_empty() {
-            match up.write(c2u.readable()) {
-                Ok(0) => break 'run,
-                Ok(n) => {
-                    c2u.consume(n);
-                    made_progress = true;
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(_) => break 'run,
-            }
-        }
-
-        while !up_eof && u2c.has_space() {
-            match up.read(u2c.writable()) {
-                Ok(0) => {
-                    up_eof = true;
-                    made_progress = true;
-                    break;
-                }
-                Ok(n) => {
-                    u2c.produce(n);
-                    made_progress = true;
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(_) => break 'run,
-            }
+        if !drain_read(client, &mut c2u, &mut client_eof, &mut made_progress)
+            || matches!(
+                drain_write(&mut up, &mut c2u, &mut made_progress),
+                Drain::Closed
+            )
+            || !drain_read(&mut up, &mut u2c, &mut up_eof, &mut made_progress)
+        {
+            break 'run;
         }
 
         loop {
@@ -448,15 +460,14 @@ pub fn splice(client: &mut impl SpliceStream, mut up: TcpStream) {
             if u2c.is_empty() {
                 break;
             }
-            match client.write(u2c.readable()) {
-                Ok(0) => break 'run,
-                Ok(n) => {
-                    u2c.consume(n);
-                    made_progress = true;
+            match drain_write(client, &mut u2c, &mut made_progress) {
+                Drain::Done => {
+                    if !client.wants_write() {
+                        break;
+                    }
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(_) => break 'run,
+                Drain::Blocked => break,
+                Drain::Closed => break 'run,
             }
         }
 

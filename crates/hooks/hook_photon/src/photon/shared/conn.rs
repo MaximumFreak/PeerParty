@@ -664,7 +664,7 @@ impl Server {
             } else if let Some((seq, last, buf)) = c.fragments.as_mut() {
                 if *seq == h.seq
                     && *last + 1 == index
-                    && buf.len() + data.len() <= FRAGMENTS_MAX * packet::MTU
+                    && buf.len() + (data.len() - packet::HEADER) <= FRAGMENTS_MAX * packet::MTU
                 {
                     *last = index;
                     buf.extend_from_slice(&data[packet::HEADER..]);
