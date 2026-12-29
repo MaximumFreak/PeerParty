@@ -234,8 +234,16 @@ impl Server {
             .collect();
         targets.sort();
         let mut full = Vec::new();
-        for a in targets {
-            let mut f = m.clone();
+        let mut msg = Some(m);
+        let last_idx = targets.len().saturating_sub(1);
+        for (i, a) in targets.into_iter().enumerate() {
+            let mut f = if i == last_idx {
+                let Some(owned) = msg.take() else { break };
+                owned
+            } else {
+                let Some(src) = msg.as_ref() else { break };
+                src.clone()
+            };
             if to.is_some() {
                 f.target = 0;
             }
@@ -509,9 +517,13 @@ impl Server {
                     w.varlen(ow[word::NESTING_KEY] as u32 as u64, 8);
                 }
                 let guid = &ow[word::SCENE_GUID..word::SCENE_GUID + 4];
-                w.bool(guid.iter().any(|v| *v != 0));
-                if guid.iter().any(|v| *v != 0) {
-                    let b: Vec<u8> = guid.iter().flat_map(|v| v.to_le_bytes()).collect();
+                let has_guid = guid.iter().any(|v| *v != 0);
+                w.bool(has_guid);
+                if has_guid {
+                    let mut b = [0u8; 16];
+                    for (dst, v) in b.as_chunks_mut::<4>().0.iter_mut().zip(guid) {
+                        *dst = v.to_le_bytes();
+                    }
                     w.aligned(&b);
                 }
                 if o.changed[word::FIRST_DELTA..].iter().any(|t| *t > since) {
@@ -562,8 +574,9 @@ impl Server {
         let count_at = w.bit_len();
         w.u16(0);
         let mut messages = Vec::new();
+        let mut probe = BitWriter::default();
         while let Some(m) = c.out.front() {
-            let mut probe = BitWriter::default();
+            truncate(&mut probe, 0);
             m.write(&mut probe);
             if !messages.is_empty() && w.bit_len() + probe.bit_len() > count_at + MESSAGE_BITS {
                 break;
@@ -626,16 +639,16 @@ pub(super) fn fragments(p: &[u8]) -> Vec<Vec<u8>> {
         return vec![p.to_vec()];
     }
     let body = &p[packet::HEADER..];
-    let chunks: Vec<&[u8]> = body.chunks(packet::MTU - packet::HEADER).collect();
+    let chunks = body.chunks(packet::MTU - packet::HEADER);
     let n = chunks.len();
     if n > FRAGMENTS_MAX {
         return Vec::new();
     }
     chunks
-        .into_iter()
         .enumerate()
         .map(|(i, c)| {
-            let mut f = p[..packet::HEADER].to_vec();
+            let mut f = Vec::with_capacity(packet::HEADER + c.len());
+            f.extend_from_slice(&p[..packet::HEADER]);
             f[1] = (i + 1) as u8 | if i + 1 == n { 0x80 } else { 0 };
             f.extend_from_slice(c);
             f

@@ -149,16 +149,25 @@ impl Route {
 /// after the URL.
 fn route(path: &str) -> Option<Route> {
     let (bare, query) = path.split_once('?').unwrap_or((path, ""));
-    let segs: Vec<&str> = bare.split('/').filter(|s| !s.is_empty()).collect();
-    match segs.as_slice() {
-        ["session", "v1", "template"] => Some(Route::Templates),
-        ["config", "v2", "kv"] => Some(Route::Kv),
+    let mut segs = bare.split('/').filter(|s| !s.is_empty());
+    let s0 = segs.next()?;
+    let s1 = segs.next()?;
+    let s2 = segs.next()?;
+    let s3 = segs.next();
+    let s4 = segs.next();
+    let s5 = segs.next();
+    if segs.next().is_some() {
+        return None;
+    }
+    match (s0, s1, s2, s3, s4, s5) {
+        ("session", "v1", "template", None, None, None) => Some(Route::Templates),
+        ("config", "v2", "kv", None, None, None) => Some(Route::Kv),
         // A later page alone would replace the whole list.
-        ["session", "v1", "regions"] if first_page(query) => Some(Route::Regions),
-        ["session", "v1", "session", _, "instance"] => Some(Route::Instance),
-        ["session", "v1", "session"]
-        | ["session", "v1", "session", _]
-        | ["session", "v1", "session", _, "player", "me"] => Some(Route::Session),
+        ("session", "v1", "regions", None, None, None) if first_page(query) => Some(Route::Regions),
+        ("session", "v1", "session", Some(_), Some("instance"), None) => Some(Route::Instance),
+        ("session", "v1", "session", None, None, None)
+        | ("session", "v1", "session", Some(_), None, None)
+        | ("session", "v1", "session", Some(_), Some("player"), Some("me")) => Some(Route::Session),
         _ => None,
     }
 }
