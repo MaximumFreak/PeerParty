@@ -428,6 +428,7 @@ impl<T> Mutex<T> {
                     })
                     .collect();
                 drop(reg);
+                use std::fmt::Write as _;
                 let mut text = format!(
                     "deadlock: cycle of {n} thread{}: ",
                     if n == 1 { "" } else { "s" }
@@ -436,7 +437,8 @@ impl<T> Mutex<T> {
                     if i > 0 {
                         text.push_str("; ");
                     }
-                    text.push_str(&format!(
+                    let _ = write!(
+                        text,
                         "{} waits at {} for \"{}\" ({}), held by {} (taken at {})",
                         who(waiter),
                         place(Some(w.site)),
@@ -444,7 +446,7 @@ impl<T> Mutex<T> {
                         fmt_duration(now.duration_since(w.since)),
                         who(holder_snap),
                         place(w.holder.site)
-                    ));
+                    );
                 }
                 text
             }

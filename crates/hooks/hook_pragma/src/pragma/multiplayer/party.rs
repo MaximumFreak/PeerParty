@@ -188,7 +188,6 @@ fn party_send_invite(
             st.invites.insert(invite.invite_id.clone(), invite.clone());
         }
     }
-    let wire = invite.to_json().to_string();
     if let Some(target_peer) = peer_from_pragma_id(&invitee_id)
         && let Some(lan) = crate::net::lan_if_started()
     {
@@ -198,6 +197,7 @@ fn party_send_invite(
                 Json::obj(vec![("partyInvite", invite.to_json())]),
             );
         } else {
+            let wire = invite.to_json().to_string();
             let _ = lan.send(
                 target_peer,
                 INVITE_SOCK,
@@ -213,12 +213,11 @@ fn party_send_invite(
 
 fn mutate_current_party(f: impl FnOnce(&mut PartyRec)) -> Option<PartyRec> {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-    let cur = st.current_party_id.clone();
-    let mut party = cur.as_deref().and_then(|pid| {
-        let party = st.parties.get_mut(pid)?;
-        f(party);
-        Some(party.clone())
-    })?;
+    let inner = &mut *st;
+    let pid = inner.current_party_id.as_deref()?;
+    let party = inner.parties.get_mut(pid)?;
+    f(party);
+    let mut party = party.clone();
     drop(st);
     sync_party_to_lan(&mut party);
     broadcast_party_update(&party);

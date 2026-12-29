@@ -68,7 +68,8 @@ pub const SERVER_TICKET_MARK: &[u8; 4] = b"PPST";
 /// The Steam encrypted app ticket PeerParty hands a game whose Demonware is answered
 /// here: its magic, the player's SteamID, then the data the game asked to include.
 pub fn app_ticket(steam_id: u64, included: &[u8]) -> Vec<u8> {
-    let mut t = APP_TICKET_MAGIC.to_vec();
+    let mut t = Vec::with_capacity(APP_TICKET_MAGIC.len() + 8 + included.len());
+    t.extend_from_slice(APP_TICKET_MAGIC);
     t.extend_from_slice(&steam_id.to_le_bytes());
     t.extend_from_slice(included);
     t
@@ -226,29 +227,45 @@ fn outline(v: &Json, depth: usize) -> String {
     let secret = |k: &str| OUTLINE_SECRETS.iter().any(|s| contains_ascii_ci(k, s));
     match v {
         Json::Obj(pairs) if depth < 3 => {
-            let inner: Vec<String> = pairs
-                .iter()
-                .map(|(k, v)| match v {
-                    Json::Str(s) if secret(k) => format!(
-                        "{k}: str {} ({})",
-                        s.len(),
-                        s.chars()
+            use std::fmt::Write as _;
+            let mut out = String::from("{");
+            for (i, (k, v)) in pairs.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                match v {
+                    Json::Str(s) if secret(k) => {
+                        let _ = write!(out, "{k}: str {} (", s.len());
+                        for c in s
+                            .chars()
                             .take(7)
                             .filter(|c| c.is_ascii_alphabetic() || *c == '.')
-                            .collect::<String>()
-                    ),
-                    Json::Str(s) if s.starts_with('{') => format!(
-                        "{k}: json {}",
-                        Json::parse(s)
-                            .map(|j| outline(&j, depth + 1))
-                            .unwrap_or_else(|| format!("str {}", s.len()))
-                    ),
-                    Json::Str(s) if s.len() <= 40 => format!("{k}: {s:?}"),
-                    Json::Str(s) => format!("{k}: str {}", s.len()),
-                    other => format!("{k}: {}", outline(other, depth + 1)),
-                })
-                .collect();
-            format!("{{{}}}", inner.join(", "))
+                        {
+                            out.push(c);
+                        }
+                        out.push(')');
+                    }
+                    Json::Str(s) if s.starts_with('{') => match Json::parse(s) {
+                        Some(j) => {
+                            let _ = write!(out, "{k}: json {}", outline(&j, depth + 1));
+                        }
+                        None => {
+                            let _ = write!(out, "{k}: json str {}", s.len());
+                        }
+                    },
+                    Json::Str(s) if s.len() <= 40 => {
+                        let _ = write!(out, "{k}: {s:?}");
+                    }
+                    Json::Str(s) => {
+                        let _ = write!(out, "{k}: str {}", s.len());
+                    }
+                    other => {
+                        let _ = write!(out, "{k}: {}", outline(other, depth + 1));
+                    }
+                }
+            }
+            out.push('}');
+            out
         }
         Json::Arr(a) => format!("[{} items]", a.len()),
         Json::Obj(p) => format!("{{{} keys}}", p.len()),
@@ -258,7 +275,6 @@ fn outline(v: &Json, depth: usize) -> String {
 }
 
 fn redact_header_for_log(name: &str, value: &str) -> String {
-    let lower = name.to_ascii_lowercase();
     let sensitive = [
         "auth",
         "cookie",
@@ -271,7 +287,7 @@ fn redact_header_for_log(name: &str, value: &str) -> String {
         "signature",
     ]
     .iter()
-    .any(|s| lower.contains(s));
+    .any(|s| contains_ascii_ci(name, s));
     if sensitive {
         format!("{name}: <redacted ({} bytes)>", value.len())
     } else {
@@ -289,8 +305,8 @@ pub fn handle(req: &Request) -> (u16, String) {
         .unwrap_or_default()
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    let path = req.path.split('?').next().unwrap_or_default().to_string();
-    crate::log::throttled_key(("demonware https", &req.method, &host, &path), 3, |n| {
+    let path = req.path.split('?').next().unwrap_or_default();
+    crate::log::throttled_key(("demonware https", &req.method, &host, path), 3, |n| {
         log!("demonware {} https://{host}{path} n={n}", req.method);
     });
     if req.method == "POST" && path.trim_end_matches('/') == "/v1.0/tokens/lsg" {
@@ -303,7 +319,7 @@ pub fn handle(req: &Request) -> (u16, String) {
             req.body.len()
         );
         // What it asked, once per path: redacted headers and JSON outline only (never raw tokens/bodies).
-        crate::log::throttled_key(("demonware unanswered", &host, &path), 1, |_| {
+        crate::log::throttled_key(("demonware unanswered", &host, path), 1, |_| {
             let headers: Vec<String> = req
                 .headers
                 .iter()
