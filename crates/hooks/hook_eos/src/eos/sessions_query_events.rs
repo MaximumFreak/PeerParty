@@ -155,22 +155,39 @@ eos_fn! {
             Value::Bool(b) => *b as i64,
             _ => 0,
         };
-        let filter = if a.key.eq_ignore_ascii_case("bucket") {
-            Filter::Bucket { op, value: a.value.text() }
+        let (filter, owned_key) = if a.key.eq_ignore_ascii_case("bucket") {
+            (
+                Filter::Bucket {
+                    op,
+                    value: a.value.text(),
+                },
+                Some(a.key),
+            )
         } else if a.key.eq_ignore_ascii_case("minslotsavailable") {
-            Filter::MinSlots(as_int(&a.value))
+            (Filter::MinSlots(as_int(&a.value)), Some(a.key))
         } else if a.key.eq_ignore_ascii_case("nonemptyonly") {
-            Filter::MinMembers(1)
+            (Filter::MinMembers(1), Some(a.key))
         } else if a.key.eq_ignore_ascii_case("emptyonly") {
             // Every session has its host in it.
             return super::super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |_| SUCCESS);
         } else {
-            Filter::Attr { key: a.key.clone(), op, value: a.value }
+            (
+                Filter::Attr {
+                    key: a.key,
+                    op,
+                    value: a.value,
+                },
+                None,
+            )
         };
         const MAX_SEARCH_FILTERS: usize = 64;
-        let key = a.key;
         super::super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |s| {
-            s.query.filters.retain(|f| !filter_matches(f, &key, op));
+            let key: &str = match (&filter, &owned_key) {
+                (Filter::Attr { key, .. }, _) => key.as_str(),
+                (_, Some(k)) => k.as_str(),
+                _ => "",
+            };
+            s.query.filters.retain(|f| !filter_matches(f, key, op));
             if s.query.filters.len() >= MAX_SEARCH_FILTERS {
                 return LIMIT_EXCEEDED;
             }

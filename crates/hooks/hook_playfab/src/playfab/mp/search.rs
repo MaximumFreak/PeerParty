@@ -72,7 +72,7 @@ pub(super) fn tokens(s: &str) -> Vec<String> {
 
 /// PlayFab's lobby filter: `key op value` clauses joined by `and`.
 pub(super) fn parse_filter(s: &str) -> Vec<Clause> {
-    let t = tokens(s);
+    let mut t = tokens(s);
     let mut out = Vec::new();
     let mut i = 0;
     while i + 2 < t.len() {
@@ -102,7 +102,7 @@ pub(super) fn parse_filter(s: &str) -> Vec<Clause> {
             },
         };
         out.push(Clause {
-            key: t[i].clone(),
+            key: std::mem::take(&mut t[i]),
             op,
             value,
         });
@@ -494,7 +494,7 @@ pub(super) fn watch_ticket(h: usize, id: String) {
 
 pub(super) fn match_mem(match_id: &str, members: &[(String, String)]) -> Box<MatchMem> {
     let mut text = Strings::default();
-    let creator = members.first().map(|(e, _)| e.clone()).unwrap_or_default();
+    let creator = members.first().map_or("", |(e, _)| e.as_str());
     let mm: Vec<MatchMember> = members
         .iter()
         .map(|(e, data)| MatchMember {

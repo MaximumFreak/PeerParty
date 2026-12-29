@@ -126,11 +126,13 @@ impl Server {
         self.core.master = master;
         match data.first().copied() {
             Some(wire::COMMAND) => self.command(actor, data, now, &mut out),
-            Some(wire::V2) if self.conns.contains_key(&actor) => {
+            Some(wire::V2) => {
                 if let Some(c) = self.conns.get_mut(&actor) {
                     c.last_recv_ms = now;
+                    self.transport(actor, data, now, &mut out);
+                } else {
+                    self.log_unknown(actor, "before Connect", data);
                 }
-                self.transport(actor, data, now, &mut out);
             }
             Some(_) if !self.conns.contains_key(&actor) => {
                 self.log_unknown(actor, "before Connect", data);
@@ -542,9 +544,10 @@ impl Server {
             }
         }
         if id == SCENE_INFO {
-            let now = o.words[w::STRUCT_DATA..].to_vec();
-            if self.scene != now {
-                self.scene = now.clone();
+            let now = &o.words[w::STRUCT_DATA..];
+            if self.scene.as_slice() != now {
+                self.scene.clear();
+                self.scene.extend_from_slice(now);
                 self.log.push(format!(
                     "photon: Fusion 2.1 Shared: scene info from player {} is {now:?}",
                     raw - 1
@@ -612,14 +615,16 @@ impl Server {
             self.internal(actor, &m);
             return;
         }
-        let mut full = Vec::new();
-        for a in self.targets(actor, m.flags, m.target) {
-            if self.conns.get_mut(&a).is_some_and(|c| !c.queue(m.clone())) {
-                full.push(a);
+        let targets = self.targets(actor, m.flags, m.target);
+        let len = targets.len();
+        let mut m = Some(m);
+        for (i, a) in targets.into_iter().enumerate() {
+            let Some(msg) = (if i + 1 == len { m.take() } else { m.clone() }) else {
+                break;
+            };
+            if self.conns.get_mut(&a).is_some_and(|c| !c.queue(msg)) {
+                self.log.push(format!("photon: Fusion 2.1 Shared: {OUT_MAX} messages wait for actor {a}; a message to it was dropped"));
             }
-        }
-        for a in full {
-            self.log.push(format!("photon: Fusion 2.1 Shared: {OUT_MAX} messages wait for actor {a}; a message to it was dropped"));
         }
     }
 

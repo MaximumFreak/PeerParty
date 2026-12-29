@@ -138,7 +138,8 @@ pub fn init_from_env() {
         return;
     };
     let mut real_info = SystemInfo::default();
-    if let Some(addr) = resolve_kernel(c"GetSystemInfo") {
+    let get_sys_info = resolve_kernel(c"GetSystemInfo");
+    if let Some(addr) = get_sys_info {
         // SAFETY: `addr` was resolved from `GetSystemInfo` in kernelbase/kernel32,
         // which matches `GetSystemInfoFn`'s ABI signature.
         let f: GetSystemInfoFn = unsafe { std::mem::transmute(addr) };
@@ -150,7 +151,7 @@ pub fn init_from_env() {
     }
     STATE.cap.store(cap, Ordering::Release);
     let mut hooked = 0usize;
-    if let Some(addr) = resolve_kernel(c"GetSystemInfo")
+    if let Some(addr) = get_sys_info
         && STATE.get_system_info.try_arm_at(
             addr,
             get_system_info_hook as GetSystemInfoFn,
