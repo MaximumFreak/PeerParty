@@ -20,6 +20,7 @@ use super::{INVITE_SOCK, MATCH_NS, PARTY_NS, rollback, ws};
 
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const MAX_LOBBIES: usize = 32;
+const MAX_LOBBY_MEMBERS: usize = 4;
 const MAX_BOTS: usize = 4;
 const SEARCH_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -618,23 +619,37 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
                     | "update_team_style_for_custom_game"
                     | "reset_custom_lobby_to_defaults"
             );
-            let (doc, to_publish) = {
+            let (doc, to_publish, auth_err) = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
                 let active_id = st.active_lobby_id.clone();
                 if let Some(id) = active_id
                     && let Some(l) = st.lobbies.get_mut(&id)
                 {
-                    apply_lobby_mutation(l, verb, &my_id, body);
-                    let snap = if republish_attr && l.lan_lobby_id.is_some() {
-                        Some(l.clone())
-                    } else {
-                        None
-                    };
-                    (Some(l.to_document()), snap)
+                    match apply_lobby_mutation(l, verb, &my_id, body) {
+                        Ok(()) => {
+                            let snap = if republish_attr && l.lan_lobby_id.is_some() {
+                                Some(l.clone())
+                            } else {
+                                None
+                            };
+                            (Some(l.to_document()), snap, None)
+                        }
+                        Err(msg) => (None, None, Some(msg)),
+                    }
                 } else {
-                    (None, None)
+                    (None, None, None)
                 }
             };
+            if let Some(msg) = auth_err {
+                return (
+                    403,
+                    Json::obj(vec![
+                        ("body", Json::obj(vec![("error", Json::str(msg))])),
+                        ("metadata", Json::Null),
+                        ("return_code", Json::U64(403)),
+                    ]),
+                );
+            }
             if let Some(snap) = to_publish {
                 let ns = if snap.is_custom { MATCH_NS } else { PARTY_NS };
                 publish_lan_lobby(&snap, ns);
@@ -696,7 +711,12 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
     }
 }
 
-fn apply_lobby_mutation(l: &mut HydraLobby, verb: &str, my_id: &str, body: &Json) {
+fn apply_lobby_mutation(
+    l: &mut HydraLobby,
+    verb: &str,
+    my_id: &str,
+    body: &Json,
+) -> Result<(), &'static str> {
     match verb {
         "lock_lobby_loadout" => {
             if let Some(m) = l.members.iter_mut().find(|m| m.account_id == my_id) {
@@ -777,7 +797,7 @@ fn apply_lobby_mutation(l: &mut HydraLobby, verb: &str, my_id: &str, body: &Json
         }
         "add_custom_game_bot" => {
             let bot_count = l.members.iter().filter(|m| m.is_bot).count();
-            if bot_count < MAX_BOTS {
+            if bot_count < MAX_BOTS && l.members.len() < MAX_LOBBY_MEMBERS {
                 let team = body.get_i32("TeamIndex").unwrap_or(1).clamp(0, 3);
                 l.members.push(LobbyMember {
                     account_id: format!("bot-{}", bot_count + 1),
@@ -822,6 +842,9 @@ fn apply_lobby_mutation(l: &mut HydraLobby, verb: &str, my_id: &str, body: &Json
             l.members.retain(|m| !m.is_bot);
         }
         "promote_to_lobby_leader" => {
+            if l.leader_id != my_id {
+                return Err("only lobby leader may promote");
+            }
             if let Some(target) = body.get_str("AccountId")
                 && l.members.iter().any(|m| m.account_id == target)
             {
@@ -829,6 +852,9 @@ fn apply_lobby_mutation(l: &mut HydraLobby, verb: &str, my_id: &str, body: &Json
             }
         }
         "kick_from_lobby" => {
+            if l.leader_id != my_id {
+                return Err("only lobby leader may kick");
+            }
             if let Some(target) = body.get_str("AccountId")
                 && target != l.leader_id
             {
@@ -846,6 +872,7 @@ fn apply_lobby_mutation(l: &mut HydraLobby, verb: &str, my_id: &str, body: &Json
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Handles `/matches/*` REST endpoints (matchmaking requests, cancel, lobby code lookup).
@@ -945,55 +972,4 @@ pub fn handle_matches(method: &str, path: &str, _body: &Json) -> (u16, Json) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn creates_and_mutates_custom_lobby_via_ssc() {
-        let (code, created) = handle_ssc("create_custom_game_lobby", &Json::obj(vec![]));
-        assert_eq!(code, 200);
-        assert_eq!(created.get_u64("return_code"), Some(0));
-        assert!(created.get("body").get("lobby").get_str("Code").is_some());
-
-        let (code2, updated) = handle_ssc(
-            "add_custom_game_bot",
-            &Json::obj(vec![
-                ("TeamIndex", Json::int(1)),
-                ("CharacterSlug", Json::str("fighter_a")),
-            ]),
-        );
-        assert_eq!(code2, 200);
-        assert_eq!(
-            updated
-                .get("body")
-                .get("lobby")
-                .get("Players")
-                .as_arr()
-                .len(),
-            2
-        );
-    }
-
-    #[test]
-    fn insert_lobby_bounded_caps_capacity() {
-        let mut st = LobbyState::default();
-        for i in 0..=MAX_LOBBIES + 4 {
-            let mut l = HydraLobby::new_local(format!("acct-{i}"), true);
-            l.lobby_id = format!("lobby-{i}");
-            insert_lobby_bounded(&mut st, l);
-        }
-        assert_eq!(st.lobbies.len(), MAX_LOBBIES);
-        assert!(st.active_lobby_id.is_some());
-    }
-
-    #[test]
-    fn mark_match_notified_deduplicates_and_caps_capacity() {
-        let mut st = LobbyState::default();
-        assert!(mark_match_notified(&mut st, "match-0"));
-        assert!(!mark_match_notified(&mut st, "match-0"));
-        for i in 1..=MAX_LOBBIES + 4 {
-            assert!(mark_match_notified(&mut st, &format!("match-{i}")));
-        }
-        assert_eq!(st.notified_matches.len(), MAX_LOBBIES);
-    }
-}
+mod tests;
