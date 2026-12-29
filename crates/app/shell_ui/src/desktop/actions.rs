@@ -244,22 +244,24 @@ impl App {
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        let (due, wait): (Vec<PendingStart>, Vec<PendingStart>) =
-            std::mem::take(&mut self.sessions.pending)
-                .into_iter()
-                .partition(|p| p.at <= now);
-        self.sessions.pending = wait;
-        let mut started = false;
-        for p in due {
-            started |= self.spawn(&p.key, &p.name, p.args, p.player, 0);
-        }
-        self.sessions.sync_pending_count();
-        if started {
-            // Two players on this PC: the window kept the countdown in view until now.
-            self.minimize_after_start();
-            #[cfg(unix)]
-            if self.backend.linux_in_gamescope() {
-                self.hide_for_gamescope_session();
+        if self.sessions.pending.iter().any(|p| p.at <= now) {
+            let (due, wait): (Vec<PendingStart>, Vec<PendingStart>) =
+                std::mem::take(&mut self.sessions.pending)
+                    .into_iter()
+                    .partition(|p| p.at <= now);
+            self.sessions.pending = wait;
+            let mut started = false;
+            for p in due {
+                started |= self.spawn(&p.key, &p.name, p.args, p.player, 0);
+            }
+            self.sessions.sync_pending_count();
+            if started {
+                // Two players on this PC: the window kept the countdown in view until now.
+                self.minimize_after_start();
+                #[cfg(unix)]
+                if self.backend.linux_in_gamescope() {
+                    self.hide_for_gamescope_session();
+                }
             }
         }
         if let Some(next) = self.sessions.pending.iter().map(|p| p.at).min() {
