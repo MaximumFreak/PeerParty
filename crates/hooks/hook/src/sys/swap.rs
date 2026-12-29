@@ -205,11 +205,7 @@ pub fn patch_get_proc_imports() {
             continue;
         }
         let lower = full.to_ascii_lowercase();
-        let file = lower
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or_default()
-            .to_string();
+        let file = lower.rsplit(['\\', '/']).next().unwrap_or_default();
         let system = (lower.starts_with(windows.as_str()) && !lower.contains(r"\microsoft.net\"))
             || lower.contains(r"\microsoft\windows defender\")
             || lower.contains(r"\windows defender\");
@@ -285,8 +281,13 @@ pub fn patch_get_proc_imports() {
 }
 
 fn loader_dll(dll: &str) -> bool {
-    let d = dll.to_ascii_lowercase();
-    d == "kernel32.dll" || d == "kernelbase.dll" || d.starts_with("api-ms-win-core-libraryloader-")
+    const PREFIX: &[u8] = b"api-ms-win-core-libraryloader-";
+    dll.eq_ignore_ascii_case("kernel32.dll")
+        || dll.eq_ignore_ascii_case("kernelbase.dll")
+        || dll
+            .as_bytes()
+            .get(..PREFIX.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
 }
 
 fn module_name(base: usize) -> String {
@@ -319,11 +320,12 @@ fn is_ours(f: usize) -> bool {
 }
 
 fn is_loader_module(module: usize) -> bool {
+    let ends_ci = |hay: &str, suffix: &[u8]| {
+        let b = hay.as_bytes();
+        b.len() >= suffix.len() && b[b.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    };
     crate::watch::modules_full().iter().any(|(b, full)| {
-        *b == module && {
-            let f = full.to_ascii_lowercase();
-            f.ends_with(r"\kernel32.dll") || f.ends_with(r"\kernelbase.dll")
-        }
+        *b == module && (ends_ci(full, br"\kernel32.dll") || ends_ci(full, br"\kernelbase.dll"))
     })
 }
 
@@ -651,9 +653,13 @@ pub fn patch_imports() {
                 continue;
             }
             for imp in theirs {
-                let f = *cache
-                    .entry(imp.name.clone())
-                    .or_insert_with(|| answer(*base, *resolve, &imp.name));
+                let f = if let Some(&f) = cache.get(&imp.name) {
+                    f
+                } else {
+                    let f = answer(*base, *resolve, &imp.name);
+                    cache.insert(imp.name.clone(), f);
+                    f
+                };
                 if let Some(f) = f
                     // SAFETY: `imp.slot` is a valid IAT slot and `f` is the matching replacement fn.
                     && unsafe { crate::sys::pe::write_slot(imp.slot, f) }

@@ -672,19 +672,16 @@ impl State {
     }
 
     fn voice_arrived(&mut self, peer: PeerId, f: &Frame) {
-        let streams: Vec<usize> = self
-            .chats
-            .values()
-            .filter(|c| c.peer == Some(peer))
-            .filter_map(|c| c.voice)
-            .collect();
-        if streams.is_empty() {
-            return;
-        }
-        let samples = voice::resample(f, VOICE_RATE);
-        for s in streams {
-            if let Some(st) = self.streams.get_mut(&s) {
-                st.feed(&samples);
+        let chats = &self.chats;
+        let streams = &mut self.streams;
+        let mut samples = None;
+        for c in chats.values() {
+            if c.peer == Some(peer)
+                && let Some(s) = c.voice
+                && let Some(st) = streams.get_mut(&s)
+            {
+                let resampled = samples.get_or_insert_with(|| voice::resample(f, VOICE_RATE));
+                st.feed(resampled);
             }
         }
     }
