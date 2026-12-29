@@ -233,12 +233,12 @@ pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
 
 fn log_exit_lines(log_dir: &Path, exe: &Path, pid: u32, lines: &[&str]) {
     use std::io::Write;
-    let stem = exe
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
     let [year, month, day, hour, minute, second] = platform::local_time();
     let path = find_log(log_dir, pid).unwrap_or_else(|| {
+        let stem = exe
+            .file_stem()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
         log_dir.join(format!(
             "{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log"
         ))
@@ -533,7 +533,12 @@ fn note_recent_bounded(file: &Path, line: &str, keep: usize, max_bytes: u64) {
             let tail = lines
                 .get(lines.len().saturating_sub(keep)..)
                 .unwrap_or(&lines);
-            if fs::write(&tmp, tail.join("\n") + "\n").is_err() || fs::rename(&tmp, file).is_err() {
+            let mut out = String::with_capacity(tail.iter().map(|l| l.len() + 1).sum());
+            for l in tail {
+                out.push_str(l);
+                out.push('\n');
+            }
+            if fs::write(&tmp, out).is_err() || fs::rename(&tmp, file).is_err() {
                 let _ = fs::remove_file(&tmp);
             }
         }

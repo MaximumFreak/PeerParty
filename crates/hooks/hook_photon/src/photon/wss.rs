@@ -187,6 +187,50 @@ pub fn ws_port(host: Option<&str>) -> u16 {
     }
 }
 
+fn build_request_bytes(
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    pending: &[u8],
+    strip_wss: bool,
+    add_wss: bool,
+) -> Vec<u8> {
+    let mut cap =
+        method.len() + 1 + path.len() + " HTTP/1.1\r\n".len() + 2 + body.len() + pending.len();
+    for (k, v) in headers {
+        if strip_wss && k.eq_ignore_ascii_case(INTERNAL_WSS_HEADER) {
+            continue;
+        }
+        cap += k.len() + 2 + v.len() + 2;
+    }
+    if add_wss {
+        cap += INTERNAL_WSS_HEADER.len() + ": 1\r\n".len();
+    }
+    let mut out = Vec::with_capacity(cap);
+    out.extend_from_slice(method.as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(path.as_bytes());
+    out.extend_from_slice(b" HTTP/1.1\r\n");
+    for (k, v) in headers {
+        if strip_wss && k.eq_ignore_ascii_case(INTERNAL_WSS_HEADER) {
+            continue;
+        }
+        out.extend_from_slice(k.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(v.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    if add_wss {
+        out.extend_from_slice(INTERNAL_WSS_HEADER.as_bytes());
+        out.extend_from_slice(b": 1\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(body);
+    out.extend_from_slice(pending);
+    out
+}
+
 /// The upgrade request again, as the client sent it.
 pub fn request_bytes(
     method: &str,
@@ -194,14 +238,7 @@ pub fn request_bytes(
     headers: &[(String, String)],
     body: &[u8],
 ) -> Vec<u8> {
-    let mut s = format!("{method} {path} HTTP/1.1\r\n");
-    for (k, v) in headers {
-        s += &format!("{k}: {v}\r\n");
-    }
-    s += "\r\n";
-    let mut out = s.into_bytes();
-    out.extend_from_slice(body);
-    out
+    build_request_bytes(method, path, headers, body, &[], false, false)
 }
 
 /// Builds the forwarded WebSocket upgrade request + trailing bytes for the upstream
@@ -215,17 +252,7 @@ pub fn forward_request_bytes(
     pending: &[u8],
     wss: bool,
 ) -> Vec<u8> {
-    let mut fwd_headers: Vec<(String, String)> = headers
-        .iter()
-        .filter(|(k, _)| !k.eq_ignore_ascii_case(INTERNAL_WSS_HEADER))
-        .cloned()
-        .collect();
-    if wss {
-        fwd_headers.push((INTERNAL_WSS_HEADER.to_string(), "1".to_string()));
-    }
-    let mut first = request_bytes(method, path, &fwd_headers, body);
-    first.extend_from_slice(pending);
-    first
+    build_request_bytes(method, path, headers, body, pending, true, wss)
 }
 
 /// Connects to the Photon host's plain WebSocket port and forwards the upgrade request +

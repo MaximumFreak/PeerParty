@@ -98,7 +98,19 @@ pub(crate) fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
         CP_SYMBOL, CP_UTF7, CP_UTF8, GetACP, WideCharToMultiByte,
     };
     const CP_GB18030: u32 = 54936;
-    let w: Vec<u16> = p.encode_utf16().collect();
+    let mut stack = [0u16; 260];
+    let mut heap = Vec::new();
+    let w: &[u16] = if p.len() <= stack.len() {
+        let mut n = 0;
+        for (dst, cu) in stack.iter_mut().zip(p.encode_utf16()) {
+            *dst = cu;
+            n += 1;
+        }
+        &stack[..n]
+    } else {
+        heap.extend(p.encode_utf16());
+        &heap
+    };
     if w.is_empty() {
         return Some(vec![0]);
     }

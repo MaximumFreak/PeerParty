@@ -131,13 +131,13 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                     home.as_deref().unwrap_or_else(|| Path::new("")),
                     &host_mounts,
                 ) {
-                    let existing = env
-                        .get("STEAM_COMPAT_MOUNTS")
-                        .map(|s| s.to_string_lossy().into_owned());
-                    let merged = crate::backend::linux::proton::merge_compat_mounts(
-                        existing.as_deref(),
-                        &mounts,
-                    );
+                    let merged = {
+                        let existing = env.get("STEAM_COMPAT_MOUNTS").map(|s| s.to_string_lossy());
+                        crate::backend::linux::proton::merge_compat_mounts(
+                            existing.as_deref(),
+                            &mounts,
+                        )
+                    };
                     if !merged.is_empty() {
                         env.set("STEAM_COMPAT_MOUNTS", merged);
                     }
@@ -148,24 +148,25 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
             // GUI launches work out of the box without bare `wine`.
             let custom_wine = env.get(WINE_VAR).filter(|v| !v.is_empty());
             let out = if game == 0 && custom_wine.is_none() {
-                let home_dir = home.clone().unwrap_or_default();
-                let steam_roots = crate::backend::linux::proton::default_steam_roots(&home_dir);
+                let home_dir = home.as_deref().unwrap_or_else(|| Path::new(""));
+                let steam_roots = crate::backend::linux::proton::default_steam_roots(home_dir);
                 if let Some(runner) = crate::backend::linux::proton::resolve_for_exe(
                     &t.exe,
-                    &home_dir,
+                    home_dir,
                     &data_dir,
                     &steam_roots,
                 ) {
                     launch::shell_note(&format!("auto-resolved runner: {}", runner.label));
                     for (k, v) in runner.env {
                         if k == "STEAM_COMPAT_MOUNTS" {
-                            let existing = env
-                                .get("STEAM_COMPAT_MOUNTS")
-                                .map(|s| s.to_string_lossy().into_owned());
-                            let merged = crate::backend::linux::proton::merge_compat_mounts(
-                                existing.as_deref(),
-                                &v,
-                            );
+                            let merged = {
+                                let existing =
+                                    env.get("STEAM_COMPAT_MOUNTS").map(|s| s.to_string_lossy());
+                                crate::backend::linux::proton::merge_compat_mounts(
+                                    existing.as_deref(),
+                                    &v,
+                                )
+                            };
                             if !merged.is_empty() {
                                 env.set("STEAM_COMPAT_MOUNTS", merged);
                             }
@@ -197,19 +198,20 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                 // `umu_run.py` unconditionally overwrites `STEAM_COMPAT_MOUNTS`; mirror
                 // PeerParty's bind mounts via `PRESSURE_VESSEL_FILESYSTEMS_RW` so they
                 // survive into the container.
-                if let Some(mounts) = env
-                    .get("STEAM_COMPAT_MOUNTS")
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .filter(|s| !s.is_empty())
-                {
-                    let existing_rw = env
-                        .get("PRESSURE_VESSEL_FILESYSTEMS_RW")
-                        .map(|s| s.to_string_lossy().into_owned());
-                    let merged_rw =
-                        super::merge_pressure_vessel_rw(existing_rw.as_deref(), &mounts);
-                    if !merged_rw.is_empty() {
-                        env.set("PRESSURE_VESSEL_FILESYSTEMS_RW", merged_rw);
-                    }
+                let merged_rw = {
+                    let mounts = env
+                        .get("STEAM_COMPAT_MOUNTS")
+                        .map(|s| s.to_string_lossy())
+                        .filter(|s| !s.is_empty());
+                    mounts.map(|mounts| {
+                        let existing_rw = env
+                            .get("PRESSURE_VESSEL_FILESYSTEMS_RW")
+                            .map(|s| s.to_string_lossy());
+                        super::merge_pressure_vessel_rw(existing_rw.as_deref(), &mounts)
+                    })
+                };
+                if let Some(merged_rw) = merged_rw.filter(|s| !s.is_empty()) {
+                    env.set("PRESSURE_VESSEL_FILESYSTEMS_RW", merged_rw);
                 }
                 // Preserve `STEAM_COMPAT_INSTALL_PATH` as the game's directory so
                 // `umu-run` does not infer it from `peerparty.exe`'s parent folder.
@@ -220,12 +222,8 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                 {
                     env.set("STEAM_COMPAT_INSTALL_PATH", game_dir);
                 }
-                let current_desktop = env
-                    .get("XDG_CURRENT_DESKTOP")
-                    .map(|s| s.to_string_lossy().into_owned());
-                let session_desktop = env
-                    .get("XDG_SESSION_DESKTOP")
-                    .map(|s| s.to_string_lossy().into_owned());
+                let current_desktop = env.get("XDG_CURRENT_DESKTOP").map(|s| s.to_string_lossy());
+                let session_desktop = env.get("XDG_SESSION_DESKTOP").map(|s| s.to_string_lossy());
                 if super::is_gamescope_desktop(
                     current_desktop.as_deref(),
                     session_desktop.as_deref(),
