@@ -448,13 +448,13 @@ pub(super) fn group_by_type(sessions: Vec<(String, String)>) -> Vec<(String, Jso
                     ids.push(Json::str(id));
                 }
             }
-            _ => by_type.push((
-                kind.clone(),
-                Json::obj(vec![
+            _ => {
+                let obj = Json::obj(vec![
                     ("type", Json::str(&kind)),
                     ("session_ids", Json::Arr(vec![Json::str(id)])),
-                ]),
-            )),
+                ]);
+                by_type.push((kind, obj));
+            }
         }
     }
     by_type
