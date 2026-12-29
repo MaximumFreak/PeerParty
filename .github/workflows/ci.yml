@@ -417,6 +417,7 @@ jobs:
               tools/vk_shaders.py \
               tools/workspace_graph \
               tools/verify \
+              tools/bench_summary.py \
               tools/check_notices.py \
               tools/check_vendor_retour.py
           fi

@@ -47,13 +47,12 @@ impl Guid {
     /// Returns the little-endian 16-byte Windows `GUID` representation.
     #[inline]
     pub const fn to_bytes(self) -> [u8; 16] {
-        let a = self.0.to_le_bytes();
-        let b = self.1.to_le_bytes();
-        let c = self.2.to_le_bytes();
-        let d = self.3;
+        let [a0, a1, a2, a3] = self.0.to_le_bytes();
+        let [b0, b1] = self.1.to_le_bytes();
+        let [c0, c1] = self.2.to_le_bytes();
+        let [d0, d1, d2, d3, d4, d5, d6, d7] = self.3;
         [
-            a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5],
-            d[6], d[7],
+            a0, a1, a2, a3, b0, b1, c0, c1, d0, d1, d2, d3, d4, d5, d6, d7,
         ]
     }
 }

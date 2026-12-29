@@ -19,33 +19,43 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
         compress_block(&mut h, block);
     }
     let mut tail = [0u8; 128];
-    tail[..rem.len()].copy_from_slice(rem);
-    tail[rem.len()] = 0x80;
+    if let Some(dst) = tail.get_mut(..rem.len()) {
+        dst.copy_from_slice(rem);
+    }
+    if let Some(slot) = tail.get_mut(rem.len()) {
+        *slot = 0x80;
+    }
     let total_tail_len = if rem.len() < 56 { 64 } else { 128 };
-    tail[total_tail_len - 8..total_tail_len].copy_from_slice(&bits.to_be_bytes());
-    let (tail_blocks, _) = tail[..total_tail_len].as_chunks::<64>();
-    for block in tail_blocks {
-        compress_block(&mut h, block);
+    if let Some(dst) = tail.get_mut(total_tail_len - 8..total_tail_len) {
+        dst.copy_from_slice(&bits.to_be_bytes());
+    }
+    if let Some(active) = tail.get(..total_tail_len) {
+        let (tail_blocks, _) = active.as_chunks::<64>();
+        for block in tail_blocks {
+            compress_block(&mut h, block);
+        }
     }
     let mut out = [0u8; 20];
-    for (i, x) in h.iter().enumerate() {
-        out[4 * i..4 * i + 4].copy_from_slice(&x.to_be_bytes());
+    for (dst, x) in out.as_chunks_mut::<4>().0.iter_mut().zip(h.iter()) {
+        *dst = x.to_be_bytes();
     }
     out
 }
 
 fn compress_block(h: &mut [u32; 5], block: &[u8; 64]) {
     let mut w = [0u32; 80];
-    for i in 0..16 {
-        w[i] = u32::from_be_bytes([
-            block[4 * i],
-            block[4 * i + 1],
-            block[4 * i + 2],
-            block[4 * i + 3],
-        ]);
+    for (dst, chunk) in w.iter_mut().take(16).zip(block.as_chunks::<4>().0) {
+        *dst = u32::from_be_bytes(*chunk);
     }
     for i in 16..80 {
-        w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        let v = (w.get(i - 3).copied().unwrap_or(0)
+            ^ w.get(i - 8).copied().unwrap_or(0)
+            ^ w.get(i - 14).copied().unwrap_or(0)
+            ^ w.get(i - 16).copied().unwrap_or(0))
+        .rotate_left(1);
+        if let Some(slot) = w.get_mut(i) {
+            *slot = v;
+        }
     }
     let [mut a, mut b, mut c, mut d, mut e] = *h;
     for (i, wi) in w.iter().enumerate() {

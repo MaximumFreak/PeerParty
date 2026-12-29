@@ -52,15 +52,18 @@ def _iter_member_rs_files(
     members: list[str],
     *,
     sort_members: bool = True,
+    include_tests: bool = False,
 ) -> Iterator[tuple[pathlib.Path, str]]:
-    """Yield `(path, repo_relative_posix)` for every `.rs` file under `<member>/src`."""
+    """Yield `(path, repo_relative_posix)` for every `.rs` file under `<member>/src` (and optionally `<member>/tests`)."""
     iterable = sorted(members) if sort_members else members
+    subdirs = ("src", "tests") if include_tests else ("src",)
     for member in iterable:
-        src = root / member / "src"
-        if not src.is_dir():
-            continue
-        for f in sorted(src.rglob("*.rs")):
-            yield f, f.relative_to(root).as_posix()
+        for subdir in subdirs:
+            sub = root / member / subdir
+            if not sub.is_dir():
+                continue
+            for f in sorted(sub.rglob("*.rs")):
+                yield f, f.relative_to(root).as_posix()
 
 
 def _iter_src_rs_files(
@@ -680,9 +683,9 @@ def check_test_env_mutations(
     *,
     allowlist: frozenset[str] = TEST_ENV_MUTATION_ALLOWLIST,
 ) -> list[str]:
-    """Flag `std::env::set_var` / `std::env::remove_var` inside unit tests unless allowlisted."""
+    """Flag `std::env::set_var` / `std::env::remove_var` inside unit or integration tests unless allowlisted."""
     hits: list[str] = []
-    for f, rel in _iter_member_rs_files(root, members):
+    for f, rel in _iter_member_rs_files(root, members, include_tests=True):
         if rel in allowlist:
             continue
         raw_text = read_cached_text(f)
@@ -703,7 +706,7 @@ def check_test_env_mutations(
                 continue
             if TEST_ENV_MUTATION_RE.search(_mask_rust_literals(code)):
                 hits.append(
-                    f"{rel}:{line_no}: std::env::set_var/remove_var in unit test "
+                    f"{rel}:{line_no}: std::env::set_var/remove_var in unit/integration test "
                     f"(avoid process-global env mutation in parallel tests): {line.strip()}"
                 )
     return hits

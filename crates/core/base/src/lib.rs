@@ -12,6 +12,7 @@
 //! - [`loopback_only`] and [`wide_str`]
 
 #![deny(clippy::undocumented_unsafe_blocks)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -58,8 +59,12 @@ pub fn mac16(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 16] {
     for p in parts {
         m.update(p);
     }
-    let bytes = m.finalize().into_bytes();
-    std::array::from_fn(|i| bytes[i])
+    let bytes: [u8; 32] = m.finalize().into_bytes().into();
+    let mut out = [0u8; 16];
+    if let Some(head) = bytes.first_chunk::<16>() {
+        out = *head;
+    }
+    out
 }
 
 /// Checks a `mac16` in constant time.

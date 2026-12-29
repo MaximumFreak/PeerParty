@@ -29,7 +29,7 @@ edge:
   shader compiler (`vk_shaders.py`), and `dll-search-check.ps1`.
 - `docs`: `README.md`, `design.md`, `architecture-map.md`, `ipc-and-logging.md`, `env-vars.md`,
   `glossary.md`, `design/`, `images/`, `examples/`, `adr/`, `schemas/`, `usage.md`, `usage/`,
-  `internet-dht.md`, `public-sessions.md`, `testing.md`.
+  `internet-dht.md`, `lan-wire-format.md`, `public-sessions.md`, `testing.md`.
 - `justfile`: task runner wrapping `tools/verify.py` and `tools/new_sdk.py` (`verify`, `verify-all`, `verify-agent`, `fix`,
   `verify-linux`, `verify-json`, `hygiene`, `map`, `check-cycles`, `new-sdk`, `shaders`,
   `install-hooks`, `unit`).

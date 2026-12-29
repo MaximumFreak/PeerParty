@@ -54,19 +54,19 @@ impl StackFmtBuf {
     }
 
     fn as_bytes(&self) -> &[u8] {
-        &self.buf[..self.len]
+        self.buf.get(..self.len).unwrap_or(&self.buf)
     }
 }
 
 impl std::fmt::Write for StackFmtBuf {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
         let bytes = s.as_bytes();
-        let avail = self.buf.len().saturating_sub(self.len);
-        if bytes.len() > avail {
-            return Err(std::fmt::Error);
-        }
-        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
+        let end = self.len.checked_add(bytes.len()).ok_or(std::fmt::Error)?;
+        self.buf
+            .get_mut(self.len..end)
+            .ok_or(std::fmt::Error)?
+            .copy_from_slice(bytes);
+        self.len = end;
         Ok(())
     }
 }
@@ -76,8 +76,8 @@ fn fmt_addr(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result 
         return write!(f, "{a}");
     }
     let buf = StackFmtBuf::fmt_addr(a);
-    let m = crate::mac16(key(), &[buf.as_bytes()]);
-    write!(f, "peer-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
+    let [m0, m1, m2, ..] = crate::mac16(key(), &[buf.as_bytes()]);
+    write!(f, "peer-{m0:02x}{m1:02x}{m2:02x}")
 }
 
 fn fmt_ip(ip: IpAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -85,8 +85,8 @@ fn fmt_ip(ip: IpAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         return write!(f, "{ip}");
     }
     let buf = StackFmtBuf::fmt_ip(ip);
-    let m = crate::mac16(key(), &[buf.as_bytes()]);
-    write!(f, "peer-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
+    let [m0, m1, m2, ..] = crate::mac16(key(), &[buf.as_bytes()]);
+    write!(f, "peer-{m0:02x}{m1:02x}{m2:02x}")
 }
 
 fn fmt_own(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -272,17 +272,18 @@ pub fn lan(a: SocketAddr) -> String {
 pub fn is_local(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
+            let [o0, o1, ..] = v.octets();
             v.is_loopback() || v.is_private() || v.is_link_local() || v.is_unspecified()
                 // 100.64/10 (carrier-grade NAT, and VPNs like Tailscale) and 198.18/15
                 // (PeerParty's stand-in addresses for internet peers).
-                || (v.octets()[0] == 100 && v.octets()[1] & 0xC0 == 64)
-                || (v.octets()[0] == 198 && v.octets()[1] & 0xFE == 18)
+                || (o0 == 100 && o1 & 0xC0 == 64)
+                || (o0 == 198 && o1 & 0xFE == 18)
         }
         IpAddr::V6(v) => {
             if let Some(v4) = v.to_ipv4_mapped() {
                 return is_local(IpAddr::V4(v4));
             }
-            let s = v.segments()[0];
+            let [s, ..] = v.segments();
             v.is_loopback() || v.is_unspecified() || s & 0xfe00 == 0xfc00 || s & 0xffc0 == 0xfe80
         }
     }
@@ -297,20 +298,25 @@ pub fn has_address(s: &str) -> bool {
     // Dotted quads anywhere, with any separators around them.
     let b = s.as_bytes();
     let mut i = 0;
-    while i < b.len() {
-        if b[i].is_ascii_digit() && (i == 0 || !b[i - 1].is_ascii_digit()) {
+    while let Some(&cur) = b.get(i) {
+        let prev_is_digit = i
+            .checked_sub(1)
+            .and_then(|p| b.get(p))
+            .is_some_and(u8::is_ascii_digit);
+        if cur.is_ascii_digit() && !prev_is_digit {
             let mut j = i;
             let mut groups = 0;
             loop {
                 let start = j;
-                while j < b.len() && b[j].is_ascii_digit() && j - start < 3 {
+                while b.get(j).is_some_and(u8::is_ascii_digit) && j - start < 3 {
                     j += 1;
                 }
                 if j == start {
                     break;
                 }
                 groups += 1;
-                if groups == 4 || j >= b.len() || !matches!(b[j], b'.' | b',' | b'_' | b'-' | b' ')
+                if groups == 4
+                    || !matches!(b.get(j).copied(), Some(b'.' | b',' | b'_' | b'-' | b' '))
                 {
                     break;
                 }
@@ -340,7 +346,7 @@ pub fn has_address(s: &str) -> bool {
 fn trim_v6_tail(s: &str) -> &str {
     let s = s.trim_end_matches('.');
     if s.ends_with(':') && !s.ends_with("::") {
-        &s[..s.len() - 1]
+        s.strip_suffix(':').unwrap_or(s)
     } else {
         s
     }
@@ -359,13 +365,13 @@ fn quad(b: &[u8], i: usize) -> Option<(Ipv4Addr, usize)> {
             j += 1;
         }
         let start = j;
-        while j < b.len() && b[j].is_ascii_digit() && j - start < 3 {
+        while b.get(j).is_some_and(u8::is_ascii_digit) && j - start < 3 {
             j += 1;
         }
         if j == start {
             return None;
         }
-        *slot = std::str::from_utf8(&b[start..j]).ok()?.parse().ok()?;
+        *slot = std::str::from_utf8(b.get(start..j)?).ok()?.parse().ok()?;
     }
     // "1.2.3.4.5" or "1.2.3.45678" is something else (a version, a number).
     if b.get(j).is_some_and(u8::is_ascii_digit)
@@ -379,12 +385,8 @@ fn quad(b: &[u8], i: usize) -> Option<(Ipv4Addr, usize)> {
 /// Stand-ins, virtual LAN addresses, this PC, masks, multicast and broadcast say nothing
 /// about where anyone is.
 fn says_nothing(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    (o[0] == 198 && o[1] & 0xFE == 18)
-        || is_vlan_ip(ip)
-        || ip.is_loopback()
-        || o[0] == 0
-        || o[0] >= 224
+    let [o0, o1, ..] = ip.octets();
+    (o0 == 198 && o1 & 0xFE == 18) || is_vlan_ip(ip) || ip.is_loopback() || o0 == 0 || o0 >= 224
 }
 
 /// The first digit (zero) of each run of ten decimal digits Unicode has besides ASCII's
@@ -427,11 +429,11 @@ fn narrow(s: &str) -> String {
 /// LAN ranges that don't read as a version stuck to a word, as "v10.0.0.1" does:
 /// 192.168/16, 172.16/12, link-local and carrier-grade NAT.
 fn plainly_lan(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    (o[0] == 192 && o[1] == 168)
-        || (o[0] == 172 && o[1] & 0xF0 == 16)
+    let [o0, o1, ..] = ip.octets();
+    (o0 == 192 && o1 == 168)
+        || (o0 == 172 && o1 & 0xF0 == 16)
         || ip.is_link_local()
-        || (o[0] == 100 && o[1] & 0xC0 == 64)
+        || (o0 == 100 && o1 & 0xC0 == 64)
 }
 
 /// Whether `ip` in game data is an address to hide. `port`: it had one (":7777");
@@ -444,7 +446,10 @@ fn hides(ip: Ipv4Addr, port: bool, apart: bool) -> bool {
 }
 
 fn ends_with_ascii_ci(word: &[u8], suffix: &[u8]) -> bool {
-    word.len() >= suffix.len() && word[word.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    word.len()
+        .checked_sub(suffix.len())
+        .and_then(|start| word.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
 }
 
 /// Whether an attribute's name says its value is a version: one of its words is "ver",
@@ -473,7 +478,7 @@ fn any_word(key: &str, mut f: impl FnMut(&[u8]) -> bool) -> bool {
         let alnum = b.is_ascii_alphanumeric();
         if (!alnum || (b.is_ascii_uppercase() && was_lower))
             && let Some(s) = start.take()
-            && f(&bytes[s..i])
+            && bytes.get(s..i).is_some_and(&mut f)
         {
             return true;
         }
@@ -483,7 +488,7 @@ fn any_word(key: &str, mut f: impl FnMut(&[u8]) -> bool) -> bool {
         was_lower = b.is_ascii_lowercase();
     }
     if let Some(s) = start {
-        return f(&bytes[s..]);
+        return bytes.get(s..).is_some_and(f);
     }
     false
 }
@@ -547,7 +552,8 @@ pub fn scrub_int(key: &str, v: i64, with: Ipv4Addr) -> Option<i64> {
     // A stand-in, virtual LAN address or this PC in either order is that (the other order
     // reads as some public address, which it isn't).
     let ours = |ip: Ipv4Addr| {
-        ip.is_loopback() || (ip.octets()[0] == 198 && ip.octets()[1] & 0xFE == 18) || is_vlan_ip(ip)
+        let [o0, o1, ..] = ip.octets();
+        ip.is_loopback() || (o0 == 198 && o1 & 0xFE == 18) || is_vlan_ip(ip)
     };
     if ours(be) || ours(le) {
         return None;
@@ -598,51 +604,51 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
     // What sets an item apart inside a value: quotes, and the punctuation of lists,
     // "key=value" pairs and JSON.
     let opens = |i: usize| {
-        i == 0
-            || matches!(
-                b[i - 1],
+        i.checked_sub(1).and_then(|p| b.get(p)).is_none_or(|&c| {
+            matches!(
+                c,
                 b'"' | b'\'' | b'=' | b':' | b'[' | b'{' | b'(' | b',' | b';' | b'|'
             )
+        })
     };
     let closes = |end: usize| {
-        end == b.len()
-            || matches!(
-                b[end],
-                b'"' | b'\'' | b']' | b'}' | b')' | b',' | b';' | b'|'
-            )
+        b.get(end)
+            .is_none_or(|&c| matches!(c, b'"' | b'\'' | b']' | b'}' | b')' | b',' | b';' | b'|'))
     };
-    while i < b.len() {
-        let starts = |i: usize| i == 0 || !(b[i - 1].is_ascii_hexdigit() || b[i - 1] == b'.');
+    while let Some(&cur) = b.get(i) {
+        let prev = i.checked_sub(1).and_then(|p| b.get(p)).copied();
+        let starts = prev.is_none_or(|c| !(c.is_ascii_hexdigit() || c == b'.'));
         // IPv4: after anything but a digit or a dot ("ip:1.2.3.4:7777", `"1.2.3.4"`). A
         // v4-mapped v6 ("::ffff:1.2.3.4") is taken whole by the v6 pass below, which
         // comes to it first.
-        if b[i].is_ascii_digit()
-            && (i == 0 || !(b[i - 1].is_ascii_digit() || b[i - 1] == b'.'))
+        if cur.is_ascii_digit()
+            && prev.is_none_or(|c| !(c.is_ascii_digit() || c == b'.'))
             && let Some((ip, end)) = quad(b, i)
         {
             let digits = |from: usize| {
-                b[from.min(b.len())..]
-                    .iter()
+                b.get(from.min(b.len())..)
+                    .into_iter()
+                    .flatten()
                     .take_while(|c| c.is_ascii_digit())
                     .count()
             };
             // ":7777", and "1.2.3.4 7777" when that is the whole value.
             let port = (b.get(end) == Some(&b':') && digits(end + 1) > 0)
                 || (b.get(end) == Some(&b' ')
-                    && s[..i].trim().is_empty()
+                    && s.get(..i).is_some_and(|p| p.trim().is_empty())
                     && (2..=5).contains(&digits(end + 1))
                     && end + 1 + digits(end + 1) == s.trim_end().len());
             // Stuck to a word ("v1.0.7.2", "build10.0.0.1"): an address only with a port,
             // or in a LAN range no version looks like ("x192.168.1.20").
-            let glued = i > 0 && b[i - 1].is_ascii_alphabetic();
-            let apart = &s[i..end] == whole || (opens(i) && closes(end));
+            let glued = prev.is_some_and(|c| c.is_ascii_alphabetic());
+            let apart = s.get(i..end) == Some(whole) || (opens(i) && closes(end));
             let hide = if glued {
                 (port || plainly_lan(ip)) && !says_nothing(ip)
             } else {
                 hides(ip, port, apart && !versiony)
             };
-            if hide {
-                out.push_str(&s[last..i]);
+            if hide && let Some(prefix) = s.get(last..i) {
+                out.push_str(prefix);
                 out.push_str(&repl);
                 last = end;
             }
@@ -650,18 +656,22 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
             continue;
         }
         // IPv6: a run of hex digits, colons and dots (and a %zone) that parses as one.
-        if (b[i].is_ascii_hexdigit() || b[i] == b':') && starts(i) {
+        if (cur.is_ascii_hexdigit() || cur == b':') && starts {
             let mut end = i;
-            while end < b.len() && (b[end].is_ascii_hexdigit() || matches!(b[end], b':' | b'.')) {
+            while b
+                .get(end)
+                .is_some_and(|&c| c.is_ascii_hexdigit() || matches!(c, b':' | b'.'))
+            {
                 end += 1;
             }
-            let word = trim_v6_tail(&s[i..end]);
+            let word = trim_v6_tail(s.get(i..end).unwrap_or_default());
             let v6_end = i + word.len();
             let mut stop = v6_end;
             if v6_end == end && b.get(end) == Some(&b'%') {
                 stop = end + 1;
-                while stop < b.len()
-                    && (b[stop].is_ascii_alphanumeric() || matches!(b[stop], b'-' | b'_'))
+                while b
+                    .get(stop)
+                    .is_some_and(|&c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
                 {
                     stop += 1;
                 }
@@ -675,13 +685,15 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
                     && !v6.to_ipv4_mapped().is_some_and(says_nothing)
                 {
                     // "[v6]:port" becomes "v4:port".
-                    let (from, to) = if i > 0 && b[i - 1] == b'[' && b.get(stop) == Some(&b']') {
+                    let (from, to) = if prev == Some(b'[') && b.get(stop) == Some(&b']') {
                         (i - 1, stop + 1)
                     } else {
                         (i, stop)
                     };
-                    if from >= last {
-                        out.push_str(&s[last..from]);
+                    if from >= last
+                        && let Some(prefix) = s.get(last..from)
+                    {
+                        out.push_str(prefix);
                         out.push_str(&repl);
                         last = to;
                     }
@@ -697,7 +709,9 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
     if last == 0 {
         return None;
     }
-    out.push_str(&s[last..]);
+    if let Some(tail) = s.get(last..) {
+        out.push_str(tail);
+    }
     Some(out)
 }
 
@@ -705,16 +719,16 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
 /// games that ask where a player is: stable for the peer, in 198.18.0.0/15 (reserved
 /// for benchmarking, never routed on the internet), never its real address.
 pub fn stand_in(id: &[u8; 16]) -> std::net::Ipv4Addr {
-    let h = crate::mac16(&[0x5a; 32], &[b"peerparty stand-in address", id]);
-    std::net::Ipv4Addr::new(198, 18 + (h[0] & 1), h[1], 1 + h[2] % 254)
+    let [h0, h1, h2, ..] = crate::mac16(&[0x5a; 32], &[b"peerparty stand-in address", id]);
+    std::net::Ipv4Addr::new(198, 18 + (h0 & 1), h1, 1 + h2 % 254)
 }
 
 /// Whether `ip` is in PeerParty's virtual LAN range (`10.240.0.0/12`, mask `255.240.0.0`).
 /// RFC1918 private so games treat it as a real LAN subnet, yet kept well clear of typical
 /// home and office `10.0.x.y` subnets.
 pub fn is_vlan_ip(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    o[0] == 10 && (o[1] & 0xF0) == 240
+    let [o0, o1, ..] = ip.octets();
+    o0 == 10 && (o1 & 0xF0) == 240
 }
 
 /// A stable virtual LAN IPv4 address for a peer, in `10.241.0.1`..`10.255.255.254`
@@ -722,16 +736,16 @@ pub fn is_vlan_ip(ip: Ipv4Addr) -> bool {
 /// the peer's id so every copy on the LAN or internet agrees on it without revealing any
 /// real address.
 pub fn vlan_ip(id: &[u8; 16]) -> Ipv4Addr {
-    let h = crate::mac16(&[0x5a; 32], &[b"peerparty virtual lan address", id]);
-    Ipv4Addr::new(10, 241 + (h[0] % 15), h[1], 1 + (h[2] % 254))
+    let [h0, h1, h2, ..] = crate::mac16(&[0x5a; 32], &[b"peerparty virtual lan address", id]);
+    Ipv4Addr::new(10, 241 + (h0 % 15), h1, 1 + (h2 % 254))
 }
 
 /// A deterministic locally-administered unicast MAC address (`02:50:50:xx:yy:zz`) for a
 /// peer's virtual LAN adapter, so engines that derive machine ids from adapter MACs see
 /// each copy as a distinct machine.
 pub fn vlan_mac(id: &[u8; 16]) -> [u8; 6] {
-    let h = crate::mac16(&[0x5a; 32], &[b"peerparty virtual lan mac", id]);
-    [0x02, 0x50, 0x50, h[0], h[1], h[2]]
+    let [h0, h1, h2, ..] = crate::mac16(&[0x5a; 32], &[b"peerparty virtual lan mac", id]);
+    [0x02, 0x50, 0x50, h0, h1, h2]
 }
 
 /// Strips personal details from a log line before it reaches disk: usernames in file

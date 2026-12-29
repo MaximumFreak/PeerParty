@@ -3,9 +3,9 @@
 pub(crate) const HEX: &[u8; 16] = b"0123456789abcdef";
 
 pub(crate) fn encode_hex_buf(bytes: &[u8], out: &mut [u8]) {
-    for (dst, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
-        dst[0] = HEX[(b >> 4) as usize];
-        dst[1] = HEX[(b & 0x0f) as usize];
+    for ([hi, lo], &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
+        *hi = HEX.get(usize::from(b >> 4)).copied().unwrap_or(b'0');
+        *lo = HEX.get(usize::from(b & 0x0f)).copied().unwrap_or(b'0');
     }
 }
 
@@ -31,13 +31,14 @@ const fn hex_nibble(b: u8) -> Option<u8> {
 /// ignored), else `None`.
 pub fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
     let bytes = s.trim().as_bytes();
-    if bytes.len() != N * 2 {
+    let (pairs, rem) = bytes.as_chunks::<2>();
+    if !rem.is_empty() || pairs.len() != N {
         return None;
     }
     let mut out = [0u8; N];
-    for (i, x) in out.iter_mut().enumerate() {
-        let hi = hex_nibble(bytes[i * 2])?;
-        let lo = hex_nibble(bytes[i * 2 + 1])?;
+    for (x, &[hi_b, lo_b]) in out.iter_mut().zip(pairs) {
+        let hi = hex_nibble(hi_b)?;
+        let lo = hex_nibble(lo_b)?;
         *x = (hi << 4) | lo;
     }
     Some(out)
