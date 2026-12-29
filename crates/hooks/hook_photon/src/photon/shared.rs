@@ -376,7 +376,8 @@ impl Message {
         }
     }
     fn internal(kind: i32, body: &[i32], tick: i32, target: Option<i32>) -> Message {
-        let mut data = kind.to_le_bytes().to_vec();
+        let mut data = Vec::with_capacity(4 + body.len() * 4);
+        data.extend_from_slice(&kind.to_le_bytes());
         for v in body {
             data.extend_from_slice(&v.to_le_bytes());
         }

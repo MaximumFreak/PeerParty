@@ -27,6 +27,7 @@
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CString, c_char};
+use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -300,16 +301,16 @@ fn save_to(dir: Option<&std::path::Path>, st: &Stats) -> bool {
     let mut out = String::new();
     let clean = |n: &str| n.replace(['\t', '\n', '\r'], " ");
     for (k, v) in &st.ints {
-        out += &format!("i\t{}\t{v}\n", clean(k));
+        let _ = writeln!(out, "i\t{}\t{v}", clean(k));
     }
     for (k, v) in &st.floats {
-        out += &format!("f\t{}\t{v}\n", clean(k));
+        let _ = writeln!(out, "f\t{}\t{v}", clean(k));
     }
     for (k, (c, l)) in &st.rates {
-        out += &format!("r\t{}\t{c}\t{l}\n", clean(k));
+        let _ = writeln!(out, "r\t{}\t{c}\t{l}", clean(k));
     }
     for (k, v) in &st.achievements {
-        out += &format!("a\t{}\t{v}\n", clean(k));
+        let _ = writeln!(out, "a\t{}\t{v}", clean(k));
     }
     write_file(dir.map(|r| r.join("stats.tsv")), out.as_bytes())
 }
