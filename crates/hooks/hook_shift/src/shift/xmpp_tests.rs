@@ -221,3 +221,29 @@ fn is_hangouts_jid_and_push_roster_item_preserve_parity() {
         "<item jid='shift_1@chat.local' name='A&amp;B&apos;s &lt;Nick&gt;' subscription='both'/>"
     );
 }
+
+#[test]
+fn xmpp_chan_request_accepts_known_peer_on_xmpp_socket_only() {
+    let peer = PeerId([7; 16]);
+    let xmpp_req = peerparty_core::Event::ChanRequest {
+        peer,
+        socket: XMPP_SOCKET.into(),
+    };
+    assert!(is_xmpp_chan_request(&xmpp_req));
+    assert_eq!(
+        chan_request_to_accept(&xmpp_req, |_| true),
+        Some((peer, XMPP_SOCKET))
+    );
+    assert_eq!(chan_request_to_accept(&xmpp_req, |_| false), None);
+
+    let other_req = peerparty_core::Event::ChanRequest {
+        peer,
+        socket: "other:socket".into(),
+    };
+    assert!(!is_xmpp_chan_request(&other_req));
+    assert_eq!(chan_request_to_accept(&other_req, |_| true), None);
+
+    let left = peerparty_core::Event::PeerLeft(peer);
+    assert!(!is_xmpp_chan_request(&left));
+    assert_eq!(chan_request_to_accept(&left, |_| true), None);
+}
