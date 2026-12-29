@@ -481,11 +481,7 @@ impl App {
                 }
                 let focus = &mut self.nav.focus_first;
                 widgets::setting(ui, sdk_name(sdk, label), "", |ui| {
-                    let cur = p
-                        .modes
-                        .get(sdk)
-                        .cloned()
-                        .unwrap_or_else(|| default.to_string());
+                    let cur = p.modes.get(sdk).map_or(default, String::as_str);
                     let labels: Vec<String> =
                         mode_labels(sdk).iter().map(|s| s.to_string()).collect();
                     let mut i = mode_values().iter().position(|m| *m == cur).unwrap_or(0);
