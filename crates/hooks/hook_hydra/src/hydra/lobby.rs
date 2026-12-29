@@ -2,7 +2,6 @@
 //! `/ssc/invoke/*` dispatch, match launch notifications, and PeerParty LAN
 //! lobby replication (`hydra.party`, `hydra.match`, `hydra:invite`).
 
-use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -10,195 +9,28 @@ use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Lobby, PeerId, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::baas::bounded_fifo_insert;
-use crate::util::encoding::{random_text, uuid};
+use crate::util::baas::{attr_str, pub_attr};
+use crate::util::encoding::random_text;
 use crate::util::json::Json;
 
-use super::auth::now_u64;
 use super::config::{account_id_of, local_identity, peer_from_account_id};
 use super::{INVITE_SOCK, MATCH_NS, PARTY_NS, rollback, ws};
 
-const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const MAX_LOBBIES: usize = 32;
-const MAX_LOBBY_MEMBERS: usize = 4;
-const MAX_BOTS: usize = 4;
-const SEARCH_TIMEOUT: Duration = Duration::from_millis(250);
+mod mutations;
+mod types;
 
-#[derive(Clone, Debug)]
-struct LobbyMember {
-    account_id: String,
-    team_index: i32,
-    ready: bool,
-    loadout_locked: bool,
-    handicap: i32,
-    character_slug: String,
-    skin_slug: String,
-    is_bot: bool,
-}
-
-impl LobbyMember {
-    fn new(account_id: String, team_index: i32) -> Self {
-        Self {
-            account_id,
-            team_index,
-            ready: false,
-            loadout_locked: false,
-            handicap: 0,
-            character_slug: String::new(),
-            skin_slug: String::new(),
-            is_bot: false,
-        }
-    }
-
-    fn to_json(&self) -> Json {
-        Json::obj(vec![
-            ("AccountId", Json::str(&self.account_id)),
-            ("TeamIndex", Json::int(i64::from(self.team_index))),
-            ("Ready", Json::Bool(self.ready)),
-            ("LoadoutLocked", Json::Bool(self.loadout_locked)),
-            ("Handicap", Json::int(i64::from(self.handicap))),
-            ("CharacterSlug", Json::str(&self.character_slug)),
-            ("SkinSlug", Json::str(&self.skin_slug)),
-            ("IsBot", Json::Bool(self.is_bot)),
-        ])
-    }
-}
-
-#[derive(Clone, Debug)]
-struct HydraLobby {
-    lobby_id: String,
-    code: String,
-    leader_id: String,
-    is_custom: bool,
-    team_style: String,
-    game_mode: String,
-    ringouts: i32,
-    match_time_secs: i32,
-    enabled_maps: Vec<String>,
-    world_buffs: Vec<String>,
-    members: Vec<LobbyMember>,
-    lan_lobby_id: Option<String>,
-    match_id: Option<String>,
-    match_key: Option<String>,
-    server_host: Option<String>,
-    server_port: Option<u16>,
-}
-
-impl HydraLobby {
-    fn new_local(leader_id: String, is_custom: bool) -> Self {
-        let lobby_id = uuid().replace('-', "");
-        let code = random_text(6, CODE_ALPHABET);
-        Self {
-            lobby_id,
-            code,
-            leader_id: leader_id.clone(),
-            is_custom,
-            team_style: "1v1".to_string(),
-            game_mode: "1v1".to_string(),
-            ringouts: 3,
-            match_time_secs: 420,
-            enabled_maps: Vec::new(),
-            world_buffs: Vec::new(),
-            members: vec![LobbyMember::new(leader_id, 0)],
-            lan_lobby_id: None,
-            match_id: None,
-            match_key: None,
-            server_host: None,
-            server_port: None,
-        }
-    }
-
-    fn to_document(&self) -> Json {
-        let members_arr: Vec<Json> = self.members.iter().map(LobbyMember::to_json).collect();
-        let teams: Vec<Json> = (0..2)
-            .map(|t| {
-                let ids: Vec<Json> = self
-                    .members
-                    .iter()
-                    .filter(|m| m.team_index == t)
-                    .map(|m| Json::str(&m.account_id))
-                    .collect();
-                Json::obj(vec![
-                    ("TeamIndex", Json::int(i64::from(t))),
-                    ("Players", Json::Arr(ids)),
-                ])
-            })
-            .collect();
-        let maps: Vec<Json> = self.enabled_maps.iter().map(Json::str).collect();
-        let buffs: Vec<Json> = self.world_buffs.iter().map(Json::str).collect();
-        Json::obj(vec![
-            ("MatchID", Json::str(&self.lobby_id)),
-            ("LobbyId", Json::str(&self.lobby_id)),
-            ("Code", Json::str(&self.code)),
-            ("LeaderID", Json::str(&self.leader_id)),
-            ("IsCustomGame", Json::Bool(self.is_custom)),
-            ("TeamStyle", Json::str(&self.team_style)),
-            ("GameMode", Json::str(&self.game_mode)),
-            ("Ringouts", Json::int(i64::from(self.ringouts))),
-            ("MatchTime", Json::int(i64::from(self.match_time_secs))),
-            ("EnabledMaps", Json::Arr(maps)),
-            ("WorldBuffs", Json::Arr(buffs)),
-            ("Players", Json::Arr(members_arr)),
-            ("Teams", Json::Arr(teams)),
-            ("UpdatedAt", Json::U64(now_u64())),
-        ])
-    }
-}
-
-#[derive(Default)]
-struct LobbyState {
-    lobbies: HashMap<String, HydraLobby>,
-    active_lobby_id: Option<String>,
-    active_ticket_id: Option<String>,
-    notified_matches: HashMap<String, bool>,
-    notified_order: VecDeque<String>,
-    invite_last: HashMap<PeerId, Instant>,
-}
+use mutations::apply_lobby_mutation;
+pub use mutations::handle_matches;
+use types::{
+    CODE_ALPHABET, HydraLobby, LobbyMember, LobbyState, SEARCH_TIMEOUT, insert_lobby_bounded,
+    mark_match_notified, ssc_ok,
+};
+#[cfg(test)]
+use types::{MAX_BOTS, MAX_LOBBIES, MAX_LOBBY_MEMBERS};
 
 fn state() -> &'static Mutex<LobbyState> {
     static STATE: OnceLock<Mutex<LobbyState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("hydra.lobby", LobbyState::default()))
-}
-
-fn insert_lobby_bounded(st: &mut LobbyState, rec: HydraLobby) {
-    if st.lobbies.len() >= MAX_LOBBIES
-        && !st.lobbies.contains_key(&rec.lobby_id)
-        && let Some(evict) = st
-            .lobbies
-            .keys()
-            .find(|k| st.active_lobby_id.as_deref() != Some(k.as_str()))
-            .cloned()
-    {
-        st.lobbies.remove(&evict);
-    }
-    st.active_lobby_id = Some(rec.lobby_id.clone());
-    st.lobbies.insert(rec.lobby_id.clone(), rec);
-}
-
-fn mark_match_notified(st: &mut LobbyState, match_id: &str) -> bool {
-    if st.notified_matches.contains_key(match_id) {
-        return false;
-    }
-    bounded_fifo_insert(
-        &mut st.notified_matches,
-        &mut st.notified_order,
-        match_id.to_string(),
-        true,
-        MAX_LOBBIES,
-        false,
-    );
-    true
-}
-
-fn ssc_ok(body: Json) -> (u16, Json) {
-    (
-        200,
-        Json::obj(vec![
-            ("body", body),
-            ("metadata", Json::Null),
-            ("return_code", Json::U64(0)),
-        ]),
-    )
 }
 
 fn resolve_host_ip(host_peer: Option<PeerId>) -> String {
@@ -219,8 +51,6 @@ fn resolve_host_ip(host_peer: Option<PeerId>) -> String {
     }
     "127.0.0.1".to_string()
 }
-
-use crate::util::baas::{attr_str, pub_attr};
 
 fn publish_lan_lobby(rec: &HydraLobby, ns: &str) -> Option<String> {
     let lan = crate::net::lan_if_started()?;
@@ -709,266 +539,6 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
         "submit_end_of_match_stats" => ssc_ok(Json::obj(vec![("accepted", Json::Bool(true))])),
         _ => ssc_ok(Json::obj(vec![])),
     }
-}
-
-fn apply_lobby_mutation(
-    l: &mut HydraLobby,
-    verb: &str,
-    my_id: &str,
-    body: &Json,
-) -> Result<(), &'static str> {
-    match verb {
-        "lock_lobby_loadout" => {
-            if let Some(m) = l.members.iter_mut().find(|m| m.account_id == my_id) {
-                m.loadout_locked = true;
-                if let Some(c) = body
-                    .get_str("CharacterSlug")
-                    .or_else(|| body.get_str("character"))
-                {
-                    m.character_slug = c.to_string();
-                }
-                if let Some(s) = body.get_str("SkinSlug").or_else(|| body.get_str("skin")) {
-                    m.skin_slug = s.to_string();
-                }
-            }
-        }
-        "set_ready_for_lobby" => {
-            let ready = body
-                .get_bool("Ready")
-                .or_else(|| body.get_bool("ready"))
-                .unwrap_or(true);
-            if let Some(m) = l.members.iter_mut().find(|m| m.account_id == my_id) {
-                m.ready = ready;
-            }
-        }
-        "update_team_style_for_custom_game" => {
-            if let Some(style) = body
-                .get_str("TeamStyle")
-                .or_else(|| body.get_str("team_style"))
-            {
-                l.team_style = style.to_string();
-            }
-        }
-        "update_int_setting_for_custom_game" => {
-            let key = body
-                .get_str("Key")
-                .or_else(|| body.get_str("key"))
-                .unwrap_or("");
-            let val = body
-                .get_i32("Value")
-                .or_else(|| body.get_i32("value"))
-                .unwrap_or(0);
-            if key.eq_ignore_ascii_case("ringouts") {
-                l.ringouts = val.clamp(1, 99);
-            } else if key.eq_ignore_ascii_case("match_time") || key.eq_ignore_ascii_case("time") {
-                l.match_time_secs = val.clamp(60, 3600);
-            }
-        }
-        "set_game_mode_for_custom_game" => {
-            if let Some(mode) = body
-                .get_str("GameMode")
-                .or_else(|| body.get_str("game_mode"))
-            {
-                l.game_mode = mode.to_string();
-            }
-        }
-        "set_enabled_maps_for_custom_game" => {
-            l.enabled_maps = body
-                .get("Maps")
-                .as_arr()
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .take(64)
-                .collect();
-        }
-        "set_player_handicap_for_custom_game" => {
-            let target = body.get_str("AccountId").unwrap_or(my_id);
-            let h = body.get_i32("Handicap").unwrap_or(0).clamp(0, 999);
-            if let Some(m) = l.members.iter_mut().find(|m| m.account_id == target) {
-                m.handicap = h;
-            }
-        }
-        "switch_custom_game_lobby_team" => {
-            let target = body.get_str("AccountId").unwrap_or(my_id);
-            let team = body.get_i32("TeamIndex").unwrap_or(0).clamp(0, 3);
-            if let Some(m) = l.members.iter_mut().find(|m| m.account_id == target) {
-                m.team_index = team;
-            }
-        }
-        "add_custom_game_bot" => {
-            let bot_count = l.members.iter().filter(|m| m.is_bot).count();
-            if bot_count < MAX_BOTS && l.members.len() < MAX_LOBBY_MEMBERS {
-                let team = body.get_i32("TeamIndex").unwrap_or(1).clamp(0, 3);
-                l.members.push(LobbyMember {
-                    account_id: format!("bot-{}", bot_count + 1),
-                    team_index: team,
-                    ready: true,
-                    loadout_locked: true,
-                    handicap: 0,
-                    character_slug: body
-                        .get_str("CharacterSlug")
-                        .unwrap_or("default")
-                        .to_string(),
-                    skin_slug: String::new(),
-                    is_bot: true,
-                });
-            }
-        }
-        "update_custom_game_bot_fighter" => {
-            let target = body
-                .get_str("BotId")
-                .or_else(|| body.get_str("AccountId"))
-                .unwrap_or("");
-            if let Some(m) = l
-                .members
-                .iter_mut()
-                .find(|m| m.is_bot && m.account_id == target)
-            {
-                if let Some(c) = body.get_str("CharacterSlug") {
-                    m.character_slug = c.to_string();
-                }
-                if let Some(s) = body.get_str("SkinSlug") {
-                    m.skin_slug = s.to_string();
-                }
-            }
-        }
-        "reset_custom_lobby_to_defaults" => {
-            l.team_style = "1v1".to_string();
-            l.game_mode = "1v1".to_string();
-            l.ringouts = 3;
-            l.match_time_secs = 420;
-            l.enabled_maps.clear();
-            l.world_buffs.clear();
-            l.members.retain(|m| !m.is_bot);
-        }
-        "promote_to_lobby_leader" => {
-            if l.leader_id != my_id {
-                return Err("only lobby leader may promote");
-            }
-            if let Some(target) = body.get_str("AccountId")
-                && l.members.iter().any(|m| m.account_id == target)
-            {
-                l.leader_id = target.to_string();
-            }
-        }
-        "kick_from_lobby" => {
-            if l.leader_id != my_id {
-                return Err("only lobby leader may kick");
-            }
-            if let Some(target) = body.get_str("AccountId")
-                && target != l.leader_id
-            {
-                l.members.retain(|m| m.account_id != target);
-            }
-        }
-        "set_world_buffs_for_custom_game" => {
-            l.world_buffs = body
-                .get("Buffs")
-                .as_arr()
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .take(32)
-                .collect();
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-/// Handles `/matches/*` REST endpoints (matchmaking requests, cancel, lobby code lookup).
-pub fn handle_matches(method: &str, path: &str, _body: &Json) -> (u16, Json) {
-    let clean = path.split('?').next().unwrap_or(path);
-    let (_, my_id, _, _) = local_identity();
-
-    if clean.starts_with("/matches/matchmaking/request/") && clean.ends_with("/cancel") {
-        lock_ordered(state(), LockLevel::SdkState, "hydra.lobby").active_ticket_id = None;
-        return (200, Json::obj(vec![("state", Json::str("cancelled"))]));
-    }
-
-    if let Some(rest) = clean.strip_prefix("/matches/matchmaking/")
-        && let Some(criteria) = rest.strip_suffix("/request")
-    {
-        let ticket_id = uuid().replace('-', "");
-        {
-            lock_ordered(state(), LockLevel::SdkState, "hydra.lobby").active_ticket_id =
-                Some(ticket_id.clone());
-        }
-        // Join an existing LAN match for the same criteria if one is advertised, else host.
-        if let Some(lan) = crate::net::lan() {
-            let found = ws::search_lobbies(lan, Query::new(MATCH_NS), SEARCH_TIMEOUT);
-            for l in found {
-                if l.owner != lan.me()
-                    && attr_str(&l, "hydra_mode") == Some(criteria)
-                    && let Some(mid) = attr_str(&l, "hydra_match_id")
-                    && let Some(mkey) = attr_str(&l, "hydra_match_key")
-                    && let Some(port) =
-                        attr_str(&l, "hydra_server_port").and_then(|s| s.parse().ok())
-                {
-                    let host = attr_str(&l, "hydra_server_host")
-                        .map(str::to_string)
-                        .unwrap_or_else(|| resolve_host_ip(Some(l.owner)));
-                    let owner = attr_str(&l, "hydra_leader")
-                        .map(str::to_string)
-                        .unwrap_or_else(|| account_id_of(l.owner));
-                    let _ = lan.join(&l);
-                    {
-                        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-                        mark_match_notified(&mut st, mid);
-                    }
-                    broadcast_match_launch(mid, mkey, &host, port, criteria, &owner);
-                    return (
-                        200,
-                        Json::obj(vec![
-                            ("id", Json::str(&ticket_id)),
-                            ("state", Json::str("matched")),
-                            ("match_id", Json::str(mid)),
-                        ]),
-                    );
-                }
-            }
-        }
-        let mut rec = HydraLobby::new_local(my_id, true);
-        rec.game_mode = criteria.to_string();
-        launch_lobby_match(&mut rec, criteria);
-        let mid = rec.match_id.clone().unwrap_or_else(|| rec.lobby_id.clone());
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-        insert_lobby_bounded(&mut st, rec);
-        return (
-            200,
-            Json::obj(vec![
-                ("id", Json::str(&ticket_id)),
-                ("state", Json::str("matched")),
-                ("match_id", Json::str(&mid)),
-            ]),
-        );
-    }
-
-    if let Some(code_or_id) = clean.strip_prefix("/matches/") {
-        if method == "PUT" {
-            return (
-                200,
-                Json::obj(vec![
-                    ("id", Json::str(code_or_id)),
-                    ("ok", Json::Bool(true)),
-                ]),
-            );
-        }
-        let local = {
-            let st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-            st.lobbies
-                .values()
-                .find(|l| l.lobby_id == code_or_id || l.code.eq_ignore_ascii_case(code_or_id))
-                .map(HydraLobby::to_document)
-        };
-        if let Some(doc) = local {
-            return (200, doc);
-        }
-        if let Some((_, hl)) = find_remote_lobby(code_or_id) {
-            return (200, hl.to_document());
-        }
-    }
-
-    (200, Json::obj(vec![]))
 }
 
 #[cfg(test)]
