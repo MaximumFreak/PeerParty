@@ -17,34 +17,31 @@ use super::theme;
 /// there; a gradient across an edge with only its two ends would be linear).
 pub fn outline(rect: Rect, r: f32, per: usize, side: [usize; 2]) -> Vec<Pos2> {
     let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
-    let arc = |c: Pos2, start: f32| -> Vec<Pos2> {
-        (0..=per)
-            .map(|i| {
-                let a = (start + 90.0 * i as f32 / per as f32).to_radians();
-                c + vec2(a.cos(), a.sin()) * r
-            })
-            .collect()
-    };
     let corners = [
-        arc(pos2(rect.right() - r, rect.top() + r), -90.0),
-        arc(pos2(rect.right() - r, rect.bottom() - r), 0.0),
-        arc(pos2(rect.left() + r, rect.bottom() - r), 90.0),
-        arc(pos2(rect.left() + r, rect.top() + r), 180.0),
+        (pos2(rect.right() - r, rect.top() + r), -90.0f32),
+        (pos2(rect.right() - r, rect.bottom() - r), 0.0f32),
+        (pos2(rect.left() + r, rect.bottom() - r), 90.0f32),
+        (pos2(rect.left() + r, rect.top() + r), 180.0f32),
     ];
+    let arc_pt = |c: Pos2, start: f32, idx: usize| {
+        let a = (start + 90.0 * idx as f32 / per as f32).to_radians();
+        c + vec2(a.cos(), a.sin()) * r
+    };
     let mut out = Vec::with_capacity(4 * (per + 1) + 2 * (side[0] + side[1]));
-    for (i, c) in corners.iter().enumerate() {
+    let mut prev_corner = corners[3];
+    for (i, &(center, start)) in corners.iter().enumerate() {
         // The straight edge leading into this corner (from the previous corner's end).
-        let prev = corners
-            .get((i + 3) % 4)
-            .and_then(|corner| corner.last())
-            .copied()
-            .unwrap_or(rect.center());
-        let first = c.first().copied().unwrap_or(prev);
+        let (prev_center, prev_start) = prev_corner;
+        let prev = arc_pt(prev_center, prev_start, per);
+        let first = arc_pt(center, start, 0);
         let n = if i % 2 == 0 { side[0] } else { side[1] };
         for k in 1..=n {
             out.push(prev + (first - prev) * (k as f32 / (n + 1) as f32));
         }
-        out.extend_from_slice(c);
+        for idx in 0..=per {
+            out.push(arc_pt(center, start, idx));
+        }
+        prev_corner = (center, start);
     }
     out
 }
@@ -262,7 +259,8 @@ pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32
     }
     let start = if vertical { rect.top() } else { rect.left() };
     // Positions along the axis: the stops, plus enough steps to round the corners.
-    let mut ts: Vec<f32> = stops.iter().map(|s| s.0.clamp(0.0, 1.0)).collect();
+    let mut ts = Vec::with_capacity(stops.len() + 20);
+    ts.extend(stops.iter().map(|s| s.0.clamp(0.0, 1.0)));
     let rt = r / len;
     for i in 0..=8 {
         let k = i as f32 / 8.0;

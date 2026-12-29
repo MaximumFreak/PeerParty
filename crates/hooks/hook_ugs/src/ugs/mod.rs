@@ -158,13 +158,18 @@ pub(crate) fn contains(hay: &[u8], needle: &[u8]) -> bool {
 
 /// The address a lookup of `host` resolves to instead, or None to leave it alone.
 pub fn redirect(host: &str) -> Option<String> {
-    let h = host.trim_end_matches('.').to_ascii_lowercase();
-    if !HOSTS.contains(&h.as_str()) || !wanted() {
+    let trimmed = host.trim_end_matches('.');
+    if !HOSTS.iter().any(|h| h.eq_ignore_ascii_case(trimmed)) || !wanted() {
         return None;
     }
+    let h = if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(trimmed.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(trimmed)
+    };
     let ip = crate::https::server()?;
     start_pump();
-    crate::log::throttled_key(("ugs redirect", &h), 2, |n| {
+    crate::log::throttled_key(("ugs redirect", h.as_ref()), 2, |n| {
         log!("ugs {h} -> {ip} (PeerParty's Unity Gaming Services) n={n}");
     });
     Some(ip.to_string())
@@ -173,8 +178,8 @@ pub fn redirect(host: &str) -> Option<String> {
 /// Answers one request to a Unity host: (HTTP status, JSON body; empty for 204).
 pub fn handle(req: &Request) -> (u16, String) {
     let host = crate::util::baas::normalize_host(req.header("Host").unwrap_or_default());
-    let path = req.path.split('?').next().unwrap_or_default().to_string();
-    crate::log::throttled_key(("ugs", &req.method, &host, &path), 3, |n| {
+    let path = req.path.split('?').next().unwrap_or_default();
+    crate::log::throttled_key(("ugs", &req.method, &host, path), 3, |n| {
         log!("ugs {} {host}{path} n={n}", req.method);
     });
     if net::lan().is_none() {
@@ -191,10 +196,10 @@ pub fn handle(req: &Request) -> (u16, String) {
     start_pump();
     let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
     match host.as_str() {
-        "player-auth.services.api.unity.com" => auth::handle(&req.method, &path, &body),
-        "social.services.api.unity.com" => auth::names(&req.method, &path, &body),
-        "lobby.services.api.unity.com" => lobby::handle(&req.method, &path, &body),
-        "relay-allocations.services.api.unity.com" => relay::handle(&req.method, &path, &body),
+        "player-auth.services.api.unity.com" => auth::handle(&req.method, path, &body),
+        "social.services.api.unity.com" => auth::names(&req.method, path, &body),
+        "lobby.services.api.unity.com" => lobby::handle(&req.method, path, &body),
+        "relay-allocations.services.api.unity.com" => relay::handle(&req.method, path, &body),
         "cloud-save.services.api.unity.com" => data::cloud_save(&req.method, &req.path, &body),
         "config.unity3d.com" => data::remote_config(&req.method, &req.path),
         _ => {
