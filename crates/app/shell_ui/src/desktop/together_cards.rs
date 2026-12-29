@@ -326,7 +326,13 @@ impl App {
         let pad_mode = self.nav.pad_mode && !self.shell.embedded_live_session;
         let hold_prog = self.nav.close_hold.progress(std::time::Instant::now());
         let g_style = self.glyph_style();
-        self.nav.danger_confirm_btns[super::DangerConfirm::LeaveRoom as usize] = None;
+        if let Some(slot) = self
+            .nav
+            .danger_confirm_btns
+            .get_mut(super::DangerConfirm::LeaveRoom as usize)
+        {
+            *slot = None;
+        }
         widgets::card_with(ui, Some(ACCENT), |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(
@@ -374,7 +380,13 @@ impl App {
                 }
             }
         });
-        self.nav.danger_confirm_btns[super::DangerConfirm::LeaveRoom as usize] = leave_btn_id;
+        if let Some(slot) = self
+            .nav
+            .danger_confirm_btns
+            .get_mut(super::DangerConfirm::LeaveRoom as usize)
+        {
+            *slot = leave_btn_id;
+        }
         if let Some(s) = say {
             self.say(s, true);
         }
@@ -387,7 +399,13 @@ impl App {
         let pad_mode = self.nav.pad_mode && !self.shell.embedded_live_session;
         let hold_prog = self.nav.close_hold.progress(std::time::Instant::now());
         let g_style = self.glyph_style();
-        self.nav.danger_confirm_btns[super::DangerConfirm::UnblockAll as usize] = None;
+        if let Some(slot) = self
+            .nav
+            .danger_confirm_btns
+            .get_mut(super::DangerConfirm::UnblockAll as usize)
+        {
+            *slot = None;
+        }
         widgets::card_with(ui, Some(VIOLET), |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(
@@ -517,7 +535,13 @@ impl App {
                 }
             }
         });
-        self.nav.danger_confirm_btns[super::DangerConfirm::UnblockAll as usize] = unblock_btn_id;
+        if let Some(slot) = self
+            .nav
+            .danger_confirm_btns
+            .get_mut(super::DangerConfirm::UnblockAll as usize)
+        {
+            *slot = unblock_btn_id;
+        }
         if unblock {
             self.complete_unblock_all();
         }

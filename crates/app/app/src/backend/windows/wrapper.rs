@@ -208,7 +208,12 @@ pub fn parse(
                 }
                 found = Some(Wrapped {
                     exe,
-                    args: words[1..].iter().map(OsString::from).collect(),
+                    args: words
+                        .get(1..)
+                        .unwrap_or(&[])
+                        .iter()
+                        .map(OsString::from)
+                        .collect(),
                     cwd: start_dir.or_else(|| cwd.clone()),
                     vars: Vec::new(),
                 });

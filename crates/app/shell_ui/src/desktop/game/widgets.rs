@@ -114,8 +114,10 @@ pub(in super::super) fn choice<T: PartialEq + Clone>(
     }
     let labels: Vec<String> = options.iter().map(|(_, l)| l.to_string()).collect();
     let mut i = options.iter().position(|(v, _)| v == value).unwrap_or(0);
-    if widgets::stepper(ui, id, &labels, &mut i, width).changed() {
-        *value = options[i].0.clone();
+    if widgets::stepper(ui, id, &labels, &mut i, width).changed()
+        && let Some((opt, _)) = options.get(i)
+    {
+        *value = opt.clone();
         return true;
     }
     false

@@ -185,9 +185,10 @@ pub fn game_requires_steam_client(
         return true;
     }
     args.windows(2).any(|w| {
-        w[0] == "--set"
-            && (w[1].eq_ignore_ascii_case("steam=official")
-                || w[1].eq_ignore_ascii_case("network=official"))
+        matches!(w, [flag, val]
+            if flag == "--set"
+                && (val.eq_ignore_ascii_case("steam=official")
+                    || val.eq_ignore_ascii_case("network=official")))
     })
 }
 

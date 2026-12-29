@@ -66,7 +66,8 @@ pub(super) unsafe fn find_load_library(h: HANDLE) -> Result<u32, Wow64Error> {
                 let mut buf = [0u16; 260];
                 let n = K32GetModuleBaseNameW(h, m, buf.as_mut_ptr(), 260) as usize;
                 let eq = |(&u, b): (&u16, u8)| u <= 0x7f && (u as u8).eq_ignore_ascii_case(&b);
-                n == want.len() && buf[..n].iter().zip(want.bytes()).all(eq)
+                buf.get(..n)
+                    .is_some_and(|s| n == want.len() && s.iter().zip(want.bytes()).all(eq))
             })
         };
         for dll in ["kernel32.dll", "kernelbase.dll"] {
@@ -309,9 +310,12 @@ pub(super) unsafe fn hide_import(
         }
         let mut patched = Vec::with_capacity(len);
         for idx in first..=end {
-            if !matches.contains(&idx) {
-                let off = (idx - first) as usize * 20;
-                patched.extend_from_slice(&saved[off..off + 20]);
+            if !matches.contains(&idx)
+                && let Some(desc) = saved
+                    .get((idx - first) as usize * 20..)
+                    .and_then(|s| s.get(..20))
+            {
+                patched.extend_from_slice(desc);
             }
         }
         patched.resize(len, 0);

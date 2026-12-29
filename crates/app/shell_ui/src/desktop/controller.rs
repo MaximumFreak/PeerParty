@@ -273,7 +273,9 @@ impl DesktopState {
                     self.nav.pads.pulse(pad::Haptic::Launch);
                 }
                 if let Some(kind) = active_danger {
-                    self.nav.danger_confirm_btns[kind as usize] = None;
+                    if let Some(slot) = self.nav.danger_confirm_btns.get_mut(kind as usize) {
+                        *slot = None;
+                    }
                     match kind {
                         DangerConfirm::CloseAll => {
                             self.sessions.confirm_close = None;
@@ -452,7 +454,11 @@ impl DesktopState {
                         .iter()
                         .position(|(c, _)| *c == self.lib.shown())
                         .unwrap_or(0);
-                    let next_cat = cats[nav::step_index_wrap(i, cats.len(), bumper)].0;
+                    let Some(&(next_cat, _)) =
+                        cats.get(nav::step_index_wrap(i, cats.len(), bumper))
+                    else {
+                        return false;
+                    };
                     if next_cat != self.lib.shown() && self.settings.prefs.ui.haptics {
                         self.nav.pads.pulse(pad::Haptic::Tick);
                     }
@@ -651,8 +657,8 @@ impl DesktopState {
                 .iter()
                 .any(|&i| self.lib.entry_key(i).as_ref() == k.as_str())
         });
-        if !cur_visible {
-            let first = self.lib.entry_key(visible[0]).to_string();
+        if !cur_visible && let Some(&first_idx) = visible.first() {
+            let first = self.lib.entry_key(first_idx).to_string();
             self.select_game(Some(first));
             self.lib.scroll_to_selected = true;
         }
@@ -736,8 +742,10 @@ impl DesktopState {
         } else {
             nav::step_grid_index(at, visible.len(), step as usize, fire)
         };
-        if let Some(n) = next {
-            let next_key = self.lib.entry_key(visible[n]).to_string();
+        if let Some(n) = next
+            && let Some(&vis_idx) = visible.get(n)
+        {
+            let next_key = self.lib.entry_key(vis_idx).to_string();
             if self.lib.selected.as_deref() != Some(next_key.as_str())
                 && self.nav.pad_mode
                 && self.settings.prefs.ui.haptics
@@ -758,8 +766,10 @@ impl DesktopState {
                     self.play(&k);
                 }
                 None => {
-                    let first = self.lib.entry_key(visible[0]).to_string();
-                    self.select_game(Some(first));
+                    if let Some(&first_idx) = visible.first() {
+                        let first = self.lib.entry_key(first_idx).to_string();
+                        self.select_game(Some(first));
+                    }
                 }
             }
         }

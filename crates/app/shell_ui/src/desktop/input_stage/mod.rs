@@ -16,7 +16,6 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Sense, Stroke, vec
 use super::{fx, widgets};
 use peerparty_input::input_hub::KbmDeviceInfo;
 use peerparty_input::pad::DeviceInfo;
-use peerparty_layout::PLAYER_COLORS;
 use peerparty_rt::launch_types::{InstanceInputs, SplitScreen};
 use peerparty_rt::store::GameOptions;
 use peerparty_rt::t;
@@ -435,7 +434,7 @@ fn draw_wizard_or_selection_banner(
     if let Some(wiz) = stage.wizard.as_mut() {
         ui.add_space(8.0);
         let slot = wiz.slot;
-        let col = PLAYER_COLORS[slot % PLAYER_COLORS.len()];
+        let col = crate::input_widgets::player_color(slot);
         let banner = egui::Frame::new()
             .fill(col.gamma_multiply(0.14))
             .stroke(Stroke::new(1.2, col.gamma_multiply(0.75)))

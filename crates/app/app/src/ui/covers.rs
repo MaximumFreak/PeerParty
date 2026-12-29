@@ -73,15 +73,15 @@ fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let (Some(hi), Some(lo)) = (hex_digit(b[i + 1]), hex_digit(b[i + 2]))
+    while let Some(&byte) = b.get(i) {
+        if byte == b'%'
+            && let (Some(&b1), Some(&b2)) = (b.get(i + 1), b.get(i + 2))
+            && let (Some(hi), Some(lo)) = (hex_digit(b1), hex_digit(b2))
         {
             out.push((hi << 4) | lo);
             i += 3;
         } else {
-            out.push(b[i]);
+            out.push(byte);
             i += 1;
         }
     }
@@ -93,8 +93,8 @@ fn percent_decode(s: &str) -> Option<String> {
 fn path_of(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let b = rest.as_bytes();
-    let decoded = if b.len() > 2 && b[0] == b'/' && b[2] == b':' {
-        percent_decode(&rest[1..])?
+    let decoded = if matches!(b, [b'/', _, b':', ..]) {
+        percent_decode(rest.get(1..).unwrap_or(rest))?
     } else if !rest.starts_with('/') {
         format!("//{}", percent_decode(rest)?)
     } else {

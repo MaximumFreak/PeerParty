@@ -166,7 +166,9 @@ impl LibraryCache {
                 (Category::Hidden, 0),
             ];
             for (i, g) in lib.entries.iter().enumerate() {
-                let key = self.entry_keys[i].as_ref();
+                let Some(key) = self.entry_keys.get(i).map(AsRef::as_ref) else {
+                    continue;
+                };
                 for (c, n) in counts.iter_mut() {
                     if in_category_cached(
                         g,
@@ -204,7 +206,9 @@ impl LibraryCache {
         let needle = lib.search.trim().to_lowercase();
         self.visible.clear();
         for (i, g) in lib.entries.iter().enumerate() {
-            let key = self.entry_keys[i].as_ref();
+            let Some(key) = self.entry_keys.get(i).map(AsRef::as_ref) else {
+                continue;
+            };
             if in_category_cached(
                 g,
                 key,
@@ -214,7 +218,10 @@ impl LibraryCache {
                 &lib.recent,
                 &lib.compat,
             ) && (needle.is_empty()
-                || self.entry_names_lower[i].contains(&needle)
+                || self
+                    .entry_names_lower
+                    .get(i)
+                    .is_some_and(|n| n.contains(&needle))
                 || key.contains(&needle))
             {
                 self.visible.push(i);
@@ -226,10 +233,10 @@ impl LibraryCache {
                 .visible
                 .iter()
                 .map(|&i| {
-                    (
-                        std::cmp::Reverse(lib.recent.get(keys[i].as_ref()).copied()),
-                        i,
-                    )
+                    let ts = keys
+                        .get(i)
+                        .and_then(|k| lib.recent.get(k.as_ref()).copied());
+                    (std::cmp::Reverse(ts), i)
                 })
                 .collect();
             keyed.sort_by_key(|&(k, _)| k);

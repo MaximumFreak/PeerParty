@@ -483,8 +483,12 @@ fn percent_encode(s: &str) -> String {
             }
             _ => {
                 out.push('%');
-                out.push(HEX[(b >> 4) as usize] as char);
-                out.push(HEX[(b & 0x0f) as usize] as char);
+                if let Some(&hi) = HEX.get((b >> 4) as usize) {
+                    out.push(hi as char);
+                }
+                if let Some(&lo) = HEX.get((b & 0x0f) as usize) {
+                    out.push(lo as char);
+                }
             }
         }
     }

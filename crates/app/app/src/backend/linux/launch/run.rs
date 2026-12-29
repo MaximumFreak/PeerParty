@@ -55,7 +55,10 @@ pub fn resolve(
         .chain(args)
         .collect();
     let game = game_exe_in(&command, |p| p.is_file() && windows_program(p));
-    let named = PathBuf::from(&command[game.unwrap_or(0)]);
+    let Some(named_arg) = command.get(game.unwrap_or(0)) else {
+        return Err(LaunchError::Other("empty command".into()));
+    };
+    let named = PathBuf::from(named_arg);
     let exe = std::fs::canonicalize(&named).map_err(|e| LaunchError::missing(&named, &e))?;
     Ok(Target {
         listed: exe.clone(),
@@ -183,7 +186,7 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                     out.push(pp.as_os_str().to_os_string());
                     out.push("--hosted".into());
                     out.push(linux_to_wine_path(&t.exe).into());
-                    out.extend(t.command[1..].iter().cloned());
+                    out.extend(t.command.get(1..).unwrap_or(&[]).iter().cloned());
                     out
                 } else {
                     merge_host_mounts(env);
@@ -280,14 +283,17 @@ pub fn start(
     _root: Option<&Path>,
 ) -> Result<Exited, LaunchError> {
     let command = prepare_command(&t, &mut env);
-    let mut cmd = std::process::Command::new(&command[0]);
-    cmd.args(&command[1..]);
+    let Some((program, rest)) = command.split_first() else {
+        return Err(LaunchError::Other("empty launch command".into()));
+    };
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(rest);
     env.apply(&mut cmd);
     // Its own process group: Close all ends the game and everything it started.
     cmd.process_group(0);
     let mut child = cmd
         .spawn()
-        .map_err(|e| LaunchError::os(format!("{}: {e}", Path::new(&command[0]).display()), &e))?;
+        .map_err(|e| LaunchError::os(format!("{}: {e}", Path::new(program).display()), &e))?;
     let pid = child.id();
     let started = Instant::now();
     launch::remember(&t.listed);

@@ -31,8 +31,10 @@ pub fn launching_slots_from_args(
     let count = player_count.max(1);
     let layout_arg = args
         .windows(2)
-        .find(|w| w[0] == "--layout")
-        .map(|w| w[1].as_str())
+        .find_map(|w| match w {
+            [flag, val] if flag == "--layout" => Some(val.as_str()),
+            _ => None,
+        })
         .or_else(|| args.iter().find_map(|a| a.strip_prefix("--layout=")));
     let preset = layout_arg
         .and_then(crate::launch::SplitScreen::layout_named)
@@ -66,8 +68,10 @@ pub fn launching_is_staggered(args: &[String], player_count: usize) -> bool {
     }
     let stagger_arg = args
         .windows(2)
-        .find(|w| w[0] == "--stagger")
-        .map(|w| w[1].as_str())
+        .find_map(|w| match w {
+            [flag, val] if flag == "--stagger" => Some(val.as_str()),
+            _ => None,
+        })
         .or_else(|| args.iter().find_map(|a| a.strip_prefix("--stagger=")));
     !matches!(stagger_arg.map(str::trim), Some("0"))
 }
@@ -355,7 +359,10 @@ fn draw_launching_side_panel(ui: &mut egui::Ui, screen: egui::Vec2, player_count
                                 |ui| {
                                     let colors = peerparty_layout::PLAYER_COLORS;
                                     for i in 0..count {
-                                        let col = colors[i % colors.len()];
+                                        let col = colors
+                                            .get(i % colors.len())
+                                            .copied()
+                                            .unwrap_or(ACCENT_HI);
                                         let row_out = egui::Frame::new()
                                             .fill(CARD_HI.gamma_multiply(0.58))
                                             .stroke(Stroke::new(1.0, theme::line()))

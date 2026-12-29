@@ -60,8 +60,8 @@ pub(super) struct Plan {
 /// `--multi-instance` copy rather than a second split-screen session.
 pub(super) fn strip_split_flags(args: &[String]) -> Vec<String> {
     let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
+    while let Some(arg) = args.get(i) {
+        match arg.as_str() {
             "--split-screen"
             | "--no-kbm"
             | "--no-sync"
@@ -75,7 +75,7 @@ pub(super) fn strip_split_flags(args: &[String]) -> Vec<String> {
             _ => break,
         }
     }
-    args[i.min(args.len())..].to_vec()
+    args.get(i.min(args.len())..).unwrap_or(&[]).to_vec()
 }
 
 /// With a copy running, Play starts exactly one more, with --multi-instance (else the

@@ -507,13 +507,16 @@ impl SlotSpawnContext {
         self.configure_slot_proton(slot, &mut env);
         let audio_env = self.configure_slot_audio(slot, &mut env);
 
-        let mut cmd = std::process::Command::new(&slot_cmd[0]);
-        cmd.args(&slot_cmd[1..]);
+        let Some((program, rest)) = slot_cmd.split_first() else {
+            return Err(LaunchError::Other("empty launch command".into()));
+        };
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(rest);
         env.apply(&mut cmd);
         cmd.process_group(0);
-        let mut child = cmd.spawn().map_err(|e| {
-            LaunchError::os(format!("{}: {e}", Path::new(&slot_cmd[0]).display()), &e)
-        })?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| LaunchError::os(format!("{}: {e}", Path::new(program).display()), &e))?;
         let pid = child.id();
         if self.audio_routing_any {
             crate::launch::shell_note(&format!(
@@ -529,7 +532,7 @@ impl SlotSpawnContext {
             "session: started player {}/{} (pid {pid}, bin={}{})",
             slot + 1,
             self.count,
-            Path::new(&slot_cmd[0])
+            Path::new(program)
                 .file_name()
                 .map(|n| n.to_string_lossy())
                 .unwrap_or_default(),
@@ -591,12 +594,8 @@ fn initial_slot_geometry(
         });
     let virt = pane.and_then(|p| {
         let b = panes.get(slot as usize)?.0;
-        let (w, h) = slots.get(slot as usize)?.aspect.size_for(
-            p,
-            slots[slot as usize].fit,
-            b.width,
-            b.height,
-        );
+        let sl = slots.get(slot as usize)?;
+        let (w, h) = sl.aspect.size_for(p, sl.fit, b.width, b.height);
         Some(peerparty_protocol::session::scale_dimensions_for(
             w,
             h,
@@ -695,7 +694,10 @@ pub fn start_session(
                 .map(|m| m.name.clone())
         })
         .collect();
-    let bounds = monitors[0];
+    let bounds = monitors
+        .first()
+        .copied()
+        .ok_or_else(|| LaunchError::Other("no monitors found".into()))?;
     let compositor = base_env
         .get(penv::COMPOSITOR)
         .map(|v| v.to_string_lossy().into_owned());
@@ -712,8 +714,8 @@ pub fn start_session(
     let panes: Vec<(host::MonitorBounds, peerparty_protocol::session::PaneRect)> = slots
         .iter()
         .map(|sl| {
-            let b =
-                spawn_monitors[usize::from(sl.monitor).min(spawn_monitors.len().saturating_sub(1))];
+            let m_idx = usize::from(sl.monitor).min(spawn_monitors.len().saturating_sub(1));
+            let b = spawn_monitors.get(m_idx).copied().unwrap_or(bounds);
             (b, sl.rect.to_pane_rect(b.width, b.height))
         })
         .collect();

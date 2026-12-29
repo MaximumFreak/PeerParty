@@ -10,7 +10,7 @@ Unified out-of-game and in-game zoom-out top-tab shell UI built on `egui` and `p
 - `crates/app/shell_ui/src/desktop/`: embedded Library, Game Details, Saves, Settings, Play Together, Welcome, and Input Stage views.
 
 ## Invariants
-- **Production `unsafe` forbidden:** `crates/app/shell_ui/src/lib.rs` enforces `#![cfg_attr(not(test), forbid(unsafe_code))]`. Route clipboard, URL opening, and Win32 keyboard translation through `peerparty_sys::desktop_os`.
+- **Production `unsafe` forbidden & indexing denied:** `crates/app/shell_ui/src/lib.rs` enforces `#![cfg_attr(not(test), forbid(unsafe_code))]` and `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]`. Route clipboard, URL opening, and Win32 keyboard translation through `peerparty_sys::desktop_os`.
 - **Controller-first parity:** Every interactive screen must remain reachable with D-pad/stick, restore saved focus on modal close, and respect `pad_mode` glyph styles (`ui_kit`).
 - **Localization:** Add every new user-visible string key to all 15 locale files under `crates/app/rt/locales/`.
 - **Idle discipline:** Do not request continuous repaints when animations and transitions have settled.

@@ -77,7 +77,7 @@ fn read_bounded_stderr(mut reader: impl std::io::Read, max_bytes: usize) -> Stri
         match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
+                buf.extend_from_slice(chunk.get(..n).unwrap_or(&chunk));
                 if max_bytes > 0 && buf.len() > trim_at {
                     let drop_n = buf.len() - max_bytes;
                     buf.drain(..drop_n);
@@ -99,7 +99,7 @@ fn read_bounded_stderr(mut reader: impl std::io::Read, max_bytes: usize) -> Stri
         .iter()
         .position(|&b| (b & 0xC0) != 0x80)
         .unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[start..]).into_owned()
+    String::from_utf8_lossy(buf.get(start..).unwrap_or(&[])).into_owned()
 }
 
 #[cfg(test)]

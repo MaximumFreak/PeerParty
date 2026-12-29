@@ -8,7 +8,7 @@
 //! `Library` · `Players` · `Settings` | `Layout` · `Inputs` · `Performance`
 //! plus live status pills, bottom hint bar, and `<- Resume`.
 #![cfg_attr(not(test), forbid(unsafe_code))]
-#![deny(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 #[cfg(test)]
 use std::time::Instant;

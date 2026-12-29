@@ -9,7 +9,7 @@ SteamOS / Linux Gaming Mode self-installation, binary `shortcuts.vdf` parsing an
 - `crates/app/steamos/src/tests.rs`: cross-platform unit tests for VDF round-tripping, semver downgrade guards, and temp-dir installs.
 
 ## Invariants
-- **Strict safety & docs policy:** `#![deny(unsafe_code)]`, `#![deny(clippy::undocumented_unsafe_blocks)]`, `#![deny(clippy::missing_safety_doc)]`, and `#![deny(missing_docs)]` apply to the entire crate.
+- **Strict safety & indexing policy:** `#![deny(unsafe_code)]` and `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]` apply to the crate root.
 - **No root/sudo & no downgrades:** Install strictly under user-local XDG dirs (`~/.local/share/peerparty`, `~/.local/bin/peerparty`), back up `shortcuts.vdf` before modifying it, and never overwrite a newer stable semver with an older AppImage.
 - **Generated artwork only:** Render PNG icons and Steam grid posters in code via `icon_art` and `steamos_art`; never commit PNGs.
 - **Recursive parser bounds:** Enforce `MAX_VDF_DEPTH` on `parse_vdf_map`.

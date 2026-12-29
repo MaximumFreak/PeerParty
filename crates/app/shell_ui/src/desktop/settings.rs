@@ -35,7 +35,10 @@ impl Tab {
 
     pub fn step(self, d: i32) -> Tab {
         let i = Self::ALL.iter().position(|t| *t == self).unwrap_or(0) as i32;
-        Self::ALL[(i + d).rem_euclid(Self::ALL.len() as i32) as usize]
+        Self::ALL
+            .get((i + d).rem_euclid(Self::ALL.len() as i32) as usize)
+            .copied()
+            .unwrap_or(self)
     }
 
     fn name(self) -> &'static str {
@@ -208,7 +211,10 @@ impl App {
                         p.language = if i == 0 {
                             String::new()
                         } else {
-                            peerparty_rt::i18n::LANGS[i - 1].0.to_string()
+                            i.checked_sub(1)
+                                .and_then(|idx| peerparty_rt::i18n::LANGS.get(idx))
+                                .map(|l| l.0.to_string())
+                                .unwrap_or_default()
                         };
                         peerparty_rt::i18n::set(&p.language);
                         theme::install_fonts(&ctx);
@@ -489,12 +495,13 @@ impl App {
                     if n == 0 {
                         first_focus(&r, focus);
                     }
-                    if r.changed() {
-                        if mode_values()[i] == default {
+                    if r.changed()
+                        && let Some(&val) = mode_values().get(i)
+                    {
+                        if val == default {
                             p.modes.remove(sdk);
                         } else {
-                            p.modes
-                                .insert(sdk.to_string(), mode_values()[i].to_string());
+                            p.modes.insert(sdk.to_string(), val.to_string());
                         }
                     }
                 });

@@ -9,7 +9,7 @@ use eframe::egui::{self, Pos2, Rect, Stroke, StrokeKind, pos2};
 
 use super::perf::copy_target_fps;
 use super::{ShellSessionView, ShellUi, map_slot_to_stage};
-use peerparty_layout::{PLAYER_COLORS, StudioInfo, slot_monitor};
+use peerparty_layout::{StudioInfo, slot_monitor};
 use peerparty_perf::hud as perf_hud;
 use peerparty_perf::{PerfHudMode, PerfSnapshot};
 
@@ -137,7 +137,7 @@ impl ShellUi {
             if osd_rect != Rect::NOTHING {
                 // Keep subtle player border highlight when selected so user sees which pane is focused.
                 if selected {
-                    let col = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+                    let col = crate::input_widgets::player_color(i);
                     p.rect_stroke(
                         mapped.shrink(2.0),
                         6.0,

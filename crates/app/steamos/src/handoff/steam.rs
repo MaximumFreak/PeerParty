@@ -9,7 +9,7 @@ use super::*;
 pub(super) fn proc_live_start_time(pid: u32) -> Option<u64> {
     let raw = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let rparen = raw.rfind(')')?;
-    let mut fields = raw[rparen + 1..].split_whitespace();
+    let mut fields = raw.get(rparen + 1..)?.split_whitespace();
     let state = fields.next()?;
     if matches!(state, "Z" | "X" | "x") {
         return None;

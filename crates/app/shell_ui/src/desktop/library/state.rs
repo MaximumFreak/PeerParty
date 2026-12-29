@@ -162,13 +162,13 @@ impl LibraryState {
             let idx = *at.entry(store::key_of(&g.exe)).or_insert(out.len());
             if idx == out.len() {
                 out.push(g.clone());
-            } else if g.source == Source::Folder {
-                let e = &mut out[idx];
-                if matches!(e.source, Source::Gog | Source::Epic) {
-                    e.source = Source::Folder;
-                    if e.art.is_none() {
-                        e.art = g.art.clone();
-                    }
+            } else if g.source == Source::Folder
+                && let Some(e) = out.get_mut(idx)
+                && matches!(e.source, Source::Gog | Source::Epic)
+            {
+                e.source = Source::Folder;
+                if e.art.is_none() {
+                    e.art = g.art.clone();
                 }
             }
         }
@@ -331,7 +331,11 @@ impl LibraryState {
     pub(crate) fn entry_key(&self, index: usize) -> Arc<str> {
         let mut cache = self.cache.lock();
         cache.sync_entries(self.entries_gen, &self.entries);
-        Arc::clone(&cache.entry_keys[index])
+        cache
+            .entry_keys
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| Arc::from(""))
     }
 
     pub(crate) fn game(&self, key: &str) -> Option<&Game> {
