@@ -172,8 +172,16 @@ pub fn long_poll(me: &str, player: &str, query: &[(String, String)]) -> Reply {
     let newer = |q: &Queue| q.notes.iter().any(is_newer);
     let (m, cv) = &*QUEUES;
     let mut all = crate::sys::lock(m);
-    if !all.get(&key).is_some_and(newer) && queue(&mut all, &key).waiting < MAX_WAITING {
-        queue(&mut all, &key).waiting += 1;
+    let should_wait = !all.get(&key).is_some_and(newer) && {
+        let q = queue(&mut all, &key);
+        if q.waiting < MAX_WAITING {
+            q.waiting += 1;
+            true
+        } else {
+            false
+        }
+    };
+    if should_wait {
         loop {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -192,17 +200,16 @@ pub fn long_poll(me: &str, player: &str, query: &[(String, String)]) -> Reply {
     // Oldest first, at most a page; ms are unique in a queue, so the rest comes next poll.
     // Over the wait cap, this is empty and answered at once.
     let q = queue(&mut all, &key);
-    let notes: Vec<(i64, Json)> = q
-        .notes
-        .iter()
-        .filter(|n| is_newer(n))
-        .take(page)
-        .map(|n| (n.ms, n.json.clone()))
-        .collect();
+    let mut last_ms = None;
+    let mut list = Vec::new();
+    for n in q.notes.iter().filter(|n| is_newer(n)).take(page) {
+        last_ms = Some(n.ms);
+        list.push(n.json.clone());
+    }
     // The cursor: the last notification's time, or with none the poll's own, or now when it
     // gave none (and then the queue's next notification comes after it).
-    let last = match (notes.last(), after) {
-        (Some((ms, _)), _) => *ms,
+    let last = match (last_ms, after) {
+        (Some(ms), _) => ms,
         (None, Some(a)) => a,
         (None, None) => {
             let now = now_ms().max(q.last);
@@ -211,7 +218,6 @@ pub fn long_poll(me: &str, player: &str, query: &[(String, String)]) -> Reply {
         }
     };
     drop(all);
-    let list = notes.into_iter().map(|(_, j)| j).collect();
     Reply::ok(Json::obj(vec![
         ("notifications", Json::Arr(list)),
         ("cursor", Json::str(format!("{last}-0"))),
