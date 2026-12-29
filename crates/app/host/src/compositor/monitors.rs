@@ -557,6 +557,17 @@ impl CompositorWindow {
         for owner in &mut self.pane_owner {
             *owner = owner.and_then(shift_after_remove);
         }
+        self.recreated_outputs = self
+            .recreated_outputs
+            .drain(..)
+            .filter_map(shift_after_remove)
+            .collect();
+        self.last_monitor_remap = self.last_monitor_remap.take().map(|remap| {
+            remap
+                .into_iter()
+                .map(|m| m.and_then(shift_after_remove))
+                .collect()
+        });
         if let LayoutPreset::Slots(ref mut slots) = self.layout {
             let mut rescued = false;
             for s in slots.iter_mut() {
