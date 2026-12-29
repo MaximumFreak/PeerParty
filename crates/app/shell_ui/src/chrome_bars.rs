@@ -118,19 +118,29 @@ impl ShellUi {
                                         shell_chrome::top_bar_divider(ui);
                                     }
                                     let active = self.tab == tab;
-                                    let (badge, warn_badge) = match tab {
-                                        ShellTab::Players if !view.session.invites.is_empty() => {
-                                            (Some(view.session.invites.len().to_string()), false)
-                                        }
+                                    let (badge, warn_badge): (
+                                        Option<std::borrow::Cow<'static, str>>,
+                                        bool,
+                                    ) = match tab {
+                                        ShellTab::Players if !view.session.invites.is_empty() => (
+                                            Some(std::borrow::Cow::Owned(
+                                                view.session.invites.len().to_string(),
+                                            )),
+                                            false,
+                                        ),
                                         ShellTab::Players if view.has_alerts() => {
-                                            (Some("!".to_string()), true)
+                                            (Some(std::borrow::Cow::Borrowed("!")), true)
                                         }
-                                        ShellTab::Performance if !perf.issues.is_empty() => {
-                                            (Some(perf.issues.len().to_string()), true)
-                                        }
-                                        ShellTab::Library if lib_count > 0 => {
-                                            (Some(lib_count.to_string()), false)
-                                        }
+                                        ShellTab::Performance if !perf.issues.is_empty() => (
+                                            Some(std::borrow::Cow::Owned(
+                                                perf.issues.len().to_string(),
+                                            )),
+                                            true,
+                                        ),
+                                        ShellTab::Library if lib_count > 0 => (
+                                            Some(std::borrow::Cow::Owned(lib_count.to_string())),
+                                            false,
+                                        ),
                                         _ => (None, false),
                                     };
                                     if shell_chrome::tab_pill_in_strip(
@@ -609,37 +619,44 @@ impl ShellUi {
                 ui.multiply_opacity(ease);
                 ui.set_min_size(vec2(screen.x, BOTTOM_BAR_H));
                 ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
-                let hints: Vec<(Option<Glyph>, &str, &str)> = if pad_hints && nav_active {
+                let mut buf = [(None, "", ""); 4];
+                let hints: &[(Option<Glyph>, &str, &str)] = if pad_hints && nav_active {
                     match self.tab {
-                        ShellTab::Layout if self.studio.is_pad_toolbar() => vec![
+                        ShellTab::Layout if self.studio.is_pad_toolbar() => &[
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
                             (Some(Glyph::South), "", t!("hint.select")),
                             (Some(Glyph::East), "", t!("hint.back")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                         ],
                         ShellTab::Layout if self.studio.is_pad_adjusting() => {
-                            let mut h = vec![
-                                (Some(Glyph::Dpad), "", t!("studio.pad_resize")),
-                                (Some(Glyph::RStick), "", t!("studio.pad_move")),
-                            ];
+                            let mut n = 0;
+                            buf[n] = (Some(Glyph::Dpad), "", t!("studio.pad_resize"));
+                            n += 1;
+                            buf[n] = (Some(Glyph::RStick), "", t!("studio.pad_move"));
+                            n += 1;
                             if view.chrome.monitor_count > 1 {
-                                h.push((Some(Glyph::Lb), "", t!("shell.hint_monitor")));
+                                buf[n] = (Some(Glyph::Lb), "", t!("shell.hint_monitor"));
+                                n += 1;
                             }
-                            h.push((Some(Glyph::South), "", t!("studio.pad_back")));
-                            h
+                            buf[n] = (Some(Glyph::South), "", t!("studio.pad_back"));
+                            n += 1;
+                            &buf[..n]
                         }
                         ShellTab::Layout => {
-                            let mut h = vec![
-                                (Some(Glyph::Dpad), "", t!("studio.pad_select")),
-                                (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
-                            ];
+                            let mut n = 0;
+                            buf[n] = (Some(Glyph::Dpad), "", t!("studio.pad_select"));
+                            n += 1;
+                            buf[n] = (Some(Glyph::Lb), "", t!("shell.hint_switch_tab"));
+                            n += 1;
                             if view.chrome.monitor_count > 1 {
-                                h.push((Some(Glyph::Back), "", t!("shell.hint_monitor")));
+                                buf[n] = (Some(Glyph::Back), "", t!("shell.hint_monitor"));
+                                n += 1;
                             }
-                            h.push((Some(Glyph::East), "", t!("shell.hint_resume")));
-                            h
+                            buf[n] = (Some(Glyph::East), "", t!("shell.hint_resume"));
+                            n += 1;
+                            &buf[..n]
                         }
-                        ShellTab::Library => vec![
+                        ShellTab::Library => &[
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
                             (Some(Glyph::South), "", t!("hint.select")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
@@ -647,25 +664,25 @@ impl ShellUi {
                             (Some(Glyph::Back), "", t!("shell.hint_search")),
                             (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
-                        ShellTab::Performance if self.perf_tab.notices.is_some() => vec![
+                        ShellTab::Performance if self.perf_tab.notices.is_some() => &[
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
                             (Some(Glyph::South), "", t!("hint.select")),
                             (Some(Glyph::East), "", t!("perf.tune_hide")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                             (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
-                        ShellTab::Performance if spark_focused => vec![
+                        ShellTab::Performance if spark_focused => &[
                             (Some(Glyph::Dpad), "", t!("shell.hint_scrub")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                             (Some(Glyph::East), "", t!("shell.hint_resume")),
                             (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
-                        ShellTab::Inputs if self.inputs_tab.pad_target_pane.is_some() => vec![
+                        ShellTab::Inputs if self.inputs_tab.pad_target_pane.is_some() => &[
                             (Some(Glyph::Dpad), "", t!("shell.hint_choose_screen")),
                             (Some(Glyph::South), "", t!("shell.hint_assign")),
                             (Some(Glyph::East), "", t!("common.cancel")),
                         ],
-                        ShellTab::Inputs => vec![
+                        ShellTab::Inputs => &[
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
                             (Some(Glyph::South), "", t!("shell.hint_pick_assign")),
                             (Some(Glyph::West), "", t!("shell.hint_unassign")),
@@ -673,12 +690,12 @@ impl ShellUi {
                             (Some(Glyph::East), "", t!("shell.hint_resume")),
                             (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
-                        _ if on_close_confirm => vec![
+                        _ if on_close_confirm => &[
                             (Some(Glyph::South), "", t!("hint.hold_confirm")),
                             (Some(Glyph::East), "", t!("common.cancel")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                         ],
-                        _ => vec![
+                        _ => &[
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
                             (Some(Glyph::South), "", t!("hint.select")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
@@ -688,42 +705,42 @@ impl ShellUi {
                     }
                 } else if nav_active {
                     match self.tab {
-                        ShellTab::Layout => vec![
+                        ShellTab::Layout => &[
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "R", t!("shell.hint_rotate")),
                             (None, "M", t!("shell.hint_monitor")),
                             (None, "Esc", t!("shell.hint_resume")),
                         ],
-                        ShellTab::Library => vec![
+                        ShellTab::Library => &[
                             (None, "↑↓", t!("shell.hint_navigate")),
                             (None, "Enter", t!("hint.select")),
                             (None, "Ctrl+F", t!("shell.hint_search")),
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_return")),
                         ],
-                        ShellTab::Performance if self.perf_tab.notices.is_some() => vec![
+                        ShellTab::Performance if self.perf_tab.notices.is_some() => &[
                             (None, "↑↓", t!("shell.hint_navigate")),
                             (None, "Enter", t!("hint.select")),
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("perf.tune_hide")),
                         ],
-                        ShellTab::Performance if spark_focused => vec![
+                        ShellTab::Performance if spark_focused => &[
                             (None, "←→", t!("shell.hint_scrub")),
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_resume")),
                         ],
-                        ShellTab::Inputs if self.inputs_tab.selected_device.is_some() => vec![
+                        ShellTab::Inputs if self.inputs_tab.selected_device.is_some() => &[
                             (None, "←→", t!("shell.hint_choose_screen")),
                             (None, "Enter", t!("shell.hint_assign")),
                             (None, "Esc", t!("common.cancel")),
                         ],
-                        ShellTab::Inputs => vec![
+                        ShellTab::Inputs => &[
                             (None, "↑↓", t!("shell.hint_navigate")),
                             (None, "Enter", t!("shell.hint_pick_assign")),
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_resume")),
                         ],
-                        _ => vec![
+                        _ => &[
                             (None, "↑↓", t!("shell.hint_navigate")),
                             (None, "Enter", t!("hint.select")),
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
@@ -732,24 +749,24 @@ impl ShellUi {
                     }
                 } else {
                     match self.tab {
-                        ShellTab::Layout => vec![
+                        ShellTab::Layout => &[
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "R", t!("shell.hint_rotate")),
                             (None, "M", t!("shell.hint_monitor")),
                             (None, "Esc", t!("shell.hint_resume")),
                         ],
-                        ShellTab::Library => vec![
+                        ShellTab::Library => &[
                             (None, "Ctrl+F", t!("shell.hint_search")),
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, t!("shell.key_click"), t!("shell.hint_inspect")),
                             (None, "Esc", t!("shell.hint_return")),
                         ],
-                        ShellTab::Inputs => vec![
+                        ShellTab::Inputs => &[
                             (None, t!("shell.key_drag"), t!("shell.hint_drag_assign")),
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_resume")),
                         ],
-                        _ => vec![
+                        _ => &[
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Shift+Tab", t!("shell.hint_resume")),
                             (None, "Esc", t!("shell.hint_resume")),
@@ -757,7 +774,7 @@ impl ShellUi {
                     }
                 };
                 let right = format!("PeerParty {}", self.backend.version_tag());
-                shell_chrome::bottom_hint_bar(ui, &hints, pad_style, &right);
+                shell_chrome::bottom_hint_bar(ui, hints, pad_style, &right);
             });
     }
 

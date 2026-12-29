@@ -120,26 +120,24 @@ fn handle_match(parsed: &Json) -> (u16, String) {
 
 fn handle_join_by_token(resolve_only: bool, parsed: &Json) -> (u16, String) {
     let token = parsed.get_str("token").unwrap_or("");
-    let lid = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
-        .invite_tokens
-        .get(token)
-        .cloned();
-    let Some(lobby_id) = lid else {
-        return (
-            404,
-            error_json("ERR_LOBBY_INVITE_INVALID", "invalid invite token"),
-        );
-    };
-    if resolve_only {
-        let found = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
-            .lobbies
-            .get(&lobby_id)
-            .cloned();
-        return match found {
-            Some(l) => (200, l.to_json(false).to_string()),
-            None => (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found")),
+    let lobby_id = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+        let Some(lid) = st.invite_tokens.get(token) else {
+            return (
+                404,
+                error_json("ERR_LOBBY_INVITE_INVALID", "invalid invite token"),
+            );
         };
-    }
+        if resolve_only {
+            let lobby = st.lobbies.get(lid).cloned();
+            drop(st);
+            return match lobby {
+                Some(l) => (200, l.to_json(false).to_string()),
+                None => (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found")),
+            };
+        }
+        lid.clone()
+    };
     join_lobby_internal(&lobby_id, parsed)
 }
 
