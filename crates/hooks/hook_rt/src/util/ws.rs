@@ -222,6 +222,10 @@ pub fn serve_frames<S, Out, W, M>(
                     return;
                 }
                 OP_PING => {
+                    if payload.len() > 125 {
+                        send_close(stream, Some(1002));
+                        return;
+                    }
                     if stream.write_all(&frame(OP_PONG, &payload)).is_err()
                         || stream.flush().is_err()
                     {
@@ -506,6 +510,29 @@ mod tests {
         assert!(fin2);
         assert_eq!(op2, OP_CLOSE);
         assert_eq!(payload2, 1009u16.to_be_bytes());
+    }
+
+    #[test]
+    fn serve_frames_rejects_oversize_ping_with_1002() {
+        let (_tx, rx) = std::sync::mpsc::channel::<String>();
+        let mut stream = DuplexMock {
+            read_buf: io::Cursor::new(Vec::new()),
+            written: Vec::new(),
+        };
+        let oversized_ping = frame(OP_PING, &[b'p'; 126]);
+        serve_frames(
+            &mut stream,
+            oversized_ping,
+            &rx,
+            256,
+            |s, text| write_text_frame(s, &text),
+            |_, _, _| FrameAction::Continue,
+        );
+        let (fin, op, payload, _) =
+            parse_frame(&stream.written).expect("close frame written for oversize ping");
+        assert!(fin);
+        assert_eq!(op, OP_CLOSE);
+        assert_eq!(payload, 1002u16.to_be_bytes());
     }
 
     #[test]
