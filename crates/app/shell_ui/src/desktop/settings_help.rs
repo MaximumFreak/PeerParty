@@ -584,9 +584,19 @@ pub(super) fn overlay(
 
 /// Anything "Reset to recommended" would change.
 pub(super) fn differs_from_recommended(p: &Prefs) -> bool {
-    let mut r = p.clone();
-    reset_to_recommended(&mut r);
-    r != *p
+    let d = Prefs::default();
+    p.modes != d.modes
+        || p.hotkeys != d.hotkeys
+        || p.overlay != d.overlay
+        || p.overlay_scale != d.overlay_scale
+        || p.glyphs != d.glyphs
+        || p.draw != d.draw
+        || p.steam_saves != d.steam_saves
+        || p.ui.toasts != d.ui.toasts
+        || p.ui.effects != d.ui.effects
+        || p.ui.haptics != d.ui.haptics
+        || p.perf_hud != d.perf_hud
+        || p.ui.perf_hud_graph != d.ui.perf_hud_graph
 }
 
 /// The recommended answer to everything but who you are and who can join you.

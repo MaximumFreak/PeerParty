@@ -621,7 +621,7 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
     };
 
     let lan = crate::net::lan();
-    let lan_info: Option<HashMap<String, (bool, bool)>> = lan.map(|lan| {
+    let lan_info: Option<Vec<(String, (bool, bool))>> = lan.map(|lan| {
         let candidate_lan_ids: Vec<String> = {
             let reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
             let mut ids = Vec::new();
@@ -656,8 +656,8 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
                 continue;
             }
             let is_owner = if let Some(ref info) = lan_info {
-                match info.get(&c.lan_id) {
-                    Some(&(true, owner)) => owner,
+                match info.iter().find(|(id, _)| id == &c.lan_id).map(|(_, v)| *v) {
+                    Some((true, owner)) => owner,
                     _ => continue,
                 }
             } else {

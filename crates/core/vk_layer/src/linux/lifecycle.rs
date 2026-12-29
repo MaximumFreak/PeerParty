@@ -88,7 +88,7 @@ unsafe fn find_layer_device_info(p_next: *const c_void) -> *mut vk::VkLayerDevic
 unsafe fn query_device_extensions(
     enumerate: vk::PfnVkEnumerateDeviceExtensionProperties,
     phys_dev: vk::VkPhysicalDevice,
-) -> Vec<String> {
+) -> Vec<vk::VkExtensionProperties> {
     let mut count = 0u32;
     // SAFETY: Caller supplies a valid `phys_dev` and `enumerate` function pointer.
     if unsafe { enumerate(phys_dev, ptr::null(), &mut count, ptr::null_mut()) } != vk::VK_SUCCESS
@@ -107,15 +107,8 @@ unsafe fn query_device_extensions(
     if unsafe { enumerate(phys_dev, ptr::null(), &mut count, props.as_mut_ptr()) } < 0 {
         return Vec::new();
     }
+    props.truncate(count as usize);
     props
-        .iter()
-        .take(count as usize)
-        .filter_map(|p| {
-            // SAFETY: Vulkan guarantees `extension_name` is NUL-terminated within `VK_MAX_EXTENSION_NAME_SIZE`.
-            let cstr = unsafe { CStr::from_ptr(p.extension_name.as_ptr()) };
-            cstr.to_str().ok().map(ToOwned::to_owned)
-        })
-        .collect()
 }
 
 fn ext_list_has(list: &[*const c_char], name: &CStr) -> bool {
@@ -124,8 +117,12 @@ fn ext_list_has(list: &[*const c_char], name: &CStr) -> bool {
         .any(|&p| unsafe { bounded_cstr(p, vk::VK_MAX_EXTENSION_NAME_SIZE) } == Some(name))
 }
 
-fn supported_has(supported: &[String], name: &CStr) -> bool {
-    supported.iter().any(|s| s.as_bytes() == name.to_bytes())
+fn supported_has(supported: &[vk::VkExtensionProperties], name: &CStr) -> bool {
+    supported.iter().any(|p| {
+        // SAFETY: Vulkan guarantees `extension_name` is NUL-terminated within `VK_MAX_EXTENSION_NAME_SIZE`.
+        let cstr = unsafe { CStr::from_ptr(p.extension_name.as_ptr()) };
+        cstr.to_str().is_ok() && cstr.to_bytes() == name.to_bytes()
+    })
 }
 
 unsafe fn query_local_modifier_support(

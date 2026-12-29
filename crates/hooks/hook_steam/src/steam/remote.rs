@@ -209,6 +209,33 @@ fn list(dir: &Path) -> Vec<(String, u64)> {
     out
 }
 
+/// Counts the player's files without allocating names or sorting.
+fn count_files(dir: &Path) -> usize {
+    fn walk(base: &Path, p: &Path, count: &mut usize) {
+        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            if *count >= 10_000 {
+                return;
+            }
+            let path = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                // write_whole's work folder.
+                if e.file_name() != ".peerparty-writing" {
+                    walk(base, &path, count);
+                }
+            } else if ft.is_file() && e.metadata().is_ok() && path.strip_prefix(base).is_ok() {
+                *count += 1;
+            }
+        }
+    }
+    let mut count = 0;
+    walk(dir, dir, &mut count);
+    count
+}
+
 fn write_file(dir: &Path, name: &str, data: &[u8]) -> bool {
     let Some(p) = file_in(dir, name) else {
         return false;
@@ -550,7 +577,7 @@ vmethod! {
 vmethod! {
     fn v_count(this: usize) -> i32 {
         let n = match dir() {
-            Some(d) => list(&d).len() as i32,
+            Some(d) => count_files(&d) as i32,
             None => {
                 watched();
                 call_real!(this, "GetFileCount", fn() -> i32, 0)
