@@ -169,6 +169,9 @@ ffi_fn! {
         lobby_id: u64,
         out: *mut Discord_LobbyHandle,
     ) -> bool {
+        if out.is_null() {
+            return false;
+        }
         let Some(state) = client_state(client) else {
             return false;
         };
@@ -176,7 +179,7 @@ ffi_fn! {
         let Some(lobby) = st.lobbies.get(&lobby_id) else {
             return false;
         };
-        // SAFETY: Caller passed a valid `out` handle pointer (checked for null inside `write_handle`).
+        // SAFETY: `out` was checked non-null and is valid for writing a `Discord_LobbyHandle`.
         unsafe { write_handle(out, lobby.clone(), |dst, p| dst.opaque = p) };
         true
     }

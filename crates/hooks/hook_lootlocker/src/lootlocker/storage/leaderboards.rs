@@ -211,12 +211,16 @@ pub fn handle_leaderboards(
             )
         }
         ("GET", Some("member"), Some(member_id)) => {
+            let member_key = clamp_key(&crate::util::http::url_decode(member_id));
+            if member_key.is_empty() {
+                return (400, error_json("invalid member id"));
+            }
             let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
             ensure_loaded(&mut st, &me.player_ulid);
             let Some(board) = st.leaderboards.get(&board_key) else {
                 return (404, error_json("member not found"));
             };
-            let Some(row) = board.get(member_id) else {
+            let Some(row) = board.get(&member_key) else {
                 return (404, error_json("member not found"));
             };
             let rank = member_rank(board, row.score, &row.member_id);

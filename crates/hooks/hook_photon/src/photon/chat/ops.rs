@@ -97,14 +97,25 @@ impl Chat {
                     ch.publish_subscribers = publish;
                 }
                 if let Some(pairs) = &raw_props {
+                    let mut used = table_bytes(&ch.props);
                     for (k, v) in pairs {
                         if !matches!(
                             k.as_u8(),
                             Some(PROP_MAX_SUBSCRIBERS | PROP_PUBLISH_SUBSCRIBERS)
                         ) && !v.is_null()
-                            && ch.props.len() < 256
                         {
-                            table_set(&mut ch.props, k.clone(), v.clone());
+                            let key_bytes = value_bytes(k);
+                            let old = table_get(&ch.props, k);
+                            let is_new = old.is_none();
+                            let old_bytes =
+                                old.map_or(0, |prev| key_bytes.saturating_add(value_bytes(prev)));
+                            let new_bytes = key_bytes.saturating_add(value_bytes(v));
+                            let next_used =
+                                used.saturating_sub(old_bytes).saturating_add(new_bytes);
+                            if (!is_new || ch.props.len() < 256) && next_used <= MAX_PROPS_BYTES {
+                                table_set(&mut ch.props, k.clone(), v.clone());
+                                used = next_used;
+                            }
                         }
                     }
                 }
@@ -290,6 +301,9 @@ impl Chat {
             return -6;
         };
         let message = param(p, key::MESSAGE).cloned().unwrap_or(Value::Null);
+        if value_bytes(&message) > MAX_HISTORY_MSG_BYTES {
+            return -6;
+        }
         let key = private_key(app, me, &to);
         if !self.private_ids.contains_key(&key) && self.private_ids.len() >= MAX_CHANNELS {
             return -3;

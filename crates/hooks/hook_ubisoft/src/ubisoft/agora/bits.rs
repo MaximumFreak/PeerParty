@@ -155,7 +155,12 @@ impl<'a> Reader<'a> {
     }
 
     pub fn bits(&mut self, n: usize) -> Option<u64> {
-        if self.at + n > self.data.len() * 8 {
+        if n > 64 {
+            return None;
+        }
+        let end = self.at.checked_add(n)?;
+        let total_bits = self.data.len().checked_mul(8)?;
+        if end > total_bits {
             return None;
         }
         let mut v = 0;
@@ -233,5 +238,13 @@ mod tests {
         assert_eq!(unhex("+f"), None);
         assert_eq!(unhex("zz"), None);
         assert_eq!(unhex("é"), None);
+    }
+
+    #[test]
+    fn reader_bits_rejects_width_over_64_and_overflow() {
+        let data = [0u8; 16];
+        let mut r = super::Reader::new(&data).expect("header");
+        assert_eq!(r.bits(65), None);
+        assert_eq!(r.bits(usize::MAX), None);
     }
 }

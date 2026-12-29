@@ -350,3 +350,45 @@ fn delete_missing_progression_does_not_bump_rev() {
     };
     assert_eq!(rev_after, rev_before);
 }
+
+#[test]
+fn get_leaderboard_member_decodes_and_clamps_id() {
+    let me = local_identity();
+    let board_key = "decode-test-board";
+    let member_id = "player one";
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+        ensure_loaded(&mut st, &me.player_ulid);
+        let mut board = HashMap::new();
+        board.insert(
+            member_id.to_string(),
+            LeaderboardScore {
+                member_id: member_id.to_string(),
+                score: 42,
+                metadata: String::new(),
+                player_id: me.player_id,
+                player_ulid: me.player_ulid.clone(),
+                public_uid: me.public_uid.clone(),
+                player_name: me.player_name.clone(),
+            },
+        );
+        st.leaderboards.insert(board_key.to_string(), board);
+    }
+    let (status, body) = leaderboards::handle_leaderboards(
+        "GET",
+        "/game/v1/leaderboards/decode-test-board/member/player%20one",
+        "/game/v1/leaderboards/decode-test-board/member/player%20one",
+        "",
+    );
+    assert_eq!(status, 200);
+    let parsed = Json::parse(&body).expect("valid json");
+    assert_eq!(parsed.get_str("member_id"), Some(member_id));
+
+    let (empty_status, _) = leaderboards::handle_leaderboards(
+        "GET",
+        "/game/v1/leaderboards/decode-test-board/member/%20%20",
+        "/game/v1/leaderboards/decode-test-board/member/%20%20",
+        "",
+    );
+    assert_eq!(empty_status, 400);
+}

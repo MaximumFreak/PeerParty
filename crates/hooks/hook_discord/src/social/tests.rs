@@ -970,3 +970,31 @@ fn social_chan_request_accepts_only_social_sdk_sockets() {
     assert!(pending_meta_updates.is_empty());
     assert!(pending_evicted_lan.is_empty());
 }
+
+#[test]
+fn get_lobby_handle_returns_false_for_null_out() {
+    let _g = crate::test_guard();
+    let mut client = Discord_Client::default();
+    // SAFETY: Test exercises C ABI client lifecycle on a valid stack-allocated `Discord_Client`.
+    unsafe {
+        Discord_Client_Init(&mut client);
+        let state = super::client::client_state(&mut client).expect("client state");
+        {
+            let mut st = super::state::lock_social(&state, "discord.social.test");
+            let mut evicted = Vec::new();
+            st.create_local_lobby(
+                "secret-null-out".into(),
+                42,
+                BTreeMap::new(),
+                BTreeMap::new(),
+                &mut evicted,
+            );
+        }
+        assert!(!super::client::Discord_Client_GetLobbyHandle(
+            &mut client,
+            42,
+            std::ptr::null_mut(),
+        ));
+        Discord_Client_Drop(&mut client);
+    }
+}
