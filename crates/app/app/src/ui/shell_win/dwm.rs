@@ -111,8 +111,9 @@ pub(crate) fn read_clipboard_text(hwnd: HWND) -> Option<String> {
     if unsafe { OpenClipboard(hwnd) } == 0 {
         return None;
     }
-    // SAFETY: Clipboard is open for this thread; `ptr` is null-checked, scanned up to 65,536
-    // UTF-16 code units, copied into a `String`, and unlocked before `CloseClipboard`.
+    // SAFETY: Clipboard is open for this thread; `ptr` is null-checked, bounded by both the
+    // allocation's `GlobalSize` (in UTF-16 code units) and 65,536, copied into a `String`, and
+    // unlocked before `CloseClipboard`.
     let out = unsafe {
         let h = GetClipboardData(CF_UNICODETEXT);
         if h.is_null() {
@@ -122,8 +123,9 @@ pub(crate) fn read_clipboard_text(hwnd: HWND) -> Option<String> {
             if ptr.is_null() {
                 None
             } else {
+                let max_units = (GlobalSize(h) / std::mem::size_of::<u16>()).min(65_536);
                 let mut len = 0usize;
-                while *ptr.add(len) != 0 && len < 65_536 {
+                while len < max_units && *ptr.add(len) != 0 {
                     len += 1;
                 }
                 let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
