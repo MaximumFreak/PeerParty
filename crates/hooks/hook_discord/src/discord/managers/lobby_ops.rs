@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::social::search_query_vtable;
 use super::*;
 
@@ -146,6 +148,61 @@ ffi_fn! {
     }
 }
 
+fn apply_member_meta_ops(
+    member_metadata: &mut HashMap<DiscordUserId, BTreeMap<String, String>>,
+    user_id: DiscordUserId,
+    ops: Vec<MetaOp>,
+) -> (
+    BTreeMap<String, Option<String>>,
+    BTreeMap<String, Option<String>>,
+) {
+    let entry = member_metadata.entry(user_id).or_default();
+    let mut prev_keys: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut net_ops: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for op in ops {
+        match op {
+            MetaOp::Set(k, v) => {
+                prev_keys
+                    .entry(k.clone())
+                    .or_insert_with(|| entry.get(&k).cloned());
+                entry.insert(k.clone(), v.clone());
+                net_ops.insert(k, Some(v));
+            }
+            MetaOp::Delete(k) => {
+                prev_keys
+                    .entry(k.clone())
+                    .or_insert_with(|| entry.get(&k).cloned());
+                entry.remove(&k);
+                net_ops.insert(k, None);
+            }
+        }
+    }
+    (prev_keys, net_ops)
+}
+
+fn rollback_member_meta_keys(
+    member_metadata: &mut HashMap<DiscordUserId, BTreeMap<String, String>>,
+    user_id: DiscordUserId,
+    prev_keys: BTreeMap<String, Option<String>>,
+) {
+    let Some(entry) = member_metadata.get_mut(&user_id) else {
+        return;
+    };
+    for (k, prev) in prev_keys {
+        match prev {
+            Some(v) => {
+                entry.insert(k, v);
+            }
+            None => {
+                entry.remove(&k);
+            }
+        }
+    }
+    if entry.is_empty() {
+        member_metadata.remove(&user_id);
+    }
+}
+
 ffi_fn! {
     pub(super) unsafe extern "C" fn lobby_update_member(
         mgr: *mut IDiscordLobbyManager,
@@ -173,21 +230,8 @@ ffi_fn! {
         let res = if user_id != my_user_id() {
             DISCORD_RESULT_INVALID_PERMISSIONS
         } else if let Some(local) = st.lobbies.get_mut(&lobby_id) {
-            let prev_member_meta = local.member_metadata.get(&user_id).cloned();
-            let entry = local.member_metadata.entry(user_id).or_default();
-            let mut net_ops: BTreeMap<String, Option<String>> = BTreeMap::new();
-            for op in txn.meta_ops {
-                match op {
-                    MetaOp::Set(k, v) => {
-                        entry.insert(k.clone(), v.clone());
-                        net_ops.insert(k, Some(v));
-                    }
-                    MetaOp::Delete(k) => {
-                        entry.remove(&k);
-                        net_ops.insert(k, None);
-                    }
-                }
-            }
+            let (prev_keys, net_ops) =
+                apply_member_meta_ops(&mut local.member_metadata, user_id, txn.meta_ops);
             let mut set_attrs = Vec::new();
             let mut del_keys = Vec::new();
             for (k, v) in net_ops {
@@ -208,14 +252,7 @@ ffi_fn! {
                 log!("discord: lobby_update_member lan.update failed for {lan_id}: {e:?}");
                 let mut st = lock_sdk(&core.state, "discord.lobby");
                 if let Some(local) = st.lobbies.get_mut(&lobby_id) {
-                    match prev_member_meta {
-                        Some(prev) => {
-                            local.member_metadata.insert(user_id, prev);
-                        }
-                        None => {
-                            local.member_metadata.remove(&user_id);
-                        }
-                    }
+                    rollback_member_meta_keys(&mut local.member_metadata, user_id, prev_keys);
                 }
                 st.push_cb(move || invoke_result(callback, data, DISCORD_RESULT_INTERNAL_ERROR));
                 return;
@@ -581,5 +618,57 @@ ffi_fn! {
             );
         }
         DISCORD_RESULT_OK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rollback_member_meta_preserves_concurrent_edits_to_other_keys() {
+        let user_id: DiscordUserId = 42;
+        let mut meta: HashMap<DiscordUserId, BTreeMap<String, String>> = HashMap::new();
+        let mut initial = BTreeMap::new();
+        initial.insert("role".into(), "scout".into());
+        initial.insert("team".into(), "red".into());
+        meta.insert(user_id, initial);
+
+        let (prev_keys, _net_ops) = apply_member_meta_ops(
+            &mut meta,
+            user_id,
+            vec![
+                MetaOp::Set("role".into(), "sniper".into()),
+                MetaOp::Set("role".into(), "medic".into()),
+                MetaOp::Set("weapon".into(), "bow".into()),
+                MetaOp::Delete("team".into()),
+            ],
+        );
+
+        // Concurrent edit to an unrelated key while `core.state` is unlocked.
+        let entry = meta.entry(user_id).or_default();
+        entry.insert("skin".into(), "winter".into());
+
+        rollback_member_meta_keys(&mut meta, user_id, prev_keys);
+
+        let after = meta.get(&user_id).expect("member metadata entry present");
+        assert_eq!(after.get("role").map(String::as_str), Some("scout"));
+        assert_eq!(after.get("team").map(String::as_str), Some("red"));
+        assert!(!after.contains_key("weapon"));
+        assert_eq!(after.get("skin").map(String::as_str), Some("winter"));
+    }
+
+    #[test]
+    fn rollback_member_meta_removes_empty_entry_when_no_concurrent_keys() {
+        let user_id: DiscordUserId = 99;
+        let mut meta: HashMap<DiscordUserId, BTreeMap<String, String>> = HashMap::new();
+
+        let (prev_keys, _net_ops) = apply_member_meta_ops(
+            &mut meta,
+            user_id,
+            vec![MetaOp::Set("temp".into(), "1".into())],
+        );
+        rollback_member_meta_keys(&mut meta, user_id, prev_keys);
+        assert!(!meta.contains_key(&user_id));
     }
 }
