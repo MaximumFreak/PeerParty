@@ -83,6 +83,7 @@ fn state() -> &'static Mutex<SocialState> {
 use crate::util::baas::clamp_trimmed_chars as clamp_str;
 
 fn friend_entry_json(social_id: &str, name: &str, disc: &str, presence: &PresenceRec) -> Json {
+    let presence_json = presence.to_json(social_id);
     Json::obj(vec![
         ("socialId", Json::str(social_id)),
         (
@@ -93,8 +94,8 @@ fn friend_entry_json(social_id: &str, name: &str, disc: &str, presence: &Presenc
             ]),
         ),
         ("providerAccounts", Json::Arr(Vec::new())),
-        ("presences", Json::Arr(vec![presence.to_json(social_id)])),
-        ("presence", presence.to_json(social_id)),
+        ("presences", Json::Arr(vec![presence_json.clone()])),
+        ("presence", presence_json),
     ])
 }
 
@@ -115,9 +116,9 @@ fn build_friend_list_payload(
         if seen.insert(sid.clone()) {
             let disc = discriminator_of(*peer_id);
             let name = if peer_name.trim().is_empty() {
-                format!("Player{disc}")
+                std::borrow::Cow::Owned(format!("Player{disc}"))
             } else {
-                peer_name.clone()
+                std::borrow::Cow::Borrowed(peer_name.as_str())
             };
             let pres = st.peer_presence.get(&sid).unwrap_or(&default_pres);
             friends_json.push(friend_entry_json(&sid, &name, &disc, pres));
@@ -393,23 +394,24 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
                 st.local_presence.clone()
             };
 
+            let pres_json = updated.to_json(&local_social_id);
             crate::net::set_presence(
                 "pragma",
                 vec![
-                    ("pragma.status".to_string(), updated.basic_presence.clone()),
-                    ("pragma.rich".to_string(), updated.rich_presence.clone()),
+                    ("pragma.status".to_string(), updated.basic_presence),
+                    ("pragma.rich".to_string(), updated.rich_presence),
                 ],
             );
 
             let notif = Json::obj(vec![
                 ("socialId", Json::str(&local_social_id)),
                 ("playerId", Json::str(&local_social_id)),
-                ("presence", updated.to_json(&local_social_id)),
+                ("presence", pres_json.clone()),
             ]);
             ws::broadcast_notification("FriendRpc.PresenceUpdateV1Notification", notif.clone());
             ws::broadcast_notification("PresenceRpc.PresenceUpdateV1Notification", notif);
 
-            let body = Json::obj(vec![("presence", updated.to_json(&local_social_id))]);
+            let body = Json::obj(vec![("presence", pres_json)]);
             (200, rpc_response(request_id, &resp_type, body))
         }
         "FriendRpc.GetPresenceForPlayerV1Request"
@@ -454,17 +456,18 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
                 st.local_presence.basic_presence = "OFFLINE".to_string();
                 st.local_presence.clone()
             };
+            let pres_json = updated.to_json(&local_social_id);
             crate::net::set_presence(
                 "pragma",
                 vec![
-                    ("pragma.status".to_string(), updated.basic_presence.clone()),
-                    ("pragma.rich".to_string(), updated.rich_presence.clone()),
+                    ("pragma.status".to_string(), updated.basic_presence),
+                    ("pragma.rich".to_string(), updated.rich_presence),
                 ],
             );
             let notif = Json::obj(vec![
                 ("socialId", Json::str(&local_social_id)),
                 ("playerId", Json::str(&local_social_id)),
-                ("presence", updated.to_json(&local_social_id)),
+                ("presence", pres_json),
             ]);
             ws::broadcast_notification("FriendRpc.PresenceUpdateV1Notification", notif.clone());
             ws::broadcast_notification("PresenceRpc.PresenceRemovedV1Notification", notif);
