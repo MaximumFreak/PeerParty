@@ -95,14 +95,14 @@ fn pump_loop() {
                 let text = String::from_utf8_lossy(&pkt.data).into_owned();
                 let from_uid = blaze_id(pkt.peer);
                 let msg_id = NEXT_MSG_ID.fetch_add(1, Ordering::Relaxed) as i64;
+                let payload = build_notify_message(msg_id, from_uid, blaze_id(lan.me()), &text);
                 {
                     let mut q = hub().messages.lock();
                     if q.len() >= MAX_CACHED_MESSAGES {
                         q.pop_front();
                     }
-                    q.push_back((msg_id, from_uid, text.clone()));
+                    q.push_back((msg_id, from_uid, text));
                 }
-                let payload = build_notify_message(msg_id, from_uid, blaze_id(lan.me()), &text);
                 hub().broadcast(FireFrame::notify(
                     COMP_MESSAGING,
                     NOTIFY_MSG_MESSAGE,

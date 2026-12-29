@@ -36,8 +36,8 @@ pub struct WrapperError(pub String);
 pub fn read(script: &Path, args: &[OsString]) -> Result<Wrapped, WrapperError> {
     let bytes =
         std::fs::read(script).map_err(|e| WrapperError(format!("{}: {e}", script.display())))?;
-    let text = String::from_utf8(bytes.clone())
-        .unwrap_or_else(|_| bytes.iter().map(|&b| b as char).collect());
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|e| e.into_bytes().into_iter().map(|b| b as char).collect());
     parse(script, &text, args, |p| p.is_file())
 }
 
@@ -302,11 +302,13 @@ fn expand(
     while let Some(i) = rest.find('%') {
         out.push_str(&rest[..i]);
         let after = &rest[i + 1..];
-        let lower = after.to_ascii_lowercase();
         if let Some(r) = after.strip_prefix('%') {
             out.push('%');
             rest = r;
-        } else if lower.starts_with("~dp0") {
+        } else if after
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("~dp0"))
+        {
             let mut d = dir.to_string_lossy().into_owned();
             if !d.ends_with('\\') {
                 d.push('\\');
