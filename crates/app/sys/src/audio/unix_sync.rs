@@ -182,12 +182,12 @@ fn update_default_sink_pin(
                     }
                     g.snapshot.default_sink = Some(p1_sink.clone());
                 }
-                snap.default_sink = Some(p1_sink.clone());
                 peerparty_rt::logging::shell_note(&format!(
                     "[audio-route] set default sink to P1's sink {:?} (was {:?}) so hardware volume buttons control Player 1",
                     p1_sink,
                     prev.as_deref().unwrap_or("<none>")
                 ));
+                snap.default_sink = Some(p1_sink);
             }
         }
     } else if let Some(orig) = saved_default_sink {
@@ -205,11 +205,11 @@ fn update_default_sink_pin(
                     g.saved_default_sink = None;
                     g.snapshot.default_sink = Some(orig.clone());
                 }
-                snap.default_sink = Some(orig.clone());
                 peerparty_rt::logging::shell_note(&format!(
                     "[audio-route] restored default sink to {:?} (split audio no longer active)",
                     orig
                 ));
+                snap.default_sink = Some(orig);
             }
         } else {
             lock.lock().saved_default_sink = None;
@@ -412,7 +412,7 @@ pub(super) fn sync_streams_once(lock: &Mutex<SharedState>) {
         &inp.slots_cfg,
         &mut inp.snap,
         any_routing_active,
-        inp.saved_default_sink.clone(),
+        inp.saved_default_sink.take(),
     );
 
     let desired = resolve_desired_sinks(&inp.slots_cfg, &inp.snap);

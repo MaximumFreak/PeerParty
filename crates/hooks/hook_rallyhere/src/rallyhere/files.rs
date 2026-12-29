@@ -316,13 +316,14 @@ pub fn instance_value(v: &Json) -> Result<InstanceDefaults, ConfigError> {
             ));
         };
         for key in ["custom_data", "private_conn_str", "public_conn_str"] {
+            let Some(x) = field(p, key) else {
+                continue;
+            };
             let what = format!("instance.join_params.{key}");
-            match field(p, key) {
-                None => {}
-                Some(x) if key == "custom_data" => {
-                    d.join.push((key.to_string(), string_map_json(x, &what)?));
-                }
-                Some(x) => d.join.push((key.to_string(), Json::str(string(x, &what)?))),
+            if key == "custom_data" {
+                d.join.push((key.to_string(), string_map_json(x, &what)?));
+            } else {
+                d.join.push((key.to_string(), Json::str(string(x, &what)?)));
             }
         }
     }
@@ -476,16 +477,14 @@ pub fn template(name: &str, t: &Json) -> Result<Json, ConfigError> {
                 "expected an object",
             ));
         };
-        let pairs: Vec<&(String, Json)> =
-            pairs.iter().filter(|(k, _)| !k.starts_with('_')).collect();
-        if pairs.len() > MAX_PLATFORMS {
-            return Err(ConfigError::field(
-                format!("{what}.platform_templates"),
-                format!("more than {MAX_PLATFORMS} entries"),
-            ));
-        }
         let mut platforms = Vec::new();
-        for (p, pt) in pairs {
+        for (p, pt) in pairs.iter().filter(|(k, _)| !k.starts_with('_')) {
+            if platforms.len() >= MAX_PLATFORMS {
+                return Err(ConfigError::field(
+                    format!("{what}.platform_templates"),
+                    format!("more than {MAX_PLATFORMS} entries"),
+                ));
+            }
             bounded(p, &what)?;
             platforms.push((
                 p.clone(),
