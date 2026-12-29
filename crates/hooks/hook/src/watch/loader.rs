@@ -317,7 +317,7 @@ struct LdrNote {
     size_of_image: u32,
 }
 
-pub(super) fn loaded_modules() -> Vec<Mod> {
+pub(super) fn loaded_modules() -> Option<Vec<Mod>> {
     under_loader_lock(|| {
         ldr_entries()
             .into_iter()
@@ -334,7 +334,6 @@ pub(super) fn loaded_modules() -> Vec<Mod> {
             })
             .collect()
     })
-    .unwrap_or_default()
 }
 
 /// Runs `f` holding the loader lock, so no other thread loads or unloads a module (and
