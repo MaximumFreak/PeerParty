@@ -293,6 +293,16 @@ pub fn serve_frames_with_keepalive<S, Out, W, M, K>(
                         send_close(stream, Some(1002));
                         return;
                     }
+                    if fin && opcode != 0 {
+                        if payload.len() > max_msg_bytes {
+                            send_close(stream, Some(1009));
+                            return;
+                        }
+                        if on_message(stream, opcode, &payload) == FrameAction::Stop {
+                            return;
+                        }
+                        continue;
+                    }
                     let effective_op = if opcode == 0 { frag_op } else { opcode };
                     if opcode != 0 {
                         frag_op = opcode;

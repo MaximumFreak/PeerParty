@@ -323,9 +323,14 @@ thread_local! {
 }
 
 pub(super) fn set_last_error(msg: &str) {
-    let clean: String = msg.chars().filter(|&c| c != '\0').collect();
+    let cstr = if msg.contains('\0') {
+        let clean: String = msg.chars().filter(|&c| c != '\0').collect();
+        CString::new(clean).unwrap_or_default()
+    } else {
+        CString::new(msg).unwrap_or_default()
+    };
     LAST_ERROR.with(|cell| {
-        *cell.borrow_mut() = CString::new(clean).unwrap_or_default();
+        *cell.borrow_mut() = cstr;
     });
 }
 

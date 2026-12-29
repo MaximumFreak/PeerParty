@@ -232,7 +232,7 @@ fn handshake_line(s: &mut TcpStream) -> Option<String> {
     }
     s.set_read_timeout(Some(initial_rem)).ok()?;
     let mut last_timeout_set = Instant::now();
-    let mut line = Vec::new();
+    let mut line = Vec::with_capacity(MAX_HANDSHAKE + 1);
     let mut b = [0u8];
     while line.len() <= MAX_HANDSHAKE {
         let now = Instant::now();
