@@ -4,24 +4,40 @@
 use std::path::Path;
 
 /// The value of attribute `name` in an XML start tag: `name="..."` or `name='...'`,
-/// not the end of another name (`xName="..."`).
+/// not the end of another name (`xName="..."`, `foo-Name="..."`, `ns:Name="..."`)
+/// and not inside another attribute's quoted value.
 pub fn attr(tag: &str, name: &str) -> Option<String> {
-    let mut from = 0;
-    while from < tag.len() {
-        let idx = tag[from..].find(name).map(|i| from + i)?;
-        let before_ok = !tag[..idx]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_');
-        let after = &tag[idx + name.len()..];
-        if before_ok
-            && let Some(after_eq) = after.strip_prefix('=')
-            && let Some(quote) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'')
-        {
-            let rest = &after_eq[1..];
-            return rest.find(quote).map(|end| rest[..end].to_string());
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < tag.len() {
+        let ch = tag[i..].chars().next()?;
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            i += ch.len_utf8();
+            continue;
         }
-        from = idx + name.len();
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if tag[i..].starts_with(name) {
+            let before_ok = !tag[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'));
+            let after = &tag[i + name.len()..];
+            if before_ok
+                && let Some(after_eq) = after.strip_prefix('=')
+                && let Some(q) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'')
+            {
+                let rest = &after_eq[1..];
+                return rest.find(q).map(|end| rest[..end].to_string());
+            }
+        }
+        i += ch.len_utf8();
     }
     None
 }
@@ -49,7 +65,21 @@ pub fn tags<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
                 if !xml[from..].starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
                     continue;
                 }
-                let Some(end) = xml[from..].find('>') else {
+                let mut end_rel = None;
+                let mut quote: Option<char> = None;
+                for (offset, ch) in xml[from..].char_indices() {
+                    if let Some(q) = quote {
+                        if ch == q {
+                            quote = None;
+                        }
+                    } else if ch == '"' || ch == '\'' {
+                        quote = Some(ch);
+                    } else if ch == '>' {
+                        end_rel = Some(offset);
+                        break;
+                    }
+                }
+                let Some(end) = end_rel else {
                     break;
                 };
                 found.push(&xml[i..from + end]);
@@ -230,5 +260,28 @@ mod tests {
         std::fs::write(&raw_bad_utf8, [0xC3u8, 0x28]).unwrap();
         assert_eq!(read_xml(&raw_bad_utf8), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attr_and_tags_respect_quotes_and_name_prefixes() {
+        let xml = r#"<Game><Executable Note="Id='fake' a>b" foo-Name="bad" xml:Name="ns" a.Name="dot" Name="Bin/Real.exe" Id="Real" /></Game>"#;
+        let found = tags(xml, "Executable");
+        assert_eq!(found.len(), 1);
+        assert_eq!(attr(found[0], "Id").as_deref(), Some("Real"));
+        assert_eq!(attr(found[0], "Name").as_deref(), Some("Bin/Real.exe"));
+        assert_eq!(main_program(xml).as_deref(), Some("Bin\\Real.exe"));
+
+        // Attribute inside single quotes containing double-quoted decoy.
+        let single_quoted = r#"<Executable Note='Name="fake.exe"' Name='Bin/True.exe' />"#;
+        assert_eq!(attr(single_quoted, "Name").as_deref(), Some("Bin/True.exe"));
+
+        // Rejects hyphenated, namespaced, and dotted prefixes when real attr is absent.
+        assert_eq!(
+            attr(r#"<Executable foo-Id="1" xml:Id="2" a.Id="3" />"#, "Id"),
+            None
+        );
+
+        // Unterminated quoted '>' does not produce a truncated tag.
+        assert!(tags(r#"<Executable Note="a>b"#, "Executable").is_empty());
     }
 }
