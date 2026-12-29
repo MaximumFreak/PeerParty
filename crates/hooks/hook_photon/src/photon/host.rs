@@ -494,6 +494,7 @@ fn run_server_loop(
 ) {
     let now = || start.elapsed().as_millis() as i64;
     let mut adapters: HashMap<(usize, SocketAddr), Adapter> = HashMap::new();
+    let mut adapter_keys: Vec<(usize, SocketAddr)> = Vec::new();
     let mut next = 0i64;
     let mut failures = 0u32;
     while !stop.load(Ordering::Relaxed) {
@@ -516,8 +517,9 @@ fn run_server_loop(
                 route(&mut server, &mut adapters, &udp_senders, outs, t);
                 udp_senders.prune_chat_peers(|addr| server.has_conn(1, addr));
                 // The adapters' own acks and pings.
-                let keys: Vec<(usize, SocketAddr)> = adapters.keys().copied().collect();
-                for k in keys {
+                adapter_keys.clear();
+                adapter_keys.extend(adapters.keys().copied());
+                for &k in &adapter_keys {
                     let (dgs, dead) = adapters
                         .get_mut(&k)
                         .map(|a| {

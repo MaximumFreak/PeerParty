@@ -50,19 +50,21 @@ pub(super) fn peer_presence(lan: &Lan, peer: PeerId) -> Json {
 pub(super) use crate::util::baas::attr_str as lobby_attr_str;
 
 pub(super) fn lobby_to_match_json(lan: &Lan, lobby: &Lobby, my_sid: &str) -> Json {
+    let me = lan.me();
+    let my_name = local_username();
     let label = lobby_attr_str(lobby, "label").unwrap_or("");
     let presences: Vec<Json> = lobby
         .members
         .iter()
         .map(|m| {
-            if m.id == lan.me() {
-                presence_json(m.id, &local_username(), my_sid, None)
+            if m.id == me {
+                presence_json(m.id, &my_name, my_sid, None)
             } else {
                 peer_presence(lan, m.id)
             }
         })
         .collect();
-    let self_p = presence_json(lan.me(), &local_username(), my_sid, None);
+    let self_p = presence_json(me, &my_name, my_sid, None);
     Json::obj(vec![
         ("match_id", Json::str(&lobby.id)),
         ("authoritative", Json::Bool(false)),
@@ -74,25 +76,27 @@ pub(super) fn lobby_to_match_json(lan: &Lan, lobby: &Lobby, my_sid: &str) -> Jso
 }
 
 pub(super) fn lobby_to_party_json(lan: &Lan, lobby: &Lobby, my_sid: &str) -> Json {
+    let me = lan.me();
+    let my_name = local_username();
     let open = lobby.permission == Permission::Public;
     let label = lobby_attr_str(lobby, "label").unwrap_or("");
     let presences: Vec<Json> = lobby
         .members
         .iter()
         .map(|m| {
-            if m.id == lan.me() {
-                presence_json(m.id, &local_username(), my_sid, None)
+            if m.id == me {
+                presence_json(m.id, &my_name, my_sid, None)
             } else {
                 peer_presence(lan, m.id)
             }
         })
         .collect();
-    let leader = if lobby.owner == lan.me() {
-        presence_json(lobby.owner, &local_username(), my_sid, None)
+    let leader = if lobby.owner == me {
+        presence_json(lobby.owner, &my_name, my_sid, None)
     } else {
         peer_presence(lan, lobby.owner)
     };
-    let self_p = presence_json(lan.me(), &local_username(), my_sid, None);
+    let self_p = presence_json(me, &my_name, my_sid, None);
     Json::obj(vec![
         ("party_id", Json::str(&lobby.id)),
         ("open", Json::Bool(open)),
@@ -107,6 +111,22 @@ pub(super) fn lobby_to_party_json(lan: &Lan, lobby: &Lobby, my_sid: &str) -> Jso
 pub(super) fn push_envelope(tx: &SyncSender<Out>, key: &str, body: Json) {
     let env = Json::obj(vec![(key, body)]).to_string();
     try_send_out(tx, Out::Text(env));
+}
+
+fn push_envelope_many<'a>(
+    mut txs: impl Iterator<Item = &'a SyncSender<Out>>,
+    key: &str,
+    body: Json,
+) {
+    let Some(mut prev_tx) = txs.next() else {
+        return;
+    };
+    let env = Json::obj(vec![(key, body)]).to_string();
+    for tx in txs {
+        try_send_out(prev_tx, Out::Text(env.clone()));
+        prev_tx = tx;
+    }
+    try_send_out(prev_tx, Out::Text(env));
 }
 
 pub(super) fn handle_lan_event(lan: &Lan, ev: Event) {
@@ -610,11 +630,14 @@ pub(super) fn handle_lan_packet(lan: &Lan, peer: PeerId, socket: &str, data: &[u
             ("reliable", Json::Bool(reliable)),
         ]);
         let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
-        for sock in sockets.values() {
-            if sock.matches.contains(match_id) {
-                push_envelope(&sock.tx, "match_data", msg.clone());
-            }
-        }
+        push_envelope_many(
+            sockets
+                .values()
+                .filter(|s| s.matches.contains(match_id))
+                .map(|s| &s.tx),
+            "match_data",
+            msg,
+        );
     } else if socket == PARTY_SOCK {
         let Some((party_id, op_code, payload)) = decode_party_packet(data) else {
             return;
@@ -632,11 +655,14 @@ pub(super) fn handle_lan_packet(lan: &Lan, peer: PeerId, socket: &str, data: &[u
             ("data", Json::str(base64(payload))),
         ]);
         let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
-        for sock in sockets.values() {
-            if sock.parties.contains(party_id) {
-                push_envelope(&sock.tx, "party_data", msg.clone());
-            }
-        }
+        push_envelope_many(
+            sockets
+                .values()
+                .filter(|s| s.parties.contains(party_id))
+                .map(|s| &s.tx),
+            "party_data",
+            msg,
+        );
     } else if socket == CHAT_SOCK {
         let Some((channel_id, message_id, content)) = decode_chat_packet(data) else {
             return;
@@ -669,10 +695,13 @@ pub(super) fn handle_lan_packet(lan: &Lan, peer: PeerId, socket: &str, data: &[u
             ("room_name", Json::str(channel_id)),
         ]);
         let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
-        for sock in sockets.values() {
-            if sock.channels.contains(channel_id) {
-                push_envelope(&sock.tx, "channel_message", msg.clone());
-            }
-        }
+        push_envelope_many(
+            sockets
+                .values()
+                .filter(|s| s.channels.contains(channel_id))
+                .map(|s| &s.tx),
+            "channel_message",
+            msg,
+        );
     }
 }
