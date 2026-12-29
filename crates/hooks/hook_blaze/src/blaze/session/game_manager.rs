@@ -28,8 +28,6 @@ use super::state::{
     lobby_id_from_game_id, local_identity, now_unix_secs, peer_net_info,
 };
 
-// ---- Component 0x0004: GameManager ----
-
 pub(super) fn handle_game_manager(
     req: &FireFrame,
     fields: &[(TdfTag, TdfValue)],
@@ -665,7 +663,8 @@ fn sync_game_to_lan(game: &LocalGame) {
 fn search_lan_lobbies(lan: &Lan) -> Vec<Lobby> {
     let search_id = lan.search(Query::new(NS));
     hub()
-        .wait_search_result(search_id, SEARCH_WAIT)
+        .searches
+        .wait_timeout(search_id, SEARCH_WAIT)
         .unwrap_or_else(|| lan.my_lobbies(NS))
 }
 

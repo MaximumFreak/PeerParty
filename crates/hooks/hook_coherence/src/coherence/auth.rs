@@ -10,6 +10,7 @@ use peerparty_core::sync::traced::Mutex;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::{hex, random_text};
 use crate::util::json::Json;
+use crate::util::time::unix_now as unix_secs;
 
 /// Alphabet for one-time account linking codes.
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -55,16 +56,6 @@ struct AccountState {
 fn state() -> &'static Mutex<AccountState> {
     static STATE: OnceLock<Mutex<AccountState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("coherence.auth", AccountState::default()))
-}
-
-/// Current UNIX timestamp in seconds.
-pub fn unix_secs() -> i64 {
-    crate::util::time::unix_now()
-}
-
-/// Current UNIX timestamp in milliseconds.
-pub fn unix_ms() -> i64 {
-    crate::util::time::unix_ms()
 }
 
 /// Encodes a `PeerId` as a 32-character lowercase hex coherence `PlayerAccountId`.

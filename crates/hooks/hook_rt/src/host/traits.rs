@@ -1,17 +1,17 @@
 //! Domain-scoped host capability traits implemented by `peerparty_hook`.
 
-use std::any::{Any, TypeId};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
-use peerparty_protocol::ipc::Notice;
+use peerparty_protocol::ipc::{HookMsg, Notice};
 #[cfg(windows)]
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::types::{Front, HostRpcError, InviteDecision, Request, Waits};
+use crate::sys::pe::Export;
 
 /// Per-layer mode configuration capability.
 pub trait ConfigHost: Send + Sync {
@@ -112,6 +112,8 @@ pub trait IpcHost: Send + Sync {
     fn note_notice(&self, notice: Notice);
     /// Returns whether `peer` is another process running on this PC.
     fn on_this_pc(&self, peer: PeerId) -> bool;
+    /// Sends an IPC message from the hook to the PeerParty host process.
+    fn send(&self, msg: HookMsg);
 }
 
 /// IP-forwarding subsystem capability under `net::ipfwd`.
@@ -197,6 +199,10 @@ pub trait OverlayHost: Send + Sync {
     fn invite_dialog(&self, connect: &str, lobby: Option<Lobby>) -> bool;
     /// Opens a Steam-compatible overlay dialog.
     fn steam_dialog(&self, dialog: &str, peer: Option<PeerId>) -> bool;
+    /// Returns whether recent HID input reports from the overlay are still fresh.
+    fn hid_reports_fresh(&self) -> bool;
+    /// Returns whether virtual controller input is temporarily held back by the overlay.
+    fn pads_held_back(&self) -> bool;
 }
 
 /// Save-file isolation, adoption, and VFS capability.
@@ -227,6 +233,10 @@ pub trait SavesHost: Send + Sync {
     fn vfs_slot_player_dir(&self) -> Option<(u32, PathBuf)>;
     /// Notes that Steam remote storage was accessed by the game.
     fn vfs_note_steam_remote(&self);
+    /// Records observed frame dimensions `(width, height)` for screen-layout learning.
+    fn note_frames(&self, w: u32, h: u32);
+    /// Notifies the saves layer of the assigned split-screen slot and reason.
+    fn own_slot_from_host(&self, slot: u32, why: &str);
 }
 
 /// Process lifecycle, import-table swap, and module watch capability.
@@ -245,25 +255,90 @@ pub trait ProcessHost: Send + Sync {
     fn swap_importers_patched(&self, base: usize) -> usize;
     /// Stops module watching and terminates the process with a diagnostic reason `what`.
     fn watch_stop(&self, what: &str) -> !;
+    /// Returns whether the caller is currently executing inside the OS loader lock.
+    fn watch_in_loader(&self) -> bool;
+    /// Attaches screen-preference registry hooks for `kernelbase.dll` exports.
+    fn screen_prefs_attach_kernelbase(&self, exports: &[Export]) -> usize;
+    /// Installs overlapped I/O hooks and returns the count/result handle.
+    fn overlapped_install(&self) -> usize;
 }
 
-/// Generic typed-extension lookup for cross-SDK bridges wired by the host crate.
+/// Shared window and split-screen pane state capability.
 ///
-/// Consumer crates define their own narrow bridge struct and look it up via
-/// [`super::bridge`], keeping `hook_rt` decoupled from individual SDK names.
-pub trait BridgeHost: Send + Sync {
-    /// Returns a type-erased reference to the extension registered for `key`, if any.
-    fn bridge(&self, key: TypeId) -> Option<&(dyn Any + Send + Sync)> {
-        let _ = key;
-        None
-    }
+/// Breaks the `hook_window <-> {hook_input, hook_video}` runtime cycles by exposing
+/// narrow state queries and notifications directly on the host trait surface.
+pub trait WindowStateHost: Send + Sync {
+    /// Returns whether compositor capture mode is enabled for the game window.
+    fn compositor_capture(&self) -> bool;
+    /// Returns whether window focus is currently spoofed for the game.
+    fn focus_spoofed(&self) -> bool;
+    /// Returns the current game window handle (`HWND`), or `0` if none is tracked.
+    fn game_window(&self) -> usize;
+    /// Returns whether the game is currently running inside a split-screen pane.
+    fn in_pane(&self) -> bool;
+    /// Logs the current mouse and cursor state for diagnostics.
+    fn log_mouse(&self);
+    /// Returns the spoofed display mode `(width, height)` for the calling thread, if active.
+    fn modes_for_caller(&self) -> Option<(u32, u32)>;
+    /// Returns the Win32 device name buffer for the given monitor handle (`HMONITOR`).
+    fn monitor_device_name(&self, mon: isize) -> Option<[u8; 32]>;
+    /// Records a newly observed game window handle (`HWND`).
+    fn note_game_window(&self, hwnd: usize);
+    /// Returns the monitor handle (`HMONITOR`) assigned to this split-screen pane, if any.
+    fn pane_monitor(&self) -> Option<isize>;
+    /// Returns the spoofed screen resolution `(width, height)` for the calling thread, if active.
+    fn screen_for_caller(&self) -> Option<(u32, u32)>;
+    /// Re-synchronizes the game window size with its assigned pane bounds.
+    fn sync_window_size(&self);
+    /// Returns the virtualized viewport size `(width, height)` for split-screen mode, if set.
+    fn virtual_size(&self) -> Option<(u32, u32)>;
+    /// Returns whether window-related graphics hooks should be installed.
+    fn wants_hooks(&self) -> bool;
+}
 
-    /// Returns `true` for test no-op adapters so [`super::bridge`] does not warn
-    /// on intentionally unimplemented extensions.
-    #[doc(hidden)]
-    fn is_noop(&self) -> bool {
-        false
-    }
+/// Input-layer diagnostic state capability.
+pub trait InputStateHost: Send + Sync {
+    /// Logs a summary of the current input-hook state.
+    fn log_summary(&self);
+}
+
+/// Compile-time-checked cross-SDK bridge capability wired by the host crate.
+///
+/// Replaces the previous `TypeId`/`dyn Any` `BridgeHost` locator so missing bridge
+/// wiring is a compile error rather than a silent runtime `None` fallback.
+pub trait CrossSdkHost: Send + Sync {
+    /// Returns whether general HTTP request tracing is enabled.
+    fn curl_trace(&self) -> bool;
+    /// Returns whether XCurl HTTP request tracing is enabled.
+    fn curl_xcurl_traced(&self) -> bool;
+    /// Returns whether the Unity Gaming Services stand-in is wanted.
+    fn ugs_wanted(&self) -> bool;
+    /// Returns whether the Demonware stand-in is currently active.
+    fn demonware_active(&self) -> bool;
+    /// Generates or retrieves a Demonware auth app ticket for the given Steam ID and payload.
+    fn demonware_app_ticket(&self, steam_id: u64, included: &[u8]) -> Vec<u8>;
+    /// Returns whether Demonware LPC storage harvesting is currently requested.
+    fn demonware_harvest_wanted(&self) -> bool;
+    /// Records a Demonware LPC file write and whether it has been finalized.
+    fn demonware_note_lpc_write(&self, path: &str, finalized: bool);
+    /// Returns the address advertised by a player's PlayFab lobby for the given game port.
+    fn playfab_lobby_address(&self, owner: PeerId, port: u16) -> Option<String>;
+    /// Resolves a PeerParty [`PeerId`] to its PlayFab entity ID string.
+    fn playfab_entity_of(&self, peer: PeerId) -> String;
+    /// Returns whether the GFWL stand-in is currently active.
+    fn gfwl_active(&self) -> bool;
+    /// Resolves a PeerParty [`PeerId`] to its GFWL XUID.
+    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64;
+    /// Resolves a PeerParty [`PeerId`] to its synthetic LAN Steam ID.
+    fn steam_lan_steam_id(&self, peer: PeerId) -> u64;
+    /// Returns the EOS product user ID string for the given [`PeerId`].
+    fn eos_product_user_id(&self, peer: PeerId) -> String;
+    /// Records an observed Xbox Live XUID for the local player.
+    fn xboxlive_learn(&self, xuid: u64);
+    /// Returns the local player's Xbox Live XUID, if known.
+    fn xboxlive_my_xuid(&self) -> Option<u64>;
+    /// Resolves an Xbox Live XUID to its PeerParty [`PeerId`], if known.
+    fn xboxlive_peer_of(&self, xuid: u64) -> Option<PeerId>;
 }
 
 /// Unified host capability trait composed from the domain-scoped host traits.
@@ -277,7 +352,9 @@ pub trait Host:
     + OverlayHost
     + SavesHost
     + ProcessHost
-    + BridgeHost
+    + WindowStateHost
+    + InputStateHost
+    + CrossSdkHost
     + Send
     + Sync
     + 'static
@@ -294,7 +371,9 @@ impl<T> Host for T where
         + OverlayHost
         + SavesHost
         + ProcessHost
-        + BridgeHost
+        + WindowStateHost
+        + InputStateHost
+        + CrossSdkHost
         + Send
         + Sync
         + 'static

@@ -137,7 +137,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             ));
         }
         Event::SearchDone { search, results } => {
-            hub().complete_search(search, results);
+            hub().searches.complete(search, results);
         }
         Event::JoinDone { lobby, result } => {
             if !lobby.starts_with("blaze-") {

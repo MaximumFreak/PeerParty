@@ -5,6 +5,7 @@
 
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 /// Text frames (Wire's).
 pub const OP_TEXT: u8 = 1;
@@ -182,6 +183,15 @@ fn send_close<S: Write>(stream: &mut S, code: Option<u16>) {
     let _ = stream.flush();
 }
 
+/// Keepalive and optional silence-timeout configuration for [`serve_frames_with_keepalive`].
+#[derive(Clone, Copy, Debug)]
+pub struct KeepaliveConfig {
+    /// Interval between invocations of the `on_keepalive` callback.
+    pub interval: Duration,
+    /// Optional maximum duration without any received data before disconnecting.
+    pub max_silence: Option<Duration>,
+}
+
 /// Runs an RFC 6455 server frame loop until close, error, or [`FrameAction::Stop`].
 ///
 /// Owns outgoing queue draining via `write_out`, `OP_PING`/`OP_PONG`/`OP_CLOSE` handling,
@@ -194,17 +204,61 @@ pub fn serve_frames<S, Out, W, M>(
     initial: Vec<u8>,
     rx: &Receiver<Out>,
     max_msg_bytes: usize,
-    mut write_out: W,
-    mut on_message: M,
+    write_out: W,
+    on_message: M,
 ) where
     S: Read + Write,
     W: FnMut(&mut S, Out) -> bool,
     M: FnMut(&mut S, u8, &[u8]) -> FrameAction,
 {
+    serve_frames_with_keepalive(
+        stream,
+        initial,
+        rx,
+        max_msg_bytes,
+        None,
+        write_out,
+        on_message,
+        |_| FrameAction::Continue,
+    );
+}
+
+/// Runs an RFC 6455 server frame loop with periodic keepalive callbacks and an optional
+/// max-silence disconnect timeout.
+///
+/// Shares all framing, RFC 6455 125-byte `OP_PING` rejection (`1002`), fragmentation
+/// reassembly, `1009` oversize protection, and `drain_outgoing` semantics with
+/// [`serve_frames`].
+///
+/// `on_keepalive` is invoked whenever `keepalive.interval` elapses since the previous
+/// tick (or loop start). Returning [`FrameAction::Stop`] terminates the loop cleanly.
+/// When `keepalive.max_silence` is `Some(limit)`, the loop returns once no bytes have
+/// been received for at least `limit`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares frame loop with optional keepalive callback without breaking serve_frames"
+)]
+pub fn serve_frames_with_keepalive<S, Out, W, M, K>(
+    stream: &mut S,
+    initial: Vec<u8>,
+    rx: &Receiver<Out>,
+    max_msg_bytes: usize,
+    keepalive: Option<KeepaliveConfig>,
+    mut write_out: W,
+    mut on_message: M,
+    mut on_keepalive: K,
+) where
+    S: Read + Write,
+    W: FnMut(&mut S, Out) -> bool,
+    M: FnMut(&mut S, u8, &[u8]) -> FrameAction,
+    K: FnMut(&mut S) -> FrameAction,
+{
     let mut read_buf = initial;
     let mut frag_op: u8 = 0;
     let mut frag_buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
+    let mut last_keepalive = Instant::now();
+    let mut last_recv = Instant::now();
 
     loop {
         if !drain_outgoing(stream, rx, &mut write_out) {
@@ -215,6 +269,7 @@ pub fn serve_frames<S, Out, W, M>(
         while let Some((fin, opcode, payload, consumed)) =
             read_buf.get(cursor..).and_then(parse_frame)
         {
+            last_recv = Instant::now();
             cursor += consumed;
             match opcode {
                 OP_CLOSE => {
@@ -273,9 +328,24 @@ pub fn serve_frames<S, Out, W, M>(
             break;
         }
 
+        if let Some(cfg) = keepalive {
+            if let Some(limit) = cfg.max_silence
+                && last_recv.elapsed() >= limit
+            {
+                break;
+            }
+            if last_keepalive.elapsed() >= cfg.interval {
+                if on_keepalive(stream) == FrameAction::Stop {
+                    return;
+                }
+                last_keepalive = Instant::now();
+            }
+        }
+
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
+                last_recv = Instant::now();
                 if read_buf.len().saturating_add(n) > max_msg_bytes.saturating_add(14) {
                     send_close(stream, Some(1009));
                     return;
@@ -533,6 +603,96 @@ mod tests {
         assert!(fin);
         assert_eq!(op, OP_CLOSE);
         assert_eq!(payload, 1002u16.to_be_bytes());
+    }
+
+    struct IdleMock {
+        written: Vec<u8>,
+    }
+
+    impl Read for IdleMock {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(2));
+            Err(io::Error::new(io::ErrorKind::WouldBlock, "idle"))
+        }
+    }
+
+    impl Write for IdleMock {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn serve_frames_with_keepalive_fires_callback_and_stops() {
+        let (_tx, rx) = std::sync::mpsc::channel::<()>();
+        let mut stream = IdleMock {
+            written: Vec::new(),
+        };
+        let mut ticks = 0usize;
+        let start = Instant::now();
+        serve_frames_with_keepalive(
+            &mut stream,
+            Vec::new(),
+            &rx,
+            256,
+            Some(KeepaliveConfig {
+                interval: Duration::from_millis(10),
+                max_silence: None,
+            }),
+            |_, ()| true,
+            |_, _, _| FrameAction::Continue,
+            |s| {
+                ticks += 1;
+                let _ = s.write_all(&frame(OP_PING, b"ka"));
+                let _ = s.flush();
+                if ticks >= 2 {
+                    FrameAction::Stop
+                } else {
+                    FrameAction::Continue
+                }
+            },
+        );
+        assert_eq!(ticks, 2);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        let (fin, op, payload, _) = parse_frame(&stream.written).expect("keepalive ping written");
+        assert!(fin);
+        assert_eq!(op, OP_PING);
+        assert_eq!(payload, b"ka");
+    }
+
+    #[test]
+    fn serve_frames_with_keepalive_disconnects_on_max_silence() {
+        let (_tx, rx) = std::sync::mpsc::channel::<()>();
+        let mut stream = IdleMock {
+            written: Vec::new(),
+        };
+        let mut ticks = 0usize;
+        let start = Instant::now();
+        serve_frames_with_keepalive(
+            &mut stream,
+            Vec::new(),
+            &rx,
+            256,
+            Some(KeepaliveConfig {
+                interval: Duration::from_secs(60),
+                max_silence: Some(Duration::from_millis(25)),
+            }),
+            |_, ()| true,
+            |_, _, _| FrameAction::Continue,
+            |_| {
+                ticks += 1;
+                FrameAction::Continue
+            },
+        );
+        assert_eq!(ticks, 0);
+        assert!(start.elapsed() >= Duration::from_millis(20));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(stream.written.is_empty());
     }
 
     #[test]

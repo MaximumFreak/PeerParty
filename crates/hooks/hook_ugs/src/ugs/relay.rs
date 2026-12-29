@@ -145,7 +145,8 @@ pub fn new_key() -> Vec<u8> {
 /// the message's first 263 bytes (header, accept mode as 0, nonce, length, connection
 /// data) with the allocation's key.
 pub fn bind_hmac(key: &[u8], bind: &[u8]) -> Option<[u8; 32]> {
-    let mut m = bind.get(..263)?.to_vec();
+    let mut m = [0u8; 263];
+    m.copy_from_slice(bind.get(..263)?);
     m[4] = 0;
     Some(crate::util::crypto::hmac_sha256(key, &m))
 }
@@ -334,7 +335,25 @@ impl Server {
     ) -> Vec<(SocketAddr, Vec<u8>)> {
         let mut out = vec![];
         let from_dtls = dtls::is_dtls(pkt);
-        let msgs = if from_dtls {
+        if !from_dtls {
+            if self.tls.contains_key(&from) {
+                // An address that talks DTLS sends everything sealed: a plain packet from it
+                // is someone else's, using its address.
+                crate::log_throttled!(3, |n| log!(
+                    "ugs relay: a plain packet from {from}, which talks DTLS, dropped n={n}"
+                ));
+                return out;
+            }
+            for (to, p) in self.handle(from, pkt, now) {
+                match self.tls.get_mut(&to) {
+                    // A DTLS client still in its handshake gets nothing in the clear.
+                    Some(s) => out.extend(s.seal(&p).map(|p| (to, p))),
+                    None => out.push((to, p)),
+                }
+            }
+            return out;
+        }
+        let msgs = {
             if self.cookie_secret.is_empty() {
                 self.cookie_secret = random_bytes(32);
             }
@@ -397,22 +416,13 @@ impl Server {
             }
             out.extend(r.send.into_iter().map(|p| (from, p)));
             r.data
-        } else if self.tls.contains_key(&from) {
-            // An address that talks DTLS sends everything sealed: a plain packet from it
-            // is someone else's, using its address.
-            crate::log_throttled!(3, |n| log!(
-                "ugs relay: a plain packet from {from}, which talks DTLS, dropped n={n}"
-            ));
-            return out;
-        } else {
-            vec![pkt.to_vec()]
         };
         for m in msgs {
             for (to, p) in self.handle(from, &m, now) {
                 match self.tls.get_mut(&to) {
                     // A DTLS client still in its handshake gets nothing in the clear.
                     Some(s) => out.extend(s.seal(&p).map(|p| (to, p))),
-                    None if to == from && from_dtls => {}
+                    None if to == from => {}
                     None => out.push((to, p)),
                 }
             }

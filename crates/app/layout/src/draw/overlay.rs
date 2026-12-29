@@ -333,12 +333,16 @@ impl LayoutStudio {
         hovered_divider: Option<usize>,
     ) {
         let active_div = match &self.drag {
-            Some(DragMode::Divider { divider, .. }) => Some(divider.clone()),
+            Some(DragMode::Divider { divider, .. }) => Some(divider),
             _ => None,
         };
         for (di, d) in dividers.iter().enumerate() {
             let is_hot = hovered_divider == Some(di)
-                || matches!(&self.drag, Some(DragMode::Divider { divider, .. }) if divider.axis == d.axis && divider.neg == d.neg && divider.pos_panes == d.pos_panes);
+                || active_div.is_some_and(|divider| {
+                    divider.axis == d.axis
+                        && divider.neg == d.neg
+                        && divider.pos_panes == d.pos_panes
+                });
             let rect =
                 divider_egui_rect(d, canvas_size, if is_hot { 5.0 } else { 2.0 }).translate(origin);
             let col = if is_hot {
@@ -379,9 +383,7 @@ impl LayoutStudio {
                 egui::StrokeKind::Inside,
             );
         }
-        if let Some(d) = active_div
-            && matches!(self.drag, Some(DragMode::Divider { .. }))
-        {
+        if let Some(d) = active_div {
             let pos = d
                 .neg
                 .first()

@@ -14,8 +14,9 @@ use peerparty_core::{Attr, Lobby, Permission, Query, Value};
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::{random_text, uuid};
 use crate::util::json::Json;
+use crate::util::time::unix_now as unix_secs;
 
-use super::auth::{error_json, local_identity, unix_secs};
+use super::auth::{error_json, local_identity};
 use super::{ROOM_NS, WORLD_NS, rs, ws};
 
 /// Default region advertised to coherence clients. Avoid `"local"` because some SDK

@@ -588,32 +588,23 @@ impl Plugin {
         }
         let payload = encode_frame_snapshot(tick, total_size, last, data.as_deref());
         if self.mode == ProtocolMode::V3 {
-            let waiting: Vec<i32> = self
-                .peers
-                .iter()
-                .filter(|&(&a, p)| a != sender && p.waiting_for_snapshot)
-                .map(|(&a, _)| a)
-                .collect();
-            let targets: Vec<i32> = if waiting.is_empty() {
-                self.peers
-                    .keys()
-                    .copied()
-                    .filter(|&a| a != sender)
-                    .collect()
-            } else {
-                let matched: Vec<i32> = waiting
-                    .into_iter()
-                    .filter(|a| {
-                        self.peers
-                            .get(a)
-                            .is_some_and(|p| p.snapshot_source == Some(sender))
-                    })
-                    .collect();
-                if matched.is_empty() {
+            let mut any_waiting = false;
+            let mut targets = Vec::new();
+            for (&a, p) in &self.peers {
+                if a != sender && p.waiting_for_snapshot {
+                    any_waiting = true;
+                    if p.snapshot_source == Some(sender) {
+                        targets.push(a);
+                    }
+                }
+            }
+            if any_waiting {
+                if targets.is_empty() {
                     return true;
                 }
-                matched
-            };
+            } else {
+                targets.extend(self.peers.keys().copied().filter(|&a| a != sender));
+            }
             for actor in targets {
                 out.push(OutEvent {
                     to: actor,

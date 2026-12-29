@@ -23,12 +23,12 @@ use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::json::Json;
+use crate::util::time::unix_ms;
 use crate::util::ws::{
     FrameAction, OP_BINARY, OP_CLOSE, OP_TEXT, frame, handshake_response, serve_frames,
     write_text_frame,
 };
 
-use super::auth::unix_ms;
 use super::{CHAT_SOCK, INVITE_SOCK, RS_SOCK, SIG_SOCK, dispatch_play_request, lobbies, rs};
 
 /// Poll interval for coherence Cloud WebSocket event checks.

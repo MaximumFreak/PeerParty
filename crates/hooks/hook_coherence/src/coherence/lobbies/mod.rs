@@ -12,8 +12,9 @@ use peerparty_core::{Attr, Lobby, PeerId, Permission, Query, Value};
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::{random_text, uuid};
 use crate::util::json::Json;
+use crate::util::time::unix_now as unix_secs;
 
-use super::auth::{error_json, local_identity, player_id_of, unix_secs};
+use super::auth::{error_json, local_identity, player_id_of};
 use super::rooms::{DEFAULT_REGION, RoomRecord, room_to_json};
 use super::{CHAT_SOCK, INVITE_SOCK, LOBBY_NS, SIG_SOCK, ws};
 

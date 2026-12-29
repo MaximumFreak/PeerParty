@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_hook_rt::host::{
-    BridgeHost, ConfigHost, HostRpcError, HttpsHost, HubHost, InviteDecision, InviteHost, IpcHost,
-    NetHost, NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, Request, SavesHost, Waits,
+    ConfigHost, CrossSdkHost, HostRpcError, HttpsHost, HubHost, InputStateHost, InviteDecision,
+    InviteHost, IpcHost, NetHost, NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, Request,
+    SavesHost, Waits, WindowStateHost,
 };
-use peerparty_protocol::ipc::Notice;
+use peerparty_hook_rt::sys::pe::Export;
+use peerparty_protocol::ipc::{HookMsg, Notice};
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use crate::{
@@ -191,6 +193,10 @@ impl IpcHost for HookHost {
     fn on_this_pc(&self, peer: PeerId) -> bool {
         ipc::on_this_pc(peer)
     }
+
+    fn send(&self, msg: HookMsg) {
+        ipc::send(msg);
+    }
 }
 
 impl NetIpfwdHost for HookHost {
@@ -324,6 +330,14 @@ impl OverlayHost for HookHost {
     fn steam_dialog(&self, dialog: &str, peer: Option<PeerId>) -> bool {
         overlay::steam_dialog(dialog, peer)
     }
+
+    fn hid_reports_fresh(&self) -> bool {
+        overlay::hid_reports_fresh()
+    }
+
+    fn pads_held_back(&self) -> bool {
+        overlay::pads_held_back()
+    }
 }
 
 impl SavesHost for HookHost {
@@ -380,6 +394,14 @@ impl SavesHost for HookHost {
             saves::vfs::note(&st, peerparty_protocol::saves::Discovered::SteamRemote);
         }
     }
+
+    fn note_frames(&self, w: u32, h: u32) {
+        saves::screen_learn::note_frames(w, h);
+    }
+
+    fn own_slot_from_host(&self, slot: u32, why: &str) {
+        saves::own_slot_from_host(slot, why);
+    }
 }
 
 impl ProcessHost for HookHost {
@@ -410,112 +432,142 @@ impl ProcessHost for HookHost {
     fn watch_stop(&self, what: &str) -> ! {
         watch::stop(what)
     }
+
+    fn watch_in_loader(&self) -> bool {
+        watch::in_loader()
+    }
+
+    fn screen_prefs_attach_kernelbase(&self, exports: &[Export]) -> usize {
+        screen_prefs::attach_kernelbase(exports)
+    }
+
+    fn overlapped_install(&self) -> usize {
+        overlapped::install()
+    }
 }
 
-static CURL_BRIDGE: peerparty_hook_xboxlive::CurlBridge = peerparty_hook_xboxlive::CurlBridge {
-    trace: curl::trace,
-    xcurl_traced: curl::xcurl_traced,
-};
-static UGS_BRIDGE: peerparty_hook_voice::UgsBridge = peerparty_hook_voice::UgsBridge {
-    wanted: ugs::wanted,
-};
-static DEMONWARE_BRIDGE: peerparty_hook_steam::DemonwareBridge =
-    peerparty_hook_steam::DemonwareBridge {
-        active: demonware::active,
-        app_ticket: demonware::auth::app_ticket,
-    };
-static STEAM_PLAYFAB_BRIDGE: peerparty_hook_steam::PlayFabBridge =
-    peerparty_hook_steam::PlayFabBridge {
-        lobby_address: peerparty_hook_playfab::api::lobby_address,
-    };
-static DEMONWARE_STORAGE_BRIDGE: peerparty_hook_saves::DemonwareStorageBridge =
-    peerparty_hook_saves::DemonwareStorageBridge {
-        harvest_wanted: demonware::storage::harvest_wanted,
-        note_lpc_write: demonware::storage::note_lpc_write,
-    };
-static GFWL_BRIDGE: peerparty_hook_saves::GfwlBridge = peerparty_hook_saves::GfwlBridge {
-    active: gfwl::active,
-    peer_xuid: gfwl::state::peer_xuid,
-};
-static PLAYFAB_BRIDGE: peerparty_hook_saves::PlayFabBridge = peerparty_hook_saves::PlayFabBridge {
-    entity_of: playfab::entity_of,
-};
-static STEAM_BRIDGE: peerparty_hook_saves::SteamBridge = peerparty_hook_saves::SteamBridge {
-    lan_steam_id: steam::ids::lan_steam_id,
-};
-static EOS_BRIDGE: peerparty_hook_rallyhere::EosBridge = peerparty_hook_rallyhere::EosBridge {
-    product_user_id: eos::product_user_id,
-};
-static XBOXLIVE_BRIDGE: peerparty_hook_playfab::XboxLiveBridge =
-    peerparty_hook_playfab::XboxLiveBridge {
-        learn: xboxlive::learn,
-        my_xuid: xboxlive::my_xuid,
-        peer_of: xboxlive::peer_of,
-    };
-static INPUT_BRIDGE: peerparty_hook_input::InputBridge = peerparty_hook_input::InputBridge {
-    ipc_send: ipc::send,
-    overlapped_install: overlapped::install,
-    overlay_hid_reports_fresh: overlay::hid_reports_fresh,
-    overlay_pads_held_back: overlay::pads_held_back,
-    watch_in_loader: watch::in_loader,
-    window_focus_spoofed: window::focus_spoofed,
-    window_game_window: window::game_window,
-    window_in_pane: window::in_pane,
-    window_virtual_size: window::virtual_size,
-};
-static VIDEO_BRIDGE: peerparty_hook_video::VideoBridge = peerparty_hook_video::VideoBridge {
-    compositor_capture: window::compositor_capture,
-    game_window: window::game_window,
-    in_pane: window::in_pane,
-    log_mouse: window::log_mouse,
-    modes_for_caller: window::modes_for_caller,
-    monitor_device_name: window::monitor_device_name,
-    note_game_window: window::note_game_window,
-    pane_monitor: window::pane_monitor,
-    screen_for_caller: window::screen_for_caller,
-    sync_window_size: window::sync_window_size,
-    virtual_size: window::virtual_size,
-    wants_hooks: window::wants_hooks,
-    ipc_send: ipc::send,
-    input_log_summary: input::log_summary,
-    saves_note_frames: saves::screen_learn::note_frames,
-};
-static WINDOW_BRIDGE: peerparty_hook_window::WindowBridge = peerparty_hook_window::WindowBridge {
-    saves_own_slot_from_host: saves::own_slot_from_host,
-    screen_prefs_attach_kernelbase: screen_prefs::attach_kernelbase,
-};
+impl WindowStateHost for HookHost {
+    fn compositor_capture(&self) -> bool {
+        window::compositor_capture()
+    }
 
-impl BridgeHost for HookHost {
-    fn bridge(&self, key: std::any::TypeId) -> Option<&(dyn std::any::Any + Send + Sync)> {
-        use std::any::{Any, TypeId};
-        if key == TypeId::of::<peerparty_hook_xboxlive::CurlBridge>() {
-            Some(&CURL_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_voice::UgsBridge>() {
-            Some(&UGS_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_steam::DemonwareBridge>() {
-            Some(&DEMONWARE_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_steam::PlayFabBridge>() {
-            Some(&STEAM_PLAYFAB_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_saves::DemonwareStorageBridge>() {
-            Some(&DEMONWARE_STORAGE_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_saves::GfwlBridge>() {
-            Some(&GFWL_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_saves::PlayFabBridge>() {
-            Some(&PLAYFAB_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_saves::SteamBridge>() {
-            Some(&STEAM_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_rallyhere::EosBridge>() {
-            Some(&EOS_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_playfab::XboxLiveBridge>() {
-            Some(&XBOXLIVE_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_input::InputBridge>() {
-            Some(&INPUT_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_video::VideoBridge>() {
-            Some(&VIDEO_BRIDGE as &(dyn Any + Send + Sync))
-        } else if key == TypeId::of::<peerparty_hook_window::WindowBridge>() {
-            Some(&WINDOW_BRIDGE as &(dyn Any + Send + Sync))
-        } else {
-            None
-        }
+    fn focus_spoofed(&self) -> bool {
+        window::focus_spoofed()
+    }
+
+    fn game_window(&self) -> usize {
+        window::game_window()
+    }
+
+    fn in_pane(&self) -> bool {
+        window::in_pane()
+    }
+
+    fn log_mouse(&self) {
+        window::log_mouse();
+    }
+
+    fn modes_for_caller(&self) -> Option<(u32, u32)> {
+        window::modes_for_caller()
+    }
+
+    fn monitor_device_name(&self, mon: isize) -> Option<[u8; 32]> {
+        window::monitor_device_name(mon)
+    }
+
+    fn note_game_window(&self, hwnd: usize) {
+        window::note_game_window(hwnd);
+    }
+
+    fn pane_monitor(&self) -> Option<isize> {
+        window::pane_monitor()
+    }
+
+    fn screen_for_caller(&self) -> Option<(u32, u32)> {
+        window::screen_for_caller()
+    }
+
+    fn sync_window_size(&self) {
+        window::sync_window_size();
+    }
+
+    fn virtual_size(&self) -> Option<(u32, u32)> {
+        window::virtual_size()
+    }
+
+    fn wants_hooks(&self) -> bool {
+        window::wants_hooks()
+    }
+}
+
+impl InputStateHost for HookHost {
+    fn log_summary(&self) {
+        input::log_summary();
+    }
+}
+
+impl CrossSdkHost for HookHost {
+    fn curl_trace(&self) -> bool {
+        curl::trace()
+    }
+
+    fn curl_xcurl_traced(&self) -> bool {
+        curl::xcurl_traced()
+    }
+
+    fn ugs_wanted(&self) -> bool {
+        ugs::wanted()
+    }
+
+    fn demonware_active(&self) -> bool {
+        demonware::active()
+    }
+
+    fn demonware_app_ticket(&self, steam_id: u64, included: &[u8]) -> Vec<u8> {
+        demonware::auth::app_ticket(steam_id, included)
+    }
+
+    fn demonware_harvest_wanted(&self) -> bool {
+        demonware::storage::harvest_wanted()
+    }
+
+    fn demonware_note_lpc_write(&self, path: &str, finalized: bool) {
+        demonware::storage::note_lpc_write(path, finalized);
+    }
+
+    fn playfab_lobby_address(&self, owner: PeerId, port: u16) -> Option<String> {
+        peerparty_hook_playfab::api::lobby_address(owner, port)
+    }
+
+    fn playfab_entity_of(&self, peer: PeerId) -> String {
+        playfab::entity_of(peer)
+    }
+
+    fn gfwl_active(&self) -> bool {
+        gfwl::active()
+    }
+
+    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64 {
+        gfwl::state::peer_xuid(peer)
+    }
+
+    fn steam_lan_steam_id(&self, peer: PeerId) -> u64 {
+        steam::ids::lan_steam_id(peer)
+    }
+
+    fn eos_product_user_id(&self, peer: PeerId) -> String {
+        eos::product_user_id(peer)
+    }
+
+    fn xboxlive_learn(&self, xuid: u64) {
+        xboxlive::learn(xuid);
+    }
+
+    fn xboxlive_my_xuid(&self) -> Option<u64> {
+        xboxlive::my_xuid()
+    }
+
+    fn xboxlive_peer_of(&self, xuid: u64) -> Option<PeerId> {
+        xboxlive::peer_of(xuid)
     }
 }
