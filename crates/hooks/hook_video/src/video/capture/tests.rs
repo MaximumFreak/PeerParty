@@ -1,20 +1,17 @@
+use peerparty_base::com::ComPtr;
 use peerparty_base::com::d3d11::{
-    ID3D11Device, ID3D11Device5, ID3D11DeviceContext, IDXGIFactory1,
-    Texture2dDesc as D3d11Texture2dDesc,
+    ID3D11Device, ID3D11Device5, ID3D11DeviceContext, Texture2dDesc as D3d11Texture2dDesc,
 };
-use peerparty_base::com::{ComIid, ComPtr, Guid};
 use peerparty_base::sync::traced::Mutex;
 use std::sync::atomic::Ordering;
 
 use peerparty_protocol::frame_ring::{RingHeader, SLOTS};
 use peerparty_protocol::ipc::SurfaceMsg;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::HANDLE;
 
-use super::super::com;
 use super::super::d3d12::d3d12_com::{
     D3d11Device1Ext, D3d11Device5Ext, D3d12CommandQueueExt, D3d12DescriptorHeapExt, D3d12DeviceExt,
-    D3d12GraphicsCommandListExt, DxgiFactory4Ext, HeapProperties, ID3D11Device1, ID3D12Device,
-    IDXGIFactory4,
+    D3d12GraphicsCommandListExt, HeapProperties, ID3D11Device1, ID3D12Device,
 };
 use super::cloak::{CLOAK, should_cloak_pane};
 use super::d3d12::{STATE_COMMON, barrier};
@@ -24,45 +21,14 @@ use super::ring::{TAKE_OVER_MS, slot_wait_info_in_ring};
 use super::state::{FrameTimeWindow, typed};
 use super::*;
 
+#[path = "test_harness.rs"]
+mod test_harness;
+pub(crate) use test_harness::{
+    MappedRing, OwnedHandle, create_dxgi_factory1, create_warp_d3d11, create_warp_d3d12_device,
+};
+
 fn warp() -> (ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>) {
-    let m = com::load("d3d11.dll");
-    type Create = unsafe extern "system" fn(
-        usize,
-        u32,
-        usize,
-        u32,
-        *const u32,
-        u32,
-        u32,
-        *mut usize,
-        *mut u32,
-        *mut usize,
-    ) -> i32;
-    // SAFETY: `D3D11CreateDevice` exported by `d3d11.dll` matches the `Create` ABI.
-    let create: Create =
-        unsafe { std::mem::transmute(com::proc(m, c"D3D11CreateDevice").unwrap()) };
-    let (mut device, mut ctx, mut fl) = (0usize, 0usize, 0u32);
-    // SAFETY: Output pointers are valid writable locals and feature level pointer is null.
-    let hr = unsafe {
-        create(
-            0,
-            5,
-            0,
-            0x20,
-            std::ptr::null(),
-            0,
-            7,
-            &mut device,
-            &mut fl,
-            &mut ctx,
-        )
-    };
-    assert!(hr >= 0, "D3D11CreateDevice {hr:#x}");
-    // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11Device` pointer.
-    let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device) }.expect("WARP device");
-    // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11DeviceContext` pointer.
-    let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.expect("WARP ctx");
-    (device, ctx)
+    create_warp_d3d11()
 }
 
 /// The tests that link to a ring block take turns (the link is one per process).
@@ -95,10 +61,8 @@ pub(crate) fn scoped_capture_test() -> CaptureTestGuard {
 }
 
 /// A ring block of this process's own, as the session makes one.
-pub(crate) fn session_ring() -> (HANDLE, String) {
-    use windows_sys::Win32::System::Memory::{
-        CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
-    };
+pub(crate) fn session_ring() -> (MappedRing, String) {
+    use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
     let name = format!(
         r"Local\peerparty-ring-test-{}-{}",
         std::process::id(),
@@ -116,11 +80,12 @@ pub(crate) fn session_ring() -> (HANDLE, String) {
         )
     };
     assert!(!map.is_null());
-    // SAFETY: `map` is a valid 4096-byte pagefile-backed mapping handle created above.
-    let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4096) }.Value as *mut u8;
-    // SAFETY: `view` points to a valid 4096-byte writable mapping for the ring header.
-    unsafe { RingHeader::from_raw(view, 4096) }.unwrap().init();
-    (map, name)
+    let ring = MappedRing::new(map);
+    // SAFETY: `ring.view` points to a valid 4096-byte writable mapping for the ring header.
+    unsafe { RingHeader::from_raw(ring.view, 4096) }
+        .unwrap()
+        .init();
+    (ring, name)
 }
 
 /// A ring block in a file of its own (`ShmBacking::FileMmap`), as a Linux session
@@ -135,19 +100,12 @@ pub(crate) fn session_ring_file() -> (String, TempDir) {
     let path = dir.join("ring");
     std::fs::write(&path, vec![0u8; 4096]).unwrap();
     let (map, _) = open_ring(&format!("file:{}", path.display())).expect("the ring file maps");
-    // SAFETY: `map` is a valid 4096-byte file mapping handle returned by `open_ring`.
-    let view = unsafe {
-        windows_sys::Win32::System::Memory::MapViewOfFile(
-            map,
-            windows_sys::Win32::System::Memory::FILE_MAP_ALL_ACCESS,
-            0,
-            0,
-            4096,
-        )
-    }
-    .Value as *mut u8;
-    // SAFETY: `view` points to a valid 4096-byte writable mapping for the ring header.
-    unsafe { RingHeader::from_raw(view, 4096) }.unwrap().init();
+    let ring = MappedRing::new(map);
+    // SAFETY: `ring.view` points to a valid 4096-byte writable mapping for the ring header.
+    unsafe { RingHeader::from_raw(ring.view, 4096) }
+        .unwrap()
+        .init();
+    drop(ring);
     (format!("file:{}", path.display()), TempDir(dir))
 }
 
@@ -379,32 +337,7 @@ fn d3d12_frames_reach_a_d3d11_device() {
     let _turn = scoped_capture_test();
     let (_map, name) = session_ring();
     configure(true, Some(&name), None);
-    let dxgi = com::load("dxgi.dll");
-    type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-    // SAFETY: `CreateDXGIFactory1` exported by `dxgi.dll` matches the `CreateFactory` ABI.
-    let cf: CreateFactory =
-        unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
-    let mut factory = 0usize;
-    assert!(
-        // SAFETY: `IDXGIFactory1::IID` is valid and `factory` is a writable local pointer.
-        unsafe { cf(&IDXGIFactory1::IID, &mut factory) } >= 0
-    );
-    // SAFETY: `CreateDXGIFactory1` succeeded and returned an owned `IDXGIFactory1`.
-    let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory) }.unwrap();
-    let f4 = factory.query::<IDXGIFactory4>().unwrap();
-    let adapter = f4.enum_warp_adapter().expect("EnumWarpAdapter");
-    let d3d12 = com::load("d3d12.dll");
-    type Create12 = unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
-    // SAFETY: `D3D12CreateDevice` exported by `d3d12.dll` matches the `Create12` ABI.
-    let c12: Create12 =
-        unsafe { std::mem::transmute(com::proc(d3d12, c"D3D12CreateDevice").unwrap()) };
-    let mut dev = 0usize;
-    assert!(
-        // SAFETY: `adapter` is live, `ID3D12Device::IID` is valid, and `dev` is writable.
-        unsafe { c12(adapter.as_raw(), 0xb000, &ID3D12Device::IID, &mut dev) } >= 0
-    );
-    // SAFETY: `D3D12CreateDevice` succeeded and returned an owned `ID3D12Device`.
-    let dev = unsafe { ComPtr::<ID3D12Device>::from_raw(dev) }.unwrap();
+    let (_factory, dev) = create_warp_d3d12_device::<ID3D12Device>();
     let queue = dev.create_command_queue(&[0u32; 4]).unwrap();
     let (w, h) = (32u32, 16u32);
     let heap = HeapProperties {
@@ -516,8 +449,9 @@ fn pace_waits_for_compositor_and_skips_slow_frames() {
     let (_map, ring_name) = session_ring();
     let pace_name = format!(r"Local\peerparty-pace-test-{}", std::process::id());
     // SAFETY: `wide(&pace_name)` is a valid NUL-terminated UTF-16 string and security attrs are null.
-    let pace_ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(&pace_name).as_ptr()) };
-    assert!(!pace_ev.is_null());
+    let pace_ev =
+        OwnedHandle(unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(&pace_name).as_ptr()) });
+    assert!(!pace_ev.0.is_null());
     configure_as(true, Some(&ring_name), None, Some(&pace_name), false);
     assert!(!sync_active(), "flags not set yet");
     with_ring(|h| {
@@ -533,7 +467,7 @@ fn pace_waits_for_compositor_and_skips_slow_frames() {
     assert!(t0.elapsed().as_millis() < 15, "slow game must not stall");
 
     // Fast game: compositor signals pace event in 8 ms -> wakes right away.
-    let ev_addr = pace_ev as usize;
+    let ev_addr = pace_ev.0 as usize;
     let ready1 = std::sync::Arc::new(std::sync::Barrier::new(2));
     let ready1_bg = ready1.clone();
     let signaler = std::thread::spawn(move || {
@@ -561,7 +495,7 @@ fn pace_waits_for_compositor_and_skips_slow_frames() {
     // Half-rate VSync divisor scales the safety timeout above 35 ms so a 60 Hz / 2
     // compositor present (~33 ms) waits cleanly without timing out early.
     with_ring(|h| h.set_sync_divisor(2));
-    let ev_half = pace_ev as usize;
+    let ev_half = pace_ev.0 as usize;
     let ready2 = std::sync::Arc::new(std::sync::Barrier::new(2));
     let ready2_bg = ready2.clone();
     let signaler2 = std::thread::spawn(move || {
@@ -603,7 +537,7 @@ fn pace_waits_for_compositor_and_skips_slow_frames() {
     });
     pace(); // establishes hidden baseline
     let ring_name_wake = ring_name.clone();
-    let ev_wake = pace_ev as usize;
+    let ev_wake = pace_ev.0 as usize;
     let ready3 = std::sync::Arc::new(std::sync::Barrier::new(2));
     let ready3_bg = ready3.clone();
     let unhide = std::thread::spawn(move || {
@@ -648,8 +582,6 @@ fn pace_waits_for_compositor_and_skips_slow_frames() {
     with_ring(|h| h.set_flag(peerparty_protocol::frame_ring::FLAG_DMABUF_ACTIVE, false));
 
     configure(false, None, None);
-    // SAFETY: All threads using `pace_ev` have been joined and it is owned by this test.
-    unsafe { CloseHandle(pace_ev) };
 }
 
 #[test]

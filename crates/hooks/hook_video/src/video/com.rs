@@ -439,7 +439,28 @@ pub fn compile(src: &str, entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Op
 // Typed D3D11 / DXGI COM interfaces & extensions not yet in `peerparty_base`
 // ---------------------------------------------------------------------------
 
-const fn base_guid(g: Guid) -> BaseGuid {
+pub const IID_IDXGISWAPCHAIN1: Guid = Guid(
+    0x790a45f7,
+    0x0d42,
+    0x4876,
+    [0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa],
+);
+#[cfg(test)]
+pub const IID_ID3D12DESCRIPTORHEAP: Guid = Guid(
+    0x8efb471d,
+    0x616c,
+    0x4f49,
+    [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51],
+);
+#[cfg(test)]
+pub const IID_IDXGIFACTORY4: Guid = Guid(
+    0x1bc6ea02,
+    0xef36,
+    0x464f,
+    [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
+);
+
+pub(crate) const fn base_guid(g: Guid) -> BaseGuid {
     BaseGuid(g.0, g.1, g.2, g.3)
 }
 
@@ -450,12 +471,7 @@ com_interfaces! {
     pub(crate) struct ID3D11HullShader;
     pub(crate) struct ID3D11DomainShader;
     pub(crate) struct IDXGISwapChain;
-    pub(crate) struct IDXGISwapChain1 = BaseGuid(
-        0x790a45f7,
-        0x0d42,
-        0x4876,
-        [0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa],
-    );
+    pub(crate) struct IDXGISwapChain1 = base_guid(IID_IDXGISWAPCHAIN1);
     pub(crate) struct IDXGISwapChain3 = base_guid(IID_IDXGISWAPCHAIN3);
     pub(crate) struct IDXGIFactory = BaseGuid(
         0x7b7166ec,
@@ -488,17 +504,10 @@ com_interfaces! {
     pub(crate) struct ID3D11Device1 = base_guid(IID_ID3D11DEVICE1);
     #[cfg(test)]
     pub(crate) struct ID3D12CommandQueue = base_guid(IID_ID3D12COMMANDQUEUE);
-    #[cfg(test)]
-    pub(crate) struct IDXGIFactory4 = BaseGuid(
-        0x1bc6ea02,
-        0xef36,
-        0x464f,
-        [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
-    );
 }
 
 #[cfg(test)]
-const IID_IDXGIADAPTER: Guid = Guid(
+pub(crate) const IID_IDXGIADAPTER: Guid = Guid(
     0x2411e7e1,
     0x12ac,
     0x4ccf,

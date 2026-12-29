@@ -93,12 +93,7 @@ com_interfaces! {
         [0xb4, 0x1f, 0x8a, 0x7f, 0x8b, 0xd8, 0x96, 0x0b],
     );
     #[cfg(test)]
-    pub(super) struct ID3D11Device1 = Guid(
-        0xa04bfb29,
-        0x08ef,
-        0x43d6,
-        [0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86],
-    );
+    pub(super) struct ID3D11Device1 = com::base_guid(com::IID_ID3D11DEVICE1);
 }
 
 // --- IDirect3D9 ---

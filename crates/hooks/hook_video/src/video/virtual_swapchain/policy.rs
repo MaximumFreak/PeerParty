@@ -15,13 +15,7 @@ use crate::video::capture;
 
 /// Pure env-var parser: enabled by default unless explicitly set to `0`/`false`/`off`/`no`.
 pub(crate) fn is_virtual_swapchain_enabled_val(val: Option<&str>) -> bool {
-    match val.map(str::trim) {
-        None | Some("") => true,
-        Some(v) => !matches!(
-            v.to_ascii_lowercase().as_str(),
-            "0" | "false" | "off" | "no"
-        ),
-    }
+    val.and_then(env::parse_bool) != Some(false)
 }
 
 /// Pure policy helper: returns `true` when virtual DXGI swapchain should be enabled

@@ -20,9 +20,6 @@ use super::com::{self, D3d11ContextExt, D3d11Device1Ext, D3d11Device5Ext, ID3D11
 use super::d3d11::{Renderer, read_pixels};
 use super::overlay::Frame;
 
-const D3D_DRIVER_TYPE_WARP: u32 = 5;
-const D3D11_CREATE_DEVICE_BGRA_SUPPORT: u32 = 0x20;
-const D3D11_SDK_VERSION: u32 = 7;
 const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87;
 const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
 const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
@@ -34,49 +31,8 @@ struct WarpDevice {
 
 impl WarpDevice {
     fn new() -> Self {
-        let m = com::load("d3d11.dll");
-        type D3D11CreateDeviceFn = unsafe extern "system" fn(
-            usize,
-            u32,
-            usize,
-            u32,
-            *const u32,
-            u32,
-            u32,
-            *mut usize,
-            *mut u32,
-            *mut usize,
-        ) -> i32;
-        // SAFETY: `D3D11CreateDevice` exported by `d3d11.dll` matches `D3D11CreateDeviceFn`.
-        let create: D3D11CreateDeviceFn = unsafe {
-            std::mem::transmute(com::proc(m, c"D3D11CreateDevice").expect("D3D11CreateDevice"))
-        };
-        let (mut dev, mut ctx, mut fl) = (0usize, 0usize, 0u32);
-        // SAFETY: All out-pointers are valid stack locals; WARP requires no adapter.
-        let hr = unsafe {
-            create(
-                0,
-                D3D_DRIVER_TYPE_WARP,
-                0,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                std::ptr::null(),
-                0,
-                D3D11_SDK_VERSION,
-                &mut dev,
-                &mut fl,
-                &mut ctx,
-            )
-        };
-        assert!(
-            hr >= 0 && dev != 0 && ctx != 0,
-            "WARP D3D11CreateDevice failed: {hr:#x}"
-        );
-        Self {
-            // SAFETY: `D3D11CreateDevice` succeeded and returned owned COM pointers.
-            ctx: unsafe { ComPtr::from_raw(ctx) }.expect("non-null ID3D11DeviceContext"),
-            // SAFETY: `D3D11CreateDevice` succeeded and returned owned COM pointers.
-            dev: unsafe { ComPtr::from_raw(dev) }.expect("non-null ID3D11Device"),
-        }
+        let (dev, ctx) = super::capture::tests::create_warp_d3d11();
+        Self { ctx, dev }
     }
 
     fn create_bgra8_rt(&self, w: u32, h: u32) -> ComPtr<ID3D11Texture2D> {

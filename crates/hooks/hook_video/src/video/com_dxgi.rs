@@ -1,6 +1,6 @@
 use peerparty_base::com::d3d11::{ID3D11Device, ID3D11Texture2D, IDXGIFactory1};
 #[cfg(test)]
-use peerparty_base::com::d3d11::{ID3D11Device5, ID3D11Fence, IDXGIAdapter};
+use peerparty_base::com::d3d11::{ID3D11Device5, ID3D11Fence};
 use peerparty_base::com::{ComIid, ComPtr, Guid as BaseGuid};
 
 use super::{
@@ -9,7 +9,7 @@ use super::{
     IID_ID3D11TEXTURE2D, IID_ID3D12DEVICE, SwapChainDesc, hook_slot,
 };
 #[cfg(test)]
-use super::{ID3D11Device1, ID3D12CommandQueue, IDXGIFactory4, IID_IDXGIADAPTER};
+use super::{ID3D11Device1, ID3D12CommandQueue};
 
 /// Declares an extension trait exposing vtable slot addresses on `ComPtr<I>`.
 macro_rules! com_slot_ext {
@@ -206,20 +206,6 @@ impl DxgiFactory2Ext for ComPtr<IDXGIFactory2> {
                 0 => usize,
             )
         )
-    }
-}
-
-#[cfg(test)]
-pub(crate) trait DxgiFactory4Ext {
-    fn enum_warp_adapter(&self) -> Result<ComPtr<IDXGIAdapter>, i32>;
-}
-
-#[cfg(test)]
-impl DxgiFactory4Ext for ComPtr<IDXGIFactory4> {
-    /// `IDXGIFactory4::EnumWarpAdapter` (slot 27).
-    #[inline]
-    fn enum_warp_adapter(&self) -> Result<ComPtr<IDXGIAdapter>, i32> {
-        com_call_ptr_res!(self.as_raw(), 27, (&IID_IDXGIADAPTER => *const Guid))
     }
 }
 
