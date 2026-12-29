@@ -404,6 +404,7 @@ struct NoRoomOptions {
 
 /// The room a JoinRoom asks for and its LAN voice room key: from the room name alone, so every
 /// copy joining a name is in one room. `ClientBaseUrl` and `ParticipantToken` are not read.
+#[cfg(test)]
 fn join_target(o: &JoinRoomOptions) -> Option<(String, String)> {
     let room = str_of(o.RoomName);
     (!room.is_empty()).then(|| {
@@ -419,11 +420,14 @@ crate::sys::ffi::ffi_fn! {
         };
         // SAFETY: `o` was checked non-null above and points to a `JoinRoomOptions`.
         let o = unsafe { &*o };
-        let Some((room, voice_key)) = join_target(o) else {
+        let room = str_of(o.RoomName);
+        if room.is_empty() {
             return complete(cb, cd, INVALID_PARAMETERS, o.LocalUserId, "", NoRoomOptions { count: 0, options: 0 });
-        };
+        }
         STATE.local.store(o.LocalUserId, Ordering::Relaxed);
-        voice::join(lan, &voice_key, o.bManualAudioInputEnabled == 0, o.bManualAudioOutputEnabled == 0);
+        with_key(&room, |k| {
+            voice::join(lan, k, o.bManualAudioInputEnabled == 0, o.bManualAudioOutputEnabled == 0);
+        });
         trace("EOS_RTC_JoinRoom", || format!("{room} flags={:#x}", o.Flags));
         complete(cb, cd, SUCCESS, o.LocalUserId, &room, NoRoomOptions { count: 0, options: 0 });
     }
@@ -434,7 +438,7 @@ crate::sys::ffi::ffi_fn! {
         let Some((local, room)) = room_of(o) else {
             return complete(cb, cd, INVALID_PARAMETERS, 0, "", ());
         };
-        let left = lan().is_some_and(|l| voice::leave(l, &key(&room)));
+        let left = lan().is_some_and(|l| with_key(&room, |k| voice::leave(l, k)));
         complete(cb, cd, if left { SUCCESS } else { NOT_FOUND }, local, &room, ());
     }
 }
@@ -457,7 +461,7 @@ crate::sys::ffi::ffi_fn! {
         let o = unsafe { &*o };
         let room = str_of(o.RoomName);
         let r = match ids::peer_of_puid(o.ParticipantId) {
-            Some(p) if voice::set_blocked(&key(&room), p, o.bBlocked != 0) => SUCCESS,
+            Some(p) if with_key(&room, |k| voice::set_blocked(k, p, o.bBlocked != 0)) => SUCCESS,
             _ => NOT_FOUND,
         };
         complete(cb, cd, r, o.LocalUserId, &room, PeerFlag { peer: o.ParticipantId, flag: o.bBlocked });
@@ -500,7 +504,7 @@ fn replay_members(
     f: impl Fn(usize, *const c_char, usize) + Send + 'static,
 ) {
     let Some((_, room)) = room_of(o) else { return };
-    let members = voice::members(&key(&room));
+    let members = with_key(&room, voice::members);
     if members.is_empty() {
         return;
     }
