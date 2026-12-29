@@ -40,9 +40,56 @@ pub use types::*;
 static STATE: LazyLock<Mutex<V1State>> =
     LazyLock::new(|| Mutex::new("voice.odin.v1.state", V1State::default()));
 
+/// Serializes out-of-lock callback dispatch against `odin_room_destroy`,
+/// `odin_room_close`, `odin_room_set_event_callback`, and `odin_shutdown` so
+/// freed host `extra_data` pointers are never dereferenced concurrently.
+/// Never acquired while holding `STATE`.
+static DISPATCH_LOCK: LazyLock<Mutex<()>> =
+    LazyLock::new(|| Mutex::new("voice.odin.v1.dispatch", ()));
+
+thread_local! {
+    static IN_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct InDispatchGuard(bool);
+
+impl InDispatchGuard {
+    fn enter() -> Self {
+        Self(IN_DISPATCH.replace(true))
+    }
+}
+
+impl Drop for InDispatchGuard {
+    fn drop(&mut self) {
+        IN_DISPATCH.set(self.0);
+    }
+}
+
+/// Waits for any in-flight `dispatch_events` call on another thread to finish
+/// before returning from teardown. Skipped when called re-entrantly from a
+/// callback. Must never be called while holding `STATE`.
+///
+/// Uses `crate::sys::lock` (not `lock_sdk`) so holding `DISPATCH_LOCK` across
+/// an untrusted host callback does not trip `lock_order`'s same-rank
+/// `SdkState` reentrancy check when the callback invokes `odin_*` APIs.
+pub(super) fn wait_for_dispatch() {
+    if !IN_DISPATCH.get() {
+        let _guard = crate::sys::lock(&DISPATCH_LOCK);
+    }
+}
+
 use super::x64::to_cstring;
 
 fn dispatch_events(pending: Vec<(OdinRoomHandle, CallbackSlot, OwnedEvent)>) {
+    if pending.is_empty() {
+        return;
+    }
+    let _lock = if IN_DISPATCH.get() {
+        None
+    } else {
+        Some(crate::sys::lock(&DISPATCH_LOCK))
+    };
+    let _in_dispatch = InDispatchGuard::enter();
     for (handle, cb, ev) in pending {
         let extra = cb.extra as *mut c_void;
         match ev {
@@ -751,5 +798,119 @@ mod tests {
         handle_room_data(&mut s, 999, peer, hello, 48_000, 2, &mut pending);
         assert!(s.streams.is_empty());
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn teardown_waits_for_inflight_dispatch_and_allows_reentrancy() {
+        use std::sync::mpsc;
+
+        // Serialize concurrent runs of this test against the global `DISPATCH_LOCK`.
+        static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+
+        let room_handle: OdinRoomHandle = 0x7001_0001;
+        {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
+            s.rooms.insert(
+                room_handle,
+                RoomState {
+                    joined: false,
+                    room_id: "r".into(),
+                    voice_room: "vr".into(),
+                    customer: "c".into(),
+                    own_peer_id: 1,
+                    own_user_id: "u".into(),
+                    own_user_data: Vec::new(),
+                    room_user_data: Vec::new(),
+                    position_scale: 1.0,
+                    own_pos: None,
+                    callback: None,
+                    peers: std::collections::HashMap::new(),
+                    stats: OdinConnectionStats::default(),
+                },
+            );
+        }
+
+        struct Ctx {
+            entered: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+            finished: Arc<AtomicBool>,
+            reentrant_ok: Arc<AtomicBool>,
+            room: OdinRoomHandle,
+        }
+
+        unsafe extern "C" fn blocking_cb(
+            _room: OdinRoomHandle,
+            _event: *const OdinEvent,
+            extra: *mut c_void,
+        ) {
+            // SAFETY: `extra` points to the live `Ctx` allocated for this test invocation.
+            let ctx = unsafe { &*(extra as *const Ctx) };
+            let _ = ctx.entered.send(());
+            let _ = ctx.release.recv();
+            // Re-entrant callback update and room destroy must not deadlock.
+            let r1 = room::set_event_callback_inner(ctx.room, None, std::ptr::null_mut());
+            let r2 = room::destroy_room_inner(ctx.room);
+            ctx.reentrant_ok
+                .store(r1 == OK && r2 == OK, Ordering::SeqCst);
+            ctx.finished.store(true, Ordering::SeqCst);
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let reentrant_ok = Arc::new(AtomicBool::new(false));
+        let ctx = Box::new(Ctx {
+            entered: entered_tx,
+            release: release_rx,
+            finished: finished.clone(),
+            reentrant_ok: reentrant_ok.clone(),
+            room: room_handle,
+        });
+        let ctx_ptr = Box::into_raw(ctx);
+
+        let cb_thread = std::thread::spawn({
+            let extra = ctx_ptr as usize;
+            move || {
+                dispatch_events(vec![(
+                    room_handle,
+                    CallbackSlot {
+                        func: blocking_cb,
+                        extra,
+                    },
+                    OwnedEvent::PeerLeft { peer_id: 7 },
+                )]);
+            }
+        });
+
+        entered_rx.recv().expect("callback entered");
+        let teardown_done = Arc::new(AtomicBool::new(false));
+        let teardown_thread = std::thread::spawn({
+            let teardown_done = teardown_done.clone();
+            move || {
+                wait_for_dispatch();
+                teardown_done.store(true, Ordering::SeqCst);
+            }
+        });
+
+        // Give the teardown thread a chance to hit `DISPATCH_LOCK` while callback is blocked.
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !teardown_done.load(Ordering::SeqCst),
+            "teardown returned while callback was still in flight"
+        );
+        assert!(!finished.load(Ordering::SeqCst));
+
+        release_tx.send(()).expect("release callback");
+        cb_thread.join().expect("callback thread");
+        teardown_thread.join().expect("teardown thread");
+
+        assert!(finished.load(Ordering::SeqCst));
+        assert!(reentrant_ok.load(Ordering::SeqCst));
+        assert!(teardown_done.load(Ordering::SeqCst));
+        assert!(!IN_DISPATCH.get());
+
+        // SAFETY: `cb_thread` has joined, so nothing else references `ctx_ptr`.
+        drop(unsafe { Box::from_raw(ctx_ptr) });
     }
 }
