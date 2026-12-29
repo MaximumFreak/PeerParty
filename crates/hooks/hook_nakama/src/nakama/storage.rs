@@ -198,8 +198,7 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
         }
         let version = version_hash(value.as_bytes());
         let create_time = disk_existing
-            .as_ref()
-            .map(|r| r.create_time.clone())
+            .map(|r| r.create_time)
             .unwrap_or_else(|| now.clone());
         let rec = StoredRecord {
             collection: col.to_string(),

@@ -300,7 +300,8 @@ pub fn fix_elevated(peerparty: &Path, exe: &Path, public: bool) -> Outcome {
     }
     let report = Report::new();
     if let Some(r) = &report {
-        params.push_str(&format!(" --report {}", r.1));
+        params.push_str(" --report ");
+        params.push_str(&r.1);
     }
     let params = wide(&params);
     // SAFETY: `SHELLEXECUTEINFOW` is a plain C struct where all-zero is a valid initial state.
@@ -471,6 +472,7 @@ pub(super) fn reg_values(key: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut name = vec![0u16; 16384];
     let mut data = vec![0u8; 65536];
+    let mut units: Vec<u16> = Vec::new();
     for i in 0.. {
         let mut name_len = name.len() as u32;
         let mut data_len = data.len() as u32;
@@ -502,13 +504,15 @@ pub(super) fn reg_values(key: &str) -> Vec<(String, String)> {
         else {
             continue;
         };
-        let units: Vec<u16> = raw_data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .take_while(|u| *u != 0)
-            .collect();
+        units.clear();
+        units.extend(
+            raw_data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .take_while(|u| *u != 0),
+        );
         out.push((
             String::from_utf16_lossy(name_units),
             String::from_utf16_lossy(&units),

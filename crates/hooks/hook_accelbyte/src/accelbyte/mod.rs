@@ -221,6 +221,16 @@ fn extract_namespace<'a>(segs: &[&'a str]) -> Option<&'a str> {
     segs.windows(2).find(|w| w[0] == "namespaces").map(|w| w[1])
 }
 
+fn namespace_and_tail<'a, 'b>(segs: &'a [&'b str]) -> (&'b str, &'a [&'b str]) {
+    match segs.iter().position(|s| *s == "namespaces") {
+        Some(i) => (
+            segs.get(i + 1).copied().unwrap_or("peerparty"),
+            segs.get(i + 2..).unwrap_or(&[]),
+        ),
+        None => ("peerparty", &[]),
+    }
+}
+
 fn handle_iam(
     method: &str,
     segs: &[&str],
@@ -306,13 +316,7 @@ fn handle_basic(
 }
 
 fn handle_session(method: &str, segs: &[&str], req: &Request) -> (u16, String) {
-    let ns = extract_namespace(segs).unwrap_or("peerparty");
-    let ns_pos = segs
-        .iter()
-        .position(|s| *s == "namespaces")
-        .map(|i| i + 2)
-        .unwrap_or(segs.len());
-    let tail = &segs[ns_pos.min(segs.len())..];
+    let (ns, tail) = namespace_and_tail(segs);
 
     match tail {
         // --- Game Sessions ---
@@ -413,13 +417,7 @@ fn handle_session(method: &str, segs: &[&str], req: &Request) -> (u16, String) {
 }
 
 fn handle_match2(method: &str, segs: &[&str], req: &Request) -> (u16, String) {
-    let ns = extract_namespace(segs).unwrap_or("peerparty");
-    let ns_pos = segs
-        .iter()
-        .position(|s| *s == "namespaces")
-        .map(|i| i + 2)
-        .unwrap_or(segs.len());
-    let tail = &segs[ns_pos.min(segs.len())..];
+    let (ns, tail) = namespace_and_tail(segs);
 
     match tail {
         ["match-tickets"] if method == "POST" => session::create_match_ticket(ns, req),
@@ -434,13 +432,7 @@ fn handle_match2(method: &str, segs: &[&str], req: &Request) -> (u16, String) {
 }
 
 fn handle_cloudsave(segs: &[&str], req: &Request) -> (u16, String) {
-    let ns = extract_namespace(segs).unwrap_or("peerparty");
-    let ns_pos = segs
-        .iter()
-        .position(|s| *s == "namespaces")
-        .map(|i| i + 2)
-        .unwrap_or(segs.len());
-    let tail = &segs[ns_pos.min(segs.len())..];
+    let (ns, tail) = namespace_and_tail(segs);
 
     match tail {
         ["users", uid, "records"] => storage::list_player_records(ns, uid, false),
