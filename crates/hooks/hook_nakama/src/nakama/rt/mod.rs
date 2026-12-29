@@ -72,6 +72,7 @@ enum JoinKind {
 }
 
 struct PendingJoin {
+    token: u64,
     conn_id: u64,
     cid: Option<String>,
     session_id: String,
@@ -98,6 +99,7 @@ struct SocketEntry {
 
 struct RtState {
     next_conn: AtomicU64,
+    next_join_token: AtomicU64,
     sockets: Mutex<HashMap<u64, SocketEntry>>,
     /// Cached latest search results for REST `GET /v2/match` and `GET /v2/party`.
     known_matches: Mutex<Vec<Lobby>>,
@@ -114,6 +116,7 @@ impl RtState {
     fn new() -> Self {
         Self {
             next_conn: AtomicU64::new(1),
+            next_join_token: AtomicU64::new(1),
             sockets: Mutex::new("nakama.rt.sockets", HashMap::new()),
             known_matches: Mutex::new("nakama.rt.matches", Vec::new()),
             known_parties: Mutex::new("nakama.rt.parties", Vec::new()),
@@ -122,6 +125,63 @@ impl RtState {
             delayed_leaves: Mutex::new("nakama.rt.delayed_leaves", Vec::new()),
         }
     }
+}
+
+/// Checks capacity and inserts a pending join waiter before `lan.join_by_id` is called,
+/// avoiding a register-after-call TOCTOU race with `Event::JoinDone`.
+fn register_pending_join(
+    joins_lock: &Mutex<HashMap<String, Vec<PendingJoin>>>,
+    token: u64,
+    lobby_id: &str,
+    conn_id: u64,
+    cid: Option<&str>,
+    session_id: &str,
+    kind: JoinKind,
+) -> Option<u64> {
+    let mut joins = lock_ordered(joins_lock, LockLevel::SdkState, "nakama.rt.joins");
+    let make_join = || PendingJoin {
+        token,
+        conn_id,
+        cid: cid.map(String::from),
+        session_id: session_id.to_string(),
+        kind,
+    };
+    if let Some(v) = joins.get_mut(lobby_id) {
+        if v.len() >= MAX_WAITERS_PER_LOBBY {
+            return None;
+        }
+        v.push(make_join());
+        return Some(token);
+    }
+    if joins.len() < MAX_PENDING_JOINS {
+        joins.insert(lobby_id.into(), vec![make_join()]);
+        return Some(token);
+    }
+    None
+}
+
+/// Removes a single pending join waiter by token after a failed `lan.join_by_id`.
+/// Returns `false` if `Event::JoinDone` (or socket cleanup) already consumed it.
+fn rollback_pending_join(
+    joins_lock: &Mutex<HashMap<String, Vec<PendingJoin>>>,
+    lobby_id: &str,
+    token: u64,
+) -> bool {
+    let mut joins = lock_ordered(joins_lock, LockLevel::SdkState, "nakama.rt.joins");
+    let Some(v) = joins.get_mut(lobby_id) else {
+        return false;
+    };
+    let before = v.len();
+    v.retain(|w| w.token != token);
+    let removed = v.len() < before;
+    if v.is_empty() {
+        joins.remove(lobby_id);
+    }
+    removed
+}
+
+fn next_join_token() -> u64 {
+    state().next_join_token.fetch_add(1, Ordering::Relaxed)
 }
 
 fn register_search(sid: u64, ns: &'static str) {
