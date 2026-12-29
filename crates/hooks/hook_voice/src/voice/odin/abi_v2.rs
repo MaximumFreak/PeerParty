@@ -76,7 +76,6 @@ fn write_u32_c_string(text: &str, out: *mut c_char, out_len: *mut u32) -> OdinEr
 /// Acquires `DISPATCH_LOCK` (when not already dispatching on this thread), sets `IN_DISPATCH`,
 /// and drains `deferred_frees` on exit so re-entrant `odin_*_free` calls never self-deadlock.
 fn with_dispatch<R>(f: impl FnOnce() -> R) -> R {
-    let _lock = (!IN_DISPATCH.get()).then(|| crate::sys::lock(&DISPATCH_LOCK));
     let _in_dispatch = InDispatchGuard::enter();
     f()
 }

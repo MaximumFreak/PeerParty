@@ -3,7 +3,7 @@
 use std::ffi::{CString, c_void};
 use std::sync::LazyLock;
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_core::sync::traced::{Mutex, MutexGuard};
 use peerparty_hook_rt::util::json;
 
 use super::super::x64::to_cstring;
@@ -26,24 +26,32 @@ thread_local! {
     pub(super) static IN_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// RAII guard restoring `IN_DISPATCH` on exit (including unwinds) and draining
-/// `V2State::deferred_frees` when leaving the outermost dispatch frame.
-pub(super) struct InDispatchGuard(bool);
+/// RAII guard holding `DISPATCH_LOCK` (on the outermost frame), restoring `IN_DISPATCH`
+/// on exit (including unwinds), and draining `V2State::deferred_frees` after releasing
+/// `DISPATCH_LOCK` so host `cipher.free` callbacks cannot self-deadlock.
+pub(super) struct InDispatchGuard {
+    prev: bool,
+    lock: Option<MutexGuard<'static, ()>>,
+}
 
 impl InDispatchGuard {
     pub(super) fn enter() -> Self {
-        Self(IN_DISPATCH.replace(true))
+        let prev = IN_DISPATCH.get();
+        let lock = (!prev).then(|| crate::sys::lock(&DISPATCH_LOCK));
+        IN_DISPATCH.set(true);
+        Self { prev, lock }
     }
 }
 
 impl Drop for InDispatchGuard {
     fn drop(&mut self) {
-        IN_DISPATCH.set(self.0);
-        if !self.0 {
+        IN_DISPATCH.set(self.prev);
+        if !self.prev {
             let to_free = {
                 let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
                 std::mem::take(&mut s.deferred_frees)
             };
+            drop(self.lock.take());
             for item in to_free {
                 free_v2_resources(item.cipher_ptr, item.sockets, item.room_ptr);
             }
@@ -125,11 +133,6 @@ pub(super) fn dispatch_calls(calls: Vec<PendingV2Call>) {
     if calls.is_empty() {
         return;
     }
-    let _guard = if IN_DISPATCH.get() {
-        None
-    } else {
-        Some(crate::sys::lock(&DISPATCH_LOCK))
-    };
     let _in_dispatch = InDispatchGuard::enter();
 
     for call in calls {

@@ -433,7 +433,6 @@ fn in_dispatch_guard_restores_flag_and_drains_on_unwind() {
 
     let raw_room = Box::into_raw(Box::new(OdinRoom { id: 9003 }));
     let res = std::panic::catch_unwind(|| {
-        let _dispatch = crate::sys::lock(&DISPATCH_LOCK);
         let _in_dispatch = InDispatchGuard::enter();
         assert!(IN_DISPATCH.get());
         {
@@ -454,4 +453,52 @@ fn in_dispatch_guard_restores_flag_and_drains_on_unwind() {
         s.deferred_frees.len()
     };
     assert_eq!(deferred_left, 0);
+}
+
+#[test]
+fn in_dispatch_guard_releases_dispatch_lock_before_cipher_free() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+
+    static FREE_RAN: AtomicBool = AtomicBool::new(false);
+    FREE_RAN.store(false, Ordering::SeqCst);
+
+    unsafe extern "C" fn reentrant_cipher_free(_cipher: *mut OdinCipher) {
+        assert!(!IN_DISPATCH.get());
+        // Would self-deadlock if InDispatchGuard still held DISPATCH_LOCK during drain.
+        let _g = crate::sys::lock(&DISPATCH_LOCK);
+        FREE_RAN.store(true, Ordering::SeqCst);
+    }
+
+    let mut cipher = Box::new(OdinCipher {
+        init: None,
+        free: Some(reentrant_cipher_free),
+        on_event: None,
+        encrypt_datagram: None,
+        decrypt_datagram: None,
+        encrypt_message: None,
+        decrypt_message: None,
+        encrypt_user_data: None,
+        decrypt_user_data: None,
+        additional_capacity_datagram: 0,
+        additional_capacity_message: 0,
+        additional_capacity_user_data: 0,
+    });
+    let cipher_ptr = (&mut *cipher as *mut OdinCipher) as usize;
+    {
+        let _in_dispatch = InDispatchGuard::enter();
+        assert!(IN_DISPATCH.get());
+        let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+        s.deferred_frees.push(DeferredFree {
+            cipher_ptr,
+            sockets: Vec::new(),
+            room_ptr: 0,
+        });
+    }
+
+    assert!(FREE_RAN.load(Ordering::SeqCst));
+    assert!(!IN_DISPATCH.get());
+    drop(cipher);
 }
