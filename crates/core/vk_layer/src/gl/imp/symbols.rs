@@ -242,7 +242,7 @@ impl GlFuncs {
             // SAFETY: Caller guarantees a GL context is current.
             let p = unsafe { f(GL_VERSION) };
             // SAFETY: Non-null `glGetString` returns a static NUL-terminated string.
-            (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+            (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy())
         });
         let is_gles = gl_version_str
             .as_deref()

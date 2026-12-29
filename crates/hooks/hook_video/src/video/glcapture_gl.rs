@@ -411,18 +411,8 @@ pub(super) fn create_staging(
         cpu_access: 0,
         misc: 0,
     };
-    let mut pair: Vec<(ComPtr<ID3D11Texture2D>, u32, usize)> = Vec::with_capacity(2);
-    for _ in 0..2 {
-        let Ok(tex11) = device.create_texture_2d(&desc, None) else {
-            for (_, name, obj) in &pair {
-                // SAFETY: Cleans up any staging textures registered earlier in this loop.
-                unsafe {
-                    (f.unregister)(interop, *obj);
-                    (f.delete_textures)(1, name);
-                }
-            }
-            return None;
-        };
+    let make_one = || -> Option<(ComPtr<ID3D11Texture2D>, u32, usize)> {
+        let tex11 = device.create_texture_2d(&desc, None).ok()?;
         let mut name = 0u32;
         // SAFETY: The OpenGL context is current and `name` is a valid out-pointer.
         unsafe { (f.gen_textures)(1, &mut name) };
@@ -437,21 +427,25 @@ pub(super) fn create_staging(
             )
         };
         if obj == 0 {
-            // SAFETY: Deletes the unregistered GL texture name and cleans up prior pairs.
+            // SAFETY: Deletes the unregistered GL texture name.
             unsafe { (f.delete_textures)(1, &name) };
-            for (_, n, o) in &pair {
-                // SAFETY: Cleans up previously registered staging texture entries.
-                unsafe {
-                    (f.unregister)(interop, *o);
-                    (f.delete_textures)(1, n);
-                }
-            }
             log!("video: OpenGL couldn't open a texture of the Direct3D 11 device");
             return None;
         }
-        pair.push((tex11, name, obj));
+        Some((tex11, name, obj))
+    };
+    let first = make_one()?;
+    match make_one() {
+        Some(second) => Some([first, second]),
+        None => {
+            // SAFETY: Cleans up the first staging texture registered above.
+            unsafe {
+                (f.unregister)(interop, first.2);
+                (f.delete_textures)(1, &first.1);
+            }
+            None
+        }
     }
-    pair.try_into().ok()
 }
 
 /// Pre-attaches each slot's registered texture to its corresponding `fbo` once during
