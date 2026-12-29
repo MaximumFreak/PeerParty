@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::scan::{Game, Source, steam_games, steam_libraries};
-use crate::win_reg::{Hive, reg_string, reg_subkeys};
+use peerparty_sys::win_reg::{Hive, reg_string, reg_subkeys};
 
 /// Steam's folder, from the registry (or where its installer puts it).
 pub fn steam_dir() -> Option<PathBuf> {

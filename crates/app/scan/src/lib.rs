@@ -14,8 +14,6 @@ pub mod saves;
 pub mod scan;
 pub mod steamid;
 #[cfg(windows)]
-pub mod win_reg;
-#[cfg(windows)]
 pub mod win_scan;
 pub mod xml_config;
 

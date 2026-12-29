@@ -363,3 +363,44 @@ fn select_live_target_output_skips_tombstoned_entries_and_preserves_original_ind
         None
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn cursor_visibility_action_requires_cursor_shape_dev_and_pointer() {
+    // No change needed.
+    assert_eq!(
+        dispatch::cursor_visibility_action(false, false, true, true),
+        (false, None)
+    );
+    assert_eq!(
+        dispatch::cursor_visibility_action(true, true, true, true),
+        (true, None)
+    );
+    // Without pointer/serial, state stays untouched.
+    assert_eq!(
+        dispatch::cursor_visibility_action(true, false, false, true),
+        (false, None)
+    );
+    assert_eq!(
+        dispatch::cursor_visibility_action(false, true, false, true),
+        (true, None)
+    );
+    // Without cursor_shape_dev, never hide and never clear hidden state prematurely.
+    assert_eq!(
+        dispatch::cursor_visibility_action(true, false, true, false),
+        (false, None)
+    );
+    assert_eq!(
+        dispatch::cursor_visibility_action(false, true, true, false),
+        (true, None)
+    );
+    // With cursor_shape_dev and pointer/serial, transitions apply and update state.
+    assert_eq!(
+        dispatch::cursor_visibility_action(true, false, true, true),
+        (true, Some(true))
+    );
+    assert_eq!(
+        dispatch::cursor_visibility_action(false, true, true, true),
+        (false, Some(false))
+    );
+}

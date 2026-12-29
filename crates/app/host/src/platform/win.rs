@@ -51,9 +51,7 @@ pub mod crate_exports {
     };
 }
 
-// ---------------------------------------------------------------------------
 // Unified shell bridge (Windows persistent shell HWND & App handoff)
-// ---------------------------------------------------------------------------
 
 /// Marks whether `SessionHost` is running inside the unified GPU shell process.
 pub fn set_unified_shell_mode(on: bool) {
@@ -114,9 +112,7 @@ pub fn initial_session_bounds(monitor: Option<u32>) -> MonitorBounds {
         })
 }
 
-// ---------------------------------------------------------------------------
 // IPC pipe transport (Win32 named pipes + TCP fallback)
-// ---------------------------------------------------------------------------
 
 pub(crate) enum PipeWakeup {
     WinPipe(String),
@@ -313,9 +309,7 @@ fn listen(
     }
 }
 
-// ---------------------------------------------------------------------------
 // Instance & shared-memory allocation
-// ---------------------------------------------------------------------------
 
 pub(crate) struct InstancePlatform;
 
@@ -393,9 +387,7 @@ pub(crate) fn create_input_block_for_slot(endpoint: &IpcEndpoint, slot: u32) -> 
     }
 }
 
-// ---------------------------------------------------------------------------
 // Cursor, DPI & launch handoff
-// ---------------------------------------------------------------------------
 
 /// Current OS mouse pointer coordinates relative to `mon` (physical pixels), if available.
 pub(crate) fn current_cursor_rel_to(_mon_idx: usize, mon: MonitorBounds) -> Option<(i32, i32)> {
@@ -449,9 +441,7 @@ pub(crate) fn finish_launching_handoff(
 
 pub(crate) fn dismiss_launch_curtain() {}
 
-// ---------------------------------------------------------------------------
 // System overlay, input capture & direct mouse routing
-// ---------------------------------------------------------------------------
 
 pub(crate) fn is_steam_overlay_active() -> bool {
     false
@@ -507,9 +497,7 @@ pub(crate) fn make_direct_mouse_target(
     }
 }
 
-// ---------------------------------------------------------------------------
 // Audio routing (Unix PipeWire per-display hooks are no-ops on Windows)
-// ---------------------------------------------------------------------------
 
 pub(crate) fn configure_session_audio(
     _host: &mut SessionHost,
@@ -559,9 +547,7 @@ pub(crate) fn pane_audio_output_label(
     None
 }
 
-// ---------------------------------------------------------------------------
 // Studio, Shell, Overlay & Perf HUD platform hooks
-// ---------------------------------------------------------------------------
 
 #[derive(Default)]
 pub(crate) struct StudioPlatformState;

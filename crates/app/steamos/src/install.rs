@@ -316,12 +316,19 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, SteamosError> {
     #[cfg(unix)]
     {
         let link = paths.bin_dir.join("peerparty");
-        if fs::symlink_metadata(&link).is_ok() {
-            let _ = fs::remove_file(&link);
-        }
-        std::os::unix::fs::symlink(&installed_bin, &link).map_err(|e| SteamosError::Symlink {
-            path: link.display().to_string(),
-            source: e,
+        let link_tmp = unique_tmp_path(&link);
+        std::os::unix::fs::symlink(&installed_bin, &link_tmp).map_err(|e| {
+            SteamosError::Symlink {
+                path: link.display().to_string(),
+                source: e,
+            }
+        })?;
+        fs::rename(&link_tmp, &link).map_err(|e| {
+            let _ = fs::remove_file(&link_tmp);
+            SteamosError::Symlink {
+                path: link.display().to_string(),
+                source: e,
+            }
         })?;
     }
 
