@@ -47,9 +47,38 @@ pub fn set_host(host: &'static dyn Host) {
 /// `hook_rt` stays free of individual SDK names and types.
 #[inline]
 pub fn bridge<T: Send + Sync + 'static>() -> Option<&'static T> {
-    host()?
-        .bridge(std::any::TypeId::of::<T>())?
-        .downcast_ref::<T>()
+    let h = host()?;
+    let type_id = std::any::TypeId::of::<T>();
+    match h.bridge(type_id) {
+        Some(ext) => ext.downcast_ref::<T>(),
+        None => {
+            #[cfg(not(test))]
+            if !h.is_noop() {
+                warn_missing_bridge::<T>(type_id);
+            }
+            None
+        }
+    }
+}
+
+#[cfg(not(test))]
+#[cold]
+fn warn_missing_bridge<T: 'static>(type_id: std::any::TypeId) {
+    use std::any::TypeId;
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    static SEEN: OnceLock<Mutex<HashSet<TypeId>>> = OnceLock::new();
+    let first = SEEN
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .is_ok_and(|mut set| set.insert(type_id));
+    if first {
+        crate::log!(
+            "warn: host bridge missing for {} (check BridgeHost impl)",
+            std::any::type_name::<T>()
+        );
+    }
 }
 
 /// RAII guard that overrides the active host on the current thread for the duration

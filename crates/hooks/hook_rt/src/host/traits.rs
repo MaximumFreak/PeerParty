@@ -257,6 +257,13 @@ pub trait BridgeHost: Send + Sync {
         let _ = key;
         None
     }
+
+    /// Returns `true` for test no-op adapters so [`super::bridge`] does not warn
+    /// on intentionally unimplemented extensions.
+    #[doc(hidden)]
+    fn is_noop(&self) -> bool {
+        false
+    }
 }
 
 /// Unified host capability trait composed from the domain-scoped host traits.
