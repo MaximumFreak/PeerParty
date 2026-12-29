@@ -934,3 +934,39 @@ fn get_channel_handle_ignores_left_lobby_messages() {
         Discord_Client_Drop(&mut client);
     }
 }
+
+#[test]
+fn social_chan_request_accepts_only_social_sdk_sockets() {
+    let _g = crate::test_guard();
+    let mut st = super::state::SocialState::new();
+    let mut pending_meta_updates = Vec::new();
+    let mut pending_evicted_lan = Vec::new();
+    let mut pending_accept = Vec::new();
+    let peer = peerparty_core::PeerId([7; 16]);
+    for sock in [
+        super::state::SOCK_SOCIAL_LOBBY_MSG,
+        super::state::SOCK_SOCIAL_DM,
+        crate::discord::state::SOCK_NET,
+        "foreign.socket",
+    ] {
+        super::client::handle_lan_event(
+            &mut st,
+            peerparty_core::Event::ChanRequest {
+                peer,
+                socket: sock.to_string(),
+            },
+            &mut pending_meta_updates,
+            &mut pending_evicted_lan,
+            &mut pending_accept,
+        );
+    }
+    assert_eq!(
+        pending_accept,
+        vec![
+            (peer, super::state::SOCK_SOCIAL_LOBBY_MSG.to_string()),
+            (peer, super::state::SOCK_SOCIAL_DM.to_string()),
+        ]
+    );
+    assert!(pending_meta_updates.is_empty());
+    assert!(pending_evicted_lan.is_empty());
+}

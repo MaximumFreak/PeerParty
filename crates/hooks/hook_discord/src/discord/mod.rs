@@ -248,9 +248,19 @@ pub(crate) fn pump_core(core: &CoreObject) {
     // 2. Drain LAN events for Front::Discord via shared fan-out so Social SDK doesn't miss them.
     let events = crate::events::take(crate::events::Consumer::Core);
     if !events.is_empty() {
-        let mut st = lock_sdk(&core.state, "discord.pump");
-        for ev in events {
-            handle_lan_event(&mut st, ev);
+        let mut pending_accept = Vec::new();
+        {
+            let mut st = lock_sdk(&core.state, "discord.pump");
+            for ev in events {
+                handle_lan_event(&mut st, ev, &mut pending_accept);
+            }
+        }
+        if !pending_accept.is_empty()
+            && let Some(lan) = lan()
+        {
+            for (peer, socket) in pending_accept {
+                lan.accept(peer, &socket);
+            }
         }
     }
 
@@ -377,7 +387,11 @@ pub(crate) fn can_dispatch_lobby_packet(
         .is_some_and(|l| l.connected && l.members.contains(&sender_uid))
 }
 
-pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
+pub(crate) fn handle_lan_event(
+    st: &mut State,
+    ev: Event,
+    pending_accept: &mut Vec<(PeerId, String)>,
+) {
     let event_data = st.event_data;
     match ev {
         Event::PeerJoined(_) | Event::PeerLeft(_) => {
@@ -455,7 +469,12 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
             connect,
             lobby,
         } => handle_invite(st, from, connect, lobby),
-        Event::ChanRequest { .. } | Event::ChanOpen { .. } | Event::ChanClosed { .. } => {}
+        Event::ChanRequest { peer, socket } => {
+            if socket == SOCK_LOBBY_CHAT || socket == SOCK_LOBBY_NET || socket == SOCK_NET {
+                pending_accept.push((peer, socket));
+            }
+        }
+        Event::ChanOpen { .. } | Event::ChanClosed { .. } => {}
     }
 }
 
