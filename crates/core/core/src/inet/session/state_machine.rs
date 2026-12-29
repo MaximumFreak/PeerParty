@@ -500,18 +500,28 @@ impl Session {
     }
 
     pub(in crate::inet) fn send_init(&mut self, cx: &mut Ctx, now: Instant) {
-        let mut p = head(T_INIT).to_vec();
-        p.extend_from_slice(&cx.room_id);
-        p.extend_from_slice(&self.eph.blob);
+        let mut buf = [0u8; HEAD + 8 + 48 + 16 + 16];
+        let mut len = 0usize;
+        let push = |buf: &mut [u8], len: &mut usize, src: &[u8]| {
+            if let Some(dst) = buf.get_mut(*len..len.saturating_add(src.len())) {
+                dst.copy_from_slice(src);
+                *len = len.saturating_add(src.len());
+            }
+        };
+        let hdr = head(T_INIT);
+        push(&mut buf, &mut len, &hdr);
+        push(&mut buf, &mut len, &cx.room_id);
+        push(&mut buf, &mut len, &self.eph.blob);
         if let Some(c) = &self.cookie {
-            p.extend_from_slice(c);
+            push(&mut buf, &mut len, c);
         }
-        let tag = crypto::mac16(cx.init_key, &[&p]);
-        p.extend_from_slice(&tag);
-        cx.send_session(self.addr, self.relay_token, &p);
+        let tag = crypto::mac16(cx.init_key, &[buf.get(..len).unwrap_or(buf.as_slice())]);
+        push(&mut buf, &mut len, &tag);
+        let pkt = buf.get(..len).unwrap_or(buf.as_slice());
+        cx.send_session(self.addr, self.relay_token, pkt);
         if self.relay_token.is_none() {
             for &alt in &self.punch_alts {
-                cx.send(alt, &p);
+                cx.send(alt, pkt);
             }
         }
         self.last_init = Some(now);
@@ -521,14 +531,18 @@ impl Session {
         let Some((peer, keys)) = self.handshake.peer_and_keys() else {
             return;
         };
-        let mut p = head(T_CONFIRM).to_vec();
-        p.extend_from_slice(&cx.room_id);
-        p.extend_from_slice(&self.eph.blob);
-        p.extend_from_slice(peer);
+        let hdr = head(T_CONFIRM);
         let body = match cx.signer {
             Some(k) => public::advert(k, &cx.room_id, &self.eph.blob, peer, &cx.me.encode()),
             None => cx.me.encode(),
         };
+        let mut p = Vec::with_capacity(
+            hdr.len() + cx.room_id.len() + self.eph.blob.len() + peer.len() + body.len() + 16,
+        );
+        p.extend_from_slice(&hdr);
+        p.extend_from_slice(&cx.room_id);
+        p.extend_from_slice(&self.eph.blob);
+        p.extend_from_slice(peer);
         let sealed = keys.seal(crypto::CONFIRM_COUNTER, &p, &body);
         p.extend_from_slice(&sealed);
         cx.send_session(self.addr, self.relay_token, &p);

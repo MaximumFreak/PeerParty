@@ -415,7 +415,12 @@ impl App {
                 t!("game.own_sub"),
                 own,
                 |ui| {
-                    let p = self.settings.prefs.clone();
+                    let (auto_accept, overlay, voice, steam_saves) = (
+                        self.settings.prefs.auto_accept,
+                        self.settings.prefs.overlay,
+                        self.settings.prefs.voice,
+                        self.settings.prefs.steam_saves,
+                    );
                     // Invites and voice travel through PeerParty's network: with Official
                     // Servers they're off whatever these say.
                     let net = !o.official_servers;
@@ -427,14 +432,14 @@ impl App {
                             ui,
                             t!("game.own_auto_accept"),
                             &mut o.auto_accept,
-                            p.auto_accept,
+                            auto_accept,
                         );
                     });
-                    tri(ui, t!("game.own_overlay"), &mut o.overlay, p.overlay);
+                    tri(ui, t!("game.own_overlay"), &mut o.overlay, overlay);
                     ui.add_enabled_ui(net, |ui| {
-                        tri(ui, t!("game.own_voice"), &mut o.voice, p.voice);
+                        tri(ui, t!("game.own_voice"), &mut o.voice, voice);
                     });
-                    tri(ui, t!("game.own_saves"), &mut o.steam_saves, p.steam_saves);
+                    tri(ui, t!("game.own_saves"), &mut o.steam_saves, steam_saves);
                 },
             );
         });
