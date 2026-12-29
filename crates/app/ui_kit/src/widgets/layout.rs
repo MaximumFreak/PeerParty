@@ -22,7 +22,8 @@ pub fn card_with<R>(ui: &mut Ui, light: Option<Color32>, add: impl FnOnce(&mut U
         .show(ui, add);
     let rect = out.response.rect;
     let r = theme::R_LG as f32;
-    let mut shapes = vec![
+    let mut shapes = Vec::with_capacity(if light.is_some() { 6 } else { 5 });
+    shapes.push(
         egui::Shadow {
             offset: [0, 6],
             blur: 22,
@@ -31,8 +32,8 @@ pub fn card_with<R>(ui: &mut Ui, light: Option<Color32>, add: impl FnOnce(&mut U
         }
         .as_shape(rect, r)
         .into(),
-        egui::Shape::rect_filled(rect, r, CARD),
-    ];
+    );
+    shapes.push(egui::Shape::rect_filled(rect, r, CARD));
     if let Some(c) = light {
         let at = pos2(rect.left() + rect.width() * 0.18, rect.top() + 2.0);
         shapes.push(fx::spotlight_shape(

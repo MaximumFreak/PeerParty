@@ -110,16 +110,13 @@ pub fn sparkline(
     } else {
         30.0
     };
-    let max_sample = samples
+    let (min_sample, max_sample) = samples
         .iter()
         .copied()
         .filter(|v| v.is_finite())
-        .fold(0.0f32, f32::max);
-    let min_sample = samples
-        .iter()
-        .copied()
-        .filter(|v| v.is_finite())
-        .fold(f32::INFINITY, f32::min);
+        .fold((f32::INFINITY, 0.0f32), |(lo, hi), v| {
+            (lo.min(v), hi.max(v))
+        });
     let y_max = (max_sample * 1.12).max(target * 1.08).max(30.0);
     let inner = rect.shrink2(vec2(4.0, 4.0));
     let dx = inner.width() / (n.saturating_sub(1).max(1) as f32);
