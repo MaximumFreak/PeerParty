@@ -99,10 +99,14 @@ pub(super) fn draw_instance_cards_column(ui: &mut egui::Ui, args: InstanceCardsA
                                         if idx >= count {
                                             break;
                                         }
-                                        let pname =
-                                            player_names.get(idx).cloned().unwrap_or_else(|| {
-                                                t!("game.input_player", n = idx + 1)
-                                            });
+                                        let pname: std::borrow::Cow<'_, str> =
+                                            match player_names.get(idx) {
+                                                Some(s) => std::borrow::Cow::Borrowed(s.as_str()),
+                                                None => std::borrow::Cow::Owned(t!(
+                                                    "game.input_player",
+                                                    n = idx + 1
+                                                )),
+                                            };
                                         let wiz_focus =
                                             stage.wizard.as_ref().is_some_and(|w| w.slot == idx);
                                         ui.allocate_ui_with_layout(
@@ -389,7 +393,7 @@ fn pad_port_display(
                     Some(GOOD),
                 ),
                 None => {
-                    let saved = saved_names.get(&tok).cloned().unwrap_or(tok);
+                    let saved = saved_names.get(&tok).map_or(tok.as_str(), String::as_str);
                     (
                         format!(
                             "{} · {saved} ({})",

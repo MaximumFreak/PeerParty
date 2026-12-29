@@ -99,12 +99,38 @@ impl Fnv1a64 {
     }
 }
 
+fn hex_nibble(n: u16) -> u8 {
+    let d = (n & 0xf) as u8;
+    if d < 10 { b'0' + d } else { b'a' + (d - 10) }
+}
+
+fn write_vid_pid(h: &mut Fnv1a64, vid: u16, pid: u16, sep: u8) {
+    let prefix = [
+        hex_nibble(vid >> 12),
+        hex_nibble(vid >> 8),
+        hex_nibble(vid >> 4),
+        hex_nibble(vid),
+        b':',
+        hex_nibble(pid >> 12),
+        hex_nibble(pid >> 8),
+        hex_nibble(pid >> 4),
+        hex_nibble(pid),
+        sep,
+    ];
+    h.write(&prefix);
+}
+
 /// A HID device's key, the same in the launcher and in the game: its vendor, product and
 /// serial number (case aside). Never 0, which means none.
 pub fn hid_key(vid: u16, pid: u16, serial: &str) -> u64 {
     let mut h = Fnv1a64::new();
-    let text = format!("{vid:04x}:{pid:04x}:{}", serial.trim().to_lowercase());
-    h.write(text.as_bytes());
+    write_vid_pid(&mut h, vid, pid, b':');
+    let trimmed = serial.trim();
+    if trimmed.is_ascii() {
+        h.write_ascii_lower(trimmed.as_bytes());
+    } else {
+        h.write(trimmed.to_lowercase().as_bytes());
+    }
     h.finish_nonzero()
 }
 
@@ -126,20 +152,33 @@ pub fn hid_instance(path: &str) -> Option<String> {
     if parts.next()? != "hid" {
         return None;
     }
-    let raw_device: Vec<&str> = parts.next()?.split('&').filter(|p| !p.is_empty()).collect();
-    let has_col = raw_device.iter().any(|p| p.starts_with("col"));
-    let device: Vec<&str> = raw_device
-        .into_iter()
-        .filter(|p| !p.starts_with("col"))
-        .collect();
-    let mut instance: Vec<&str> = parts.next()?.split('&').collect();
-    if device.is_empty() || instance.iter().all(|p| p.is_empty()) {
+    let dev_part = parts.next()?;
+    let inst_part = parts.next()?;
+    let mut has_col = false;
+    let mut out = String::with_capacity(dev_part.len() + 1 + inst_part.len());
+    for p in dev_part.split('&').filter(|p| !p.is_empty()) {
+        if p.starts_with("col") {
+            has_col = true;
+        } else {
+            if !out.is_empty() {
+                out.push('&');
+            }
+            out.push_str(p);
+        }
+    }
+    if out.is_empty() || inst_part.split('&').all(|p| p.is_empty()) {
         return None;
     }
-    if has_col && instance.len() > 1 {
-        instance.pop();
-    }
-    Some(format!("{}#{}", device.join("&"), instance.join("&")))
+    let inst = if has_col {
+        inst_part
+            .rsplit_once('&')
+            .map_or(inst_part, |(head, _)| head)
+    } else {
+        inst_part
+    };
+    out.push('#');
+    out.push_str(inst);
+    Some(out)
 }
 
 /// Stable 64-bit FNV-1a identifier for a `Windows.Gaming.Input` device (shared between
@@ -188,7 +227,8 @@ pub fn kbm_device_key(path: &str) -> u64 {
 pub fn hid_instance_key(vid: u16, pid: u16, path: &str) -> Option<u64> {
     let instance = hid_instance(path)?;
     let mut h = Fnv1a64::new();
-    h.write(format!("{vid:04x}:{pid:04x}@{instance}").as_bytes());
+    write_vid_pid(&mut h, vid, pid, b'@');
+    h.write(instance.as_bytes());
     Some(h.finish_nonzero())
 }
 
