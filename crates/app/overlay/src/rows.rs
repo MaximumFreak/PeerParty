@@ -151,17 +151,17 @@ impl Overlay {
 
     /// The Photon room the game is in: its code to copy, and who's in it.
     pub(super) fn room_row(&self, l: &LobbyInfo) -> Row {
-        let members: Vec<String> = l
-            .members
-            .iter()
-            .map(|(_, n, owner)| {
-                if *owner {
-                    t!("overlay.host_name", name = n)
-                } else {
-                    n.clone()
-                }
-            })
-            .collect();
+        let mut detail = String::new();
+        for (i, (_, n, owner)) in l.members.iter().enumerate() {
+            if i > 0 {
+                detail.push_str(", ");
+            }
+            if *owner {
+                detail.push_str(&t!("overlay.host_name", name = n));
+            } else {
+                detail.push_str(n);
+            }
+        }
         let title = if l.max > 0 {
             t!(
                 "overlay.in_room_max",
@@ -172,13 +172,8 @@ impl Overlay {
         } else {
             t!("overlay.in_room", code = l.id, n = l.members.len())
         };
-        Row::action(
-            title,
-            members.join(", "),
-            Action::CopyCode,
-            t!("overlay.copy_code"),
-        )
-        .icon(Icon::Gamepad, Tone::Plain)
+        Row::action(title, detail, Action::CopyCode, t!("overlay.copy_code"))
+            .icon(Icon::Gamepad, Tone::Plain)
     }
 
     /// The line under the Players tab: the lobby the game is in, its size and service.
@@ -204,40 +199,42 @@ impl Overlay {
         Some(text)
     }
 
-    /// A player's round trip over the internet, as the hook measured it for the tunnel
-    /// of that name.
-    pub(super) fn ping_of(&self, p: &Peer) -> Option<String> {
+    fn internet_peer(&self, p: &Peer) -> Option<&(String, Option<u64>, u64, String, bool)> {
         if !(p.public() || p.via == "room") {
             return None;
         }
-        let (_, rtt, _, _, v6) = self
-            .state
+        self.state
             .internet
             .iter()
             .filter(|n| n.mode == p.via)
             .flat_map(|n| &n.peers)
-            .find(|x| x.0 == p.name)?;
-        let ping = t!("overlay.d_ping", ms = (*rtt)?);
-        Some(if *v6 {
+            .find(|x| x.0 == p.name)
+    }
+
+    fn format_ping(rtt: Option<u64>, v6: bool) -> Option<String> {
+        let ping = t!("overlay.d_ping", ms = rtt?);
+        Some(if v6 {
             t!("overlay.d_ipv6", ping = ping)
         } else {
             ping
         })
     }
 
+    fn format_ip_to_type(address: &str) -> Option<String> {
+        (!address.is_empty() && address != "hidden").then(|| address.to_string())
+    }
+
+    /// A player's round trip over the internet, as the hook measured it for the tunnel
+    /// of that name.
+    pub(super) fn ping_of(&self, p: &Peer) -> Option<String> {
+        let (_, rtt, _, _, v6) = self.internet_peer(p)?;
+        Self::format_ping(*rtt, *v6)
+    }
+
     /// The stand-in or virtual LAN address a game that asks for an IP reaches an internet player at.
     pub(super) fn ip_to_type(&self, p: &Peer) -> Option<String> {
-        if !(p.public() || p.via == "room") {
-            return None;
-        }
-        let (.., address, _) = self
-            .state
-            .internet
-            .iter()
-            .filter(|n| n.mode == p.via)
-            .flat_map(|n| &n.peers)
-            .find(|x| x.0 == p.name)?;
-        (!address.is_empty() && address != "hidden").then(|| address.clone())
+        let (.., address, _) = self.internet_peer(p)?;
+        Self::format_ip_to_type(address)
     }
 
     /// The routable IP a player can type in-game to reach `p` (never a public internet IP).
@@ -257,16 +254,23 @@ impl Overlay {
         } else {
             p.status.clone()
         }];
+        let inet = self.internet_peer(p);
         if p.public() {
             parts.push(t!("overlay.public_player").to_string());
-            parts.extend(self.ip_to_type(p));
+            if let Some((.., address, _)) = inet {
+                parts.extend(Self::format_ip_to_type(address));
+            }
         } else if p.via == "room" {
             parts.push(t!("overlay.your_room").to_string());
-            parts.extend(self.ip_to_type(p));
+            if let Some((.., address, _)) = inet {
+                parts.extend(Self::format_ip_to_type(address));
+            }
         } else if let Some(ip) = p.shown_ip() {
             parts.push(ip);
         }
-        parts.extend(self.ping_of(p));
+        if let Some((_, rtt, _, _, v6)) = inet {
+            parts.extend(Self::format_ping(*rtt, *v6));
+        }
         if !p.same_build && !p.server {
             parts.push(t!("overlay.other_version").to_string());
         }
@@ -451,20 +455,16 @@ impl Overlay {
         ];
         for (title, belongs) in groups {
             // A server can't be invited anywhere.
-            let members: Vec<usize> = st
-                .peers
-                .iter()
-                .enumerate()
-                .filter_map(|(i, p)| {
-                    (belongs(p) && !listed.contains(&i) && !(p.server && self.invite_mode()))
-                        .then_some(i)
-                })
-                .collect();
-            if members.is_empty() {
-                continue;
+            let mut header_shown = false;
+            for (i, p) in st.peers.iter().enumerate() {
+                if belongs(p) && !listed.contains(&i) && !(p.server && self.invite_mode()) {
+                    if !header_shown {
+                        rows.push(Row::header(title));
+                        header_shown = true;
+                    }
+                    rows.push(self.peer_row(i));
+                }
             }
-            rows.push(Row::header(title));
-            rows.extend(members.into_iter().map(|i| self.peer_row(i)));
         }
         if st.peers.is_empty() && st.pending.is_empty() {
             rows.push(Row::info(

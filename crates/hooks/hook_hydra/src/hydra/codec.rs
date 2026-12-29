@@ -62,12 +62,11 @@ pub fn encode_value(val: &Json) -> Vec<u8> {
 /// (`0x06` + `u16 BE payload_len` + Hydra-encoded payload). Returns `None` if the
 /// encoded payload exceeds 65,535 bytes.
 pub fn encode_ws_push(val: &Json) -> Option<Vec<u8>> {
-    let body = encode_value(val);
-    let len = u16::try_from(body.len()).ok()?;
-    let mut framed = Vec::with_capacity(3 + body.len());
-    framed.push(tag::WS_FRAME);
-    framed.extend_from_slice(&len.to_be_bytes());
-    framed.extend_from_slice(&body);
+    let mut framed = Vec::with_capacity(259);
+    framed.extend_from_slice(&[tag::WS_FRAME, 0, 0]);
+    encode_into(val, &mut framed, 0);
+    let len = u16::try_from(framed.len() - 3).ok()?;
+    framed[1..3].copy_from_slice(&len.to_be_bytes());
     Some(framed)
 }
 
