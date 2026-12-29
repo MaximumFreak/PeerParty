@@ -393,16 +393,16 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, SteamosError> {
             let grid_dir = config_dir.join("grid");
             fs::create_dir_all(&grid_dir).map_err(|e| SteamosError::io(&grid_dir, e))?;
             let art_map = [
-                ("grid-capsule.png", format!("{appid}p.png")),
-                ("grid-wide.png", format!("{appid}.png")),
-                ("grid-hero.png", format!("{appid}_hero.png")),
-                ("grid-logo.png", format!("{appid}_logo.png")),
-                ("peerparty.png", format!("{appid}_icon.png")),
+                ("grid-capsule.png", "p.png"),
+                ("grid-wide.png", ".png"),
+                ("grid-hero.png", "_hero.png"),
+                ("grid-logo.png", "_logo.png"),
+                ("peerparty.png", "_icon.png"),
             ];
-            for (src_name, dst_name) in art_map {
+            for (src_name, suffix) in art_map {
                 let src = paths.install_dir.join(src_name);
                 if src.is_file() {
-                    let _ = copy_atomic(&src, &grid_dir.join(dst_name), false);
+                    let _ = copy_atomic(&src, &grid_dir.join(format!("{appid}{suffix}")), false);
                 }
             }
             profiles_updated += 1;
