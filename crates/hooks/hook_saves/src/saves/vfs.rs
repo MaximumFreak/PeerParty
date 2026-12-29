@@ -291,7 +291,12 @@ fn save_whiteouts(st: &State) {
         let w = VFS.whiteouts.read();
         let mut v: Vec<&String> = w.iter().collect();
         v.sort();
-        v.into_iter().map(|l| format!("{l}\r\n")).collect()
+        let mut out = String::with_capacity(v.iter().map(|l| l.len() + 2).sum());
+        for l in v {
+            out.push_str(l);
+            out.push_str("\r\n");
+        }
+        out
     };
     let path = st.player.join(layout::WHITEOUTS);
     if let Err(e) =
