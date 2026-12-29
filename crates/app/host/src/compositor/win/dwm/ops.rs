@@ -56,7 +56,7 @@ impl HostWindow {
             self.panes_dirty = true;
             for i in 0..self.shown.len() {
                 let allow = self.pane_allows_dwm(i);
-                if let Some(s) = self.shown[i].as_mut()
+                if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut)
                     && s.dwm_allowed != allow
                 {
                     s.dwm_allowed = allow;
@@ -93,7 +93,9 @@ impl HostWindow {
         if self.surface_failed.len() <= i {
             self.surface_failed.resize(i + 1, false);
         }
-        self.surface_failed[i] = true;
+        if let Some(slot) = self.surface_failed.get_mut(i) {
+            *slot = true;
+        }
         self.panes_dirty = true;
         let allow = self.pane_allows_dwm(i);
         if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) {
@@ -118,7 +120,10 @@ impl HostWindow {
         if self.shown.len() <= i {
             self.shown.resize_with(i + 1, || None);
         }
-        if let Some(old) = self.shown[i].take_if(|s| s.source != source)
+        if let Some(old) = self
+            .shown
+            .get_mut(i)
+            .and_then(|slot| slot.take_if(|s| s.source != source))
             && old.thumbnail != 0
             && let Some(dwm) = dwm()
         {
@@ -130,7 +135,7 @@ impl HostWindow {
         }
         // SAFETY: `self.hwnd` is a live compositor window handle.
         let minimized = unsafe { IsIconic(self.hwnd) } != 0;
-        if self.shown[i].is_none() {
+        if self.shown.get(i).is_some_and(Option::is_none) {
             let src = source as HWND;
             // SAFETY: `src` is non-zero; `GetWindowLongW` safely returns 0 on invalid handles.
             let style = unsafe {
@@ -144,36 +149,35 @@ impl HostWindow {
             }
             let drawn = self.gpu.as_ref().is_some_and(|g| g.live(i));
             let dwm_allowed = self.pane_allows_dwm(i);
-            self.shown[i] = Some(Shown {
-                source,
-                thumbnail: 0,
-                layout_pane,
-                bounds,
-                display_pane: crate::compositor::HIDDEN,
-                dest: crate::compositor::HIDDEN,
-                uv: FULL_UV,
-                fit: PaneFit::Fit,
-                z: 0,
-                rotation: 0,
-                aspect: VirtualAspect::MatchPane,
-                src_size: (0, 0),
-                adopted_at: Instant::now(),
-                grace_retried: false,
-                drawn,
-                dwm_allowed,
-                style,
-            });
+            if let Some(slot) = self.shown.get_mut(i) {
+                *slot = Some(Shown {
+                    source,
+                    thumbnail: 0,
+                    layout_pane,
+                    bounds,
+                    display_pane: crate::compositor::HIDDEN,
+                    dest: crate::compositor::HIDDEN,
+                    uv: FULL_UV,
+                    fit: PaneFit::Fit,
+                    z: 0,
+                    rotation: 0,
+                    aspect: VirtualAspect::MatchPane,
+                    src_size: (0, 0),
+                    adopted_at: Instant::now(),
+                    grace_retried: false,
+                    drawn,
+                    dwm_allowed,
+                    style,
+                });
+            }
             self.panes_dirty = true;
             return;
         }
-        if self.shown[i]
-            .as_ref()
-            .is_some_and(|s| s.layout_pane != layout_pane || s.bounds != bounds)
+        if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut)
+            && (s.layout_pane != layout_pane || s.bounds != bounds)
         {
-            if let Some(s) = self.shown[i].as_mut() {
-                s.layout_pane = layout_pane;
-                s.bounds = bounds;
-            }
+            s.layout_pane = layout_pane;
+            s.bounds = bounds;
             contain_window(self.hwnd, source as HWND, layout_pane, bounds, minimized);
         }
     }
@@ -202,7 +206,9 @@ impl HostWindow {
                 ),
             );
         }
-        self.display[i] = (display_pane, fit, z, rotation, aspect);
+        if let Some(slot) = self.display.get_mut(i) {
+            *slot = (display_pane, fit, z, rotation, aspect);
+        }
         self.panes_dirty = true;
         if let Some(Some(s)) = self.shown.get_mut(i) {
             s.fit = fit;
@@ -243,9 +249,14 @@ impl HostWindow {
                 ),
             );
         }
-        self.display[i] = (display_pane, fit, z, rotation, aspect);
+        if let Some(slot) = self.display.get_mut(i) {
+            *slot = (display_pane, fit, z, rotation, aspect);
+        }
         self.panes_dirty = true;
-        if let Some(old) = self.shown[i].take_if(|s| s.source != source)
+        if let Some(old) = self
+            .shown
+            .get_mut(i)
+            .and_then(|slot| slot.take_if(|s| s.source != source))
             && old.thumbnail != 0
             && let Some(dwm) = dwm()
         {
@@ -257,7 +268,7 @@ impl HostWindow {
         }
         // SAFETY: `self.hwnd` is a live compositor window handle.
         let minimized = unsafe { IsIconic(self.hwnd) } != 0;
-        if self.shown[i].is_none() {
+        if self.shown.get(i).is_some_and(Option::is_none) {
             let src = source as HWND;
             // SAFETY: `src` is non-zero; `GetWindowLongW` safely returns 0 on invalid handles.
             let style = unsafe {
@@ -274,43 +285,40 @@ impl HostWindow {
                 self.notes.push((i, format!("session: the game's window is now 0x{source:x}; its pane keeps drawing the frames it hands over")));
             }
             let dwm_allowed = self.pane_allows_dwm(i);
-            self.shown[i] = Some(Shown {
-                source,
-                thumbnail: 0,
-                layout_pane,
-                bounds,
-                display_pane,
-                dest: crate::compositor::HIDDEN,
-                uv: FULL_UV,
-                fit,
-                z,
-                rotation,
-                aspect,
-                src_size: (0, 0),
-                adopted_at: Instant::now(),
-                grace_retried: false,
-                drawn,
-                dwm_allowed,
-                style,
-            });
+            if let Some(slot) = self.shown.get_mut(i) {
+                *slot = Some(Shown {
+                    source,
+                    thumbnail: 0,
+                    layout_pane,
+                    bounds,
+                    display_pane,
+                    dest: crate::compositor::HIDDEN,
+                    uv: FULL_UV,
+                    fit,
+                    z,
+                    rotation,
+                    aspect,
+                    src_size: (0, 0),
+                    adopted_at: Instant::now(),
+                    grace_retried: false,
+                    drawn,
+                    dwm_allowed,
+                    style,
+                });
+            }
             self.update(i, display_pane, viewport, true, true);
             return;
         }
-        if let Some(s) = self.shown[i].as_mut() {
+        if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) {
             s.fit = fit;
             s.z = z;
             s.rotation = rotation;
             s.aspect = aspect;
-        }
-        if self.shown[i]
-            .as_ref()
-            .is_some_and(|s| s.layout_pane != layout_pane || s.bounds != bounds)
-        {
-            if let Some(s) = self.shown[i].as_mut() {
+            if s.layout_pane != layout_pane || s.bounds != bounds {
                 s.layout_pane = layout_pane;
                 s.bounds = bounds;
+                contain_window(self.hwnd, source as HWND, layout_pane, bounds, minimized);
             }
-            contain_window(self.hwnd, source as HWND, layout_pane, bounds, minimized);
         }
         self.update(i, display_pane, viewport, false, true);
     }
@@ -352,7 +360,9 @@ impl HostWindow {
         {
             *f = false;
         }
-        self.surfaces[i] = (ring, surface, preview);
+        if let Some(slot) = self.surfaces.get_mut(i) {
+            *slot = (ring, surface, preview);
+        }
         self.panes_dirty = true;
         // Fitted to the new frames' size before the drawing thread hears of them.
         if let Some((pane, src)) = self
@@ -371,7 +381,10 @@ impl HostWindow {
         if self.pane_toasts.len() <= i {
             self.pane_toasts.resize(i + 1, None);
         }
-        let same = match (&self.pane_toasts[i], &toast) {
+        let Some(slot) = self.pane_toasts.get_mut(i) else {
+            return false;
+        };
+        let same = match (&*slot, &toast) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
@@ -379,7 +392,7 @@ impl HostWindow {
         if same {
             return false;
         }
-        self.pane_toasts[i] = toast;
+        *slot = toast;
         self.panes_dirty = true;
         true
     }
@@ -389,7 +402,10 @@ impl HostWindow {
         if self.pane_huds.len() <= i {
             self.pane_huds.resize(i + 1, None);
         }
-        let same = match (&self.pane_huds[i], &hud) {
+        let Some(slot) = self.pane_huds.get_mut(i) else {
+            return false;
+        };
+        let same = match (&*slot, &hud) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
@@ -397,7 +413,7 @@ impl HostWindow {
         if same {
             return false;
         }
-        self.pane_huds[i] = hud;
+        *slot = hud;
         self.panes_dirty = true;
         true
     }
@@ -468,7 +484,7 @@ impl HostWindow {
         for i in 0..self.shown.len() {
             let drawn = gpu.live(i);
             let allow = self.pane_allows_dwm(i);
-            if let Some(s) = self.shown[i].as_mut()
+            if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut)
                 && (s.drawn != drawn || s.dwm_allowed != allow)
             {
                 s.drawn = drawn;

@@ -43,8 +43,9 @@ fn first_live_companion_pane(
     instances: &[InstanceConn],
 ) -> Option<usize> {
     let cm = compositor.companion_monitor()?;
-    (0..compositor.slots().len().min(instances.len()))
-        .find(|&i| compositor.pane_monitor(i) == cm && !instances[i].is_gone())
+    (0..compositor.slots().len().min(instances.len())).find(|&i| {
+        compositor.pane_monitor(i) == cm && instances.get(i).is_some_and(|inst| !inst.is_gone())
+    })
 }
 
 impl CompanionHostState {

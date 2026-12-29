@@ -43,7 +43,11 @@ pub struct WgiPad {
 pub fn parse_reading(buf: &[u8; 64]) -> State {
     let wgi = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
     let f = |at: usize, lo: f32, hi: f32| {
-        let v = f64::from_le_bytes(std::array::from_fn(|i| buf[at + i])) as f32;
+        let bytes: [u8; 8] = buf
+            .get(at..at + 8)
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or([0; 8]);
+        let v = f64::from_le_bytes(bytes) as f32;
         if v.is_nan() { 0.0 } else { v.clamp(lo, hi) }
     };
     State {

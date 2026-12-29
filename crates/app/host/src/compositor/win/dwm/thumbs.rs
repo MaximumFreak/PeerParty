@@ -26,7 +26,7 @@ impl HostWindow {
             .and_then(|(_, s, _)| s.as_ref())
             .map(|s| s.size)
             .filter(|s| s.0 > 0 && s.1 > 0);
-        let Some(s) = self.shown[i].as_mut() else {
+        let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) else {
             return;
         };
         let (mut client, mut dwm_src) = ((0, 0), (0, 0));
@@ -80,7 +80,7 @@ impl HostWindow {
         if changed_geom {
             self.panes_dirty = true;
         }
-        let Some(s) = self.shown[i].as_mut() else {
+        let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) else {
             return;
         };
         s.display_pane = display_pane;
@@ -154,7 +154,7 @@ impl HostWindow {
         let Some(dwm) = dwm() else { return };
         for i in 0..self.shown.len() {
             let allow_dwm = self.pane_allows_dwm(i);
-            let Some(s) = self.shown[i].as_mut() else {
+            let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) else {
                 continue;
             };
             s.dwm_allowed = allow_dwm;

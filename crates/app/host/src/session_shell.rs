@@ -31,7 +31,9 @@ impl ShellState {
         if self.monitor_overlay_owner.len() <= mon {
             self.monitor_overlay_owner.resize(mon + 1, None);
         }
-        self.monitor_overlay_owner[mon] = owner;
+        if let Some(slot) = self.monitor_overlay_owner.get_mut(mon) {
+            *slot = owner;
+        }
     }
 
     /// Marks external (non-`Tracked`) host state feeding `ShellSessionView` / `StudioInfo`
@@ -90,12 +92,11 @@ impl ShellState {
             return false;
         }
         let invoker_has_seat = self.invoker.is_some_and(|inv| {
-            instances.get(inv).is_some_and(|c| !c.is_gone())
-                && (routing.seat_map.get(inv).is_some_and(|p| !p.is_empty())
-                    || matches!(
-                        instances[inv].spec.input_assignment,
-                        InputAssignment::Controller { .. }
-                    ))
+            instances.get(inv).is_some_and(|c| {
+                !c.is_gone()
+                    && (routing.seat_map.get(inv).is_some_and(|p| !p.is_empty())
+                        || matches!(c.spec.input_assignment, InputAssignment::Controller { .. }))
+            })
         });
         !invoker_has_seat && pads.spare == 0
     }
@@ -204,8 +205,9 @@ impl ShellState {
                     .copied()
                     .flatten()
                     .filter(|&nm| nm < mon_count)
+                    && let Some(slot) = next_owners.get_mut(new_m)
                 {
-                    next_owners[new_m] = owner;
+                    *slot = owner;
                 }
             }
             self.monitor_overlay_owner = next_owners;
@@ -347,8 +349,8 @@ pub(super) fn shell_pad(
     let pads = &input.pads;
     let mut seats = routing.seats_on_monitor(target_mon, instances, compositor);
     let mut buttons = 0u32;
-    for i in 0..instances.len() {
-        if instances[i].is_gone() {
+    for (i, inst) in instances.iter().enumerate() {
+        if inst.is_gone() {
             continue;
         }
         let on_mon = compositor.is_none_or(|c| c.pane_monitor(i) == target_mon);
@@ -361,7 +363,7 @@ pub(super) fn shell_pad(
     if shell.ui.is_visible()
         && shell.monitor == Some(target_mon)
         && let Some(inv) = shell.invoker
-        && instances.get(inv).is_some_and(|c| !c.is_gone())
+        && let Some(inv_inst) = instances.get(inv).filter(|c| !c.is_gone())
     {
         buttons |= routing.pane_pad(inv, focus, instances, compositor, pads);
         if let Some(ports) = routing.seat_map.get(inv) {
@@ -370,7 +372,7 @@ pub(super) fn shell_pad(
                     seats.push(seat);
                 }
             }
-        } else if let InputAssignment::Controller { index } = instances[inv].spec.input_assignment
+        } else if let InputAssignment::Controller { index } = inv_inst.spec.input_assignment
             && let Ok(k) = usize::try_from(index)
             && !seats.contains(&k)
         {
@@ -624,7 +626,7 @@ pub(super) fn open_shell_on(
             .compositor
             .as_ref()
             .is_none_or(|c| c.pane_monitor(i) == shell_mon);
-        if host.overlay.panes[i].visible && on_target {
+        if host.overlay.panes.get(i).is_some_and(|p| p.visible) && on_target {
             host.hide(i);
         }
     }
@@ -704,11 +706,17 @@ pub(super) fn finish_shell_close(host: &mut SessionHost, why: &str) {
             .compositor
             .as_ref()
             .is_none_or(|c| c.pane_monitor(i) == shell_mon);
-        if (on_mon || invoker == Some(i) || fallback_all) && !host.overlay.panes[i].visible {
+        if (on_mon || invoker == Some(i) || fallback_all)
+            && !host.overlay.panes.get(i).is_some_and(|p| p.visible)
+        {
             let pad = host.pane_pad(i);
             if pad & PAD_BUTTONS != 0 {
-                host.overlay.panes[i].nav.pads_held = Some(now);
-                host.instances[i].send(&HostMsg::PadsHeld { on: true });
+                if let Some(pane) = host.overlay.panes.get_mut(i) {
+                    pane.nav.pads_held = Some(now);
+                }
+                if let Some(inst) = host.instances.get_mut(i) {
+                    inst.send(&HostMsg::PadsHeld { on: true });
+                }
             }
         }
     }

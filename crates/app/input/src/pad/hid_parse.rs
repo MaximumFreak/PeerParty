@@ -1,7 +1,8 @@
 use super::super::*;
 
 pub(in crate::pad) fn from_xinput(s: &[u8; STATE_LEN]) -> State {
-    let w = u16::from_le_bytes([s[4], s[5]]);
+    let byte = |at: usize| s.get(at).copied().unwrap_or(0);
+    let w = u16::from_le_bytes([byte(4), byte(5)]);
     let map = [
         (0x0001, UP),
         (0x0002, DOWN),
@@ -23,7 +24,8 @@ pub(in crate::pad) fn from_xinput(s: &[u8; STATE_LEN]) -> State {
         .iter()
         .filter(|(x, _)| w & x != 0)
         .fold(0, |b, (_, l)| b | l);
-    let thumb = |at: usize| (i16::from_le_bytes([s[at], s[at + 1]]) as f32 / 32767.0).max(-1.0);
+    let thumb =
+        |at: usize| (i16::from_le_bytes([byte(at), byte(at + 1)]) as f32 / 32767.0).max(-1.0);
     let trigger = |v: u8| f32::from(v) / 255.0;
     State {
         buttons,
@@ -31,8 +33,8 @@ pub(in crate::pad) fn from_xinput(s: &[u8; STATE_LEN]) -> State {
         ly: thumb(10),
         rx: thumb(12),
         ry: thumb(14),
-        lt: trigger(s[6]),
-        rt: trigger(s[7]),
+        lt: trigger(byte(6)),
+        rt: trigger(byte(7)),
     }
 }
 
@@ -164,7 +166,11 @@ pub(in crate::pad) fn playstation(r: &[u8], b: usize, t: usize) -> Option<State>
     if r.len() < (b + 3).max(t + 2) {
         return None;
     }
-    let (b0, b1, b2) = (r[b], r[b + 1], r[b + 2]);
+    let (b0, b1, b2) = (
+        r.get(b).copied()?,
+        r.get(b + 1).copied()?,
+        r.get(b + 2).copied()?,
+    );
     let mut buttons = hat(b0 & 0x0f);
     let face = [(0x10, WEST), (0x20, SOUTH), (0x40, EAST), (0x80, NORTH)];
     buttons |= face
@@ -188,12 +194,12 @@ pub(in crate::pad) fn playstation(r: &[u8], b: usize, t: usize) -> Option<State>
     }
     Some(State {
         buttons,
-        lx: axis(r[0]),
-        ly: -axis(r[1]),
-        rx: axis(r[2]),
-        ry: -axis(r[3]),
-        lt: trigger(r[t]),
-        rt: trigger(r[t + 1]),
+        lx: axis(r.first().copied()?),
+        ly: -axis(r.get(1).copied()?),
+        rx: axis(r.get(2).copied()?),
+        ry: -axis(r.get(3).copied()?),
+        lt: trigger(r.get(t).copied()?),
+        rt: trigger(r.get(t + 1).copied()?),
     })
 }
 
@@ -206,7 +212,7 @@ pub(in crate::pad) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<S
         (0x054c, 0x05c4 | 0x09cc | 0x0ba0) => match id {
             // Triggers right after the buttons.
             0x01 => playstation(r, 4, 7),
-            0x11 if r.len() > 6 => playstation(&r[2..], 4, 7),
+            0x11 if r.len() > 6 => playstation(r.get(2..)?, 4, 7),
             _ => None,
         },
         // DualSense, DualSense Edge.
@@ -215,14 +221,14 @@ pub(in crate::pad) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<S
             0x01 if r.len() >= 10 && r.len() > 30 => playstation(r, 7, 4),
             // Bluetooth's simple report is laid out as the DualShock 4's.
             0x01 => playstation(r, 4, 7),
-            0x31 if r.len() > 11 => playstation(&r[1..], 7, 4),
+            0x31 if r.len() > 11 => playstation(r.get(1..)?, 7, 4),
             _ => None,
         },
         // Switch Pro Controller.
         (0x057e, 0x2009) => match id {
             0x3f if r.len() >= 3 => {
-                let (b0, b1) = (r[0], r[1]);
-                let mut buttons = hat(r[2]);
+                let (b0, b1) = (r.first().copied()?, r.get(1).copied()?);
+                let mut buttons = hat(r.get(2).copied()?);
                 // Nintendo's positions: B south, A east, Y west, X north.
                 let map0 = [
                     (0x01, SOUTH),
@@ -250,8 +256,9 @@ pub(in crate::pad) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<S
                 // The sticks after the hat: four 16-bit values, centred on 0x8000, down
                 // positive.
                 let at = |i: usize| {
-                    ((f32::from(u16::from_le_bytes([r[i], r[i + 1]])) - 32768.0) / 32767.0)
-                        .clamp(-1.0, 1.0)
+                    let lo = r.get(i).copied().unwrap_or(0);
+                    let hi = r.get(i + 1).copied().unwrap_or(0);
+                    ((f32::from(u16::from_le_bytes([lo, hi])) - 32768.0) / 32767.0).clamp(-1.0, 1.0)
                 };
                 let (lx, ly, rx, ry) = if r.len() >= 11 {
                     (at(3), -at(5), at(7), -at(9))
@@ -269,7 +276,8 @@ pub(in crate::pad) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<S
                 })
             }
             0x30 if r.len() >= 11 => {
-                let (right, shared, left) = (r[2], r[3], r[4]);
+                let (right, shared, left) =
+                    (r.get(2).copied()?, r.get(3).copied()?, r.get(4).copied()?);
                 let map = [
                     (right, 0x01, WEST),
                     (right, 0x02, NORTH),
@@ -293,8 +301,11 @@ pub(in crate::pad) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<S
                     .fold(0, |a, (_, _, l)| a | l);
                 // Each stick: two 12-bit values packed in three bytes, up positive.
                 let stick_at = |at: usize| {
-                    let raw_x = u16::from(r[at]) | (u16::from(r[at + 1] & 0x0f) << 8);
-                    let raw_y = u16::from(r[at + 1] >> 4) | (u16::from(r[at + 2]) << 4);
+                    let b0 = r.get(at).copied().unwrap_or(0);
+                    let b1 = r.get(at + 1).copied().unwrap_or(0);
+                    let b2 = r.get(at + 2).copied().unwrap_or(0);
+                    let raw_x = u16::from(b0) | (u16::from(b1 & 0x0f) << 8);
+                    let raw_y = u16::from(b1 >> 4) | (u16::from(b2) << 4);
                     let unit = |v: u16| ((v as f32 - 2048.0) / 1400.0).clamp(-1.0, 1.0);
                     (unit(raw_x), unit(raw_y))
                 };

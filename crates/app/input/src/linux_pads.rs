@@ -120,10 +120,12 @@ pub struct Event {
 /// kernel only hands out whole events).
 pub fn events(buf: &[u8]) -> impl Iterator<Item = Event> + '_ {
     let base = EVENT_SIZE - 8;
-    buf.as_chunks::<EVENT_SIZE>().0.iter().map(move |e| Event {
-        kind: u16::from_ne_bytes([e[base], e[base + 1]]),
-        code: u16::from_ne_bytes([e[base + 2], e[base + 3]]),
-        value: i32::from_ne_bytes([e[base + 4], e[base + 5], e[base + 6], e[base + 7]]),
+    buf.as_chunks::<EVENT_SIZE>().0.iter().filter_map(move |e| {
+        let tail = e.get(base..base + 8)?;
+        let kind = u16::from_ne_bytes(tail.get(0..2)?.try_into().ok()?);
+        let code = u16::from_ne_bytes(tail.get(2..4)?.try_into().ok()?);
+        let value = i32::from_ne_bytes(tail.get(4..8)?.try_into().ok()?);
+        Some(Event { kind, code, value })
     })
 }
 

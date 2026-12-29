@@ -197,15 +197,19 @@ impl InputHub {
                 {
                     wheel = w;
                 }
-                pads[port] = p;
-                pad_count = port + 1;
+                if let Some(dst) = pads.get_mut(port) {
+                    *dst = p;
+                    pad_count = port + 1;
+                }
             }
             if claim_mask & 1 != 0 {
                 s.flags |= INPUT_FLAG_CLAIM_PRESS;
             } else {
                 s.flags &= !INPUT_FLAG_CLAIM_PRESS;
             }
-            s = s.with_pads(&pads[..pad_count]);
+            if let Some(slice) = pads.get(..pad_count) {
+                s = s.with_pads(slice);
+            }
             s.pad_claim_mask = claim_mask;
             s.wheel = wheel;
             if let Some(ov) = self.remote_overlay
@@ -369,17 +373,19 @@ impl InputHub {
                     .iter()
                     .take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE)
                     .any(|&flat| self.scratch_pads.get(flat).is_some_and(|p| p.connected));
-                let standby_active = compute_pad_standby(
-                    prof,
-                    if snapshot.mode == InputMode::Virtual {
-                        snapshot.any_pad_connected()
-                    } else {
-                        any_seated_connected
-                    },
-                    has_any_physical_pad,
-                    self.standby_enabled,
-                    &mut self.standby_latched[idx],
-                );
+                let standby_active = self.standby_latched.get_mut(idx).is_some_and(|latched| {
+                    compute_pad_standby(
+                        prof,
+                        if snapshot.mode == InputMode::Virtual {
+                            snapshot.any_pad_connected()
+                        } else {
+                            any_seated_connected
+                        },
+                        has_any_physical_pad,
+                        self.standby_enabled,
+                        latched,
+                    )
+                });
                 if (snapshot.mode == InputMode::Virtual && standby_active)
                     || (snapshot.mode == InputMode::BlockAll
                         && prof.mode != InstanceInputMode::WatchOnly
@@ -439,8 +445,10 @@ impl InputHub {
                 } else {
                     format!("input: this copy's controller(s): {}", names.join(", "))
                 };
-                instances[idx].send_host_msg(&peerparty_protocol::ipc::HostMsg::Note { text });
-                instances[idx].send_host_msg(&peerparty_protocol::ipc::HostMsg::DevicesChanged);
+                if let Some(inst) = instances.get_mut(idx) {
+                    inst.send_host_msg(&peerparty_protocol::ipc::HostMsg::Note { text });
+                    inst.send_host_msg(&peerparty_protocol::ipc::HostMsg::DevicesChanged);
+                }
             }
         }
     }

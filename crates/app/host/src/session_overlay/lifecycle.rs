@@ -79,8 +79,11 @@ impl OverlayController {
             let hit = input::take_hotkey();
             for (k, (on, vk)) in keys.iter().enumerate() {
                 let rose = self.nav.keys_down.update(k, down(*vk as i32));
-                if *on && ((shift && rose) || hit == Some(*vk)) {
-                    opens.push((focus, HOTKEY_NAMES[k].to_string(), false, true));
+                if *on
+                    && ((shift && rose) || hit == Some(*vk))
+                    && let Some(&name) = HOTKEY_NAMES.get(k)
+                {
+                    opens.push((focus, name.to_string(), false, true));
                 }
             }
         }
@@ -100,7 +103,9 @@ impl OverlayController {
         for (p, style) in self.panes.iter_mut().zip(styles) {
             p.overlay.style = style;
         }
-        session_ipc::log_pads(input, pads_logged, &instances[focus]);
+        if let Some(inst) = instances.get(focus) {
+            session_ipc::log_pads(input, pads_logged, inst);
+        }
         if guide_opens(prefs) {
             let split = has_comp && instances.len() > 1;
             let homes: Vec<(Option<usize>, String, bool)> = pads
@@ -119,10 +124,12 @@ impl OverlayController {
                 })
                 .collect();
             let (homes, twins) = real_homes(homes, &mut self.nav.given_home_at, Instant::now());
-            for name in twins {
-                instances[focus].send(&HostMsg::Note {
-                    text: format!("overlay: Home / Guide on {name} came with another player's: the same controller seen twice, so it opens only theirs"),
-                });
+            if let Some(inst) = instances.get(focus) {
+                for name in twins {
+                    inst.send(&HostMsg::Note {
+                        text: format!("overlay: Home / Guide on {name} came with another player's: the same controller seen twice, so it opens only theirs"),
+                    });
+                }
             }
             for (k, name) in homes {
                 opens.push((
@@ -141,12 +148,17 @@ impl OverlayController {
             CHORD_HOLD
         };
         for i in 0..self.panes.len() {
-            if instances[i].is_gone() || self.panes[i].visible {
+            if instances.get(i).is_none_or(|inst| inst.is_gone())
+                || self.panes.get(i).is_none_or(|p| p.visible)
+            {
                 continue;
             }
             let pad = routing.pane_pad(i, focus, instances, compositor, pads);
             let held = chord_on && pad & chord == chord;
-            let nav = &mut self.panes[i].nav;
+            let Some(pane) = self.panes.get_mut(i) else {
+                continue;
+            };
+            let nav = &mut pane.nav;
             match (held, nav.chord) {
                 (true, ChordState::Idle) => {
                     nav.chord = ChordState::Holding {
@@ -180,9 +192,12 @@ impl OverlayController {
             inst,
             compositor,
         } = args;
-        self.panes[i].overlay.open(page, invite_mode);
-        if self.panes[i].visible {
-            self.panes[i].render.dirty = true;
+        let Some(pane) = self.panes.get_mut(i) else {
+            return false;
+        };
+        pane.overlay.open(page, invite_mode);
+        if pane.visible {
+            pane.render.dirty = true;
             return false;
         }
         let Some((w, h)) = rect.and(canvas_size) else {
@@ -195,7 +210,7 @@ impl OverlayController {
             return false;
         };
         let ppp = scale_for(h as f32, overlay_scale);
-        let p = &mut self.panes[i];
+        let p = pane;
         p.visible = true;
         p.render.dirty = true;
         p.render.render.invalidate();
@@ -249,13 +264,18 @@ impl OverlayController {
         shell_monitor: Option<usize>,
         studio_active_mon: Option<usize>,
     ) -> HidePaneOutcome {
-        if !self.panes[i].visible {
+        let Some(p) = self.panes.get_mut(i) else {
+            return HidePaneOutcome {
+                was_open: false,
+                cleared_mon: None,
+            };
+        };
+        if !p.visible {
             return HidePaneOutcome {
                 was_open: false,
                 cleared_mon: None,
             };
         }
-        let p = &mut self.panes[i];
         p.visible = false;
         // Buttons still held when it closed don't reach the game as a fresh press
         // (`PAD_BUTTONS`).
@@ -266,8 +286,11 @@ impl OverlayController {
         p.overlay.tip = None;
         let cleared_mon = compositor.and_then(|c| {
             let mon = c.pane_monitor(i);
-            let other_open_on_mon = (0..self.panes.len())
-                .any(|k| k != i && self.panes[k].visible && c.pane_monitor(k) == mon);
+            let other_open_on_mon = self
+                .panes
+                .iter()
+                .enumerate()
+                .any(|(k, pane)| k != i && pane.visible && c.pane_monitor(k) == mon);
             let shell_owns_mon = shell_monitor == Some(mon) || studio_active_mon == Some(mon);
             if !other_open_on_mon && !shell_owns_mon {
                 c.clear_overlay_ui(mon);
@@ -322,10 +345,13 @@ impl OverlayController {
         }
         for panes_on_mon in by_mon.into_values() {
             if panes_on_mon.len() > 1 {
+                let Some(&first) = panes_on_mon.first() else {
+                    continue;
+                };
                 let keep = if panes_on_mon.contains(&focus) {
                     focus
                 } else {
-                    panes_on_mon[0]
+                    first
                 };
                 for k in panes_on_mon {
                     if k != keep {
@@ -385,13 +411,16 @@ impl OverlayController {
     /// Returns indices of open overlays whose panes are currently hidden (another pane zoomed).
     pub(in super::super) fn hidden_open_panes(&self, compositor: &CompositorWindow) -> Vec<usize> {
         let shown = compositor.display_panes();
-        (0..self.panes.len())
-            .filter(|&i| {
-                self.panes[i].visible
+        self.panes
+            .iter()
+            .enumerate()
+            .filter(|(i, pane)| {
+                pane.visible
                     && shown
-                        .get(i)
+                        .get(*i)
                         .is_none_or(|p| p.width <= 100 || p.height <= 100)
             })
+            .map(|(i, _)| i)
             .collect()
     }
 }
@@ -430,8 +459,11 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
         if let Some((target_mon, panes_on_mon, on_companion)) =
             host.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
                 let m = c.pane_monitor(i);
-                let count = (0..host.instances.len())
-                    .filter(|&k| !host.instances[k].is_gone() && c.pane_monitor(k) == m)
+                let count = host
+                    .instances
+                    .iter()
+                    .enumerate()
+                    .filter(|&(k, inst)| !inst.is_gone() && c.pane_monitor(k) == m)
                     .count();
                 (m, count, c.is_companion_monitor(m))
             })
@@ -476,15 +508,17 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
             if on_companion {
                 continue;
             }
-            if host.overlay.panes[i].visible {
+            if host.overlay.panes.get(i).is_some_and(|p| p.visible) {
                 if !home {
                     host.hide(i);
                 }
                 continue;
             }
-            if home && !host.prefs.ui.guide_tip_shown {
-                host.overlay.panes[i].overlay.tip =
-                    Some(peerparty_rt::t!("toast.gamebar_tip").into());
+            if home
+                && !host.prefs.ui.guide_tip_shown
+                && let Some(pane) = host.overlay.panes.get_mut(i)
+            {
+                pane.overlay.tip = Some(peerparty_rt::t!("toast.gamebar_tip").into());
                 host.prefs.edit_if(|p| {
                     p.ui.guide_tip_shown = true;
                     true
@@ -496,11 +530,14 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
             continue;
         }
         // Already open (Home only opens it), or opened by another way this tick.
-        if host.overlay.panes[i].visible {
+        if host.overlay.panes.get(i).is_some_and(|p| p.visible) {
             continue;
         }
-        if home && !host.prefs.ui.guide_tip_shown {
-            host.overlay.panes[i].overlay.tip = Some(peerparty_rt::t!("toast.gamebar_tip").into());
+        if home
+            && !host.prefs.ui.guide_tip_shown
+            && let Some(pane) = host.overlay.panes.get_mut(i)
+        {
+            pane.overlay.tip = Some(peerparty_rt::t!("toast.gamebar_tip").into());
             host.prefs.edit_if(|p| {
                 p.ui.guide_tip_shown = true;
                 true
@@ -547,11 +584,12 @@ pub(in super::super) fn gamebar_changed(host: &mut SessionHost, open: bool) {
             host.shell.ui.sync_pad_held(pad_btns);
         }
         for i in 0..host.overlay.panes.len() {
-            if host.overlay.panes[i].visible {
+            if host.overlay.panes.get(i).is_some_and(|p| p.visible) {
                 let pad = host.pane_pad(i);
-                let p = &mut host.overlay.panes[i];
-                p.nav.pad_prev = pad;
-                p.render.dirty = true;
+                if let Some(p) = host.overlay.panes.get_mut(i) {
+                    p.nav.pad_prev = pad;
+                    p.render.dirty = true;
+                }
             }
         }
     }
@@ -583,14 +621,19 @@ pub(in super::super) fn steam_overlay_changed(host: &mut SessionHost, open: bool
         }
         for i in 0..host.overlay.panes.len() {
             let pad = host.pane_pad(i);
-            if host.overlay.panes[i].visible {
-                let p = &mut host.overlay.panes[i];
-                p.nav.pad_prev = pad;
-                p.nav.repeat.reset();
-                p.render.dirty = true;
-            } else if pad != 0 {
-                host.overlay.panes[i].nav.pads_held = Some(Instant::now());
-                host.instances[i].send(&HostMsg::PadsHeld { on: true });
+            if host.overlay.panes.get(i).is_some_and(|p| p.visible) {
+                if let Some(p) = host.overlay.panes.get_mut(i) {
+                    p.nav.pad_prev = pad;
+                    p.nav.repeat.reset();
+                    p.render.dirty = true;
+                }
+            } else if pad != 0
+                && let Some(p) = host.overlay.panes.get_mut(i)
+            {
+                p.nav.pads_held = Some(Instant::now());
+                if let Some(inst) = host.instances.get(i) {
+                    inst.send(&HostMsg::PadsHeld { on: true });
+                }
             }
         }
     }

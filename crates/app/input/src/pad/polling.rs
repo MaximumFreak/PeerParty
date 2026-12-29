@@ -44,9 +44,13 @@ impl Pads {
         if let Some(get) = self.xinput {
             for pad in 0..4u32 {
                 let i = pad as usize;
-                if !self.connected[i]
-                    && self.tried[i].is_some_and(|t| t.elapsed() < Duration::from_secs(2))
-                {
+                let connected = self.connected.get(i).copied().unwrap_or(false);
+                let backed_off = self
+                    .tried
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                if !connected && backed_off {
                     x_skipped = true;
                     continue;
                 }
@@ -63,8 +67,12 @@ impl Pads {
         {
             for pad in 0..4u32 {
                 let i = pad as usize;
-                if !self.connected[i] && self.tried[i].is_some() {
-                    self.tried[i] = None;
+                if !self.connected.get(i).copied().unwrap_or(false)
+                    && self.tried.get(i).is_some_and(Option::is_some)
+                {
+                    if let Some(slot) = self.tried.get_mut(i) {
+                        *slot = None;
+                    }
                     self.poll_xinput_slot(get, pad, &mut live);
                 }
             }
@@ -119,79 +127,9 @@ impl Pads {
                 });
             }
         }
-        // Extended Xbox / GIP controllers beyond XInput's 4-slot cap (`Windows.Gaming.Input`).
-        // Exposed when more WGI gamepads exist than live XInput slots (after waking any
-        // backed-off XInput slots above), or when explicitly pinned or already seated. Any
-        // WGI mirror of an XInput 0..3 pad appears after it in `live`, so `first_use` twin
-        // detection suppresses duplicates automatically.
-        let x_count = self.connected.iter().filter(|&&c| c).count();
-        let wgi_overflow = self.wgi_snap.len() > x_count;
-        if wgi_overflow && !self.wgi_overflow_logged {
-            self.wgi_overflow_logged = true;
-            self.notes.push(format!(
-                "input: WGI overflow active ({} WGI gamepads, {x_count} XInput slots)",
-                self.wgi_snap.len()
-            ));
-        } else if !wgi_overflow {
-            self.wgi_overflow_logged = false;
-        }
-        self.wgi_stick
-            .retain(|id, _| self.wgi_snap.iter().any(|w| w.id == *id));
-        self.wgi_names.retain(|(id, vid, pid, idx), _| {
-            self.wgi_snap
-                .get(*idx)
-                .is_some_and(|w| w.id == *id && w.vid == *vid && w.pid == *pid)
-        });
-        for (idx, w) in self.wgi_snap.iter().enumerate() {
-            let pinned = self.pins.contains(&Some(DevicePin::Wgi(w.id)));
-            let seated = self
-                .seats
-                .iter()
-                .any(|s| matches!(s, Some(Seat::Wgi(id)) if *id == w.id));
-            if !wgi_overflow && !pinned && !seated {
-                continue;
-            }
-            let entry = self.wgi_stick.entry(w.id).or_insert(0);
-            *entry = w.state.stick(*entry);
-            let dir = *entry;
-            let name = Arc::clone(
-                self.wgi_names
-                    .entry((w.id, w.vid, w.pid, idx))
-                    .or_insert_with(|| {
-                        Arc::from(if w.vid != 0 || w.pid != 0 {
-                            format!("WGI {:04x}:{:04x} #{}", w.vid, w.pid, idx + 1)
-                        } else {
-                            format!("WGI gamepad #{}", idx + 1)
-                        })
-                    }),
-            );
-            live.push(Live {
-                id: Seat::Wgi(w.id),
-                pin: DevicePin::Wgi(w.id),
-                name,
-                style: Style::Xbox,
-                kind: DeviceKind::Gamepad,
-                state: w.state,
-                dir,
-                home: false,
-            });
-        }
+        self.poll_wgi_overflow(&mut live);
         self.place(&live);
-        self.claim_press.resize(self.seats.len(), None);
-        let now = Instant::now();
-        for (k, seat) in self.seats.iter().enumerate() {
-            let Some(at) = self.claim_press[k] else {
-                continue;
-            };
-            let expired = now.saturating_duration_since(at) >= CLAIM_PRESS_WINDOW;
-            let released = seat
-                .as_ref()
-                .and_then(|s| live.iter().find(|l| l.id.same(s)))
-                .is_none_or(|l| l.state.buttons == 0);
-            if expired || released {
-                self.claim_press[k] = None;
-            }
-        }
+        self.expire_claim_presses(&live);
         self.per.clear();
         self.per.resize(self.seats.len(), 0);
         self.spare = 0;
@@ -225,7 +163,11 @@ impl Pads {
                 .any(|k| k.id.same(&l.id) && k.twin_of.is_some());
             let seat = self.seat_of(&l.id);
             match seat {
-                Some(k) => self.per[k] = b,
+                Some(k) => {
+                    if let Some(slot) = self.per.get_mut(k) {
+                        *slot = b;
+                    }
+                }
                 None if !twin && l.state.in_use() => self.spare |= b,
                 None => {}
             }
@@ -259,21 +201,41 @@ impl Pads {
         // SAFETY: `get` is a loaded `XInputGetState` pointer and `s` is a valid `STATE_LEN`-byte output buffer.
         let rc = unsafe { get(pad, &mut s) };
         let ok = rc == 0;
-        self.connected[i] = ok;
+        if let Some(slot) = self.connected.get_mut(i) {
+            *slot = ok;
+        }
         if !ok {
-            self.tried[i] = Some(Instant::now());
+            if let Some(slot) = self.tried.get_mut(i) {
+                *slot = Some(Instant::now());
+            }
             #[cfg(windows)]
             if self.x_last_active == Some(pad) {
                 self.x_last_active = None;
             }
-            self.x_home[i] = true;
-            self.x_stick[i] = 0;
-            self.x_state[i] = State::default();
-            self.x_raw[i] = [0; 12];
-            self.x_products[i] = None;
-            self.x_ids[i] = None;
-            self.x_hid_keys[i] = 0;
-            self.x_hid_locked[i] = false;
+            if let Some(slot) = self.x_home.get_mut(i) {
+                *slot = true;
+            }
+            if let Some(slot) = self.x_stick.get_mut(i) {
+                *slot = 0;
+            }
+            if let Some(slot) = self.x_state.get_mut(i) {
+                *slot = State::default();
+            }
+            if let Some(slot) = self.x_raw.get_mut(i) {
+                *slot = [0; 12];
+            }
+            if let Some(slot) = self.x_products.get_mut(i) {
+                *slot = None;
+            }
+            if let Some(slot) = self.x_ids.get_mut(i) {
+                *slot = None;
+            }
+            if let Some(slot) = self.x_hid_keys.get_mut(i) {
+                *slot = 0;
+            }
+            if let Some(slot) = self.x_hid_locked.get_mut(i) {
+                *slot = false;
+            }
             return;
         }
         let b = from_xinput(&s);
@@ -281,20 +243,37 @@ impl Pads {
         if b.in_use() {
             self.x_last_active = Some(pad);
         }
-        self.x_state[i] = b;
-        self.x_raw[i].copy_from_slice(&s[4..16]);
+        if let Some(slot) = self.x_state.get_mut(i) {
+            *slot = b;
+        }
+        if let (Some(dst), Some(src)) = (self.x_raw.get_mut(i), s.get(4..16)) {
+            dst.copy_from_slice(src);
+        }
         let home = b.buttons & HOME != 0;
-        let pressed = home && !self.x_home[i];
-        self.x_home[i] = home;
-        self.x_stick[i] = b.stick(self.x_stick[i]);
+        let prev_home = self.x_home.get(i).copied().unwrap_or(false);
+        let pressed = home && !prev_home;
+        if let Some(slot) = self.x_home.get_mut(i) {
+            *slot = home;
+        }
+        let dir = if let Some(slot) = self.x_stick.get_mut(i) {
+            *slot = b.stick(*slot);
+            *slot
+        } else {
+            0
+        };
+        let name = self
+            .x_names
+            .get(i)
+            .map(Arc::clone)
+            .unwrap_or_else(|| Arc::from(format!("XInput slot {pad}")));
         live.push(Live {
             id: Seat::XInput(pad),
             pin: DevicePin::XInput(pad),
-            name: Arc::clone(&self.x_names[i]),
+            name,
             style: Style::Xbox,
             kind: DeviceKind::Gamepad,
             state: b,
-            dir: self.x_stick[i],
+            dir,
             home: pressed,
         });
     }
@@ -307,22 +286,33 @@ impl Pads {
         let mut ig = self.x_ig.lock();
         ig.retain(|h| h.alive.load(Ordering::Relaxed));
         for i in 0..4 {
-            if !self.connected[i] {
-                if self.x_hid_keys[i] != 0 {
+            let connected = self.connected.get(i).copied().unwrap_or(false);
+            let key = self.x_hid_keys.get(i).copied().unwrap_or(0);
+            if !connected {
+                if key != 0 {
                     clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
                 }
-                self.x_hid_keys[i] = 0;
-                self.x_hid_locked[i] = false;
-            } else if self.x_hid_keys[i] != 0
-                && !ig.iter().any(|h| h.inst_key == self.x_hid_keys[i])
-            {
+                if let Some(slot) = self.x_hid_keys.get_mut(i) {
+                    *slot = 0;
+                }
+                if let Some(slot) = self.x_hid_locked.get_mut(i) {
+                    *slot = false;
+                }
+            } else if key != 0 && !ig.iter().any(|h| h.inst_key == key) {
                 clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
-                self.x_hid_keys[i] = 0;
-                self.x_hid_locked[i] = false;
+                if let Some(slot) = self.x_hid_keys.get_mut(i) {
+                    *slot = 0;
+                }
+                if let Some(slot) = self.x_hid_locked.get_mut(i) {
+                    *slot = false;
+                }
             }
         }
-        let needs_work =
-            (0..4).any(|i| self.connected[i] && (!self.x_hid_locked[i] || self.x_hid_keys[i] == 0));
+        let needs_work = (0..4).any(|i| {
+            self.connected.get(i).copied().unwrap_or(false)
+                && (!self.x_hid_locked.get(i).copied().unwrap_or(false)
+                    || self.x_hid_keys.get(i).copied().unwrap_or(0) == 0)
+        });
         if ig.is_empty() || !needs_work {
             return;
         }
@@ -341,20 +331,32 @@ impl Pads {
         // Ensure VID/PID metadata is cached for connected unlocked slots so both live
         // matching and unique-device lock checks see identical-controller siblings.
         for i in 0..4 {
-            if self.connected[i] && !self.x_hid_locked[i] {
-                let _ = self.x_ids[i].get_or_insert_with(|| xinput_ids(i as u32).unwrap_or((0, 0)));
+            if self.connected.get(i).copied().unwrap_or(false)
+                && !self.x_hid_locked.get(i).copied().unwrap_or(false)
+                && let Some(slot) = self.x_ids.get_mut(i)
+            {
+                let _ = slot.get_or_insert_with(|| xinput_ids(i as u32).unwrap_or((0, 0)));
             }
         }
         // 1. Live-input correlation: if an unlocked XInput slot is active and exactly one
         // unlocked `&IG_` HID device currently reports the same state, lock that pairing.
         for i in 0..4 {
-            if !self.connected[i] || self.x_hid_locked[i] || !self.x_state[i].in_use() {
+            if !self.connected.get(i).copied().unwrap_or(false)
+                || self.x_hid_locked.get(i).copied().unwrap_or(false)
+                || !self.x_state.get(i).copied().is_some_and(State::in_use)
+            {
                 continue;
             }
-            let xs = self.x_state[i];
-            let ids = self.x_ids[i].unwrap_or((0, 0));
+            let Some(xs) = self.x_state.get(i).copied() else {
+                continue;
+            };
+            let ids = self.x_ids.get(i).copied().flatten().unwrap_or((0, 0));
             let locked_elsewhere = |key: u64| {
-                (0..4).any(|j| j != i && self.x_hid_locked[j] && self.x_hid_keys[j] == key)
+                (0..4).any(|j| {
+                    j != i
+                        && self.x_hid_locked.get(j).copied().unwrap_or(false)
+                        && self.x_hid_keys.get(j).copied().unwrap_or(0) == key
+                })
             };
             // Prefer candidates matching this slot's VID/PID when present in `snap`; fall
             // back to all unlocked `&IG_` devices when a wireless receiver reports a
@@ -381,17 +383,28 @@ impl Pads {
             }
             if let Some((vid, pid, key)) = unique {
                 for j in 0..4 {
-                    if j != i && self.x_hid_keys[j] == key && !self.x_hid_locked[j] {
-                        self.x_hid_keys[j] = 0;
+                    if j != i
+                        && self.x_hid_keys.get(j).copied().unwrap_or(0) == key
+                        && !self.x_hid_locked.get(j).copied().unwrap_or(false)
+                    {
+                        if let Some(slot) = self.x_hid_keys.get_mut(j) {
+                            *slot = 0;
+                        }
                         clear_claim_press_for_slot(&self.seats, &mut self.claim_press, j as u32);
                     }
                 }
-                let changed = self.x_hid_keys[i] != key;
-                self.x_hid_keys[i] = key;
-                self.x_hid_locked[i] = true;
+                let changed = self.x_hid_keys.get(i).copied().unwrap_or(0) != key;
+                if let Some(slot) = self.x_hid_keys.get_mut(i) {
+                    *slot = key;
+                }
+                if let Some(slot) = self.x_hid_locked.get_mut(i) {
+                    *slot = true;
+                }
                 if changed {
                     clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
-                    self.x_products[i] = None;
+                    if let Some(slot) = self.x_products.get_mut(i) {
+                        *slot = None;
+                    }
                     self.notes.push(format!("input: XInput slot {i} matched to HID {:04x}:{:04x} (hid_key={key:#x}) by live input", vid, pid));
                 }
             }
@@ -401,13 +414,23 @@ impl Pads {
         // and no sibling unlocked slot shares the same `(vid, pid)`); identical pads stay
         // tentative until live input verifies so a swap can cleanly reassign both slots.
         for i in 0..4 {
-            if !self.connected[i] || self.x_hid_keys[i] != 0 {
+            if !self.connected.get(i).copied().unwrap_or(false)
+                || self.x_hid_keys.get(i).copied().unwrap_or(0) != 0
+            {
                 continue;
             }
-            let ids = *self.x_ids[i].get_or_insert_with(|| xinput_ids(i as u32).unwrap_or((0, 0)));
+            let ids = if let Some(slot) = self.x_ids.get_mut(i) {
+                *slot.get_or_insert_with(|| xinput_ids(i as u32).unwrap_or((0, 0)))
+            } else {
+                (0, 0)
+            };
             let claimed = |key: u64| self.x_hid_keys.contains(&key);
             let locked_elsewhere = |key: u64| {
-                (0..4).any(|j| j != i && self.x_hid_locked[j] && self.x_hid_keys[j] == key)
+                (0..4).any(|j| {
+                    j != i
+                        && self.x_hid_locked.get(j).copied().unwrap_or(false)
+                        && self.x_hid_keys.get(j).copied().unwrap_or(0) == key
+                })
             };
             let mut first = None;
             let mut by_idx = None;
@@ -434,9 +457,9 @@ impl Pads {
                             .all(|(_, _, _, k, _)| locked_elsewhere(*k));
                     let other_unlocked_same_ids = (0..4).any(|j| {
                         j != i
-                            && self.connected[j]
-                            && !self.x_hid_locked[j]
-                            && self.x_ids[j] == Some(ids)
+                            && self.connected.get(j).copied().unwrap_or(false)
+                            && !self.x_hid_locked.get(j).copied().unwrap_or(false)
+                            && self.x_ids.get(j).copied().flatten() == Some(ids)
                     });
                     Some((only, all_other_same_ids_locked && !other_unlocked_same_ids))
                 }
@@ -451,9 +474,15 @@ impl Pads {
             };
             if let Some((m, locked)) = picked {
                 clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
-                self.x_hid_keys[i] = m.3;
-                self.x_hid_locked[i] = locked;
-                self.x_products[i] = None;
+                if let Some(slot) = self.x_hid_keys.get_mut(i) {
+                    *slot = m.3;
+                }
+                if let Some(slot) = self.x_hid_locked.get_mut(i) {
+                    *slot = locked;
+                }
+                if let Some(slot) = self.x_products.get_mut(i) {
+                    *slot = None;
+                }
                 self.notes.push(format!(
                     "input: XInput slot {i} paired with HID {:04x}:{:04x} (hid_key={:#x}, {})",
                     m.0,
@@ -501,7 +530,11 @@ impl Pads {
                             _ => None,
                         })
                         .unwrap_or(0);
-                    (self.xinput.is_some() && self.connected[i]).then(|| Reading {
+                    let connected = self.connected.get(i).copied().unwrap_or(false);
+                    let state = self.x_state.get(i).copied().unwrap_or_default();
+                    let raw = self.x_raw.get(i).copied().unwrap_or([0; 12]);
+                    let hid_key = self.x_hid_keys.get(i).copied().unwrap_or(0);
+                    (self.xinput.is_some() && connected).then(|| Reading {
                         name: if with_names {
                             format!("XInput slot {slot}")
                         } else {
@@ -509,9 +542,9 @@ impl Pads {
                         },
                         style: Style::Xbox,
                         kind: DeviceKind::Gamepad,
-                        state: self.x_state[i],
-                        xinput: Some((*slot, self.x_raw[i])),
-                        hid_key: self.x_hid_keys[i],
+                        state,
+                        xinput: Some((*slot, raw)),
+                        hid_key,
                         wgi_id,
                         claim_press,
                     })
@@ -573,7 +606,7 @@ impl Pads {
     /// for the game's log.
     pub fn found(&self) -> Vec<String> {
         let mut out: Vec<String> = (0..4)
-            .filter(|&i| self.xinput.is_some() && self.connected[i])
+            .filter(|&i| self.xinput.is_some() && self.connected.get(i).copied().unwrap_or(false))
             .map(|i| format!("XInput slot {i}"))
             .collect();
         let x_count = out.len();
@@ -608,12 +641,12 @@ impl Pads {
         if self.xinput.is_some() {
             for slot in 0..4u32 {
                 let i = slot as usize;
-                if !self.connected[i] {
+                if !self.connected.get(i).copied().unwrap_or(false) {
                     continue;
                 }
-                let product = self.x_products[i].as_deref()?;
+                let product = self.x_products.get(i)?.as_deref()?;
                 x_count += 1;
-                let active = self.x_state[i].in_use();
+                let active = self.x_state.get(i).copied().is_some_and(State::in_use);
                 any_x_active |= active;
                 (0u8, slot, product, active).hash(&mut h);
             }
@@ -695,20 +728,26 @@ impl Pads {
         if self.xinput.is_some() {
             for slot in 0..4u32 {
                 let i = slot as usize;
-                if !self.connected[i] {
+                if !self.connected.get(i).copied().unwrap_or(false) {
                     continue;
                 }
                 x_count += 1;
-                let active = is_active(&self.x_state[i]);
+                let active = self.x_state.get(i).is_some_and(is_active);
                 any_x_active |= active;
-                if self.x_products[i].is_none() {
+                if self.x_products.get(i).is_some_and(Option::is_none) {
                     #[cfg(windows)]
                     let resolved = self.xinput_slot_product(slot);
                     #[cfg(not(windows))]
                     let resolved = String::new();
-                    self.x_products[i] = Some(resolved);
+                    if let Some(prod) = self.x_products.get_mut(i) {
+                        *prod = Some(resolved);
+                    }
                 }
-                let product = self.x_products[i].as_deref().unwrap_or("");
+                let product = self
+                    .x_products
+                    .get(i)
+                    .and_then(Option::as_deref)
+                    .unwrap_or("");
                 out.push(DeviceInfo {
                     id: DevicePin::XInput(slot).to_token(),
                     label: friendly_name_for(product, Style::Xbox, DeviceKind::Gamepad),
@@ -793,9 +832,9 @@ impl Pads {
             }
         };
         if self.xinput.is_some() {
-            for i in 0..4 {
-                if self.connected[i] {
-                    merge(self.x_state[i]);
+            for (&conn, &state) in self.connected.iter().zip(self.x_state.iter()) {
+                if conn {
+                    merge(state);
                 }
             }
         }
@@ -842,8 +881,11 @@ impl Pads {
             match seat {
                 Seat::XInput(slot) => {
                     let i = *slot as usize;
-                    if self.xinput.is_some() && i < 4 && self.connected[i] {
-                        merge(self.x_state[i]);
+                    if self.xinput.is_some()
+                        && self.connected.get(i).copied().unwrap_or(false)
+                        && let Some(&state) = self.x_state.get(i)
+                    {
+                        merge(state);
                     }
                 }
                 Seat::Wgi(id) => {
@@ -917,22 +959,22 @@ impl Pads {
 
 /// A key two readings share names neither: the game's hook couldn't tell which device
 /// is whose, so both are left to the virtual pad.
-pub(super) fn unique_keys(readings: &mut [Option<Reading>]) {
-    for i in 0..readings.len() {
-        let Some(key) = readings[i].as_ref().map(|r| r.hid_key).filter(|&k| k != 0) else {
-            continue;
-        };
-        let mut dup = false;
-        for slot in &mut readings[i + 1..] {
-            if let Some(r) = slot.as_mut()
-                && r.hid_key == key
-            {
+pub(super) fn unique_keys(mut readings: &mut [Option<Reading>]) {
+    while let Some((first, rest)) = readings.split_first_mut() {
+        if let Some(key) = first.as_ref().map(|r| r.hid_key).filter(|&k| k != 0) {
+            let mut dup = false;
+            for slot in rest.iter_mut() {
+                if let Some(r) = slot.as_mut()
+                    && r.hid_key == key
+                {
+                    r.hid_key = 0;
+                    dup = true;
+                }
+            }
+            if dup && let Some(r) = first.as_mut() {
                 r.hid_key = 0;
-                dup = true;
             }
         }
-        if dup && let Some(r) = readings[i].as_mut() {
-            r.hid_key = 0;
-        }
+        readings = rest;
     }
 }

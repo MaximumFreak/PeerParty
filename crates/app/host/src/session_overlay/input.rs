@@ -21,17 +21,17 @@ impl OverlayController {
         let mut nav = Nav::default();
         let mut events = Vec::new();
         let mut moved = false;
-        let screen = self.panes[i].render.screen_points();
-        let ppp = self.panes[i].render.ppp;
-        let canvas = (
-            self.panes[i].render.render.canvas.w,
-            self.panes[i].render.render.canvas.h,
-        );
+        let Some(pane) = self.panes.get_mut(i) else {
+            return (Nav::default(), Vec::new(), false);
+        };
+        let screen = pane.render.screen_points();
+        let ppp = pane.render.ppp;
+        let canvas = (pane.render.render.canvas.w, pane.render.render.canvas.h);
         let global_poll = input::allow_global_key_poll();
         let taken = if kbm_owner { input::take() } else { Vec::new() };
         let shift = &mut self.nav.shift;
         let alt = &mut self.nav.alt;
-        let n = &mut self.panes[i].nav;
+        let n = &mut pane.nav;
         let mut hook_esc = false;
         let mut hook_close = [false; 4];
         for ev in taken {
@@ -55,7 +55,9 @@ impl OverlayController {
                         && let Some(k) = hotkeys.iter().position(|(on, k)| *on && *k == vk)
                     {
                         nav.close = true;
-                        hook_close[k] = true;
+                        if let Some(slot) = hook_close.get_mut(k) {
+                            *slot = true;
+                        }
                         continue;
                     }
                     match vk {
@@ -168,10 +170,13 @@ impl OverlayController {
             // transition back to global polling cannot trigger a false rising edge.
             self.latch_dismiss_keys();
         }
+        let Some(pane) = self.panes.get_mut(i) else {
+            return (nav, events, moved);
+        };
         if let Some(style) = style {
-            self.panes[i].overlay.style = style;
+            pane.overlay.style = style;
         }
-        let n = &mut self.panes[i].nav;
+        let n = &mut pane.nav;
         let pressed = peerparty_ui_kit::nav::rising_edges(pad, &mut n.pad_prev);
         // Held directions repeat after 400 ms, every 110 ms.
         let dirs = pad & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);

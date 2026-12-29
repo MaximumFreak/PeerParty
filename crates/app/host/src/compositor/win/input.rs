@@ -98,30 +98,37 @@ pub(in super::super) fn drain_input() -> Vec<ForwardedInput> {
     }
     let mut write = 1usize;
     for read in 1..events.len() {
-        let ev = events[read];
-        if let (
-            ForwardedInput::Mouse {
-                monitor: pm,
-                msg: prev_msg,
-                w: prev_w,
-                ..
-            },
-            ForwardedInput::Mouse {
-                monitor,
-                msg: WM_MOUSEMOVE,
-                w,
-                ..
-            },
-        ) = (events[write - 1], ev)
+        let Some(&ev) = events.get(read) else {
+            break;
+        };
+        if let Some(&prev) = events.get(write - 1)
+            && let (
+                ForwardedInput::Mouse {
+                    monitor: pm,
+                    msg: prev_msg,
+                    w: prev_w,
+                    ..
+                },
+                ForwardedInput::Mouse {
+                    monitor,
+                    msg: WM_MOUSEMOVE,
+                    w,
+                    ..
+                },
+            ) = (prev, ev)
             && pm == monitor
             && prev_msg == WM_MOUSEMOVE
             && prev_w == w
         {
-            events[write - 1] = ev;
+            if let Some(slot) = events.get_mut(write - 1) {
+                *slot = ev;
+            }
             continue;
         }
-        if write != read {
-            events[write] = ev;
+        if write != read
+            && let Some(slot) = events.get_mut(write)
+        {
+            *slot = ev;
         }
         write += 1;
     }
@@ -594,8 +601,8 @@ impl HostWindow {
             return;
         }
         let mut i = 0;
-        while i < self.pressed.len() {
-            let matches = match self.pressed[i].0 {
+        while let Some(&(held_kind, _, _)) = self.pressed.get(i) {
+            let matches = match held_kind {
                 Held::Key(_) => release_keys,
                 Held::Button(_, _) => release_buttons,
             };
@@ -711,7 +718,9 @@ impl HostWindow {
                 if self.cursor_screen.len() <= focus {
                     self.cursor_screen.resize(focus + 1, None);
                 }
-                self.cursor_screen[focus] = Some((screen_pt.x, screen_pt.y));
+                if let Some(slot) = self.cursor_screen.get_mut(focus) {
+                    *slot = Some((screen_pt.x, screen_pt.y));
+                }
                 let lp = if is_wheel {
                     ((screen_pt.x as u16 as u32) | ((screen_pt.y as u16 as u32) << 16)) as LPARAM
                 } else {
@@ -734,16 +743,21 @@ impl HostWindow {
                         self.last_move_posted.resize(focus + 1, 0);
                         self.last_move_at.resize(focus + 1, Instant::now());
                     }
-                    let last = self.last_move_posted[focus];
-                    let in_flight = ch.coalescing_active()
-                        && last != 0
-                        && !ch.is_move_acked(last)
-                        && self.last_move_at[focus].elapsed() < Duration::from_millis(16);
-                    if in_flight {
-                        return true;
+                    if let (Some(posted), Some(at)) = (
+                        self.last_move_posted.get_mut(focus),
+                        self.last_move_at.get_mut(focus),
+                    ) {
+                        let last = *posted;
+                        let in_flight = ch.coalescing_active()
+                            && last != 0
+                            && !ch.is_move_acked(last)
+                            && at.elapsed() < Duration::from_millis(16);
+                        if in_flight {
+                            return true;
+                        }
+                        *posted = seq;
+                        *at = Instant::now();
                     }
-                    self.last_move_posted[focus] = seq;
-                    self.last_move_at[focus] = Instant::now();
                 }
                 // SAFETY: `PostMessageW` safely rejects invalid window handles.
                 unsafe { PostMessageW(src, msg, w, lp) };

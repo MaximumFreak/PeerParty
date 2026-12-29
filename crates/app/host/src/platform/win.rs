@@ -678,16 +678,23 @@ pub(crate) fn try_compositor_pane_toast(
     if !host.compositor.as_ref().is_some_and(|c| c.has_gpu_toast(i)) {
         return false;
     }
-    host.overlay.panes[i].toasts_held = None;
+    let Some(p) = host.overlay.panes.get_mut(i) else {
+        return true;
+    };
+    p.toasts_held = None;
     let Some(r) = host.pane_rect(i) else {
-        host.overlay.panes[i].render.hide_toast_window();
+        if let Some(p) = host.overlay.panes.get_mut(i) {
+            p.render.hide_toast_window();
+        }
         if let Some(c) = host.compositor.as_mut() {
             c.set_pane_toast(i, None);
         }
         return true;
     };
     let update = {
-        let p = &mut host.overlay.panes[i];
+        let Some(p) = host.overlay.panes.get_mut(i) else {
+            return true;
+        };
         p.render.toasts_compositor(&mut p.overlay, r, scale, time)
     };
     if let Some(update) = update

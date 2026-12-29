@@ -63,18 +63,20 @@ pub(super) fn handle_message(i: usize, msg: HookMsg, ctx: IpcMessageCtx<'_>) -> 
             );
         }
         HookMsg::Note(note) => {
-            let p = &mut overlay.panes[i];
-            p.overlay.notice(&note, p.visible);
-            p.render.dirty = true;
+            if let Some(p) = overlay.panes.get_mut(i) {
+                p.overlay.notice(&note, p.visible);
+                p.render.dirty = true;
+            }
         }
         HookMsg::LocalSaves { service, .. } => {
-            let p = &mut overlay.panes[i];
-            p.overlay.note(
-                peerparty_rt::t!("toast.local_saves", service = service),
-                peerparty_rt::t!("toast.local_saves_detail").into(),
-                p.visible,
-            );
-            p.render.dirty = true;
+            if let Some(p) = overlay.panes.get_mut(i) {
+                p.overlay.note(
+                    peerparty_rt::t!("toast.local_saves", service = service),
+                    peerparty_rt::t!("toast.local_saves_detail").into(),
+                    p.visible,
+                );
+                p.render.dirty = true;
+            }
         }
         HookMsg::Close => {
             effects.hide_pane = Some(i);
@@ -87,9 +89,21 @@ pub(super) fn handle_message(i: usize, msg: HookMsg, ctx: IpcMessageCtx<'_>) -> 
             });
         }
         HookMsg::Log(_) => {}
-        HookMsg::CursorLock { on } => instances[i].cursor_locked = on,
-        HookMsg::CursorHide { hidden } => instances[i].cursor_hidden = hidden,
-        HookMsg::CursorShape { handle } => instances[i].cursor_shape = Some(handle),
+        HookMsg::CursorLock { on } => {
+            if let Some(inst) = instances.get_mut(i) {
+                inst.cursor_locked = on;
+            }
+        }
+        HookMsg::CursorHide { hidden } => {
+            if let Some(inst) = instances.get_mut(i) {
+                inst.cursor_hidden = hidden;
+            }
+        }
+        HookMsg::CursorShape { handle } => {
+            if let Some(inst) = instances.get_mut(i) {
+                inst.cursor_shape = Some(handle);
+            }
+        }
         HookMsg::Viewport {
             width,
             height,
@@ -102,13 +116,16 @@ pub(super) fn handle_message(i: usize, msg: HookMsg, ctx: IpcMessageCtx<'_>) -> 
                 hwnd,
                 api,
             };
-            let inst = &mut instances[i];
-            if inst.viewport.as_ref() != Some(&v) {
+            if let Some(inst) = instances.get_mut(i)
+                && inst.viewport.as_ref() != Some(&v)
+            {
                 // A session's window shows the copy's window once it's known and
                 // re-fits its thumbnail when backbuffer dimensions change.
                 inst.set_viewport(v);
                 effects.panes_stale = true;
-                overlay.panes[i].render.dirty = true;
+                if let Some(pane) = overlay.panes.get_mut(i) {
+                    pane.render.dirty = true;
+                }
             }
         }
         HookMsg::Surface(m) => {
@@ -118,6 +135,9 @@ pub(super) fn handle_message(i: usize, msg: HookMsg, ctx: IpcMessageCtx<'_>) -> 
                 height: m.height,
                 format: m.format,
                 api: m.api.clone(),
+            };
+            let Some(inst) = instances.get_mut(i) else {
+                return effects;
             };
             // Its handles come out of the copy's process now, while they're still
             // open there (the hook keeps two sets back), or its pixel file is mapped.
@@ -133,7 +153,7 @@ pub(super) fn handle_message(i: usize, msg: HookMsg, ctx: IpcMessageCtx<'_>) -> 
                 );
                 // Each new set in a burst isn't worth a line: the first few, then now and then.
                 let n = m.generation;
-                let line = if c.set_frames(i, &m, instances[i].ring.clone()) {
+                let line = if c.set_frames(i, &m, inst.ring.clone()) {
                     format!(
                         "session: player {}'s frames come as {what}: the window draws them",
                         i + 1
@@ -149,16 +169,18 @@ pub(super) fn handle_message(i: usize, msg: HookMsg, ctx: IpcMessageCtx<'_>) -> 
                     )
                 };
                 if n <= 3 || n.is_power_of_two() {
-                    peerparty_rt::logging::note(instances[i].pid, &line);
+                    peerparty_rt::logging::note(inst.pid, &line);
                 }
             }
-            instances[i].surface.set(Some(s));
+            inst.surface.set(Some(s));
         }
         HookMsg::SurfaceCleared => {
             if let Some(c) = compositor.as_mut() {
                 c.clear_frames(i);
             }
-            instances[i].surface.set(None);
+            if let Some(inst) = instances.get_mut(i) {
+                inst.surface.set(None);
+            }
         }
     }
     effects
@@ -195,9 +217,12 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
         .as_u64()
         .and_then(|p| u32::try_from(p).ok())
         .unwrap_or(0);
-    let old_pid = instances[i].pid;
-    let handoff = instances[i].follow_pid(pid);
-    let connected = instances[i].first_state || handoff;
+    let Some(inst) = instances.get_mut(i) else {
+        return effects;
+    };
+    let old_pid = inst.pid;
+    let handoff = inst.follow_pid(pid);
+    let connected = inst.first_state || handoff;
     if handoff {
         audio.get_mut().follow_pid(old_pid, pid);
         if i == focus
@@ -210,13 +235,12 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
     // are dropped while no client is attached, so send the copy's session setup and
     // clear cached hotkeys now that its hook is talking.
     if connected {
-        prefs.send_settings(&instances[i]);
+        prefs.send_settings(inst);
         if let Some(pane) = overlay.panes.get_mut(i) {
             pane.sent_hotkeys = None;
         }
         if let Some(c) = compositor {
             let ev = c.frame_event_for(i);
-            let inst = &mut instances[i];
             inst.send_instance();
             inst.send_input_shm();
             inst.send_capture(ev.as_deref());
@@ -241,8 +265,12 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
     let toasts = prefs.ui.toasts;
     let has_comp = compositor.is_some();
     let hint = overlay.open_hint(prefs, focus, has_comp);
-    let inst = &mut instances[i];
-    let pane = &mut overlay.panes[i];
+    let Some(inst) = instances.get_mut(i) else {
+        return effects;
+    };
+    let Some(pane) = overlay.panes.get_mut(i) else {
+        return effects;
+    };
     let visible = pane.visible;
     inst.ingame = state.get("present").as_str().is_some_and(|s| !s.is_empty());
     inst.prefer_ingame = state.get("prefer_ingame").as_bool().unwrap_or(false);
@@ -294,7 +322,10 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
             if j == i {
                 continue;
             }
-            let mut changed = instances[j].state.edit_if(|st| {
+            let Some(other) = instances.get_mut(j) else {
+                continue;
+            };
+            let mut changed = other.state.edit_if(|st| {
                 let mut dirty = false;
                 for p in &mut st.peers {
                     if p.id == my_id && !p.this_pc {
@@ -304,14 +335,16 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
                 }
                 dirty
             });
-            for p in &mut overlay.panes[j].overlay.state.peers {
-                if p.id == my_id && !p.this_pc {
-                    p.this_pc = true;
-                    changed = true;
+            if let Some(other_pane) = overlay.panes.get_mut(j) {
+                for p in &mut other_pane.overlay.state.peers {
+                    if p.id == my_id && !p.this_pc {
+                        p.this_pc = true;
+                        changed = true;
+                    }
                 }
-            }
-            if changed {
-                overlay.panes[j].render.dirty = true;
+                if changed {
+                    other_pane.render.dirty = true;
+                }
             }
         }
     }
@@ -319,8 +352,12 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
         return effects;
     }
     // Players on our network we can't reach: say so once, when it starts.
-    if unreachable > 0 && firewall.watcher.unreachable == 0 && !visible {
-        overlay.panes[i].overlay.toast(
+    if unreachable > 0
+        && firewall.watcher.unreachable == 0
+        && !visible
+        && let Some(pane) = overlay.panes.get_mut(i)
+    {
+        pane.overlay.toast(
             peerparty_rt::t!("overlay.unreachable", n = unreachable),
             peerparty_rt::t!("toast.unreachable_detail"),
         );
@@ -333,17 +370,21 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
         .filter(|_| !overlay.key_left_told)
     {
         overlay.key_left_told = true;
-        instances[focus].send(&HostMsg::Note {
-            text: format!(
-                "overlay: {key} isn't used in this game: {store}'s overlay is loaded and opens on it too"
-            ),
-        });
+        if let Some(inst) = instances.get(focus) {
+            inst.send(&HostMsg::Note {
+                text: format!(
+                    "overlay: {key} isn't used in this game: {store}'s overlay is loaded and opens on it too"
+                ),
+            });
+        }
         if prefs.ui.toasts {
             let hint = overlay.open_hint(prefs, focus, has_comp);
-            overlay.panes[i].overlay.toast(
-                peerparty_rt::t!("toast.key_left", key = key, store = store),
-                peerparty_rt::t!("toast.key_left_detail", keys = hint),
-            );
+            if let Some(pane) = overlay.panes.get_mut(i) {
+                pane.overlay.toast(
+                    peerparty_rt::t!("toast.key_left", key = key, store = store),
+                    peerparty_rt::t!("toast.key_left_detail", keys = hint),
+                );
+            }
         }
     }
     effects
@@ -388,8 +429,12 @@ pub(super) fn why_not_open(ctx: WhyNotOpenCtx<'_>) {
         .enumerate()
     {
         let rose = overlay.nav.diag_keys.update(i, down(*vk as i32));
-        if *on && shift && rose {
-            pressed = Some(HOTKEY_NAMES[i]);
+        if *on
+            && shift
+            && rose
+            && let Some(&name) = HOTKEY_NAMES.get(i)
+        {
+            pressed = Some(name);
         }
     }
     // Controllers are read every tick, so the log names them whether or not the

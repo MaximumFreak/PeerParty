@@ -243,15 +243,17 @@ impl PerfState {
             if caps.len() <= index {
                 caps.resize(index + 1, None);
             }
-            if caps[index] == clamped {
-                false
-            } else {
-                caps[index] = clamped;
+            if let Some(slot) = caps.get_mut(index)
+                && *slot != clamped
+            {
+                *slot = clamped;
                 true
+            } else {
+                false
             }
         });
         self.sync_all_fps_caps(instances, compositor.as_deref());
-        let lbl = match self.pane_fps_caps[index] {
+        let lbl = match self.pane_fps_caps.get(index).copied().flatten() {
             Some(fps) => format!("{fps} FPS"),
             None => "Auto".to_string(),
         };
@@ -625,11 +627,14 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
             | ShellAction::SetLiveProfile { .. }
             | ShellAction::ApplyLivePreset(_) => {
                 let focus_idx = *host.focus;
+                let Some(cur) = host.instances.get(focus_idx) else {
+                    continue;
+                };
                 let outcome = host.input.routing.apply_shell_action(
                     act,
                     *host.lifecycle.stagger.total_count,
                     &host.instances,
-                    &host.instances[focus_idx],
+                    cur,
                     &mut host.input.hub,
                     &mut host.input.pads,
                 );
@@ -663,38 +668,7 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
             | ShellAction::SetPerfHudGraph(_)
             | ShellAction::ApplyPerfPreset(_)
             | ShellAction::ApplyPerfFix(_)
-            | ShellAction::SavePerfDefaults => {
-                let focus_idx = *host.focus;
-                let effects = host.perf.apply_shell_action(
-                    act,
-                    &host.instances,
-                    host.compositor.as_mut(),
-                    &mut host.prefs,
-                    &host.instances[focus_idx],
-                );
-                if effects.panes_stale {
-                    host.lifecycle.panes_stale = true;
-                }
-                if effects.studio_dirty {
-                    host.shell.studio.dirty = true;
-                }
-                if !effects.follow_up.is_empty() {
-                    apply_shell_actions(host, effects.follow_up);
-                }
-                if let Some((title, detail)) = effects.toast_other_monitors {
-                    host.overlay.toast_other_monitors(
-                        &host.prefs,
-                        host.shell.monitor,
-                        &host.instances,
-                        host.compositor.as_ref(),
-                        title,
-                        detail,
-                    );
-                }
-                if let Some((msg, color)) = effects.shell_toast {
-                    host.shell.ui.show_toast(msg, color);
-                }
-            }
+            | ShellAction::SavePerfDefaults => apply_perf_shell_action(host, act),
             ShellAction::CopyRoomCode(code) => host.send_cur(&HostMsg::Copy { text: code }),
             ShellAction::SwitchStageMonitor(m) => {
                 let host_mon = host.shell.monitor.unwrap_or(0);
@@ -734,7 +708,9 @@ fn resolve_companion_commit_slots(
         return;
     }
     let newly_on_cm = (0..slots.len()).find(|&i| {
-        usize::from(slots[i].monitor).min(mon_count - 1) == cm
+        slots
+            .get(i)
+            .is_some_and(|s| usize::from(s.monitor).min(mon_count - 1) == cm)
             && old_slots
                 .get(i)
                 .is_some_and(|o| usize::from(o.monitor).min(mon_count - 1) != cm)
@@ -747,7 +723,12 @@ fn resolve_companion_commit_slots(
         .map_or(0, |o| usize::from(o.monitor).min(mon_count - 1));
     let evict_dest = if old_mon != cm { old_mon } else { 0 };
     let prev_on_cm: Vec<usize> = (0..slots.len())
-        .filter(|&i| i != moved && usize::from(slots[i].monitor).min(mon_count - 1) == cm)
+        .filter(|&i| {
+            i != moved
+                && slots
+                    .get(i)
+                    .is_some_and(|s| usize::from(s.monitor).min(mon_count - 1) == cm)
+        })
         .collect();
     for other in prev_on_cm {
         peerparty_layout::move_pane_to_monitor(slots, other, evict_dest, mon_count);
@@ -829,9 +810,10 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
             host.update_capture();
             if host.prefs.ui.toasts {
                 for i in affected {
-                    host.overlay.panes[i]
-                        .overlay
-                        .toast("Layout updated", "Pane arrangement changed");
+                    if let Some(pane) = host.overlay.panes.get_mut(i) {
+                        pane.overlay
+                            .toast("Layout updated", "Pane arrangement changed");
+                    }
                 }
             }
             host.sync_audio_monitors();
@@ -848,20 +830,9 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
             host.sync_audio_monitors();
             host.lifecycle.panes_stale = true;
         }
-        StudioAction::ToggleMute(i) => {
-            if let Some(inst) = host.instances.get(i) {
-                let muted = host.audio.get_mut().toggle_slot(i, inst.pid);
-                let msg = if muted {
-                    format!("session: muted player {}'s game audio", i + 1)
-                } else {
-                    format!("session: unmuted player {}'s game audio", i + 1)
-                };
-                inst.send(&HostMsg::Note { text: msg });
-                host.shell.studio.dirty = true;
-            }
-        }
+        StudioAction::ToggleMute(i) => apply_studio_toggle_mute(host, i),
         StudioAction::ToggleZoom(i) => {
-            if i < host.instances.len() && !host.instances[i].is_gone() {
+            if host.instances.get(i).is_some_and(|inst| !inst.is_gone()) {
                 host.set_focus(i);
                 if let Some(c) = host.compositor.as_mut() {
                     let same = c.zoomed() && c.focused() == i;
@@ -872,24 +843,7 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                 session_shell::close_layout_studio(host);
             }
         }
-        StudioAction::SetSync(mode) => {
-            let focus_idx = *host.focus;
-            let short = host.perf.apply_sync_mode(
-                mode,
-                &host.instances,
-                host.compositor.as_mut(),
-                &host.instances[focus_idx],
-            );
-            host.overlay.toast_other_monitors(
-                &host.prefs,
-                host.shell.monitor,
-                &host.instances,
-                host.compositor.as_ref(),
-                "VSync updated",
-                short,
-            );
-            host.shell.studio.dirty = true;
-        }
+        StudioAction::SetSync(mode) => apply_studio_sync(host, mode),
         StudioAction::Save(mut slots) => {
             let saved_slots = if let Some(c) = host.compositor.as_mut() {
                 let old_slots = c.slots().to_vec();
@@ -918,4 +872,70 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
         }
         StudioAction::Close => session_shell::close_layout_studio(host),
     }
+}
+
+fn apply_perf_shell_action(host: &mut SessionHost, act: shell_ui::ShellAction) {
+    let focus_idx = *host.focus;
+    let Some(cur) = host.instances.get(focus_idx) else {
+        return;
+    };
+    let effects = host.perf.apply_shell_action(
+        act,
+        &host.instances,
+        host.compositor.as_mut(),
+        &mut host.prefs,
+        cur,
+    );
+    if effects.panes_stale {
+        host.lifecycle.panes_stale = true;
+    }
+    if effects.studio_dirty {
+        host.shell.studio.dirty = true;
+    }
+    if !effects.follow_up.is_empty() {
+        apply_shell_actions(host, effects.follow_up);
+    }
+    if let Some((title, detail)) = effects.toast_other_monitors {
+        host.overlay.toast_other_monitors(
+            &host.prefs,
+            host.shell.monitor,
+            &host.instances,
+            host.compositor.as_ref(),
+            title,
+            detail,
+        );
+    }
+    if let Some((msg, color)) = effects.shell_toast {
+        host.shell.ui.show_toast(msg, color);
+    }
+}
+
+fn apply_studio_toggle_mute(host: &mut SessionHost, i: usize) {
+    if let Some(inst) = host.instances.get(i) {
+        let muted = host.audio.get_mut().toggle_slot(i, inst.pid);
+        let msg = if muted {
+            format!("session: muted player {}'s game audio", i + 1)
+        } else {
+            format!("session: unmuted player {}'s game audio", i + 1)
+        };
+        inst.send(&HostMsg::Note { text: msg });
+        host.shell.studio.dirty = true;
+    }
+}
+
+fn apply_studio_sync(host: &mut SessionHost, mode: StudioSync) {
+    if let Some(cur) = host.instances.get(*host.focus) {
+        let short = host
+            .perf
+            .apply_sync_mode(mode, &host.instances, host.compositor.as_mut(), cur);
+        host.overlay.toast_other_monitors(
+            &host.prefs,
+            host.shell.monitor,
+            &host.instances,
+            host.compositor.as_ref(),
+            "VSync updated",
+            short,
+        );
+    }
+    host.shell.studio.dirty = true;
 }

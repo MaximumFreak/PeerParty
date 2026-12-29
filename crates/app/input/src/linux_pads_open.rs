@@ -112,10 +112,12 @@ pub(crate) fn watch_hotplug(
                         watch_removed = true;
                         break;
                     }
-                    if name_len > 0 {
-                        let raw = &buf[off + hdr_size..off + hdr_size + name_len];
+                    if name_len > 0
+                        && let Some(raw) = buf.get(off + hdr_size..off + hdr_size + name_len)
+                    {
                         let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-                        if let Ok(name) = std::str::from_utf8(&raw[..end])
+                        if let Some(bytes) = raw.get(..end)
+                            && let Ok(name) = std::str::from_utf8(bytes)
                             && super::super::is_event_node_name(name)
                         {
                             saw_event_node = true;
@@ -167,7 +169,10 @@ pub(super) fn probe(path: String) -> Option<ProbedPad> {
     if key_rc < 0 {
         return None;
     }
-    let has = |code: u16| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
+    let has = |code: u16| {
+        keys.get(usize::from(code / 8))
+            .is_some_and(|b| b & (1 << (code % 8)) != 0)
+    };
     // Gamepads only (a keyboard or mouse has no BTN_SOUTH).
     if !has(BTN_SOUTH) {
         let mut cache = NON_GAMEPADS.lock();
@@ -274,7 +279,10 @@ pub(super) fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: 
     let live_rc = unsafe { libc::ioctl(fd, EVIOCGKEY, live_keys.as_mut_ptr()) };
     if live_rc >= 0 {
         for code in (0x130u16..=0x13e).chain(0x220u16..=0x223) {
-            if live_keys[usize::from(code / 8)] & (1 << (code % 8)) != 0 {
+            if live_keys
+                .get(usize::from(code / 8))
+                .is_some_and(|b| b & (1 << (code % 8)) != 0)
+            {
                 init_t.apply(Event {
                     kind: super::super::EV_KEY,
                     code,
@@ -309,7 +317,10 @@ pub(super) fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: 
         let mut ev_bits = [0u8; 4];
         // SAFETY: `fd` is an open evdev descriptor and `ev_bits` matches `EVIOCGBIT_EV` (4 bytes).
         let ev_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) };
-        let has_ev_ff = ev_rc >= 0 && ev_bits[usize::from(EV_FF / 8)] & (1 << (EV_FF % 8)) != 0;
+        let has_ev_ff = ev_rc >= 0
+            && ev_bits
+                .get(usize::from(EV_FF / 8))
+                .is_some_and(|b| b & (1 << (EV_FF % 8)) != 0);
         let mut ff_bits = [0u8; 16];
         let ff_rc = if has_ev_ff {
             // SAFETY: `fd` is an open evdev descriptor and `ff_bits` matches `EVIOCGBIT_FF` (16 bytes).
@@ -317,8 +328,10 @@ pub(super) fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: 
         } else {
             -1
         };
-        let has_rumble =
-            ff_rc >= 0 && ff_bits[usize::from(FF_RUMBLE / 8)] & (1 << (FF_RUMBLE % 8)) != 0;
+        let has_rumble = ff_rc >= 0
+            && ff_bits
+                .get(usize::from(FF_RUMBLE / 8))
+                .is_some_and(|b| b & (1 << (FF_RUMBLE % 8)) != 0);
         if has_rumble {
             std::fs::OpenOptions::new()
                 .write(true)
@@ -393,7 +406,7 @@ pub(super) fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: 
                 EvdevReadStep::Retry => continue,
                 EvdevReadStep::Stop => break,
             };
-            for e in events(&buf[..n]) {
+            for e in events(buf.get(..n).unwrap_or(&buf)) {
                 if let Some(s) = t.apply(e) {
                     publish_state(&state, s);
                 }
@@ -460,7 +473,10 @@ pub(super) fn attach_deck_steam_companion(
     let mut ev_bits = [0u8; 4];
     // SAFETY: `fd` is an open evdev descriptor and `ev_bits` matches `EVIOCGBIT_EV` (4 bytes).
     let ev_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) };
-    let has_ev_ff = ev_rc >= 0 && ev_bits[usize::from(EV_FF / 8)] & (1 << (EV_FF % 8)) != 0;
+    let has_ev_ff = ev_rc >= 0
+        && ev_bits
+            .get(usize::from(EV_FF / 8))
+            .is_some_and(|b| b & (1 << (EV_FF % 8)) != 0);
     let mut ff_bits = [0u8; 16];
     let ff_rc = if has_ev_ff {
         // SAFETY: `fd` is an open evdev descriptor and `ff_bits` matches `EVIOCGBIT_FF` (16 bytes).
@@ -468,8 +484,10 @@ pub(super) fn attach_deck_steam_companion(
     } else {
         -1
     };
-    let has_rumble =
-        ff_rc >= 0 && ff_bits[usize::from(FF_RUMBLE / 8)] & (1 << (FF_RUMBLE % 8)) != 0;
+    let has_rumble = ff_rc >= 0
+        && ff_bits
+            .get(usize::from(FF_RUMBLE / 8))
+            .is_some_and(|b| b & (1 << (FF_RUMBLE % 8)) != 0);
     let ff = if has_rumble {
         std::fs::OpenOptions::new()
             .write(true)
@@ -533,7 +551,7 @@ pub(super) fn attach_deck_steam_companion(
                 EvdevReadStep::Retry => continue,
                 EvdevReadStep::Stop => break,
             };
-            for e in events(&buf[..n]) {
+            for e in events(buf.get(..n).unwrap_or(&buf)) {
                 if let Some(s) = t.apply(e) {
                     let out = blender.lock().on_steam(s);
                     publish_state(&state, out);

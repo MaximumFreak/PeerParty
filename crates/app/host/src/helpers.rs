@@ -51,8 +51,8 @@ pub(crate) fn poll_dismiss_keys(
 ) -> (bool, bool) {
     let back = esc_prev.update(esc_now);
     let mut close = false;
-    for (k, (on, _)) in hotkeys.iter().enumerate() {
-        let rose = keys_prev.update(k, keys_now[k]);
+    for (k, ((on, _), &now)) in hotkeys.iter().zip(keys_now.iter()).enumerate() {
+        let rose = keys_prev.update(k, now);
         if *on && shift && !alt && rose {
             close = true;
         }

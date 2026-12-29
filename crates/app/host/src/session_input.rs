@@ -235,8 +235,11 @@ impl InputRoutingState {
             && let Some(c) = compositor.as_ref()
         {
             self.pointer_to_focus = false;
-            if desktop::in_front(std::process::id()) && c.pointer_into(f) {
-                instances[f].send(&HostMsg::Note {
+            if desktop::in_front(std::process::id())
+                && c.pointer_into(f)
+                && let Some(inst) = instances.get(f)
+            {
+                inst.send(&HostMsg::Note {
                     text: "session: the mouse was over another pane: the pointer moved to the middle of this one, whose player has it now".into(),
                 });
             }
@@ -305,15 +308,20 @@ impl InputRoutingState {
                     sgen,
                     fb.clip_norm(),
                 ),
-                None => (
-                    instances[f].cursor_locked,
-                    false,
-                    instances[f].cursor_hidden,
-                    instances[f].cursor_shape == Some(0),
-                    instances[f].cursor_shape,
-                    0,
-                    None,
-                ),
+                None => {
+                    let Some(inst) = instances.get(f) else {
+                        return;
+                    };
+                    (
+                        inst.cursor_locked,
+                        false,
+                        inst.cursor_hidden,
+                        inst.cursor_shape == Some(0),
+                        inst.cursor_shape,
+                        0,
+                        None,
+                    )
+                }
             };
         // Never confine the OS pointer to a game pane on another monitor while ShellUi
         // or Layout Studio is open, so the cursor remains free to reach the overlay.
@@ -346,7 +354,7 @@ impl InputRoutingState {
             shell_mon,
             (hw_shell_cursor && shell_ptr_visible).then(|| shell.ui.cursor_icon()),
         );
-        if pointer_changed {
+        if pointer_changed && let Some(inst) = instances.get(f) {
             let text = if lock {
                 if game_hide {
                     "session: the game locked its cursor: the mouse stays in its pane, the pointer hidden, while the session is in front".to_string()
@@ -356,9 +364,11 @@ impl InputRoutingState {
             } else {
                 "session: the mouse is free of the pane again (the cursor unlocked, the overlay opened, or the session left the front)".to_string()
             };
-            instances[f].send(&HostMsg::Note { text });
+            inst.send(&HostMsg::Note { text });
         }
-        if let Some((hidden, still)) = c.take_pointer_change() {
+        if let Some((hidden, still)) = c.take_pointer_change()
+            && let Some(inst) = instances.get(f)
+        {
             let text = if hidden {
                 format!(
                     "session: the pointer hides: the mouse sat still while {} ({still} mouse moves that didn't move it left out)",
@@ -373,7 +383,7 @@ impl InputRoutingState {
                     "session: the pointer shows: the mouse moved ({still} mouse moves that didn't move it left out)"
                 )
             };
-            instances[f].send(&HostMsg::Note { text });
+            inst.send(&HostMsg::Note { text });
         }
     }
 
@@ -436,10 +446,10 @@ impl InputRoutingState {
             }
             let mut new_per = vec![0u32; new_len];
             for &(old_flat, new_flat) in &old_to_new {
-                if new_flat < new_len
+                if let Some(slot) = new_per.get_mut(new_flat)
                     && let Some(&b) = pads.per.get(old_flat)
                 {
-                    new_per[new_flat] = b;
+                    *slot = b;
                 }
             }
             pads.per = new_per;
@@ -655,7 +665,9 @@ impl InputRoutingState {
             let Some(block) = inst.input.as_mut() else {
                 continue;
             };
-            let prof = &self.profiles[i];
+            let Some(prof) = self.profiles.get(i) else {
+                continue;
+            };
             let active = prof.mode != InstanceInputMode::WatchOnly && !gone && !blocked;
             if let KbmDeviceBinding::Pinned(kb_key) = prof.keyboard {
                 routing.keyboards.insert(
@@ -723,14 +735,14 @@ impl InputRoutingState {
             .iter()
             .any(InstanceInputs::wants_shared_kbm_focus);
         for (k, inst) in instances.iter().enumerate() {
-            let what = match &self.inputs[k] {
-                SlotInput::Auto => "a controller (the first one used that no other player has), and the keyboard and mouse while their pane has the focus".to_string(),
-                SlotInput::KeyboardMouse => "the keyboard and mouse, never a controller".to_string(),
-                SlotInput::Controller if has_kbm => "a controller (clicking their pane won't pull the keyboard and mouse onto it; Ctrl+Alt+1-9 still can)".to_string(),
-                SlotInput::Controller => "a controller; the keyboard and mouse only while their pane has the focus".to_string(),
-                SlotInput::Device(pin) if has_kbm => format!("pinned device {} (clicking their pane won't pull the keyboard and mouse onto it; Ctrl+Alt+1-9 still can)", pin.to_token()),
-                SlotInput::Device(pin) => format!("pinned device {}; the keyboard and mouse only while their pane has the focus", pin.to_token()),
-                SlotInput::Custom(p) => format!("custom profile {}", p.to_token()),
+            let what = match self.inputs.get(k) {
+                Some(SlotInput::Auto) | None => "a controller (the first one used that no other player has), and the keyboard and mouse while their pane has the focus".to_string(),
+                Some(SlotInput::KeyboardMouse) => "the keyboard and mouse, never a controller".to_string(),
+                Some(SlotInput::Controller) if has_kbm => "a controller (clicking their pane won't pull the keyboard and mouse onto it; Ctrl+Alt+1-9 still can)".to_string(),
+                Some(SlotInput::Controller) => "a controller; the keyboard and mouse only while their pane has the focus".to_string(),
+                Some(SlotInput::Device(pin)) if has_kbm => format!("pinned device {} (clicking their pane won't pull the keyboard and mouse onto it; Ctrl+Alt+1-9 still can)", pin.to_token()),
+                Some(SlotInput::Device(pin)) => format!("pinned device {}; the keyboard and mouse only while their pane has the focus", pin.to_token()),
+                Some(SlotInput::Custom(p)) => format!("custom profile {}", p.to_token()),
             };
             inst.send(&HostMsg::Note {
                 text: format!("input: player {} plays with {what}", k + 1),
@@ -740,9 +752,9 @@ impl InputRoutingState {
             .profiles
             .iter()
             .position(InstanceInputs::wants_shared_kbm_focus)
-            && k < instances.len()
+            && let Some(inst) = instances.get(k)
         {
-            instances[k].send(&HostMsg::Note {
+            inst.send(&HostMsg::Note {
                 text: format!(
                     "input: the session starts with player {}'s pane focused: theirs are the keyboard and mouse",
                     k + 1
@@ -820,7 +832,9 @@ impl InputRoutingState {
         if next_inputs.len() <= k {
             next_inputs.resize(k + 1, SlotInput::Auto);
         }
-        next_inputs[k] = profile.into_slot_input();
+        if let Some(slot) = next_inputs.get_mut(k) {
+            *slot = profile.into_slot_input();
+        }
         self.inputs.set(next_inputs);
         self.rebuild_seat_map(stagger_total, instances.len(), input, pads);
         if let Some(inst) = instances.get(k) {

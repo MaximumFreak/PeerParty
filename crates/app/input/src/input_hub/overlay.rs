@@ -80,8 +80,14 @@ pub(super) fn merge_overlay_kbm(dst: &mut InputSnapshot, ov: &RemoteInputOverlay
     }
     if ov.keyboard.active {
         dst.keyboard.active = true;
-        for i in 0..KEY_WORDS {
-            dst.keyboard.keys[i] |= ov.keyboard.keys[i];
+        for (dst_w, &ov_w) in dst
+            .keyboard
+            .keys
+            .iter_mut()
+            .zip(ov.keyboard.keys.iter())
+            .take(KEY_WORDS)
+        {
+            *dst_w |= ov_w;
         }
     }
     if ov.mouse.active {

@@ -336,13 +336,13 @@ pub(crate) fn configure_session_audio(
     host.audio
         .get_mut()
         .configure_routing(audio_per_display, targets);
-    for i in 0..host.instances.len() {
+    for (i, inst) in host.instances.iter().enumerate() {
         let mon_name = host
             .compositor
             .as_ref()
             .and_then(|c| c.pane_monitor_name(i))
             .map(str::to_string);
-        let lpid = host.instances[i].launch_pid();
+        let lpid = inst.launch_pid();
         host.audio.get_mut().register_slot(i, lpid, mon_name);
     }
 }
@@ -753,19 +753,24 @@ pub(crate) fn try_compositor_pane_toast(
     _scale: f32,
     _time: f64,
 ) -> bool {
-    if host
+    let has_out = host
         .compositor
         .as_ref()
-        .is_some_and(|c| c.has_unix_toast_output(c.pane_monitor(i)))
-    {
-        host.overlay.panes[i].toasts_held = None;
-        if let Some(f) = host.instances[i].frame.as_mut() {
-            f.hide();
-        }
-        true
-    } else {
-        false
+        .is_some_and(|c| c.has_unix_toast_output(c.pane_monitor(i)));
+    if !has_out {
+        return false;
     }
+    if let Some(pane) = host.overlay.panes.get_mut(i) {
+        pane.toasts_held = None;
+    }
+    if let Some(f) = host
+        .instances
+        .get_mut(i)
+        .and_then(|inst| inst.frame.as_mut())
+    {
+        f.hide();
+    }
+    true
 }
 
 pub(crate) fn frame_perf_hud(_host: &mut SessionHost) {}
@@ -821,7 +826,7 @@ fn collect_unix_monitor_toast_panes(
     for (i, pane_ov) in host.overlay.panes.iter_mut().enumerate() {
         if pane_monitors.get(i).copied() != Some(mon)
             || pane_ov.visible
-            || host.instances[i].is_gone()
+            || host.instances.get(i).is_none_or(|inst| inst.is_gone())
         {
             continue;
         }
@@ -890,7 +895,7 @@ fn render_unix_monitor_toasts_gpu(host: &mut SessionHost, args: UnixToastRenderA
                 toast_panes: &toast_rects,
                 need_snapshot,
             },
-            |i, ui| panes[i].overlay.toasts_frame(ui),
+            |i, ui| panes.get_mut(i).and_then(|p| p.overlay.toasts_frame(ui)),
         );
     if let Some(c) = host.compositor.as_mut() {
         c.set_toast_ui(args.mon, layer, out_delta);
@@ -905,6 +910,7 @@ fn render_unix_monitor_toasts_gpu(host: &mut SessionHost, args: UnixToastRenderA
 
 /// CPU OverlayPixels fallback strictly when the Vulkan swap chain lacks native GPU egui.
 fn render_unix_monitor_toasts_cpu(host: &mut SessionHost, args: UnixToastRenderArgs<'_>) {
+    use unix_toast_hud::blend_canvas_into_monitor_rgba as blend;
     if let Some(c) = host.compositor.as_mut() {
         c.mark_unix_toast_gpu_seeded(args.mon, false);
     }
@@ -948,20 +954,16 @@ fn render_unix_monitor_toasts_cpu(host: &mut SessionHost, args: UnixToastRenderA
                         upscale: args.upscale,
                     })
             {
-                unix_toast_hud::blend_canvas_into_monitor_rgba(
-                    &mut rgba,
-                    mw,
-                    mh,
-                    host.perf.hud_renderer.canvas(),
-                    pr.x + ox,
-                    pr.y + oy,
-                );
+                let c = host.perf.hud_renderer.canvas();
+                blend(&mut rgba, mw, mh, c, pr.x + ox, pr.y + oy);
                 any_drawn = true;
             }
         }
     }
     for &(i, pr, _) in args.active_panes {
-        let p = &mut host.overlay.panes[i];
+        let Some(p) = host.overlay.panes.get_mut(i) else {
+            continue;
+        };
         if let Some((ox, oy, canvas)) = p.render.rasterize_toast_for_pane(
             &mut p.overlay,
             pr.width,
@@ -969,14 +971,7 @@ fn render_unix_monitor_toasts_cpu(host: &mut SessionHost, args: UnixToastRenderA
             args.scale,
             args.time,
         ) {
-            unix_toast_hud::blend_canvas_into_monitor_rgba(
-                &mut rgba,
-                mw,
-                mh,
-                canvas,
-                pr.x + ox,
-                pr.y + oy,
-            );
+            blend(&mut rgba, mw, mh, canvas, pr.x + ox, pr.y + oy);
             any_drawn = true;
         }
     }

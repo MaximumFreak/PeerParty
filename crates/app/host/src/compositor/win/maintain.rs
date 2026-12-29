@@ -70,7 +70,7 @@ fn is_orphaned_foreground(fg: HWND, instances: &[InstanceConn]) -> (bool, bool) 
         )
     }
     .max(0) as usize;
-    let name = String::from_utf16_lossy(&cls[..n]);
+    let name = String::from_utf16_lossy(cls.get(..n).unwrap_or(&cls));
     let desktop = matches!(
         name.as_str(),
         "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
@@ -184,7 +184,7 @@ impl HostWindow {
             self.zorder_checked_at = Some(Instant::now());
         }
         for i in 0..self.shown.len() {
-            let Some(s) = self.shown[i].as_mut() else {
+            let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) else {
                 continue;
             };
             let src = s.source as HWND;
@@ -474,7 +474,7 @@ impl HostWindow {
                         format!(
                             "session: player {}'s game shows a dialog box {:?} ({w}x{h}): centred over its pane, above the session's window, for the player to answer",
                             i + 1,
-                            String::from_utf16_lossy(&title[..n])
+                            String::from_utf16_lossy(title.get(..n).unwrap_or(&title))
                         ),
                     ));
                 }
@@ -544,7 +544,7 @@ impl HostWindow {
                 let window = shown.is_some();
                 let drawn =
                     shown.is_some_and(|s| s.drawn) || self.gpu.as_ref().is_some_and(|g| g.live(i));
-                let what = if instances[i].is_gone() {
+                let what = if instances.get(i).is_none_or(InstanceConn::is_gone) {
                     PaneState::Closed
                 } else if drawn || (self.pane_allows_dwm(i) && window) {
                     PaneState::Game

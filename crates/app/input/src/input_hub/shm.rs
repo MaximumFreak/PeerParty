@@ -429,7 +429,9 @@ impl InputBlock {
                     *dst = *p;
                 }
             }
-            mp.publish(&list[..count], s.pad_claim_mask);
+            if let Some(slice) = list.get(..count) {
+                mp.publish(slice, s.pad_claim_mask);
+            }
         }
         if core_changed {
             self.header().publish(s);

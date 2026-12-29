@@ -276,8 +276,10 @@ fn write_line_vectored(out: &mut impl Write, line: &[u8]) -> io::Result<()> {
     let mut written = 0usize;
     let total = line.len() + 1;
     while written < total {
-        let res = if written < line.len() {
-            let bufs = [IoSlice::new(&line[written..]), IoSlice::new(b"\n")];
+        let res = if let Some(rest) = line.get(written..)
+            && !rest.is_empty()
+        {
+            let bufs = [IoSlice::new(rest), IoSlice::new(b"\n")];
             out.write_vectored(&bufs)
         } else {
             out.write(b"\n")

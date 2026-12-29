@@ -190,13 +190,15 @@ impl InputHub {
         if self.standby_latched.len() <= slot {
             self.standby_latched.resize(slot + 1, false);
         }
-        if compute_pad_standby(
-            &prof,
-            snapshot.any_pad_connected(),
-            has_any_physical_pad,
-            self.standby_enabled,
-            &mut self.standby_latched[slot],
-        ) {
+        if let Some(latched) = self.standby_latched.get_mut(slot)
+            && compute_pad_standby(
+                &prof,
+                snapshot.any_pad_connected(),
+                has_any_physical_pad,
+                self.standby_enabled,
+                latched,
+            )
+        {
             snapshot.flags |= INPUT_FLAG_PAD_STANDBY;
         }
         snapshot
@@ -222,10 +224,10 @@ impl InputHub {
     pub fn remap_last_pads(&mut self, new_len: usize, old_to_new: &[(usize, usize)]) {
         let mut next = vec![(pad::State::default(), 0u32); new_len];
         for &(old, new) in old_to_new {
-            if new < new_len
+            if let Some(dst) = next.get_mut(new)
                 && let Some(prev) = self.last_pads.get(old)
             {
-                next[new] = *prev;
+                *dst = *prev;
             }
         }
         self.last_pads = next;

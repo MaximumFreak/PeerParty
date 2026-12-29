@@ -199,14 +199,14 @@ pub(crate) mod raw_win {
         }
 
         fn push(&mut self, ev: RawEvent) {
-            if self.len < self.items.len() {
-                self.items[self.len] = ev;
+            if let Some(slot) = self.items.get_mut(self.len) {
+                *slot = ev;
                 self.len += 1;
             }
         }
 
         pub(crate) fn as_slice(&self) -> &[RawEvent] {
-            &self.items[..self.len]
+            self.items.get(..self.len).unwrap_or(&[])
         }
 
         pub(crate) fn is_empty(&self) -> bool {
@@ -287,7 +287,7 @@ pub(crate) mod raw_win {
         let is_alt = state[0x12] != 0;
         if !hwnd.is_null() {
             for vk in 1u8..=254 {
-                if state[vk as usize] != 0 {
+                if state.get(vk as usize).copied().unwrap_or(0) != 0 {
                     let has_sided = match vk {
                         0x10 => state[0xA0] != 0 || state[0xA1] != 0,
                         0x11 => state[0xA2] != 0 || state[0xA3] != 0,
@@ -425,7 +425,7 @@ pub(crate) mod raw_win {
                 )
             };
             if n > 0 {
-                for &ch in &chars[..(n as usize).min(chars.len())] {
+                for &ch in chars.iter().take(n as usize) {
                     if ch >= 0x20 || ch == 0x08 || ch == 0x0D || ch == 0x09 {
                         // SAFETY: `PostMessageW` is thread-safe and ignores invalid HWNDs.
                         unsafe { PostMessageW(hwnd, WM_CHAR, ch as WPARAM, lp) };

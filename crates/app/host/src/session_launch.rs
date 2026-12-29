@@ -81,8 +81,12 @@ impl PrewarmedInput {
 /// one press opened both), unless nothing else would open PeerParty's: no other key,
 /// and no controller button or chord (`other`).
 pub(super) fn usable_hotkeys(on: [bool; 4], foreign: &[String], other: bool) -> [bool; 4] {
-    let free: [bool; 4] =
-        std::array::from_fn(|i| on[i] && !foreign.iter().any(|f| f == HOTKEY_OWNERS[i].0));
+    let free: [bool; 4] = std::array::from_fn(|i| {
+        on.get(i).copied().unwrap_or(false)
+            && !foreign
+                .iter()
+                .any(|f| HOTKEY_OWNERS.get(i).is_some_and(|&(owner, _)| f == owner))
+    });
     if free.contains(&true) || other {
         free
     } else {
@@ -330,7 +334,9 @@ pub fn run_session(
     for i in 0..host.instances.len() {
         let event = host.compositor.as_ref().and_then(|c| c.frame_event_for(i));
         let hz = host.pane_refresh_hz(i);
-        let inst = &mut host.instances[i];
+        let Some(inst) = host.instances.get_mut(i) else {
+            continue;
+        };
         inst.make_input_block();
         // A copy whose frames the session's window draws itself (not through its window's
         // thumbnail) copies them into shared textures, or pixels in a file, said in its

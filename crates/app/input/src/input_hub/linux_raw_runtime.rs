@@ -187,10 +187,13 @@ fn dispatch_events(events: &[RawEvent], record_activity: bool) {
             match ev {
                 RawEvent::Key { device, vk, down } => {
                     if record_activity {
-                        EVDEV.physical_kb_down[vk as usize].store(down, Ordering::Release);
+                        if let Some(flag) = EVDEV.physical_kb_down.get(vk as usize) {
+                            flag.store(down, Ordering::Release);
+                        }
                         if down {
-                            EVDEV.physical_kb_last_ms[vk as usize]
-                                .store(mono_ms(), Ordering::Release);
+                            if let Some(ts) = EVDEV.physical_kb_last_ms.get(vk as usize) {
+                                ts.store(mono_ms(), Ordering::Release);
+                            }
                             note_activity(device, &vk_short_label(vk));
                         }
                     }
@@ -283,13 +286,17 @@ fn release_device(kb_key: Option<u64>, ms_key: Option<u64>) {
                 continue;
             }
             for (other_kb, other_state) in &kbm.keyboards {
-                if *other_kb != kb {
-                    bits &= !other_state.keys[word];
+                if *other_kb != kb
+                    && let Some(&other_mask) = other_state.keys.get(word)
+                {
+                    bits &= !other_mask;
                 }
             }
             while bits != 0 {
                 let bit = bits.trailing_zeros() as usize;
-                EVDEV.physical_kb_down[word * 32 + bit].store(false, Ordering::Release);
+                if let Some(flag) = EVDEV.physical_kb_down.get(word * 32 + bit) {
+                    flag.store(false, Ordering::Release);
+                }
                 bits &= bits - 1;
             }
         }
@@ -316,7 +323,9 @@ fn release_device(kb_key: Option<u64>, ms_key: Option<u64>) {
 pub fn feed_x11_key(vk: u8, down: bool) {
     {
         let mut st = direct_state().lock();
-        st.x11_held_keys[vk as usize] = down;
+        if let Some(slot) = st.x11_held_keys.get_mut(vk as usize) {
+            *slot = down;
+        }
     }
     dispatch_events(
         &[RawEvent::Key {
@@ -439,10 +448,17 @@ pub fn should_drop_synthetic_wayland_key(vk: u8, down: bool) -> bool {
         return false;
     }
     if EVDEV.has_kb.load(Ordering::Acquire) {
-        if EVDEV.physical_kb_down[vk as usize].load(Ordering::Acquire) {
+        if EVDEV
+            .physical_kb_down
+            .get(vk as usize)
+            .is_some_and(|f| f.load(Ordering::Acquire))
+        {
             return false;
         }
-        let last = EVDEV.physical_kb_last_ms[vk as usize].load(Ordering::Acquire);
+        let last = EVDEV
+            .physical_kb_last_ms
+            .get(vk as usize)
+            .map_or(0, |t| t.load(Ordering::Acquire));
         if last != 0 && mono_ms().saturating_sub(last) <= 120 {
             return false;
         }
@@ -481,7 +497,9 @@ fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
     let n = unsafe { libc::ioctl(fd, req, buf.as_mut_ptr()) };
     if n > 0 {
         let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        String::from_utf8_lossy(&buf[..len]).trim().to_string()
+        String::from_utf8_lossy(buf.get(..len).unwrap_or(&buf))
+            .trim()
+            .to_string()
     } else {
         String::new()
     }
@@ -531,8 +549,15 @@ fn scan_kbm_devices(devs: &mut Vec<OpenDev>) {
         if ev_rc < 0 || key_rc < 0 {
             continue;
         }
-        let has_ev = |ev: u8| ev_bits[usize::from(ev / 8)] & (1 << (ev % 8)) != 0;
-        let has_key = |code: u16| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
+        let has_ev = |ev: u8| {
+            ev_bits
+                .get(usize::from(ev / 8))
+                .is_some_and(|b| b & (1 << (ev % 8)) != 0)
+        };
+        let has_key = |code: u16| {
+            keys.get(usize::from(code / 8))
+                .is_some_and(|b| b & (1 << (code % 8)) != 0)
+        };
         if has_key(BTN_SOUTH) {
             continue;
         }
@@ -661,15 +686,16 @@ fn run_evdev_monitor() {
         }
 
         let dev_offset = usize::from(inotify_fd >= 0);
+        let inotify_revents = pfds.first().map_or(0, |p| p.revents);
         if inotify_fd >= 0
-            && pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+            && inotify_revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
         {
             // SAFETY: `inotify_fd` is owned by this thread and closed once on error.
             unsafe { libc::close(inotify_fd) };
             inotify_fd = -1;
             EVDEV.inotify_active.store(false, Ordering::Release);
             fallback_scan_interval = evdev_fallback_scan_interval(false);
-        } else if inotify_fd >= 0 && pfds[0].revents & libc::POLLIN != 0 {
+        } else if inotify_fd >= 0 && inotify_revents & libc::POLLIN != 0 {
             loop {
                 // SAFETY: `inotify_fd` is non-blocking and `inotify_buf` length matches the count argument.
                 let n = unsafe {
@@ -702,7 +728,9 @@ fn run_evdev_monitor() {
             if pfd.revents & libc::POLLIN == 0 {
                 continue;
             }
-            let dev = &mut devs[idx];
+            let Some(dev) = devs.get_mut(idx) else {
+                continue;
+            };
             loop {
                 match dev.file.read(&mut buf) {
                     Ok(0) => {
@@ -710,7 +738,7 @@ fn run_evdev_monitor() {
                         break;
                     }
                     Ok(n) => {
-                        for ev in events(&buf[..n]) {
+                        for ev in events(buf.get(..n).unwrap_or(&buf)) {
                             match dev.packet.push(ev, dev.kb_key, dev.ms_key) {
                                 PacketStep::Pending => {}
                                 PacketStep::Emit(raw_evs) => dispatch_events(&raw_evs, true),

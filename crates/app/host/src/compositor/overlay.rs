@@ -27,7 +27,9 @@ impl CompositorWindow {
         if self.cached_panes.len() <= i {
             self.cached_panes.resize_with(i + 1, CachedPane::default);
         }
-        self.cached_panes[i].set_frame(ring.clone(), Some(handle.clone()));
+        if let Some(slot) = self.cached_panes.get_mut(i) {
+            slot.set_frame(ring.clone(), Some(handle.clone()));
+        }
         if !self.is_previewing_other_monitor(mon)
             && let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut)
         {
@@ -249,7 +251,9 @@ impl CompositorWindow {
         if self.cached_panes.len() <= i {
             self.cached_panes.resize_with(i + 1, CachedPane::default);
         }
-        self.cached_panes[i].set_dmabuf(dmabuf.clone(), ring);
+        if let Some(pane) = self.cached_panes.get_mut(i) {
+            pane.set_dmabuf(dmabuf.clone(), ring);
+        }
         let mon = self.pane_monitor(i);
         if !self.is_previewing_other_monitor(mon)
             && let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut)
@@ -361,7 +365,9 @@ impl CompositorWindow {
         if self.platform.unix_toast_gpu_seeded.len() <= m {
             self.platform.unix_toast_gpu_seeded.resize(m + 1, false);
         }
-        self.platform.unix_toast_gpu_seeded[m] = seeded;
+        if let Some(slot) = self.platform.unix_toast_gpu_seeded.get_mut(m) {
+            *slot = seeded;
+        }
     }
 
     /// Marks every other monitor's GPU toast texture cache as needing a fresh snapshot
@@ -380,10 +386,13 @@ impl CompositorWindow {
         if self.platform.unix_toast_keys.len() <= m {
             self.platform.unix_toast_keys.resize(m + 1, None);
         }
-        if self.platform.unix_toast_keys[m] == key {
+        let Some(slot) = self.platform.unix_toast_keys.get_mut(m) else {
+            return false;
+        };
+        if *slot == key {
             return false;
         }
-        self.platform.unix_toast_keys[m] = key;
+        *slot = key;
         true
     }
 }

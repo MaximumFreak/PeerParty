@@ -349,7 +349,10 @@ pub(in super::super) fn tick_wait_at(
     } else if host.shell.studio.active {
         host.shell.studio.last_frame
     } else {
-        host.overlay.panes[*host.focus].render.last_frame
+        host.overlay
+            .panes
+            .get(*host.focus)
+            .map_or(now, |p| p.render.last_frame)
     };
     if host.shell.ui.is_fast_animating() {
         // Smooth 60+ fps zoom-out / zoom-in easing curve.

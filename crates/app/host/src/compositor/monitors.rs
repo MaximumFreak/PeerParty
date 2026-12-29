@@ -40,24 +40,24 @@ impl CompositorWindow {
         }
         self.platform.resize_monitors(n_mon);
         let mut needed = vec![false; n_mon];
-        if n_mon > 0 {
-            needed[0] = true;
+        if let Some(slot) = needed.first_mut() {
+            *slot = true;
         }
         for s in &self.slots {
             let m = usize::from(s.monitor);
-            if m < n_mon {
-                needed[m] = true;
+            if let Some(slot) = needed.get_mut(m) {
+                *slot = true;
             }
         }
         if let Some(m) = self.shell_host_monitor
-            && m < n_mon
+            && let Some(slot) = needed.get_mut(m)
         {
-            needed[m] = true;
+            *slot = true;
         }
         if let Some(m) = self.stage_host_monitor
-            && m < n_mon
+            && let Some(slot) = needed.get_mut(m)
         {
-            needed[m] = true;
+            *slot = true;
         }
         let mut bounds_changed = false;
         for m in 0..n_mon {
@@ -65,11 +65,16 @@ impl CompositorWindow {
             if self.companion_monitor == Some(m) {
                 continue;
             }
-            if needed[m] && self.outputs[m].is_none() {
+            let is_needed = needed.get(m).copied().unwrap_or(false);
+            let is_none = self.outputs.get(m).is_some_and(Option::is_none);
+            if is_needed && is_none {
+                let Some(&mon_bounds) = self.monitors.get(m) else {
+                    continue;
+                };
                 let out_name = self.last_enumerated_names.get(m).and_then(|n| n.as_deref());
                 let cfg = OutputOpenConfig {
                     monitor: m,
-                    bounds: self.monitors[m],
+                    bounds: mon_bounds,
                     out_name,
                     title: &self.title,
                     exe: &self.exe,
@@ -81,15 +86,22 @@ impl CompositorWindow {
                 let w = CompositorOutput::open(&cfg);
                 if let Some(win) = w.as_ref()
                     && let Some(b) = win.client_bounds()
-                    && b != self.monitors[m]
+                    && let Some(slot) = self.monitors.get_mut(m)
+                    && b != *slot
                 {
-                    self.monitors[m] = b;
+                    *slot = b;
                     bounds_changed = true;
                 }
-                self.outputs[m] = w;
+                if let Some(out_slot) = self.outputs.get_mut(m) {
+                    *out_slot = w;
+                }
                 self.platform.reset_monitor_toast(m);
-            } else if !needed[m] && m > 0 && self.outputs[m].is_some() {
-                self.outputs[m] = None;
+            } else if !is_needed
+                && m > 0
+                && let Some(out_slot) = self.outputs.get_mut(m)
+                && out_slot.is_some()
+            {
+                *out_slot = None;
                 self.platform.reset_monitor_toast(m);
                 for owner in &mut self.pane_owner {
                     if *owner == Some(m) {
@@ -140,10 +152,9 @@ impl CompositorWindow {
         };
         target_name
             .and_then(|name| {
-                let mut matches = fresh
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, (_, n, _))| !used[*i] && n.as_deref() == Some(name));
+                let mut matches = fresh.iter().enumerate().filter(|(i, (_, n, _))| {
+                    !used.get(*i).copied().unwrap_or(false) && n.as_deref() == Some(name)
+                });
                 let first = matches.next()?;
                 if matches.next().is_none() {
                     Some(first.0)
@@ -152,11 +163,13 @@ impl CompositorWindow {
                         .iter()
                         .enumerate()
                         .find(|(i, (b, n, _))| {
-                            !used[*i] && n.as_deref() == Some(name) && *b == target_bounds
+                            !used.get(*i).copied().unwrap_or(false)
+                                && n.as_deref() == Some(name)
+                                && *b == target_bounds
                         })
                         .or_else(|| {
                             fresh.iter().enumerate().find(|(i, (b, n, _))| {
-                                !used[*i]
+                                !used.get(*i).copied().unwrap_or(false)
                                     && n.as_deref() == Some(name)
                                     && b.x == target_bounds.x
                                     && b.y == target_bounds.y
@@ -170,7 +183,9 @@ impl CompositorWindow {
                 fresh
                     .iter()
                     .enumerate()
-                    .find(|(i, (b, n, _))| !used[*i] && name_ok(n) && *b == target_bounds)
+                    .find(|(i, (b, n, _))| {
+                        !used.get(*i).copied().unwrap_or(false) && name_ok(n) && *b == target_bounds
+                    })
                     .map(|(i, _)| i)
             })
             .or_else(|| {
@@ -178,10 +193,35 @@ impl CompositorWindow {
                     .iter()
                     .enumerate()
                     .find(|(i, (b, n, _))| {
-                        !used[*i] && name_ok(n) && b.x == target_bounds.x && b.y == target_bounds.y
+                        !used.get(*i).copied().unwrap_or(false)
+                            && name_ok(n)
+                            && b.x == target_bounds.x
+                            && b.y == target_bounds.y
                     })
                     .map(|(i, _)| i)
             })
+    }
+
+    fn update_monitor_refresh_hz(&mut self, fresh_hz: &[Option<u32>]) {
+        if !fresh_hz.iter().any(Option::is_some) {
+            return;
+        }
+        let next_hz: Vec<u32> = fresh_hz
+            .iter()
+            .enumerate()
+            .map(|(i, hz)| {
+                hz.unwrap_or_else(|| self.monitor_refresh_hz.get(i).copied().unwrap_or(60))
+            })
+            .collect();
+        if next_hz != self.monitor_refresh_hz {
+            self.monitor_refresh_hz = next_hz;
+            self.refresh_hz_changed = true;
+            for (m, win) in self.outputs.iter().enumerate() {
+                if let Some(w) = win {
+                    w.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
+                }
+            }
+        }
     }
 
     fn reconcile_monitors_with_names(
@@ -228,24 +268,7 @@ impl CompositorWindow {
             if fresh_names.iter().any(Option::is_some) {
                 self.last_enumerated_names = fresh_names;
             }
-            if fresh_hz.iter().any(Option::is_some) {
-                let next_hz: Vec<u32> = fresh_hz
-                    .iter()
-                    .enumerate()
-                    .map(|(i, hz)| {
-                        hz.unwrap_or_else(|| self.monitor_refresh_hz.get(i).copied().unwrap_or(60))
-                    })
-                    .collect();
-                if next_hz != self.monitor_refresh_hz {
-                    self.monitor_refresh_hz = next_hz;
-                    self.refresh_hz_changed = true;
-                    for (m, win) in self.outputs.iter().enumerate() {
-                        if let Some(w) = win {
-                            w.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
-                        }
-                    }
-                }
-            }
+            self.update_monitor_refresh_hz(&fresh_hz);
             return false;
         }
         // Map every previous monitor index to its new index by connector name (then bounds /
@@ -257,24 +280,32 @@ impl CompositorWindow {
             let old_name = self
                 .last_enumerated_names
                 .get(old_m)
-                .and_then(|n| n.as_deref());
+                .and_then(Option::as_deref);
             if let Some(new_m) = Self::match_monitor_index(old_b, old_name, &fresh, &used) {
-                used[new_m] = true;
-                remap[old_m] = Some(new_m);
+                if let Some(u) = used.get_mut(new_m) {
+                    *u = true;
+                }
+                if let Some(r) = remap.get_mut(old_m) {
+                    *r = Some(new_m);
+                }
             }
         }
         // Second pass: if a monitor wasn't matched by name/bounds/origin (e.g. unnamed
         // secondary monitor whose origin shifted when Monitor 0 changed resolution), keep
         // its same index when that slot is still unclaimed and connector names don't conflict.
         for (old_m, slot) in remap.iter_mut().enumerate() {
-            if slot.is_none() && old_m < fresh.len() && !used[old_m] {
+            if slot.is_none()
+                && let Some(fresh_entry) = fresh.get(old_m)
+                && let Some(u) = used.get_mut(old_m)
+                && !*u
+            {
                 let old_name = self
                     .last_enumerated_names
                     .get(old_m)
-                    .and_then(|n| n.as_deref());
-                let new_name = fresh[old_m].1.as_deref();
+                    .and_then(Option::as_deref);
+                let new_name = fresh_entry.1.as_deref();
                 if old_name.is_none() || new_name.is_none() || old_name == new_name {
-                    used[old_m] = true;
+                    *u = true;
                     *slot = Some(old_m);
                 }
             }
@@ -322,7 +353,9 @@ impl CompositorWindow {
                 };
                 let tiled = preset.to_slots_for(on_zero.len(), 1);
                 for (idx, tile) in on_zero.into_iter().zip(tiled) {
-                    slots[idx].rect = tile.rect;
+                    if let Some(slot) = slots.get_mut(idx) {
+                        slot.rect = tile.rect;
+                    }
                 }
             }
         }
@@ -369,10 +402,12 @@ impl CompositorWindow {
                 _ => true,
             };
             if m == 0 {
-                if let Some(w) = self.outputs[0].as_mut() {
+                if let Some(&mon0) = self.monitors.first()
+                    && let Some(w) = self.outputs.first_mut().and_then(Option::as_mut)
+                {
                     w.reconcile_primary_bounds(
                         old_monitors.first().copied(),
-                        self.monitors[0],
+                        mon0,
                         geom_shifted,
                         self.monitor_refresh_hz.first().copied().unwrap_or(60),
                     );
@@ -382,7 +417,7 @@ impl CompositorWindow {
                     self.set_stage_transform(0, None);
                     self.set_shell_cursor_on(0, None);
                     self.platform
-                        .clear_monitor_toast(0, self.outputs[0].as_ref());
+                        .clear_monitor_toast(0, self.outputs.first().and_then(Option::as_ref));
                     if !self.recreated_outputs.contains(&0) {
                         self.recreated_outputs.push(0);
                     }
@@ -390,7 +425,7 @@ impl CompositorWindow {
                 continue;
             }
             if m >= new_len || geom_shifted || !same_identity {
-                if let Some(old_w) = self.outputs[m].as_mut() {
+                if let Some(old_w) = self.outputs.get_mut(m).and_then(Option::as_mut) {
                     for (i, owner) in self.pane_owner.iter_mut().enumerate() {
                         if *owner == Some(m) {
                             old_w.release_pane_on_teardown(i);
@@ -398,15 +433,19 @@ impl CompositorWindow {
                         }
                     }
                 }
-                self.outputs[m] = None;
+                if let Some(slot) = self.outputs.get_mut(m) {
+                    *slot = None;
+                }
                 self.platform.reset_monitor_toast(m);
                 if !self.recreated_outputs.contains(&m) {
                     self.recreated_outputs.push(m);
                 }
-            } else if let Some(w) = self.outputs[m].as_ref() {
+            } else if let Some(w) = self.outputs.get(m).and_then(Option::as_ref)
+                && let Some(&mon_bounds) = self.monitors.get(m)
+            {
                 w.reconcile_kept_secondary_bounds(
                     old_monitors.get(m).copied(),
-                    self.monitors[m],
+                    mon_bounds,
                     self.monitor_refresh_hz.get(m).copied().unwrap_or(60),
                 );
             }
@@ -592,8 +631,10 @@ impl CompositorWindow {
                 };
                 let tiled = preset.to_slots_for(on_zero.len(), 1);
                 for (idx, tile) in on_zero.into_iter().zip(tiled) {
-                    slots[idx].rect = tile.rect;
-                    slots[idx].z = tile.z;
+                    if let Some(slot) = slots.get_mut(idx) {
+                        slot.rect = tile.rect;
+                        slot.z = tile.z;
+                    }
                 }
             }
         }

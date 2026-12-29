@@ -3,7 +3,7 @@
 Host-side controller polling, HID/WGI/evdev/Steam Deck hidraw drivers, Windows low-level KBM hooks, and multi-instance Raw Input / SHM routing.
 
 ## Key Modules
-- `crates/app/input/src/lib.rs`: enforces `#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]`.
+- `crates/app/input/src/lib.rs`: enforces `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]` (inherits `missing_docs`, `clippy::undocumented_unsafe_blocks`, and `clippy::missing_safety_doc` from `[workspace.lints]`).
 - `crates/app/input/src/input_hub/`: per-copy routing (`mod.rs`, `direct.rs`, `raw.rs`, `raw_enum.rs`, `routing.rs`, `session.rs`, `shm.rs`, `linux_raw.rs`).
 - `crates/app/input/src/pad/`: controller polling and seat assignment (`mod.rs`, `hid.rs`, `hid_parse.rs`, `hid_win.rs`, `polling.rs`, `seats.rs`, `types.rs`, `worker.rs`).
 - `crates/app/input/src/`: `input.rs` (Windows), `wake.rs` (Windows), `wgi_pads.rs`, `linux_pads.rs` (+ `_device`/`_open`), `steamdeck_hid.rs`, `stage.rs`.

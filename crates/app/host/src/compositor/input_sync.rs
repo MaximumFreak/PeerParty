@@ -67,12 +67,15 @@ impl CompositorWindow {
             changed = true;
         }
         for m in 0..self.outputs.len() {
-            if let Some(b) = self.outputs[m]
-                .as_mut()
+            if let Some(b) = self
+                .outputs
+                .get_mut(m)
+                .and_then(Option::as_mut)
                 .and_then(CompositorOutput::take_resized_bounds)
-                && b != self.monitors[m]
+                && let Some(mon) = self.monitors.get_mut(m)
+                && b != *mon
             {
-                self.monitors[m] = b;
+                *mon = b;
                 changed = true;
             }
         }
@@ -113,8 +116,7 @@ impl CompositorWindow {
             return None;
         }
         let hit = self.pane_at_on(monitor, cx, cy)?;
-        (hit < instances.len()
-            && !instances[hit].is_gone()
+        (instances.get(hit).is_some_and(|inst| !inst.is_gone())
             && hit != cur_focus
             && can_click_focus.get(hit).copied().unwrap_or(true))
         .then_some(hit)
@@ -409,8 +411,9 @@ impl CompositorWindow {
         let shown = self.display_panes();
         let any_visible = shown.iter().any(|p| p.width > 0 && p.height > 0);
         for (i, &mon) in target_mons.iter().enumerate() {
-            if self.pane_owner[i] != Some(mon) {
-                if let Some(prev) = self.pane_owner[i]
+            let owner = self.pane_owner.get(i).copied().flatten();
+            if owner != Some(mon) {
+                if let Some(prev) = owner
                     && let Some(old_w) = self.outputs.get_mut(prev).and_then(Option::as_mut)
                 {
                     old_w.release_pane(i);
@@ -418,12 +421,14 @@ impl CompositorWindow {
                 if let Some(new_w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
                     new_w.attach_migrated_pane(
                         i,
-                        !instances[i].is_gone(),
+                        instances.get(i).is_some_and(|inst| !inst.is_gone()),
                         self.cached_panes.get(i),
                     );
-                    self.pane_owner[i] = Some(mon);
-                } else {
-                    self.pane_owner[i] = None;
+                    if let Some(slot) = self.pane_owner.get_mut(i) {
+                        *slot = Some(mon);
+                    }
+                } else if let Some(slot) = self.pane_owner.get_mut(i) {
+                    *slot = None;
                 }
             }
         }
@@ -438,8 +443,10 @@ impl CompositorWindow {
         for m in 0..self.outputs.len() {
             let previewing_other = self.is_previewing_other_monitor(m);
             let display_mon = self.stage_target_monitor(m);
-            let bounds = self.monitors[m];
-            let Some(w) = self.outputs[m].as_mut() else {
+            let Some(&bounds) = self.monitors.get(m) else {
+                continue;
+            };
+            let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut) else {
                 continue;
             };
             w.set_session_any_visible(any_visible);
@@ -699,8 +706,8 @@ impl CompositorWindow {
         use peerparty_protocol::ipc::{HostMsg, WinInput};
 
         for (bit, target, gx, gy) in self.platform.unix_pressed_buttons.drain(..) {
-            if target < instances.len() && !instances[target].is_gone() {
-                instances[target].send(&HostMsg::WinInput(WinInput::MouseButton {
+            if let Some(inst) = instances.get(target).filter(|i| !i.is_gone()) {
+                inst.send(&HostMsg::WinInput(WinInput::MouseButton {
                     x: gx,
                     y: gy,
                     bit,
@@ -715,8 +722,8 @@ impl CompositorWindow {
         use peerparty_protocol::ipc::{HostMsg, WinInput};
 
         for (vk, target) in self.platform.unix_pressed_keys.drain(..) {
-            if target < instances.len() && !instances[target].is_gone() {
-                instances[target].send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
+            if let Some(inst) = instances.get(target).filter(|i| !i.is_gone()) {
+                inst.send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
             }
         }
     }
@@ -739,8 +746,7 @@ impl CompositorWindow {
         }
         if down {
             if ctx.forward_kb
-                && cur_focus < ctx.instances.len()
-                && !ctx.instances[cur_focus].is_gone()
+                && let Some(cur_inst) = ctx.instances.get(cur_focus).filter(|i| !i.is_gone())
             {
                 if let Some(pos) = self
                     .platform
@@ -750,17 +756,16 @@ impl CompositorWindow {
                 {
                     let (_, old_target) = self.platform.unix_pressed_keys.swap_remove(pos);
                     if old_target != cur_focus
-                        && old_target < ctx.instances.len()
-                        && !ctx.instances[old_target].is_gone()
+                        && let Some(old_inst) =
+                            ctx.instances.get(old_target).filter(|i| !i.is_gone())
                     {
-                        ctx.instances[old_target]
-                            .send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
+                        old_inst.send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
                     }
                 }
                 if self.platform.unix_pressed_keys.len() < 64 {
                     self.platform.unix_pressed_keys.push((vk, cur_focus));
                 }
-                ctx.instances[cur_focus].send(&HostMsg::WinInput(WinInput::Key { vk, down: true }));
+                cur_inst.send(&HostMsg::WinInput(WinInput::Key { vk, down: true }));
             }
         } else if let Some(pos) = self
             .platform
@@ -769,8 +774,8 @@ impl CompositorWindow {
             .position(|(k, _)| *k == vk)
         {
             let (_, target) = self.platform.unix_pressed_keys.swap_remove(pos);
-            if target < ctx.instances.len() && !ctx.instances[target].is_gone() {
-                ctx.instances[target].send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
+            if let Some(inst) = ctx.instances.get(target).filter(|i| !i.is_gone()) {
+                inst.send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
             }
         }
     }
@@ -820,8 +825,7 @@ impl CompositorWindow {
         }
         if down {
             if ctx.forward_mouse
-                && *cur_focus < ctx.instances.len()
-                && !ctx.instances[*cur_focus].is_gone()
+                && let Some(cur_inst) = ctx.instances.get(*cur_focus).filter(|i| !i.is_gone())
                 && let Some((gx, gy)) = self.map_unix_pane_client(*cur_focus, monitor, cx, cy, true)
             {
                 let prev_buttons = just_switched.then(|| self.unix_buttons_for(*cur_focus));
@@ -834,14 +838,14 @@ impl CompositorWindow {
                         .push((bit, *cur_focus, gx, gy));
                 }
                 if let Some(prev_buttons) = prev_buttons {
-                    ctx.instances[*cur_focus].send(&HostMsg::WinInput(WinInput::MouseMove {
+                    cur_inst.send(&HostMsg::WinInput(WinInput::MouseMove {
                         x: gx,
                         y: gy,
                         buttons: prev_buttons,
                     }));
                 }
                 let buttons = self.unix_buttons_for(*cur_focus);
-                ctx.instances[*cur_focus].send(&HostMsg::WinInput(WinInput::MouseButton {
+                cur_inst.send(&HostMsg::WinInput(WinInput::MouseButton {
                     x: gx,
                     y: gy,
                     bit,
@@ -856,12 +860,12 @@ impl CompositorWindow {
             .position(|(b, _, _, _)| *b == bit)
         {
             let (_, target, last_gx, last_gy) = self.platform.unix_pressed_buttons.swap_remove(pos);
-            if target < ctx.instances.len() && !ctx.instances[target].is_gone() {
+            if let Some(inst) = ctx.instances.get(target).filter(|i| !i.is_gone()) {
                 let (gx, gy) = self
                     .map_unix_pane_client(target, monitor, cx, cy, false)
                     .unwrap_or((last_gx, last_gy));
                 let buttons = self.unix_buttons_for(target);
-                ctx.instances[target].send(&HostMsg::WinInput(WinInput::MouseButton {
+                inst.send(&HostMsg::WinInput(WinInput::MouseButton {
                     x: gx,
                     y: gy,
                     bit,
@@ -896,12 +900,11 @@ impl CompositorWindow {
         if ctx.forward_mouse
             && monitor == target_mon
             && switched.is_none()
-            && cur_focus < ctx.instances.len()
-            && !ctx.instances[cur_focus].is_gone()
+            && let Some(cur_inst) = ctx.instances.get(cur_focus).filter(|i| !i.is_gone())
             && let Some((gx, gy)) = self.map_unix_pane_client(cur_focus, monitor, cx, cy, false)
         {
             let buttons = self.unix_buttons_for(cur_focus);
-            ctx.instances[cur_focus].send(&HostMsg::WinInput(WinInput::MouseMove {
+            cur_inst.send(&HostMsg::WinInput(WinInput::MouseMove {
                 x: gx,
                 y: gy,
                 buttons,
@@ -928,12 +931,11 @@ impl CompositorWindow {
         if ctx.forward_mouse
             && monitor == target_mon
             && switched.is_none()
-            && cur_focus < ctx.instances.len()
-            && !ctx.instances[cur_focus].is_gone()
+            && let Some(cur_inst) = ctx.instances.get(cur_focus).filter(|i| !i.is_gone())
             && let Some((gx, gy)) = self.map_unix_pane_client(cur_focus, monitor, cx, cy, true)
         {
             let buttons = self.unix_buttons_for(cur_focus);
-            ctx.instances[cur_focus].send(&HostMsg::WinInput(WinInput::MouseWheel {
+            cur_inst.send(&HostMsg::WinInput(WinInput::MouseWheel {
                 x: gx,
                 y: gy,
                 delta,

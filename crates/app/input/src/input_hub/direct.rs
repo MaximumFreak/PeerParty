@@ -274,11 +274,11 @@ fn sync_sided_modifier(state: &mut [u8; 256], vk: u8) {
     if let 0xA0..=0xA5 = vk {
         let left = (vk & !1) as usize;
         let generic = (0x10 + (vk - 0xA0) / 2) as usize;
-        state[generic] = if state[left] != 0 || state[left + 1] != 0 {
-            0x80
-        } else {
-            0
-        };
+        let active = state.get(left).copied().unwrap_or(0) != 0
+            || state.get(left + 1).copied().unwrap_or(0) != 0;
+        if let Some(slot) = state.get_mut(generic) {
+            *slot = if active { 0x80 } else { 0 };
+        }
     }
 }
 
@@ -467,18 +467,29 @@ impl DirectEngine {
             // Still apply key-up transitions to `kb_states` so modifiers/keys released
             // while paused or while an overlay is open never stick when resuming.
             if !down && let Some(state) = self.kb_states.get_mut(&device) {
-                state[vk as usize] = 0;
+                if let Some(slot) = state.get_mut(vk as usize) {
+                    *slot = 0;
+                }
                 sync_sided_modifier(state, vk);
             }
             return KbStep::Ignored;
         }
         let state = self.kb_states.entry(device).or_insert([0u8; 256]);
-        state[vk as usize] = if down { 0x80 } else { 0 };
+        if let Some(slot) = state.get_mut(vk as usize) {
+            *slot = if down { 0x80 } else { 0 };
+        }
         sync_sided_modifier(state, vk);
         // Per-keyboard overlay hotkey (Shift+Tab or watched Shift+<vk>) opens THAT
         // keyboard's instance overlay without interrupting others or forwarding the key.
-        if down && hotkey_match(vk) && state[0x10] != 0 && state[0x11] == 0 && state[0x12] == 0 {
-            state[vk as usize] = 0;
+        if down
+            && hotkey_match(vk)
+            && state.get(0x10).copied().unwrap_or(0) != 0
+            && state.get(0x11).copied().unwrap_or(0) == 0
+            && state.get(0x12).copied().unwrap_or(0) == 0
+        {
+            if let Some(slot) = state.get_mut(vk as usize) {
+                *slot = 0;
+            }
             DIRECT.record_overlay_request(target.instance_idx);
             on_hotkey_release(state, target);
             return KbStep::HotkeyTriggered;
@@ -487,11 +498,14 @@ impl DirectEngine {
             fk.set_key(vk, down);
             if let 0xA0..=0xA5 = vk {
                 let generic = 0x10 + (vk - 0xA0) / 2;
-                fk.set_key(generic, state[generic as usize] != 0);
+                fk.set_key(
+                    generic,
+                    state.get(generic as usize).copied().unwrap_or(0) != 0,
+                );
             }
         }
         #[cfg(windows)]
-        let is_alt = state[0x12] != 0;
+        let is_alt = state.get(0x12).copied().unwrap_or(0) != 0;
         KbStep::Applied {
             #[cfg(windows)]
             target: target.clone(),

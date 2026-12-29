@@ -43,7 +43,7 @@ pub(crate) fn device_path_of(hdev: isize) -> Option<String> {
         return None;
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(got as usize);
-    let s = String::from_utf16_lossy(&buf[..end]);
+    let s = String::from_utf16_lossy(buf.get(..end).unwrap_or(&[]));
     (!s.trim().is_empty()).then_some(s)
 }
 
@@ -156,7 +156,7 @@ pub(crate) fn friendly_kbm_name(path: &str, kind: KbmKind, ordinal: usize) -> (S
                     .iter()
                     .position(|&c| c == 0)
                     .unwrap_or(mfg_buf.len());
-                String::from_utf16_lossy(&mfg_buf[..n])
+                String::from_utf16_lossy(mfg_buf.get(..n).unwrap_or(&[]))
             } else {
                 String::new()
             };
@@ -165,7 +165,7 @@ pub(crate) fn friendly_kbm_name(path: &str, kind: KbmKind, ordinal: usize) -> (S
                     .iter()
                     .position(|&c| c == 0)
                     .unwrap_or(prod_buf.len());
-                String::from_utf16_lossy(&prod_buf[..n])
+                String::from_utf16_lossy(prod_buf.get(..n).unwrap_or(&[]))
             } else {
                 String::new()
             };
