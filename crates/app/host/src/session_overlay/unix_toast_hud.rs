@@ -43,7 +43,9 @@ fn composite_canvas_into_monitor_rgba(
         let src_row = sy * canvas.w + sx_start;
         let dst_row = (dy * mon_w + dx_start) * 4;
         for k in 0..copy_w {
-            let px = canvas.px[src_row + k];
+            let Some(&px) = canvas.px.get(src_row + k) else {
+                continue;
+            };
             let sa = ((px >> 24) & 0xff) as u8;
             if blend && sa == 0 {
                 continue;
@@ -52,24 +54,30 @@ fn composite_canvas_into_monitor_rgba(
             let sg = ((px >> 8) & 0xff) as u8;
             let sr = ((px >> 16) & 0xff) as u8;
             let o = dst_row + k * 4;
-            if !blend || sa == 255 || dst[o + 3] == 0 {
-                dst[o] = sr;
-                dst[o + 1] = sg;
-                dst[o + 2] = sb;
-                dst[o + 3] = sa;
+            let Some(dst_px) = dst.get_mut(o..o + 4) else {
+                continue;
+            };
+            let [dr, dg, db, da] = dst_px else {
+                continue;
+            };
+            if !blend || sa == 255 || *da == 0 {
+                *dr = sr;
+                *dg = sg;
+                *db = sb;
+                *da = sa;
             } else {
                 let inv = 255u16 - u16::from(sa);
-                dst[o] = u16::from(sr)
-                    .saturating_add((u16::from(dst[o]) * inv + 127) / 255)
+                *dr = u16::from(sr)
+                    .saturating_add((u16::from(*dr) * inv + 127) / 255)
                     .min(255) as u8;
-                dst[o + 1] = u16::from(sg)
-                    .saturating_add((u16::from(dst[o + 1]) * inv + 127) / 255)
+                *dg = u16::from(sg)
+                    .saturating_add((u16::from(*dg) * inv + 127) / 255)
                     .min(255) as u8;
-                dst[o + 2] = u16::from(sb)
-                    .saturating_add((u16::from(dst[o + 2]) * inv + 127) / 255)
+                *db = u16::from(sb)
+                    .saturating_add((u16::from(*db) * inv + 127) / 255)
                     .min(255) as u8;
-                dst[o + 3] = u16::from(sa)
-                    .saturating_add((u16::from(dst[o + 3]) * inv + 127) / 255)
+                *da = u16::from(sa)
+                    .saturating_add((u16::from(*da) * inv + 127) / 255)
                     .min(255) as u8;
             }
         }

@@ -79,13 +79,16 @@ pub fn assign_device_to_instance(
                     }
                 }
             }
+            let Some(dest_profile) = profiles.get_mut(target) else {
+                return;
+            };
             let dest = if is_kb {
-                &mut profiles[target].keyboard
+                &mut dest_profile.keyboard
             } else {
-                &mut profiles[target].mouse
+                &mut dest_profile.mouse
             };
             *dest = KbmDeviceBinding::Pinned(*key);
-            profiles[target].mode = InstanceInputMode::Custom;
+            dest_profile.mode = InstanceInputMode::Custom;
         }
         StageDevice::Pad { pin, .. } => {
             for (i, p) in profiles.iter_mut().enumerate() {
@@ -108,7 +111,9 @@ pub fn assign_device_to_instance(
                     }
                 }
             }
-            let dest = &mut profiles[target];
+            let Some(dest) = profiles.get_mut(target) else {
+                return;
+            };
             dest.mode = InstanceInputMode::Custom;
             if dest
                 .pads

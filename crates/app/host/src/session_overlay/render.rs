@@ -71,7 +71,10 @@ impl OverlayController {
             inst,
             compositor,
         } = args;
-        let canvas = &self.panes[i].render.render.canvas;
+        let Some(pane_entry) = self.panes.get_mut(i) else {
+            return;
+        };
+        let canvas = &pane_entry.render.render.canvas;
         let pane = (
             usize::try_from(r.right - r.left).unwrap_or(0),
             usize::try_from(r.bottom - r.top).unwrap_or(0),
@@ -84,11 +87,14 @@ impl OverlayController {
                 ),
             });
         }
-        self.panes[i].render.fit(w, h, scale);
+        pane_entry.render.fit(w, h, scale);
         self.expire_notice(i, Instant::now());
-        if self.panes[i].overlay.seats != seats {
-            self.panes[i].overlay.seats = seats;
-            self.panes[i].render.dirty = true;
+        let Some(pane_entry) = self.panes.get_mut(i) else {
+            return;
+        };
+        if pane_entry.overlay.seats != seats {
+            pane_entry.overlay.seats = seats;
+            pane_entry.render.dirty = true;
         }
         let (can_open_full_menu, monitor_label) = match compositor.filter(|c| c.hwnd() != 0) {
             Some(c) => {
@@ -102,7 +108,7 @@ impl OverlayController {
             }
             None => (false, None),
         };
-        let ov = &mut self.panes[i].overlay;
+        let ov = &mut pane_entry.overlay;
         if ov.audio_muted != audio_muted
             || ov.audio_output != audio_output
             || ov.fps != fps
@@ -116,7 +122,7 @@ impl OverlayController {
             ov.frame_ms = frame_ms;
             ov.can_open_full_menu = can_open_full_menu;
             ov.monitor_label = monitor_label;
-            self.panes[i].render.dirty = true;
+            pane_entry.render.dirty = true;
         }
     }
 
@@ -156,7 +162,9 @@ impl OverlayController {
             shell,
         } = args;
         let gpu_frame = {
-            let p = &mut self.panes[i];
+            let Some(p) = self.panes.get_mut(i) else {
+                return;
+            };
             if frame.nav.any() || !frame.events.is_empty() || frame.moved {
                 p.render.dirty = true;
             }
@@ -222,15 +230,15 @@ impl OverlayController {
                 .copied()
                 .flatten()
                 != Some(owner);
+            let Some(pane) = self.panes.get_mut(i) else {
+                return;
+            };
             let mut out_delta = if need_snapshot {
-                self.panes[i].render.gpu_tex_cache.snapshot_delta()
+                pane.render.gpu_tex_cache.snapshot_delta()
             } else {
                 eframe::egui::TexturesDelta::default()
             };
-            self.panes[i]
-                .render
-                .gpu_tex_cache
-                .apply_delta(delta.clone());
+            pane.render.gpu_tex_cache.apply_delta(delta.clone());
             out_delta.append(delta);
             if let Some(c) = compositor {
                 c.set_overlay_ui(target.mon, Some(layer), out_delta);
@@ -252,7 +260,9 @@ impl OverlayController {
         prefs: &mut Prefs,
         cmds: &mut Vec<Cmd>,
     ) -> SoftwarePassOutcome {
-        let p = &mut self.panes[i];
+        let Some(p) = self.panes.get_mut(i) else {
+            return SoftwarePassOutcome::Skipped;
+        };
         if frame.nav.any() || !frame.events.is_empty() {
             p.render.dirty = true;
         }
@@ -321,21 +331,36 @@ impl OverlayController {
 
 /// Copy `i`'s open overlay: its input, and a frame when something changed.
 pub(in super::super) fn frame_open(host: &mut SessionHost, i: usize) {
-    host.overlay.panes[i].render.fonts();
+    let Some(pane) = host.overlay.panes.get_mut(i) else {
+        return;
+    };
+    pane.render.fonts();
     let Some(r) = host.pane_rect(i) else { return };
     let pending = i == *host.focus && !host.shell_active() && input::pending();
-    if pending && host.overlay.panes[i].render.last_frame.elapsed() < FRAME_GAP {
+    if pending
+        && host
+            .overlay
+            .panes
+            .get(i)
+            .is_some_and(|p| p.render.last_frame.elapsed() < FRAME_GAP)
+    {
         // Soon: the loop wakes again when the gap is over.
         return;
     }
     let size = host.canvas_size(i, &r);
     let scale = scale_for(size.1 as f32, host.prefs.overlay_scale);
     let seats = host.seats(i);
-    let audio_muted = host.audio.is_slot_muted(i, host.instances[i].pid);
+    let Some(inst_pid) = host.instances.get(i).map(|inst| inst.pid) else {
+        return;
+    };
+    let audio_muted = host.audio.is_slot_muted(i, inst_pid);
     let audio_output = platform::pane_audio_output_label(&host.audio, host.compositor.as_ref(), i);
     let perf_readout = host
         .perf
         .sample_open_pane(i, &host.instances, host.compositor.as_ref());
+    let Some(inst) = host.instances.get(i) else {
+        return;
+    };
     host.overlay.sync_open_pane_state(SyncOpenPaneArgs {
         i,
         r,
@@ -345,7 +370,7 @@ pub(in super::super) fn frame_open(host: &mut SessionHost, i: usize) {
         audio_muted,
         audio_output,
         perf_readout,
-        inst: &host.instances[i],
+        inst,
         compositor: host.compositor.as_ref(),
     });
     let (nav, events, moved) = host.gather(i, r);
@@ -381,21 +406,18 @@ pub(in super::super) fn frame_open(host: &mut SessionHost, i: usize) {
                 if let Some(mon) = platform::present_composited_panes(host, i) {
                     host.shell
                         .set_monitor_overlay_owner(mon, Some(OverlayOwner::Pane(i)));
-                    host.instances[i].unseen.reset();
-                    if let Some(f) = host.instances[i].frame.as_mut() {
-                        f.hide();
+                    if let Some(inst) = host.instances.get_mut(i) {
+                        inst.unseen.reset();
+                        if let Some(f) = inst.frame.as_mut() {
+                            f.hide();
+                        }
                     }
-                } else {
-                    let ingame = session_overlay::use_ingame_for(&host.instances[i], &host.prefs);
-                    let p = &mut host.overlay.panes[i];
-                    p.render.present(
-                        &mut host.instances[i],
-                        &p.overlay,
-                        ingame,
-                        r.left,
-                        r.top,
-                        &rects,
-                    );
+                } else if let (Some(inst), Some(p)) =
+                    (host.instances.get_mut(i), host.overlay.panes.get_mut(i))
+                {
+                    let ingame = session_overlay::use_ingame_for(inst, &host.prefs);
+                    p.render
+                        .present(inst, &p.overlay, ingame, r.left, r.top, &rects);
                 }
             }
         }
@@ -422,19 +444,24 @@ fn apply_open_pane_commands(host: &mut SessionHost, i: usize, cmds: Vec<Cmd>) {
                     inst.send(&m);
                 }
             }
-            Cmd::Hook(m) => host.instances[i].send(&m),
+            Cmd::Hook(m) => {
+                if let Some(inst) = host.instances.get(i) {
+                    inst.send(&m);
+                }
+            }
             Cmd::Close => host.hide(i),
             Cmd::Prefs => {}
             Cmd::FixFirewall(_) if host.firewall.watcher.fixing() => {}
             Cmd::FixFirewall(public) => {
                 if desktop::exclusive_fullscreen() {
                     // Windows' permission prompt would hide behind the game.
-                    let p = &mut host.overlay.panes[i];
-                    p.overlay.notice = Some((
-                        peerparty_rt::t!("toast.fullscreen_fix").into(),
-                        Instant::now() + Duration::from_secs(10),
-                    ));
-                    p.render.dirty = true;
+                    if let Some(p) = host.overlay.panes.get_mut(i) {
+                        p.overlay.notice = Some((
+                            peerparty_rt::t!("toast.fullscreen_fix").into(),
+                            Instant::now() + Duration::from_secs(10),
+                        ));
+                        p.render.dirty = true;
+                    }
                 } else {
                     host.hide(i);
                     host.firewall.watcher.fix(public);
@@ -449,13 +476,13 @@ fn apply_open_pane_commands(host: &mut SessionHost, i: usize, cmds: Vec<Cmd>) {
                     &mut host.input.pads,
                 ) {
                     for j in pair {
-                        if j < host.overlay.panes.len() {
-                            let pad = host.pane_pad(j);
-                            if host.overlay.panes[j].visible {
-                                host.overlay.panes[j].nav.pad_prev = pad;
-                                host.overlay.panes[j].nav.repeat.reset();
+                        let pad = host.pane_pad(j);
+                        if let Some(pane) = host.overlay.panes.get_mut(j) {
+                            if pane.visible {
+                                pane.nav.pad_prev = pad;
+                                pane.nav.repeat.reset();
                             } else if pad & PAD_BUTTONS != 0 {
-                                host.overlay.panes[j].nav.pads_held = Some(Instant::now());
+                                pane.nav.pads_held = Some(Instant::now());
                             }
                         }
                     }
@@ -483,8 +510,10 @@ fn apply_open_pane_commands(host: &mut SessionHost, i: usize, cmds: Vec<Cmd>) {
             Cmd::ToggleGameAudioMute => {
                 if let Some(inst) = host.instances.get(i) {
                     let muted = host.audio.get_mut().toggle_slot(i, inst.pid);
-                    host.overlay.panes[i].overlay.audio_muted = muted;
-                    host.overlay.panes[i].render.dirty = true;
+                    if let Some(pane) = host.overlay.panes.get_mut(i) {
+                        pane.overlay.audio_muted = muted;
+                        pane.render.dirty = true;
+                    }
                     let msg = if muted {
                         format!("session: muted player {}'s game audio", i + 1)
                     } else {
@@ -517,10 +546,11 @@ fn open_shell_from_compact_overlay(
     if host.shell_active() && host.shell.monitor.is_some_and(|m| m != target_mon) {
         let other = host.shell.monitor.unwrap_or(0);
         let msg = format!("Full Menu is open on Monitor {}", other + 1);
-        host.overlay.panes[i].overlay.notice =
-            Some((msg.clone(), Instant::now() + Duration::from_secs(4)));
-        host.overlay.panes[i].overlay.toast(msg, String::new());
-        host.overlay.panes[i].render.dirty = true;
+        if let Some(pane) = host.overlay.panes.get_mut(i) {
+            pane.overlay.notice = Some((msg.clone(), Instant::now() + Duration::from_secs(4)));
+            pane.overlay.toast(msg, String::new());
+            pane.render.dirty = true;
+        }
     } else {
         host.hide(i);
         host.open_shell_on(target_mon, Some(i), tab, "compact-overlay", false, false);

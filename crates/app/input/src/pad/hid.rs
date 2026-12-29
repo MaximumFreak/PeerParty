@@ -333,7 +333,9 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
             if ok == 0 || got == 0 {
                 break;
             }
-            let report = &buf[..got as usize];
+            let Some(report) = buf.get(..got as usize) else {
+                continue;
+            };
             let parsed = parse_known(vid, pid, report).or_else(|| {
                 let mut s = parse_generic(pre, ranges, report)?;
                 let mode = *triggers_mode.get_or_insert_with(|| {

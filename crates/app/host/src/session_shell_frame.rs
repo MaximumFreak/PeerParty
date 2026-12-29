@@ -613,8 +613,11 @@ pub(super) fn frame_shell_inner(
     mode: ShellPresentMode,
 ) {
     let shell_mon = host.shell.monitor.unwrap_or(0);
-    let Some((shell_mon, mon_bounds, mon_count, active_mon_bounds)) =
-        host.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
+    let Some((shell_mon, mon_bounds, mon_count, active_mon_bounds)) = host
+        .compositor
+        .as_ref()
+        .filter(|c| c.hwnd() != 0)
+        .and_then(|c| {
             let mons = c.monitors();
             let clamped = shell_mon.min(mons.len().saturating_sub(1));
             let active = host
@@ -623,12 +626,13 @@ pub(super) fn frame_shell_inner(
                 .studio
                 .active_monitor
                 .min(mons.len().saturating_sub(1));
-            (
+            let clamped_bounds = mons.get(clamped).copied()?;
+            Some((
                 clamped,
-                mons[clamped],
+                clamped_bounds,
                 mons.len().max(1),
-                mons.get(active).copied().unwrap_or(mons[clamped]),
-            )
+                mons.get(active).copied().unwrap_or(clamped_bounds),
+            ))
         })
     else {
         session_shell::finish_shell_close(host, "compositor unavailable");

@@ -3,7 +3,7 @@
 Split-screen session host, per-monitor compositor coordination, IPC pipe handling, and unified overlay bridge.
 
 ## Key Modules
-- `crates/app/host/src/lib.rs`: `SessionHost` state, lifecycle, and module wiring (`session_host.rs`, `session_host_ui.rs`, `session_util.rs`).
+- `crates/app/host/src/lib.rs`: `SessionHost` state, lifecycle, and module wiring (`session_host.rs`, `session_host_ui.rs`, `session_util.rs`); enforces `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]`.
 - `crates/app/host/src/compositor/`: per-monitor rendering threads, layer stacking, DWM fallback, monitor reconciliation (`monitors.rs`), and `input_sync.rs`.
 - `crates/app/host/src/session_loop/`: focus tracking, pacing, stagger launches, and session ticks (`tick_helpers.rs`).
 - `crates/app/host/src/session_overlay/`: overlay lifecycle, input routing, toasts, render hooks, and hot-reloaded preferences.

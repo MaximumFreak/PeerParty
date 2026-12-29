@@ -251,8 +251,11 @@ impl OverlayController {
     /// Where copy `i`'s overlay opens by itself (`Overlay::landing`), with its session's
     /// players known first.
     pub(super) fn landing(&mut self, i: usize, seats: Option<ui::Seats>) -> Page {
-        self.panes[i].overlay.seats = seats;
-        self.panes[i].overlay.landing()
+        let Some(pane) = self.panes.get_mut(i) else {
+            return Page::Players;
+        };
+        pane.overlay.seats = seats;
+        pane.overlay.landing()
     }
 
     /// Earliest active chord-hold or pad-release timer across all panes.
@@ -283,11 +286,14 @@ impl OverlayController {
     /// its controllers back. While it's open, the ones down when it opened: once they're
     /// up, the game's HID controllers are held at a report with them up.
     pub(super) fn release_pads(&mut self, i: usize, pad: u32, inst: &InstanceConn) {
-        let Some(since) = self.panes[i].nav.pads_held else {
+        let Some(pane) = self.panes.get_mut(i) else {
+            return;
+        };
+        let Some(since) = pane.nav.pads_held else {
             return;
         };
         if pads_let_go(pad, since, Instant::now()) {
-            self.panes[i].nav.pads_held = None;
+            pane.nav.pads_held = None;
             inst.send(&HostMsg::PadsHeld { on: false });
         }
     }
@@ -306,7 +312,9 @@ impl OverlayController {
         let foreign: &[String] = if has_compositor {
             &[]
         } else {
-            &self.panes[focus].overlay.state.foreign
+            self.panes
+                .get(focus)
+                .map_or(&[], |p| p.overlay.state.foreign.as_slice())
         };
         let pad_opens =
             guide_opens(prefs) || effective_chord(prefs, is_couch_session()).count_ones() >= 2;
@@ -334,9 +342,11 @@ impl OverlayController {
         let hk = &prefs.hotkeys;
         let on = [hk.shift_tab, hk.shift_f3, hk.shift_f1, hk.shift_f2];
         let usable = self.hotkeys(prefs, focus, has_compositor);
-        (0..4)
-            .find(|&i| on[i] && !usable[i].0)
-            .map(|i| (HOTKEY_NAMES[i], HOTKEY_OWNERS[i].1))
+        on.iter()
+            .zip(usable.iter())
+            .zip(HOTKEY_NAMES.iter().zip(HOTKEY_OWNERS.iter()))
+            .find(|&((&is_on, &(is_usable, _)), _)| is_on && !is_usable)
+            .map(|(_, (&name, &(_, owner)))| (name, owner))
     }
 
     /// The hotkeys that are on.
@@ -372,14 +382,10 @@ impl OverlayController {
                 buttons = pad::names(chord)
             ));
         }
-        match parts.len() {
-            0 => peerparty_rt::t!("hint.games_own_button").into(),
-            1 => parts.remove(0),
-            n => peerparty_rt::t!(
-                "hint.or",
-                first = parts[..n - 1].join(", "),
-                last = parts[n - 1]
-            ),
+        match parts.split_last() {
+            None => peerparty_rt::t!("hint.games_own_button").into(),
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => peerparty_rt::t!("hint.or", first = rest.join(", "), last = last),
         }
     }
 
@@ -427,13 +433,13 @@ impl OverlayController {
                 }
             }
         }
-        match parts.len() {
-            0 => None,
-            1 => Some(parts.remove(0)),
-            n => Some(peerparty_rt::t!(
+        match parts.split_last() {
+            None => None,
+            Some((last, [])) => Some(last.clone()),
+            Some((last, rest)) => Some(peerparty_rt::t!(
                 "hint.or",
-                first = parts[..n - 1].join(", "),
-                last = parts[n - 1]
+                first = rest.join(", "),
+                last = last
             )),
         }
     }
@@ -478,9 +484,10 @@ impl OverlayController {
         }
         let host_mon = shell_monitor.unwrap_or(0);
         let (title, detail) = (title.into(), detail.into());
-        for i in 0..self.panes.len() {
-            if !instances[i].is_gone() && c.pane_monitor(i) != host_mon {
-                self.panes[i].overlay.toast(title.clone(), detail.clone());
+        for (i, pane) in self.panes.iter_mut().enumerate() {
+            if instances.get(i).is_some_and(|inst| !inst.is_gone()) && c.pane_monitor(i) != host_mon
+            {
+                pane.overlay.toast(title.clone(), detail.clone());
             }
         }
     }
@@ -507,14 +514,14 @@ impl OverlayController {
         let detail = peerparty_rt::t!("toast.overlay_menu_detail", keys = hint);
         if let Some(c) = compositor {
             let mut seen_mons: Vec<usize> = Vec::new();
-            for i in 0..self.panes.len() {
+            for (i, pane) in self.panes.iter_mut().enumerate() {
                 if instances.get(i).is_some_and(|inst| inst.is_gone()) {
                     continue;
                 }
                 let m = c.pane_monitor(i);
                 if !seen_mons.contains(&m) {
                     seen_mons.push(m);
-                    self.panes[i].overlay.toast(title, detail.clone());
+                    pane.overlay.toast(title, detail.clone());
                 }
             }
         } else if let Some(pane) = self.panes.first_mut() {

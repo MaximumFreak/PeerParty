@@ -32,8 +32,10 @@ impl OverlayController {
         // split-screen shell UI is in front it would sit over it, so it waits (one
         // drawn inside the game goes wherever the game goes), and the time away
         // doesn't count against it (the last three are kept).
+        let Some(p) = self.panes.get_mut(i) else {
+            return;
+        };
         if !(ingame && inst.frame.is_some()) && (!front || shell_open) {
-            let p = &mut self.panes[i];
             p.render.hide_toast_window();
             let now = Instant::now();
             if let Some(last) = p.toasts_held.replace(now) {
@@ -41,9 +43,9 @@ impl OverlayController {
             }
             return;
         }
-        self.panes[i].toasts_held = None;
+        p.toasts_held = None;
         let Some(r) = rect else {
-            self.panes[i].render.hide_toast_window();
+            p.render.hide_toast_window();
             return;
         };
         let frames = inst
@@ -51,7 +53,6 @@ impl OverlayController {
             .as_ref()
             .filter(|v| ingame && v.width > 100 && v.height > 100)
             .map(|v| (v.width, v.height));
-        let p = &mut self.panes[i];
         p.render.fonts();
         p.render.toasts(overlay_render::ToastDrawArgs {
             inst,
@@ -73,15 +74,21 @@ pub(in super::super) fn frame_toasts(host: &mut SessionHost) {
     let scale = host.prefs.overlay_scale;
     platform::frame_compositor_toasts_pre(host, scale, time);
     for i in 0..host.overlay.panes.len() {
-        if host.overlay.panes[i].visible {
+        let Some(pane) = host.overlay.panes.get_mut(i) else {
+            continue;
+        };
+        if pane.visible {
             platform::clear_pane_toast(host.compositor.as_mut(), i);
             continue;
         }
-        if host.instances[i].is_gone() || !host.overlay.panes[i].overlay.has_toasts() {
-            host.overlay.panes[i].render.hide_toast_window();
+        let Some(inst) = host.instances.get_mut(i) else {
+            continue;
+        };
+        if inst.is_gone() || !pane.overlay.has_toasts() {
+            pane.render.hide_toast_window();
             platform::clear_pane_toast(host.compositor.as_mut(), i);
-            host.overlay.panes[i].toasts_held = None;
-            if let Some(f) = host.instances[i].frame.as_mut() {
+            pane.toasts_held = None;
+            if let Some(f) = inst.frame.as_mut() {
                 f.hide();
             }
             continue;
@@ -89,16 +96,22 @@ pub(in super::super) fn frame_toasts(host: &mut SessionHost) {
         if platform::try_compositor_pane_toast(host, i, scale, time) {
             continue;
         }
-        let ingame = session_overlay::use_ingame_for(&host.instances[i], &host.prefs);
-        let rect = if !(ingame && host.instances[i].frame.is_some()) && (!front || shell_open) {
+        let Some(inst_ref) = host.instances.get(i) else {
+            continue;
+        };
+        let ingame = session_overlay::use_ingame_for(inst_ref, &host.prefs);
+        let rect = if !(ingame && inst_ref.frame.is_some()) && (!front || shell_open) {
             None
         } else {
             host.pane_rect(i)
         };
+        let Some(inst) = host.instances.get_mut(i) else {
+            continue;
+        };
         host.overlay
             .frame_pane_toast_fallback(PaneToastFallbackArgs {
                 i,
-                inst: &mut host.instances[i],
+                inst,
                 rect,
                 ingame,
                 front,

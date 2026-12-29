@@ -169,7 +169,9 @@ impl OverlayInputState {
     }
 
     fn push_local_button(&self, left: bool, down: bool) {
-        self.local_buttons[usize::from(!left)].store(down, Ordering::Relaxed);
+        if let Some(slot) = self.local_buttons.get(usize::from(!left)) {
+            slot.store(down, Ordering::Relaxed);
+        }
         self.push(Input::Button { left, down });
     }
 
@@ -568,14 +570,27 @@ unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let shift_state =
             unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) };
         let shift = shift_state as u16 & 0x8000 != 0;
-        if down && shift && STATE.hotkeys[vk as usize].load(Ordering::Relaxed) {
-            STATE.taken[vk as usize].store(true, Ordering::Relaxed);
+        if down
+            && shift
+            && STATE
+                .hotkeys
+                .get(vk as usize)
+                .is_some_and(|h| h.load(Ordering::Relaxed))
+        {
+            if let Some(t) = STATE.taken.get(vk as usize) {
+                t.store(true, Ordering::Relaxed);
+            }
             STATE.hotkey_hit.store(vk, Ordering::Relaxed);
             STATE.wake();
             return 1;
         }
         // The release of a key taken (here, or while the overlay was open).
-        if !down && STATE.taken[vk as usize].swap(false, Ordering::Relaxed) {
+        if !down
+            && STATE
+                .taken
+                .get(vk as usize)
+                .is_some_and(|t| t.swap(false, Ordering::Relaxed))
+        {
             return 1;
         }
     }
@@ -596,13 +611,14 @@ unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let gamepad_key = (VK_GAMEPAD_FIRST..=VK_GAMEPAD_LAST).contains(&vk);
         if !system && !alt_key && !gamepad_key {
             STATE.push(Input::Key { vk, down });
-            let taken = &STATE.taken[(vk & 0xFF) as usize];
-            if down {
-                taken.store(true, Ordering::Relaxed);
-                return 1;
-            }
-            if taken.swap(false, Ordering::Relaxed) {
-                return 1;
+            if let Some(taken) = STATE.taken.get((vk & 0xFF) as usize) {
+                if down {
+                    taken.store(true, Ordering::Relaxed);
+                    return 1;
+                }
+                if taken.swap(false, Ordering::Relaxed) {
+                    return 1;
+                }
             }
         }
     }
@@ -646,7 +662,11 @@ unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 // outside the monitor still reach the shell cleanly; pass fresh clicks/wheel
                 // outside monitor 0 through to Windows so other-monitor apps work normally.
                 let release_taken = mouse_button(w as u32, m.mouseData).is_some_and(|(b, down)| {
-                    !down && STATE.buttons_taken[b].load(Ordering::Relaxed)
+                    !down
+                        && STATE
+                            .buttons_taken
+                            .get(b)
+                            .is_some_and(|t| t.load(Ordering::Relaxed))
                 });
                 if !release_taken {
                     // SAFETY: Passing through to the next hook with the original arguments is valid.
@@ -654,10 +674,12 @@ unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
             }
         }
-        if let Some((b, down)) = mouse_button(w as u32, m.mouseData) {
+        if let Some((b, down)) = mouse_button(w as u32, m.mouseData)
+            && let Some(btn) = STATE.buttons_taken.get(b)
+        {
             if down {
-                STATE.buttons_taken[b].store(true, Ordering::Relaxed);
-            } else if !STATE.buttons_taken[b].swap(false, Ordering::Relaxed) {
+                btn.store(true, Ordering::Relaxed);
+            } else if !btn.swap(false, Ordering::Relaxed) {
                 // Down before the overlay opened: its release isn't the overlay's.
                 // SAFETY: Passing through to the next hook with the original arguments is valid.
                 return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) };

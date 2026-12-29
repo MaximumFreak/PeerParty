@@ -242,11 +242,14 @@ impl SessionHost {
     }
 
     pub(crate) fn canvas_size(&self, i: usize, r: &Rect) -> (usize, usize) {
+        let Some(inst) = self.instances.get(i) else {
+            return (0, 0);
+        };
         session_loop::focus::canvas_size(
-            &self.instances[i],
+            inst,
             r,
             self.uses_compositor_overlay(i),
-            session_overlay::use_ingame_for(&self.instances[i], &self.prefs),
+            session_overlay::use_ingame_for(inst, &self.prefs),
         )
     }
 
@@ -360,8 +363,9 @@ impl SessionHost {
     }
 
     pub(crate) fn set_kbm_off(&mut self, off: bool) {
-        let focus = *self.focus;
-        self.input.routing.set_kbm_off(off, &self.instances[focus]);
+        if let Some(inst) = self.instances.get(*self.focus) {
+            self.input.routing.set_kbm_off(off, inst);
+        }
     }
 
     pub(crate) fn set_inputs(&mut self, inputs: Vec<SlotInput>) {
@@ -470,7 +474,9 @@ impl SessionHost {
         }
         let prev = *self.focus;
         self.focus.set(i);
-        if let Some(exe) = peerparty_rt::os::process_exe(self.instances[i].pid) {
+        if let Some(inst) = self.instances.get(i)
+            && let Some(exe) = peerparty_rt::os::process_exe(inst.pid)
+        {
             self.firewall.watcher.set_exe(exe);
         }
         if let Some(c) = self.compositor.as_mut() {
@@ -481,13 +487,15 @@ impl SessionHost {
         }
         self.input.routing.pointer_to_focus = true;
         self.update_capture();
-        if self.instances.len() > 1 {
+        if self.instances.len() > 1
+            && let Some(inst) = self.instances.get_mut(i)
+        {
             let text = format!(
                 "session: keyboard and mouse focus moved from player {} to player {}",
                 prev + 1,
                 i + 1
             );
-            self.instances[i].send(&HostMsg::Note { text });
+            inst.send(&HostMsg::Note { text });
         }
     }
 

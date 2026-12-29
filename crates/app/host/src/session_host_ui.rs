@@ -18,6 +18,9 @@ impl SessionHost {
             return;
         }
         let rect = self.pane_rect(i);
+        let Some(inst) = self.instances.get(i) else {
+            return;
+        };
         let canvas = rect.map(|r| self.canvas_size(i, &r));
         let pad = self.pane_pad(i);
         let focus = *self.focus;
@@ -33,7 +36,7 @@ impl SessionHost {
                 canvas_size: canvas,
                 pad,
                 overlay_scale: self.prefs.overlay_scale,
-                inst: &self.instances[i],
+                inst,
                 compositor: self.compositor.as_mut(),
             });
         if opened {
@@ -48,10 +51,13 @@ impl SessionHost {
             .studio
             .active
             .then_some(self.shell.studio.active_monitor);
+        let Some(inst) = self.instances.get_mut(i) else {
+            return;
+        };
         let outcome = self.overlay.hide_pane(
             i,
             pad,
-            &mut self.instances[i],
+            inst,
             self.compositor.as_ref(),
             self.shell.monitor,
             studio_mon,
@@ -126,17 +132,20 @@ impl SessionHost {
                 },
                 _ => landing,
             };
-            let again = self.overlay.panes[req.pane].visible
-                && self.overlay.panes[req.pane].nav.game_asked.as_deref() == Some(asked.as_str());
+            let again =
+                self.overlay.panes.get(req.pane).is_some_and(|p| {
+                    p.visible && p.nav.game_asked.as_deref() == Some(asked.as_str())
+                });
             if self.prefs.overlay && !again {
                 self.show(req.pane, page, invite, "the game");
-                if self.overlay.panes[req.pane].visible {
+                if let Some(pane) = self.overlay.panes.get_mut(req.pane)
+                    && pane.visible
+                {
                     if friend_add {
-                        self.overlay.panes[req.pane].overlay.players_mode =
-                            ui::PlayersMode::FriendAdd;
+                        pane.overlay.players_mode = ui::PlayersMode::FriendAdd;
                     }
-                    self.overlay.panes[req.pane].render.dirty = true;
-                    self.overlay.panes[req.pane].nav.game_asked = Some(asked);
+                    pane.render.dirty = true;
+                    pane.nav.game_asked = Some(asked);
                 }
             }
         }

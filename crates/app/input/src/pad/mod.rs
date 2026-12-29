@@ -582,9 +582,21 @@ impl Pads {
                 return;
             }
             let slot = (0..4u32)
-                .find(|&s| self.connected[s as usize] && self.x_state[s as usize].in_use())
-                .or_else(|| self.x_last_active.filter(|&s| self.connected[s as usize]))
-                .or_else(|| (0..4u32).find(|&s| self.connected[s as usize]));
+                .find(|&s| {
+                    self.connected.get(s as usize).copied().unwrap_or(false)
+                        && self
+                            .x_state
+                            .get(s as usize)
+                            .copied()
+                            .is_some_and(State::in_use)
+                })
+                .or_else(|| {
+                    self.x_last_active
+                        .filter(|&s| self.connected.get(s as usize).copied().unwrap_or(false))
+                })
+                .or_else(|| {
+                    (0..4u32).find(|&s| self.connected.get(s as usize).copied().unwrap_or(false))
+                });
             let Some(slot) = slot else {
                 return;
             };
@@ -616,7 +628,7 @@ impl Pads {
     pub fn tick_rumble(&mut self) {
         #[cfg(windows)]
         if let Some((slot, until)) = self.x_rumble_until {
-            if !self.connected[slot as usize] {
+            if !self.connected.get(slot as usize).copied().unwrap_or(false) {
                 self.x_rumble_until = None;
             } else if Instant::now() >= until {
                 self.x_rumble_until = None;
@@ -676,6 +688,86 @@ impl Pads {
         #[cfg(target_os = "linux")]
         crate::linux_pads::clear_non_gamepads();
         self.hotplug_dirty.store(true, Ordering::Release);
+    }
+
+    fn poll_wgi_overflow(&mut self, live: &mut Vec<Live>) {
+        // Extended Xbox / GIP controllers beyond XInput's 4-slot cap (`Windows.Gaming.Input`).
+        // Exposed when more WGI gamepads exist than live XInput slots (after waking any
+        // backed-off XInput slots above), or when explicitly pinned or already seated. Any
+        // WGI mirror of an XInput 0..3 pad appears after it in `live`, so `first_use` twin
+        // detection suppresses duplicates automatically.
+        let x_count = self.connected.iter().filter(|&&c| c).count();
+        let wgi_overflow = self.wgi_snap.len() > x_count;
+        if wgi_overflow && !self.wgi_overflow_logged {
+            self.wgi_overflow_logged = true;
+            self.notes.push(format!(
+                "input: WGI overflow active ({} WGI gamepads, {x_count} XInput slots)",
+                self.wgi_snap.len()
+            ));
+        } else if !wgi_overflow {
+            self.wgi_overflow_logged = false;
+        }
+        self.wgi_stick
+            .retain(|id, _| self.wgi_snap.iter().any(|w| w.id == *id));
+        self.wgi_names.retain(|(id, vid, pid, idx), _| {
+            self.wgi_snap
+                .get(*idx)
+                .is_some_and(|w| w.id == *id && w.vid == *vid && w.pid == *pid)
+        });
+        for (idx, w) in self.wgi_snap.iter().enumerate() {
+            let pinned = self.pins.contains(&Some(DevicePin::Wgi(w.id)));
+            let seated = self
+                .seats
+                .iter()
+                .any(|s| matches!(s, Some(Seat::Wgi(id)) if *id == w.id));
+            if !wgi_overflow && !pinned && !seated {
+                continue;
+            }
+            let entry = self.wgi_stick.entry(w.id).or_insert(0);
+            *entry = w.state.stick(*entry);
+            let dir = *entry;
+            let name = Arc::clone(
+                self.wgi_names
+                    .entry((w.id, w.vid, w.pid, idx))
+                    .or_insert_with(|| {
+                        Arc::from(if w.vid != 0 || w.pid != 0 {
+                            format!("WGI {:04x}:{:04x} #{}", w.vid, w.pid, idx + 1)
+                        } else {
+                            format!("WGI gamepad #{}", idx + 1)
+                        })
+                    }),
+            );
+            live.push(Live {
+                id: Seat::Wgi(w.id),
+                pin: DevicePin::Wgi(w.id),
+                name,
+                style: Style::Xbox,
+                kind: DeviceKind::Gamepad,
+                state: w.state,
+                dir,
+                home: false,
+            });
+        }
+    }
+
+    fn expire_claim_presses(&mut self, live: &[Live]) {
+        self.claim_press.resize(self.seats.len(), None);
+        let now = std::time::Instant::now();
+        for (k, seat) in self.seats.iter().enumerate() {
+            let Some(at) = self.claim_press.get(k).copied().flatten() else {
+                continue;
+            };
+            let expired = now.saturating_duration_since(at) >= CLAIM_PRESS_WINDOW;
+            let released = seat
+                .as_ref()
+                .and_then(|s| live.iter().find(|l| l.id.same(s)))
+                .is_none_or(|l| l.state.buttons == 0);
+            if (expired || released)
+                && let Some(slot) = self.claim_press.get_mut(k)
+            {
+                *slot = None;
+            }
+        }
     }
 }
 

@@ -21,8 +21,8 @@ pub(super) fn active_hotkeys(enabled: bool, hotkeys: [(bool, u32); 4]) -> ([u32;
     let mut len = 0;
     if enabled {
         for (on, vk) in hotkeys {
-            if on {
-                buf[len] = vk;
+            if on && let Some(slot) = buf.get_mut(len) {
+                *slot = vk;
                 len += 1;
             }
         }
@@ -341,15 +341,15 @@ impl SessionHost {
         let Some(first) = self.instances.iter().position(|i| !i.is_gone()) else {
             return true;
         };
-        let ended = match self.instances[first].ended() {
+        let ended = match self.instances.get(first).and_then(|inst| inst.ended()) {
             Some(e) => desktop::wait(e, ms),
             None => {
                 std::thread::sleep(Duration::from_millis(ms.into()));
                 false
             }
         };
-        if ended {
-            self.instances[first].end();
+        if ended && let Some(inst) = self.instances.get_mut(first) {
+            inst.end();
         }
         let mut any_ended = ended;
         for inst in self.instances.iter_mut().skip(first + 1) {
@@ -361,11 +361,15 @@ impl SessionHost {
         if any_ended {
             self.lifecycle.panes_stale = true;
             for i in 0..self.instances.len() {
-                if self.instances[i].is_gone() {
+                if self.instances.get(i).is_some_and(|inst| inst.is_gone()) {
                     self.hide(i);
                 }
             }
-            if self.instances[*self.focus].is_gone() {
+            if self
+                .instances
+                .get(*self.focus)
+                .is_some_and(|inst| inst.is_gone())
+            {
                 let next = self
                     .instances
                     .iter()
@@ -395,7 +399,7 @@ impl SessionHost {
         let mut msgs = Vec::new();
         for i in 0..self.instances.len() {
             msgs.clear();
-            if let Some(p) = self.instances[i].pipe() {
+            if let Some(p) = self.instances.get(i).and_then(|inst| inst.pipe()) {
                 msgs.extend(p.rx.try_iter());
             }
             for msg in msgs.drain(..) {
@@ -432,11 +436,11 @@ impl SessionHost {
     }
 
     fn firewall_tick(&mut self) {
-        let lan_unreachable = self.overlay.panes[*self.focus]
+        let lan_unreachable = self
             .overlay
-            .state
-            .lan_unreachable
-            .is_some();
+            .panes
+            .get(*self.focus)
+            .is_some_and(|p| p.overlay.state.lan_unreachable.is_some());
         let Some(effect) = self.firewall.poll(lan_unreachable) else {
             return;
         };
@@ -463,15 +467,17 @@ impl SessionHost {
             }
             session_overlay::FirewallTickEffect::Checked { row, newly_blocked } => {
                 let f = *self.focus;
-                if newly_blocked && !self.overlay.panes[f].visible {
+                if newly_blocked && self.overlay.panes.get(f).is_some_and(|p| !p.visible) {
                     let hint = self
                         .overlay
                         .open_hint(&self.prefs, f, self.compositor.is_some());
                     let title = row.as_ref().map(|r| r.title.clone()).unwrap_or_default();
-                    self.overlay.panes[f].overlay.toast(
-                        title,
-                        peerparty_rt::t!("toast.firewall_blocks", keys = hint),
-                    );
+                    if let Some(pane) = self.overlay.panes.get_mut(f) {
+                        pane.overlay.toast(
+                            title,
+                            peerparty_rt::t!("toast.firewall_blocks", keys = hint),
+                        );
+                    }
                 }
                 for p in &mut self.overlay.panes {
                     if p.overlay.firewall != row {
@@ -546,12 +552,12 @@ impl SessionHost {
         self.sync_stale_panes();
         if actions.cycle_hud {
             let focus_idx = *self.focus;
-            if let Some((title, detail)) = self
-                .perf
-                .cycle_hud_mode(&mut self.prefs, &self.instances[focus_idx])
+            if let Some(inst) = self.instances.get(focus_idx)
+                && let Some((title, detail)) = self.perf.cycle_hud_mode(&mut self.prefs, inst)
                 && self.prefs.ui.toasts
+                && let Some(pane) = self.overlay.panes.get_mut(focus_idx)
             {
-                self.overlay.panes[focus_idx].overlay.toast(title, detail);
+                pane.overlay.toast(title, detail);
             }
         }
         if actions.toggle_studio {
@@ -654,7 +660,8 @@ impl SessionHost {
                 ),
             }
         }
-        if let Some(i) = focus.filter(|&i| i < self.instances.len() && !self.instances[i].is_gone())
+        if let Some(i) =
+            focus.filter(|&i| self.instances.get(i).is_some_and(|inst| !inst.is_gone()))
         {
             let was_kbm_off = *self.input.routing.kbm_off;
             if keyed == Some(i) {
@@ -669,8 +676,11 @@ impl SessionHost {
             {
                 c.activate_pane(i, &self.instances);
             }
-            if keyed == Some(i) && self.prefs.ui.toasts {
-                self.overlay.panes[i].overlay.toast(
+            if keyed == Some(i)
+                && self.prefs.ui.toasts
+                && let Some(pane) = self.overlay.panes.get_mut(i)
+            {
+                pane.overlay.toast(
                     peerparty_rt::t!("toast.kbm_here", n = i + 1),
                     peerparty_rt::t!("toast.kbm_here_detail"),
                 );
@@ -762,7 +772,9 @@ impl SessionHost {
         self.firewall_tick();
         let front = self.in_front();
         let focus_idx = *self.focus;
-        session_ipc::track_focus(&mut self.instances[focus_idx], front);
+        if let Some(inst) = self.instances.get_mut(focus_idx) {
+            session_ipc::track_focus(inst, front);
+        }
         let focus_blocked = self.pane_blocked_by_ui(focus_idx);
         self.input.routing.watch_keyboard(
             front,
@@ -773,15 +785,26 @@ impl SessionHost {
             &mut self.input.hub,
         );
         let (fg_for_shell, fg_is_gamebar, gamebar, sys_overlay) = self.poll_system_overlays(front);
-        let was_focus_open = self.overlay.panes[*self.focus].visible;
+        let was_focus_open = self
+            .overlay
+            .panes
+            .get(*self.focus)
+            .is_some_and(|p| p.visible);
         self.tick_pane_overlays(front, sys_overlay);
-        let focus_just_closed = was_focus_open && !self.overlay.panes[*self.focus].visible;
+        let focus_just_closed = was_focus_open
+            && self
+                .overlay
+                .panes
+                .get(*self.focus)
+                .is_some_and(|p| !p.visible);
         let shell_front = front && desktop::in_front(std::process::id());
         self.tick_shell_and_studio(shell_front, fg_for_shell, fg_is_gamebar, sys_overlay);
         self.sync_hotkeys_and_open(front, gamebar, sys_overlay, focus_just_closed);
         for i in 0..self.overlay.panes.len() {
             let pad = self.pane_pad(i);
-            self.overlay.release_pads(i, pad, &self.instances[i]);
+            if let Some(inst) = self.instances.get(i) {
+                self.overlay.release_pads(i, pad, inst);
+            }
         }
         if !self.overlay.hint_shown
             && !self.shell_active()

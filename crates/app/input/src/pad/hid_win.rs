@@ -197,7 +197,9 @@ pub(in crate::pad) fn open_ig_hid(
             if ok == 0 || got == 0 {
                 break;
             }
-            if let Some(s) = parse_generic(pre, ranges, &buf[..got as usize]) {
+            if let Some(report) = buf.get(..got as usize)
+                && let Some(s) = parse_generic(pre, ranges, report)
+            {
                 *reader_state.lock() = s;
             }
         }
@@ -303,7 +305,9 @@ pub(in crate::pad) fn product_of(h: windows_sys::Win32::Foundation::HANDLE) -> S
         return String::new();
     }
     let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..n]).trim().to_string()
+    String::from_utf16_lossy(buf.get(..n).unwrap_or(&buf))
+        .trim()
+        .to_string()
 }
 
 /// An XInput controller's USB ids, from `XInputGetCapabilitiesEx` (xinput1_4's ordinal
@@ -337,10 +341,15 @@ pub(in crate::pad) fn xinput_ids(slot: u32) -> Option<(u16, u16)> {
     // SAFETY: `f` is the resolved `XInputGetCapabilitiesEx` pointer and `caps` is 32 bytes.
     let rc = unsafe { f(1, slot, 0, &mut caps) };
     (rc == 0).then(|| {
-        (
-            u16::from_le_bytes([caps[20], caps[21]]),
-            u16::from_le_bytes([caps[22], caps[23]]),
-        )
+        let vid = u16::from_le_bytes([
+            caps.get(20).copied().unwrap_or(0),
+            caps.get(21).copied().unwrap_or(0),
+        ]);
+        let pid = u16::from_le_bytes([
+            caps.get(22).copied().unwrap_or(0),
+            caps.get(23).copied().unwrap_or(0),
+        ]);
+        (vid, pid)
     })
 }
 
@@ -402,7 +411,7 @@ pub(in crate::pad) fn serial_of(h: windows_sys::Win32::Foundation::HANDLE) -> St
         return String::new();
     }
     let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..n])
+    String::from_utf16_lossy(buf.get(..n).unwrap_or(&buf))
 }
 
 /// Any other gamepad, through Windows' HID parser: buttons 1-4 as the face buttons
@@ -452,7 +461,7 @@ pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -
         (13, HOME),
     ];
     let mut buttons = 0;
-    for u in &usages[..n as usize] {
+    for u in usages.iter().take(n as usize) {
         if let Some((_, b)) = map.iter().find(|(x, _)| x == u) {
             buttons |= b;
         }
@@ -473,7 +482,7 @@ pub(in crate::pad) fn parse_generic(pre: isize, ranges: Ranges, report: &[u8]) -
                 report.len() as u32,
             )
         };
-        if rc == 0x0011_0000 && other[..m as usize].contains(&usage) {
+        if rc == 0x0011_0000 && other.get(..m as usize).is_some_and(|s| s.contains(&usage)) {
             buttons |= HOME;
         }
     }

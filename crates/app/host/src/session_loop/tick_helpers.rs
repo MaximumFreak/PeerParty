@@ -69,28 +69,35 @@ impl SessionHost {
 
     pub(super) fn tick_pane_overlays(&mut self, front: bool, sys_overlay: bool) {
         for i in 0..self.overlay.panes.len() {
-            if !self.overlay.panes[i].visible {
+            if !self.overlay.panes.get(i).is_some_and(|p| p.visible) {
                 continue;
             }
             if !front {
                 self.hide(i);
-            } else if self.instances[i]
-                .unseen
-                .too_long(self.instances[i].ingame, Instant::now())
+            } else if self
+                .instances
+                .get(i)
+                .is_some_and(|inst| inst.unseen.too_long(inst.ingame, Instant::now()))
             {
-                self.instances[i].send(&HostMsg::Note {
-                    text: "overlay: closed again: it was to be drawn inside the game's frames (the game is fullscreen, or drawing is set to in-game) and the game's graphics API isn't one PeerParty draws into".into(),
-                });
+                if let Some(inst) = self.instances.get_mut(i) {
+                    inst.send(&HostMsg::Note {
+                        text: "overlay: closed again: it was to be drawn inside the game's frames (the game is fullscreen, or drawing is set to in-game) and the game's graphics API isn't one PeerParty draws into".into(),
+                    });
+                }
                 self.hide(i);
-                self.overlay.panes[i].overlay.toast(
-                    peerparty_rt::t!("toast.cant_draw"),
-                    peerparty_rt::t!("toast.cant_draw_detail"),
-                );
+                if let Some(pane) = self.overlay.panes.get_mut(i) {
+                    pane.overlay.toast(
+                        peerparty_rt::t!("toast.cant_draw"),
+                        peerparty_rt::t!("toast.cant_draw_detail"),
+                    );
+                }
             } else if sys_overlay {
                 let pad = self.pane_pad(i);
-                let nav = &mut self.overlay.panes[i].nav;
-                nav.pad_prev = pad;
-                nav.repeat.reset();
+                if let Some(pane) = self.overlay.panes.get_mut(i) {
+                    let nav = &mut pane.nav;
+                    nav.pad_prev = pad;
+                    nav.repeat.reset();
+                }
             } else {
                 session_overlay::render::frame_open(self, i);
             }
@@ -174,12 +181,14 @@ impl SessionHost {
             .overlay
             .hotkeys(&self.prefs, *self.focus, self.compositor.is_some());
         let (claimed_buf, claimed_len) = active_hotkeys(self.prefs.overlay, hotkeys);
-        let claimed_hotkeys = &claimed_buf[..claimed_len];
-        for i in 0..self.overlay.panes.len() {
-            if self.overlay.panes[i].sent_hotkeys.as_deref() != Some(claimed_hotkeys) {
+        let claimed_hotkeys = claimed_buf.get(..claimed_len).unwrap_or(&[]);
+        for (i, pane) in self.overlay.panes.iter_mut().enumerate() {
+            if pane.sent_hotkeys.as_deref() != Some(claimed_hotkeys) {
                 let vks = claimed_hotkeys.to_vec();
-                self.instances[i].send(&HostMsg::Hotkeys { vks: vks.clone() });
-                self.overlay.panes[i].sent_hotkeys = Some(vks);
+                if let Some(inst) = self.instances.get_mut(i) {
+                    inst.send(&HostMsg::Hotkeys { vks: vks.clone() });
+                }
+                pane.sent_hotkeys = Some(vks);
             }
         }
         if front && self.prefs.overlay && !sys_overlay && (!self.shell_active() || multi_mon) {
@@ -198,18 +207,20 @@ impl SessionHost {
             input::watch_hotkeys(&[]);
             if !self.shell_active() {
                 let focus_idx = *self.focus;
-                session_ipc::why_not_open(session_ipc::WhyNotOpenCtx {
-                    overlay: &mut self.overlay,
-                    front,
-                    gamebar,
-                    prefs: &self.prefs,
-                    focus: focus_idx,
-                    has_compositor: self.compositor.is_some(),
-                    pads: &self.input.pads,
-                    input: &mut self.input.hub,
-                    pads_logged: &mut self.input.pads_logged,
-                    cur: &self.instances[focus_idx],
-                });
+                if let Some(cur) = self.instances.get(focus_idx) {
+                    session_ipc::why_not_open(session_ipc::WhyNotOpenCtx {
+                        overlay: &mut self.overlay,
+                        front,
+                        gamebar,
+                        prefs: &self.prefs,
+                        focus: focus_idx,
+                        has_compositor: self.compositor.is_some(),
+                        pads: &self.input.pads,
+                        input: &mut self.input.hub,
+                        pads_logged: &mut self.input.pads_logged,
+                        cur,
+                    });
+                }
             }
             self.input.hub.pads().hold_home();
             self.overlay.latch_open_keys();

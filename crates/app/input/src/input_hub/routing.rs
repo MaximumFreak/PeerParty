@@ -314,10 +314,14 @@ pub(super) fn route_profile_from(ctx: RouteCtx<'_>, devs: RouteDevices<'_>) -> I
         {
             wheel = w;
         }
-        pads[port] = p;
-        pad_count = port + 1;
+        if let Some(dst) = pads.get_mut(port) {
+            *dst = p;
+            pad_count = port + 1;
+        }
     }
-    s = s.with_pads(&pads[..pad_count]);
+    if let Some(slice) = pads.get(..pad_count) {
+        s = s.with_pads(slice);
+    }
     s.pad_claim_mask = claim_mask;
     s.wheel = wheel;
 
@@ -478,7 +482,13 @@ pub fn reading_pad(r: &pad::Reading, packet: u32) -> VirtualPad {
             ..virtual_pad(&r.state, packet)
         };
     };
-    let i16_at = |at: usize| i16::from_le_bytes([raw[at], raw[at + 1]]);
+    let i16_at = |at: usize| {
+        let bytes: [u8; 2] = raw
+            .get(at..at + 2)
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or([0; 2]);
+        i16::from_le_bytes(bytes)
+    };
     VirtualPad {
         connected: true,
         buttons: u32::from(u16::from_le_bytes([raw[0], raw[1]])),

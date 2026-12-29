@@ -124,7 +124,10 @@ fn proc_is_live(pid_str: &str) -> bool {
     let Some(rparen) = raw.rfind(')') else {
         return false;
     };
-    let Some(state) = raw[rparen + 1..].split_whitespace().next() else {
+    let Some(state) = raw
+        .get(rparen + 1..)
+        .and_then(|s| s.split_whitespace().next())
+    else {
         return false;
     };
     !matches!(state, "Z" | "X" | "x")
@@ -403,7 +406,9 @@ pub(crate) fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
             }
             match classify_hid_read(lizard_guard.file.read(&mut buf)) {
                 HidReadStep::Report(n) => {
-                    if let Some(s) = parse_deck_report(&buf[..n]) {
+                    if let Some(bytes) = buf.get(..n)
+                        && let Some(s) = parse_deck_report(bytes)
+                    {
                         let steam_overlay =
                             peerparty_rt::shell_state::gamescope_steam_overlay_active();
                         let out = blender.lock().on_hidraw_with_overlay(

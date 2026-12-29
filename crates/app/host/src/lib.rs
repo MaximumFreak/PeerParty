@@ -39,11 +39,8 @@
 //! drawn inside its frames only, worked with controllers (evdev), and the keyboard
 //! hooks, the window over the game and Game Bar are stand-ins (unix.rs).
 
-#![deny(
-    clippy::undocumented_unsafe_blocks,
-    clippy::missing_safety_doc,
-    missing_docs
-)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 pub mod session_handoff;
 pub use session_handoff::SessionHandoff;

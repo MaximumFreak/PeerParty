@@ -215,13 +215,15 @@ impl CompositorWindow {
         if self.pane_render_scales.len() <= i {
             self.pane_render_scales.resize(i + 1, None);
         }
-        self.pane_render_scales[i] = scale.map(|s| {
-            if s == 0 || s >= 100 {
-                100
-            } else {
-                s.clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100)
-            }
-        });
+        if let Some(slot) = self.pane_render_scales.get_mut(i) {
+            *slot = scale.map(|s| {
+                if s == 0 || s >= 100 {
+                    100
+                } else {
+                    s.clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100)
+                }
+            });
+        }
     }
 
     /// Clears all per-player resolution scale overrides so every player follows the global scale.
@@ -393,7 +395,13 @@ impl CompositorWindow {
 
     /// Anchor (primary) monitor bounds.
     pub fn bounds(&self) -> MonitorBounds {
-        self.monitors[0]
+        self.monitors.first().copied().unwrap_or(MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            dpi: 96,
+        })
     }
 
     /// All monitors known to this session (`monitors[0]` is the anchor monitor).
@@ -403,7 +411,17 @@ impl CompositorWindow {
 
     /// Bounds of monitor `m` (clamped to `monitors[0]` if out of range).
     pub fn monitor_bounds(&self, m: usize) -> MonitorBounds {
-        self.monitors.get(m).copied().unwrap_or(self.monitors[0])
+        self.monitors
+            .get(m)
+            .or_else(|| self.monitors.first())
+            .copied()
+            .unwrap_or(MonitorBounds {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                dpi: 96,
+            })
     }
 
     /// 0-based monitor index hosting copy `i`.
@@ -567,7 +585,7 @@ impl CompositorWindow {
         };
         let panes = self.display_panes();
         (0..panes.len())
-            .filter(|&i| self.pane_monitor(i) == monitor && inside(&panes[i]))
+            .filter(|&i| self.pane_monitor(i) == monitor && panes.get(i).is_some_and(inside))
             .max_by_key(|&i| (self.slots.get(i).map_or(0, |s| s.z), i))
     }
 
@@ -618,11 +636,11 @@ impl CompositorWindow {
             self.layout = LayoutPreset::Slots(self.slots.clone());
         }
         self.panes = match &self.layout {
-            LayoutPreset::Custom(_) => self.layout.compute_panes(
-                self.monitors[0].width,
-                self.monitors[0].height,
-                self.count,
-            ),
+            LayoutPreset::Custom(_) => {
+                let mon0 = self.bounds();
+                self.layout
+                    .compute_panes(mon0.width, mon0.height, self.count)
+            }
             _ => self
                 .slots
                 .iter()
@@ -657,7 +675,7 @@ impl CompositorWindow {
         };
         for m in 0..self.outputs.len() {
             let target_m = self.stage_target_monitor(m);
-            let Some(w) = self.outputs[m].as_mut() else {
+            let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut) else {
                 continue;
             };
             w.preview_monitor_panes(m, target_m, &self.pane_owner, &ctx);
@@ -685,7 +703,9 @@ impl CompositorWindow {
             .iter()
             .position(|l| *l == self.layout)
             .map_or(0, |i| (i + 1) % list.len());
-        self.set_layout(list[next].clone());
+        if let Some(preset) = list.get(next) {
+            self.set_layout(preset.clone());
+        }
         &self.layout
     }
 
@@ -705,8 +725,10 @@ impl CompositorWindow {
 
     /// The anchor window moved, was resized or went to another monitor.
     pub fn set_bounds(&mut self, bounds: MonitorBounds) {
-        if bounds != self.monitors[0] {
-            self.monitors[0] = bounds;
+        if let Some(mon0) = self.monitors.first_mut()
+            && bounds != *mon0
+        {
+            *mon0 = bounds;
             self.recompute();
         }
     }
@@ -772,7 +794,10 @@ impl CompositorWindow {
         if self.cached_panes.len() <= i {
             self.cached_panes.resize_with(i + 1, CachedPane::default);
         }
-        if !self.cached_panes[i].set_toast(toast.clone()) {
+        let Some(slot) = self.cached_panes.get_mut(i) else {
+            return;
+        };
+        if !slot.set_toast(toast.clone()) {
             return;
         }
         let m = self.pane_monitor(i);
@@ -793,7 +818,10 @@ impl CompositorWindow {
         if self.cached_panes.len() <= i {
             self.cached_panes.resize_with(i + 1, CachedPane::default);
         }
-        if !self.cached_panes[i].set_hud(hud.clone()) {
+        let Some(slot) = self.cached_panes.get_mut(i) else {
+            return;
+        };
+        if !slot.set_hud(hud.clone()) {
             return;
         }
         let m = self.pane_monitor(i);

@@ -69,8 +69,8 @@ impl InputRoutingState {
                     ) => pad::Open::Yes,
                     None => pad::Open::No,
                 };
-                if flat < open.len() {
-                    open[flat] = state;
+                if let Some(slot) = open.get_mut(flat) {
+                    *slot = state;
                 }
             }
         }
@@ -147,26 +147,28 @@ impl InputRoutingState {
                 "input: {name}{named} claimed seat {seat} (player {}{port_suffix})",
                 inst_idx + 1
             );
-            if instances[to].first_state {
-                peerparty_rt::logging::note(instances[to].pid, &text);
-            } else {
-                instances[to].send(&HostMsg::Note { text });
-            }
-            // Why a player who'd used the keyboard got a controller anyway.
-            if session && port_idx == 0 && self.kbm_player.get(inst_idx) == Some(&false) {
-                let (keys, all) = if self.kbm_seen.pane == inst_idx {
-                    (self.kbm_seen.key_count, self.kbm_seen.count)
+            if let Some(inst) = instances.get(to) {
+                if inst.first_state {
+                    peerparty_rt::logging::note(inst.pid, &text);
                 } else {
-                    (0, 0)
-                };
-                let text = format!(
-                    "input: player {} wasn't the keyboard player yet ({keys} keys, {all} presses counted in their pane; {KBM_PLAYER_KEY_PRESSES} key or {KBM_PLAYER_PRESSES} presses make one, and presses into a startup dialog, the overlay or another window don't count)",
-                    inst_idx + 1
-                );
-                if instances[to].first_state {
-                    peerparty_rt::logging::note(instances[to].pid, &text);
-                } else {
-                    instances[to].send(&HostMsg::Note { text });
+                    inst.send(&HostMsg::Note { text });
+                }
+                // Why a player who'd used the keyboard got a controller anyway.
+                if session && port_idx == 0 && self.kbm_player.get(inst_idx) == Some(&false) {
+                    let (keys, all) = if self.kbm_seen.pane == inst_idx {
+                        (self.kbm_seen.key_count, self.kbm_seen.count)
+                    } else {
+                        (0, 0)
+                    };
+                    let text = format!(
+                        "input: player {} wasn't the keyboard player yet ({keys} keys, {all} presses counted in their pane; {KBM_PLAYER_KEY_PRESSES} key or {KBM_PLAYER_PRESSES} presses make one, and presses into a startup dialog, the overlay or another window don't count)",
+                        inst_idx + 1
+                    );
+                    if inst.first_state {
+                        peerparty_rt::logging::note(inst.pid, &text);
+                    } else {
+                        inst.send(&HostMsg::Note { text });
+                    }
                 }
             }
             if let Some(p) = product
@@ -175,12 +177,13 @@ impl InputRoutingState {
                 seat_toasts.push((inst_idx, p));
             }
         }
-        let cur = &instances[focus];
-        for text in notes {
-            if cur.first_state {
-                peerparty_rt::logging::note(cur.pid, &text);
-            } else {
-                cur.send(&HostMsg::Note { text });
+        if let Some(cur) = instances.get(focus) {
+            for text in notes {
+                if cur.first_state {
+                    peerparty_rt::logging::note(cur.pid, &text);
+                } else {
+                    cur.send(&HostMsg::Note { text });
+                }
             }
         }
         session_input::PollPadsOutcome {
@@ -248,14 +251,18 @@ impl InputRoutingState {
         if self.kbm_seen.key_count >= KBM_PLAYER_KEY_PRESSES
             || self.kbm_seen.count >= KBM_PLAYER_PRESSES
         {
-            self.kbm_player[f] = true;
+            if let Some(flag) = self.kbm_player.get_mut(f) {
+                *flag = true;
+            }
             let text = format!(
                 "input: player {} plays with the keyboard and mouse ({} keys, {} total presses in their pane, no controller of theirs used yet): a controller used next goes to another player first",
                 f + 1,
                 self.kbm_seen.key_count,
                 self.kbm_seen.count
             );
-            instances[f].send(&HostMsg::Note { text });
+            if let Some(inst) = instances.get(f) {
+                inst.send(&HostMsg::Note { text });
+            }
             let flats: Vec<usize> = self.seat_map.get(f).cloned().unwrap_or_default();
             for flat in flats {
                 if let Some((to_flat, pad_name)) = input.pads().migrate_tentative(flat) {
@@ -265,9 +272,13 @@ impl InputRoutingState {
                         f + 1,
                         to_inst + 1
                     );
-                    instances[f].send(&HostMsg::Note { text: msg.clone() });
-                    if to_inst != f && to_inst < instances.len() {
-                        instances[to_inst].send(&HostMsg::Note { text: msg });
+                    if let Some(inst) = instances.get(f) {
+                        inst.send(&HostMsg::Note { text: msg.clone() });
+                    }
+                    if to_inst != f
+                        && let Some(other) = instances.get(to_inst)
+                    {
+                        other.send(&HostMsg::Note { text: msg });
                     }
                 }
             }
@@ -289,7 +300,8 @@ impl InputRoutingState {
         let info = input.pads().seat_info();
         let n = instances.len();
         let takes_pad = |k: usize| {
-            !instances[k].is_gone() && self.seat_map.get(k).is_some_and(|p| !p.is_empty())
+            instances.get(k).is_some_and(|inst| !inst.is_gone())
+                && self.seat_map.get(k).is_some_and(|p| !p.is_empty())
         };
         let pad_players = (0..n).filter(|&k| takes_pad(k)).count();
         let players = (0..n)
@@ -300,7 +312,7 @@ impl InputRoutingState {
                     .filter_map(|&flat| info.get(flat).cloned().flatten())
                     .collect();
                 let prof = self.profiles.get(k);
-                let detail = if instances[k].is_gone() {
+                let detail = if instances.get(k).is_none_or(InstanceConn::is_gone) {
                     peerparty_rt::t!("overlay.seat_gone").to_string()
                 } else if prof.is_some_and(InstanceInputs::has_pinned_kbm) {
                     let mut parts: Vec<String> = Vec::new();
@@ -357,7 +369,7 @@ impl InputRoutingState {
                         None => peerparty_rt::t!("overlay.seat_none").to_string(),
                     }
                 };
-                let can_add_pad = !instances[k].is_gone()
+                let can_add_pad = instances.get(k).is_some_and(|inst| !inst.is_gone())
                     && ports.len() < peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE;
                 ui::PlayerSeat {
                     detail,
@@ -386,7 +398,8 @@ impl InputRoutingState {
     ) -> Option<[usize; 2]> {
         let n = instances.len();
         let takes_pad = |j: usize| {
-            !instances[j].is_gone() && self.seat_map.get(j).is_some_and(|p| !p.is_empty())
+            instances.get(j).is_some_and(|inst| !inst.is_gone())
+                && self.seat_map.get(j).is_some_and(|p| !p.is_empty())
         };
         let other = (1..n).map(|d| (k + d) % n).find(|&j| takes_pad(j))?;
         let &flat_a = self.seat_map.get(k).and_then(|p| p.first())?;
@@ -404,7 +417,9 @@ impl InputRoutingState {
             asked_by + 1
         );
         for j in [k, other] {
-            instances[j].send(&HostMsg::Note { text: text.clone() });
+            if let Some(inst) = instances.get(j) {
+                inst.send(&HostMsg::Note { text: text.clone() });
+            }
         }
         Some([k, other])
     }
@@ -426,7 +441,9 @@ impl InputRoutingState {
             k + 1,
             asked_by + 1
         );
-        instances[k].send(&HostMsg::Note { text });
+        if let Some(inst) = instances.get(k) {
+            inst.send(&HostMsg::Note { text });
+        }
     }
 
     /// The keyboard and mouse go `d` steps on (wrapping through active players and Off).
@@ -438,27 +455,32 @@ impl InputRoutingState {
         instances: &[InstanceConn],
     ) -> Option<usize> {
         let mut opts: Vec<Option<usize>> = (0..instances.len())
-            .filter(|&j| !instances[j].is_gone())
+            .filter(|&j| instances.get(j).is_some_and(|inst| !inst.is_gone()))
             .map(Some)
             .collect();
         opts.push(None);
         let cur = if *self.kbm_off { None } else { Some(focus) };
         let at = opts.iter().position(|&o| o == cur).unwrap_or(0) as i32;
-        match opts[(at + d).rem_euclid(opts.len() as i32) as usize] {
+        let idx = (at + d).rem_euclid(opts.len() as i32) as usize;
+        match opts.get(idx).copied().flatten() {
             Some(j) => {
                 self.kbm_off.set(false);
                 let text = format!(
                     "input: the keyboard and mouse go to player {} (from the overlay)",
                     j + 1
                 );
-                instances[j].send(&HostMsg::Note { text });
+                if let Some(inst) = instances.get(j) {
+                    inst.send(&HostMsg::Note { text });
+                }
                 Some(j)
             }
             None => {
                 self.kbm_off.set(true);
-                instances[focus].send(&HostMsg::Note {
-                    text: "input: keyboard and mouse to games turned off (controllers only, from the overlay)".into(),
-                });
+                if let Some(inst) = instances.get(focus) {
+                    inst.send(&HostMsg::Note {
+                        text: "input: keyboard and mouse to games turned off (controllers only, from the overlay)".into(),
+                    });
+                }
                 None
             }
         }

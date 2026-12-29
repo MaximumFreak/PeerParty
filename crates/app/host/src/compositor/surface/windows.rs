@@ -594,7 +594,7 @@ pub fn maintain_outputs(
         .and_then(Option::as_ref)
         .is_some_and(|w| w.0.is_minimized());
     for m in 0..outputs.len() {
-        if outputs[m].is_none() {
+        if outputs.get(m).is_none_or(Option::is_none) {
             continue;
         }
         let waiting: Vec<PaneRect> = shown
@@ -609,8 +609,10 @@ pub fn maintain_outputs(
                 }
             })
             .collect();
-        let bounds = monitors[m];
-        let Some(w) = outputs[m].as_mut() else {
+        let Some(&bounds) = monitors.get(m) else {
+            continue;
+        };
+        let Some(w) = outputs.get_mut(m).and_then(Option::as_mut) else {
             continue;
         };
         if m > 0 {

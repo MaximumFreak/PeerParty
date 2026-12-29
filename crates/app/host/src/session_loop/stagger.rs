@@ -166,11 +166,11 @@ impl StaggerState {
                 }
                 ctx.overlay.panes.push(pane_ov);
                 ctx.routing.inputs.edit_if(|inputs| {
-                    if seat_idx < inputs.len() {
-                        if inputs[seat_idx] == input {
+                    if let Some(slot) = inputs.get_mut(seat_idx) {
+                        if *slot == input {
                             false
                         } else {
-                            inputs[seat_idx] = input;
+                            *slot = input;
                             true
                         }
                     } else {

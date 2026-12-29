@@ -99,7 +99,7 @@ impl ClosePhase {
 /// Whether session key `k` (`SESSION_KEYS`) does anything: with one copy on screen only
 /// the HUD's `P` does, as the layout and pane keys have nothing to act on.
 pub(super) fn session_key_acts(k: usize, single_copy: bool) -> bool {
-    !single_copy || SESSION_KEYS[k] == 0x50
+    !single_copy || SESSION_KEYS.get(k).copied() == Some(0x50)
 }
 
 /// Consumes compositor pane clicks and polls `Ctrl+Alt+<key>` split-screen session
@@ -187,7 +187,7 @@ pub(super) fn poll_session_focus_and_hotkeys(
                         let step = if k == 24 { 1 } else { len - 1 };
                         for offset in 1..=len {
                             let cand = (focus + offset * step) % len;
-                            if !instances[cand].is_gone() {
+                            if instances.get(cand).is_some_and(|inst| !inst.is_gone()) {
                                 actions.focus = Some(cand);
                                 actions.keyed = Some(cand);
                                 break;
@@ -271,5 +271,5 @@ pub(in super::super) fn forward_queued_input(
         ),
         None => None,
     };
-    clicked_focus.filter(|&i| i != focus && i < instances.len() && !instances[i].is_gone())
+    clicked_focus.filter(|&i| i != focus && instances.get(i).is_some_and(|inst| !inst.is_gone()))
 }

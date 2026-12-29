@@ -87,7 +87,9 @@ pub(in super::super) fn note_fronts(
     }
     let fg = desktop::foreground().pid;
     for k in 0..instances.len() {
-        let inst = &mut instances[k];
+        let Some(inst) = instances.get_mut(k) else {
+            continue;
+        };
         if inst.is_gone() {
             continue;
         }
@@ -100,7 +102,9 @@ pub(in super::super) fn note_fronts(
                 focus + 1
             );
             inst.send(&HostMsg::Note { text: text.clone() });
-            instances[focus].send(&HostMsg::Note { text });
+            if let Some(focused) = instances.get_mut(focus) {
+                focused.send(&HostMsg::Note { text });
+            }
         }
     }
 }
@@ -228,7 +232,7 @@ pub(in super::super) fn update_capture(
     avoid_swallow: bool,
     focus_blocked: bool,
 ) {
-    let overlay_open = overlay.panes[focus].visible;
+    let overlay_open = overlay.panes.get(focus).is_some_and(|p| p.visible);
     let shell_on = shell.is_active() && !shell.unfocused;
     let max_mon = compositor.map_or(0, |c| c.monitors().len().saturating_sub(1));
     let target_mon = if shell.ui.is_visible() && !shell.unfocused {

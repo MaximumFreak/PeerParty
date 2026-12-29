@@ -157,7 +157,9 @@ pub(super) fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
     let n = unsafe { libc::ioctl(fd, req, buf.as_mut_ptr()) };
     if n > 0 {
         let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        String::from_utf8_lossy(&buf[..len]).trim().to_string()
+        String::from_utf8_lossy(buf.get(..len).unwrap_or(&buf))
+            .trim()
+            .to_string()
     } else {
         String::new()
     }
@@ -165,7 +167,10 @@ pub(super) fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
 
 pub(super) fn classify_kind(product: &str, keys: &[u8; 96]) -> DeviceKind {
     let lower = product.to_ascii_lowercase();
-    let has = |code: u16| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
+    let has = |code: u16| {
+        keys.get(usize::from(code / 8))
+            .is_some_and(|b| b & (1 << (code % 8)) != 0)
+    };
     // BTN_GEAR_DOWN (0x150) / BTN_GEAR_UP (0x151) or steering-wheel product names.
     if has(0x150)
         || has(0x151)
@@ -211,8 +216,15 @@ fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
         if ev_rc < 0 || key_rc < 0 {
             continue;
         }
-        let has_ev = |ev: u8| ev_bits[usize::from(ev / 8)] & (1 << (ev % 8)) != 0;
-        let has_key = |code: u16| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
+        let has_ev = |ev: u8| {
+            ev_bits
+                .get(usize::from(ev / 8))
+                .is_some_and(|b| b & (1 << (ev % 8)) != 0)
+        };
+        let has_key = |code: u16| {
+            keys.get(usize::from(code / 8))
+                .is_some_and(|b| b & (1 << (code % 8)) != 0)
+        };
         // Skip gamepads (BTN_SOUTH).
         if has_key(BTN_SOUTH) {
             continue;

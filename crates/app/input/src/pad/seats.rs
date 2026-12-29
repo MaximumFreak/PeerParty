@@ -35,10 +35,14 @@ impl Pads {
         self.claim_press.resize(self.seats.len(), None);
         self.tentative.resize(self.seats.len(), false);
         for (k, o) in open.iter().enumerate() {
-            if *o == Open::No && self.seats[k].is_some() {
-                let name = self.name_of(self.seats[k].as_ref());
-                self.seats[k] = None;
-                self.tentative[k] = false;
+            if *o == Open::No && self.seats.get(k).is_some_and(Option::is_some) {
+                let name = self.name_of(self.seats.get(k).and_then(Option::as_ref));
+                if let Some(slot) = self.seats.get_mut(k) {
+                    *slot = None;
+                }
+                if let Some(slot) = self.tentative.get_mut(k) {
+                    *slot = false;
+                }
                 self.clear_claim_press(k);
                 self.notes.push(format!(
                     "input: {name} let go of seat {k}: that player takes no controller now"
@@ -68,14 +72,20 @@ impl Pads {
         let mut new_tentative = vec![false; new_len];
         for &(old, new) in old_to_new {
             if new < new_len {
-                if let Some(seat) = self.seats.get(old).cloned().flatten() {
-                    new_seats[new] = Some(seat);
+                if let Some(seat) = self.seats.get(old).cloned().flatten()
+                    && let Some(slot) = new_seats.get_mut(new)
+                {
+                    *slot = Some(seat);
                 }
-                if let Some(claim) = self.claim_press.get(old).copied().flatten() {
-                    new_claims[new] = Some(claim);
+                if let Some(claim) = self.claim_press.get(old).copied().flatten()
+                    && let Some(slot) = new_claims.get_mut(new)
+                {
+                    *slot = Some(claim);
                 }
-                if let Some(&t) = self.tentative.get(old) {
-                    new_tentative[new] = t;
+                if let Some(&t) = self.tentative.get(old)
+                    && let Some(slot) = new_tentative.get_mut(new)
+                {
+                    *slot = t;
                 }
             }
         }
@@ -148,14 +158,20 @@ impl Pads {
             k != from_seat
                 && self.open.get(k) == Some(&Open::Yes)
                 && self.pins.get(k).is_none_or(Option::is_none)
-                && self.seats[k].is_none()
+                && self.seats.get(k).is_some_and(Option::is_none)
         })?;
-        let seat = self.seats[from_seat].take()?;
+        let seat = self.seats.get_mut(from_seat)?.take()?;
         let name = self.name_of(Some(&seat));
-        self.tentative[from_seat] = false;
+        if let Some(slot) = self.tentative.get_mut(from_seat) {
+            *slot = false;
+        }
         self.clear_claim_press(from_seat);
-        self.seats[to] = Some(seat);
-        self.tentative[to] = true;
+        if let Some(slot) = self.seats.get_mut(to) {
+            *slot = Some(seat);
+        }
+        if let Some(slot) = self.tentative.get_mut(to) {
+            *slot = true;
+        }
         self.clear_claim_press(to);
         self.notes.push(format!("input: migrated untouched tentative controller {name} from seat {from_seat} to seat {to}"));
         Some((to, name))
@@ -168,10 +184,18 @@ impl Pads {
         self.claim_press.resize(n, None);
         self.tentative.resize(n, false);
         self.seats.swap(a, b);
-        self.claim_press[a] = None;
-        self.claim_press[b] = None;
-        self.tentative[a] = false;
-        self.tentative[b] = false;
+        if let Some(slot) = self.claim_press.get_mut(a) {
+            *slot = None;
+        }
+        if let Some(slot) = self.claim_press.get_mut(b) {
+            *slot = None;
+        }
+        if let Some(slot) = self.tentative.get_mut(a) {
+            *slot = false;
+        }
+        if let Some(slot) = self.tentative.get_mut(b) {
+            *slot = false;
+        }
         if self.pins.len() < n && self.pins.iter().any(Option::is_some) {
             self.pins.resize(n, None);
         }
@@ -336,10 +360,14 @@ impl Pads {
         }
         for want in [Open::Yes, Open::Later] {
             let open = |k: usize| self.open.get(k) == Some(&want) && !pinned(k);
-            if let Some(k) = (0..self.seats.len()).find(|&k| open(k) && self.seats[k].is_none()) {
+            if let Some(k) = (0..self.seats.len())
+                .find(|&k| open(k) && self.seats.get(k).is_some_and(Option::is_none))
+            {
                 return Some(k);
             }
-            if let Some(k) = (0..self.seats.len()).find(|&k| open(k) && away(&self.seats[k])) {
+            if let Some(k) =
+                (0..self.seats.len()).find(|&k| open(k) && self.seats.get(k).is_some_and(away))
+            {
                 return Some(k);
             }
         }
@@ -359,10 +387,8 @@ impl Pads {
                 continue;
             };
             let pin_online = live.iter().any(|l| l.pin == seat_pin);
-            if !pin_online
-                && same_kind(pin, seat_pin)
-                && (self.seats[k].is_none() || away(&self.seats[k]))
-            {
+            let vacant = self.seats.get(k).is_some_and(|s| s.is_none() || away(s));
+            if !pin_online && same_kind(pin, seat_pin) && vacant {
                 self.notes.push(format!(
                     "input: pinned device {} for seat {k} is offline; allowing {} to claim it",
                     seat_pin.to_token(),
@@ -413,7 +439,7 @@ impl Pads {
         }
         // 1. Pinned devices bind immediately as soon as they are connected (no button press needed).
         for seat_idx in 0..self.pins.len() {
-            let Some(pin) = self.pins[seat_idx] else {
+            let Some(pin) = self.pins.get(seat_idx).copied().flatten() else {
                 continue;
             };
             if self.open.get(seat_idx) == Some(&Open::No) {
@@ -427,15 +453,27 @@ impl Pads {
             }
             self.claim_press.resize(self.seats.len(), None);
             self.tentative.resize(self.seats.len(), false);
-            let already = self.seats[seat_idx].as_ref().is_some_and(|s| s.same(&l.id));
+            let already = self
+                .seats
+                .get(seat_idx)
+                .and_then(Option::as_ref)
+                .is_some_and(|s| s.same(&l.id));
             if !already {
                 if let Some(other) = self.seat_of(&l.id) {
-                    self.seats[other] = None;
-                    self.tentative[other] = false;
+                    if let Some(slot) = self.seats.get_mut(other) {
+                        *slot = None;
+                    }
+                    if let Some(slot) = self.tentative.get_mut(other) {
+                        *slot = false;
+                    }
                     self.clear_claim_press(other);
                 }
-                self.seats[seat_idx] = Some(l.id.clone());
-                self.tentative[seat_idx] = false;
+                if let Some(slot) = self.seats.get_mut(seat_idx) {
+                    *slot = Some(l.id.clone());
+                }
+                if let Some(slot) = self.tentative.get_mut(seat_idx) {
+                    *slot = false;
+                }
                 self.clear_claim_press(seat_idx);
                 self.newly_seated.push((seat_idx, l.name.to_string()));
             }
@@ -465,7 +503,7 @@ impl Pads {
                     self.explicit_pads.get(k) == Some(&true)
                         && self.open.get(k) == Some(&Open::Yes)
                         && self.pins.get(k).is_none_or(Option::is_none)
-                        && self.seats[k].is_none()
+                        && self.seats.get(k).is_some_and(Option::is_none)
                 })
                 .collect();
             if !empty_explicit.is_empty() {
@@ -485,8 +523,12 @@ impl Pads {
                 if !unseated.is_empty() && unseated.len() <= empty_explicit.len() {
                     let count = unseated.len();
                     for (seat_idx, l) in empty_explicit.into_iter().zip(unseated) {
-                        self.seats[seat_idx] = Some(l.id.clone());
-                        self.tentative[seat_idx] = false;
+                        if let Some(slot) = self.seats.get_mut(seat_idx) {
+                            *slot = Some(l.id.clone());
+                        }
+                        if let Some(slot) = self.tentative.get_mut(seat_idx) {
+                            *slot = false;
+                        }
                         self.clear_claim_press(seat_idx);
                         self.newly_seated.push((seat_idx, l.name.to_string()));
                     }
@@ -505,7 +547,7 @@ impl Pads {
                     self.explicit_pads.get(k) != Some(&true)
                         && self.open.get(k) == Some(&Open::Yes)
                         && self.pins.get(k).is_none_or(Option::is_none)
-                        && self.seats[k].is_none()
+                        && self.seats.get(k).is_some_and(Option::is_none)
                 })
                 .collect();
             if !empty_auto.is_empty() {
@@ -538,8 +580,12 @@ impl Pads {
                     let empty_len = empty_auto.len();
                     let is_tentative = count < empty_len;
                     for (seat_idx, l) in empty_auto.into_iter().zip(unseated) {
-                        self.seats[seat_idx] = Some(l.id.clone());
-                        self.tentative[seat_idx] = is_tentative;
+                        if let Some(slot) = self.seats.get_mut(seat_idx) {
+                            *slot = Some(l.id.clone());
+                        }
+                        if let Some(slot) = self.tentative.get_mut(seat_idx) {
+                            *slot = is_tentative;
+                        }
                         self.clear_claim_press(seat_idx);
                         if !is_tentative {
                             self.newly_seated.push((seat_idx, l.name.to_string()));
@@ -570,10 +616,14 @@ impl Pads {
             let Some(i) = known(self, &l.id) else {
                 continue;
             };
-            let fresh_button = l.state.buttons & !self.known[i].buttons != 0;
-            if let Some(of) = self.known[i].twin_of.clone() {
+            let (prev_buttons, prev_used, twin_of) = match self.known.get(i) {
+                Some(k) => (k.buttons, k.used, k.twin_of.clone()),
+                None => continue,
+            };
+            let fresh_button = l.state.buttons & !prev_buttons != 0;
+            if let Some(of) = twin_of {
                 self.twin(i, l, &of, live);
-            } else if ((l.state.in_use() && !self.known[i].used) || fresh_button)
+            } else if ((l.state.in_use() && !prev_used) || fresh_button)
                 && self.seat_of(&l.id).is_none()
                 && !self.pinned_to_open_seat(l.pin)
             {
@@ -582,16 +632,19 @@ impl Pads {
                 && let Some(seat_idx) = self.seat_of(&l.id)
                 && self.tentative.get(seat_idx) == Some(&true)
             {
-                self.tentative[seat_idx] = false;
+                if let Some(slot) = self.tentative.get_mut(seat_idx) {
+                    *slot = false;
+                }
                 self.newly_confirmed.push((seat_idx, l.name.to_string()));
                 self.notes.push(format!(
                     "input: {} confirmed tentative seat {seat_idx} on first input",
                     l.name
                 ));
             }
-            let k = &mut self.known[i];
-            k.used = l.state.in_use();
-            k.buttons = l.state.buttons;
+            if let Some(k) = self.known.get_mut(i) {
+                k.used = l.state.in_use();
+                k.buttons = l.state.buttons;
+            }
         }
     }
 
@@ -614,8 +667,10 @@ impl Pads {
                     .any(|k| k.id.same(&o.id) && k.twin_of.is_none() && k.active_at + 1 >= polls)
         });
         if let Some(o) = partner {
-            self.known[i].twin_of = Some(o.id.clone());
-            self.known[i].disagrees = 0;
+            if let Some(k) = self.known.get_mut(i) {
+                k.twin_of = Some(o.id.clone());
+                k.disagrees = 0;
+            }
             self.notes.push(format!(
                 "input: {} went down with {} (matching input at the same moment): one pad seen twice (a controller app's virtual pad beside the real one), so it takes no seat of its own",
                 l.name, o.name
@@ -631,7 +686,7 @@ impl Pads {
             (0..self.seats.len()).find(|&k| {
                 self.open.get(k) == Some(&Open::Yes)
                     && self.pins.get(k).is_none_or(Option::is_none)
-                    && self.seats[k].as_ref().is_some_and(|s| {
+                    && self.seats.get(k).and_then(Option::as_ref).is_some_and(|s| {
                         live.iter().any(|lv| lv.id.same(s))
                             && self.known.iter().any(|kn| {
                                 kn.id.same(s)
@@ -649,7 +704,7 @@ impl Pads {
             }
             return;
         };
-        if let Some(old) = self.seats[k].take() {
+        if let Some(old) = self.seats.get_mut(k).and_then(Option::take) {
             let name = self.name_of(Some(&old));
             if muted_deck_seat == Some(k) {
                 self.notes.push(format!("input: seat {k}'s controller ({name}) is quiet under Steam Input, so {} takes it", l.name));
@@ -660,15 +715,21 @@ impl Pads {
                 ));
             }
         }
-        self.seats[k] = Some(l.id.clone());
+        if let Some(slot) = self.seats.get_mut(k) {
+            *slot = Some(l.id.clone());
+        }
         if self.claim_press.len() <= k {
             self.claim_press.resize(k + 1, None);
         }
         if self.tentative.len() <= k {
             self.tentative.resize(k + 1, false);
         }
-        self.tentative[k] = false;
-        self.claim_press[k] = (l.state.buttons != 0).then(Instant::now);
+        if let Some(slot) = self.tentative.get_mut(k) {
+            *slot = false;
+        }
+        if let Some(slot) = self.claim_press.get_mut(k) {
+            *slot = (l.state.buttons != 0).then(Instant::now);
+        }
         self.newly_seated.push((k, l.name.to_string()));
     }
 
@@ -677,9 +738,13 @@ impl Pads {
     /// disagreed with `of` for a while.
     pub(super) fn twin(&mut self, i: usize, l: &Live, of: &Seat, live: &[Live]) {
         let Some(o) = live.iter().find(|o| o.id.same(of)) else {
-            self.known[i].twin_of = None;
+            if let Some(k) = self.known.get_mut(i) {
+                k.twin_of = None;
+            }
             if let Some(k) = self.seat_of(of) {
-                self.seats[k] = Some(l.id.clone());
+                if let Some(slot) = self.seats.get_mut(k) {
+                    *slot = Some(l.id.clone());
+                }
                 self.clear_claim_press(k);
                 self.notes.push(format!(
                     "input: {} went away; {}, the same pad seen twice, keeps its seat {k}",
@@ -689,7 +754,9 @@ impl Pads {
             }
             return;
         };
-        let k = &mut self.known[i];
+        let Some(k) = self.known.get_mut(i) else {
+            return;
+        };
         if l.state.in_use() && !state_alike(l.state, o.state) {
             k.disagrees += 1;
         } else if l.state.in_use() {

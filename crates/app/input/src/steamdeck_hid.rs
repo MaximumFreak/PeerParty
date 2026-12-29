@@ -54,16 +54,16 @@ pub const SETTING_STEAM_WATCHDOG_ENABLE: u8 = 0x47;
 /// into `host::pad::State`. Returns `None` for non-state packets or truncated slices.
 pub fn parse_deck_report(data: &[u8]) -> Option<State> {
     if data.len() < REPORT_LEN
-        || data[0] != 0x01
-        || data[1] != 0x00
-        || data[2] != ID_CONTROLLER_DECK_STATE
+        || data.first().copied() != Some(0x01)
+        || data.get(1).copied() != Some(0x00)
+        || data.get(2).copied() != Some(ID_CONTROLLER_DECK_STATE)
     {
         return None;
     }
-    let b8 = data[8];
-    let b9 = data[9];
-    let b10 = data[10];
-    let b11 = data[11];
+    let b8 = data.get(8).copied()?;
+    let b9 = data.get(9).copied()?;
+    let b10 = data.get(10).copied()?;
+    let b11 = data.get(11).copied()?;
 
     let mut buttons = 0u32;
     if b8 & (1 << 7) != 0 {
@@ -114,12 +114,12 @@ pub fn parse_deck_report(data: &[u8]) -> Option<State> {
         buttons |= RSTICK;
     }
     // Byte 14 bit 2: Steam Deck Quick Access ("...") button (BTN_BASE in hid-steam.c).
-    if data[14] & (1 << 2) != 0 {
+    if data.get(14).copied()? & (1 << 2) != 0 {
         buttons |= QUICK_ACCESS;
     }
 
-    let lt_raw = u16::from_le_bytes([data[44], data[45]]);
-    let rt_raw = u16::from_le_bytes([data[46], data[47]]);
+    let lt_raw = u16::from_le_bytes([data.get(44).copied()?, data.get(45).copied()?]);
+    let rt_raw = u16::from_le_bytes([data.get(46).copied()?, data.get(47).copied()?]);
     let lt = if lt_raw > 0 {
         (f32::from(lt_raw.min(32767)) / 32767.0).clamp(0.0, 1.0)
     } else if b8 & (1 << 1) != 0 {
@@ -136,7 +136,9 @@ pub fn parse_deck_report(data: &[u8]) -> Option<State> {
     };
 
     let axis = |off: usize| {
-        (f32::from(i16::from_le_bytes([data[off], data[off + 1]])) / 32767.0).clamp(-1.0, 1.0)
+        let lo = data.get(off).copied().unwrap_or(0);
+        let hi = data.get(off + 1).copied().unwrap_or(0);
+        (f32::from(i16::from_le_bytes([lo, hi])) / 32767.0).clamp(-1.0, 1.0)
     };
     // Hardware sticks report positive-up for Y, matching `host::pad::State` directly.
     let lx = axis(48);
