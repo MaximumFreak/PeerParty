@@ -18,13 +18,15 @@ mod tests;
 use std::sync::OnceLock;
 
 pub use facade::{
-    child, https, hub, invite, ipc, modes, net, overlay, saves, screen_prefs, swap, watch,
+    child, https, hub, input, invite, ipc, modes, net, overlapped, overlay, saves, screen_prefs,
+    sdk, swap, watch, window,
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use noop::NoopHost;
 pub use traits::{
-    BridgeHost, ConfigHost, Host, HostServices, HttpsHost, HubHost, InviteHost, IpcHost, NetHost,
-    NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn,
+    ConfigHost, CrossSdkHost, Host, HostServices, HttpsHost, HubHost, InputStateHost, InviteHost,
+    IpcHost, NetHost, NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn,
+    WindowStateHost,
 };
 pub use types::{HostRpcError, InviteDecision, Request, Waits};
 
@@ -41,44 +43,10 @@ pub fn set_host(host: &'static dyn Host) {
     let _ = HOST.set(host);
 }
 
-/// Looks up a typed cross-SDK bridge extension registered by the active host.
-///
-/// Consumer crates define their own narrow bridge struct and look it up here so
-/// `hook_rt` stays free of individual SDK names and types.
+/// Returns whether a host capability implementation is active on the current thread.
 #[inline]
-pub fn bridge<T: Send + Sync + 'static>() -> Option<&'static T> {
-    let h = host()?;
-    let type_id = std::any::TypeId::of::<T>();
-    match h.bridge(type_id) {
-        Some(ext) => ext.downcast_ref::<T>(),
-        None => {
-            #[cfg(not(test))]
-            if !h.is_noop() {
-                warn_missing_bridge::<T>(type_id);
-            }
-            None
-        }
-    }
-}
-
-#[cfg(not(test))]
-#[cold]
-fn warn_missing_bridge<T: 'static>(type_id: std::any::TypeId) {
-    use std::any::TypeId;
-    use std::collections::HashSet;
-    use std::sync::Mutex;
-
-    static SEEN: OnceLock<Mutex<HashSet<TypeId>>> = OnceLock::new();
-    let first = SEEN
-        .get_or_init(|| Mutex::new(HashSet::new()))
-        .lock()
-        .is_ok_and(|mut set| set.insert(type_id));
-    if first {
-        crate::log!(
-            "warn: host bridge missing for {} (check BridgeHost impl)",
-            std::any::type_name::<T>()
-        );
-    }
+pub fn has_host() -> bool {
+    host().is_some()
 }
 
 /// RAII guard that overrides the active host on the current thread for the duration

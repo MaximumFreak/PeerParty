@@ -7,19 +7,11 @@ peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 
 pub(crate) use peerparty_hook_rt::host::{hub, modes};
 
-/// Cross-SDK bridge wired by `peerparty_hook` for EOS product user ID lookups.
-#[derive(Clone, Copy)]
-pub struct EosBridge {
-    /// Returns the EOS product user ID string for the given [`peerparty_core::PeerId`].
-    pub product_user_id: fn(peerparty_core::PeerId) -> String,
-}
-
 pub(crate) mod eos {
     use peerparty_core::PeerId;
 
     pub fn product_user_id(peer: PeerId) -> String {
-        peerparty_hook_rt::host::bridge::<super::EosBridge>()
-            .map_or_else(|| peer.hex(), |b| (b.product_user_id)(peer))
+        peerparty_hook_rt::host::sdk::eos_product_user_id(peer)
     }
 }
 

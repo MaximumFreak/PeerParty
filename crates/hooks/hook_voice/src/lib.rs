@@ -21,20 +21,13 @@ pub(crate) use peerparty_hook_rt::host::net;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use peerparty_hook_rt::host::swap;
 
-/// Cross-SDK bridge wired by `peerparty_hook` for UGS activation checks.
-#[derive(Clone, Copy)]
-pub struct UgsBridge {
-    /// Returns whether the Unity Gaming Services stand-in is wanted.
-    pub wanted: fn() -> bool,
-}
-
 #[cfg_attr(
     not(all(windows, target_arch = "x86_64")),
     expect(dead_code, reason = "used only on Windows x86_64 targets")
 )]
 pub(crate) mod ugs {
     pub fn wanted() -> bool {
-        peerparty_hook_rt::host::bridge::<super::UgsBridge>().is_some_and(|b| (b.wanted)())
+        peerparty_hook_rt::host::sdk::ugs_wanted()
     }
 }
 #[cfg(windows)]
