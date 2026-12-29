@@ -3,22 +3,17 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
-use peerparty_protocol::ipc::Notice;
+use peerparty_protocol::ipc::{HookMsg, Notice};
 #[cfg(windows)]
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::*;
+use crate::sys::pe::Export;
 
 std::thread_local! {
     static STUB_GAME_CALLER_DEPTH: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
     static ALT_GAME_CALLER_DEPTH: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
-
-struct SampleBridge {
-    value: u32,
-}
-
-static SAMPLE_BRIDGE: SampleBridge = SampleBridge { value: 7 };
 
 macro_rules! impl_test_host {
     (
@@ -151,6 +146,7 @@ macro_rules! impl_test_host {
             fn on_this_pc(&self, _: PeerId) -> bool {
                 $ipc_on
             }
+            fn send(&self, _: HookMsg) {}
         }
 
         impl NetIpfwdHost for $ty {
@@ -247,6 +243,12 @@ macro_rules! impl_test_host {
             fn steam_dialog(&self, _: &str, _: Option<PeerId>) -> bool {
                 false
             }
+            fn hid_reports_fresh(&self) -> bool {
+                false
+            }
+            fn pads_held_back(&self) -> bool {
+                false
+            }
         }
 
         impl SavesHost for $ty {
@@ -277,6 +279,8 @@ macro_rules! impl_test_host {
                 None
             }
             fn vfs_note_steam_remote(&self) {}
+            fn note_frames(&self, _: u32, _: u32) {}
+            fn own_slot_from_host(&self, _: u32, _: &str) {}
         }
 
         impl ProcessHost for $ty {
@@ -295,6 +299,55 @@ macro_rules! impl_test_host {
             fn watch_stop(&self, _: &str) -> ! {
                 std::process::exit(1)
             }
+            fn watch_in_loader(&self) -> bool {
+                false
+            }
+            fn screen_prefs_attach_kernelbase(&self, _: &[Export]) -> usize {
+                0
+            }
+            fn overlapped_install(&self) -> usize {
+                0
+            }
+        }
+
+        impl WindowStateHost for $ty {
+            fn compositor_capture(&self) -> bool {
+                false
+            }
+            fn focus_spoofed(&self) -> bool {
+                false
+            }
+            fn game_window(&self) -> usize {
+                0
+            }
+            fn in_pane(&self) -> bool {
+                false
+            }
+            fn log_mouse(&self) {}
+            fn modes_for_caller(&self) -> Option<(u32, u32)> {
+                None
+            }
+            fn monitor_device_name(&self, _: isize) -> Option<[u8; 32]> {
+                None
+            }
+            fn note_game_window(&self, _: usize) {}
+            fn pane_monitor(&self) -> Option<isize> {
+                None
+            }
+            fn screen_for_caller(&self) -> Option<(u32, u32)> {
+                None
+            }
+            fn sync_window_size(&self) {}
+            fn virtual_size(&self) -> Option<(u32, u32)> {
+                None
+            }
+            fn wants_hooks(&self) -> bool {
+                false
+            }
+        }
+
+        impl InputStateHost for $ty {
+            fn log_summary(&self) {}
         }
     };
 }
@@ -319,10 +372,50 @@ impl_test_host!(
     front: net::Front::Steam,
 );
 
-impl BridgeHost for StubHost {
-    fn bridge(&self, key: std::any::TypeId) -> Option<&(dyn std::any::Any + Send + Sync)> {
-        (key == std::any::TypeId::of::<SampleBridge>())
-            .then_some(&SAMPLE_BRIDGE as &(dyn std::any::Any + Send + Sync))
+impl CrossSdkHost for StubHost {
+    fn curl_trace(&self) -> bool {
+        true
+    }
+    fn curl_xcurl_traced(&self) -> bool {
+        false
+    }
+    fn ugs_wanted(&self) -> bool {
+        true
+    }
+    fn demonware_active(&self) -> bool {
+        false
+    }
+    fn demonware_app_ticket(&self, _: u64, _: &[u8]) -> Vec<u8> {
+        vec![1, 2, 3]
+    }
+    fn demonware_harvest_wanted(&self) -> bool {
+        false
+    }
+    fn demonware_note_lpc_write(&self, _: &str, _: bool) {}
+    fn playfab_lobby_address(&self, _: PeerId, _: u16) -> Option<String> {
+        None
+    }
+    fn playfab_entity_of(&self, peer: PeerId) -> String {
+        sdk::fallback_playfab_entity_of(peer)
+    }
+    fn gfwl_active(&self) -> bool {
+        false
+    }
+    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64 {
+        peerparty_protocol::saves::lan_gfwl_xuid(&peer.0)
+    }
+    fn steam_lan_steam_id(&self, peer: PeerId) -> u64 {
+        peerparty_protocol::saves::lan_steam_id(&peer.0)
+    }
+    fn eos_product_user_id(&self, peer: PeerId) -> String {
+        peer.hex()
+    }
+    fn xboxlive_learn(&self, _: u64) {}
+    fn xboxlive_my_xuid(&self) -> Option<u64> {
+        Some(7)
+    }
+    fn xboxlive_peer_of(&self, _: u64) -> Option<PeerId> {
+        None
     }
 }
 
@@ -346,7 +439,52 @@ impl_test_host!(
     front: net::Front::Eos,
 );
 
-impl BridgeHost for AltHost {}
+impl CrossSdkHost for AltHost {
+    fn curl_trace(&self) -> bool {
+        false
+    }
+    fn curl_xcurl_traced(&self) -> bool {
+        false
+    }
+    fn ugs_wanted(&self) -> bool {
+        false
+    }
+    fn demonware_active(&self) -> bool {
+        false
+    }
+    fn demonware_app_ticket(&self, _: u64, _: &[u8]) -> Vec<u8> {
+        Vec::new()
+    }
+    fn demonware_harvest_wanted(&self) -> bool {
+        false
+    }
+    fn demonware_note_lpc_write(&self, _: &str, _: bool) {}
+    fn playfab_lobby_address(&self, _: PeerId, _: u16) -> Option<String> {
+        None
+    }
+    fn playfab_entity_of(&self, peer: PeerId) -> String {
+        sdk::fallback_playfab_entity_of(peer)
+    }
+    fn gfwl_active(&self) -> bool {
+        false
+    }
+    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64 {
+        peerparty_protocol::saves::lan_gfwl_xuid(&peer.0)
+    }
+    fn steam_lan_steam_id(&self, peer: PeerId) -> u64 {
+        peerparty_protocol::saves::lan_steam_id(&peer.0)
+    }
+    fn eos_product_user_id(&self, peer: PeerId) -> String {
+        peer.hex()
+    }
+    fn xboxlive_learn(&self, _: u64) {}
+    fn xboxlive_my_xuid(&self) -> Option<u64> {
+        None
+    }
+    fn xboxlive_peer_of(&self, _: u64) -> Option<PeerId> {
+        None
+    }
+}
 
 #[test]
 fn invite_decision_flags() {
@@ -513,31 +651,41 @@ fn noop_host_dispatches_safely_through_scoped_guard() {
 }
 
 #[test]
-fn typed_bridge_extension_dispatches_through_scoped_host() {
-    assert!(bridge::<SampleBridge>().is_none());
+fn typed_cross_sdk_and_window_dispatch_through_scoped_host() {
+    assert!(!sdk::curl_trace());
+    assert_eq!(sdk::xboxlive_my_xuid(), None);
+    assert_eq!(window::game_window(), 0);
 
     {
         let _outer = with_test_host(&StubHost);
-        assert_eq!(bridge::<SampleBridge>().map(|b| b.value), Some(7));
-        assert!(bridge::<u64>().is_none());
+        assert!(sdk::curl_trace());
+        assert!(sdk::ugs_wanted());
+        assert_eq!(sdk::xboxlive_my_xuid(), Some(7));
+        assert_eq!(sdk::demonware_app_ticket(1, &[]), vec![1, 2, 3]);
 
         {
             let _inner = with_test_host(&AltHost);
-            assert!(bridge::<SampleBridge>().is_none());
+            assert!(!sdk::curl_trace());
+            assert!(!sdk::ugs_wanted());
+            assert_eq!(sdk::xboxlive_my_xuid(), None);
         }
 
-        assert_eq!(bridge::<SampleBridge>().map(|b| b.value), Some(7));
+        assert!(sdk::curl_trace());
+        assert_eq!(sdk::xboxlive_my_xuid(), Some(7));
 
         {
             let _cleared = without_test_host();
-            assert!(bridge::<SampleBridge>().is_none());
+            assert!(!sdk::curl_trace());
+            assert_eq!(sdk::xboxlive_my_xuid(), None);
         }
 
-        assert_eq!(bridge::<SampleBridge>().map(|b| b.value), Some(7));
+        assert!(sdk::curl_trace());
+        assert_eq!(sdk::xboxlive_my_xuid(), Some(7));
     }
 
     let _noop = with_test_host(&NoopHost);
-    assert!(bridge::<SampleBridge>().is_none());
+    assert!(!sdk::curl_trace());
+    assert_eq!(sdk::xboxlive_my_xuid(), None);
 }
 
 #[test]

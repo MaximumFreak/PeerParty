@@ -10,48 +10,13 @@
 pub(crate) use peerparty_hook_rt::host::{net, saves};
 pub(crate) use peerparty_hook_rt::{log, log_gap, log_throttled, sys};
 
-/// Cross-crate bridge wired by `peerparty_hook` for input callbacks not covered by
-/// the shared `peerparty_hook_rt::host` traits.
-#[derive(Clone, Copy)]
-pub struct InputBridge {
-    /// Sends an IPC message from the hook to the PeerParty host process.
-    pub ipc_send: fn(peerparty_protocol::ipc::HookMsg),
-    /// Installs overlapped I/O hooks and returns the count/result handle.
-    pub overlapped_install: fn() -> usize,
-    /// Returns whether recent HID input reports from the overlay are still fresh.
-    pub overlay_hid_reports_fresh: fn() -> bool,
-    /// Returns whether virtual controller input is temporarily held back by the overlay.
-    pub overlay_pads_held_back: fn() -> bool,
-    /// Returns whether the caller is currently executing inside the OS loader lock.
-    pub watch_in_loader: fn() -> bool,
-    /// Returns whether window focus is currently spoofed for the game.
-    pub window_focus_spoofed: fn() -> bool,
-    /// Returns the current game window handle (`HWND`), or `0` if none is tracked.
-    pub window_game_window: fn() -> usize,
-    /// Returns whether the game is currently running inside a split-screen pane.
-    pub window_in_pane: fn() -> bool,
-    /// Returns the virtualized viewport size `(width, height)` for split-screen mode, if set.
-    pub window_virtual_size: fn() -> Option<(u32, u32)>,
-}
-
 pub(crate) mod ipc {
-    pub(crate) use peerparty_hook_rt::host::ipc::enabled;
-    use peerparty_protocol::ipc::HookMsg;
-
-    pub(crate) fn send(msg: HookMsg) {
-        if let Some(b) = peerparty_hook_rt::host::bridge::<super::InputBridge>() {
-            (b.ipc_send)(msg);
-        }
-    }
+    pub(crate) use peerparty_hook_rt::host::ipc::{enabled, send};
 }
 
 pub(crate) mod overlapped {
+    pub(crate) use peerparty_hook_rt::host::overlapped::install;
     pub(crate) use peerparty_hook_rt::sys::win::Overlapped;
-
-    pub(crate) fn install() -> usize {
-        peerparty_hook_rt::host::bridge::<super::InputBridge>()
-            .map_or(0, |b| (b.overlapped_install)())
-    }
 }
 
 pub(crate) mod overlay {
@@ -61,14 +26,11 @@ pub(crate) mod overlay {
     #[cfg(test)]
     static TEST_VISIBLE: AtomicBool = AtomicBool::new(false);
 
-    pub(crate) fn hid_reports_fresh() -> bool {
-        peerparty_hook_rt::host::bridge::<super::InputBridge>()
-            .is_some_and(|b| (b.overlay_hid_reports_fresh)())
-    }
+    pub(crate) use peerparty_hook_rt::host::overlay::hid_reports_fresh;
 
     pub(crate) fn pads_held_back() -> bool {
-        if let Some(b) = peerparty_hook_rt::host::bridge::<super::InputBridge>() {
-            (b.overlay_pads_held_back)()
+        if peerparty_hook_rt::host::has_host() {
+            peerparty_hook_rt::host::overlay::pads_held_back()
         } else {
             #[cfg(test)]
             {
@@ -83,7 +45,7 @@ pub(crate) mod overlay {
 
     pub(crate) fn visible() -> bool {
         #[cfg(test)]
-        if peerparty_hook_rt::host::bridge::<super::InputBridge>().is_none() {
+        if !peerparty_hook_rt::host::has_host() {
             return TEST_VISIBLE.load(Ordering::Relaxed);
         }
         peerparty_hook_rt::host::overlay::visible()
@@ -102,29 +64,13 @@ pub(crate) mod overlay {
 }
 
 pub(crate) mod watch {
-    pub(crate) fn in_loader() -> bool {
-        peerparty_hook_rt::host::bridge::<super::InputBridge>()
-            .is_some_and(|b| (b.watch_in_loader)())
-    }
+    pub(crate) use peerparty_hook_rt::host::watch::in_loader;
 }
 
 pub(crate) mod window {
-    pub(crate) fn focus_spoofed() -> bool {
-        peerparty_hook_rt::host::bridge::<super::InputBridge>()
-            .is_some_and(|b| (b.window_focus_spoofed)())
-    }
-    pub(crate) fn game_window() -> usize {
-        peerparty_hook_rt::host::bridge::<super::InputBridge>()
-            .map_or(0, |b| (b.window_game_window)())
-    }
-    pub(crate) fn in_pane() -> bool {
-        peerparty_hook_rt::host::bridge::<super::InputBridge>()
-            .is_some_and(|b| (b.window_in_pane)())
-    }
-    pub(crate) fn virtual_size() -> Option<(u32, u32)> {
-        peerparty_hook_rt::host::bridge::<super::InputBridge>()
-            .and_then(|b| (b.window_virtual_size)())
-    }
+    pub(crate) use peerparty_hook_rt::host::window::{
+        focus_spoofed, game_window, in_pane, virtual_size,
+    };
 }
 
 mod input;

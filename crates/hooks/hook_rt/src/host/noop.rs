@@ -5,16 +5,17 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
-use peerparty_protocol::ipc::Notice;
+use peerparty_protocol::ipc::{HookMsg, Notice};
 #[cfg(windows)]
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::facade::hub;
 use super::traits::{
-    BridgeHost, ConfigHost, HttpsHost, HubHost, InviteHost, IpcHost, NetHost, NetIpfwdHost,
-    NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn,
+    ConfigHost, CrossSdkHost, HttpsHost, HubHost, InputStateHost, InviteHost, IpcHost, NetHost,
+    NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn, WindowStateHost,
 };
 use super::types::{Front, HostRpcError, InviteDecision, Request, Waits};
+use crate::sys::pe::Export;
 
 /// Reusable no-op `Host` adapter for unit tests that need a registered host
 /// without implementing every capability trait manually.
@@ -152,6 +153,8 @@ impl IpcHost for NoopHost {
     fn on_this_pc(&self, _: PeerId) -> bool {
         false
     }
+
+    fn send(&self, _: HookMsg) {}
 }
 
 impl NetIpfwdHost for NoopHost {
@@ -269,6 +272,14 @@ impl OverlayHost for NoopHost {
     fn steam_dialog(&self, _: &str, _: Option<PeerId>) -> bool {
         false
     }
+
+    fn hid_reports_fresh(&self) -> bool {
+        false
+    }
+
+    fn pads_held_back(&self) -> bool {
+        false
+    }
 }
 
 impl SavesHost for NoopHost {
@@ -311,6 +322,10 @@ impl SavesHost for NoopHost {
     }
 
     fn vfs_note_steam_remote(&self) {}
+
+    fn note_frames(&self, _: u32, _: u32) {}
+
+    fn own_slot_from_host(&self, _: u32, _: &str) {}
 }
 
 impl ProcessHost for NoopHost {
@@ -335,10 +350,130 @@ impl ProcessHost for NoopHost {
     fn watch_stop(&self, _: &str) -> ! {
         std::process::exit(1)
     }
+
+    fn watch_in_loader(&self) -> bool {
+        false
+    }
+
+    fn screen_prefs_attach_kernelbase(&self, _: &[Export]) -> usize {
+        0
+    }
+
+    fn overlapped_install(&self) -> usize {
+        0
+    }
 }
 
-impl BridgeHost for NoopHost {
-    fn is_noop(&self) -> bool {
-        true
+impl WindowStateHost for NoopHost {
+    fn compositor_capture(&self) -> bool {
+        false
+    }
+
+    fn focus_spoofed(&self) -> bool {
+        false
+    }
+
+    fn game_window(&self) -> usize {
+        0
+    }
+
+    fn in_pane(&self) -> bool {
+        false
+    }
+
+    fn log_mouse(&self) {}
+
+    fn modes_for_caller(&self) -> Option<(u32, u32)> {
+        None
+    }
+
+    fn monitor_device_name(&self, _: isize) -> Option<[u8; 32]> {
+        None
+    }
+
+    fn note_game_window(&self, _: usize) {}
+
+    fn pane_monitor(&self) -> Option<isize> {
+        None
+    }
+
+    fn screen_for_caller(&self) -> Option<(u32, u32)> {
+        None
+    }
+
+    fn sync_window_size(&self) {}
+
+    fn virtual_size(&self) -> Option<(u32, u32)> {
+        None
+    }
+
+    fn wants_hooks(&self) -> bool {
+        false
+    }
+}
+
+impl InputStateHost for NoopHost {
+    fn log_summary(&self) {}
+}
+
+impl CrossSdkHost for NoopHost {
+    fn curl_trace(&self) -> bool {
+        false
+    }
+
+    fn curl_xcurl_traced(&self) -> bool {
+        false
+    }
+
+    fn ugs_wanted(&self) -> bool {
+        false
+    }
+
+    fn demonware_active(&self) -> bool {
+        false
+    }
+
+    fn demonware_app_ticket(&self, _: u64, _: &[u8]) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn demonware_harvest_wanted(&self) -> bool {
+        false
+    }
+
+    fn demonware_note_lpc_write(&self, _: &str, _: bool) {}
+
+    fn playfab_lobby_address(&self, _: PeerId, _: u16) -> Option<String> {
+        None
+    }
+
+    fn playfab_entity_of(&self, peer: PeerId) -> String {
+        super::facade::sdk::fallback_playfab_entity_of(peer)
+    }
+
+    fn gfwl_active(&self) -> bool {
+        false
+    }
+
+    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64 {
+        peerparty_protocol::saves::lan_gfwl_xuid(&peer.0)
+    }
+
+    fn steam_lan_steam_id(&self, peer: PeerId) -> u64 {
+        peerparty_protocol::saves::lan_steam_id(&peer.0)
+    }
+
+    fn eos_product_user_id(&self, peer: PeerId) -> String {
+        peer.hex()
+    }
+
+    fn xboxlive_learn(&self, _: u64) {}
+
+    fn xboxlive_my_xuid(&self) -> Option<u64> {
+        None
+    }
+
+    fn xboxlive_peer_of(&self, _: u64) -> Option<PeerId> {
+        None
     }
 }
