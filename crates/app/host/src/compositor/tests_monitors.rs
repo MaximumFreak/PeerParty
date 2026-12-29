@@ -636,6 +636,8 @@ fn detach_companion_monitor_shifts_indices_when_physical_monitor_follows() {
     c.stage_host_monitor = Some(2);
     c.stage_monitor = Some(0);
     c.pane_owner = vec![Some(0), Some(1), Some(2)];
+    c.recreated_outputs = vec![0, 1, 2];
+    c.last_monitor_remap = Some(vec![Some(0), Some(1), Some(2), None]);
 
     assert!(c.detach_companion_monitor());
     assert_eq!(c.companion_monitor(), None);
@@ -644,6 +646,11 @@ fn detach_companion_monitor_shifts_indices_when_physical_monitor_follows() {
     assert_eq!(c.stage_host_monitor, Some(1));
     assert_eq!(c.stage_monitor, Some(0));
     assert_eq!(c.pane_owner, vec![Some(0), None, Some(1)]);
+    assert_eq!(c.recreated_outputs, vec![0, 1]);
+    assert_eq!(
+        c.last_monitor_remap,
+        Some(vec![Some(0), None, Some(1), None])
+    );
     assert_eq!(c.pane_monitor(2), 1);
 
     // Also verify clearing when shell_host_monitor / stage_host_monitor point directly at cm.
@@ -654,10 +661,14 @@ fn detach_companion_monitor_shifts_indices_when_physical_monitor_follows() {
     c2.stage_host_monitor = Some(1);
     c2.stage_monitor = Some(2);
     c2.pane_owner = vec![Some(2), Some(1), None];
+    c2.recreated_outputs = vec![1, 2];
+    c2.last_monitor_remap = Some(vec![Some(2), Some(1), Some(0)]);
 
     assert!(c2.detach_companion_monitor());
     assert_eq!(c2.shell_host_monitor, None);
     assert_eq!(c2.stage_host_monitor, None);
     assert_eq!(c2.stage_monitor, Some(1));
     assert_eq!(c2.pane_owner, vec![Some(1), None, None]);
+    assert_eq!(c2.recreated_outputs, vec![1]);
+    assert_eq!(c2.last_monitor_remap, Some(vec![Some(1), None, Some(0)]));
 }
