@@ -5,6 +5,9 @@
 //! trailing sequence check) so readers never observe torn multi-word snapshots without taking
 //! a mutex.
 
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+#[cfg(not(loom))]
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 mod sealed {
@@ -262,6 +265,9 @@ impl<C: SeqCounter> SeqLock<'_, C> {
                 return None;
             }
             if C::is_odd(seq) {
+                #[cfg(loom)]
+                loom::thread::yield_now();
+                #[cfg(not(loom))]
                 std::hint::spin_loop();
                 continue;
             }
