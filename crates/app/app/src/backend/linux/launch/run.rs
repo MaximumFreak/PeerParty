@@ -132,7 +132,8 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                     &host_mounts,
                 ) {
                     let merged = {
-                        let existing = env.get("STEAM_COMPAT_MOUNTS").map(|s| s.to_string_lossy());
+                        let existing_os = env.get("STEAM_COMPAT_MOUNTS");
+                        let existing = existing_os.as_deref().map(|s| s.to_string_lossy());
                         crate::backend::linux::proton::merge_compat_mounts(
                             existing.as_deref(),
                             &mounts,
@@ -160,8 +161,8 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                     for (k, v) in runner.env {
                         if k == "STEAM_COMPAT_MOUNTS" {
                             let merged = {
-                                let existing =
-                                    env.get("STEAM_COMPAT_MOUNTS").map(|s| s.to_string_lossy());
+                                let existing_os = env.get("STEAM_COMPAT_MOUNTS");
+                                let existing = existing_os.as_deref().map(|s| s.to_string_lossy());
                                 crate::backend::linux::proton::merge_compat_mounts(
                                     existing.as_deref(),
                                     &v,
@@ -199,14 +200,14 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                 // PeerParty's bind mounts via `PRESSURE_VESSEL_FILESYSTEMS_RW` so they
                 // survive into the container.
                 let merged_rw = {
-                    let mounts = env
-                        .get("STEAM_COMPAT_MOUNTS")
+                    let mounts_os = env.get("STEAM_COMPAT_MOUNTS");
+                    let mounts = mounts_os
+                        .as_deref()
                         .map(|s| s.to_string_lossy())
                         .filter(|s| !s.is_empty());
                     mounts.map(|mounts| {
-                        let existing_rw = env
-                            .get("PRESSURE_VESSEL_FILESYSTEMS_RW")
-                            .map(|s| s.to_string_lossy());
+                        let existing_rw_os = env.get("PRESSURE_VESSEL_FILESYSTEMS_RW");
+                        let existing_rw = existing_rw_os.as_deref().map(|s| s.to_string_lossy());
                         super::merge_pressure_vessel_rw(existing_rw.as_deref(), &mounts)
                     })
                 };
@@ -222,8 +223,10 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                 {
                     env.set("STEAM_COMPAT_INSTALL_PATH", game_dir);
                 }
-                let current_desktop = env.get("XDG_CURRENT_DESKTOP").map(|s| s.to_string_lossy());
-                let session_desktop = env.get("XDG_SESSION_DESKTOP").map(|s| s.to_string_lossy());
+                let current_desktop_os = env.get("XDG_CURRENT_DESKTOP");
+                let session_desktop_os = env.get("XDG_SESSION_DESKTOP");
+                let current_desktop = current_desktop_os.as_deref().map(|s| s.to_string_lossy());
+                let session_desktop = session_desktop_os.as_deref().map(|s| s.to_string_lossy());
                 if super::is_gamescope_desktop(
                     current_desktop.as_deref(),
                     session_desktop.as_deref(),
