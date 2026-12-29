@@ -52,22 +52,6 @@ pub(super) unsafe fn read_f32_samples(ptr: *const f32, count: usize) -> Vec<f32>
     }
 }
 
-pub(super) fn read_ring_into(ring: &mut VecDeque<f32>, out: &mut [f32]) -> usize {
-    let n = ring.len().min(out.len());
-    if n > 0 {
-        let (s1, s2) = ring.as_slices();
-        let c1 = s1.len().min(n);
-        out[..c1].copy_from_slice(&s1[..c1]);
-        let c2 = n - c1;
-        if c2 > 0 {
-            out[c1..n].copy_from_slice(&s2[..c2]);
-        }
-        ring.drain(..n);
-    }
-    out[n..].fill(0.0);
-    n
-}
-
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(dead_code, reason = "mirrors vendor C ABI declarations")]

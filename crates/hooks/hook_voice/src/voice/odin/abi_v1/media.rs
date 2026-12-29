@@ -10,7 +10,7 @@ use crate::voice::{self, Frame};
 
 use super::super::state::{
     MAX_RING_SAMPLES, access_key_id, access_key_public, access_key_secret, convert_interleaved_f32,
-    f32_to_i16, generate_access_key, rms_dbfs, sign_local_jwt, write_c_string,
+    f32_to_i16, generate_access_key, read_ring_into, rms_dbfs, sign_local_jwt, write_c_string,
 };
 use super::super::x64::{active, real};
 use super::types::{
@@ -194,22 +194,6 @@ crate::sys::ffi::ffi_fn! {
         }
         OK
     }
-}
-
-fn read_ring_into(ring: &mut VecDeque<f32>, out: &mut [f32]) -> usize {
-    let n = ring.len().min(out.len());
-    if n > 0 {
-        let (s1, s2) = ring.as_slices();
-        let c1 = s1.len().min(n);
-        out[..c1].copy_from_slice(&s1[..c1]);
-        let c2 = n - c1;
-        if c2 > 0 {
-            out[c1..n].copy_from_slice(&s2[..c2]);
-        }
-        ring.drain(..n);
-    }
-    out[n..].fill(0.0);
-    n
 }
 
 fn mix_ring_into(ring: &mut VecDeque<f32>, out: &mut [f32]) -> usize {

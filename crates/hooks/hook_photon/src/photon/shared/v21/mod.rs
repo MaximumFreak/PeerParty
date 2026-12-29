@@ -155,14 +155,17 @@ impl Server {
     }
 
     fn parse_failed(&mut self, actor: i32, part: &str, at: usize, len: usize, object: Option<u32>) {
-        self.parse_failures += 1;
-        let n = self.parse_failures;
-        // The first few, then every power of two: a client this server misreads sends one
-        // every tick.
-        if n <= 4 || n.is_power_of_two() {
-            let obj = object.map(|o| format!(", object {o}")).unwrap_or_default();
-            self.log.push(format!("photon: Fusion 2.1 Shared packet from actor {actor} didn't parse ({part}, at byte {at} of {len}{obj}; {n} so far)"));
-        }
+        RoomCore::log_parse_failed(
+            &mut self.log,
+            "Fusion 2.1 Shared",
+            &mut self.parse_failures,
+            actor,
+            part,
+            "byte",
+            at,
+            len,
+            object,
+        );
     }
 
     // -------------------------------------------------------------- connections

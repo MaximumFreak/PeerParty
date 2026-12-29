@@ -163,10 +163,6 @@ fn query(body: &Json) -> Reply {
     )
 }
 
-fn parse_max_players(v: &Json) -> Option<u32> {
-    crate::ugs::parse_max_count(v)
-}
-
 // ---- create and join ----
 
 fn create(body: &Json, id: Option<&str>) -> Reply {
@@ -182,7 +178,7 @@ fn create(body: &Json, id: Option<&str>) -> Reply {
     if name.is_empty() {
         return err(400, VALIDATION, "Validation Error", "a lobby needs a name");
     }
-    let Some(max) = parse_max_players(body.get("maxPlayers")) else {
+    let Some(max) = crate::ugs::parse_max_count(body.get("maxPlayers")) else {
         return err(
             400,
             VALIDATION,
@@ -411,7 +407,7 @@ fn update(id: &str, body: &Json) -> Reply {
         }
     }
     if !body.get("maxPlayers").is_null() {
-        let Some(n) = parse_max_players(body.get("maxPlayers")) else {
+        let Some(n) = crate::ugs::parse_max_count(body.get("maxPlayers")) else {
             return err(
                 400,
                 VALIDATION,
@@ -764,15 +760,18 @@ mod tests {
 
     #[test]
     fn parse_max_players_rejects_non_integers_and_non_finite() {
-        assert_eq!(parse_max_players(&Json::Num(4.0)), Some(4));
-        assert_eq!(parse_max_players(&Json::Num(1.0)), Some(1));
-        assert_eq!(parse_max_players(&Json::Num(100.0)), Some(100));
-        assert_eq!(parse_max_players(&Json::Num(0.0)), None);
-        assert_eq!(parse_max_players(&Json::Num(101.0)), None);
-        assert_eq!(parse_max_players(&Json::Num(4.5)), None);
-        assert_eq!(parse_max_players(&Json::Num(f64::NAN)), None);
-        assert_eq!(parse_max_players(&Json::Num(f64::INFINITY)), None);
-        assert_eq!(parse_max_players(&Json::Num(f64::NEG_INFINITY)), None);
+        assert_eq!(crate::ugs::parse_max_count(&Json::Num(4.0)), Some(4));
+        assert_eq!(crate::ugs::parse_max_count(&Json::Num(1.0)), Some(1));
+        assert_eq!(crate::ugs::parse_max_count(&Json::Num(100.0)), Some(100));
+        assert_eq!(crate::ugs::parse_max_count(&Json::Num(0.0)), None);
+        assert_eq!(crate::ugs::parse_max_count(&Json::Num(101.0)), None);
+        assert_eq!(crate::ugs::parse_max_count(&Json::Num(4.5)), None);
+        assert_eq!(crate::ugs::parse_max_count(&Json::Num(f64::NAN)), None);
+        assert_eq!(crate::ugs::parse_max_count(&Json::Num(f64::INFINITY)), None);
+        assert_eq!(
+            crate::ugs::parse_max_count(&Json::Num(f64::NEG_INFINITY)),
+            None
+        );
     }
 
     fn reference_sort(views: &mut [Json], order: &[Json]) {
