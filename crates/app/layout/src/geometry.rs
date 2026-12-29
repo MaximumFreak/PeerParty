@@ -589,6 +589,9 @@ pub(super) fn keep_aspect(
     } else {
         2.0 * cy.min(max - cy)
     };
+    if !room_w.is_finite() || !room_h.is_finite() || room_w <= 0.0 || room_h <= 0.0 {
+        return next;
+    }
     let shrink = (room_w / w).min(room_h / h).min(1.0);
     (w, h) = (w * shrink, h * shrink);
     let min = f32::from(NORM_MIN);

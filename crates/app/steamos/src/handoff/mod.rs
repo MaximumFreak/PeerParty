@@ -500,6 +500,53 @@ fn run_handoff_session(ticket: &HandoffTicket, exe: &Path, rt_dir: Option<&Path>
     }
 }
 
+#[cfg(any(unix, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReturnOutcome {
+    Exited,
+    RestoredPlasmashell,
+}
+
+#[cfg(any(unix, test))]
+fn finish_return_with(
+    wait_curtain: Option<impl FnOnce() -> bool>,
+    wait_no_curtain: impl FnOnce(),
+    logout_fallback: impl FnOnce(),
+    wait_after_logout: impl FnOnce() -> bool,
+    restore_plasmashell: impl FnOnce(),
+    log: impl Fn(&str),
+) -> ReturnOutcome {
+    let mut compositor_exited = match wait_curtain {
+        Some(wait) => {
+            let exited = wait();
+            log(&format!(
+                "handoff: post-switch return curtain wait done (compositor_exited={exited})"
+            ));
+            exited
+        }
+        None => {
+            log("handoff: return curtain unavailable; waiting briefly before fallback check");
+            wait_no_curtain();
+            false
+        }
+    };
+    if !compositor_exited {
+        log(
+            "handoff: compositor still alive after switch_session(false); trying KDE logout fallback",
+        );
+        logout_fallback();
+        compositor_exited = wait_after_logout();
+    }
+    if !compositor_exited {
+        log(
+            "handoff: compositor still alive after logout fallback; restoring plasmashell so desktop is not empty",
+        );
+        restore_plasmashell();
+        return ReturnOutcome::RestoredPlasmashell;
+    }
+    ReturnOutcome::Exited
+}
+
 #[cfg(unix)]
 fn finish_return_to_gaming_mode(
     return_curtain: &mut Option<peerparty_display::wayland_curtain::WaylandCurtain>,
@@ -508,28 +555,23 @@ fn finish_return_to_gaming_mode(
 
     // Keep the return curtain alive until KWin tears down the Wayland connection (or the
     // 5s safety cap elapses) so the desktop stays dark through the switch to Gaming Mode.
-    let mut compositor_exited = return_curtain.as_mut().is_some_and(|c| c.wait());
-    handoff_log(&format!(
-        "handoff: post-switch return curtain wait done (compositor_exited={compositor_exited})"
-    ));
-    if !compositor_exited {
-        handoff_log(
-            "handoff: compositor still alive 5s after switch_session(false); trying KDE logout fallback",
-        );
-        kde_logout_fallback();
-        compositor_exited = peerparty_display::wayland_curtain::WaylandCurtain::start(
-            None,
-            Duration::from_secs(3),
-            "return-fallback",
-        )
-        .is_none_or(|mut c| c.wait());
-    }
-    if !compositor_exited {
-        handoff_log(
-            "handoff: compositor still alive after logout fallback; restoring plasmashell so desktop is not empty",
-        );
-        restore_plasmashell_fallback();
-    }
+    // When no curtain could be started, sleep briefly before running fallback teardown.
+    let wait_curtain = return_curtain.as_mut().map(|c| move || c.wait());
+    let _ = finish_return_with(
+        wait_curtain,
+        || std::thread::sleep(Duration::from_secs(2)),
+        kde_logout_fallback,
+        || {
+            peerparty_display::wayland_curtain::WaylandCurtain::start(
+                None,
+                Duration::from_secs(3),
+                "return-fallback",
+            )
+            .is_none_or(|mut c| c.wait())
+        },
+        restore_plasmashell_fallback,
+        handoff_log,
+    );
 }
 
 /// Entrypoint for `peerparty --resume-handoff` invoked by `peerparty-handoff.service`
@@ -694,5 +736,80 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+#[cfg(test)]
+mod return_tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::{ReturnOutcome, finish_return_with};
+
+    #[test]
+    fn finish_return_skips_fallbacks_when_curtain_reports_exit() {
+        let waited_none = Cell::new(false);
+        let logged_out = Cell::new(false);
+        let restored = Cell::new(false);
+        let outcome = finish_return_with(
+            Some(|| true),
+            || waited_none.set(true),
+            || logged_out.set(true),
+            || true,
+            || restored.set(true),
+            |_| {},
+        );
+        assert_eq!(outcome, ReturnOutcome::Exited);
+        assert!(!waited_none.get());
+        assert!(!logged_out.get());
+        assert!(!restored.get());
+    }
+
+    #[test]
+    fn finish_return_waits_and_logs_distinctly_without_curtain() {
+        let waited_none = Cell::new(false);
+        let logged_out = Cell::new(false);
+        let restored = Cell::new(false);
+        let logs = RefCell::new(Vec::<String>::new());
+        let outcome = finish_return_with(
+            None::<fn() -> bool>,
+            || waited_none.set(true),
+            || logged_out.set(true),
+            || false,
+            || restored.set(true),
+            |msg| logs.borrow_mut().push(msg.to_string()),
+        );
+        assert_eq!(outcome, ReturnOutcome::RestoredPlasmashell);
+        assert!(waited_none.get());
+        assert!(logged_out.get());
+        assert!(restored.get());
+        let logs = logs.into_inner();
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("return curtain unavailable")),
+            "expected distinct log message for missing curtain: {logs:?}"
+        );
+        assert!(
+            logs.iter().all(|line| !line.contains("5s")),
+            "should not claim a 5s curtain timeout when no curtain existed: {logs:?}"
+        );
+    }
+
+    #[test]
+    fn finish_return_stops_after_logout_when_compositor_exits() {
+        let waited_none = Cell::new(false);
+        let logged_out = Cell::new(false);
+        let restored = Cell::new(false);
+        let outcome = finish_return_with(
+            Some(|| false),
+            || waited_none.set(true),
+            || logged_out.set(true),
+            || true,
+            || restored.set(true),
+            |_| {},
+        );
+        assert_eq!(outcome, ReturnOutcome::Exited);
+        assert!(!waited_none.get());
+        assert!(logged_out.get());
+        assert!(!restored.get());
     }
 }

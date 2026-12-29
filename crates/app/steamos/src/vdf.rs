@@ -203,6 +203,18 @@ pub fn steam_shortcut_appid(exe_quoted: &str, app_name: &str) -> u32 {
     crc32_ieee(buf.as_bytes()) | 0x8000_0000
 }
 
+fn is_peerparty_exe(raw_exe: &str) -> bool {
+    let trimmed = raw_exe.trim().trim_matches('"');
+    let name = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    name == "peerparty"
+        || name == "peerparty.exe"
+        || (name.starts_with("peerparty") && name.ends_with(".appimage"))
+}
+
 /// Returns true if a shortcut entry map represents PeerParty.
 pub fn is_peerparty_shortcut(entries: &[VdfEntry]) -> bool {
     for e in entries {
@@ -210,7 +222,7 @@ pub fn is_peerparty_shortcut(entries: &[VdfEntry]) -> bool {
             if e.key.eq_ignore_ascii_case("appname") && s.trim().eq_ignore_ascii_case("peerparty") {
                 return true;
             }
-            if e.key.eq_ignore_ascii_case("exe") && s.to_ascii_lowercase().contains("peerparty") {
+            if e.key.eq_ignore_ascii_case("exe") && is_peerparty_exe(s) {
                 return true;
             }
         }
@@ -672,5 +684,46 @@ mod tests {
             vec![newest_local, newer_shortcuts_only, older_local, empty_user]
         );
         Ok(())
+    }
+
+    #[test]
+    fn is_peerparty_shortcut_matches_appname_and_exe_basename_only() {
+        let entry = |k: &str, v: &str| VdfEntry {
+            key: k.to_string(),
+            value: VdfValue::Str(v.to_string()),
+        };
+
+        // Positive cases.
+        assert!(is_peerparty_shortcut(&[entry("appname", "PeerParty")]));
+        assert!(is_peerparty_shortcut(&[entry(
+            "exe",
+            "\"/home/deck/Applications/PeerParty-Linux-SteamOS.AppImage\""
+        )]));
+        assert!(is_peerparty_shortcut(&[entry(
+            "exe",
+            "/usr/local/bin/peerparty"
+        )]));
+        assert!(is_peerparty_shortcut(&[entry(
+            "exe",
+            "\"C:\\Tools\\PeerParty\\peerparty.exe\""
+        )]));
+
+        // Negative cases: parent directory or unrelated basename containing "peerparty".
+        assert!(!is_peerparty_shortcut(&[
+            entry("appname", "Other Launcher"),
+            entry("exe", "\"/home/deck/peerparty-tools/other.exe\"")
+        ]));
+        assert!(!is_peerparty_shortcut(&[
+            entry("appname", "Mod Tool"),
+            entry("exe", "/home/deck/peerparty/helper")
+        ]));
+        assert!(!is_peerparty_shortcut(&[
+            entry("appname", "Alt"),
+            entry("exe", "/home/deck/bin/peerparty_launcher.exe")
+        ]));
+        assert!(!is_peerparty_shortcut(&[
+            entry("appname", "Alt"),
+            entry("exe", "/home/deck/my-peerparty.appimage")
+        ]));
     }
 }
