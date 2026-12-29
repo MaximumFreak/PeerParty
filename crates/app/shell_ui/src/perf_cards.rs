@@ -160,8 +160,16 @@ pub(super) fn draw_perf_player_tune_controls(
                     scale: None,
                 });
             }
-            for pct in [100u8, 85, 75, 67, 50, 40, 33] {
-                if shell_chrome::pill_button(ui, &format!("{pct}%"), scale_ov == Some(pct)) {
+            for (pct, lbl) in [
+                (100u8, "100%"),
+                (85, "85%"),
+                (75, "75%"),
+                (67, "67%"),
+                (50, "50%"),
+                (40, "40%"),
+                (33, "33%"),
+            ] {
+                if shell_chrome::pill_button(ui, lbl, scale_ov == Some(pct)) {
                     actions.push(ShellAction::SetPaneRenderScale {
                         index: c.index,
                         scale: Some(pct),
@@ -182,8 +190,14 @@ pub(super) fn draw_perf_player_tune_controls(
                     cap: None,
                 });
             }
-            for cap in [30u16, 45, 60, 90, 120] {
-                if shell_chrome::pill_button(ui, &cap.to_string(), pane_cap == Some(cap)) {
+            for (cap, lbl) in [
+                (30u16, "30"),
+                (45, "45"),
+                (60, "60"),
+                (90, "90"),
+                (120, "120"),
+            ] {
+                if shell_chrome::pill_button(ui, lbl, pane_cap == Some(cap)) {
                     actions.push(ShellAction::SetPaneFpsCap {
                         index: c.index,
                         cap: Some(cap),

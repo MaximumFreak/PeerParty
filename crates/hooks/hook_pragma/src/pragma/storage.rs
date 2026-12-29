@@ -132,7 +132,7 @@ fn summary_json(st: &PlayerDataState) -> Json {
 }
 
 fn persist(st: &PlayerDataState) -> std::io::Result<()> {
-    let mut ent_pairs = Vec::new();
+    let mut ent_pairs = Vec::with_capacity(st.entities.len());
     for (ename, comps) in &st.entities {
         let cpairs: Vec<(String, Json)> = comps
             .iter()
