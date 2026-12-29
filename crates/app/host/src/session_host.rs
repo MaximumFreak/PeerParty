@@ -30,10 +30,10 @@ impl SessionHost {
         packaged: bool,
         backend: std::sync::Arc<dyn shell_ui::backend::AppBackend>,
     ) -> SessionHost {
-        let name = exe
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = exe.file_stem().map_or(
+            std::borrow::Cow::Borrowed(""),
+            std::ffi::OsStr::to_string_lossy,
+        );
         let pid = instances.first().map_or(0, |i| i.pid);
         let title = game_title(exe, &name);
         let total_count = instances.len();

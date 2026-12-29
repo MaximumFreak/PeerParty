@@ -463,8 +463,7 @@ ffi_fn! {
         };
         let fname = path
             .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or(std::borrow::Cow::Borrowed(""), std::ffi::OsStr::to_string_lossy);
         write_fixed_cstr(&mut out.filename, &fname);
         // SAFETY: Non-null `stat` is the out-parameter provided by the caller.
         unsafe { *stat = out };
