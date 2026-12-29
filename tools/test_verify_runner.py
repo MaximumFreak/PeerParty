@@ -156,6 +156,7 @@ class VerifyRunnerTests(unittest.TestCase):
         buf = io.StringIO()
         with (
             mock.patch.object(verify.os, "name", "nt"),
+            mock.patch.object(verify, "detect_changed_files", return_value=[]),
             mock.patch.object(verify, "dispatch_to_wsl") as mock_wsl,
             mock.patch.object(verify, "detect_nextest") as mock_nextest,
             mock.patch.object(verify, "detect_cargo_deny") as mock_deny,

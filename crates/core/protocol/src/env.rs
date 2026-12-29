@@ -532,9 +532,9 @@ pub fn path_list(v: &str) -> Vec<&str> {
 
 /// Whether a list (`parse_list`) holds `item`, ignoring ASCII case.
 pub fn list_contains_ci(list: &str, item: &str) -> bool {
-    parse_list(list)
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case(item.trim()))
+    let item = item.trim();
+    list.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .any(|s| !s.is_empty() && s.eq_ignore_ascii_case(item))
 }
 
 #[cfg(test)]

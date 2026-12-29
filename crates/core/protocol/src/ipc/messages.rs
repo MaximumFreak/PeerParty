@@ -503,8 +503,10 @@ impl HookMsg {
     pub fn to_json(&self) -> Json {
         match self {
             HookMsg::State(v) => {
-                let mut pairs: Vec<(String, Json)> = vec![("t".into(), Json::str("state"))];
-                pairs.extend(v.as_obj().iter().filter(|(k, _)| k != "t").cloned());
+                let obj = v.as_obj();
+                let mut pairs: Vec<(String, Json)> = Vec::with_capacity(obj.len() + 1);
+                pairs.push(("t".into(), Json::str("state")));
+                pairs.extend(obj.iter().filter(|(k, _)| k != "t").cloned());
                 Json::Obj(pairs)
             }
             HookMsg::Open { page, peer } => {
