@@ -110,10 +110,10 @@ macro_rules! vivox_requests {
         pub(super) mod req {
             $(pub(in super::super) const $c: i32 = $id;)*
         }
-        fn request_name(kind: i32) -> String {
+        fn request_name(kind: i32) -> std::borrow::Cow<'static, str> {
             match kind {
-                $(req::$c => $label.into(),)*
-                k => format!("type {k}"),
+                $(req::$c => std::borrow::Cow::Borrowed($label),)*
+                k => std::borrow::Cow::Owned(format!("type {k}")),
             }
         }
         $(

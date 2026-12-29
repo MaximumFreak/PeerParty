@@ -101,7 +101,10 @@ pub(crate) use crate::util::baas::normalize_host;
 /// `*.services.gearbox.com`). User-facing web portals (`shift.gearboxsoftware.com`,
 /// `www.gearboxsoftware.com`, `www.gearbox.com`) are intentionally excluded.
 pub fn is_host(host: &str) -> bool {
-    let h = normalize_host(host);
+    is_normalized_host(&normalize_host(host))
+}
+
+fn is_normalized_host(h: &str) -> bool {
     if h.is_empty() || h.len() > 253 || h.contains("..") || h.bytes().any(|b| b.is_ascii_control())
     {
         return false;
@@ -195,10 +198,10 @@ pub fn set_active() {
 
 /// Redirects lookups of `*.services.gearboxsoftware.com` to PeerParty's local HTTPS server.
 pub fn redirect(host: &str) -> Option<String> {
-    if !is_host(host) || !wanted() {
+    let h = normalize_host(host);
+    if !is_normalized_host(&h) || !wanted() {
         return None;
     }
-    let h = normalize_host(host);
     let ip = crate::host::https::server()?;
     ACTIVE.store(true, Ordering::Relaxed);
     crate::log::throttled_key(("shift redirect", &h), 2, |n| {

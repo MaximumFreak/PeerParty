@@ -64,9 +64,9 @@ pub fn steam_libraries(steam_root: &Path) -> Vec<PathBuf> {
                 && !v.is_empty()
             {
                 let p = PathBuf::from(v);
-                if p.join("steamapps").is_dir() {
+                if p.join("steamapps").is_dir() && !libs.contains(&p) {
                     let canon = canonical_or_lexical(&p);
-                    if !libs.contains(&p) && !seen_canon.contains(&canon) {
+                    if !seen_canon.contains(&canon) {
                         seen_canon.push(canon);
                         libs.push(p);
                     }
@@ -331,10 +331,12 @@ fn resolve_for_exe_with_xdg(
     let mut seen_libs = Vec::new();
     for root in steam_roots {
         for lib in steam_libraries(root) {
-            let canon = canonical_or_lexical(&lib);
-            if !libraries.contains(&lib) && !seen_libs.contains(&canon) {
-                seen_libs.push(canon);
-                libraries.push(lib);
+            if !libraries.contains(&lib) {
+                let canon = canonical_or_lexical(&lib);
+                if !seen_libs.contains(&canon) {
+                    seen_libs.push(canon);
+                    libraries.push(lib);
+                }
             }
         }
     }
@@ -483,14 +485,15 @@ fn parse_vdf_kv(line: &str) -> Option<(String, String)> {
     if trimmed.starts_with("//") {
         return None;
     }
-    let mut parts = Vec::with_capacity(2);
+    let mut first = None;
     let mut chars = trimmed.chars();
     while let Some(c) = chars.next() {
         if c == '"' {
-            parts.push(parse_vdf_quoted(&mut chars)?);
-            if parts.len() == 2 {
-                return Some((parts.remove(0), parts.remove(0)));
+            let val = parse_vdf_quoted(&mut chars)?;
+            if let Some(k) = first {
+                return Some((k, val));
             }
+            first = Some(val);
         }
     }
     None
