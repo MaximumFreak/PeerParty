@@ -35,25 +35,11 @@ if not DLL:
 party = C.CDLL(DLL)
 
 
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a", encoding="utf-8") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
+from _common import Harness  # noqa: E402
 
-
-RESULTS = []
-
-
-def check(name, ok, detail=""):
-    RESULTS.append((name, bool(ok)))
-    log("PASS" if ok else "FAIL", name, detail)
-
-
-def finish():
-    bad = [n for n, ok in RESULTS if not ok]
-    log("RESULT", "ok" if not bad else "failed: " + ", ".join(bad))
-    with open(os.path.join(DIR, f"{ROLE}.result"), "w") as fh:
-        fh.write("ok" if not bad else "failed: " + ", ".join(bad))
-    sys.exit(0 if not bad else 1)
+_H = Harness(DIR, ROLE)
+_H.install_excepthook()
+log, check, finish = _H.log, _H.check, _H.finish
 
 
 def flag(name):

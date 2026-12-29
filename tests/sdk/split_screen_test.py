@@ -173,41 +173,18 @@ if ROLE == "P":
     time.sleep(8)
     sys.exit(0)
 
-RESULTS = []
+from _common import Harness  # noqa: E402
+from _win32_capture import open_k32_session_api, pid_alive, wait_for  # noqa: E402
 
+_H = Harness(DIR, ROLE)
+_H.install_excepthook()
+log, check, finish, skip = _H.log, _H.check, _H.finish, _H.skip
 
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a", encoding="utf-8") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-
-
-def check(name, ok, detail=""):
-    RESULTS.append((name, bool(ok)))
-    log("PASS" if ok else "FAIL", name, detail)
-
-
-def finish():
-    bad = [n for n, ok in RESULTS if not ok]
-    res = "skipped" if not RESULTS else ("ok" if not bad else "failed: " + ", ".join(bad))
-    log("RESULT", res)
-    with open(os.path.join(DIR, f"{ROLE}.result"), "w") as fh:
-        fh.write(res)
-    sys.exit(0 if not bad else 1)
-
-
-k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-k32.OpenProcess.restype = ctypes.c_void_p
-k32.OpenEventW.restype = ctypes.c_void_p
+k32 = open_k32_session_api()
 
 
 def alive(pid):
-    h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return False
-    code = ctypes.c_ulong()
-    ok = k32.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
-    k32.CloseHandle(ctypes.c_void_p(h))
-    return bool(ok) and code.value == 259  # STILL_ACTIVE
+    return pid_alive(k32, pid)
 
 
 def read_pair(name):
@@ -218,18 +195,9 @@ def read_pair(name):
         return None
 
 
-def wait_for(what, until):
-    while time.time() < until:
-        if what():
-            return True
-        time.sleep(0.2)
-    return what()
-
-
 pp = os.environ.get("PPTEST_PEERPARTY")
 if not pp or not os.path.exists(pp):
-    log("SKIP no peerparty.exe to test (PPTEST_PEERPARTY)")
-    finish()
+    skip("no peerparty.exe to test (PPTEST_PEERPARTY)")
 
 env = dict(os.environ)
 env["PEERPARTY_SESSION_HIDDEN"] = "1"

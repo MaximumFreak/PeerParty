@@ -2,10 +2,14 @@
 
 import ctypes
 import glob
+import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+
+NO_WINDOW = 0x08000000
 
 
 def interpreter():
@@ -198,3 +202,203 @@ def wait_for_hooks_ready(log_dir, pred, timeout=15.0, interval=0.05):
             return True
         time.sleep(interval)
     return False
+
+
+def write_json_atomic(path, data):
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    os.replace(tmp_path, path)
+
+
+def copy_probe_scripts(src_path, dest_dir, game_name):
+    """Copy a probe script and `_win32_capture.py` into `dest_dir` so save redirection never hides them."""
+    game = os.path.join(dest_dir, game_name)
+    shutil.copyfile(src_path, game)
+    shutil.copyfile(
+        os.path.join(os.path.dirname(src_path), "_win32_capture.py"),
+        os.path.join(dest_dir, "_win32_capture.py"),
+    )
+    return game
+
+
+def run_warp_capture_phase(
+    harness,
+    k32,
+    pp,
+    game,
+    work_dir,
+    active_sessions,
+    *,
+    label,
+    api_label,
+    report_prefix,
+    virtual_swapchain,
+    init_w,
+    init_h,
+    resize_w,
+    resize_h,
+    frames_per_phase,
+    expected_ring_fmt,
+    virtual_log_needle,
+    check_reports,
+    extra_virtual_label=None,
+):
+    """Shared Role A driver phase for WARP D3D11/D3D12 DXGI capture probes."""
+    log, check = harness.log, harness.check
+    before_failures = sum(1 for ok in harness.results if not ok)
+    phase_dir = os.path.join(work_dir, f"phase-{label}")
+    logs = os.path.join(phase_dir, "logs")
+    data = os.path.join(phase_dir, "data")
+    os.makedirs(logs, exist_ok=True)
+    os.makedirs(data, exist_ok=True)
+
+    env = dict(os.environ)
+    env["PEERPARTY_SESSION_HIDDEN"] = "1"
+    env["PEERPARTY_DATA_DIR"] = data
+    env["PEERPARTY_GAME_ROOT"] = os.path.dirname(interpreter())
+    env["PEERPARTY_DXGI_VIRTUAL_SWAPCHAIN"] = "1" if virtual_swapchain else "0"
+    env["PPTEST_PHASE_DIR"] = phase_dir
+    env["PPTEST_LOG_DIR"] = logs
+
+    args = [
+        pp,
+        "--split-screen",
+        "--instances",
+        "2",
+        "--set",
+        "overlay=off",
+        "--set",
+        "toasts=off",
+        "--set",
+        "voice=off",
+        "--log-dir",
+        logs,
+        interpreter(),
+        game,
+        "G",
+    ]
+    err_path = os.path.join(phase_dir, "peerparty.err")
+    err_fh = open(err_path, "w", encoding="utf-8")
+    session = subprocess.Popen(
+        args,
+        env=env,
+        stderr=err_fh,
+        stdout=subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
+        cwd=phase_dir,
+    )
+    active_sessions.append(session)
+    log(f"{label}: session pid {session.pid}")
+
+    done = wait_for(
+        lambda: all(
+            os.path.exists(os.path.join(phase_dir, f"{report_prefix}-{s}.json")) for s in (0, 1)
+        ),
+        time.time() + 45.0,
+    )
+    check(
+        f"{label}: both players completed {api_label} cycle",
+        done,
+        sorted(os.listdir(phase_dir)),
+    )
+
+    reports = {}
+    for s in (0, 1):
+        p = os.path.join(phase_dir, f"{report_prefix}-{s}.json")
+        if os.path.exists(p):
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    reports[s] = json.load(fh)
+            except (OSError, ValueError) as exc:
+                reports[s] = {"error": repr(exc)}
+
+    check_reports(label, reports, virtual_swapchain)
+
+    listened, rc, took = close_and_wait_session(k32, session, err_fh)
+    check(f"{label}: session listens for Close all", listened)
+    check(
+        f"{label}: session exited cleanly after Close all",
+        rc is not None and took < 20,
+        f"rc={rc} {took:.1f}s",
+    )
+
+    pids = [reports[s]["pid"] for s in (0, 1) if "pid" in reports.get(s, {})]
+    check(
+        f"{label}: both games ended after Close all",
+        len(pids) == 2 and not any(pid_alive(k32, p) for p in pids),
+        pids,
+    )
+
+    with open(err_path, encoding="utf-8", errors="replace") as fh:
+        session_err = fh.read()
+    check(
+        f"{label}: compositor accepted shared textures without fallback",
+        "couldn't be shared with the window" not in session_err,
+        session_err[-400:] if "couldn't be shared with the window" in session_err else "",
+    )
+
+    v_label = (
+        extra_virtual_label
+        if extra_virtual_label is not None
+        else "created zero-copy virtual DXGI swapchain"
+    )
+    for s in (0, 1):
+        pid = reports.get(s, {}).get("pid")
+        own_parts = []
+        for f in glob.glob(os.path.join(logs, f"*-{pid}.log")):
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                own_parts.append(fh.read())
+        own = "".join(own_parts)
+        if virtual_swapchain:
+            check(
+                f"{label}: player {s + 1} {v_label}",
+                virtual_log_needle in own,
+                f"pid={pid}",
+            )
+        else:
+            check(
+                f"{label}: player {s + 1} used real DXGI swapchain (virtual disabled)",
+                "video: created zero-copy virtual DXGI swapchain" not in own,
+                f"pid={pid}",
+            )
+            check(
+                f"{label}: player {s + 1} hooked ResizeBuffers to {resize_w}x{resize_h}",
+                f"video: the game resizes its swap chain's buffers to {resize_w}x{resize_h}" in own,
+                f"pid={pid}",
+            )
+            check(
+                f"{label}: player {s + 1} released swapchain state on window destroy",
+                "destroyed: released" in own and "swap chain state(s)" in own,
+                f"pid={pid}",
+            )
+        check(
+            f"{label}: player {s + 1} reported {init_w}x{init_h} shared capture ring",
+            f"video: frames for the session's window in {init_w}x{init_h} textures (format {expected_ring_fmt},"
+            in own,
+            f"pid={pid}",
+        )
+        check(
+            f"{label}: player {s + 1} reported {resize_w}x{resize_h} shared capture ring after resize",
+            f"video: frames for the session's window in {resize_w}x{resize_h} textures (format {expected_ring_fmt},"
+            in own,
+            f"pid={pid}",
+        )
+        check(
+            f"{label}: compositor drew player {s + 1}'s {init_w}x{init_h} and {resize_w}x{resize_h} shared textures",
+            f"session: player {s + 1}'s frames come as {init_w}x{init_h} shared textures" in own
+            and f"session: player {s + 1}'s frames come as {resize_w}x{resize_h} shared textures"
+            in own,
+            f"pid={pid}",
+        )
+
+    after_failures = sum(1 for ok in harness.results if not ok)
+    if after_failures > before_failures:
+        log(f"--- {label} peerparty.err tail ---")
+        log(session_err[-1200:])
+        for f in sorted(glob.glob(os.path.join(logs, "*.log"))):
+            log(f"--- {label} {os.path.basename(f)} ---")
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            video_lines = [ln for ln in text.splitlines() if "video:" in ln or "session:" in ln]
+            log("\n".join(video_lines[-40:]))

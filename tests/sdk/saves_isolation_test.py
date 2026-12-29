@@ -42,7 +42,12 @@ DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
 HERE = os.path.abspath(__file__)
 sys.path.insert(0, os.path.dirname(HERE))
-from _win32_capture import interpreter, read_own_log  # noqa: E402
+from _win32_capture import (  # noqa: E402
+    copy_probe_scripts,
+    interpreter,
+    read_own_log,
+    write_json_atomic,
+)
 
 NO_WINDOW = 0x08000000
 
@@ -368,56 +373,23 @@ if ROLE == "G":
         res = run_saves_probe()
     except Exception:
         res = {"slot": slot, "pid": os.getpid(), "error": traceback.format_exc()}
-    report_path = os.path.join(phase_dir, f"savesprobe-{slot}.json")
-    tmp_path = report_path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(res, fh)
-    os.replace(tmp_path, report_path)
+    write_json_atomic(os.path.join(phase_dir, f"savesprobe-{slot}.json"), res)
     time.sleep(60)
     sys.exit(0)
 
 
 # ---- Role A: driver ----
 
-RESULTS = []
+from _common import Harness  # noqa: E402
+
 ACTIVE_SESSIONS = []
 CLEANUP_DIRS = []
 phase_dir = None
 logs = None
 reports = {}
 
-
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a", encoding="utf-8") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-
-
-def _crash(kind, value, tb):
-    log("FAIL exception", "".join(traceback.format_exception(kind, value, tb)))
-    try:
-        cleanup_all()
-    except Exception:
-        pass
-    with open(os.path.join(DIR, f"{ROLE}.result"), "w", encoding="utf-8") as fh:
-        fh.write("failed")
-    os._exit(1)
-
-
-sys.excepthook = _crash
-
-
-def check(name, ok, detail=""):
-    RESULTS.append((name, bool(ok)))
-    log("PASS" if ok else "FAIL", name, detail)
-
-
-def finish():
-    bad = [n for n, ok in RESULTS if not ok]
-    res = "skipped" if not RESULTS else ("ok" if not bad else "failed: " + ", ".join(bad))
-    log("RESULT", res)
-    with open(os.path.join(DIR, f"{ROLE}.result"), "w", encoding="utf-8") as fh:
-        fh.write(res)
-    sys.exit(0 if not bad else 1)
+_H = Harness(DIR, ROLE)
+log, check, finish, skip = _H.log, _H.check, _H.finish, _H.skip
 
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -520,6 +492,7 @@ def cleanup_all():
 
 
 atexit.register(cleanup_all)
+_H.install_excepthook(on_crash=cleanup_all)
 
 
 def read_text(path):
@@ -539,8 +512,7 @@ def wait_for(pred, until):
 
 pp = os.environ.get("PPTEST_PEERPARTY")
 if not pp or not os.path.exists(pp):
-    log("SKIP no peerparty.exe to test (PPTEST_PEERPARTY)")
-    finish()
+    skip("no peerparty.exe to test (PPTEST_PEERPARTY)")
 
 TAG = f"PeerPartySavesProbe_{os.getpid()}_{uuid.uuid4().hex[:8]}"
 ROAMING_ROOT = os.path.join(os.environ["APPDATA"], TAG)
@@ -549,12 +521,7 @@ CLEANUP_DIRS.extend([ROAMING_ROOT, LOCAL_ROOT])
 ROAMING_DIR = os.path.join(ROAMING_ROOT, "Profile")
 LOCAL_DIR = os.path.join(LOCAL_ROOT, "Saved")
 
-GAME = os.path.join(DIR, "saves_isolation_game.py")
-shutil.copyfile(HERE, GAME)
-shutil.copyfile(
-    os.path.join(os.path.dirname(HERE), "_win32_capture.py"),
-    os.path.join(DIR, "_win32_capture.py"),
-)
+GAME = copy_probe_scripts(HERE, DIR, "saves_isolation_game.py")
 
 phase_dir = os.path.join(DIR, "phase-saves")
 logs = os.path.join(phase_dir, "logs")
@@ -789,7 +756,7 @@ check(
     {"roaming_exists": os.path.exists(ROAMING_ROOT), "local_exists": os.path.exists(LOCAL_ROOT)},
 )
 
-if any(not ok for _, ok in RESULTS):
+if any(not ok for ok in _H.results):
     session_err = open(err_path, encoding="utf-8", errors="replace").read()
     log("--- peerparty.err tail ---")
     log(session_err[-1200:])

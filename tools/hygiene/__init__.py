@@ -86,7 +86,6 @@ from .rust_checks import (
     tighten_unsafe_safety_baseline,
 )
 from .security_checks import (
-    _scan_own_socket_counts,
     _strip_redact_and_safe_addr_calls,
     check_ip_redaction,
     check_own_socket_registration,

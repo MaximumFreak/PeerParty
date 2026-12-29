@@ -77,26 +77,23 @@ def _skip_block_comment(line: str, i: int, block_depth: int) -> tuple[int, int]:
     return i, block_depth
 
 
-def _raw_string_hashes(line: str, i: int) -> tuple[int, int] | None:
-    """If `line[i:]` starts a Rust raw string (`r"..."`, `br#"..."#`, `cr#"..."#`), return `(content_start, hashes)`."""
-    ch = line[i]
+def _raw_string_hashes(text: str, i: int) -> tuple[int, int] | None:
+    """If a Rust raw string (`r`, `br`, `cr`) starts at `i`, return `(open_end, hashes)`."""
+    n = len(text)
+    ch = text[i]
+    if i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_"):
+        return None
     if ch == "r":
-        if i > 0 and (line[i - 1].isalnum() or line[i - 1] == "_"):
-            return None
-        j = i + 1
-    elif ch in ("b", "c") and i + 1 < len(line) and line[i + 1] == "r":
-        if i > 0 and (line[i - 1].isalnum() or line[i - 1] == "_"):
-            return None
-        j = i + 2
+        prefix_len = 1
+    elif ch in ("b", "c") and i + 1 < n and text[i + 1] == "r":
+        prefix_len = 2
     else:
         return None
-    n = len(line)
-    hashes = 0
-    while j < n and line[j] == "#":
-        hashes += 1
+    j = i + prefix_len
+    while j < n and text[j] == "#":
         j += 1
-    if j < n and line[j] == '"':
-        return j + 1, hashes
+    if j < n and text[j] == '"':
+        return j + 1, j - (i + prefix_len)
     return None
 
 

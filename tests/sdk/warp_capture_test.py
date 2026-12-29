@@ -17,11 +17,8 @@ sessions with `PEERPARTY_SESSION_HIDDEN=1` (so nothing covers the screen):
 
 import atexit
 import ctypes
-import glob
 import json
 import os
-import shutil
-import subprocess
 import sys
 import time
 import traceback
@@ -35,16 +32,15 @@ from _win32_capture import (  # noqa: E402
     WNDCLASSEXW,
     WNDPROC,
     bind_probe_window_api,
-    close_and_wait_session,
     com_method,
     com_release,
-    interpreter,
+    copy_probe_scripts,
     open_k32_session_api,
-    pid_alive,
     pump_messages,
     read_own_log,
-    wait_for,
+    run_warp_capture_phase,
     wait_for_hooks_ready,
+    write_json_atomic,
 )
 
 NO_WINDOW = 0x08000000
@@ -345,11 +341,7 @@ if ROLE == "G":
         res = run_warp_game()
     except Exception:
         res = {"slot": slot, "pid": os.getpid(), "error": traceback.format_exc()}
-    report_path = os.path.join(phase_dir, f"warp-{slot}.json")
-    tmp_path = report_path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(res, fh)
-    os.replace(tmp_path, report_path)
+    write_json_atomic(os.path.join(phase_dir, f"warp-{slot}.json"), res)
     # Stay alive briefly so the driver can verify Close all tears down both games cleanly.
     time.sleep(60)
     sys.exit(0)
@@ -357,53 +349,20 @@ if ROLE == "G":
 
 # ---- Role A: driver ----
 
-RESULTS = []
+from _common import Harness  # noqa: E402
 
-
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a", encoding="utf-8") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-
-
-def _crash(kind, value, tb):
-    log("FAIL exception", "".join(traceback.format_exception(kind, value, tb)))
-    with open(os.path.join(DIR, f"{ROLE}.result"), "w", encoding="utf-8") as fh:
-        fh.write("failed")
-    os._exit(1)
-
-
-sys.excepthook = _crash
-
-
-def check(name, ok, detail=""):
-    RESULTS.append((name, bool(ok)))
-    log("PASS" if ok else "FAIL", name, detail)
-
-
-def finish():
-    bad = [n for n, ok in RESULTS if not ok]
-    res = "skipped" if not RESULTS else ("ok" if not bad else "failed: " + ", ".join(bad))
-    log("RESULT", res)
-    with open(os.path.join(DIR, f"{ROLE}.result"), "w", encoding="utf-8") as fh:
-        fh.write(res)
-    sys.exit(0 if not bad else 1)
-
+_H = Harness(DIR, ROLE)
+_H.install_excepthook()
+log, check, finish, skip = _H.log, _H.check, _H.finish, _H.skip
 
 k32 = open_k32_session_api()
 
-
 pp = os.environ.get("PPTEST_PEERPARTY")
 if not pp or not os.path.exists(pp):
-    log("SKIP no peerparty.exe to test (PPTEST_PEERPARTY)")
-    finish()
+    skip("no peerparty.exe to test (PPTEST_PEERPARTY)")
 
 # Copy the script into the work folder so player 2's save redirection never hides it.
-GAME = os.path.join(DIR, "warp_capture_game.py")
-shutil.copyfile(HERE, GAME)
-shutil.copyfile(
-    os.path.join(os.path.dirname(HERE), "_win32_capture.py"),
-    os.path.join(DIR, "_win32_capture.py"),
-)
+GAME = copy_probe_scripts(HERE, DIR, "warp_capture_game.py")
 
 ACTIVE_SESSIONS = []
 
@@ -417,72 +376,7 @@ def cleanup_sessions():
 atexit.register(cleanup_sessions)
 
 
-def run_capture_phase(label, virtual_swapchain):
-    before_failures = sum(1 for _, ok in RESULTS if not ok)
-    phase_dir = os.path.join(DIR, f"phase-{label}")
-    logs = os.path.join(phase_dir, "logs")
-    data = os.path.join(phase_dir, "data")
-    os.makedirs(logs, exist_ok=True)
-    os.makedirs(data, exist_ok=True)
-
-    env = dict(os.environ)
-    env["PEERPARTY_SESSION_HIDDEN"] = "1"
-    env["PEERPARTY_DATA_DIR"] = data
-    env["PEERPARTY_GAME_ROOT"] = os.path.dirname(interpreter())
-    env["PEERPARTY_DXGI_VIRTUAL_SWAPCHAIN"] = "1" if virtual_swapchain else "0"
-    env["PPTEST_PHASE_DIR"] = phase_dir
-    env["PPTEST_LOG_DIR"] = logs
-
-    args = [
-        pp,
-        "--split-screen",
-        "--instances",
-        "2",
-        "--set",
-        "overlay=off",
-        "--set",
-        "toasts=off",
-        "--set",
-        "voice=off",
-        "--log-dir",
-        logs,
-        interpreter(),
-        GAME,
-        "G",
-    ]
-    err_path = os.path.join(phase_dir, "peerparty.err")
-    err_fh = open(err_path, "w", encoding="utf-8")
-    session = subprocess.Popen(
-        args,
-        env=env,
-        stderr=err_fh,
-        stdout=subprocess.DEVNULL,
-        creationflags=NO_WINDOW,
-        cwd=phase_dir,
-    )
-    ACTIVE_SESSIONS.append(session)
-    log(f"{label}: session pid {session.pid}")
-
-    done = wait_for(
-        lambda: all(os.path.exists(os.path.join(phase_dir, f"warp-{s}.json")) for s in (0, 1)),
-        time.time() + 45.0,
-    )
-    check(
-        f"{label}: both players completed WARP D3D11/DXGI cycle",
-        done,
-        sorted(os.listdir(phase_dir)),
-    )
-
-    reports = {}
-    for s in (0, 1):
-        p = os.path.join(phase_dir, f"warp-{s}.json")
-        if os.path.exists(p):
-            try:
-                with open(p, encoding="utf-8") as fh:
-                    reports[s] = json.load(fh)
-            except (OSError, ValueError) as exc:
-                reports[s] = {"error": repr(exc)}
-
+def check_d3d11_reports(label, reports, virtual_swapchain):
     # D3D11 virtual swapchains allocate 8-bit UNORM backbuffers as _TYPELESS when
     # d3d11_views hooks are armed (matching real DXGI sRGB-view semantics).
     expected_formats = (
@@ -519,89 +413,33 @@ def run_capture_phase(label, virtual_swapchain):
         )
         check(f"{label}: player {s + 1} destroyed window cleanly", r.get("destroyed") is True, r)
 
-    # Trigger Close all and verify clean session + child teardown.
-    listened, rc, took = close_and_wait_session(k32, session, err_fh)
-    check(f"{label}: session listens for Close all", listened)
-    check(
-        f"{label}: session exited cleanly after Close all",
-        rc is not None and took < 20,
-        f"rc={rc} {took:.1f}s",
-    )
 
-    pids = [reports[s]["pid"] for s in (0, 1) if "pid" in reports.get(s, {})]
-    check(
-        f"{label}: both games ended after Close all",
-        len(pids) == 2 and not any(pid_alive(k32, p) for p in pids),
-        pids,
-    )
-
-    session_err = open(err_path, encoding="utf-8", errors="replace").read()
-    check(
-        f"{label}: compositor accepted shared textures without fallback",
-        "couldn't be shared with the window" not in session_err,
-        session_err[-400:] if "couldn't be shared with the window" in session_err else "",
-    )
-
+def run_capture_phase(label, virtual_swapchain):
     # Virtual DXGI swapchain reports typed B8G8R8A8_UNORM (87); D3d11Capture copy-capture
     # allocates typeless B8G8R8A8_TYPELESS (90) so the compositor can bind UNORM or sRGB views.
-    expected_ring_fmt = DXGI_FORMAT_B8G8R8A8_UNORM if virtual_swapchain else 90
-    for s in (0, 1):
-        pid = reports.get(s, {}).get("pid")
-        own = "".join(
-            open(f, encoding="utf-8", errors="replace").read()
-            for f in glob.glob(os.path.join(logs, f"*-{pid}.log"))
-        )
-        if virtual_swapchain:
-            check(
-                f"{label}: player {s + 1} created zero-copy virtual DXGI swapchain",
-                "video: created zero-copy virtual DXGI swapchain (d3d11)" in own,
-                f"pid={pid}",
-            )
-        else:
-            check(
-                f"{label}: player {s + 1} used real DXGI swapchain (virtual disabled)",
-                "video: created zero-copy virtual DXGI swapchain" not in own,
-                f"pid={pid}",
-            )
-            check(
-                f"{label}: player {s + 1} hooked ResizeBuffers to {RESIZE_W}x{RESIZE_H}",
-                f"video: the game resizes its swap chain's buffers to {RESIZE_W}x{RESIZE_H}" in own,
-                f"pid={pid}",
-            )
-            check(
-                f"{label}: player {s + 1} released swapchain state on window destroy",
-                "destroyed: released" in own and "swap chain state(s)" in own,
-                f"pid={pid}",
-            )
-        check(
-            f"{label}: player {s + 1} reported {INIT_W}x{INIT_H} shared capture ring",
-            f"video: frames for the session's window in {INIT_W}x{INIT_H} textures (format {expected_ring_fmt},"
-            in own,
-            f"pid={pid}",
-        )
-        check(
-            f"{label}: player {s + 1} reported {RESIZE_W}x{RESIZE_H} shared capture ring after resize",
-            f"video: frames for the session's window in {RESIZE_W}x{RESIZE_H} textures (format {expected_ring_fmt},"
-            in own,
-            f"pid={pid}",
-        )
-        check(
-            f"{label}: compositor drew player {s + 1}'s {INIT_W}x{INIT_H} and {RESIZE_W}x{RESIZE_H} shared textures",
-            f"session: player {s + 1}'s frames come as {INIT_W}x{INIT_H} shared textures" in own
-            and f"session: player {s + 1}'s frames come as {RESIZE_W}x{RESIZE_H} shared textures"
-            in own,
-            f"pid={pid}",
-        )
-
-    after_failures = sum(1 for _, ok in RESULTS if not ok)
-    if after_failures > before_failures:
-        log(f"--- {label} peerparty.err tail ---")
-        log(session_err[-1200:])
-        for f in sorted(glob.glob(os.path.join(logs, "*.log"))):
-            log(f"--- {label} {os.path.basename(f)} ---")
-            text = open(f, encoding="utf-8", errors="replace").read()
-            video_lines = [ln for ln in text.splitlines() if "video:" in ln or "session:" in ln]
-            log("\n".join(video_lines[-40:]))
+    expected_ring_fmt = (
+        DXGI_FORMAT_B8G8R8A8_UNORM if virtual_swapchain else DXGI_FORMAT_B8G8R8A8_TYPELESS
+    )
+    run_warp_capture_phase(
+        _H,
+        k32,
+        pp,
+        GAME,
+        DIR,
+        ACTIVE_SESSIONS,
+        label=label,
+        api_label="WARP D3D11/DXGI",
+        report_prefix="warp",
+        virtual_swapchain=virtual_swapchain,
+        init_w=INIT_W,
+        init_h=INIT_H,
+        resize_w=RESIZE_W,
+        resize_h=RESIZE_H,
+        frames_per_phase=FRAMES_PER_PHASE,
+        expected_ring_fmt=expected_ring_fmt,
+        virtual_log_needle="video: created zero-copy virtual DXGI swapchain (d3d11)",
+        check_reports=check_d3d11_reports,
+    )
 
 
 run_capture_phase("virtual", virtual_swapchain=True)

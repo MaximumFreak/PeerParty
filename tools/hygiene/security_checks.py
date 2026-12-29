@@ -69,26 +69,6 @@ def _scan_own_socket_scopes(
     return results
 
 
-def _scan_own_socket_counts(path: pathlib.Path) -> tuple[list[int], list[int], int, int]:
-    """Return (tcp_bind_lines, udp_bind_lines, own_tcp_count, own_udp_count) for prod lines.
-
-    Fallback chains like `TcpListener::bind(a).or_else(|_| TcpListener::bind(b))` create at most
-    one socket and count as a single bind site.
-    """
-    tcp_binds: list[int] = []
-    udp_binds: list[int] = []
-    own_tcp_count = 0
-    own_udp_count = 0
-    for _, t_b, u_b, o_t, o_u in _scan_own_socket_scopes(path):
-        tcp_binds.extend(t_b)
-        udp_binds.extend(u_b)
-        own_tcp_count += o_t
-        own_udp_count += o_u
-    tcp_binds.sort()
-    udp_binds.sort()
-    return tcp_binds, udp_binds, own_tcp_count, own_udp_count
-
-
 def _find_unregistered_own_sockets_from_scopes(
     scopes: list[tuple[str, list[int], list[int], int, int]], rel: str
 ) -> tuple[list[str], list[str]]:
@@ -252,26 +232,44 @@ def check_ip_redaction(
                     break
                 ln = prod[: m.start()].count("\n") + 1
                 open_idx = m.end() - 1
-                is_dbg = m.group(0).lstrip().startswith("dbg!")
+                macro_name = m.group(0).lstrip()
+                is_dbg = macro_name.startswith("dbg!")
+                is_write = macro_name.startswith(("write!", "writeln!"))
+                is_tracing = macro_name.startswith(
+                    ("tracing::", "info!", "warn!", "error!", "debug!", "trace!")
+                )
                 args_str, end_pos = _extract_balanced_call(prod, open_idx)
                 pos = end_pos
                 top_args = _split_top_level_args(args_str)
-                # 1. Direct inline format interpolation `{peer_addr}` etc. inside string literals.
+                fmt_idx: int | None = None
+                if is_write:
+                    if len(top_args) > 1 and _is_bare_string_literal(top_args[1]):
+                        fmt_idx = 1
+                elif is_tracing:
+                    for idx, arg in enumerate(top_args):
+                        if _is_bare_string_literal(arg):
+                            fmt_idx = idx
+                            break
+                        if not re.match(r"^\s*[A-Za-z_][A-Za-z0-9_.]*\s*=", arg):
+                            break
+                elif top_args and _is_bare_string_literal(top_args[0]):
+                    fmt_idx = 0
+                # 1. Direct inline format interpolation `{peer_addr}` etc. inside the format string.
                 flagged_var: str | None = None
-                for sm in re.finditer(r'"((?:\\.|[^"\\])*)"', args_str):
-                    for fm in INLINE_RAW_ADDR_FMT_RE.finditer(sm.group(1)):
+                if fmt_idx is not None:
+                    fmt_arg = top_args[fmt_idx]
+                    trailing_args = top_args[fmt_idx + 1 :]
+                    for fm in INLINE_RAW_ADDR_FMT_RE.finditer(fmt_arg):
                         var = fm.group(1)
                         # Skip `{var}` only when a format-arg after the format string binds it
                         # to `redact::...`. In `tracing::*!`, leading `var = redact::...` fields
                         # do NOT shadow `{var}` in the format string (it captures the raw local).
                         if any(
                             re.match(rf"^\s*{re.escape(var)}\s*=\s*redact::", arg)
-                            for arg in top_args[1:]
+                            for arg in trailing_args
                         ):
                             continue
                         flagged_var = var
-                        break
-                    if flagged_var is not None:
                         break
                 # 2. Bare variable arguments outside string literals and outside redact::*(...).
                 if flagged_var is None and top_args:

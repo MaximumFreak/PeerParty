@@ -17,7 +17,6 @@ import ctypes
 import glob
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -33,6 +32,7 @@ from _win32_capture import (  # noqa: E402
     WNDPROC,
     bind_probe_window_api,
     close_and_wait_session,
+    copy_probe_scripts,
     interpreter,
     open_k32_session_api,
     pid_alive,
@@ -40,6 +40,7 @@ from _win32_capture import (  # noqa: E402
     read_own_log,
     wait_for,
     wait_for_hooks_ready,
+    write_json_atomic,
 )
 
 NO_WINDOW = 0x08000000
@@ -326,63 +327,26 @@ if ROLE == "G":
         res = run_opengl_game()
     except Exception:
         res = {"slot": slot, "pid": os.getpid(), "error": traceback.format_exc()}
-    report_path = os.path.join(phase_dir, f"gl-{slot}.json")
-    tmp_path = report_path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(res, fh)
-    os.replace(tmp_path, report_path)
+    write_json_atomic(os.path.join(phase_dir, f"gl-{slot}.json"), res)
     time.sleep(60)
     sys.exit(0)
 
 
 # ---- Role A: driver ----
 
-RESULTS = []
+from _common import Harness  # noqa: E402
 
-
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a", encoding="utf-8") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-
-
-def _crash(kind, value, tb):
-    log("FAIL exception", "".join(traceback.format_exception(kind, value, tb)))
-    with open(os.path.join(DIR, f"{ROLE}.result"), "w", encoding="utf-8") as fh:
-        fh.write("failed")
-    os._exit(1)
-
-
-sys.excepthook = _crash
-
-
-def check(name, ok, detail=""):
-    RESULTS.append((name, bool(ok)))
-    log("PASS" if ok else "FAIL", name, detail)
-
-
-def finish():
-    bad = [n for n, ok in RESULTS if not ok]
-    res = "skipped" if not RESULTS else ("ok" if not bad else "failed: " + ", ".join(bad))
-    log("RESULT", res)
-    with open(os.path.join(DIR, f"{ROLE}.result"), "w", encoding="utf-8") as fh:
-        fh.write(res)
-    sys.exit(0 if not bad else 1)
-
+_H = Harness(DIR, ROLE)
+_H.install_excepthook()
+log, check, finish, skip = _H.log, _H.check, _H.finish, _H.skip
 
 k32 = open_k32_session_api()
 
-
 pp = os.environ.get("PPTEST_PEERPARTY")
 if not pp or not os.path.exists(pp):
-    log("SKIP no peerparty.exe to test (PPTEST_PEERPARTY)")
-    finish()
+    skip("no peerparty.exe to test (PPTEST_PEERPARTY)")
 
-GAME = os.path.join(DIR, "opengl_capture_game.py")
-shutil.copyfile(HERE, GAME)
-shutil.copyfile(
-    os.path.join(os.path.dirname(HERE), "_win32_capture.py"),
-    os.path.join(DIR, "_win32_capture.py"),
-)
+GAME = copy_probe_scripts(HERE, DIR, "opengl_capture_game.py")
 
 ACTIVE_SESSIONS = []
 
@@ -541,7 +505,7 @@ for s in (0, 1):
         f"pid={pid}",
     )
 
-if any(not ok for _, ok in RESULTS):
+if any(not ok for ok in _H.results):
     log("--- peerparty.err tail ---")
     log(session_err[-1200:])
     for f in sorted(glob.glob(os.path.join(logs, "*.log"))):

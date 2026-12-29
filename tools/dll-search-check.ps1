@@ -49,7 +49,15 @@ function Get-Loaded([Diagnostics.Process]$p, [string]$mode) {
     while ($true) {
         $p.Refresh()
         if ($p.HasExited) { throw "peerparty.exe exited before its DLLs could be listed (exit code $($p.ExitCode))" }
-        $mods = @((Get-Process -Id $p.Id).Modules | ForEach-Object FileName)
+        try {
+            $mods = @((Get-Process -Id $p.Id -ErrorAction Stop).Modules | ForEach-Object FileName)
+        } catch {
+            $p.Refresh()
+            if ($p.HasExited) {
+                throw "peerparty.exe exited before its DLLs could be listed (exit code $($p.ExitCode))"
+            }
+            throw
+        }
         $sig = ($mods | Sort-Object) -join "`n"
         if ($prev -ne "" -and $sig -eq $prev) { break }
         if ($deadline.ElapsedMilliseconds -ge 5000) { break }
