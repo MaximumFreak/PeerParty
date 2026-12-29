@@ -282,7 +282,7 @@ fn carry(inner: &Inner, s: &mut State, from: PeerId, to: PeerId, stream: u64, da
             || to == from
             || !up(to)
             || !up(from)
-            || !share_a_lobby(s, from, to)
+            || !share_a_lobby(&s.lobbies, from, to)
             || s.relay.hops.len() >= HOPS_MAX
         {
             refuse(s);

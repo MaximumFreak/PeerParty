@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use super::{Inner, Role, State, Trust, rank};
+use super::{Held, Inner, Role, State, Trust, rank};
 use crate::crypto::{Ephemeral, Keys};
 use crate::hello::HelloRewriter;
 use crate::id::PeerId;
@@ -268,9 +268,9 @@ fn worse(a: Trust, b: Trust) -> Trust {
 }
 
 /// Whether `a` and `b` are both in one lobby we're in (as we see it).
-fn share_a_lobby(s: &State, a: PeerId, b: PeerId) -> bool {
+fn share_a_lobby(lobbies: &HashMap<String, Held>, a: PeerId, b: PeerId) -> bool {
     let in_it = |l: &crate::lobby::Lobby, p: PeerId| l.owner == p || l.member(p).is_some();
-    s.lobbies
+    lobbies
         .values()
         .any(|h| h.role != Role::Joining && in_it(&h.lobby, a) && in_it(&h.lobby, b))
 }
@@ -358,25 +358,26 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             }
             TryPhase::Idle => {}
         }
-        let Some(t) = s.relay.tries.get_mut(&far) else {
+        let Some(t) = s.relay.tries.get(&far) else {
             continue;
         };
-        let tried = t.tried.clone();
         let mut hops: Vec<PeerId> = s
             .peers
             .iter()
             .filter(|(id, p)| {
-                **id != far && p.phase.is_live() && !p.stranger && !tried.contains(id)
+                **id != far && p.phase.is_live() && !p.stranger && !t.tried.contains(id)
             })
             .map(|(id, _)| *id)
-            .filter(|h| share_a_lobby(s, *h, far))
+            .filter(|h| share_a_lobby(&s.lobbies, *h, far))
             .collect();
-        let order = super::by_standing(
-            s.peers
-                .iter()
-                .map(|(id, p)| (p.trust, p.relayed, p.joined, *id)),
-        );
-        hops.sort_by_key(|h| order.iter().position(|o| o == h));
+        if hops.len() > 1 {
+            let order = super::by_standing(
+                s.peers
+                    .iter()
+                    .map(|(id, p)| (p.trust, p.relayed, p.joined, *id)),
+            );
+            hops.sort_by_key(|h| order.iter().position(|o| o == h));
+        }
         let Some(t) = s.relay.tries.get_mut(&far) else {
             continue;
         };

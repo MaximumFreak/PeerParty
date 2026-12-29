@@ -334,7 +334,10 @@ fn token_sig_result(
         let data_ptr = buffer.cast::<TokenSigData>();
         let tok_ptr = buffer.add(size_of::<TokenSigData>());
         if utf16 {
-            let units: Vec<u16> = LOCAL_XBL_TOKEN.encode_utf16().chain(Some(0)).collect();
+            let mut units = [0u16; LOCAL_XBL_TOKEN.len() + 1];
+            for (dst, b) in units.iter_mut().zip(LOCAL_XBL_TOKEN.bytes()) {
+                *dst = u16::from(b);
+            }
             let tok_bytes = units.len() * 2;
             std::ptr::copy_nonoverlapping(units.as_ptr().cast::<u8>(), tok_ptr, tok_bytes);
             let sig_ptr = tok_ptr.add(tok_bytes);
