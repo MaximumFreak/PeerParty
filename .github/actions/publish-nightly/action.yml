@@ -76,8 +76,12 @@ runs:
           retry gh release upload nightly \
             release-assets/peerparty.exe \
             release-assets/peerparty.exe.sha256 \
+            release-assets/peerparty.exe.bundle \
             release-assets/PeerParty-Linux-SteamOS.AppImage \
             release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
+            release-assets/PeerParty-Linux-SteamOS.AppImage.bundle \
+            release-assets/SHA256SUMS \
+            release-assets/SHA256SUMS.bundle \
             release-assets/peerparty-nightly-sbom.cdx.json \
             THIRD-PARTY-NOTICES.md \
             --clobber
@@ -89,8 +93,12 @@ runs:
           retry gh release create nightly \
             release-assets/peerparty.exe \
             release-assets/peerparty.exe.sha256 \
+            release-assets/peerparty.exe.bundle \
             release-assets/PeerParty-Linux-SteamOS.AppImage \
             release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
+            release-assets/PeerParty-Linux-SteamOS.AppImage.bundle \
+            release-assets/SHA256SUMS \
+            release-assets/SHA256SUMS.bundle \
             release-assets/peerparty-nightly-sbom.cdx.json \
             THIRD-PARTY-NOTICES.md \
             --target "$TARGET_SHA" \

@@ -59,7 +59,7 @@ game.exe
  │
  └─ peerparty_hook.dll  (loaded first by peerparty.exe)
       ├─ front ends:  Steam · EOS · PlayFab · Galaxy · Photon · UGS · Xbox Live · Discord ·
-      │               and other SDK layers (32 Tier 2b crates total in `crates/hooks/hook_*/`)
+      │               and other SDK layers (27 Tier 2c crates total in `crates/hooks/hook_*/`)
       └─ LAN core:    identity · discovery · mesh · lobbies · presence · invites · channels · voice
                          │
                          └── TCP + UDP on the LAN, or an encrypted tunnel over the internet

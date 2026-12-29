@@ -263,7 +263,7 @@ class NewSdkTests(unittest.TestCase):
         )
         design_md = root / "docs" / "design.md"
         design_md.write_text(
-            "and other SDK layers (2 Tier 2b crates total in `crates/hooks/hook_*/`)\n",
+            "and other SDK layers (2 Tier 2c crates total in `crates/hooks/hook_*/`)\n",
             encoding="utf-8",
         )
 
@@ -372,21 +372,21 @@ class NewSdkTests(unittest.TestCase):
             # Re-running wire_workspace is a no-op.
             self.assertEqual(new_sdk.wire_workspace(root, "beta", "Beta SDK"), [])
             self.assertIn(
-                "3 Tier 2b crates total",
+                "3 Tier 2c crates total",
                 (root / "docs" / "design.md").read_text(encoding="utf-8"),
             )
 
             # Even when Cargo.toml is already wired, a stale docs/design.md count is corrected.
             design_path = root / "docs" / "design.md"
             design_path.write_text(
-                "and other SDK layers (99 Tier 2b crates total in `crates/hooks/hook_*/`)\n",
+                "and other SDK layers (99 Tier 2c crates total in `crates/hooks/hook_*/`)\n",
                 encoding="utf-8",
             )
             self.assertEqual(
                 new_sdk.wire_workspace(root, "beta", "Beta SDK"),
                 ["docs/design.md"],
             )
-            self.assertIn("3 Tier 2b crates total", design_path.read_text(encoding="utf-8"))
+            self.assertIn("3 Tier 2c crates total", design_path.read_text(encoding="utf-8"))
 
             # Even when AGENTS.md already lists the guide, stale workspace crate counts
             # are detected by _docs_already_in_sync and self-healed on re-run.

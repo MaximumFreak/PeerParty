@@ -7,8 +7,8 @@ workspace layout, hook invariants, and full contributor rules.
 
 - [AGENTS.md](AGENTS.md): crate layout, build/check commands, architecture and hook
   invariants, and PR conventions.
-- [docs/architecture-map.md](docs/architecture-map.md): generated 4-tier crate
-  dependency matrix.
+- [docs/architecture-map.md](docs/architecture-map.md): generated tiered crate
+  dependency matrix (`0 -> 1 -> 2a/2b -> 2c -> 3`).
 - [docs/testing.md](docs/testing.md): automated unit, loopback, split-screen, and
   two-copy SDK test suites (including `PPTEST_*` variables).
 - [LEGAL.md](LEGAL.md): legal boundaries, third-party code, and what PeerParty writes

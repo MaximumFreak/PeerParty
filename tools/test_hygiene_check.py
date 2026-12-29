@@ -589,6 +589,64 @@ class HygieneCheckTests(unittest.TestCase):
             )
             self.assertEqual(hc.check_py_file_sizes(root, max_lines=20), [])
 
+    def test_check_crate_cycles_reports_cycles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with mock.patch(
+                "workspace_graph.load_workspace", return_value=mock.Mock()
+            ) as load_mock:
+                with mock.patch("workspace_graph.find_crate_cycles", return_value=[]):
+                    self.assertEqual(hc.check_crate_cycles(root), [])
+                load_mock.assert_called_once()
+                with mock.patch(
+                    "workspace_graph.find_crate_cycles",
+                    return_value=[["alpha", "beta"]],
+                ):
+                    errs = hc.check_crate_cycles(root, graph=mock.Mock())
+                    self.assertEqual(errs, ["Crate dependency cycle: alpha <-> beta"])
+
+    def test_check_module_cycles_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tools = root / "tools"
+            tools.mkdir()
+            bp = tools / "module_cycles_baseline.json"
+            members = ["crates/core/demo"]
+
+            # Missing baseline file.
+            missing_errs = hc.check_module_cycles(root, members)
+            self.assertEqual(len(missing_errs), 1)
+            self.assertIn("baseline file missing", missing_errs[0])
+
+            # Clean match against baseline.
+            bp.write_text(
+                json.dumps({"demo": [["a", "b"]]}),
+                encoding="utf-8",
+            )
+            with mock.patch(
+                "workspace_graph.find_module_cycles",
+                return_value={"demo": [["b", "a"]]},
+            ):
+                self.assertEqual(hc.check_module_cycles(root, members), [])
+
+            # Newly introduced cycle rejected.
+            with mock.patch(
+                "workspace_graph.find_module_cycles",
+                return_value={"demo": [["a", "b"], ["c", "d"]]},
+            ):
+                errs = hc.check_module_cycles(root, members)
+                self.assertEqual(len(errs), 1)
+                self.assertIn("new intra-crate module cycle c <-> d", errs[0])
+
+            # Stale baseline entry rejected.
+            with mock.patch(
+                "workspace_graph.find_module_cycles",
+                return_value={},
+            ):
+                errs = hc.check_module_cycles(root, members)
+                self.assertEqual(len(errs), 1)
+                self.assertIn("stale cycle entry in demo: a <-> b", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()
