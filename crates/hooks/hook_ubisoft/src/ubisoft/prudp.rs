@@ -256,18 +256,20 @@ impl PrudpPacket {
     }
 
     /// Computes the 16-byte PRUDP V1 HMAC-MD5 signature over header fields, options, and payload.
+    /// Returns `None` if `self.payload.len()` exceeds `u16::MAX`.
     pub fn compute_v1_signature(
         &self,
         options: &[u8],
         access_key: &[u8],
         session_key: Option<&[u8]>,
-    ) -> [u8; 16] {
+    ) -> Option<[u8; 16]> {
+        let payload_len = u16::try_from(self.payload.len()).ok()?;
         let key = md5(access_key);
         let mut msg = Vec::with_capacity(
             12 + session_key.map_or(0, |s| s.len()) + options.len() + self.payload.len(),
         );
         // Header bytes [4..14] excluding magic/version/opt_len/signature
-        msg.extend_from_slice(&(self.payload.len() as u16).to_le_bytes());
+        msg.extend_from_slice(&payload_len.to_le_bytes());
         msg.push(self.src.to_byte());
         msg.push(self.dst.to_byte());
         let tf = (self.flags << 4) | ((self.pkt_type & 0x0F) as u16);
@@ -280,7 +282,7 @@ impl PrudpPacket {
         }
         msg.extend_from_slice(options);
         msg.extend_from_slice(&self.payload);
-        hmac_md5(&key, &msg)
+        Some(hmac_md5(&key, &msg))
     }
 
     /// Verifies a PRUDP V1 wire packet's 16-byte HMAC-MD5 signature when `access_key` is known.
@@ -301,7 +303,10 @@ impl PrudpPacket {
         if opt_end > wire.len() {
             return false;
         }
-        let expected = self.compute_v1_signature(&wire[30..opt_end], access_key, session_key);
+        let Some(expected) = self.compute_v1_signature(&wire[30..opt_end], access_key, session_key)
+        else {
+            return false;
+        };
         constant_time_eq(&expected, &wire[14..30])
     }
 
@@ -614,6 +619,9 @@ impl PrudpPacket {
 
     /// Encodes a PRUDP V1 packet, computing its HMAC-MD5 signature when `access_key` is given.
     pub fn encode_v1(&self, access_key: Option<&[u8]>, session_key: Option<&[u8]>) -> Vec<u8> {
+        let Ok(payload_len) = u16::try_from(self.payload.len()) else {
+            return Vec::new();
+        };
         let mut opts_buf = [0u8; 34];
         let mut opt_len = 0usize;
         if let Some(sf) = self.supported_functions {
@@ -650,7 +658,10 @@ impl PrudpPacket {
         let opts = &opts_buf[..opt_len];
 
         let sig = if let Some(ak) = access_key {
-            self.compute_v1_signature(opts, ak, session_key)
+            let Some(sig) = self.compute_v1_signature(opts, ak, session_key) else {
+                return Vec::new();
+            };
+            sig
         } else {
             let mut s = [0u8; 16];
             let copy_len = self.signature.len().min(16);
@@ -662,7 +673,7 @@ impl PrudpPacket {
         out.extend_from_slice(&V1_MAGIC);
         out.push(1u8); // version
         out.push(opts.len() as u8);
-        out.extend_from_slice(&(self.payload.len() as u16).to_le_bytes());
+        out.extend_from_slice(&payload_len.to_le_bytes());
         out.push(self.src.to_byte());
         out.push(self.dst.to_byte());
         let tf = (self.flags << 4) | ((self.pkt_type & 0x0F) as u16);
@@ -897,5 +908,21 @@ impl Rc4 {
             let k = self.s[self.s[self.i as usize].wrapping_add(self.s[self.j as usize]) as usize];
             *b ^= k;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_v1_signature_and_encode_reject_oversized_payload() {
+        let pkt = PrudpPacket {
+            payload: vec![0u8; usize::from(u16::MAX) + 1],
+            ..PrudpPacket::default()
+        };
+        assert_eq!(pkt.compute_v1_signature(&[], b"key", None), None);
+        assert!(pkt.encode_v1(Some(b"key"), None).is_empty());
+        assert!(pkt.encode_v1(None, None).is_empty());
     }
 }
