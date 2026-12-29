@@ -146,13 +146,14 @@ fn access_token(world: &World, platform: Platform, portal_user_id: &str, iat: i6
 }
 
 fn claims(world: &World, platform: Platform, portal_user_id: &str, iat: i64) -> Json {
-    let mut c = vec![
+    let mut c = Vec::with_capacity(19);
+    c.extend([
         ("active_player_id", Json::int(player_id(world.me))),
         ("active_player_uuid", Json::str(player_uuid(world.me))),
         ("person_id", Json::str(person_id(world.me))),
         ("display_name", Json::str(&world.name)),
         ("platform", Json::str(platform.name)),
-    ];
+    ]);
     if let Some(id) = platform.portal_id {
         c.push(("portal_id", Json::int(id.into())));
     }
@@ -205,12 +206,8 @@ pub fn check_bearer(st: &State, header: Option<&str>) -> Option<Reply> {
 
 /// `POST /users/v1/login`: every grant succeeds, always as this copy's player.
 pub fn login(world: &World, st: &mut State, body: &Json) -> Reply {
-    let grant = body
-        .get("grant_type")
-        .as_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let platform = if grant == "refresh" {
+    let grant = body.get("grant_type").as_str().unwrap_or_default();
+    let platform = if grant.eq_ignore_ascii_case("refresh") {
         // The platform the refreshed sign-in had, else the last one this copy signed in with.
         let token = body
             .get("portal_access_token")
@@ -224,7 +221,7 @@ pub fn login(world: &World, st: &mut State, body: &Json) -> Reply {
             .or(st.platform)
             .unwrap_or(ANON)
     } else {
-        platform_of(&grant)
+        platform_of(grant)
     };
     st.platform = Some(platform);
     let portal_user_id = portal_user_id(world.me, platform);
@@ -237,7 +234,8 @@ pub fn login(world: &World, st: &mut State, body: &Json) -> Reply {
     }
     st.refresh.push_back((refresh.clone(), platform));
     st.publish();
-    let mut j = vec![
+    let mut j = Vec::with_capacity(17);
+    j.extend([
         (
             "permissions",
             Json::Arr(permissions().into_iter().map(Json::str).collect()),
@@ -245,7 +243,7 @@ pub fn login(world: &World, st: &mut State, body: &Json) -> Reply {
         ("active_player_id", Json::int(player_id(world.me))),
         ("active_player_uuid", Json::str(player_uuid(world.me))),
         ("platform", Json::str(platform.name)),
-    ];
+    ]);
     if let Some(id) = platform.portal_id {
         j.push(("portal_id", Json::int(id.into())));
     }
@@ -293,7 +291,8 @@ pub fn links(world: &World, st: &State, uuid: &str) -> Reply {
         return Reply::err(404, "user_not_found", "no such player", true);
     };
     let (platform, portal_user_id) = world.identity_of(st, peer);
-    let mut portal = vec![("portal_user_id", Json::str(portal_user_id))];
+    let mut portal = Vec::with_capacity(6);
+    portal.push(("portal_user_id", Json::str(portal_user_id)));
     if let Some(id) = platform.portal_id {
         portal.push(("portal_id", Json::int(id.into())));
     }

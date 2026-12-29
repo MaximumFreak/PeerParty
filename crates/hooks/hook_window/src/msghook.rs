@@ -362,8 +362,15 @@ crate::sys::ffi::ffi_fn! {
 
 fn remove_noted(hook: isize) -> bool {
     let mut v = lock_ordered(&STATE.noted, LockLevel::Input, "msghook.noted");
-    let was_synthetic = v.iter().any(|x| x.hook == hook && x.synthetic);
-    v.retain(|x| x.hook != hook);
+    let mut was_synthetic = false;
+    v.retain(|x| {
+        if x.hook == hook {
+            was_synthetic |= x.synthetic;
+            false
+        } else {
+            true
+        }
+    });
     sync_flags(&v);
     was_synthetic
 }
