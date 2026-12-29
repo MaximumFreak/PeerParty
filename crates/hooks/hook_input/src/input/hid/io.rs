@@ -237,17 +237,18 @@ crate::sys::ffi::ffi_fn! {
 const MAX_PENDING: usize = 64;
 
 /// Tracks an in-flight overlapped HID read/ioctl so `on_overlapped_result` can overwrite
-/// its buffer on completion. Returns `false` when the bounded table is full with other live
-/// entries instead of evicting the oldest live entry.
-pub(super) fn track_pending(ol: *mut Overlapped, h: usize, buf: usize, standby: bool) -> bool {
+/// its buffer on completion. Unlike `ex_track`, no caller callback is replaced here, and
+/// completions delivered via IOCP/wait or abandoned across `CloseHandle` never call
+/// `forget`; evict the oldest entry when full so stale addresses cannot permanently wedge
+/// tracking for subsequent standby/held reads.
+pub(super) fn track_pending(ol: *mut Overlapped, h: usize, buf: usize, standby: bool) {
     let mut p = lock_state(&STATE.pending, "input.hid.pending");
     p.retain(|(o, _, _, _)| *o != ol as usize);
     if p.len() >= MAX_PENDING {
-        return false;
+        p.pop_front();
     }
     p.push_back((ol as usize, h, buf, standby));
     STATE.pending_any.store(true, Ordering::Release);
-    true
 }
 
 pub(super) fn forget(ol: *mut Overlapped) {

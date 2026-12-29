@@ -156,7 +156,7 @@ fn ex_track_rejects_overflow_and_allows_retrack_when_full() {
 }
 
 #[test]
-fn track_pending_rejects_overflow_and_allows_retrack_when_full() {
+fn track_pending_evicts_oldest_and_allows_retrack_when_full() {
     let _turn = crate::overlay::test_turn();
     {
         let mut p = STATE.pending.lock();
@@ -166,14 +166,14 @@ fn track_pending_rejects_overflow_and_allows_retrack_when_full() {
     // SAFETY: `Overlapped` is a plain-old-data Win32 struct valid when zeroed.
     let mut ols: Vec<Overlapped> = (0..66).map(|_| unsafe { std::mem::zeroed() }).collect();
     for (i, ol) in ols[..64].iter_mut().enumerate() {
-        assert!(track_pending(ol, 0x3000 + i, 0x4000 + i, true));
+        track_pending(ol, 0x3000 + i, 0x4000 + i, true);
     }
     assert!(STATE.pending_any.load(Ordering::Acquire));
 
-    // Re-tracking an already-present OVERLAPPED succeeds while at capacity.
-    assert!(track_pending(&mut ols[0], 0x3100, 0x4100, false));
-    // A distinct OVERLAPPED is rejected without evicting slot 0 or slot 63.
-    assert!(!track_pending(&mut ols[64], 0x3040, 0x4040, true));
+    // Re-tracking an already-present OVERLAPPED moves it to the back without growing or evicting.
+    track_pending(&mut ols[0], 0x3100, 0x4100, false);
+    // A distinct OVERLAPPED evicts the oldest entry (slot 1) instead of wedging the table.
+    track_pending(&mut ols[64], 0x3040, 0x4040, true);
 
     {
         let p = STATE.pending.lock();
@@ -186,19 +186,34 @@ fn track_pending_rejects_overflow_and_allows_retrack_when_full() {
                     && !s)
         );
         assert!(
+            !p.iter()
+                .any(|&(o, _, _, _)| o == &ols[1] as *const Overlapped as usize)
+        );
+        assert!(
             p.iter()
                 .any(|&(o, h, _, _)| o == &ols[63] as *const Overlapped as usize && h == 0x303F)
         );
         assert!(
-            !p.iter()
-                .any(|&(o, _, _, _)| o == &ols[64] as *const Overlapped as usize)
+            p.iter()
+                .any(|&(o, h, _, _)| o == &ols[64] as *const Overlapped as usize && h == 0x3040)
         );
     }
 
-    // Forgetting slot 0 frees capacity for slot 64.
+    // Forgetting slot 0 frees capacity for slot 65 without evicting slot 2.
     super::io::forget(&mut ols[0]);
-    assert!(track_pending(&mut ols[64], 0x3040, 0x4040, true));
-    assert!(!track_pending(&mut ols[65], 0x3041, 0x4041, true));
+    track_pending(&mut ols[65], 0x3041, 0x4041, true);
+    {
+        let p = STATE.pending.lock();
+        assert_eq!(p.len(), 64);
+        assert!(
+            p.iter()
+                .any(|&(o, _, _, _)| o == &ols[2] as *const Overlapped as usize)
+        );
+        assert!(
+            p.iter()
+                .any(|&(o, h, _, _)| o == &ols[65] as *const Overlapped as usize && h == 0x3041)
+        );
+    }
 
     {
         let mut p = STATE.pending.lock();
