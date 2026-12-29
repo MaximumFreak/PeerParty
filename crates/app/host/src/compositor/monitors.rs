@@ -5,27 +5,18 @@ impl CompositorWindow {
     /// monitors from OS `MonitorInfo` so Monitor 0's anchor identity survives dock/undock
     /// origin shifts and per-display refresh rates stay accurate across in-place Hz switches.
     pub fn seed_monitor_names(&mut self, info: &[MonitorInfo]) {
-        self.last_enumerated_names = self
-            .last_enumerated_monitors
-            .iter()
-            .map(|b| {
-                info.iter()
-                    .find(|m| m.bounds == *b)
-                    .or_else(|| info.iter().find(|m| m.bounds.x == b.x && m.bounds.y == b.y))
-                    .filter(|m| !m.name.is_empty())
-                    .map(|m| m.name.clone())
-            })
-            .collect();
-        self.monitor_refresh_hz = self
-            .last_enumerated_monitors
-            .iter()
-            .map(|b| {
-                info.iter()
-                    .find(|m| m.bounds == *b)
-                    .or_else(|| info.iter().find(|m| m.bounds.x == b.x && m.bounds.y == b.y))
-                    .map_or(60, |m| m.refresh_hz.max(30))
-            })
-            .collect();
+        let mut names = Vec::with_capacity(self.last_enumerated_monitors.len());
+        let mut hz = Vec::with_capacity(self.last_enumerated_monitors.len());
+        for b in &self.last_enumerated_monitors {
+            let m = info
+                .iter()
+                .find(|m| m.bounds == *b)
+                .or_else(|| info.iter().find(|m| m.bounds.x == b.x && m.bounds.y == b.y));
+            names.push(m.filter(|m| !m.name.is_empty()).map(|m| m.name.clone()));
+            hz.push(m.map_or(60, |m| m.refresh_hz.max(30)));
+        }
+        self.last_enumerated_names = names;
+        self.monitor_refresh_hz = hz;
     }
 
     /// Opens an output window for monitor `0` and any secondary monitor currently hosting
