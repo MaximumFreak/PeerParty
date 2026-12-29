@@ -213,7 +213,7 @@ impl Pads {
                     Seat::Wgi(id) => self.wgi_snap.iter().any(|w| w.id == *id),
                     Seat::Device { .. } => hid
                         .iter()
-                        .any(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)),
+                        .any(|h| h.alive.load(Ordering::Relaxed) && same_device_seat(h, &hid, s)),
                 };
                 Some(SeatInfo {
                     style: k.style,
@@ -234,7 +234,7 @@ impl Pads {
                 let hid = self.hid.lock();
                 let h = hid
                     .iter()
-                    .find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s))?;
+                    .find(|h| h.alive.load(Ordering::Relaxed) && same_device_seat(h, &hid, s))?;
                 DevicePin::Hid(hid_pin_key(h, &hid))
             }
         };
@@ -288,7 +288,7 @@ impl Pads {
             Seat::Device { .. } => {
                 let hid = self.hid.lock();
                 hid.iter()
-                    .find(|h| device_seat(h, &hid).same(s))
+                    .find(|h| same_device_seat(h, &hid, s))
                     .map(|h| (h.product.clone(), h.kind))
                     .unwrap_or_else(|| (String::new(), DeviceKind::Gamepad))
             }
@@ -703,15 +703,24 @@ impl Pads {
     }
 }
 
+fn contains_ascii_icase(haystack: &str, needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// Whether `name` identifies the Steam Deck's built-in physical controller (`28de:1205`).
 fn is_steam_deck_builtin(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("28de:1205") || lower.contains("steam deck")
+    contains_ascii_icase(name, b"28de:1205") || contains_ascii_icase(name, b"steam deck")
 }
 
 /// Whether `name` identifies a Steam Input virtual Xbox 360 gamepad (`28de:11ff`).
 fn is_steam_virtual_pad(name: &str) -> bool {
-    name.to_ascii_lowercase().contains("28de:11ff")
+    contains_ascii_icase(name, b"28de:11ff")
 }
 
 /// Boot pre-seating priority: keeps the handheld's built-in controller (`28de:1205`) on
