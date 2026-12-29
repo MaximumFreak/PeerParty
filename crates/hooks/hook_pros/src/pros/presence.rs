@@ -224,7 +224,9 @@ fn handle_get_users_presence(body: &[u8]) -> Vec<u8> {
     }
 
     let (me_uid, _) = local_identity();
-    let online_peers: HashSet<String> = crate::net::lan()
+    let lan = crate::net::lan();
+    let online_peers: HashSet<String> = lan
+        .as_ref()
         .map(|lan| {
             let mut set: HashSet<String> = lan
                 .peers()
@@ -240,8 +242,12 @@ fn handle_get_users_presence(body: &[u8]) -> Vec<u8> {
             s
         });
 
-    let active_session = crate::net::lan()
+    let active_session = lan
+        .as_ref()
         .and_then(|lan| joined_sessions().into_iter().find_map(|id| lan.lobby(&id)));
+    let active_members: Option<HashSet<String>> = active_session
+        .as_ref()
+        .map(|lobby| lobby.members.iter().map(|m| peer_user_id(m.id)).collect());
 
     let mut resp = PbWriter::new();
     for uid in requested {
@@ -250,7 +256,7 @@ fn handle_get_users_presence(body: &[u8]) -> Vec<u8> {
         up.write_string(1, &uid);
         if is_online
             && let Some(ref lobby) = active_session
-            && lobby.members.iter().any(|m| peer_user_id(m.id) == uid)
+            && active_members.as_ref().is_some_and(|m| m.contains(&uid))
         {
             up.write_message_always(2, &encode_game_session_data(lobby));
         }

@@ -137,7 +137,9 @@ pub fn sanitize_name(s: &str) -> String {
             break;
         }
     }
-    let out = out.trim().to_string();
+    if out.ends_with(' ') {
+        out.pop();
+    }
     if out.is_empty() || super::redact::has_address(&out) {
         "Player".into()
     } else {
@@ -300,12 +302,16 @@ impl Blocklist {
         let mut all: Vec<_> = st.set.iter().collect();
         all.sort();
         for (fp, note) in all {
-            let note: String = note.chars().filter(|c| !c.is_control()).collect();
-            text.push_str(&if note.is_empty() {
-                format!("{fp}\n")
-            } else {
-                format!("{fp}  # {note}\n")
-            });
+            text.push_str(fp);
+            let mut wrote_sep = false;
+            for c in note.chars().filter(|c| !c.is_control()) {
+                if !wrote_sep {
+                    text.push_str("  # ");
+                    wrote_sep = true;
+                }
+                text.push(c);
+            }
+            text.push('\n');
         }
         ensure_parent_dir(p)?;
         super::write_file_atomic(p, text.as_bytes())?;
