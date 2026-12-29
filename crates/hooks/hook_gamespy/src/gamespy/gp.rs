@@ -24,6 +24,8 @@ pub(crate) const GSTATS_PORT_DEFAULT: u16 = 29920;
 const MAX_BUF_LEN: usize = 16 * 1024;
 const MAX_PROFILES: usize = 256;
 const MAX_STATS_ENTRIES: usize = 256;
+const MAX_BUDDY_INBOX: usize = 64;
+const MAX_BUDDY_MSG_LEN: usize = 4096;
 
 static GPCM_PORT: AtomicU16 = AtomicU16::new(GPCM_PORT_DEFAULT);
 static GPSP_PORT: AtomicU16 = AtomicU16::new(GPSP_PORT_DEFAULT);
@@ -80,6 +82,8 @@ struct GpStore {
     /// In-memory GameStats persistent profile data keyed by `(profileid, lid)`.
     stats_pd: HashMap<(u32, u32), Vec<u8>>,
     stats_pd_order: VecDeque<(u32, u32)>,
+    buddy_seq: u64,
+    buddy_inbox: VecDeque<(u64, u32, String)>,
 }
 
 fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
@@ -111,6 +115,8 @@ impl GpStore {
             buddies: HashMap::new(),
             stats_pd: HashMap::new(),
             stats_pd_order: VecDeque::new(),
+            buddy_seq: 0,
+            buddy_inbox: VecDeque::new(),
         }
     }
 
@@ -221,6 +227,44 @@ pub(crate) fn note_lan_peer(peer: PeerId, name: &str) {
     s.upsert_profile(rec);
 }
 
+/// Sanitizes an incoming buddy message body by stripping `\` and `\0` and capping byte length.
+fn sanitize_buddy_body(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let mut out = String::with_capacity(text.len().min(MAX_BUDDY_MSG_LEN));
+    for ch in text.chars() {
+        if ch == '\\' || ch == '\0' {
+            continue;
+        }
+        if out.len() + ch.len_utf8() > MAX_BUDDY_MSG_LEN {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Formats an incoming buddy message as a GPCM `\bm\1\` frame.
+pub(crate) fn format_buddy_message(from_pid: u32, body: &str) -> Vec<u8> {
+    let mut bm = KvBuilder::new();
+    bm.pair("bm", "1")
+        .pair("f", &from_pid.to_string())
+        .pair("msg", body);
+    bm.finish()
+}
+
+/// Enqueues a LAN buddy message into the bounded inbox for delivery to active GPCM sessions.
+pub(crate) fn deliver_buddy_message(peer: PeerId, raw: &[u8]) {
+    let from_pid = profile_id_from_peer(peer);
+    let body = sanitize_buddy_body(raw);
+    let mut s = store().lock();
+    s.buddy_seq = s.buddy_seq.wrapping_add(1);
+    let seq = s.buddy_seq;
+    s.buddy_inbox.push_back((seq, from_pid, body));
+    while s.buddy_inbox.len() > MAX_BUDDY_INBOX {
+        s.buddy_inbox.pop_front();
+    }
+}
+
 fn now_unix_secs() -> u64 {
     peerparty_hook_rt::util::time::unix_u64()
 }
@@ -239,6 +283,7 @@ pub struct GpcmSession {
     server_challenge: String,
     sesskey: u32,
     profile: Option<ProfileRecord>,
+    buddy_cursor: u64,
 }
 
 impl GpcmSession {
@@ -251,7 +296,24 @@ impl GpcmSession {
             server_challenge,
             sesskey: sk,
             profile: None,
+            buddy_cursor: 0,
         }
+    }
+
+    /// Drains unseen LAN buddy messages as GPCM `\bm\1\` frames once logged in.
+    pub(crate) fn drain_buddy_messages(&mut self) -> Vec<Vec<u8>> {
+        if self.profile.is_none() {
+            return Vec::new();
+        }
+        let s = store().lock();
+        let mut out = Vec::new();
+        for (seq, from_pid, body) in &s.buddy_inbox {
+            if *seq > self.buddy_cursor {
+                self.buddy_cursor = *seq;
+                out.push(format_buddy_message(*from_pid, body));
+            }
+        }
+        out
     }
 
     /// Initial server greeting (`\lc\1\challenge\...\id\1\final\`).
@@ -709,7 +771,7 @@ pub fn handle_gstats_message(msg: &[(String, String)], sesskey: u32) -> Vec<u8> 
 }
 
 fn serve_gpcm_conn(mut stream: TcpStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut sess = GpcmSession::new();
     if stream.write_all(&sess.greeting()).is_err() {
@@ -719,6 +781,7 @@ fn serve_gpcm_conn(mut stream: TcpStream) {
 
     let mut buf = Vec::with_capacity(1024);
     let mut tmp = [0u8; 2048];
+    let mut last_ka = std::time::Instant::now();
     loop {
         match stream.read(&mut tmp) {
             Ok(0) => break,
@@ -745,6 +808,12 @@ fn serve_gpcm_conn(mut stream: TcpStream) {
                         return;
                     }
                 }
+                for bm in sess.drain_buddy_messages() {
+                    if stream.write_all(&bm).is_err() {
+                        return;
+                    }
+                }
+                let _ = stream.flush();
             }
             Err(e)
                 if matches!(
@@ -752,10 +821,23 @@ fn serve_gpcm_conn(mut stream: TcpStream) {
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                let mut ka = KvBuilder::new();
-                ka.flag("ka");
-                if stream.write_all(&ka.finish()).is_err() {
-                    break;
+                let bms = sess.drain_buddy_messages();
+                if !bms.is_empty() {
+                    for bm in bms {
+                        if stream.write_all(&bm).is_err() {
+                            return;
+                        }
+                    }
+                    let _ = stream.flush();
+                }
+                if last_ka.elapsed() >= Duration::from_secs(30) {
+                    let mut ka = KvBuilder::new();
+                    ka.flag("ka");
+                    if stream.write_all(&ka.finish()).is_err() {
+                        break;
+                    }
+                    let _ = stream.flush();
+                    last_ka = std::time::Instant::now();
                 }
             }
             Err(_) => break,

@@ -92,3 +92,60 @@ fn gstats_getpd_length_matches_sanitized_emitted_data() {
     assert_eq!(length, "6");
     store().lock().stats_pd.remove(&(pid, lid));
 }
+
+#[test]
+fn qr_should_accept_only_buddy_sock() {
+    assert!(super::super::qr::should_accept_chan(
+        super::super::BUDDY_SOCK
+    ));
+    assert!(!super::super::qr::should_accept_chan("gamespy:other"));
+    assert!(!super::super::qr::should_accept_chan(""));
+}
+
+#[test]
+fn format_and_sanitize_buddy_message_strips_delimiters() {
+    let raw = b"hello\\world\0test";
+    let body = sanitize_buddy_body(raw);
+    assert_eq!(body, "helloworldtest");
+
+    let frame = format_buddy_message(12_345, &body);
+    let trimmed = frame.strip_suffix(b"\\final\\").expect("final suffix");
+    let pairs = crypto::parse_kv_pairs(trimmed);
+    assert_eq!(crypto::kv_get(&pairs, "bm"), Some("1"));
+    assert_eq!(crypto::kv_get(&pairs, "f"), Some("12345"));
+    assert_eq!(crypto::kv_get(&pairs, "msg"), Some("helloworldtest"));
+}
+
+#[test]
+fn deliver_buddy_message_drains_once_after_login_and_is_bounded() {
+    let mut peer_bytes = [0u8; 16];
+    peer_bytes[0..4].copy_from_slice(&0x0042_1337u32.to_le_bytes());
+    let peer = PeerId(peer_bytes);
+    let expected_pid = profile_id_from_peer(peer).to_string();
+
+    let mut sess = GpcmSession::new();
+    deliver_buddy_message(peer, b"ping\\1\0");
+    // Before login, messages stay buffered and are not drained yet.
+    assert!(sess.drain_buddy_messages().is_empty());
+
+    sess.profile = Some(ProfileRecord::for_nick("Receiver", 40_001, 40_001));
+    let first = sess.drain_buddy_messages();
+    let matching: Vec<_> = first
+        .iter()
+        .filter_map(|raw| raw.strip_suffix(b"\\final\\"))
+        .map(crypto::parse_kv_pairs)
+        .filter(|pairs| crypto::kv_get(pairs, "f") == Some(expected_pid.as_str()))
+        .collect();
+    assert_eq!(matching.len(), 1);
+    assert_eq!(crypto::kv_get(&matching[0], "bm"), Some("1"));
+    assert_eq!(crypto::kv_get(&matching[0], "msg"), Some("ping1"));
+
+    // Advancing the cursor prevents duplicate delivery.
+    assert!(sess.drain_buddy_messages().is_empty());
+
+    // Pushing more than MAX_BUDDY_INBOX keeps the inbox bounded.
+    for i in 0..(MAX_BUDDY_INBOX + 10) {
+        deliver_buddy_message(peer, format!("m{i}").as_bytes());
+    }
+    assert!(store().lock().buddy_inbox.len() <= MAX_BUDDY_INBOX);
+}
