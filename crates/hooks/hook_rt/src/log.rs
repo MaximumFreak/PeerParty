@@ -394,28 +394,33 @@ pub fn enable_async() {
         });
 }
 
-fn format_entry_with_mode(entry: &RawEntry, json: bool) -> String {
+fn write_entry_into(out: &mut String, entry: &RawEntry, json: bool) {
+    use std::fmt::Write as _;
     let body = peerparty_core::redact::log_line(&entry.body);
     if json {
-        use std::fmt::Write as _;
         let level = infer_level(&body);
-        let mut out = String::with_capacity(body.len() + 80);
         let _ = write!(
             out,
             "{{\"ts_ms\":{},\"tid\":{},\"level\":\"{level}\",\"msg\":\"",
             entry.ms, entry.tid,
         );
-        push_json_escaped(&mut out, &body);
+        push_json_escaped(out, &body);
         out.push_str("\"}\n");
-        out
     } else {
-        format!(
+        let _ = write!(
+            out,
             "[{:>4}.{:03} t{:<5}] {body}\r\n",
             entry.ms / 1000,
             entry.ms % 1000,
             entry.tid,
-        )
+        );
     }
+}
+
+fn format_entry_with_mode(entry: &RawEntry, json: bool) -> String {
+    let mut out = String::with_capacity(entry.body.len() + 80);
+    write_entry_into(&mut out, entry, json);
+    out
 }
 
 fn format_meta_with_mode(ms: u128, level: &str, msg: &str, json: bool) -> String {
@@ -488,24 +493,31 @@ fn run_writer<S: LogSink>(
     max_segment_bytes: u64,
     json: bool,
 ) {
-    let mut batch = Vec::with_capacity(8192);
+    let mut batch = String::with_capacity(8192);
     while let Ok(first) = rx.recv() {
         batch.clear();
         let mut last_ms = first.ms;
-        batch.extend_from_slice(format_entry_with_mode(&first, json).as_bytes());
+        write_entry_into(&mut batch, &first, json);
         // Drain a bounded batch before flushing so bursts coalesce into one write
         // without starving drop reporting or disk flushes under sustained spam.
         for _ in 1..ASYNC_QUEUE_CAP {
             let Ok(next) = rx.try_recv() else { break };
             last_ms = next.ms;
-            batch.extend_from_slice(format_entry_with_mode(&next, json).as_bytes());
+            write_entry_into(&mut batch, &next, json);
         }
         let lost = dropped.swap(0, Ordering::AcqRel);
         if lost > 0 {
             let msg = format!("[log] dropped {lost} lines while the log writer was busy");
-            batch.extend_from_slice(format_meta_with_mode(last_ms, "warn", &msg, json).as_bytes());
+            batch.push_str(&format_meta_with_mode(last_ms, "warn", &msg, json));
         }
-        write_batch_rotating(out, &batch, written, max_segment_bytes, last_ms, json);
+        write_batch_rotating(
+            out,
+            batch.as_bytes(),
+            written,
+            max_segment_bytes,
+            last_ms,
+            json,
+        );
     }
 }
 

@@ -464,25 +464,35 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
     let key = full.to_lowercase();
     let snap = {
         let mut files = super::lock_sdk(&STATE.files, "saves.screen_ini.files");
-        let n = files.len();
-        let name = Path::new(&full).file_name().map_or_else(
-            || "settings".to_owned(),
-            |f| f.to_string_lossy().into_owned(),
-        );
-        let e = files.entry(key.clone()).or_insert_with(|| Entry {
-            real: PathBuf::from(&full),
-            kind,
-            rules: Vec::new(),
-            name,
-            n,
-            reads: 0,
-            dirty: None,
-            merging: false,
-        });
-        if kind == Kind::Learned {
-            e.rules = rules;
+        if let Some(e) = files.get_mut(&key) {
+            if kind == Kind::Learned {
+                e.rules = rules;
+            }
+            e.clone()
+        } else {
+            let n = files.len();
+            let name = Path::new(&full).file_name().map_or_else(
+                || "settings".to_owned(),
+                |f| f.to_string_lossy().into_owned(),
+            );
+            let entry = Entry {
+                real: PathBuf::from(&full),
+                kind,
+                rules: if kind == Kind::Learned {
+                    rules
+                } else {
+                    Vec::new()
+                },
+                name,
+                n,
+                reads: 0,
+                dirty: None,
+                merging: false,
+            };
+            let snap = entry.clone();
+            files.insert(key.clone(), entry);
+            snap
         }
-        e.clone()
     };
     if intent == Intent::Read {
         merge_entry(&key, &dir, true);

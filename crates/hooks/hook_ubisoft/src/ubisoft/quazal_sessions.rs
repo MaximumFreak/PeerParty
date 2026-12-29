@@ -275,7 +275,7 @@ fn lobby_from_session(rec: &SessionRecord, owner: PeerId) -> Lobby {
 /// completed cached results merged with `lan.my_lobbies(NS)`.
 fn search_lan_lobbies_nonblocking(lan: &Lan) -> Vec<Lobby> {
     let now = Instant::now();
-    let should_kick = {
+    let (should_kick, cached) = {
         let mut s = store().lock();
         // Harvest any completed search results without waiting.
         let latest = s.search_results.drain().max_by_key(|(_, (ts, _))| *ts);
@@ -288,13 +288,17 @@ fn search_lan_lobbies_nonblocking(lan: &Lan) -> Vec<Lobby> {
             .is_none_or(|ts| now.saturating_duration_since(ts) >= LAN_SEARCH_THROTTLE);
         if due {
             s.last_lan_search = Some(now);
+            (true, Vec::new())
+        } else {
+            (false, s.cached_lan_lobbies.clone())
         }
-        due
     };
-    if should_kick {
+    let mut out = if should_kick {
         let _ = lan.search(Query::new(NS));
-    }
-    let mut out = store().lock().cached_lan_lobbies.clone();
+        store().lock().cached_lan_lobbies.clone()
+    } else {
+        cached
+    };
     for mine in lan.my_lobbies(NS) {
         if !out.iter().any(|l| l.id == mine.id) {
             out.push(mine);
@@ -353,11 +357,16 @@ pub fn create_session_with_host(
 
 /// Resolves a Storm/Quazal UUID session ID string to its numeric `session_id`.
 pub fn resolve_session_uuid(uuid: &str) -> Option<u32> {
-    store()
-        .lock()
-        .uuid_index
-        .get(&uuid.to_ascii_lowercase())
-        .copied()
+    if uuid.len() <= 64 && uuid.is_ascii() {
+        let mut buf = [0u8; 64];
+        for (dst, &src) in buf.iter_mut().zip(uuid.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        let key = std::str::from_utf8(&buf[..uuid.len()]).ok()?;
+        return store().lock().uuid_index.get(key).copied();
+    }
+    let key = uuid.to_ascii_lowercase();
+    store().lock().uuid_index.get(&key).copied()
 }
 
 /// Updates an existing session's name/attributes when called by its host.
