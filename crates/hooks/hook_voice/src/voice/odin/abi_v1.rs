@@ -78,6 +78,18 @@ pub(super) fn wait_for_dispatch() {
     }
 }
 
+pub(super) fn in_dispatch() -> bool {
+    IN_DISPATCH.get()
+}
+
+fn callback_is_live(handle: OdinRoomHandle, cb: CallbackSlot) -> bool {
+    let s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
+    s.rooms
+        .get(&handle)
+        .and_then(|r| r.callback)
+        .is_some_and(|cur| std::ptr::fn_addr_eq(cur.func, cb.func) && cur.extra == cb.extra)
+}
+
 use super::x64::to_cstring;
 
 fn dispatch_events(pending: Vec<(OdinRoomHandle, CallbackSlot, OwnedEvent)>) {
@@ -91,6 +103,9 @@ fn dispatch_events(pending: Vec<(OdinRoomHandle, CallbackSlot, OwnedEvent)>) {
     };
     let _in_dispatch = InDispatchGuard::enter();
     for (handle, cb, ev) in pending {
+        if !callback_is_live(handle, cb) {
+            continue;
+        }
         let extra = cb.extra as *mut c_void;
         match ev {
             OwnedEvent::Joined {
@@ -868,6 +883,15 @@ mod tests {
             room: room_handle,
         });
         let ctx_ptr = Box::into_raw(ctx);
+        {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
+            if let Some(r) = s.rooms.get_mut(&room_handle) {
+                r.callback = Some(CallbackSlot {
+                    func: blocking_cb,
+                    extra: ctx_ptr as usize,
+                });
+            }
+        }
 
         let cb_thread = std::thread::spawn({
             let extra = ctx_ptr as usize;
@@ -912,5 +936,30 @@ mod tests {
 
         // SAFETY: `cb_thread` has joined, so nothing else references `ctx_ptr`.
         drop(unsafe { Box::from_raw(ctx_ptr) });
+    }
+
+    #[test]
+    fn dispatch_events_skips_stale_cleared_callback() {
+        unsafe extern "C" fn should_not_run(
+            _room: OdinRoomHandle,
+            _event: *const OdinEvent,
+            extra: *mut c_void,
+        ) {
+            // SAFETY: `extra` points to the live `AtomicBool` on the caller's stack.
+            let called = unsafe { &*(extra as *const AtomicBool) };
+            called.store(true, Ordering::SeqCst);
+        }
+
+        let called = AtomicBool::new(false);
+        let stale_room: OdinRoomHandle = 0x7001_0002;
+        dispatch_events(vec![(
+            stale_room,
+            CallbackSlot {
+                func: should_not_run,
+                extra: (&called as *const AtomicBool) as usize,
+            },
+            OwnedEvent::PeerLeft { peer_id: 9 },
+        )]);
+        assert!(!called.load(Ordering::SeqCst));
     }
 }

@@ -21,7 +21,8 @@ use super::types::{
     OdinRoomConnectionStateChangeReason, OdinRoomHandle, OdinUserDataTarget, OwnedEvent, RoomState,
 };
 use super::{
-    STATE, dispatch_events, do_startup, error_text, read_cstr, to_cstring, wait_for_dispatch,
+    STATE, dispatch_events, do_startup, error_text, in_dispatch, read_cstr, to_cstring,
+    wait_for_dispatch,
 };
 
 crate::sys::ffi::ffi_fn! {
@@ -109,6 +110,7 @@ crate::sys::ffi::ffi_fn! {
             s.resamplers.clear();
         }
         if let Some(handle) = pump_thread
+            && !in_dispatch()
             && handle.thread().id() != std::thread::current().id()
         {
             let _ = handle.join();
