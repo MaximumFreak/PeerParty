@@ -362,15 +362,7 @@ pub(super) fn fifo_insert<K: Eq + std::hash::Hash + Copy, V>(
     val: V,
     max: usize,
 ) {
-    if map.insert(key, val).is_none() {
-        while map.len() > max {
-            let Some(oldest) = order.pop_front() else {
-                break;
-            };
-            map.remove(&oldest);
-        }
-        order.push_back(key);
-    }
+    peerparty_hook_rt::util::baas::bounded_fifo_insert(map, order, key, val, max, false);
 }
 
 /// Listeners the game unregistered and hasn't registered or handed to a call since.

@@ -172,3 +172,22 @@ fn voice_stream_feed_preserves_multi_frame_order_and_remainder() {
     assert_eq!(st.queue.len(), 3);
     assert!(st.partial.is_empty());
 }
+
+#[test]
+fn intern_cstr_keeps_pointers_valid_and_deduplicates() {
+    let mut pool = HashSet::new();
+    let first = intern_cstr(&mut pool, "dev-0");
+    let first_ptr = first.as_ptr();
+    // Simulate > 32 device changes (> 64 distinct strings) without evicting earlier buffers.
+    for i in 1..100 {
+        let _ = intern_cstr(&mut pool, &format!("dev-{i}"));
+    }
+    let again = intern_cstr(&mut pool, "dev-0");
+    assert_eq!(again.as_ptr(), first_ptr);
+    assert_eq!(pool.len(), 100);
+    assert_eq!(
+        // SAFETY: `first_ptr` stays valid for the lifetime of `pool`.
+        unsafe { std::ffi::CStr::from_ptr(first_ptr) }.to_bytes(),
+        b"dev-0"
+    );
+}

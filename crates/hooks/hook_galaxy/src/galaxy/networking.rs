@@ -110,14 +110,10 @@ vmethod! {
             return false;
         };
         let len = size as usize;
-        if len > 0
-            && (data.is_null()
-                || len > MESSAGE_MAX
-                || !crate::sys::win::readable(data as usize, len))
-        {
+        if len > 0 && !crate::sys::win::readable(data as usize, len) {
             return false;
         }
-        // SAFETY: `data` was checked non-null, readable, and `len <= MESSAGE_MAX` above when `len > 0`.
+        // SAFETY: `data` was checked readable above when `len > 0`; `bounded_bytes` enforces null and `MESSAGE_MAX`.
         let Some(body) = (unsafe { crate::sys::ffi::bounded_bytes(data, len, MESSAGE_MAX) }) else {
             return false;
         };

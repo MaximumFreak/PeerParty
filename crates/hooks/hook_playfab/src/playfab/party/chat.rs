@@ -51,6 +51,7 @@ mod types;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CString, c_char};
+use std::sync::Arc;
 
 use peerparty_core::{Attr, Lan, PeerId, Value};
 
@@ -71,20 +72,32 @@ use crate::voice::{self, Frame, RoomEvent};
 
 struct Selection {
     ty: u32,
-    context: CString,
-    device_id: CString,
+    context: Arc<CString>,
+    device_id: Arc<CString>,
     state: u32,
 }
 
 impl Selection {
-    fn none() -> Self {
+    fn none(pool: &mut HashSet<Arc<CString>>) -> Self {
+        let empty = intern_cstr(pool, "");
         Selection {
             ty: SELECTION_NONE,
-            context: CString::default(),
-            device_id: CString::default(),
+            context: Arc::clone(&empty),
+            device_id: empty,
             state: DEVICE_NONE,
         }
     }
+}
+
+/// Interns `s` into `pool` so every raw pointer handed to the game stays valid until cleanup
+/// and repeated identical strings reuse the same allocation.
+fn intern_cstr(pool: &mut HashSet<Arc<CString>>, s: &str) -> Arc<CString> {
+    let key = Arc::new(cstring(s));
+    if let Some(existing) = pool.get(&key) {
+        return Arc::clone(existing);
+    }
+    pool.insert(Arc::clone(&key));
+    key
 }
 
 pub(super) struct Chat {
@@ -94,7 +107,7 @@ pub(super) struct Chat {
     user: usize,
     entity: CString,
     entity_type: CString,
-    language: CString,
+    language: Arc<CString>,
     /// Networks it's connected to (local) or seen in (remote).
     pub networks: Vec<usize>,
     // Local chat controls only:
@@ -111,8 +124,8 @@ pub(super) struct Chat {
     voice_options: u32,
     capture: Option<usize>,
     render: Option<usize>,
-    /// Strings handed to the game that a later Set* replaced; kept until cleanup.
-    retired: VecDeque<CString>,
+    /// Interned strings handed to the game; kept until cleanup so raw pointers stay valid.
+    retired: HashSet<Arc<CString>>,
     // Remote chat controls only:
     voice: Option<usize>,
     talking: bool,
@@ -120,17 +133,21 @@ pub(super) struct Chat {
 
 impl Chat {
     fn new(device: usize, peer: Option<PeerId>, user: usize, entity: &str, language: &str) -> Self {
+        let mut retired = HashSet::new();
+        let lang = intern_cstr(&mut retired, language);
+        let input = Selection::none(&mut retired);
+        let output = Selection::none(&mut retired);
         Chat {
             device,
             peer,
             user,
             entity: cstring(entity),
             entity_type: cstring(ENTITY_TYPE),
-            language: cstring(language),
+            language: lang,
             networks: Vec::new(),
             permissions: HashMap::new(),
-            input: Selection::none(),
-            output: Selection::none(),
+            input,
+            output,
             input_muted: false,
             audio_muted: HashSet::new(),
             text_muted: HashSet::new(),
@@ -141,7 +158,7 @@ impl Chat {
             voice_options: 0,
             capture: None,
             render: None,
-            retired: VecDeque::new(),
+            retired,
             voice: None,
             talking: false,
         }
@@ -638,7 +655,7 @@ impl State {
         if receivers.is_empty() {
             return;
         }
-        let Some(language) = self.chats.get(&sender).map(|c| c.language.clone()) else {
+        let Some(language) = self.chats.get(&sender).map(|c| c.language.as_ref().clone()) else {
             return;
         };
         let count = receivers.len() as u32;
