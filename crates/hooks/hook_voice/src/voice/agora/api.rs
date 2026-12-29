@@ -205,15 +205,15 @@ fn handle_engine_lifecycle(
             Some((0, int_result(if connected { 3 } else { 1 })))
         }
         "RtcEngine_registerLocalUserAccount" => {
-            let acc = doc.get_str("userAccount").unwrap_or_default().to_string();
-            let uid = account_uid(&acc);
-            st.local_user_account = acc.clone();
+            let acc = doc.get_str("userAccount").unwrap_or_default();
+            let uid = account_uid(acc);
+            st.local_user_account = acc.to_string();
             st.local_uid = uid;
             out_events.push(PendingEvent {
                 name: events::ON_LOCAL_USER_REGISTERED,
                 data: Json::obj(vec![
                     ("uid", Json::u64(u64::from(uid))),
-                    ("userAccount", Json::str(&acc)),
+                    ("userAccount", Json::str(acc)),
                 ])
                 .to_string(),
                 pinned_bytes: None,
@@ -285,11 +285,11 @@ fn handle_channel_join_leave(
                 .get_str("channelId")
                 .or_else(|| doc.get_str("channelId"))
                 .or_else(|| doc.get_str("channelName"))
-                .unwrap_or("default")
-                .to_string();
-            if st.channels.contains_key(&channel_id) || st.channels.len() >= MAX_CHANNELS {
+                .unwrap_or("default");
+            if st.channels.contains_key(channel_id) || st.channels.len() >= MAX_CHANNELS {
                 return Some((-17, int_result(-17)));
             }
+            let channel_id = channel_id.to_string();
             let req_uid = conn
                 .get_u64("localUid")
                 .or_else(|| doc.get_u64("uid"))

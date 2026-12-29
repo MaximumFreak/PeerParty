@@ -51,25 +51,34 @@ pub fn parse_proc_meminfo(text: &str) -> (u32, u32) {
 /// from `/proc/stat`, returning `(idle_all, total)` ticks.
 pub fn parse_proc_stat_system(text: &str) -> Option<(u64, u64)> {
     let line = text.lines().find(|l| l.starts_with("cpu "))?;
-    let vals: Vec<u64> = line
+    let mut idle_base = None;
+    let mut iowait = 0u64;
+    let mut total = 0u64;
+    for (idx, v) in line
         .split_whitespace()
         .skip(1)
-        .filter_map(|s| s.parse().ok())
-        .collect();
-    let &idle_base = vals.get(3)?;
-    let idle = idle_base.saturating_add(vals.get(4).copied().unwrap_or(0));
-    let total: u64 = vals.iter().copied().fold(0u64, u64::saturating_add);
+        .filter_map(|s| s.parse::<u64>().ok())
+        .enumerate()
+    {
+        if idx == 3 {
+            idle_base = Some(v);
+        } else if idx == 4 {
+            iowait = v;
+        }
+        total = total.saturating_add(v);
+    }
+    let idle = idle_base?.saturating_add(iowait);
     Some((idle, total))
 }
 
 /// Parses `/proc/<pid>/stat`, returning `(pgid, utime + stime)` ticks.
 pub fn parse_proc_stat_pgid_and_ticks(stat: &str) -> Option<(u32, u64)> {
     let after_comm = stat.rsplit_once(')')?.1;
-    let fields: Vec<&str> = after_comm.split_whitespace().collect();
+    let mut fields = after_comm.split_whitespace();
     // After `(comm)`: 0=state, 1=ppid, 2=pgrp (5th field), ..., 11=utime (14th), 12=stime (15th).
-    let pgid: u32 = fields.get(2)?.parse().ok()?;
-    let utime: u64 = fields.get(11)?.parse().ok()?;
-    let stime: u64 = fields.get(12)?.parse().ok()?;
+    let pgid: u32 = fields.nth(2)?.parse().ok()?;
+    let utime: u64 = fields.nth(8)?.parse().ok()?;
+    let stime: u64 = fields.next()?.parse().ok()?;
     Some((pgid, utime.saturating_add(stime)))
 }
 
@@ -392,12 +401,15 @@ fn read_drm_gpu_name(dev: &Path) -> Option<String> {
     let vendor = std::fs::read_to_string(dev.join("vendor"))
         .ok()
         .unwrap_or_default();
-    let v = vendor.trim().to_ascii_lowercase();
-    let label = match v.as_str() {
-        "0x1002" => "AMD GPU",
-        "0x10de" => "NVIDIA GPU",
-        "0x8086" => "Intel GPU",
-        _ => return None,
+    let v = vendor.trim();
+    let label = if v.eq_ignore_ascii_case("0x1002") {
+        "AMD GPU"
+    } else if v.eq_ignore_ascii_case("0x10de") {
+        "NVIDIA GPU"
+    } else if v.eq_ignore_ascii_case("0x8086") {
+        "Intel GPU"
+    } else {
+        return None;
     };
     Some(label.to_string())
 }

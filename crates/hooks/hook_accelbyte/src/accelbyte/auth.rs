@@ -307,8 +307,9 @@ pub fn get_user(ns: &str, uid: &str) -> (u16, String) {
 /// `POST /iam/v3/public/namespaces/{ns}/users/bulk/basic`.
 pub fn bulk_basic_users(ns: &str, req: &Request) -> (u16, String) {
     note_namespace(ns);
-    let mut ids = Vec::new();
-    if !req.body.is_empty() {
+    let data = if req.body.is_empty() {
+        Vec::new()
+    } else {
         let Ok(body) = std::str::from_utf8(&req.body) else {
             return (
                 400,
@@ -321,27 +322,22 @@ pub fn bulk_basic_users(ns: &str, req: &Request) -> (u16, String) {
                 r#"{"errorCode":20002,"errorMessage":"invalid JSON body"}"#.to_string(),
             );
         };
-        for item in json.get("userIds").as_arr() {
-            if ids.len() >= 100 {
-                break;
-            }
-            if let Some(id) = item.as_str() {
-                ids.push(id.to_string());
-            }
-        }
-    }
-    let data: Vec<Json> = ids
-        .into_iter()
-        .map(|uid| {
-            let (id, name) = resolve_user(&uid);
-            Json::obj(vec![
-                ("userId", Json::str(&id)),
-                ("displayName", Json::str(&name)),
-                ("publicId", Json::str(&id)),
-                ("namespace", Json::str(ns)),
-            ])
-        })
-        .collect();
+        json.get("userIds")
+            .as_arr()
+            .iter()
+            .filter_map(Json::as_str)
+            .take(100)
+            .map(|uid| {
+                let (id, name) = resolve_user(uid);
+                Json::obj(vec![
+                    ("userId", Json::str(&id)),
+                    ("displayName", Json::str(&name)),
+                    ("publicId", Json::str(&id)),
+                    ("namespace", Json::str(ns)),
+                ])
+            })
+            .collect()
+    };
     (200, Json::obj(vec![("data", Json::Arr(data))]).to_string())
 }
 
@@ -424,7 +420,7 @@ pub fn basic_profile(ns: &str, req: &Request) -> (u16, String) {
 /// `GET /basic/v1/public/namespaces/{ns}/profiles/public?userIds=...`.
 pub fn public_profiles(ns: &str, query: &[(String, String)]) -> (u16, String) {
     note_namespace(ns);
-    let mut seen = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     if let Some(raw) = form_get(query, "userIds") {
         for uid in raw
@@ -433,7 +429,12 @@ pub fn public_profiles(ns: &str, query: &[(String, String)]) -> (u16, String) {
             .filter(|s| !s.is_empty())
             .take(100)
         {
-            if seen.insert(uid.to_ascii_lowercase(), ()).is_some() {
+            let key = if uid.bytes().any(|b| b.is_ascii_uppercase()) {
+                std::borrow::Cow::Owned(uid.to_ascii_lowercase())
+            } else {
+                std::borrow::Cow::Borrowed(uid)
+            };
+            if !seen.insert(key) {
                 continue;
             }
             let (id, name) = resolve_user(uid);
