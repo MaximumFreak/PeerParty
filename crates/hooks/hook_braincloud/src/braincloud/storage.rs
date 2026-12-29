@@ -169,18 +169,21 @@ fn persist_snapshot(rev: u64, snapshot: String) -> Result<(), StoragePersistErro
         peerparty_hook_rt::log!("braincloud storage: {err}");
         return Err(err);
     }
-    let mut last_rev = lock_ordered(disk_lock(), LockLevel::SdkState, "braincloud.storage.disk");
-    if rev <= *last_rev {
-        return Ok(());
-    }
     let path = disk_path();
-    crate::util::local_store::write_atomic(&path, snapshot.as_bytes()).map_err(|e| {
+    crate::util::local_store::write_json_rev_atomic(
+        &path,
+        disk_lock(),
+        "braincloud.storage.disk",
+        rev,
+        snapshot.as_bytes(),
+        MAX_DISK_BYTES as u64,
+    )
+    .map(|_| ())
+    .map_err(|e| {
         let err = StoragePersistError::Write(e);
         peerparty_hook_rt::log!("braincloud storage: {err}");
         err
-    })?;
-    *last_rev = rev;
-    Ok(())
+    })
 }
 
 fn serialize_state(st: &StorageState) -> String {

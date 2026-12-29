@@ -2,9 +2,9 @@
 //! and background LAN event/packet/matchmaking pump (`Front::AccelByte`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::encoding::{base64, random_text, uuid};
 use crate::util::json::Json;
 use crate::util::time::now_iso;
-use crate::util::ws::{OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, frame, parse_frame};
+use crate::util::ws::{FrameAction, OP_CLOSE, OP_TEXT, frame, serve_frames, write_text_frame};
 
 use super::auth::peer_user_id;
 use super::{CHAT_SOCK, PARTY_NS, SIG_SOCK};
@@ -486,104 +486,23 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
         return;
     }
 
-    let mut buf = initial;
-    let mut frag_buf: Vec<u8> = Vec::new();
-    let mut frag_op: u8 = 0;
-    let mut tmp = [0u8; 4096];
-
-    loop {
-        // 1. Drain outbound notifications queued for this socket.
-        loop {
-            match rx.try_recv() {
-                Ok(Out::Text(msg)) => {
-                    if tls.write_all(&frame(OP_TEXT, msg.as_bytes())).is_err() {
-                        cleanup_socket(conn_id);
-                        return;
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    cleanup_socket(conn_id);
-                    return;
-                }
+    serve_frames(
+        &mut tls,
+        initial,
+        &rx,
+        MESSAGE_MAX,
+        |s, Out::Text(msg)| write_text_frame(s, &msg),
+        |s, op, payload| {
+            if op == OP_TEXT
+                && let Ok(text) = std::str::from_utf8(payload)
+                && let Some(reply) = handle_lobby_message(text)
+                && !write_text_frame(s, &reply)
+            {
+                return FrameAction::Stop;
             }
-        }
-        let _ = tls.flush();
-
-        // 2. Parse any buffered WebSocket frames.
-        while let Some((fin, opcode, payload, consumed)) = parse_frame(&buf) {
-            buf.drain(..consumed);
-            match opcode {
-                OP_CLOSE => {
-                    let _ = tls.write_all(&frame(OP_CLOSE, &[]));
-                    cleanup_socket(conn_id);
-                    return;
-                }
-                OP_PING => {
-                    if payload.len() > 125 {
-                        let _ = tls.write_all(&frame(OP_CLOSE, &1002u16.to_be_bytes()));
-                        cleanup_socket(conn_id);
-                        return;
-                    }
-                    if tls.write_all(&frame(OP_PONG, &payload)).is_err() || tls.flush().is_err() {
-                        cleanup_socket(conn_id);
-                        return;
-                    }
-                }
-                OP_PONG => {}
-                OP_TEXT | OP_BINARY | 0 => {
-                    if (opcode == 0 && frag_op == 0) || (opcode != 0 && frag_op != 0) {
-                        let _ = tls.write_all(&frame(OP_CLOSE, &1002u16.to_be_bytes()));
-                        cleanup_socket(conn_id);
-                        return;
-                    }
-                    if opcode != 0 {
-                        frag_buf.clear();
-                        frag_op = opcode;
-                    }
-                    if frag_buf.len() + payload.len() > MESSAGE_MAX {
-                        let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-                        cleanup_socket(conn_id);
-                        return;
-                    }
-                    frag_buf.extend_from_slice(&payload);
-                    if fin {
-                        if frag_op == OP_TEXT
-                            && let Ok(text) = std::str::from_utf8(&frag_buf)
-                            && let Some(reply) = handle_lobby_message(text)
-                            && (tls.write_all(&frame(OP_TEXT, reply.as_bytes())).is_err()
-                                || tls.flush().is_err())
-                        {
-                            cleanup_socket(conn_id);
-                            return;
-                        }
-                        frag_buf.clear();
-                        frag_op = 0;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        // 3. Read next chunk from TLS stream.
-        match tls.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => {
-                if buf.len() + n > MESSAGE_MAX * 2 {
-                    break;
-                }
-                buf.extend_from_slice(&tmp[..n]);
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => break,
-        }
-    }
+            FrameAction::Continue
+        },
+    );
 
     cleanup_socket(conn_id);
 }

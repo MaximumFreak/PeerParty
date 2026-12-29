@@ -193,20 +193,15 @@ fn persist_snapshot_to(
     rev: u64,
     snapshot: &[Record],
 ) -> std::io::Result<bool> {
-    let mut last_rev = lock_ordered(lock, LockLevel::SdkState, "accelbyte.storage.persist");
-    if rev <= *last_rev {
-        return Ok(false);
-    }
     let payload = serialize_snapshot(snapshot);
-    if payload.len() as u64 > MAX_STORE_FILE_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "cloudsave snapshot exceeds MAX_STORE_FILE_BYTES",
-        ));
-    }
-    crate::util::local_store::write_atomic(path, payload.as_bytes())?;
-    *last_rev = rev;
-    Ok(true)
+    crate::util::local_store::write_json_rev_atomic(
+        path,
+        lock,
+        "accelbyte.storage.persist",
+        rev,
+        payload.as_bytes(),
+        MAX_STORE_FILE_BYTES,
+    )
 }
 
 fn persist_snapshot(rev: u64, snapshot: Vec<Record>) -> std::io::Result<bool> {
