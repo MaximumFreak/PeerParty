@@ -343,10 +343,9 @@ fn messages_event(channel: &str, msgs: &[&(i32, String, Value)]) -> EventMsg {
     )
 }
 
-fn table_of(v: &Value) -> Option<Vec<(Value, Value)>> {
+fn table_of(v: &Value) -> Option<&[(Value, Value)]> {
     match v {
-        Value::Hashtable(t) => Some(t.clone()),
-        Value::Dict(_, d) => Some(d.clone()),
+        Value::Hashtable(t) | Value::Dict(_, t) => Some(t.as_slice()),
         _ => None,
     }
 }
@@ -358,14 +357,14 @@ fn props_of(v: &Value) -> Option<(i32, bool)> {
         pairs
             .iter()
             .find(|(key, _)| key.as_u8() == Some(k))
-            .map(|(_, v)| v.clone())
+            .map(|(_, v)| v)
     };
     Some((
         get(PROP_MAX_SUBSCRIBERS)
-            .and_then(|v| v.as_i32())
+            .and_then(Value::as_i32)
             .unwrap_or(0),
         get(PROP_PUBLISH_SUBSCRIBERS)
-            .and_then(|v| v.as_bool())
+            .and_then(Value::as_bool)
             .unwrap_or(false),
     ))
 }

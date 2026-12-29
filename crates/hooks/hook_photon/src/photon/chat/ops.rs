@@ -96,7 +96,7 @@ impl Chat {
                     ch.max_subscribers = max;
                     ch.publish_subscribers = publish;
                 }
-                if let Some(pairs) = &raw_props {
+                if let Some(pairs) = raw_props {
                     let mut used = table_bytes(&ch.props);
                     for (k, v) in pairs {
                         if !matches!(
@@ -477,7 +477,7 @@ impl Chat {
                 return -6;
             }
             let cur = ch.user_props.entry(target.clone()).or_default();
-            if let Some(exp) = &expected {
+            if let Some(exp) = expected {
                 let ok = exp
                     .iter()
                     .all(|(k, v)| table_get(cur, k).map_or(v.is_null(), |h| h == v));
@@ -486,7 +486,7 @@ impl Chat {
                 }
             }
             let mut next = cur.clone();
-            for (k, v) in &update {
+            for (k, v) in update {
                 if v.is_null() {
                     table_remove(&mut next, k);
                 } else {
@@ -498,7 +498,7 @@ impl Chat {
             }
             *cur = next;
         } else {
-            if let Some(exp) = &expected {
+            if let Some(exp) = expected {
                 let ok = exp.iter().all(|(k, v)| {
                     let have = match k.as_u8() {
                         Some(PROP_MAX_SUBSCRIBERS) => Some(Value::Int(ch.max_subscribers)),
@@ -513,7 +513,7 @@ impl Chat {
             }
             let mut next = ch.props.clone();
             let (mut max_sub, mut pub_sub) = (ch.max_subscribers, ch.publish_subscribers);
-            for (k, v) in &update {
+            for (k, v) in update {
                 match k.as_u8() {
                     Some(PROP_MAX_SUBSCRIBERS) => {
                         if let Some(n) = v.as_i32() {
@@ -546,7 +546,7 @@ impl Chat {
                             key: Ty::Any,
                             val: Ty::Any,
                         },
-                        update,
+                        update.to_vec(),
                     ),
                 ),
                 (key::SENDER, Value::Str(me.to_string())),
