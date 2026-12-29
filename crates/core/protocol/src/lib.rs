@@ -21,11 +21,7 @@
 //! No dependencies and no OS calls: it builds for the x64 and x86 hooks and for Linux
 //! alike.
 
-#![deny(
-    missing_docs,
-    clippy::undocumented_unsafe_blocks,
-    clippy::missing_safety_doc
-)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 pub mod catalog;

@@ -13,7 +13,7 @@ Low-level primitives shared across hooks, app crates, and the LAN engine (`peerp
 - `crates/core/base/src/hash.rs`, `crates/core/base/src/hex.rs`, `crates/core/base/src/lib.rs`: FNV-1a hashing, hex codecs (`hex`/`unhex`), OS CSPRNG (`random`/`random_array`), HMAC-SHA256 (`hmac_sha256`/`mac16`/`mac16_ok`), `loopback_only`, `wide_str`.
 
 ## Invariants
-- **Strict docs & unsafe policy:** `#![deny(missing_docs, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]` applies to the whole crate.
+- **Strict docs & unsafe policy:** `#![deny(clippy::undocumented_unsafe_blocks)]` and `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]` apply at the crate root, with `missing_docs` and `missing_safety_doc` inherited via `[lints] workspace = true`.
 - **Address & PII redaction:** Route all peer addresses and user paths destined for logs or game-visible output through `redact`.
 - **Own-port tracking:** Every PeerParty-owned TCP listener or UDP socket must hold an `own` guard for its lifetime.
 - **Test isolation:** Use feature `test-util` (`force_loopback_for_test`) instead of mutating process-wide env vars in parallel tests.

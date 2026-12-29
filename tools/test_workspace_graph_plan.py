@@ -505,6 +505,15 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertIn("peerparty_vk_proto", plan_proto["sanitizer_core_pkgs"])
         self.assertTrue(plan_proto["coverage"])
 
+        plan_hook_rt = wg.compute_sanitizer_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/hooks/hook_rt/src/lib.rs"],
+        )
+        self.assertTrue(plan_hook_rt["sanitizers"])
+        self.assertTrue(plan_hook_rt["sanitizer_hook_rt"])
+        self.assertTrue(plan_hook_rt["coverage"])
+
         plan_hook_unlabeled = wg.compute_sanitizer_plan(
             self.graph,
             event_name="pull_request",

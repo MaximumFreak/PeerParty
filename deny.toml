@@ -72,8 +72,8 @@ skip = [
     # calloop 0.13/sctk 0.19 use thiserror 1.x; wgpu/naga/wl-clipboard-rs use 2.x
     { crate = "thiserror@1.0.69", reason = "transitive via calloop 0.13 / smithay-client-toolkit 0.19" },
     { crate = "thiserror-impl@1.0.69", reason = "transitive via thiserror 1.0" },
-    # Windows sys bindings split: glutin/os_pipe/region/winit (0.52), rustix 0.38 (0.59), workspace (0.61)
-    { crate = "windows-sys@0.52.0", reason = "transitive via glutin / os_pipe / region / winit" },
+    # Windows sys bindings split: glutin/region/winit (0.52), rustix 0.38 (0.59), workspace (0.61)
+    { crate = "windows-sys@0.52.0", reason = "transitive via glutin / region / winit" },
     { crate = "windows-sys@0.59.0", reason = "transitive via rustix 0.38" },
 ]
 

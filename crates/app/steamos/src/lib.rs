@@ -10,9 +10,6 @@
 //! All parsers, VDF round-tripping, SteamOS detection, and temp-directory installation
 //! logic compile and run unit tests on both Windows and Linux.
 #![deny(unsafe_code)]
-#![deny(clippy::undocumented_unsafe_blocks)]
-#![deny(clippy::missing_safety_doc)]
-#![deny(missing_docs)]
 
 mod artwork;
 mod error;

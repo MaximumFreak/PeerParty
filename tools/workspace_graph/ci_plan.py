@@ -406,9 +406,12 @@ def compute_sanitizer_plan(
         }
     else:
         norm_files = [normalize_path(f) for f in changed_files if f.strip()]
-        # Auto-enable coverage on PRs touching `crates/core/*` while keeping the
-        # `coverage` label opt-in for other PRs so unrelated PRs don't saturate runners.
-        coverage = ("coverage" in labels) or any(f.startswith("crates/core/") for f in norm_files)
+        # Auto-enable coverage on PRs touching `crates/core/*` or `crates/hooks/hook_rt/`
+        # while keeping the `coverage` label opt-in for other PRs so unrelated PRs don't
+        # saturate runners.
+        coverage = ("coverage" in labels) or any(
+            f.startswith(("crates/core/", "crates/hooks/hook_rt/")) for f in norm_files
+        )
         full = any(SANITIZER_FULL_RE.match(f) for f in norm_files)
 
     changed_members: set[str] = set()
