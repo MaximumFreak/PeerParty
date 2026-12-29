@@ -337,4 +337,8 @@ impl ProcessHost for NoopHost {
     }
 }
 
-impl BridgeHost for NoopHost {}
+impl BridgeHost for NoopHost {
+    fn is_noop(&self) -> bool {
+        true
+    }
+}

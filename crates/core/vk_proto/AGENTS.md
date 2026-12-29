@@ -12,7 +12,7 @@ Dependency-free Vulkan and Linux DMA-BUF wire types, frame pacing, lock-free dis
 
 ## Invariants
 - **Tier 0 foundation:** Zero third-party dependencies and no OS calls; may depend only on `peerparty_protocol` so it builds for x64/x86 hooks and Linux alike.
-- **Strict docs & unsafe policy:** `#![deny(missing_docs, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]` applies to the whole crate.
+- **Strict docs & unsafe policy:** `#![deny(missing_docs, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]` and `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]` apply to the crate.
 - **ABI stability:** Keep `#[repr(C)]` structs and wire framing backwards-compatible across `vk_layer`, `hook_video`, and `gfx`.
 
 ## Verification

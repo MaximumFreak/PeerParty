@@ -3,7 +3,7 @@
 Steamworks SDK interception, LAN stand-in (lobbies, matchmaking, P2P, GNS, game servers, remote storage), SteamID clash/ownership mapping, and Web API layer.
 
 ## Key Modules
-- `crates/hooks/hook_steam/src/lib.rs`: enforces `#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]`; exports `DemonwareBridge` and re-exports `gs`, `ids`, `lan`, `mm`, `obj`, `web`, and `test_util`.
+- `crates/hooks/hook_steam/src/lib.rs`: enforces `#![deny(missing_docs, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]`; exports `DemonwareBridge` and re-exports `gs`, `ids`, `lan`, `mm`, `obj`, `web`, and `test_util`.
 - `crates/hooks/hook_steam/src/steam/mod.rs`: callback injection queue, `SteamDetours` (`DetourSlot`), `SteamCallbackState`, and `lock_sdk` (`LockLevel::SdkState`).
 - `crates/hooks/hook_steam/src/steam/dispatch.rs`: `SteamAPI_RunCallbacks`, ManualDispatch, and by-name `dispatch_swap` (callback registration, delivery, and init/result detours in `dispatch/callbacks.rs`).
 - `crates/hooks/hook_steam/src/steam/`: `lan/`, `mm/`, `p2p/`, `gns/`, `gs/`, `remote.rs`, `utils.rs`, `web.rs`, `active.rs` (LAN service implementations).

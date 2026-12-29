@@ -3,7 +3,7 @@
 Shared dependency-free contract between `app`, `hook`, and `core` (no OS calls, compiles on Windows x64/x86 and Linux).
 
 ## Key Modules
-- `crates/core/protocol/src/lib.rs`: enforces `#![deny(missing_docs, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]`.
+- `crates/core/protocol/src/lib.rs`: enforces `#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]` and `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]`.
 - `crates/core/protocol/src/env.rs`: centralized `PEERPARTY_*` environment variable constants and parsers (`SdkMode`, `env_bool`, `parse_bool`, `parse_list`, `parse_mode`).
 - `crates/core/protocol/src/catalog.rs` & `catalog/`: SDK/layer/front-end catalog (`SDKS`, `LAYERS`, `FRONTS`, `ANTICHEAT_PATTERNS`, `is_anticheat_name`).
 - `crates/core/protocol/src/detect.rs`: static multiplayer SDK filename classification (`DetectedSdk`, `CompatInfo`, `classify_sdk_filename`).
