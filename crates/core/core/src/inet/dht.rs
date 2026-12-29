@@ -333,13 +333,19 @@ impl Dht {
                     }
                 }
             }
-            let live: Vec<usize> = l
-                .cands
-                .iter()
-                .enumerate()
-                .filter_map(|(i, c)| (c.ask != Ask::Failed).then_some(i))
-                .collect();
-            let window = live.get(..live.len().min(K * 2)).unwrap_or(&live);
+            let mut live = [0usize; K * 2];
+            let mut live_len = 0usize;
+            for (i, c) in l.cands.iter().enumerate() {
+                if c.ask != Ask::Failed {
+                    if let Some(slot) = live.get_mut(live_len) {
+                        *slot = i;
+                        live_len += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let window = live.get(..live_len).unwrap_or(&[]);
             let mut outstanding = window
                 .iter()
                 .filter(|&&i| {
@@ -363,36 +369,38 @@ impl Dht {
                     outstanding += 1;
                 }
             }
-            let closest = live.get(..live.len().min(K)).unwrap_or(&live);
+            let closest = live.get(..live_len.min(K)).unwrap_or(window);
             let settled = outstanding == 0
                 && closest
                     .iter()
                     .all(|&i| l.cands.get(i).is_some_and(|c| c.ask == Ask::Replied));
             let timed_out = now.duration_since(l.started) >= LOOKUP_TIMEOUT;
-            if !(settled || timed_out || live.is_empty()) {
+            if !(settled || timed_out || live_len == 0) {
                 return true;
             }
-            let replied: Vec<&Cand> = l.cands.iter().filter(|c| c.ask == Ask::Replied).collect();
-            let mut announced = 0;
-            if let Some(port) = l.announce {
-                for (c, tok) in replied
-                    .iter()
-                    .filter_map(|c| c.token.as_ref().map(|t| (c, t)))
-                    .take(K)
-                {
-                    announces.push((c.addr, l.target, port, tok.clone(), l.id));
-                    announced += 1;
+            let mut replied = 0usize;
+            let mut announced = 0usize;
+            for c in &l.cands {
+                if c.ask == Ask::Replied {
+                    replied += 1;
+                    if let Some(port) = l.announce
+                        && announced < K
+                        && let Some(tok) = c.token.as_ref()
+                    {
+                        announces.push((c.addr, l.target, port, tok.clone(), l.id));
+                        announced += 1;
+                    }
                 }
             }
             done.push(Done {
                 id: l.id,
                 target: l.target,
-                replied: replied.len(),
+                replied,
                 values: l.values,
                 announced,
                 evicted: l.evicted,
                 seeded: l.seeded,
-                timed_out: timed_out && !settled && !live.is_empty(),
+                timed_out: timed_out && !settled && live_len != 0,
             });
             false
         });

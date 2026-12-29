@@ -445,6 +445,7 @@ pub fn on_event(ev: &Event) {
             if list.response == 0 {
                 continue;
             }
+            calls.reserve(list.items.len() + 1);
             for i in 0..list.items.len() {
                 calls.push((
                     Guard::List(*h, list.response, list.generation),

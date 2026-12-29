@@ -303,7 +303,9 @@ impl SessionState {
         let (me, _) = account::current_identity();
         let user = format!("shift_{}", account::shift_id_str(me));
         let bare = format!("{user}@{XMPP_DOMAIN}");
-        let full = format!("{bare}/peerparty");
+        let mut full = String::with_capacity(bare.len() + "/peerparty".len());
+        full.push_str(&bare);
+        full.push_str("/peerparty");
         Self {
             stage: Stage::Init,
             tls_active: false,
@@ -516,11 +518,6 @@ fn write_xml<W: Write>(w: &mut W, xml: &str) -> io::Result<()> {
 }
 
 fn stream_open_reply(state: &SessionState) -> String {
-    let head = format!(
-        "<?xml version='1.0'?>\
-         <stream:stream from='{XMPP_DOMAIN}' id='pp-xmpp-1' version='1.0' xml:lang='en' \
-         xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams'>"
-    );
     let features = match state.stage {
         Stage::Init => {
             if !state.tls_active {
@@ -545,7 +542,11 @@ fn stream_open_reply(state: &SessionState) -> String {
              </stream:features>"
         }
     };
-    format!("{head}{features}")
+    format!(
+        "<?xml version='1.0'?>\
+         <stream:stream from='{XMPP_DOMAIN}' id='pp-xmpp-1' version='1.0' xml:lang='en' \
+         xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams'>{features}"
+    )
 }
 
 /// Returns the bare XMPP JID (`shift_<id>@<domain>`) for a peer.
@@ -555,7 +556,10 @@ pub fn peer_bare_jid(peer: PeerId) -> String {
 
 /// Returns the full XMPP JID (`shift_<id>@<domain>/peerparty`) for a peer.
 pub fn peer_full_jid(peer: PeerId) -> String {
-    format!("{}/peerparty", peer_bare_jid(peer))
+    format!(
+        "shift_{}@{XMPP_DOMAIN}/peerparty",
+        account::shift_id_str(peer)
+    )
 }
 
 #[cfg(test)]
