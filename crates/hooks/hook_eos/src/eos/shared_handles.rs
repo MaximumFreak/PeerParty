@@ -260,6 +260,47 @@ impl<M> SearchStore<M> {
             .ok_or(missing)
     }
 
+    pub(super) fn set_filter(
+        &mut self,
+        h: usize,
+        filter_key: &str,
+        op: Op,
+        filter: Filter,
+        min_members_key: &str,
+    ) -> i32 {
+        const MAX_SEARCH_FILTERS: usize = 64;
+        self.with_mut(h, |s| {
+            s.query
+                .filters
+                .retain(|f| !filter_matches(f, filter_key, op, min_members_key));
+            if s.query.filters.len() >= MAX_SEARCH_FILTERS {
+                return LIMIT_EXCEEDED;
+            }
+            s.query.filters.push(filter);
+            SUCCESS
+        })
+    }
+
+    pub(super) fn remove_parameter(
+        &mut self,
+        h: usize,
+        key: &str,
+        op: Op,
+        min_members_key: &str,
+    ) -> i32 {
+        self.with_mut(h, |s| {
+            let before = s.query.filters.len();
+            s.query
+                .filters
+                .retain(|f| !filter_matches(f, key, op, min_members_key));
+            if s.query.filters.len() == before {
+                NOT_FOUND
+            } else {
+                SUCCESS
+            }
+        })
+    }
+
     pub(super) fn release(&mut self, h: usize) {
         if self.searches.remove(&h).is_some() {
             self.search_order.retain(|&x| x != h);
@@ -269,7 +310,8 @@ impl<M> SearchStore<M> {
     }
 }
 
-/// Inserts a boxed `Lobby` details handle into `details` with FIFO eviction tracked by `order`.
+/// Inserts a boxed `Lobby` details handle into `details`, refusing to evict live handles
+/// when `details.len() >= MAX_EOS_HANDLES` (returning `LIMIT_EXCEEDED` and setting `*out = 0`).
 ///
 /// # Safety
 /// If non-null, `out` must be writable.
@@ -282,9 +324,18 @@ pub(super) unsafe fn hand_out_details_fifo(
     if out.is_null() {
         return INVALID_PARAMETERS;
     }
+    if details.len() >= MAX_EOS_HANDLES {
+        // SAFETY: `out` was checked non-null and caller guarantees it is writable.
+        unsafe { *out = 0 };
+        crate::log::throttled("eos.details_full", 1, |n| {
+            crate::log!(
+                "eos-lan details handle table full ({MAX_EOS_HANDLES}), refusing eviction to avoid UAF n={n}"
+            );
+        });
+        return LIMIT_EXCEEDED;
+    }
     let d = Box::new(lobby);
     let k = handle_key(&*d);
-    fifo_evict_if_full(details, order, &k, MAX_EOS_HANDLES);
     if details.insert(k, d).is_none() {
         order.push_back(k);
     }
@@ -398,6 +449,9 @@ impl AttrCopy {
             },
             keep,
         ) as *mut Both;
+        if both.is_null() {
+            return 0;
+        }
         // SAFETY: `both` is the freshly heap-allocated `Both` registered in `STATE.owned`.
         unsafe {
             (*both).attr.Data = &mut (*both).data;
@@ -817,5 +871,48 @@ mod tests {
         assert_ne!(out, 0);
         assert_eq!(details[&out].id, "det-1");
         assert_eq!(order.len(), 1);
+    }
+
+    #[test]
+    fn hand_out_details_fifo_refuses_eviction_when_full_until_released() {
+        let mut details = HashMap::new();
+        let mut order = VecDeque::new();
+        let mut first = 0usize;
+        for i in 0..MAX_EOS_HANDLES {
+            let mut out = 0usize;
+            let mut l = Lobby::new("eos.lobby");
+            l.id = format!("det-{i}");
+            assert_eq!(
+                // SAFETY: `out` is a valid mutable stack local.
+                unsafe { hand_out_details_fifo(&mut details, &mut order, l, &mut out) },
+                SUCCESS
+            );
+            assert_ne!(out, 0);
+            if i == 0 {
+                first = out;
+            }
+        }
+        let mut overflow = usize::MAX;
+        let mut extra = Lobby::new("eos.lobby");
+        extra.id = "det-overflow".into();
+        assert_eq!(
+            // SAFETY: `overflow` is a valid mutable stack local.
+            unsafe { hand_out_details_fifo(&mut details, &mut order, extra, &mut overflow) },
+            LIMIT_EXCEEDED
+        );
+        assert_eq!(overflow, 0);
+        assert!(details.contains_key(&first), "oldest live handle must stay");
+
+        details.remove(&first);
+        order.retain(|&x| x != first);
+        let mut replacement = 0usize;
+        let mut l = Lobby::new("eos.lobby");
+        l.id = "det-replacement".into();
+        assert_eq!(
+            // SAFETY: `replacement` is a valid mutable stack local.
+            unsafe { hand_out_details_fifo(&mut details, &mut order, l, &mut replacement) },
+            SUCCESS
+        );
+        assert_ne!(replacement, 0);
     }
 }

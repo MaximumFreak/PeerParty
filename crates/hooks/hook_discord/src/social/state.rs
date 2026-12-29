@@ -33,6 +33,8 @@ const MAX_STORED_MESSAGES: usize = 256;
 static ACTIVE_SOCIAL: Mutex<Option<Arc<Mutex<SocialState>>>> =
     Mutex::new("discord.social.active", None);
 pub static FREE_THREADED: AtomicBool = AtomicBool::new(false);
+pub(crate) static PUMP_THREAD: Mutex<Option<std::thread::JoinHandle<()>>> =
+    Mutex::new("discord.social.pump_thread", None);
 
 pub(crate) const FREE_THREADED_POLL_INTERVAL: Duration = Duration::from_millis(16);
 

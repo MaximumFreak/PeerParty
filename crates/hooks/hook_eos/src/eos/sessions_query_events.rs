@@ -2,7 +2,7 @@
 
 use std::ffi::{CString, c_char};
 
-use peerparty_core::{Attr, Filter, Lobby, Op, Value};
+use peerparty_core::{Attr, Filter, Lobby, Value};
 
 use super::super::abi::{self, result::*};
 use super::super::ids::{self, text};
@@ -133,10 +133,6 @@ eos_fn! {
 
 // ---- search ----
 
-fn filter_matches(f: &Filter, key: &str, op: Op) -> bool {
-    super::super::shared_handles::filter_matches(f, key, op, "nonemptyonly")
-}
-
 eos_fn! {
     pub(super) create_search(_h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
         // SAFETY: `SearchStore::create` validates `o` and `out` before dereferencing.
@@ -180,20 +176,15 @@ eos_fn! {
                 None,
             )
         };
-        const MAX_SEARCH_FILTERS: usize = 64;
-        super::super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |s| {
-            let key: &str = match (&filter, &owned_key) {
-                (Filter::Attr { key, .. }, _) => key.as_str(),
-                (_, Some(k)) => k.as_str(),
-                _ => "",
-            };
-            s.query.filters.retain(|f| !filter_matches(f, key, op));
-            if s.query.filters.len() >= MAX_SEARCH_FILTERS {
-                return LIMIT_EXCEEDED;
-            }
-            s.query.filters.push(filter);
-            SUCCESS
-        })
+        let key = match (&filter, &owned_key) {
+            (Filter::Attr { key, .. }, _) => key.as_str(),
+            (_, Some(k)) => k.as_str(),
+            _ => "",
+        }
+        .to_string();
+        super::super::lock_sdk(&H, "eos.sessions.h")
+            .search
+            .set_filter(h, &key, op, filter, "nonemptyonly")
     };
     pub(super) search_remove_parameter(h: usize, o: *const RemoveParameterOptions) -> i32 => {
         // SAFETY: `o` is checked non-null before reading `Key` as an optional C string.
@@ -202,11 +193,9 @@ eos_fn! {
         };
         // SAFETY: `o` was verified non-null above.
         let op = AttrCopy::op(unsafe { (*o).ComparisonOp });
-        super::super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |s| {
-            let before = s.query.filters.len();
-            s.query.filters.retain(|f| !filter_matches(f, &k, op));
-            if s.query.filters.len() == before { NOT_FOUND } else { SUCCESS }
-        })
+        super::super::lock_sdk(&H, "eos.sessions.h")
+            .search
+            .remove_parameter(h, &k, op, "nonemptyonly")
     };
     pub(super) search_set_id(h: usize, o: *const abi::PtrOptions) -> i32 => {
         // SAFETY: `ptr_text` checks `o` for null before reading `Value`.

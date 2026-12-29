@@ -36,7 +36,7 @@ pub(super) use super::abi::{
     U64StringCb, U64U64BoolCb, U64U64Cb, UserAudioCapturedCb, UserAudioReceivedCb,
     VoiceSettingsUpdatedCb, VoidCb, alloc_span_raw, borrowed_string, read_properties, read_string,
 };
-pub(super) use super::handles::{box_opaque, ref_opaque, write_handle};
+pub(super) use super::handles::{box_opaque, drop_opaque, ref_opaque, write_handle};
 pub(super) use super::state::{
     ActivityData, ActivityInviteData, AudioDeviceData, AuthCodeChallengeData, AuthCodeVerifierData,
     CallHandleData, CallInner, ChannelData, ClientHandle, ClientResultData, FREE_THREADED,
@@ -158,28 +158,39 @@ pub(super) fn call_token_exchange_cb(cb: CallbackBox<TokenExchangeCb>, scopes: S
 ffi_fn! {
     #[expect(non_snake_case, reason = "vendor C ABI PascalCase naming")]
     pub unsafe extern "C" fn Discord_SetFreeThreaded() {
-        let was = FREE_THREADED.swap(true, Ordering::AcqRel);
-        if !was {
-            let res = std::thread::Builder::new()
-                .name("peerparty-dsoc".into())
-                .spawn(|| {
-                    let mut seen = PUMP_WAKE.current();
-                    while FREE_THREADED.load(Ordering::Acquire) {
-                        if let Some(state) = active_social() {
-                            pump_social(&state);
-                        }
-                        if !FREE_THREADED.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let (next, _) = PUMP_WAKE.wait(
-                            seen,
-                            &FREE_THREADED,
-                            super::state::FREE_THREADED_POLL_INTERVAL,
-                        );
-                        seen = next;
+        let mut slot = super::state::PUMP_THREAD.lock();
+        if slot.as_ref().is_some_and(|h| !h.is_finished()) {
+            FREE_THREADED.store(true, Ordering::Release);
+            return;
+        }
+        if let Some(old) = slot.take()
+            && old.thread().id() != std::thread::current().id()
+        {
+            let _ = old.join();
+        }
+        FREE_THREADED.store(true, Ordering::Release);
+        let res = std::thread::Builder::new()
+            .name("peerparty-dsoc".into())
+            .spawn(|| {
+                let mut seen = PUMP_WAKE.current();
+                while FREE_THREADED.load(Ordering::Acquire) {
+                    if let Some(state) = active_social() {
+                        pump_social(&state);
                     }
-                });
-            if let Err(e) = res {
+                    if !FREE_THREADED.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let (next, _) = PUMP_WAKE.wait(
+                        seen,
+                        &FREE_THREADED,
+                        super::state::FREE_THREADED_POLL_INTERVAL,
+                    );
+                    seen = next;
+                }
+            });
+        match res {
+            Ok(handle) => *slot = Some(handle),
+            Err(e) => {
                 FREE_THREADED.store(false, Ordering::Release);
                 notify_pump_wake();
                 crate::log!("discord social: failed to spawn callback pump: {e}");
@@ -193,6 +204,12 @@ ffi_fn! {
     pub unsafe extern "C" fn Discord_ResetCallbacks() {
         FREE_THREADED.store(false, Ordering::Release);
         notify_pump_wake();
+        let handle = super::state::PUMP_THREAD.lock().take();
+        if let Some(h) = handle
+            && h.thread().id() != std::thread::current().id()
+        {
+            let _ = h.join();
+        }
         if let Some(state) = active_social() {
             lock_social(&state, "discord.social.reset").queue.clear();
         }
