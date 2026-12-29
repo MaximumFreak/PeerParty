@@ -309,19 +309,22 @@ const SETTINGS: &[&str] = &[
 ];
 
 fn setting(p: &Player, id: &str) -> Option<String> {
-    let name = if p.name.trim().is_empty() {
-        format!("Player {}", p.xuid % 10_000)
-    } else {
-        p.name.trim().to_string()
+    let trimmed = p.name.trim();
+    let fit_name = |max: usize| {
+        if trimmed.is_empty() {
+            fit(&format!("Player {}", p.xuid % 10_000), max)
+        } else {
+            fit(trimmed, max)
+        }
     };
     Some(match id {
-        "Gamertag" => fit(&name, 15),
+        "Gamertag" => fit_name(15),
         "GameDisplayName"
         | "AppDisplayName"
         | "ModernGamertag"
         | "UniqueModernGamertag"
         | "RealName"
-        | "PublicGamerpic" => fit(&name, 60),
+        | "PublicGamerpic" => fit_name(60),
         "ModernGamertagSuffix" | "AppDisplayPicRaw" | "GameDisplayPicRaw" | "Bio" | "Location" => {
             String::new()
         }
@@ -402,9 +405,7 @@ fn presence_batch(dir: &Directory, body: &Json) -> Json {
         if is_favorite_group(group) {
             Vec::new()
         } else {
-            let owner = xuids(&Json::Arr(vec![body.get("groupXuid").clone()]))
-                .first()
-                .copied()
+            let owner = parse_xuid_value(body.get("groupXuid"))
                 .filter(|&x| x != 0)
                 .unwrap_or(dir.me.xuid);
             dir.friends_of(owner).iter().map(|p| p.xuid).collect()
@@ -466,10 +467,7 @@ fn permissions(dir: &Directory, body: &Json) -> Json {
         .as_arr()
         .iter()
         .map(|u| {
-            let target = xuids(&Json::Arr(vec![u.get("xuid").clone()]))
-                .first()
-                .copied()
-                .unwrap_or(0);
+            let target = parse_xuid_value(u.get("xuid")).unwrap_or(0);
             Json::obj(vec![
                 ("user", u.clone()),
                 (
@@ -490,9 +488,10 @@ fn permissions(dir: &Directory, body: &Json) -> Json {
 /// Whether two privacy answers' `user` objects name the same player: by xuid, else by
 /// anonymous user kind.
 fn same_user(a: &Json, b: &Json) -> bool {
-    let ax = xuids(&Json::Arr(vec![a.get("xuid").clone()]));
-    let bx = xuids(&Json::Arr(vec![b.get("xuid").clone()]));
-    if !ax.is_empty() && !bx.is_empty() {
+    if let (Some(ax), Some(bx)) = (
+        parse_xuid_value(a.get("xuid")),
+        parse_xuid_value(b.get("xuid")),
+    ) {
         return ax == bx;
     }
     if let (Some(ka), Some(kb)) = (

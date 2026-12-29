@@ -285,10 +285,9 @@ impl LayoutStudio {
         let bumper = nav::bumper_delta(pf.pressed);
         if bumper != 0 {
             let presets = preset_list(self.slots.len(), mon_count);
-            let cur_slots = self.slots.clone();
             let cur_idx = presets
                 .iter()
-                .position(|(_, p, _)| p.to_slots_for(self.slots.len(), mon_count) == cur_slots)
+                .position(|(_, p, _)| p.to_slots_for(self.slots.len(), mon_count) == self.slots)
                 .unwrap_or(0);
             let next_idx = nav::step_index_wrap(cur_idx, presets.len(), bumper);
             if let Some((_, next, _)) = presets.get(next_idx) {
