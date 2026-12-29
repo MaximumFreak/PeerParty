@@ -7,7 +7,13 @@ use peerparty_base::com::d3d11::{
 use super::display::*;
 use super::render_loop::*;
 use super::renderer::*;
+use super::types::*;
 use super::*;
+use peerparty_base::sync::Mutex;
+use peerparty_protocol::frame_ring::SLOTS;
+use peerparty_protocol::ipc::SurfaceMsg;
+use peerparty_protocol::session::PaneRect;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 
 mod color_tests;
 mod swap_tests;

@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, Key, Margin, Pos2, Rect, pos2, vec2};
 use crate::desktop::{DesktopState, SnackTone, fx, input_stage, nav, widgets};
 #[cfg(not(windows))]
 use crate::desktop::{couch_physical_size, couch_target_ppp, couch_zoom_for_native};
-use crate::idle::IdleShortcutResult;
+use crate::idle_types::IdleShortcutResult;
 use crate::types::ShellTab;
 use peerparty_input::pad;
 use peerparty_rt::t;

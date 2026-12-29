@@ -4,7 +4,7 @@ D3D11/Vulkan split-screen compositing, DMA-BUF and shared-memory frame rings, HD
 
 ## Key Modules
 - `crates/app/gfx/src/lib.rs`: enforces `#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]`.
-- `crates/app/gfx/src/gpu/` (Windows only, `#[cfg(windows)]`): D3D11 compositor, display output, draw pass, renderer, and per-monitor render loop (`display.rs`, `draw.rs`, `mod.rs`, `render_loop.rs`, `renderer.rs`).
+- `crates/app/gfx/src/gpu/` (Windows only, `#[cfg(windows)]`): D3D11 compositor, leaf shared types/state, display output, draw pass, renderer, and per-monitor render loop (`display.rs`, `draw.rs`, `mod.rs`, `pane.rs`, `render_loop.rs`, `renderer.rs`, `types.rs`).
 - `crates/app/gfx/src/vkblit/`: Linux/Vulkan compositor blitter (`cpu.rs`, `dmabuf_import.rs`, `egui.rs`, `ffi.rs`, `gfx.rs`, `init.rs`, `render.rs`).
 - `crates/app/gfx/src/dmabuf.rs` & `dmabuf/wire.rs`: zero-copy Linux DMA-BUF receiver and wire framing.
 - `crates/app/gfx/src/gpu_egui.rs` & `gpu_egui/d3d11.rs`: hardware-accelerated egui renderer.

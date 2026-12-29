@@ -1,13 +1,16 @@
+use std::sync::Arc;
+
 use peerparty_base::com::ComPtr;
 use peerparty_base::com::d3d11::{
     ID3D11DeviceContextExt, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
     Texture2dDesc,
 };
+use peerparty_protocol::session::PaneRect;
 
 use super::display::*;
 use super::pane::{CursorTex, Pane, ToastTex, fallback_arrow_bgra};
 use super::renderer::Renderer;
-use super::*;
+use super::types::{PaneToast, StageTransform};
 
 /// Bundled layer and cache borrows for [`Renderer::draw_layered`].
 pub(super) struct DrawLayeredArgs<'a> {
