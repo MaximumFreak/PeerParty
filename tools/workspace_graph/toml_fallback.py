@@ -13,7 +13,7 @@ import pathlib
 import re
 
 try:
-    import tomllib  # type: ignore[import-not-found]
+    import tomllib
 except ModuleNotFoundError:  # Python 3.10 (e.g. Ubuntu 22.04)
     tomllib = None  # type: ignore[assignment]
 

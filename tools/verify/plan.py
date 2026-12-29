@@ -512,6 +512,22 @@ def build_plan(
     warnings: list[str] = []
 
     if no_cargo:
+        if check_linters:
+            _append_linter_steps(
+                steps,
+                warnings,
+                run_actionlint=run_actionlint,
+                run_shellcheck=run_shellcheck,
+                run_ruff=run_ruff,
+                run_typos=run_typos,
+                has_actionlint=has_actionlint,
+                has_shellcheck=has_shellcheck,
+                has_ruff=has_ruff,
+                has_typos=has_typos,
+                shellcheck_files=shellcheck_files,
+                strict=strict,
+                as_json=as_json,
+            )
         return plan, steps, warnings
 
     if run_rustfmt:

@@ -128,9 +128,6 @@ OWN_SOCKET_ALLOWLIST = frozenset(
         ("crates/hooks/hook_ubisoft/src/ubisoft/mod.rs", "udp"),
         # UGS relay UDP socket explicitly omits own::udp so remote peers can reach it via forwarder.
         ("crates/hooks/hook_ugs/src/ugs/relay.rs", "udp"),
-        # Test port-availability probe in core (sockets close immediately).
-        ("crates/core/core/src/test_ports.rs", "tcp"),
-        ("crates/core/core/src/test_ports.rs", "udp"),
         # Loopback relay listener registered via inner.register_tunnel instead of own::tcp().
         ("crates/core/core/src/lan/relay.rs", "tcp"),
         # Ephemeral IPv6 route/source-IP probe (socket dropped immediately).
@@ -142,12 +139,7 @@ OWN_SOCKET_ALLOWLIST = frozenset(
     }
 )
 
-TEST_ENV_MUTATION_ALLOWLIST = frozenset(
-    {
-        # Single unit test that saves and restores COUCH before returning.
-        "crates/app/rt/src/shell_state.rs",
-    }
-)
+TEST_ENV_MUTATION_ALLOWLIST: frozenset[str] = frozenset()
 
 TEST_ENV_MUTATION_RE = re.compile(r"\b(?:std::)?env::(?:set_var|remove_var)\s*\(")
 
@@ -314,6 +306,7 @@ def is_test_file(path: pathlib.Path, rel: str | None = None) -> bool:
         name == "tests.rs"
         or name.endswith("_tests.rs")
         or name.startswith("tests_")
+        or name.startswith("test_")
         or "_tests_" in name
         or "/tests/" in rel_posix
     )

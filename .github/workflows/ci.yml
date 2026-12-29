@@ -405,15 +405,21 @@ jobs:
           if [ "$RUN_RUFF" = "true" ]; then
             start "Python lint (ruff)" ruff check tools tests
             start "Python format (ruff)" ruff format --check tools tests
-            start "Python types (mypy)" env MYPYPATH=tools "$HOME/.local/share/mypy-venv/bin/mypy" \
-              --ignore-missing-imports --check-untyped-defs \
+            start "Python types (mypy)" "$HOME/.local/share/mypy-venv/bin/mypy" \
+              tools/hygiene/__init__.py \
               tools/hygiene/common.py \
               tools/hygiene/doc_checks.py \
               tools/hygiene/rust_checks.py \
               tools/hygiene/security_checks.py \
               tools/hygiene/workspace_checks.py \
               tools/hygiene_check.py \
+              tools/fuzz_plan.py \
               tools/new_sdk.py \
+              tools/new_sdk_templates.py \
+              tools/eos_table.py \
+              tools/galaxy_vtables.py \
+              tools/steam_vtables.py \
+              tools/_vtable_common.py \
               tools/vk_shaders.py \
               tools/workspace_graph \
               tools/verify \

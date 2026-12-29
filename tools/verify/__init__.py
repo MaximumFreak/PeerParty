@@ -105,8 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Fail instead of warning when optional tools "
-            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, typos) are missing "
-            "(no effect with --no-cargo)"
+            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, typos) are missing"
         ),
     )
     parser.add_argument(
@@ -167,11 +166,6 @@ def main(argv: list[str] | None = None) -> int:
         has_i686 = False
         has_cargo_deny = False
         has_cargo_machete = False
-        has_actionlint = False
-        has_shellcheck = False
-        has_ruff = False
-        has_typos = False
-        shellcheck_files: tuple[str, ...] = ()
     else:
         has_nextest = detect_nextest()
         has_i686 = (
@@ -181,15 +175,14 @@ def main(argv: list[str] | None = None) -> int:
         ) and detect_i686_target()
         has_cargo_deny = False if args.skip_deny else detect_cargo_deny()
         has_cargo_machete = False if args.skip_machete else detect_cargo_machete()
-        has_actionlint = False if args.no_linters else detect_actionlint()
-        has_shellcheck = False if args.no_linters else detect_shellcheck()
-        has_ruff = False if args.no_linters else detect_ruff()
-        has_typos = False if args.no_linters else detect_typos()
-        shellcheck_files = (
-            tuple(_git_lines(root, ["ls-files", ".githooks/*", "*.sh"])[1])
-            if has_shellcheck
-            else ()
-        )
+
+    has_actionlint = False if args.no_linters else detect_actionlint()
+    has_shellcheck = False if args.no_linters else detect_shellcheck()
+    has_ruff = False if args.no_linters else detect_ruff()
+    has_typos = False if args.no_linters else detect_typos()
+    shellcheck_files = (
+        tuple(_git_lines(root, ["ls-files", ".githooks/*", "*.sh"])[1]) if has_shellcheck else ()
+    )
 
     plan, steps, warnings = build_plan(
         graph,
@@ -212,14 +205,10 @@ def main(argv: list[str] | None = None) -> int:
         has_ruff=has_ruff,
         has_typos=has_typos,
         shellcheck_files=shellcheck_files,
-        check_linters=not args.no_cargo and not args.no_linters,
+        check_linters=not args.no_linters,
     )
     strict_errors: list[str] = []
-    if args.strict and args.no_cargo:
-        warnings.append(
-            "--strict has no effect with --no-cargo (optional Cargo tool checks skipped)"
-        )
-    elif args.strict and not args.no_cargo:
+    if args.strict:
         strict_errors = [w for w in warnings if "(--strict)" in w]
         if strict_errors and not args.dry_run:
             return _emit_error(

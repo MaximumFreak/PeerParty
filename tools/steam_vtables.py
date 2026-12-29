@@ -167,7 +167,7 @@ def methods(body):
 
 
 def main(sdk):
-    tables = []
+    tables: list[tuple[str, list[str]]] = []
     for prefix, (vprefix, newest_define) in FAMILIES.items():
         versions = []
         for f in sorted(os.listdir(sdk)):
@@ -190,7 +190,7 @@ def main(sdk):
         if not versions:
             continue
         # One shape per version: the longest, which every other must start like.
-        longest = {}
+        longest: dict[str, list[tuple[str, Sig]]] = {}
         for version, ms in versions:
             kept = longest.get(version)
             if kept is None or len(ms) > len(kept):
