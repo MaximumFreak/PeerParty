@@ -445,6 +445,20 @@ pub(crate) fn handle_lan_event(
     }
 }
 
+pub(super) fn register_pending_search(
+    st: &mut SocialState,
+    search_id: u64,
+    op: PendingLobbyOp,
+    pending_evicted_lan: &mut Vec<String>,
+) {
+    if let Some(results) = st.take_early_search_result(search_id) {
+        complete_pending_search(st, op, results, pending_evicted_lan);
+        pending_evicted_lan.retain(|id| !st.lan_to_social_lobby.contains_key(id));
+    } else {
+        st.insert_pending_search(search_id, op);
+    }
+}
+
 fn handle_search_done(
     st: &mut SocialState,
     search: u64,
@@ -452,9 +466,19 @@ fn handle_search_done(
     pending_evicted_lan: &mut Vec<String>,
 ) {
     let Some(op) = st.pending_lobby_searches.remove(&search) else {
+        st.insert_early_search_result(search, results);
         return;
     };
     st.order.pending_lobby_searches.retain(|&id| id != search);
+    complete_pending_search(st, op, results, pending_evicted_lan);
+}
+
+fn complete_pending_search(
+    st: &mut SocialState,
+    op: PendingLobbyOp,
+    results: Vec<peerparty_core::Lobby>,
+    pending_evicted_lan: &mut Vec<String>,
+) {
     let existing = results.iter().find(|l| {
         l.namespace == NS
             && l.attrs.iter().any(|a| {
@@ -862,5 +886,94 @@ fn handle_invite(
             // SAFETY: `f` is the registered C callback; `borrowed_string(&s)` lives for the duration of the call.
             st.push_cb(move || unsafe { f(app_id, borrowed_string(&s), cb.user_data()) });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    static LAST_LOBBY_ID: AtomicU64 = AtomicU64::new(0);
+    static LAST_RESULT_ERR: AtomicU64 = AtomicU64::new(u64::MAX);
+
+    unsafe extern "C" fn capture_result_u64(
+        result: *mut Discord_ClientResult,
+        val: u64,
+        _ud: *mut c_void,
+    ) {
+        LAST_LOBBY_ID.store(val, Ordering::SeqCst);
+        let err = if result.is_null() {
+            u64::MAX
+        } else {
+            // SAFETY: `result` was constructed by `call_result_u64_cb`.
+            unsafe {
+                let ptr = (*result).opaque;
+                if ptr.is_null() {
+                    u64::MAX
+                } else {
+                    let data = Box::from_raw(ptr.cast::<ClientResultData>());
+                    data.error_type as u64
+                }
+            }
+        };
+        LAST_RESULT_ERR.store(err, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn early_search_done_replays_on_register_pending_search() {
+        LAST_LOBBY_ID.store(0, Ordering::SeqCst);
+        LAST_RESULT_ERR.store(u64::MAX, Ordering::SeqCst);
+
+        let mut st = SocialState::new();
+        let search_id = 12345;
+        let lid = social_lobby_id("early-secret");
+        let mut evicted = Vec::new();
+
+        // Simulate free-threaded pump draining Event::SearchDone before register.
+        handle_search_done(&mut st, search_id, Vec::new(), &mut evicted);
+        assert!(st.early_search_results.contains_key(&search_id));
+
+        let op = PendingLobbyOp {
+            secret: "early-secret".into(),
+            lobby_id: lid,
+            lobby_metadata: BTreeMap::new(),
+            member_metadata: BTreeMap::new(),
+            callback: CallbackBox::new(Some(capture_result_u64), None, std::ptr::null_mut()),
+        };
+        register_pending_search(&mut st, search_id, op, &mut evicted);
+
+        assert!(!st.early_search_results.contains_key(&search_id));
+        assert!(!st.pending_lobby_searches.contains_key(&search_id));
+        assert!(st.lobbies.contains_key(&lid));
+        assert_eq!(st.queue.len(), 1);
+        for cb in std::mem::take(&mut st.queue) {
+            cb();
+        }
+        assert_eq!(LAST_LOBBY_ID.load(Ordering::SeqCst), lid);
+        assert_eq!(
+            LAST_RESULT_ERR.load(Ordering::SeqCst),
+            CLIENT_ERROR_NONE as u64
+        );
+    }
+
+    #[test]
+    fn early_search_done_buffer_is_bounded_fifo() {
+        let mut st = SocialState::new();
+        let mut evicted = Vec::new();
+        let total = super::super::state::MAX_SOCIAL_EARLY_SEARCH_RESULTS + 5;
+        for sid in 1..=(total as u64) {
+            handle_search_done(&mut st, sid, Vec::new(), &mut evicted);
+        }
+        assert_eq!(
+            st.early_search_results.len(),
+            super::super::state::MAX_SOCIAL_EARLY_SEARCH_RESULTS
+        );
+        assert_eq!(
+            st.order.early_search_results.len(),
+            super::super::state::MAX_SOCIAL_EARLY_SEARCH_RESULTS
+        );
+        assert!(!st.early_search_results.contains_key(&1));
+        assert!(st.early_search_results.contains_key(&(total as u64)));
     }
 }
