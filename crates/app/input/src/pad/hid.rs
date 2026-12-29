@@ -135,7 +135,11 @@ pub(super) fn scan_hid(
         if NON_GAMEPADS.lock().contains(&path) {
             continue;
         }
-        if path.to_ascii_lowercase().contains("ig_") {
+        if path
+            .as_bytes()
+            .windows(3)
+            .any(|w| w.eq_ignore_ascii_case(b"ig_"))
+        {
             if !x_ig
                 .lock()
                 .iter()
