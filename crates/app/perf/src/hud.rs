@@ -245,16 +245,16 @@ pub fn paint_pane_osd(p: &egui::Painter, args: PaneOsdArgs<'_>) -> Rect {
     let hdr_right = p.layout_no_wrap(fps_txt, mono(f_hdr), a(fps_col));
     let hdr_w = hdr_left.size().x + 10.0 + hdr_right.size().x;
 
-    let mut row_jobs: Vec<egui::text::LayoutJob> = Vec::with_capacity(rows.len());
+    let mut row_galleys: Vec<std::sync::Arc<egui::Galley>> = Vec::with_capacity(rows.len());
     let mut max_row_w = hdr_w;
     for row in &rows {
         let mut job = egui::text::LayoutJob::default();
         for (txt, c) in row {
             job.append(txt, 0.0, egui::TextFormat::simple(mono(f_row), a(*c)));
         }
-        let g = p.layout_job(job.clone());
+        let g = p.layout_job(job);
         max_row_w = max_row_w.max(g.size().x);
-        row_jobs.push(job);
+        row_galleys.push(g);
     }
 
     let graph_h = if eff_graph { 24.0 * scale } else { 0.0 };
@@ -297,11 +297,10 @@ pub fn paint_pane_osd(p: &egui::Painter, args: PaneOsdArgs<'_>) -> Rect {
     y += f_hdr + 4.0;
 
     // Metric rows.
-    for job in row_jobs {
+    for g in row_galleys {
         if y + row_h * 0.6 > rect.bottom() {
             break;
         }
-        let g = clip.layout_job(job);
         clip.galley(pos2(left_x, y), g, a(TEXT));
         y += row_h;
     }
@@ -365,17 +364,15 @@ pub fn paint_frametime_graph(
 
     let n = samples_ms.len();
     let dx = inner.width() / (n.saturating_sub(1).max(1) as f32);
-    let mut pts = Vec::with_capacity(n);
-    for (i, &ms) in samples_ms.iter().enumerate() {
-        let x = inner.left() + i as f32 * dx;
-        let y = (inner.bottom() - (ms / y_max).clamp(0.0, 1.0) * inner.height())
-            .clamp(inner.top(), inner.bottom());
-        pts.push(pos2(x, y));
-    }
+    let y_of = |ms: f32| {
+        (inner.bottom() - (ms / y_max).clamp(0.0, 1.0) * inner.height())
+            .clamp(inner.top(), inner.bottom())
+    };
+    let mut prev = pos2(inner.left(), y_of(samples_ms[0]));
 
     // Color each segment by spike severity (smooth = player/good color, spike = amber/red).
-    for (i, w) in pts.windows(2).enumerate() {
-        let ms = samples_ms[i + 1];
+    for (i, &ms) in samples_ms.iter().enumerate().skip(1) {
+        let cur = pos2(inner.left() + i as f32 * dx, y_of(ms));
         let seg_col = if ms > target_ms * 1.75 {
             BAD
         } else if ms > target_ms * 1.28 {
@@ -383,7 +380,8 @@ pub fn paint_frametime_graph(
         } else {
             accent
         };
-        p.line_segment([w[0], w[1]], Stroke::new(1.3, a(seg_col)));
+        p.line_segment([prev, cur], Stroke::new(1.3, a(seg_col)));
+        prev = cur;
     }
 }
 
