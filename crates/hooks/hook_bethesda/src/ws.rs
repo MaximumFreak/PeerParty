@@ -1,17 +1,16 @@
 //! Bethesda.net notification WebSocket gateway (`/notification/v1/system` and
 //! `*-notification-websocket.bethesda.net`).
 
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::https::Request;
-use crate::util::ws::{OP_CLOSE, OP_PING, OP_PONG, frame, parse_frame};
+use crate::util::ws::{FrameAction, KeepaliveConfig, OP_PING, frame, serve_frames_with_keepalive};
 
 const POLL: Duration = Duration::from_millis(25);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_FRAME_BYTES: usize = 1 << 20;
-const MAX_CONTROL_PAYLOAD: usize = 125;
 
 /// Whether a request targets the Bethesda.net notification WebSocket endpoint.
 #[cfg(test)]
@@ -28,7 +27,7 @@ pub fn is_ws_request(req: &Request) -> bool {
 fn run_ws_loop<S: Read + Write>(
     mut stream: S,
     req: &Request,
-    mut buf: Vec<u8>,
+    buf: Vec<u8>,
     set_timeout: impl Fn(&S, Option<Duration>),
 ) {
     if super::auth::is_refused_path(&req.path) {
@@ -54,68 +53,32 @@ fn run_ws_loop<S: Read + Write>(
     let Some(resp) = crate::util::ws::handshake_response(req, true).map(String::into_bytes) else {
         return;
     };
-    if stream.write_all(&resp).is_err() {
+    if stream.write_all(&resp).is_err() || stream.flush().is_err() {
         return;
     }
     set_timeout(&stream, Some(POLL));
 
-    let mut last_ping = Instant::now();
-    let mut tmp = [0u8; 4096];
-
-    loop {
-        let mut cursor = 0;
-        while let Some((_fin, op, payload, consumed)) = parse_frame(&buf[cursor..]) {
-            cursor += consumed;
-            match op {
-                OP_CLOSE => {
-                    let _ = stream.write_all(&frame(OP_CLOSE, &[]));
-                    return;
-                }
-                OP_PING => {
-                    if payload.len() > MAX_CONTROL_PAYLOAD {
-                        let _ = stream.write_all(&frame(OP_CLOSE, &[]));
-                        return;
-                    }
-                    if stream.write_all(&frame(OP_PONG, &payload)).is_err() {
-                        return;
-                    }
-                }
-                OP_PONG => {}
-                _ => {}
+    let (_tx, rx) = std::sync::mpsc::channel::<()>();
+    let keepalive = KeepaliveConfig {
+        interval: KEEPALIVE_INTERVAL,
+        max_silence: None,
+    };
+    serve_frames_with_keepalive(
+        &mut stream,
+        buf,
+        &rx,
+        MAX_FRAME_BYTES,
+        Some(keepalive),
+        |_, ()| true,
+        |_, _, _| FrameAction::Continue,
+        |s| {
+            if s.write_all(&frame(OP_PING, b"keepalive")).is_err() || s.flush().is_err() {
+                FrameAction::Stop
+            } else {
+                FrameAction::Continue
             }
-        }
-        if cursor == buf.len() {
-            buf.clear();
-        } else if cursor > 0 {
-            buf.drain(..cursor);
-        }
-
-        if last_ping.elapsed() >= KEEPALIVE_INTERVAL {
-            if stream.write_all(&frame(OP_PING, b"keepalive")).is_err() {
-                return;
-            }
-            last_ping = Instant::now();
-        }
-
-        match stream.read(&mut tmp) {
-            Ok(0) => return,
-            Ok(n) => {
-                if buf.len().saturating_add(n) > MAX_FRAME_BYTES {
-                    let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-                    return;
-                }
-                buf.extend_from_slice(&tmp[..n]);
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => return,
-        }
-    }
+        },
+    );
 }
 
 /// Upgrades a TLS stream to a Bethesda.net notification WebSocket connection.
