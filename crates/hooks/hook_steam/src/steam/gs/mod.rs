@@ -653,9 +653,9 @@ pub fn server_pipe() -> Option<i32> {
         return None;
     }
     let server = call_pipe(&STATE.atomics.get_pipe);
-    let pick = pick_server_pipe(started, server, call_pipe(&STATE.atomics.get_client_pipe));
+    let client = call_pipe(&STATE.atomics.get_client_pipe);
+    let pick = pick_server_pipe(started, server, client);
     if log_now {
-        let client = call_pipe(&STATE.atomics.get_client_pipe);
         let verdict = match (started, pick) {
             (_, Some(_)) => "the game server's dispatch",
             (false, None) => "no game server started, so all callbacks go to the game",
