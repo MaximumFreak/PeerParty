@@ -116,24 +116,28 @@ pub fn dispatch_message(
         | "script" => storage::handle_message(svc, operation, data),
         "globalApp" => auth::ok_response(Json::obj(vec![])),
         "gamification" => {
-            let op = operation.trim().to_ascii_uppercase();
-            let payload = match op.as_str() {
-                "READ_XP_LEVELS" => Json::obj(vec![("xp_levels", Json::Arr(Vec::new()))]),
-                "READ_ACHIEVEMENTS" => Json::obj(vec![("achievements", Json::Arr(Vec::new()))]),
-                "READ_MILESTONES" => Json::obj(vec![("milestones", Json::Arr(Vec::new()))]),
-                "READ_QUESTS" => Json::obj(vec![("quests", Json::Arr(Vec::new()))]),
-                _ => Json::obj(vec![]),
+            let op = operation.trim();
+            let payload = if op.eq_ignore_ascii_case("READ_XP_LEVELS") {
+                Json::obj(vec![("xp_levels", Json::Arr(Vec::new()))])
+            } else if op.eq_ignore_ascii_case("READ_ACHIEVEMENTS") {
+                Json::obj(vec![("achievements", Json::Arr(Vec::new()))])
+            } else if op.eq_ignore_ascii_case("READ_MILESTONES") {
+                Json::obj(vec![("milestones", Json::Arr(Vec::new()))])
+            } else if op.eq_ignore_ascii_case("READ_QUESTS") {
+                Json::obj(vec![("quests", Json::Arr(Vec::new()))])
+            } else {
+                Json::obj(vec![])
             };
             auth::ok_response(payload)
         }
         "event" => {
-            let op = operation.trim().to_ascii_uppercase();
-            let payload = match op.as_str() {
-                "GET_EVENTS" => Json::obj(vec![
+            let payload = if operation.trim().eq_ignore_ascii_case("GET_EVENTS") {
+                Json::obj(vec![
                     ("incoming_events", Json::Arr(Vec::new())),
                     ("sent_events", Json::Arr(Vec::new())),
-                ]),
-                _ => Json::obj(vec![]),
+                ])
+            } else {
+                Json::obj(vec![])
             };
             auth::ok_response(payload)
         }
@@ -171,15 +175,17 @@ pub fn handle(req: &Request) -> (u16, String) {
         .split('?')
         .next()
         .unwrap_or(&req.path)
-        .trim_end_matches('/')
-        .to_ascii_lowercase();
+        .trim_end_matches('/');
 
-    if clean.is_empty() || clean == "/health" || clean == "/ping" {
+    if clean.is_empty()
+        || clean.eq_ignore_ascii_case("/health")
+        || clean.eq_ignore_ascii_case("/ping")
+    {
         let body = auth::ok_response(Json::obj(vec![("status", Json::str("ok"))])).to_string();
         return (200, body);
     }
 
-    if !req.method.eq_ignore_ascii_case("POST") || clean != "/dispatcherv2" {
+    if !req.method.eq_ignore_ascii_case("POST") || !clean.eq_ignore_ascii_case("/dispatcherv2") {
         let body = auth::err_response(404, auth::REASON_NOT_FOUND, "braincloud endpoint not found")
             .to_string();
         return (404, body);
