@@ -229,15 +229,14 @@ eos_fn! {
             let mut cancelled_ids = Vec::new();
             let mut cancel_waiters = |id: &str, waiters: &mut Vec<PendingJoin>| {
                 let before = waiters.len();
-                let mut kept = Vec::with_capacity(before);
-                for entry in std::mem::take(waiters) {
+                waiters.retain(|entry| {
                     if entry.name == name {
                         cancelled_cbs.push((entry.cb, entry.cd));
+                        false
                     } else {
-                        kept.push(entry);
+                        true
                     }
-                }
-                *waiters = kept;
+                });
                 if waiters.is_empty() {
                     if before > 0 {
                         cancelled_ids.push(id.to_owned());

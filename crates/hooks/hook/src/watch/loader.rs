@@ -89,21 +89,20 @@ pub(super) fn register_notification() -> bool {
 /// Whether a module's code hasn't been unpacked yet: the first bytes of several of its
 /// exports are all zero (real code never starts with `add [rax], al` everywhere).
 pub(super) fn still_packed(exports: &[pe::Export]) -> bool {
-    let sample: Vec<&pe::Export> = exports
-        .iter()
-        .step_by((exports.len() / 8).max(1))
-        .take(8)
-        .collect();
-    !sample.is_empty()
-        && sample.iter().all(|e| {
-            let addr = e.addr as usize;
-            if !crate::sys::read::readable(addr, 8) {
-                return true;
-            }
-            // SAFETY: `readable(addr, 8)` confirmed 8 readable bytes at `e.addr`.
-            let bytes = unsafe { std::slice::from_raw_parts(e.addr as *const u8, 8) };
-            bytes.iter().all(|b| *b == 0)
-        })
+    !exports.is_empty()
+        && exports
+            .iter()
+            .step_by((exports.len() / 8).max(1))
+            .take(8)
+            .all(|e| {
+                let addr = e.addr as usize;
+                if !crate::sys::read::readable(addr, 8) {
+                    return true;
+                }
+                // SAFETY: `readable(addr, 8)` confirmed 8 readable bytes at `e.addr`.
+                let bytes = unsafe { std::slice::from_raw_parts(e.addr as *const u8, 8) };
+                bytes.iter().all(|b| *b == 0)
+            })
 }
 
 /// Whether every sampled export has code now.
@@ -140,22 +139,20 @@ fn unpacked(base: usize) -> bool {
     let Ok(t) = (unsafe { pe::exports(base as *const u8) }) else {
         return false;
     };
-    let sample: Vec<&pe::Export> = t
-        .code
-        .iter()
-        .step_by((t.code.len() / 8).max(1))
-        .take(8)
-        .collect();
-    !sample.is_empty()
-        && sample.iter().all(|e| {
-            let addr = e.addr as usize;
-            if !crate::sys::read::readable(addr, 8) {
-                return false;
-            }
-            // SAFETY: `readable(addr, 8)` confirmed 8 readable bytes at `e.addr`.
-            let bytes = unsafe { std::slice::from_raw_parts(e.addr as *const u8, 8) };
-            bytes.iter().any(|b| *b != 0)
-        })
+    !t.code.is_empty()
+        && t.code
+            .iter()
+            .step_by((t.code.len() / 8).max(1))
+            .take(8)
+            .all(|e| {
+                let addr = e.addr as usize;
+                if !crate::sys::read::readable(addr, 8) {
+                    return false;
+                }
+                // SAFETY: `readable(addr, 8)` confirmed 8 readable bytes at `e.addr`.
+                let bytes = unsafe { std::slice::from_raw_parts(e.addr as *const u8, 8) };
+                bytes.iter().any(|b| *b != 0)
+            })
 }
 
 type DllMain = unsafe extern "system" fn(usize, u32, usize) -> i32;
