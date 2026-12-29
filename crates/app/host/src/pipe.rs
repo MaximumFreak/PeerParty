@@ -35,7 +35,7 @@ use peerparty_protocol::transport::{
     IpcEndpoint, IpcStream, IpcStreams, TcpIpcServer, token_from_bytes,
 };
 
-use super::platform::{self, PipePlatformState, PipeWakeup};
+use super::pipe_platform::{PipePlatformState, PipeWakeup};
 
 /// Bounded write timeout for loopback TCP IPC sockets so a stalled or suspended
 /// starter/game process cannot pin the writer thread forever.
@@ -109,7 +109,20 @@ impl Pipe {
     /// `PEERPARTY_IPC` (`ipc`) asks for it (`tcp`: where the game can't reach a named
     /// pipe), else named pipes; elsewhere (a game under Wine) loopback TCP.
     pub fn for_game(ipc: Option<&std::ffi::OsStr>) -> Option<Pipe> {
-        platform::pipe_for_game(ipc)
+        #[cfg(windows)]
+        {
+            let tcp = ipc.is_some_and(|v| v.to_string_lossy().trim().eq_ignore_ascii_case("tcp"));
+            if tcp {
+                Pipe::create_tcp().or_else(Pipe::create)
+            } else {
+                Pipe::create()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = ipc;
+            Pipe::create_tcp()
+        }
     }
 
     /// Listens on a free port of 127.0.0.1 instead, for connections that open with this

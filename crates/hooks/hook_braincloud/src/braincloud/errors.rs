@@ -1,6 +1,7 @@
 //! Shared typed error definitions for brainCloud hook modules.
 
-use crate::braincloud::storage::MAX_DISK_BYTES;
+/// Maximum size in bytes of the persisted brainCloud storage snapshot.
+pub(super) const MAX_DISK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Error returned when persisting brainCloud storage to disk fails.
 #[derive(Debug)]

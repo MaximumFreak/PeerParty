@@ -1,6 +1,5 @@
 //! Unix / Linux / SteamOS host backend implementation for `crates/app/host`.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -36,30 +35,7 @@ pub mod crate_exports {
     pub use peerparty_gfx::vkblit;
 }
 
-// IPC pipe transport (loopback TCP + cross-thread Commands)
-
-pub(crate) struct PipeWakeup(SocketAddr);
-
-impl PipeWakeup {
-    pub(crate) fn tcp(addr: SocketAddr) -> Self {
-        Self(addr)
-    }
-
-    pub(crate) fn wake(&self) {
-        let _ =
-            std::net::TcpStream::connect_timeout(&self.0, std::time::Duration::from_millis(200));
-    }
-}
-
-pub(crate) struct PipePlatformState {
-    pub(crate) connected_id: Arc<AtomicU64>,
-}
-
-impl PipePlatformState {
-    pub(crate) fn new(connected_id: Arc<AtomicU64>) -> Self {
-        Self { connected_id }
-    }
-}
+// IPC pipe transport (cross-thread Commands)
 
 /// Commands to the hook from another thread than the one reading `rx` (Linux's
 /// `--invite`, backend/linux/control.rs).
@@ -74,10 +50,6 @@ impl Commands {
         let connected = self.connected_id.load(Ordering::Acquire) != 0;
         connected && self.tx.send(WriterCmd::Send(msg.to_line())).is_ok()
     }
-}
-
-pub(crate) fn pipe_for_game(_ipc: Option<&std::ffi::OsStr>) -> Option<Pipe> {
-    Pipe::create_tcp()
 }
 
 impl Pipe {

@@ -45,9 +45,21 @@ Modularized desktop, compositor, scan, input, layout, and UI crates.
 | `crates/app/steamos` | `peerparty_steamos` | `deny` | `crates/app/display`, `crates/app/rt`, `crates/app/sys`, `crates/core/base`, `crates/core/protocol` | 2 | `crates/app/steamos/AGENTS.md` |
 | `crates/app/shell_ui` | `peerparty_shell_ui` | `forbid (prod)` | `crates/app/display`, `crates/app/gfx`, `crates/app/input`, `crates/app/layout`, `crates/app/perf`, `crates/app/rt`, `crates/app/sys`, `crates/app/ui_kit`, `crates/core/protocol` | 2 | `crates/app/shell_ui/AGENTS.md` |
 
-## Tier 2b — Extracted Hook Layers
+## Tier 2b — Hook Primitives
 
-SDK, service, video, input, voice, window, and save hook crates.
+Shared input, video, window, voice, and save hook crates used by SDK stand-ins.
+
+| Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
+| --- | --- | --- | --- | ---: | --- |
+| `crates/hooks/hook_input` | `peerparty_hook_input` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/hooks/hook_rt` | 5 | `crates/hooks/hook_input/AGENTS.md` |
+| `crates/hooks/hook_video` | `peerparty_hook_video` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/core/vk_proto`, `crates/hooks/hook_rt` | 2 | `crates/hooks/hook_video/AGENTS.md` |
+| `crates/hooks/hook_window` | `peerparty_hook_window` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_video` | 4 | `crates/hooks/hook_window/AGENTS.md` |
+| `crates/hooks/hook_voice` | `peerparty_hook_voice` | `documented` | `crates/core/core`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 3 | `crates/hooks/hook_voice/AGENTS.md` |
+| `crates/hooks/hook_saves` | `peerparty_hook_saves` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 1 | `crates/hooks/hook_saves/AGENTS.md` |
+
+## Tier 2c — SDK Stand-Ins
+
+Service and platform SDK hook crates (may depend on Tier 2b primitives).
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
@@ -65,7 +77,6 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `crates/hooks/hook_gamespy` | `peerparty_hook_gamespy` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_gamespy/AGENTS.md` |
 | `crates/hooks/hook_gfwl` | `peerparty_hook_gfwl` | `documented` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_gfwl/AGENTS.md` |
 | `crates/hooks/hook_hydra` | `peerparty_hook_hydra` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_hydra/AGENTS.md` |
-| `crates/hooks/hook_input` | `peerparty_hook_input` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/hooks/hook_rt` | 5 | `crates/hooks/hook_input/AGENTS.md` |
 | `crates/hooks/hook_lootlocker` | `peerparty_hook_lootlocker` | `forbid` | `crates/core/base`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_lootlocker/AGENTS.md` |
 | `crates/hooks/hook_nakama` | `peerparty_hook_nakama` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_nakama/AGENTS.md` |
 | `crates/hooks/hook_normcore` | `peerparty_hook_normcore` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_normcore/AGENTS.md` |
@@ -74,14 +85,10 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `crates/hooks/hook_pragma` | `peerparty_hook_pragma` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_pragma/AGENTS.md` |
 | `crates/hooks/hook_pros` | `peerparty_hook_pros` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_pros/AGENTS.md` |
 | `crates/hooks/hook_rallyhere` | `peerparty_hook_rallyhere` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_rallyhere/AGENTS.md` |
-| `crates/hooks/hook_saves` | `peerparty_hook_saves` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 1 | `crates/hooks/hook_saves/AGENTS.md` |
 | `crates/hooks/hook_shift` | `peerparty_hook_shift` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_shift/AGENTS.md` |
 | `crates/hooks/hook_steam` | `peerparty_hook_steam` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 1 | `crates/hooks/hook_steam/AGENTS.md` |
 | `crates/hooks/hook_ubisoft` | `peerparty_hook_ubisoft` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_ubisoft/AGENTS.md` |
 | `crates/hooks/hook_ugs` | `peerparty_hook_ugs` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_ugs/AGENTS.md` |
-| `crates/hooks/hook_video` | `peerparty_hook_video` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/core/vk_proto`, `crates/hooks/hook_rt` | 2 | `crates/hooks/hook_video/AGENTS.md` |
-| `crates/hooks/hook_voice` | `peerparty_hook_voice` | `documented` | `crates/core/core`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 3 | `crates/hooks/hook_voice/AGENTS.md` |
-| `crates/hooks/hook_window` | `peerparty_hook_window` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_video` | 4 | `crates/hooks/hook_window/AGENTS.md` |
 | `crates/hooks/hook_xboxlive` | `peerparty_hook_xboxlive` | `documented` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_xboxlive/AGENTS.md` |
 
 ## Tier 3 — Composition Roots

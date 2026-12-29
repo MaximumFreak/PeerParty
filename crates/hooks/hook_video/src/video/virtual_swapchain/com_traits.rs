@@ -148,7 +148,7 @@ pub(in crate::video::virtual_swapchain) trait D3d12DeviceVscExt {
         &self,
         heap_props: *const super::super::d3d12_ring::HeapProperties,
         heap_flags: u32,
-        desc: &crate::video::capture::ResourceDesc,
+        desc: &crate::video::d3d12::d3d12_com::ResourceDesc,
         initial_state: u32,
     ) -> Result<ComPtr<ID3D12Resource>, i32>;
     fn create_shared_handle<R: ComInterface>(
@@ -167,7 +167,7 @@ impl D3d12DeviceVscExt for ComPtr<ID3D12Device> {
         &self,
         heap_props: *const super::super::d3d12_ring::HeapProperties,
         heap_flags: u32,
-        desc: &crate::video::capture::ResourceDesc,
+        desc: &crate::video::d3d12::d3d12_com::ResourceDesc,
         initial_state: u32,
     ) -> Result<ComPtr<ID3D12Resource>, i32> {
         com_call_ptr_res!(
@@ -176,7 +176,7 @@ impl D3d12DeviceVscExt for ComPtr<ID3D12Device> {
             (
                 heap_props => *const super::super::d3d12_ring::HeapProperties,
                 heap_flags => u32,
-                desc => *const crate::video::capture::ResourceDesc,
+                desc => *const crate::video::d3d12::d3d12_com::ResourceDesc,
                 initial_state => u32,
                 0 => usize,
                 &ID3D12Resource::IID => *const BaseGuid,

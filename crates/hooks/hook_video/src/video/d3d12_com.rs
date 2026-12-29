@@ -9,13 +9,27 @@ use peerparty_base::com::d3d11::ID3D11Texture2D;
 use peerparty_base::com::{ComIid, ComInterface, ComPtr, Guid};
 use windows_sys::Win32::Foundation::HANDLE;
 
-use super::super::capture::ResourceDesc;
 use super::super::com::{
     self, base_guid, com_call, com_call_ptr_opt, com_call_ptr_res, com_call_sret, com_interfaces,
 };
 
 #[cfg(test)]
 use peerparty_base::com::d3d11::{ID3D11Device5, ID3D11Fence, IDXGIAdapter};
+
+#[repr(C)]
+pub(in crate::video) struct ResourceDesc {
+    pub dimension: u32,
+    pub alignment: u64,
+    pub width: u64,
+    pub height: u32,
+    pub depth: u16,
+    pub mips: u16,
+    pub format: u32,
+    pub sample_count: u32,
+    pub sample_quality: u32,
+    pub layout: u32,
+    pub flags: u32,
+}
 
 #[repr(C)]
 pub(crate) struct HeapProperties {

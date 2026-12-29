@@ -1,20 +1,16 @@
 //! Windows host backend implementation for `peerparty_host`.
 
-use std::net::SocketAddr;
 use std::os::windows::io::FromRawHandle;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use peerparty_protocol::ipc::HookMsg;
 use peerparty_protocol::transport::{IpcEndpoint, pipe_name};
-use windows_sys::Win32::Foundation::{
-    CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
-    PIPE_ACCESS_OUTBOUND,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
@@ -30,6 +26,7 @@ use peerparty_shell_ui as shell_ui;
 use crate::compositor::{CompositorWindow, MonitorBounds};
 use crate::instance::Viewport;
 use crate::pipe::{Pipe, PipeWriter, reader};
+use crate::pipe_platform::PipeWakeup;
 use crate::session_launch::{SessionLaunch, initial_session_monitors};
 use crate::{AudioState, SessionHost, perf};
 use peerparty_rt::os::windows::owner_only;
@@ -112,52 +109,7 @@ pub fn initial_session_bounds(monitor: Option<u32>) -> MonitorBounds {
         })
 }
 
-// IPC pipe transport (Win32 named pipes + TCP fallback)
-
-pub(crate) enum PipeWakeup {
-    WinPipe(String),
-    Tcp(SocketAddr),
-}
-
-impl PipeWakeup {
-    pub(crate) fn tcp(addr: SocketAddr) -> Self {
-        Self::Tcp(addr)
-    }
-
-    pub(crate) fn wake(&self) {
-        match self {
-            Self::WinPipe(name) => {
-                // Non-blocking poke of both pipe ends to unblock ConnectNamedPipe;
-                // CreateFileW returns immediately if no server instance is waiting.
-                poke_named_pipe(&format!("{name}-up"), GENERIC_WRITE);
-                poke_named_pipe(&format!("{name}-down"), GENERIC_READ);
-            }
-            Self::Tcp(addr) => {
-                let _ = std::net::TcpStream::connect_timeout(
-                    addr,
-                    std::time::Duration::from_millis(200),
-                );
-            }
-        }
-    }
-}
-
-pub(crate) struct PipePlatformState;
-
-impl PipePlatformState {
-    pub(crate) fn new(_connected_id: Arc<AtomicU64>) -> Self {
-        Self
-    }
-}
-
-pub(crate) fn pipe_for_game(ipc: Option<&std::ffi::OsStr>) -> Option<Pipe> {
-    let tcp = ipc.is_some_and(|v| v.to_string_lossy().trim().eq_ignore_ascii_case("tcp"));
-    if tcp {
-        Pipe::create_tcp().or_else(Pipe::create)
-    } else {
-        Pipe::create()
-    }
-}
+// IPC pipe transport (Win32 named pipes)
 
 struct PipePair {
     up: usize,
@@ -251,26 +203,6 @@ fn connect(h: usize) -> std::fs::File {
     unsafe { ConnectNamedPipe(h as _, std::ptr::null_mut()) };
     // SAFETY: Transfers unique ownership of the valid handle `h` into `std::fs::File`.
     unsafe { std::fs::File::from_raw_handle(h as _) }
-}
-
-fn poke_named_pipe(name: &str, access: u32) {
-    let wide = peerparty_rt::os::windows::wide(name);
-    // SAFETY: `wide` is NUL-terminated UTF-16; optional pointer arguments are null.
-    let h = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
-            access,
-            0,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            0,
-            std::ptr::null_mut(),
-        )
-    };
-    if h != INVALID_HANDLE_VALUE {
-        // SAFETY: `h` is a valid handle just returned by `CreateFileW`.
-        unsafe { CloseHandle(h) };
-    }
 }
 
 /// Accepts connections one after another, each on a new pair of instances.

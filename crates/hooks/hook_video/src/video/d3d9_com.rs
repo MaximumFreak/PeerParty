@@ -6,13 +6,13 @@
 
 use peerparty_base::com::{ComPtr, Guid};
 
-use super::super::capture::ResourceDesc;
 #[cfg(test)]
 use super::super::com::com_call_ptr_res;
 use super::super::com::{
     self, LockedRect, com_call, com_call_out_opt, com_call_ptr_opt, com_call_sret, com_interfaces,
 };
 use super::d3d9_types::PresentParameters;
+use crate::video::d3d12::d3d12_com::ResourceDesc;
 
 #[cfg(test)]
 use peerparty_base::com::d3d11::ID3D11Texture2D;

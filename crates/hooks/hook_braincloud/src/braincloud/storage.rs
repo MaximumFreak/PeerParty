@@ -15,6 +15,7 @@ use super::auth::{
     REASON_BAD_REQUEST, REASON_FORBIDDEN, REASON_NOT_FOUND, err_response, local_player_name,
     local_profile_id, now_ms, ok_response, truncate_utf8,
 };
+use super::errors::{MAX_DISK_BYTES, StoragePersistError};
 
 const MAX_ENTITIES: usize = 512;
 const MAX_GLOBAL_ENTITIES: usize = 512;
@@ -22,7 +23,6 @@ const MAX_LEADERBOARDS: usize = 64;
 const MAX_SCORES_PER_LB: usize = 128;
 const MAX_STATS: usize = 256;
 const MAX_ENTITY_BYTES: usize = 64 * 1024;
-pub(super) const MAX_DISK_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 struct StoredEntity {
@@ -160,8 +160,6 @@ fn lock_loaded() -> crate::sys::lock_order::OrderedGuard<
     }
     st
 }
-
-use super::errors::StoragePersistError;
 
 fn persist_snapshot(rev: u64, snapshot: String) -> Result<(), StoragePersistError> {
     if snapshot.len() > MAX_DISK_BYTES {

@@ -17,7 +17,8 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 
-use super::should_hide_xlive;
+use peerparty_protocol::env as penv;
+
 use crate::backend::windows::{cpu, invite, os_error, tree, wide, wide_bytes, wow64};
 use crate::launch::{self, ChildEnv, LaunchError};
 
@@ -617,4 +618,31 @@ pub(super) fn seed_compositor_hwnd(
     if snap.pane.compositor_hwnd == 0 && shell_hwnd != 0 {
         snap.pane.compositor_hwnd = shell_hwnd as u64;
     }
+}
+
+pub(super) fn should_hide_xlive(exe: &Path, cwd: &Path, env: &ChildEnv) -> bool {
+    let network = env
+        .get(penv::NETWORK)
+        .map(|v| v.to_string_lossy().into_owned());
+    let skip = env
+        .get(penv::SKIP)
+        .map(|v| v.to_string_lossy().into_owned());
+    if !crate::backend::windows::should_hide_xlive_env(
+        env.is_set(penv::ACTIVE),
+        network.as_deref(),
+        skip.as_deref(),
+    ) {
+        return false;
+    }
+    let sys_root = env
+        .get("SystemRoot")
+        .unwrap_or_else(|| OsString::from(r"C:\Windows"));
+    let path = env.get("PATH");
+    !crate::backend::windows::xlive_on_disk_at(
+        exe,
+        Some(cwd),
+        Path::new(&sys_root),
+        true,
+        path.as_deref(),
+    )
 }
