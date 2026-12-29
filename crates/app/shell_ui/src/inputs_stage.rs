@@ -11,7 +11,7 @@ use super::{
     ShellAction, ShellSessionView, ShellUi, SnapBack, map_slot_to_stage,
 };
 use peerparty_input::stage::StageDevice;
-use peerparty_layout::{PLAYER_COLORS, StudioInfo, slot_monitor};
+use peerparty_layout::{StudioInfo, slot_monitor};
 use peerparty_rt::launch_types::{InstanceInputMode, InstanceInputs};
 use peerparty_rt::t;
 use peerparty_ui_kit::input_stage::{draw_dashed_pill, owner_of_device};
@@ -257,7 +257,7 @@ impl ShellUi {
                         );
                         self.spawn_drop_ripple(target, Some(clamped));
                         let msg = crate::shell_impl::assign_toast_msg(&label, target, moved);
-                        self.show_toast(msg, PLAYER_COLORS[target % PLAYER_COLORS.len()]);
+                        self.show_toast(msg, crate::input_widgets::player_color(target));
                     }
                 } else if let Some(src) = finished.from_pane {
                     // Dragging a pinned chip off its pane into empty space unassigns it.
@@ -296,7 +296,7 @@ impl ShellUi {
         if card.width() < 24.0 || card.height() < 20.0 {
             return;
         }
-        let col = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+        let col = crate::input_widgets::player_color(i);
         let default_prof;
         let prof = match stage.profiles.get(i) {
             Some(p) => p,
@@ -682,8 +682,9 @@ impl ShellUi {
                 + (row.len().saturating_sub(1)) as f32 * chip_gap;
             let mut cx = (card.center().x - row_w * 0.5).max(card.left() + pane.pad_in);
             for &(idx, cw) in row {
-                let chip = &chips[idx];
-                let extra_w = measured[idx].1;
+                let (Some(chip), Some(&(_, extra_w))) = (chips.get(idx), measured.get(idx)) else {
+                    continue;
+                };
                 let removable = chip.pinned_dev.is_some();
                 let text_max = (cw - extra_w).max(24.0);
                 let mut cjob = egui::text::LayoutJob::simple_singleline(

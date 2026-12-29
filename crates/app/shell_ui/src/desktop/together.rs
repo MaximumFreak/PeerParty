@@ -336,28 +336,21 @@ impl App {
                             let two = ui.available_width() > 880.0;
                             if two {
                                 ui.columns(2, |cols| {
-                                    peerparty_ui_kit::nav::scope(
-                                        &mut cols[0],
-                                        "together-col-0",
-                                        |ui| {
-                                            ui.push_id("together-home", |ui| self.home_card(ui));
-                                            ui.add_space(14.0);
-                                            ui.push_id("together-public", |ui| {
-                                                self.public_card(ui);
-                                            });
-                                        },
-                                    );
-                                    peerparty_ui_kit::nav::scope(
-                                        &mut cols[1],
-                                        "together-col-1",
-                                        |ui| {
-                                            ui.push_id("together-room", |ui| self.room_card(ui));
-                                            ui.add_space(14.0);
-                                            ui.push_id("together-invites", |ui| {
-                                                self.invites_card(ui);
-                                            });
-                                        },
-                                    );
+                                    let [col0, col1] = cols else { return };
+                                    peerparty_ui_kit::nav::scope(col0, "together-col-0", |ui| {
+                                        ui.push_id("together-home", |ui| self.home_card(ui));
+                                        ui.add_space(14.0);
+                                        ui.push_id("together-public", |ui| {
+                                            self.public_card(ui);
+                                        });
+                                    });
+                                    peerparty_ui_kit::nav::scope(col1, "together-col-1", |ui| {
+                                        ui.push_id("together-room", |ui| self.room_card(ui));
+                                        ui.add_space(14.0);
+                                        ui.push_id("together-invites", |ui| {
+                                            self.invites_card(ui);
+                                        });
+                                    });
                                 });
                                 peerparty_ui_kit::nav::bridge_horizontal(
                                     ui.ctx(),

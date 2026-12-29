@@ -210,8 +210,10 @@ impl DesktopState {
                     .iter()
                     .position(|s| *s >= self.settings.second_delay)
                     .unwrap_or(4);
-                if widgets::stepper(ui, "delay", &labels, &mut i, 160.0).changed() {
-                    self.settings.second_delay = opts[i];
+                if widgets::stepper(ui, "delay", &labels, &mut i, 160.0).changed()
+                    && let Some(&delay) = opts.get(i)
+                {
+                    self.settings.second_delay = delay;
                     self.save_settings();
                 }
             });
@@ -443,8 +445,7 @@ fn split_layout_preview(
                     ),
                 )
                 .shrink(2.0);
-                let col =
-                    peerparty_layout::PLAYER_COLORS[idx % peerparty_layout::PLAYER_COLORS.len()];
+                let col = crate::input_widgets::player_color(idx);
                 let id = ui.make_persistent_id(("layout-prev", m, idx));
                 let mut resp = ui.interact(
                     pr,
@@ -490,8 +491,10 @@ fn split_layout_preview(
             }
         }
     });
-    if let Some(idx) = clicked_move {
-        let cur_m = usize::from(preview_slots[idx].monitor).min(mon_count - 1);
+    if let Some(idx) = clicked_move
+        && let Some(slot) = preview_slots.get(idx)
+    {
+        let cur_m = usize::from(slot.monitor).min(mon_count - 1);
         let next_m = (cur_m + 1) % mon_count;
         peerparty_layout::move_pane_to_monitor(&mut preview_slots, idx, next_m, mon_count);
         o.split_custom_layout =

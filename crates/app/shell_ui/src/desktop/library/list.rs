@@ -92,7 +92,7 @@ impl App {
                 // are drawn; and at the left, where the scroll area starts before the column.
                 ui.add_space(LIST_PAD);
                 let last = range.end == visible.len();
-                for &i in &visible[range] {
+                for &i in visible.get(range).unwrap_or(&[]) {
                     self.list_row(ui, i, &row_ctx, &mut actions, &mut need);
                 }
                 if last {
@@ -112,7 +112,9 @@ impl App {
         actions: &mut Vec<Action>,
         need: &mut Vec<String>,
     ) {
-        let g = &self.lib.entries[i];
+        let Some(g) = self.lib.entries.get(i) else {
+            return;
+        };
         let key = self.lib.entry_key(i);
         let row_id = ui.make_persistent_id(("lib-row", key.as_ref()));
         let (rect, resp) = ui

@@ -485,8 +485,11 @@ pub(super) fn pe_machine(exe: &Path) -> Result<(u16, bool), LaunchError> {
     }
     let mut hdr = [0u8; 94];
     let mut read = 0usize;
-    while read < hdr.len() {
-        match f.read(&mut hdr[read..]) {
+    while let Some(dst) = hdr.get_mut(read..) {
+        if dst.is_empty() {
+            break;
+        }
+        match f.read(dst) {
             Ok(0) => break,
             Ok(n) => read += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -495,13 +498,15 @@ pub(super) fn pe_machine(exe: &Path) -> Result<(u16, bool), LaunchError> {
     }
     let rd16 = |o: usize| {
         hdr.get(..read)
-            .and_then(|b| b.get(o..o + 2))
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .and_then(|b| b.get(o..))
+            .and_then(|b| b.first_chunk::<2>())
+            .map(|&b| u16::from_le_bytes(b))
     };
     let rd32 = |o: usize| {
         hdr.get(..read)
-            .and_then(|b| b.get(o..o + 4))
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .and_then(|b| b.get(o..))
+            .and_then(|b| b.first_chunk::<4>())
+            .map(|&b| u32::from_le_bytes(b))
     };
     if rd32(0) != Some(0x4550) {
         return Err(not_pe());

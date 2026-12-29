@@ -245,8 +245,10 @@ impl Tree {
             // A program started meanwhile shows up on the next look.
             // SAFETY: `handles[..n_handles]` contains 1..=64 live process handles valid until closed below.
             let r = unsafe { WaitForMultipleObjects(n_handles as u32, handles.as_ptr(), 0, 2000) };
-            if r != WAIT_FAILED && (r as usize) < WAIT_OBJECT_0 as usize + n_handles {
-                let (p, e, h) = &left[(r - WAIT_OBJECT_0) as usize];
+            if r != WAIT_FAILED
+                && (r as usize) < WAIT_OBJECT_0 as usize + n_handles
+                && let Some((p, e, h)) = left.get((r - WAIT_OBJECT_0) as usize)
+            {
                 ended.pid = *p;
                 ended.exe = e.clone();
                 // SAFETY: `*h` is a valid process handle from `left` not yet closed.
@@ -461,8 +463,14 @@ fn members(job: HANDLE) -> Vec<u32> {
     }
     // SAFETY: `buf` is initialized zeroed memory of length `buf.len() * w` bytes.
     let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), buf.len() * w) };
-    let listed = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-    buf[8 / w..8 / w + listed.min(MAX)]
+    let listed = bytes
+        .get(4..)
+        .and_then(|s| s.first_chunk::<4>())
+        .map_or(0, |&b| u32::from_le_bytes(b) as usize);
+    let start = 8 / w;
+    let end = start.saturating_add(listed.min(MAX));
+    buf.get(start..end)
+        .unwrap_or(&[])
         .iter()
         .map(|&p| p as u32)
         .collect()
@@ -561,7 +569,7 @@ unsafe fn image(h: HANDLE) -> Option<PathBuf> {
         return None;
     }
     Some(PathBuf::from(String::from_utf16_lossy(
-        &buf[..len as usize],
+        buf.get(..len as usize).unwrap_or(&buf),
     )))
 }
 

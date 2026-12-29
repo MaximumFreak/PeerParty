@@ -217,7 +217,10 @@ impl App {
             w.language = if i == 0 {
                 String::new()
             } else {
-                peerparty_rt::i18n::LANGS[i - 1].0.to_string()
+                i.checked_sub(1)
+                    .and_then(|idx| peerparty_rt::i18n::LANGS.get(idx))
+                    .map(|l| l.0.to_string())
+                    .unwrap_or_default()
             };
             // Shown in the new language straight away (saved only on Start).
             peerparty_rt::i18n::set(&w.language);

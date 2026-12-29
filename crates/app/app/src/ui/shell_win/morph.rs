@@ -135,8 +135,10 @@ pub(super) fn launching_ppp(dpi: u32, overlay_scale: f32) -> f32 {
 pub(super) fn target_monitor_from_args(args: &[String]) -> peerparty_host::MonitorBounds {
     let mon_num = args
         .windows(2)
-        .find(|w| w[0] == "--monitor")
-        .and_then(|w| w[1].parse::<u32>().ok())
+        .find_map(|w| match w {
+            [flag, val] if flag == "--monitor" => val.parse::<u32>().ok(),
+            _ => None,
+        })
         .or_else(|| {
             args.iter().find_map(|a| {
                 a.strip_prefix("--monitor=")

@@ -190,7 +190,9 @@ impl App {
     }
 
     fn card(&self, ui: &mut egui::Ui, i: usize, actions: &mut Vec<Action>, need: &mut Vec<String>) {
-        let g = &self.lib.entries[i];
+        let Some(g) = self.lib.entries.get(i) else {
+            return;
+        };
         let key = self.lib.entry_key(i);
         let id = ui.make_persistent_id(("lib-card", key.as_ref()));
         let (rect, _) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::hover());

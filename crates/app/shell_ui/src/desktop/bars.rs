@@ -74,8 +74,20 @@ impl DesktopState {
             self.nav.pad_page_jump = 0;
             if self.views.current == ShellTab::Players {
                 self.together.clear_confirmations();
-                self.nav.danger_confirm_btns[DangerConfirm::LeaveRoom as usize] = None;
-                self.nav.danger_confirm_btns[DangerConfirm::UnblockAll as usize] = None;
+                if let Some(slot) = self
+                    .nav
+                    .danger_confirm_btns
+                    .get_mut(DangerConfirm::LeaveRoom as usize)
+                {
+                    *slot = None;
+                }
+                if let Some(slot) = self
+                    .nav
+                    .danger_confirm_btns
+                    .get_mut(DangerConfirm::UnblockAll as usize)
+                {
+                    *slot = None;
+                }
             }
             self.ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
@@ -107,7 +119,14 @@ impl DesktopState {
         let fid = focused?;
         DangerConfirm::ALL
             .into_iter()
-            .find(|&kind| self.nav.danger_confirm_btns[kind as usize] == Some(fid))
+            .find(|&kind| {
+                self.nav
+                    .danger_confirm_btns
+                    .get(kind as usize)
+                    .copied()
+                    .flatten()
+                    == Some(fid)
+            })
             .filter(|kind| match kind {
                 DangerConfirm::CloseAll => self.sessions.confirm_close.is_some(),
                 DangerConfirm::LeaveRoom => {
@@ -158,7 +177,13 @@ impl IdleShellUi {
             if d.sessions.sessions.is_empty() {
                 d.sessions.confirm_close = None;
             }
-            d.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = None;
+            if let Some(slot) = d
+                .nav
+                .danger_confirm_btns
+                .get_mut(DangerConfirm::CloseAll as usize)
+            {
+                *slot = None;
+            }
             let current_tab = d.views.current;
 
             let focus_close_cancel = d
@@ -221,7 +246,13 @@ impl IdleShellUi {
         let out = self.draw_idle_top_bar(ui, &state);
         let d = self.desktop_mut();
         d.nav.shell_bar_ids.extend(out.bar_ids);
-        d.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = out.close_confirm_btn_id;
+        if let Some(slot) = d
+            .nav
+            .danger_confirm_btns
+            .get_mut(DangerConfirm::CloseAll as usize)
+        {
+            *slot = out.close_confirm_btn_id;
+        }
 
         if let Some(act) = out.window_action {
             match act {

@@ -22,7 +22,11 @@ const HEADER: usize = 24;
 
 /// A blob's DLL length and hash, from its header.
 fn header(blob: &[u8]) -> (u64, u64) {
-    let word = |at: usize| u64::from_le_bytes(std::array::from_fn(|i| blob[at + i]));
+    let word = |at: usize| {
+        blob.get(at..)
+            .and_then(|s| s.first_chunk::<8>())
+            .map_or(0, |&b| u64::from_le_bytes(b))
+    };
     (word(8), word(16))
 }
 
@@ -57,7 +61,7 @@ pub fn extract(x86: bool) -> Result<PathBuf, ExtractError> {
     if fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == len) {
         return Ok(path);
     }
-    let bytes = &blob[HEADER..];
+    let bytes = blob.get(HEADER..).unwrap_or(&[]);
     if bytes.len() as u64 != len || peerparty_core::hash::fnv1a64(bytes) != hash {
         return Err(ExtractError::Damaged(name));
     }

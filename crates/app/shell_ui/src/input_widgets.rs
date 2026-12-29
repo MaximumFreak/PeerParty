@@ -18,7 +18,10 @@ use peerparty_ui_kit::theme::{self, ACCENT_HI, GOOD, TEXT, TEXT2, TEXT3};
 
 /// Returns the player accent color for `index`, wrapping cleanly over `PLAYER_COLORS`.
 pub(crate) fn player_color(index: usize) -> Color32 {
-    PLAYER_COLORS[index % PLAYER_COLORS.len()]
+    PLAYER_COLORS
+        .get(index % PLAYER_COLORS.len())
+        .copied()
+        .unwrap_or(ACCENT_HI)
 }
 
 /// Converts a live keyboard or mouse `KbmDeviceInfo` into a `StageDevice`.

@@ -12,7 +12,6 @@ use super::ui_helpers::{mini_btn, mini_btn_width};
 use crate::desktop::{fx, widgets};
 use peerparty_input::input_hub::{KbmDeviceInfo, KbmKind};
 use peerparty_input::pad::DeviceInfo;
-use peerparty_layout::PLAYER_COLORS;
 use peerparty_rt::launch_types::{
     InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding,
 };
@@ -163,7 +162,7 @@ fn draw_instance_card(ui: &mut egui::Ui, args: InstanceCardArgs<'_>) -> bool {
         saved_names,
     } = args;
     let mut changed = false;
-    let accent = PLAYER_COLORS[idx % PLAYER_COLORS.len()];
+    let accent = crate::input_widgets::player_color(idx);
     let drag_payload: Option<std::sync::Arc<StageDevice>> =
         egui::DragAndDrop::payload::<StageDevice>(ui.ctx());
     let accepting = selected.is_some() || drag_payload.is_some();
@@ -190,10 +189,13 @@ fn draw_instance_card(ui: &mut egui::Ui, args: InstanceCardArgs<'_>) -> bool {
         ui.set_width(inner_w);
         ui.set_max_width(inner_w);
 
-        changed |= draw_card_header(ui, idx, inner_w, player_name, accent, &mut profiles[idx]);
+        let Some(profile) = profiles.get_mut(idx) else {
+            return;
+        };
+        changed |= draw_card_header(ui, idx, inner_w, player_name, accent, profile);
         ui.add_space(6.0);
 
-        if profiles[idx].mode == InstanceInputMode::WatchOnly {
+        if profile.mode == InstanceInputMode::WatchOnly {
             ui.label(
                 egui::RichText::new(t!("input_stage.watch_only"))
                     .size(12.0)
@@ -202,9 +204,9 @@ fn draw_instance_card(ui: &mut egui::Ui, args: InstanceCardArgs<'_>) -> bool {
             return;
         }
 
-        changed |= draw_kbm_slots(ui, &mut profiles[idx], accent, kbm, saved_names);
+        changed |= draw_kbm_slots(ui, profile, accent, kbm, saved_names);
         ui.add_space(5.0);
-        changed |= draw_pad_ports(ui, &mut profiles[idx], pads, saved_names);
+        changed |= draw_pad_ports(ui, profile, pads, saved_names);
     });
 
     changed |= handle_card_drop_and_select(

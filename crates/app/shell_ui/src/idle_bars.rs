@@ -249,18 +249,24 @@ impl<S> ShellUi<S> {
             format!("PeerParty {}", state.version_tag)
         };
         if state.pad_mode {
-            let next = ShellTab::IDLE[(ShellTab::IDLE
+            let next_idx = (ShellTab::IDLE
                 .iter()
                 .position(|&t| t == self.tab)
                 .unwrap_or(0)
                 + 1)
-                % ShellTab::IDLE.len()]
-            .label();
+                % ShellTab::IDLE.len();
+            let next = ShellTab::IDLE
+                .get(next_idx)
+                .copied()
+                .unwrap_or(ShellTab::Library)
+                .label();
             let mut hints: [(Option<Glyph>, &str, &str); 8] = [(None, "", ""); 8];
             let mut len = 0usize;
             let mut push = |g, k, l| {
-                hints[len] = (g, k, l);
-                len += 1;
+                if let Some(slot) = hints.get_mut(len) {
+                    *slot = (g, k, l);
+                    len += 1;
+                }
             };
             if state.modals.update_modal_open {
                 if !state.modals.update_restarting {
@@ -315,13 +321,20 @@ impl<S> ShellUi<S> {
                     push(Some(Glyph::RStick), "", t!("hint.scroll"));
                 }
             }
-            shell_chrome::bottom_hint_bar(ui, &hints[..len], state.pad_style, &right)
+            shell_chrome::bottom_hint_bar(
+                ui,
+                hints.get(..len).unwrap_or(&[]),
+                state.pad_style,
+                &right,
+            )
         } else {
             let mut hints: [(Option<Glyph>, &str, &str); 8] = [(None, "", ""); 8];
             let mut len = 0usize;
             let mut push = |g, k, l| {
-                hints[len] = (g, k, l);
-                len += 1;
+                if let Some(slot) = hints.get_mut(len) {
+                    *slot = (g, k, l);
+                    len += 1;
+                }
             };
             match self.tab {
                 ShellTab::Library => {
@@ -339,7 +352,12 @@ impl<S> ShellUi<S> {
                     push(None, "Esc", t!("hint.back"));
                 }
             }
-            shell_chrome::bottom_hint_bar(ui, &hints[..len], state.pad_style, &right)
+            shell_chrome::bottom_hint_bar(
+                ui,
+                hints.get(..len).unwrap_or(&[]),
+                state.pad_style,
+                &right,
+            )
         }
     }
 

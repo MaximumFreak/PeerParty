@@ -6,7 +6,7 @@ use super::perf_cards::{
     draw_perf_system_card, mini_badge,
 };
 use super::{ShellAction, ShellSessionView, ShellUi};
-use peerparty_layout::{PLAYER_COLORS, StudioSync};
+use peerparty_layout::StudioSync;
 use peerparty_perf::hud as perf_hud;
 use peerparty_perf::{CopyPerf, IssueSeverity, PerfPreset, PerfSnapshot, SAMPLE_SECS};
 use peerparty_rt::t;
@@ -375,7 +375,7 @@ impl ShellUi {
     ) {
         ui.push_id(("perf-player", c.index), |ui| {
             let pane_cap = view.perf.pane_fps_caps.get(c.index).copied().flatten();
-            let col = PLAYER_COLORS[c.index % PLAYER_COLORS.len()];
+            let col = crate::input_widgets::player_color(c.index);
             let selected = self.perf_tab.selected_pane == Some(c.index);
             let scale_ov = view
                 .perf

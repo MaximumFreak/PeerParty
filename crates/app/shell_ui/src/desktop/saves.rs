@@ -355,8 +355,7 @@ impl App {
         busy: bool,
         actions: &mut Vec<Action>,
     ) {
-        let accent = peerparty_layout::PLAYER_COLORS
-            [p.slot as usize % peerparty_layout::PLAYER_COLORS.len()];
+        let accent = crate::input_widgets::player_color(p.slot as usize);
         let armed_reset = self
             .saves_view
             .confirm_reset

@@ -458,7 +458,10 @@ pub fn start_session(
     // Enable DPI awareness before measuring the monitors so every game starts with the
     // exact physical pane dimensions and DPI of its hosting monitor in `PEERPARTY_INSTANCE`.
     let monitors = host::initial_session_monitors(split.monitor);
-    let bounds = monitors[0];
+    let bounds = monitors
+        .first()
+        .copied()
+        .ok_or_else(|| LaunchError::Other("no monitors found".into()))?;
     // How the session's window shows the copies: the environment's or the game's setting
     // (`settings_env` put the game's in the environment unless one was there).
     let compositor = base_env
@@ -490,7 +493,7 @@ pub fn start_session(
             .get(s)
             .map_or(0, |sl| usize::from(sl.monitor))
             .min(spawn_monitors.len().saturating_sub(1));
-        spawn_monitors[m]
+        spawn_monitors.get(m).copied().unwrap_or(bounds)
     };
     let panes: Vec<peerparty_protocol::session::PaneRect> = slots
         .iter()
@@ -556,12 +559,8 @@ pub fn start_session(
                 height: p.height,
             });
         let virt = pane.and_then(|p| {
-            let (w, h) = slots.get(slot as usize)?.aspect.size_for(
-                p,
-                slots[slot as usize].fit,
-                b.width,
-                b.height,
-            );
+            let sl = slots.get(slot as usize)?;
+            let (w, h) = sl.aspect.size_for(p, sl.fit, b.width, b.height);
             Some(peerparty_protocol::session::scale_dimensions_for(
                 w,
                 h,

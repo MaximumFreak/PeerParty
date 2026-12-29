@@ -94,7 +94,9 @@ fn registered_path(full_name: &str) -> Option<PathBuf> {
         return None;
     }
     let end = (len as usize).saturating_sub(1).min(buf.len());
-    Some(PathBuf::from(String::from_utf16_lossy(&buf[..end])))
+    Some(PathBuf::from(String::from_utf16_lossy(
+        buf.get(..end).unwrap_or(&buf),
+    )))
 }
 
 /// Whether `content` (the folder containing `appxmanifest.xml`) matches the registered
@@ -209,8 +211,10 @@ fn names(
         let mut buf = vec![0u16; 256];
         let mut len = buf.len() as u32;
         // SAFETY: `id` references live UTF-16 buffers (`n`, `p`, `r`), and `buf` has capacity `len`.
-        (unsafe { f(&id, &mut len, buf.as_mut_ptr()) } == 0)
-            .then(|| String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]))
+        (unsafe { f(&id, &mut len, buf.as_mut_ptr()) } == 0).then(|| {
+            let end = (len as usize).saturating_sub(1).min(buf.len());
+            String::from_utf16_lossy(buf.get(..end).unwrap_or(&buf))
+        })
     };
     Some((get(PackageFullNameFromId)?, get(PackageFamilyNameFromId)?))
 }
@@ -430,7 +434,7 @@ fn image(pid: u32) -> Option<String> {
     let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0;
     // SAFETY: `h` is owned by this function and closed once.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
-    ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    ok.then(|| String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&buf)))
 }
 
 fn should_hide_xlive_attach(process: windows_sys::Win32::Foundation::HANDLE) -> bool {
@@ -451,7 +455,7 @@ fn should_hide_xlive_attach(process: windows_sys::Win32::Foundation::HANDLE) -> 
     if unsafe { QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) } == 0 {
         return false;
     }
-    let img = String::from_utf16_lossy(&buf[..len as usize]);
+    let img = String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&buf));
     // This launcher is x64 and the target is WOW64 x86, so only SysWOW64 is loadable by it.
     let sys_root =
         std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));

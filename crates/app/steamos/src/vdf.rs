@@ -74,7 +74,7 @@ fn read_cstr(data: &[u8], pos: &mut usize) -> Result<String, VdfError> {
         .iter()
         .position(|&b| b == 0)
         .ok_or(VdfError::UnterminatedString)?;
-    let s = String::from_utf8_lossy(&rest[..rel]).into_owned();
+    let s = String::from_utf8_lossy(rest.get(..rel).ok_or(VdfError::UnexpectedEnd)?).into_owned();
     *pos += rel + 1;
     Ok(s)
 }
@@ -89,8 +89,7 @@ pub fn parse_vdf_map(
         return Err(VdfError::MaxDepthExceeded);
     }
     let mut items = Vec::new();
-    while *pos < data.len() {
-        let kind = data[*pos];
+    while let Some(&kind) = data.get(*pos) {
         *pos += 1;
         if kind == 0x08 {
             return Ok(items);
@@ -100,25 +99,28 @@ pub fn parse_vdf_map(
             0x00 => VdfValue::Map(parse_vdf_map(data, pos, depth + 1)?),
             0x01 => VdfValue::Str(read_cstr(data, pos)?),
             0x02 => {
-                let bytes = data
+                let bytes: [u8; 4] = data
                     .get(*pos..*pos + 4)
+                    .and_then(|s| s.try_into().ok())
                     .ok_or_else(|| VdfError::TruncatedU32(key.clone()))?;
                 *pos += 4;
-                VdfValue::U32(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                VdfValue::U32(u32::from_le_bytes(bytes))
             }
             0x03 | 0x04 | 0x06 => {
-                let bytes = data
+                let bytes: [u8; 4] = data
                     .get(*pos..*pos + 4)
+                    .and_then(|s| s.try_into().ok())
                     .ok_or_else(|| VdfError::Truncated4(key.clone()))?;
                 *pos += 4;
-                VdfValue::Raw4(kind, [bytes[0], bytes[1], bytes[2], bytes[3]])
+                VdfValue::Raw4(kind, bytes)
             }
             0x07 => {
-                let bytes = data
+                let bytes: [u8; 8] = data
                     .get(*pos..*pos + 8)
+                    .and_then(|s| s.try_into().ok())
                     .ok_or_else(|| VdfError::Truncated8(key.clone()))?;
                 *pos += 8;
-                VdfValue::Raw8(kind, std::array::from_fn(|i| bytes[i]))
+                VdfValue::Raw8(kind, bytes)
             }
             _ => return Err(VdfError::UnsupportedType { kind, key }),
         };
@@ -169,18 +171,28 @@ pub fn write_vdf_map(items: &[VdfEntry], out: &mut Vec<u8>) {
 
 const CRC32_IEEE_POLY: u32 = 0xEDB8_8320;
 
+const fn crc32_ieee_entry(i: u32) -> u32 {
+    let mut crc = i;
+    let mut j = 0;
+    while j < 8 {
+        let mask = (crc & 1).wrapping_neg();
+        crc = (crc >> 1) ^ (CRC32_IEEE_POLY & mask);
+        j += 1;
+    }
+    crc
+}
+
 const CRC32_IEEE_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
     let mut i = 0usize;
     while i < 256 {
-        let mut crc = i as u32;
-        let mut j = 0;
-        while j < 8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (CRC32_IEEE_POLY & mask);
-            j += 1;
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "i is strictly bounded by `while i < 256` during const table init"
+        )]
+        {
+            table[i] = crc32_ieee_entry(i as u32);
         }
-        table[i] = crc;
         i += 1;
     }
     table
@@ -190,7 +202,8 @@ const CRC32_IEEE_TABLE: [u32; 256] = {
 pub(crate) fn crc32_ieee(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in bytes {
-        crc = (crc >> 8) ^ CRC32_IEEE_TABLE[((crc ^ u32::from(b)) & 0xFF) as usize];
+        let idx = ((crc ^ u32::from(b)) & 0xFF) as usize;
+        crc = (crc >> 8) ^ CRC32_IEEE_TABLE.get(idx).copied().unwrap_or(0);
     }
     !crc
 }

@@ -630,31 +630,47 @@ impl ShellUi {
                         ],
                         ShellTab::Layout if self.studio.is_pad_adjusting() => {
                             let mut n = 0;
-                            buf[n] = (Some(Glyph::Dpad), "", t!("studio.pad_resize"));
-                            n += 1;
-                            buf[n] = (Some(Glyph::RStick), "", t!("studio.pad_move"));
-                            n += 1;
-                            if view.chrome.monitor_count > 1 {
-                                buf[n] = (Some(Glyph::Lb), "", t!("shell.hint_monitor"));
+                            if let Some(slot) = buf.get_mut(n) {
+                                *slot = (Some(Glyph::Dpad), "", t!("studio.pad_resize"));
                                 n += 1;
                             }
-                            buf[n] = (Some(Glyph::South), "", t!("studio.pad_back"));
-                            n += 1;
-                            &buf[..n]
+                            if let Some(slot) = buf.get_mut(n) {
+                                *slot = (Some(Glyph::RStick), "", t!("studio.pad_move"));
+                                n += 1;
+                            }
+                            if view.chrome.monitor_count > 1
+                                && let Some(slot) = buf.get_mut(n)
+                            {
+                                *slot = (Some(Glyph::Lb), "", t!("shell.hint_monitor"));
+                                n += 1;
+                            }
+                            if let Some(slot) = buf.get_mut(n) {
+                                *slot = (Some(Glyph::South), "", t!("studio.pad_back"));
+                                n += 1;
+                            }
+                            buf.get(..n).unwrap_or(&[])
                         }
                         ShellTab::Layout => {
                             let mut n = 0;
-                            buf[n] = (Some(Glyph::Dpad), "", t!("studio.pad_select"));
-                            n += 1;
-                            buf[n] = (Some(Glyph::Lb), "", t!("shell.hint_switch_tab"));
-                            n += 1;
-                            if view.chrome.monitor_count > 1 {
-                                buf[n] = (Some(Glyph::Back), "", t!("shell.hint_monitor"));
+                            if let Some(slot) = buf.get_mut(n) {
+                                *slot = (Some(Glyph::Dpad), "", t!("studio.pad_select"));
                                 n += 1;
                             }
-                            buf[n] = (Some(Glyph::East), "", t!("shell.hint_resume"));
-                            n += 1;
-                            &buf[..n]
+                            if let Some(slot) = buf.get_mut(n) {
+                                *slot = (Some(Glyph::Lb), "", t!("shell.hint_switch_tab"));
+                                n += 1;
+                            }
+                            if view.chrome.monitor_count > 1
+                                && let Some(slot) = buf.get_mut(n)
+                            {
+                                *slot = (Some(Glyph::Back), "", t!("shell.hint_monitor"));
+                                n += 1;
+                            }
+                            if let Some(slot) = buf.get_mut(n) {
+                                *slot = (Some(Glyph::East), "", t!("shell.hint_resume"));
+                                n += 1;
+                            }
+                            buf.get(..n).unwrap_or(&[])
                         }
                         ShellTab::Library => &[
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),

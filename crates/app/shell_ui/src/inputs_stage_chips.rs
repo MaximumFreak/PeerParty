@@ -8,7 +8,6 @@ use super::{
 };
 use peerparty_input::input_hub::KbmKind;
 use peerparty_input::stage::StageDevice;
-use peerparty_layout::PLAYER_COLORS;
 use peerparty_rt::launch_types::{
     InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding,
 };
@@ -173,7 +172,7 @@ impl ShellUi {
                     let prefix = if is_move { "⇄" } else { "→" };
                     Some((
                         format!("{prefix} P{}", h + 1),
-                        PLAYER_COLORS[h % PLAYER_COLORS.len()],
+                        crate::input_widgets::player_color(h),
                     ))
                 }
                 None if drag.from_pane.is_some() => {

@@ -19,7 +19,7 @@ use crate::{
     TAB_TRANSITION_SECS, TOAST_IN_SECS, TOAST_OUT_SECS, TOAST_SHOW_SECS,
 };
 use peerparty_gfx::render;
-use peerparty_layout::{LayoutStudio, PLAYER_COLORS, StudioPad};
+use peerparty_layout::{LayoutStudio, StudioPad};
 use peerparty_rt::store::Prefs;
 use peerparty_rt::t;
 use peerparty_ui_kit::theme;
@@ -496,7 +496,7 @@ impl ShellUi {
                     .map(|(_, r)| r.center())
             })
             .unwrap_or(self.pointer.cursor);
-        let color = PLAYER_COLORS[pane % PLAYER_COLORS.len()];
+        let color = crate::input_widgets::player_color(pane);
         self.inputs_tab.drop_ripples.push(crate::state::DropRipple {
             pane,
             center: c,
@@ -517,14 +517,14 @@ impl ShellUi {
             .pad_target_pane
             .unwrap_or(0)
             .min(total_players - 1);
-        if !self.inputs_tab.pane_rects.is_empty()
+        if let Some(&(first_pane, _)) = self.inputs_tab.pane_rects.first()
             && !self
                 .inputs_tab
                 .pane_rects
                 .iter()
                 .any(|(i, _)| *i == cur_pane)
         {
-            cur_pane = self.inputs_tab.pane_rects[0].0;
+            cur_pane = first_pane;
             self.inputs_tab.pad_target_pane = Some(cur_pane);
         }
         (cur_pane, total_players)
@@ -546,7 +546,7 @@ impl ShellUi {
             });
             self.spawn_drop_ripple(target, None);
             let msg = assign_toast_msg(&label, target, moved);
-            self.show_toast(msg, PLAYER_COLORS[target % PLAYER_COLORS.len()]);
+            self.show_toast(msg, crate::input_widgets::player_color(target));
         }
         self.inputs_tab.pad_target_pane = None;
         self.arm_panel_focus();

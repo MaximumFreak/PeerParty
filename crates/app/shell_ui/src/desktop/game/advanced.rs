@@ -50,9 +50,10 @@ impl App {
                 .get(sdk)
                 .map_or(default, String::as_str);
             let mlabels = mode_labels(sdk);
+            let mode_idx = mode_values().iter().position(|m| *m == global).unwrap_or(0);
             let mut labels = vec![t!(
                 "common.default_value",
-                value = mlabels[mode_values().iter().position(|m| *m == global).unwrap_or(0)]
+                value = mlabels.get(mode_idx).copied().unwrap_or("")
             )];
             labels.extend(mlabels.iter().map(|s| s.to_string()));
             let cur = o.modes.get(sdk).map_or("", String::as_str);
@@ -83,9 +84,11 @@ impl App {
             if resp.changed() {
                 if i == 0 {
                     o.modes.remove(sdk);
-                } else {
-                    o.modes
-                        .insert(sdk.to_string(), mode_values()[i - 1].to_string());
+                } else if let Some(val) = i
+                    .checked_sub(1)
+                    .and_then(|idx| mode_values().get(idx).copied())
+                {
+                    o.modes.insert(sdk.to_string(), val.to_string());
                 }
             }
         }
@@ -353,8 +356,10 @@ fn advanced_split_sync_and_fps(ui: &mut egui::Ui, o: &mut GameOptions) {
         t!("game.adv_fps_n", n = 120),
     ];
     let mut fi = fps_vals.iter().position(|&v| v == o.split_fps).unwrap_or(0);
-    if widgets::stepper(ui, "split-fps", &fps_labels, &mut fi, ui.available_width()).changed() {
-        o.split_fps = fps_vals[fi];
+    if widgets::stepper(ui, "split-fps", &fps_labels, &mut fi, ui.available_width()).changed()
+        && let Some(&val) = fps_vals.get(fi)
+    {
+        o.split_fps = val;
         if o.split_fps.sync_divisor() > 1 {
             o.split.split_no_sync = false;
         }
@@ -405,8 +410,9 @@ fn advanced_split_render_scale(ui: &mut egui::Ui, o: &mut GameOptions) {
         ui.available_width(),
     )
     .changed()
+        && let Some(&val) = scale_vals.get(rsci)
     {
-        o.split_render_scale = scale_vals[rsci];
+        o.split_render_scale = val;
     }
     ui.add(
         egui::Label::new(
@@ -446,8 +452,9 @@ fn advanced_split_stagger_and_compositor(ui: &mut egui::Ui, o: &mut GameOptions)
         ui.available_width(),
     )
     .changed()
+        && let Some(&val) = stagger_vals.get(si)
     {
-        o.split_stagger = stagger_vals[si].to_string();
+        o.split_stagger = val.to_string();
     }
     ui.add(
         egui::Label::new(

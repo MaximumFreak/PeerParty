@@ -549,8 +549,10 @@ pub(super) fn overlay(
                     .iter()
                     .position(|s| (s - p.overlay_scale).abs() < 0.01)
                     .unwrap_or(2);
-                if widgets::stepper(ui, "size", &labels, &mut i, 160.0).changed() {
-                    p.overlay_scale = sizes[i];
+                if widgets::stepper(ui, "size", &labels, &mut i, 160.0).changed()
+                    && let Some(&sz) = sizes.get(i)
+                {
+                    p.overlay_scale = sz;
                 }
             });
             widgets::divider(ui);
@@ -561,8 +563,10 @@ pub(super) fn overlay(
                     .map(|v| peerparty_ui_kit::shared::glyph_label(v).to_string())
                     .collect();
                 let mut i = values.iter().position(|v| *v == p.glyphs).unwrap_or(0);
-                if widgets::stepper(ui, "glyphs", &labels, &mut i, 220.0).changed() {
-                    p.glyphs = values[i].to_string();
+                if widgets::stepper(ui, "glyphs", &labels, &mut i, 220.0).changed()
+                    && let Some(&val) = values.get(i)
+                {
+                    p.glyphs = val.to_string();
                 }
             });
             widgets::divider(ui);
@@ -574,8 +578,10 @@ pub(super) fn overlay(
                     t!("settings.draw_ingame").to_string(),
                 ];
                 let mut i = values.iter().position(|v| *v == p.draw).unwrap_or(0);
-                if widgets::stepper(ui, "draw", &labels, &mut i, 240.0).changed() {
-                    p.draw = values[i].to_string();
+                if widgets::stepper(ui, "draw", &labels, &mut i, 240.0).changed()
+                    && let Some(&val) = values.get(i)
+                {
+                    p.draw = val.to_string();
                 }
             });
         });

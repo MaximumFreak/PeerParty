@@ -78,11 +78,19 @@ pub fn inject_via(
                 .to_os_string(),
         );
     }
-    out.extend(command[..game].iter().cloned());
+    out.extend(command.get(..game).unwrap_or(command).iter().cloned());
     out.push(windows_exe.as_os_str().to_os_string());
     out.push("--hosted".into());
-    out.push(linux_to_wine_path(Path::new(&command[game])).into());
-    out.extend(command[game + 1..].iter().cloned());
+    if let Some(target) = command.get(game) {
+        out.push(linux_to_wine_path(Path::new(target)).into());
+    }
+    out.extend(
+        command
+            .get(game.saturating_add(1)..)
+            .unwrap_or(&[])
+            .iter()
+            .cloned(),
+    );
     out
 }
 
@@ -237,11 +245,7 @@ fn patch_wine_user_reg_x11_grab(contents: &str) -> String {
         if saw_fs && saw_ptr {
             return;
         }
-        let mut trailing_blanks = 0usize;
-        while trailing_blanks < out.len() && out[out.len() - 1 - trailing_blanks].trim().is_empty()
-        {
-            trailing_blanks += 1;
-        }
+        let trailing_blanks = out.iter().rev().take_while(|l| l.trim().is_empty()).count();
         let insert_at = out.len() - trailing_blanks;
         let mut extra = Vec::new();
         if !saw_fs {

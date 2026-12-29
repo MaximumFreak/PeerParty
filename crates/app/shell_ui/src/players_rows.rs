@@ -8,7 +8,6 @@ use eframe::egui::{
 use super::chrome::take_panel_focus;
 use super::players_types::{LocalPlayerRowArgs, LocalRowCtx, PeerRowArgs};
 use super::{PaneVisualState, ShellAction, ShellUi, TOAST_SHOW_SECS};
-use peerparty_layout::PLAYER_COLORS;
 use peerparty_rt::t;
 use peerparty_ui_kit::theme::{
     self, ACCENT, ACCENT_HI, BG, CARD, CARD_HI, GOOD, R_MD, SURFACE, TEXT, TEXT2, TEXT3, WARN,
@@ -31,7 +30,7 @@ impl ShellUi {
             pl,
             matched_peer,
         } = args;
-        let col = PLAYER_COLORS[pl.index % PLAYER_COLORS.len()];
+        let col = crate::input_widgets::player_color(pl.index);
         let is_active = pl.index == active_copy;
         let is_starting = matches!(
             pl.visual_state,

@@ -120,10 +120,13 @@ unsafe fn icon_pixels(icon: HICON) -> Option<Rgba> {
             return None;
         };
         // Old icons carry no alpha: the mask says what's transparent.
-        if px.chunks(4).all(|p| p[3] == 0) {
+        if px.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
             let mask = bitmap_pixels(ii.hbmMask, w, h);
-            for (i, p) in px.chunks_mut(4).enumerate() {
-                let clear = mask.as_ref().is_some_and(|m| m[i * 4] != 0);
+            for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let clear = mask
+                    .as_ref()
+                    .and_then(|m| m.get(i * 4))
+                    .is_some_and(|&v| v != 0);
                 p[3] = if clear { 0 } else { 255 };
             }
         }
@@ -271,7 +274,7 @@ fn launcher_window() -> Option<windows_sys::Win32::Foundation::HWND> {
         let mut buf = [0u16; 32];
         // SAFETY: `buf` is valid for `buf.len()` UTF-16 code units.
         let n = unsafe { GetWindowTextW(w, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
-        let title = String::from_utf16_lossy(&buf[..n]);
+        let title = String::from_utf16_lossy(buf.get(..n).unwrap_or(&buf));
         let mut pid = 0;
         // SAFETY: `pid` is a valid writable `u32` pointer.
         unsafe { GetWindowThreadProcessId(w, &mut pid) };
@@ -352,7 +355,8 @@ pub fn copies_running(exe: &Path) -> usize {
                 .position(|&c| c == 0)
                 .unwrap_or(e.szExeFile.len());
             if e.th32ProcessID != own
-                && String::from_utf16_lossy(&e.szExeFile[..len]).eq_ignore_ascii_case(&name)
+                && String::from_utf16_lossy(e.szExeFile.get(..len).unwrap_or(&e.szExeFile))
+                    .eq_ignore_ascii_case(&name)
                 && process_exe(e.th32ProcessID)
                     .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&mine))
             {

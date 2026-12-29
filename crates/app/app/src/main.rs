@@ -16,7 +16,8 @@
 //! As a Steam launch option: `"…\peerparty.exe" %command%`.
 
 #![windows_subsystem = "windows"]
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 // The Windows exe injects 32-bit games from its own 64-bit process (wow64.rs).
 #[cfg(all(windows, not(target_arch = "x86_64")))]
@@ -56,7 +57,7 @@ fn main() -> ExitCode {
     if let Some(code) = unsafe { backend::handle_startup_handoff(&args) } {
         return code;
     }
-    let restarted = |flag: &str| args.len() == 1 && args[0] == flag;
+    let restarted = |flag: &str| args.len() == 1 && args.first().is_some_and(|a| a == flag);
     if args.is_empty() || restarted("--updated") || restarted("--moved") {
         return match ui::run(!args.is_empty(), restarted("--moved")) {
             Ok(()) => ExitCode::SUCCESS,
