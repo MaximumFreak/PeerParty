@@ -122,8 +122,8 @@ pub(super) fn select_live_target_output_index(
     target_bounds: MonitorBounds,
     fallback_idx: usize,
 ) -> Option<usize> {
-    let mut live_indices = Vec::new();
-    let mut out_summary = Vec::new();
+    let mut live_indices = Vec::with_capacity(outputs.len());
+    let mut out_summary = Vec::with_capacity(outputs.len());
     for (idx, o) in outputs.iter().enumerate() {
         if output_global_names.get(idx).copied().flatten().is_none() {
             continue;

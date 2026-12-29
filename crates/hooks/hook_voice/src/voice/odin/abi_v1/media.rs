@@ -686,10 +686,9 @@ crate::sys::ffi::ffi_fn! {
         };
         // SAFETY: `user_id` is a host-provided C string or null; `read_cstr` checks null and bounds.
         let uid = unsafe { read_cstr(user_id) }.unwrap_or_default();
-        let mut pairs = vec![
-            ("rid", json::Json::str(rid)),
-            ("uid", json::Json::str(uid)),
-        ];
+        let mut pairs = Vec::with_capacity(if options.is_null() { 2 } else { 5 });
+        pairs.push(("rid", json::Json::str(rid)));
+        pairs.push(("uid", json::Json::str(uid)));
         if !options.is_null() {
             if !crate::sys::read::readable(options as usize, std::mem::size_of::<OdinTokenOptions>())
             {

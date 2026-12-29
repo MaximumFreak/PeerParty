@@ -5,6 +5,7 @@
 //! COM `IShellLinkW`, avoiding apartment state on background scan threads and keeping the
 //! parser testable on synthetic buffers.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 #[cfg(any(windows, test))]
 use std::fs;
@@ -83,15 +84,17 @@ fn read_ansi_z(buf: &[u8], start: usize) -> Option<String> {
 #[cfg(any(windows, test))]
 fn read_utf16_z(buf: &[u8], start: usize) -> Option<String> {
     let tail = buf.get(start..)?;
-    let mut units = Vec::new();
-    for chunk in tail.as_chunks::<2>().0 {
-        let u = u16::from_le_bytes(*chunk);
-        if u == 0 {
-            break;
-        }
-        units.push(u);
-    }
-    Some(String::from_utf16_lossy(&units))
+    Some(
+        char::decode_utf16(
+            tail.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .take_while(|&u| u != 0),
+        )
+        .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect(),
+    )
 }
 
 #[cfg(any(windows, test))]
@@ -161,13 +164,17 @@ fn read_string_data(data: &[u8], pos: &mut usize, unicode: bool) -> Option<Strin
     let slice = data.get(start..end)?;
     *pos = end;
     if unicode {
-        let units: Vec<u16> = slice
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
-        Some(String::from_utf16_lossy(&units))
+        let mut out = String::with_capacity(count);
+        for r in char::decode_utf16(
+            slice
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c)),
+        ) {
+            out.push(r.unwrap_or(char::REPLACEMENT_CHARACTER));
+        }
+        Some(out)
     } else {
         match std::str::from_utf8(slice) {
             Ok(s) => Some(s.to_string()),
@@ -329,20 +336,28 @@ pub fn target_from_file(lnk_path: &Path) -> Option<PathBuf> {
 /// `\\?\` verbatim prefix, normalizes separators to `\`, resolves `.` and `..` lexically,
 /// and folds ASCII/Unicode case to lowercase.
 pub fn norm_path(path: &Path) -> String {
-    let raw = path.to_string_lossy().replace('/', "\\");
-    let raw = if raw.len() >= 8 && raw.as_bytes()[..8].eq_ignore_ascii_case(br"\\?\UNC\") {
-        format!(r"\\{}", &raw[8..])
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_string()
+    let cow = path.to_string_lossy();
+    let owned: Cow<'_, str> = if cow.contains('/') {
+        Cow::Owned(cow.replace('/', "\\"))
     } else {
-        raw
+        cow
+    };
+    let raw_unc: String;
+    let raw: &str = if owned.len() >= 8 && owned.as_bytes()[..8].eq_ignore_ascii_case(br"\\?\UNC\")
+    {
+        raw_unc = format!(r"\\{}", &owned[8..]);
+        &raw_unc
+    } else if let Some(rest) = owned.strip_prefix(r"\\?\") {
+        rest
+    } else {
+        &owned
     };
     let is_unc = raw.starts_with(r"\\");
     let mut parts: Vec<&str> = Vec::new();
     let trimmed = if is_unc {
         raw.trim_start_matches('\\')
     } else {
-        raw.as_str()
+        raw
     };
     let mut drive: Option<&str> = None;
     for (i, seg) in trimmed.split('\\').enumerate() {
