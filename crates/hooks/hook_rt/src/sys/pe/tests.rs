@@ -171,6 +171,41 @@ fn rejects_out_of_bounds_section_tables_and_truncated_optional_headers() {
     }
 }
 
+#[test]
+fn rejects_boundary_lfanew_and_oversized_optional_header() {
+    let mut img = vec![0u8; 0x1000];
+    img[0..2].copy_from_slice(&0x5a4du16.to_le_bytes());
+
+    // SAFETY: `img` is a 4 KiB buffer; all rejected headers fail before reading past 0x1000.
+    unsafe {
+        // lfanew < 0x40 overlaps the DOS header.
+        img[0x3c..0x40].copy_from_slice(&0x3cu32.to_le_bytes());
+        assert!(PeImage::parse(img.as_ptr()).is_err());
+
+        // lfanew near end of header page leaves no room for COFF header (lfanew + 24 > 0x1000).
+        img[0x3c..0x40].copy_from_slice(&0x0ff0u32.to_le_bytes());
+        assert!(PeImage::parse(img.as_ptr()).is_err());
+
+        // lfanew == 0x1000 previously passed `lfanew > 0x1000` check.
+        img[0x3c..0x40].copy_from_slice(&0x1000u32.to_le_bytes());
+        assert!(PeImage::parse(img.as_ptr()).is_err());
+
+        // u32::MAX must not wrap in checked_add.
+        img[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(PeImage::parse(img.as_ptr()).is_err());
+
+        // Valid lfanew whose optional header extends past 0x1000 is rejected.
+        let lfanew = 0x0fc0usize;
+        let coff = lfanew + 4;
+        let opt = coff + 20;
+        img[0x3c..0x40].copy_from_slice(&(lfanew as u32).to_le_bytes());
+        img[lfanew..lfanew + 4].copy_from_slice(&0x4550u32.to_le_bytes());
+        img[coff + 16..coff + 18].copy_from_slice(&60u16.to_le_bytes()); // opt + 60 = 0x1014 > 0x1000
+        img[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+        assert!(PeImage::parse(img.as_ptr()).is_err());
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn write_slot_serializes_concurrent_writes_on_readonly_page() {

@@ -45,28 +45,41 @@ impl PeImage {
     /// # Safety
     /// `base` must point to a mapped PE image (or be null) for the duration of the call.
     unsafe fn parse(base: *const u8) -> Result<Self, &'static str> {
+        const HEADER_PAGE: usize = 0x1000;
         // SAFETY: Caller guarantees `base` points to a mapped PE image (if non-null).
         unsafe {
             if base.is_null() || u16_at(base, 0) != 0x5a4d {
                 return Err("not a PE");
             }
             let lfanew = u32_at(base, 0x3c) as usize;
-            if lfanew > 0x1000 || u32_at(base, lfanew) != 0x4550 {
+            let coff = lfanew.checked_add(4).ok_or("not a PE")?;
+            let opt = coff.checked_add(20).ok_or("not a PE")?;
+            if lfanew < 0x40 || opt > HEADER_PAGE || u32_at(base, lfanew) != 0x4550 {
                 return Err("not a PE");
             }
-            let coff = lfanew + 4;
             let sections_n = u16_at(base, coff + 2) as usize;
             let opt_size = u16_at(base, coff + 16) as usize;
-            let opt = coff + 20;
-            if opt_size < 60 {
+            let opt_end = opt.checked_add(opt_size).ok_or("unknown optional header")?;
+            if opt_size < 60 || opt_end > HEADER_PAGE {
                 return Err("unknown optional header");
             }
             // The data directories start at 96 in PE32 (x86) and 112 in PE32+ (x64).
             let (dirs_off, num_dirs_off, wide) = match u16_at(base, opt) {
-                0x20b => (112, opt + 108, true),
-                0x10b => (96, opt + 92, false),
+                0x20b => (
+                    112,
+                    opt.checked_add(108).ok_or("unknown optional header")?,
+                    true,
+                ),
+                0x10b => (
+                    96,
+                    opt.checked_add(92).ok_or("unknown optional header")?,
+                    false,
+                ),
                 _ => return Err("unknown optional header"),
             };
+            if opt_size >= dirs_off && num_dirs_off.checked_add(4).is_none_or(|e| e > HEADER_PAGE) {
+                return Err("unknown optional header");
+            }
             let image_size = u32_at(base, opt + 56) as usize;
             Ok(Self {
                 base,

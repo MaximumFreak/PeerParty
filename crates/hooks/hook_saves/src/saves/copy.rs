@@ -90,17 +90,26 @@ fn stage_copy(from: &Path, to: &Path) -> std::io::Result<(PathBuf, usize)> {
     let mut tmp = to.as_os_str().to_owned();
     tmp.push(".peerparty-copy");
     let tmp = PathBuf::from(tmp);
-    if tmp.is_dir() {
-        std::fs::remove_dir_all(&tmp)?;
-    } else if tmp.exists() {
-        remove_staged_file(&tmp)?;
-    }
+    remove_staged(&tmp)?;
     match copy_newer(from, &tmp) {
         Ok(n) => Ok((tmp, n)),
         Err(e) => {
             drop_staged(&tmp);
             Err(e)
         }
+    }
+}
+
+fn remove_staged(p: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
+        // A link to a folder (a junction too) goes as a folder; what it points to stays.
+        Ok(m) if m.is_symlink() && std::fs::metadata(p).is_ok_and(|t| t.is_dir()) => {
+            std::fs::remove_dir(p)
+        }
+        Ok(_) => remove_staged_file(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -126,11 +135,7 @@ fn remove_staged_file(p: &Path) -> std::io::Result<()> {
 }
 
 fn drop_staged(tmp: &Path) {
-    let _ = if tmp.is_dir() {
-        std::fs::remove_dir_all(tmp)
-    } else {
-        remove_staged_file(tmp)
-    };
+    let _ = remove_staged(tmp);
 }
 
 /// How many of a save's earlier versions `replace` keeps beside it.
