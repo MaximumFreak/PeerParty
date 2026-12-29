@@ -411,7 +411,7 @@ vmethod! {
         listener_live(listener);
         const MAX_PENDING_JOINS: usize = 128;
         const MAX_LISTENERS_PER_JOIN: usize = 64;
-        {
+        let known = {
             let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
             let evicted = if let Some(waiting) = st.joins.get_mut(&core) {
                 if waiting.contains(&listener) { return; }
@@ -425,8 +425,8 @@ vmethod! {
                 }
                 return;
             }
-        }
-        let known = crate::galaxy::lock_sdk(&S, "galaxy.s").known.get(&id).cloned();
+            st.known.get(&id).cloned()
+        };
         let r = match &known {
             Some(l) => lan.join(l),
             None => lan.join_by_id(NS, &core),
@@ -556,7 +556,8 @@ vmethod! {
             });
             return;
         };
-        if lan.lobby(&core_id(id)).is_some() {
+        let core = core_id(id);
+        if lan.lobby(&core).is_some() {
             let to = targets(LOBBY_DATA_RETRIEVE, listener);
             later(move || {
                 for l in to {
@@ -566,7 +567,7 @@ vmethod! {
             return;
         }
         let mut q = Query::new(NS);
-        q.lobby_id = Some(core_id(id));
+        q.lobby_id = Some(core);
         q.max_results = 1;
         let search = lan.search(q);
         listener_live(listener);

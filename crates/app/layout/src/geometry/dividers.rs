@@ -287,8 +287,16 @@ pub(crate) fn apply_resize_drag(slots: &[PaneSlot], args: ResizeDragArgs) -> Nor
     } = args;
     let dx = (delta.x / screen.x.max(1.0) * f32::from(NORM_SCALE)).round() as i32;
     let dy = (delta.y / screen.y.max(1.0) * f32::from(NORM_SCALE)).round() as i32;
-    let vx = peer_edges(slots, pane, Axis::Vertical, mon_count);
-    let vy = peer_edges(slots, pane, Axis::Horizontal, mon_count);
+    let vx = if snap && (edges.left || edges.right) {
+        peer_edges(slots, pane, Axis::Vertical, mon_count)
+    } else {
+        Vec::new()
+    };
+    let vy = if snap && (edges.top || edges.bottom) {
+        peer_edges(slots, pane, Axis::Horizontal, mon_count)
+    } else {
+        Vec::new()
+    };
     let mut x0 = i32::from(start.x);
     let mut x1 = i32::from(start.right());
     let mut y0 = i32::from(start.y);
