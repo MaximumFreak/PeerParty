@@ -14,7 +14,7 @@ use super::render::{
     apply_member_patch, default_constants, default_member_json, default_properties,
     render_session_body, render_summary,
 };
-use super::{
+use super::types::{
     JOIN_WAIT, NS, SEARCH_WAIT, attr_json, jattr, json_xuid, max_members_from_constants,
     merge_json, meta, permission_from_visibility, session_id, set_field, strip_etag_quotes, text,
 };
