@@ -84,20 +84,22 @@ fn removable_libraries(media: &Path) -> Vec<PathBuf> {
 
 /// Steam's libraries: its own, the listed ones and those on removable drives.
 pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
-    let mut libs = vec![steam.join("steamapps")];
+    let first = steam.join("steamapps");
+    let mut canon_libs = vec![fs::canonicalize(&first).ok()];
+    let mut libs = vec![first];
     let vdf =
         fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")).unwrap_or_default();
     for lib in library_paths(&vdf)
         .into_iter()
         .chain(removable_libraries(Path::new("/run/media")))
     {
-        let same = |l: &PathBuf| {
-            l == &lib
-                || fs::canonicalize(l)
-                    .ok()
-                    .is_some_and(|c| fs::canonicalize(&lib).ok() == Some(c))
-        };
-        if !libs.iter().any(same) {
+        let canon = fs::canonicalize(&lib).ok();
+        let same = libs
+            .iter()
+            .zip(canon_libs.iter())
+            .any(|(l, cl)| l == &lib || (canon.is_some() && cl == &canon));
+        if !same {
+            canon_libs.push(canon);
             libs.push(lib);
         }
     }
@@ -267,11 +269,7 @@ fn heroic_games_folder(root: &Path, seen: &mut heroic::Seen, send: &dyn Fn(Game)
         .collect();
     dirs.sort();
     for dir in dirs {
-        let name = dir
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
         if crate::scan::is_not_game_folder(&name) {
             continue;
         }
