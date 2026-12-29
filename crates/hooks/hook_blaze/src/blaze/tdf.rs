@@ -383,7 +383,19 @@ impl TdfWriter {
 
     /// Writes a string field.
     pub fn string(&mut self, tag: &str, value: &str) -> &mut Self {
-        self.field(tag, &TdfValue::String(value.to_string()))
+        self.buf
+            .extend_from_slice(&TdfTag::from_str_lossy(tag).encode());
+        self.buf.push(TdfType::String as u8);
+        self.write_str_bytes(value);
+        self
+    }
+
+    fn write_str_bytes(&mut self, s: &str) {
+        let bytes = s.as_bytes();
+        let len = i64::try_from(bytes.len().saturating_add(1)).unwrap_or(1);
+        encode_varint(&mut self.buf, len);
+        self.buf.extend_from_slice(bytes);
+        self.buf.push(0);
     }
 
     fn write_tagged(&mut self, tag: TdfTag, value: &TdfValue) {
@@ -395,13 +407,7 @@ impl TdfWriter {
     fn write_value(&mut self, value: &TdfValue) {
         match value {
             TdfValue::VarInt(v) => encode_varint(&mut self.buf, *v),
-            TdfValue::String(s) => {
-                let bytes = s.as_bytes();
-                let len = i64::try_from(bytes.len().saturating_add(1)).unwrap_or(1);
-                encode_varint(&mut self.buf, len);
-                self.buf.extend_from_slice(bytes);
-                self.buf.push(0);
-            }
+            TdfValue::String(s) => self.write_str_bytes(s),
             TdfValue::Blob(b) => {
                 let len = i64::try_from(b.len()).unwrap_or(0);
                 encode_varint(&mut self.buf, len);
