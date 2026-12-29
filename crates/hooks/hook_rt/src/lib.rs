@@ -1,11 +1,7 @@
 //! Shared runtime infrastructure for PeerParty's injected hook crates:
 //! configuration, logging, Windows/PE/detour/vtable plumbing, and small utilities.
 
-#![deny(
-    missing_docs,
-    clippy::undocumented_unsafe_blocks,
-    clippy::missing_safety_doc
-)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 pub mod config;

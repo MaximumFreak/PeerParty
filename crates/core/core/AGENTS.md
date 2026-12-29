@@ -18,7 +18,7 @@ Pure LAN and internet multiplayer engine with zero game or SDK code.
 - **Address redaction:** Never expose raw internet peer addresses outside `crates/core/base/src/redact.rs` helpers.
 - **Membership checks:** Private lobbies and rooms must gate access with `Lan::knows` before admitting or relaying state.
 - **Own sockets:** Hold `base::own::{tcp, udp}` guards for every listening/bound socket created by `core`.
-- **Docs & safety:** `peerparty_core` is checked with `RUSTDOCFLAGS="-D warnings"` in CI; avoid unescaped `<tags>` or `[brackets]` in doc comments.
+- **Docs & safety:** `peerparty_core` enforces `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]` in non-test code and is checked with `RUSTDOCFLAGS="-D warnings"` in CI; avoid unescaped `<tags>` or `[brackets]` in doc comments.
 
 ## Verification
 - `cargo nextest run --locked -p peerparty_core`
