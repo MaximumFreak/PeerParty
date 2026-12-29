@@ -35,12 +35,11 @@ pub const POLL: Duration = Duration::from_millis(50);
 const MSG_SUBSCRIBE: u64 = 1;
 const MSG_UNSUBSCRIBE: u64 = 2;
 const MSG_EVENT: u64 = 3;
-const MSG_RESYNC: u64 = 4;
 const ERR_OK: u64 = 0;
 const ERR_INVALID_RESOURCE: u64 = 3;
 
-fn resync_message() -> String {
-    Json::Arr(vec![Json::u64(MSG_RESYNC)]).to_string()
+fn resync_message() -> &'static str {
+    "[4]"
 }
 
 const SUBPROTOCOL: &str = "rta.xboxlive.com.V2";
@@ -281,7 +280,7 @@ pub(crate) fn handle_message(
 
 /// Runs one RTA WebSocket on an upgraded HTTPS connection until it closes.
 pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
-    let Some(key) = req.header("Sec-WebSocket-Key").map(str::to_string) else {
+    let Some(key) = req.header("Sec-WebSocket-Key") else {
         let _ = tls.write_all(
             b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         );
@@ -298,7 +297,7 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
          Connection: Upgrade\r\n\
          Sec-WebSocket-Accept: {}\r\n\
          {proto_hdr}\r\n",
-        accept_key(&key)
+        accept_key(key)
     );
     if tls.write_all(head.as_bytes()).is_err() || tls.flush().is_err() {
         return;
@@ -317,7 +316,7 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
                 return false;
             }
             if rta.take_resync(conn) {
-                return write_text_frame(s, &resync_message());
+                return write_text_frame(s, resync_message());
             }
             true
         },

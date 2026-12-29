@@ -412,9 +412,20 @@ pub(super) fn send(
     data: &[u8],
     reliable: bool,
 ) -> SendResult {
+    send_sock(lan, peer, &socket(room), ch, data, reliable)
+}
+
+fn send_sock(
+    lan: &Lan,
+    peer: PeerId,
+    sock: &str,
+    ch: u8,
+    data: &[u8],
+    reliable: bool,
+) -> SendResult {
     lan.send(
         peer,
-        &socket(room),
+        sock,
         ch,
         data,
         peerparty_core::SendOpts::reliable(reliable).with_allow_delayed(reliable),
@@ -436,6 +447,7 @@ pub fn join(lan: &Lan, room: &str, device_in: bool, device_out: bool) {
             ),
         );
     }
+    let sock = socket(room);
     for (peer, _) in lan.peers() {
         // A stranger hears of the room from `sweep`, once there is reason to tell them.
         if !matches!(
@@ -445,8 +457,8 @@ pub fn join(lan: &Lan, room: &str, device_in: bool, device_out: bool) {
             continue;
         }
         // Also answers a room channel the peer asked for while nobody here listened.
-        lan.accept(peer, &socket(room));
-        send(lan, peer, room, CH_CTRL, &[JOIN], true);
+        lan.accept(peer, &sock);
+        send_sock(lan, peer, &sock, CH_CTRL, &[JOIN], true);
     }
     crate::sys::lock(&S).swept = None;
     log!(
