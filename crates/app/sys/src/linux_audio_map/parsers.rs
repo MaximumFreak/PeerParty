@@ -116,13 +116,13 @@ pub fn parse_pactl_sinks_json(text: &str) -> Result<Vec<AudioSink>, PactlParseEr
             }
         }
         let props = item.get("properties").and_then(|v| v.as_object());
-        let prop = |k: &str| -> String {
+        let prop_str = |k: &str| {
             props
                 .and_then(|m| m.get(k))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
-                .to_string()
         };
+        let prop = |k: &str| -> String { prop_str(k).to_string() };
         let alsa_card = prop("alsa.card").parse::<u32>().ok();
         let alsa_device = prop("alsa.device").parse::<u32>().ok();
         let alsa_card_name = prop("alsa.card_name");
@@ -134,12 +134,13 @@ pub fn parse_pactl_sinks_json(text: &str) -> Result<Vec<AudioSink>, PactlParseEr
             if n.is_empty() { name.clone() } else { n }
         };
         let factory_name = prop("factory.name");
+        let node_lower = node_name.to_ascii_lowercase();
         let is_filter_chain = factory_name.contains("filter")
-            || prop("filter.smart").eq_ignore_ascii_case("true")
-            || prop("node.virtual").eq_ignore_ascii_case("true")
-            || node_name.to_ascii_lowercase().contains("filter_chain")
-            || node_name.to_ascii_lowercase().contains("filter-chain")
-            || node_name.to_ascii_lowercase().starts_with("effect_input.");
+            || prop_str("filter.smart").eq_ignore_ascii_case("true")
+            || prop_str("node.virtual").eq_ignore_ascii_case("true")
+            || node_lower.contains("filter_chain")
+            || node_lower.contains("filter-chain")
+            || node_lower.starts_with("effect_input.");
         out.push(AudioSink {
             index,
             name,
@@ -219,7 +220,10 @@ pub fn parse_pactl_sinks_text(text: &str) -> Vec<AudioSink> {
         }
         if in_ports {
             if let Some((port_name, rest)) = trimmed.split_once(':') {
-                let avail = !rest.to_ascii_lowercase().contains("not available");
+                let avail = !rest
+                    .as_bytes()
+                    .windows(13)
+                    .any(|w| w.eq_ignore_ascii_case(b"not available"));
                 port_avail.push((port_name.trim().to_string(), avail));
             }
             continue;
