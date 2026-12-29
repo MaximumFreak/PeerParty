@@ -263,22 +263,24 @@ impl InputRoutingState {
             if let Some(inst) = instances.get(f) {
                 inst.send(&HostMsg::Note { text });
             }
-            let flats: Vec<usize> = self.seat_map.get(f).cloned().unwrap_or_default();
-            for flat in flats {
-                if let Some((to_flat, pad_name)) = input.pads().migrate_tentative(flat) {
-                    let (to_inst, _) = self.instance_for_flat_seat(to_flat).unwrap_or((to_flat, 0));
-                    let msg = format!(
-                        "input: player {} started on keyboard and mouse; handed untouched controller {pad_name} to player {}",
-                        f + 1,
-                        to_inst + 1
-                    );
-                    if let Some(inst) = instances.get(f) {
-                        inst.send(&HostMsg::Note { text: msg.clone() });
-                    }
-                    if to_inst != f
-                        && let Some(other) = instances.get(to_inst)
-                    {
-                        other.send(&HostMsg::Note { text: msg });
+            if let Some(ports) = self.seat_map.get(f) {
+                for &flat in ports {
+                    if let Some((to_flat, pad_name)) = input.pads().migrate_tentative(flat) {
+                        let (to_inst, _) =
+                            self.instance_for_flat_seat(to_flat).unwrap_or((to_flat, 0));
+                        let msg = format!(
+                            "input: player {} started on keyboard and mouse; handed untouched controller {pad_name} to player {}",
+                            f + 1,
+                            to_inst + 1
+                        );
+                        if let Some(inst) = instances.get(f) {
+                            inst.send(&HostMsg::Note { text: msg.clone() });
+                        }
+                        if to_inst != f
+                            && let Some(other) = instances.get(to_inst)
+                        {
+                            other.send(&HostMsg::Note { text: msg });
+                        }
                     }
                 }
             }
@@ -309,7 +311,7 @@ impl InputRoutingState {
                 let ports = self.seat_map.get(k).map(Vec::as_slice).unwrap_or(&[]);
                 let seated_ports: Vec<_> = ports
                     .iter()
-                    .filter_map(|&flat| info.get(flat).cloned().flatten())
+                    .filter_map(|&flat| info.get(flat).and_then(Option::as_ref))
                     .collect();
                 let prof = self.profiles.get(k);
                 let detail = if instances.get(k).is_none_or(InstanceConn::is_gone) {
@@ -432,9 +434,10 @@ impl InputRoutingState {
         instances: &[InstanceConn],
         input: &mut InputHub,
     ) {
-        let flats: Vec<usize> = self.seat_map.get(k).cloned().unwrap_or_default();
-        for flat in flats {
-            input.pads().free(flat);
+        if let Some(ports) = self.seat_map.get(k) {
+            for &flat in ports {
+                input.pads().free(flat);
+            }
         }
         let text = format!(
             "input: player {}'s controller let go (asked from player {}'s overlay): the next controller used takes their seat",
