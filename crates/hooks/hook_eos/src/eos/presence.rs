@@ -210,17 +210,17 @@ const MAX_VALUE_LEN: usize = 255;
 fn from_keys(kv: &[(String, String)]) -> Mine {
     let mut m = Mine::default();
     for (k, v) in kv.iter().filter(|(k, _)| k.starts_with(PREFIX)) {
-        let v = super::clamp(v, MAX_VALUE_LEN).to_string();
+        let v = super::clamp(v, MAX_VALUE_LEN);
         if let Some(d) = k.strip_prefix(DATA) {
             if d.len() <= MAX_KEY_LEN && (m.data.len() < MAX_DATA_KEYS || m.data.contains_key(d)) {
-                m.data.insert(d.into(), v);
+                m.data.insert(d.into(), v.to_string());
             }
         } else if k == KEY_STATUS {
             m.status = v.parse().ok();
         } else if k == KEY_RICH {
-            m.rich = Some(v);
+            m.rich = Some(v.to_string());
         } else if k == KEY_JOIN {
-            m.join = Some(v);
+            m.join = Some(v.to_string());
         }
     }
     m
