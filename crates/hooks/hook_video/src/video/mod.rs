@@ -397,12 +397,23 @@ impl Api {
     /// The API a module the game loads belongs to (Direct3D 10, 11 and 12 all present
     /// through DXGI).
     fn of_module(name: &str) -> Option<Api> {
-        match name.to_ascii_lowercase().as_str() {
-            "dxgi.dll" | "d3d10.dll" | "d3d10_1.dll" | "d3d11.dll" | "d3d12.dll" => Some(Api::Dxgi),
-            "d3d9.dll" => Some(Api::D3d9),
-            "opengl32.dll" => Some(Api::Gl),
-            "vulkan-1.dll" | "winevulkan.dll" => Some(Api::Vulkan),
-            _ => None,
+        if name.eq_ignore_ascii_case("dxgi.dll")
+            || name.eq_ignore_ascii_case("d3d10.dll")
+            || name.eq_ignore_ascii_case("d3d10_1.dll")
+            || name.eq_ignore_ascii_case("d3d11.dll")
+            || name.eq_ignore_ascii_case("d3d12.dll")
+        {
+            Some(Api::Dxgi)
+        } else if name.eq_ignore_ascii_case("d3d9.dll") {
+            Some(Api::D3d9)
+        } else if name.eq_ignore_ascii_case("opengl32.dll") {
+            Some(Api::Gl)
+        } else if name.eq_ignore_ascii_case("vulkan-1.dll")
+            || name.eq_ignore_ascii_case("winevulkan.dll")
+        {
+            Some(Api::Vulkan)
+        } else {
+            None
         }
     }
 
