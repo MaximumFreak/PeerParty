@@ -484,44 +484,52 @@ impl ShellUi {
                         ui.add_space(3.0);
 
                         // Rich 2-line RTSS telemetry strip: 1% Low, GPU %, VRAM, CPU %, Threads, RAM, API, Viewport, Scale.
-                        let mut parts1 = Vec::new();
+                        use std::fmt::Write as _;
+                        let mut line1 = String::with_capacity(64);
                         if c.fps_1pct_low >= 0.5 {
-                            parts1.push(format!("1% Low {:.0}", c.fps_1pct_low));
+                            let _ = write!(line1, "1% Low {:.0}", c.fps_1pct_low);
                         }
                         if let Some(gp) = c.gpu_pct {
-                            parts1.push(format!("GPU {}", perf_hud::fmt_gpu_pct(gp).trim()));
+                            if !line1.is_empty() {
+                                line1.push_str(" · ");
+                            }
+                            let _ = write!(line1, "GPU {}", perf_hud::fmt_gpu_pct(gp).trim());
                         }
                         if let Some(vram) = c.vram_mib {
-                            parts1.push(format!("VRAM {vram} MiB"));
+                            if !line1.is_empty() {
+                                line1.push_str(" · ");
+                            }
+                            let _ = write!(line1, "VRAM {vram} MiB");
                         }
-                        parts1.push(format!("CPU {:.1}% ({}T)", c.cpu_pct, c.threads));
+                        if !line1.is_empty() {
+                            line1.push_str(" · ");
+                        }
+                        let _ = write!(line1, "CPU {:.1}% ({}T)", c.cpu_pct, c.threads);
                         ui.add(
                             egui::Label::new(
-                                RichText::new(parts1.join(" · "))
-                                    .font(theme::font(11.0))
-                                    .color(TEXT),
+                                RichText::new(line1).font(theme::font(11.0)).color(TEXT),
                             )
                             .truncate(),
                         );
 
-                        let mut parts2 = Vec::new();
-                        parts2.push(format!("RAM {} MiB", c.ram_mib));
+                        let mut line2 = String::with_capacity(64);
+                        let _ = write!(line2, "RAM {} MiB", c.ram_mib);
                         if !c.api.is_empty() {
-                            parts2.push(c.api.to_uppercase());
+                            line2.push_str(" · ");
+                            for ch in c.api.chars().flat_map(char::to_uppercase) {
+                                line2.push(ch);
+                            }
                         }
                         if c.viewport.0 > 0 {
-                            parts2.push(format!("{}×{}", c.viewport.0, c.viewport.1));
+                            let _ = write!(line2, " · {}×{}", c.viewport.0, c.viewport.1);
                         }
-                        parts2.push(format!("{}%", c.render_scale));
-                        parts2.push(format!("M{}", c.monitor + 1));
+                        let _ = write!(line2, " · {}% · M{}", c.render_scale, c.monitor + 1);
                         if c.pacing_jitter_ms >= 0.1 {
-                            parts2.push(format!("±{:.1}ms", c.pacing_jitter_ms));
+                            let _ = write!(line2, " · ±{:.1}ms", c.pacing_jitter_ms);
                         }
                         ui.add(
                             egui::Label::new(
-                                RichText::new(parts2.join(" · "))
-                                    .font(theme::font(10.5))
-                                    .color(TEXT2),
+                                RichText::new(line2).font(theme::font(10.5)).color(TEXT2),
                             )
                             .truncate(),
                         );
@@ -625,10 +633,18 @@ impl ShellUi {
                         ) {
                             actions.push(ShellAction::SetRenderScale(auto_val));
                         }
-                        for pct in [100u8, 85, 75, 67, 50, 40, 33] {
+                        for (lbl, pct) in [
+                            ("100%", 100u8),
+                            ("85%", 85),
+                            ("75%", 75),
+                            ("67%", 67),
+                            ("50%", 50),
+                            ("40%", 40),
+                            ("33%", 33),
+                        ] {
                             if shell_chrome::pill_button(
                                 ui,
-                                &format!("{pct}%"),
+                                lbl,
                                 !any_override && view.perf.render_scale == pct,
                             ) {
                                 actions.push(ShellAction::SetRenderScale(pct));

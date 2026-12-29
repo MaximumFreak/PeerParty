@@ -74,7 +74,7 @@ impl Opus {
             self.enc = Some((shape, Box::new(e)));
         }
         let (_, e) = self.enc.as_mut()?;
-        let mut out = vec![0u8; 8 + 1275 * 3];
+        let mut out = [0u8; 8 + 1275 * 3];
         out[0] = OPUS;
         out[1..5].copy_from_slice(&f.rate.to_le_bytes());
         out[5] = f.channels as u8;
@@ -87,8 +87,7 @@ impl Opus {
             self.enc = None;
             return None;
         };
-        out.truncate(8 + len);
-        Some(out)
+        Some(out[..8 + len].to_vec())
     }
 
     /// A speaker's OPUS message as a frame. Anything off (a format or length Opus has
@@ -360,6 +359,9 @@ pub(super) fn from_microphone(samples: &[i16]) {
         .filter(|(_, r)| r.device_in && r.sending)
         .map(|(k, _)| k.clone())
         .collect();
+    if rooms.is_empty() {
+        return;
+    }
     let f = Frame {
         rate: DEVICE_RATE,
         channels: 1,
