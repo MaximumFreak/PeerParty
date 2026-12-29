@@ -397,13 +397,17 @@ impl App {
                         None => size(p.bytes),
                     };
                     ui.label(egui::RichText::new(status).size(12.0).color(TEXT2));
-                    let kinds: Vec<&str> = p.kinds.iter().map(|k| k.label()).collect();
-                    if !kinds.is_empty() {
-                        ui.label(
-                            egui::RichText::new(kinds.join(" · "))
-                                .size(11.0)
-                                .color(TEXT3),
-                        );
+                    if !p.kinds.is_empty() {
+                        let cap: usize = p.kinds.iter().map(|k| k.label().len()).sum::<usize>()
+                            + p.kinds.len().saturating_sub(1) * " · ".len();
+                        let mut kinds = String::with_capacity(cap);
+                        for (i, k) in p.kinds.iter().enumerate() {
+                            if i > 0 {
+                                kinds.push_str(" · ");
+                            }
+                            kinds.push_str(k.label());
+                        }
+                        ui.label(egui::RichText::new(kinds).size(11.0).color(TEXT3));
                     }
                 });
                 ui.add_space(4.0);
@@ -477,9 +481,6 @@ impl App {
         busy: bool,
         actions: &mut Vec<Action>,
     ) {
-        let labels: Vec<String> = (0..shown)
-            .map(|k| t!("game.input_player", n = k + 1))
-            .collect();
         self.saves_view.from = self.saves_view.from.min(shown - 1);
         self.saves_view.to = self.saves_view.to.min(shown - 1);
         if self.saves_view.from == self.saves_view.to {
@@ -491,6 +492,9 @@ impl App {
             Icon::Refresh,
             t!("saves.transfer"),
             |ui| {
+                let labels: Vec<String> = (0..shown)
+                    .map(|k| t!("game.input_player", n = k + 1))
+                    .collect();
                 let w = (ui.available_width() / 2.0 - 16.0).max(120.0);
                 ui.horizontal(|ui| {
                     let mut from = self.saves_view.from;

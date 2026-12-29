@@ -92,38 +92,41 @@ fn push_input(ev: ForwardedInput) {
 
 /// Drains and coalesces back-to-back `WM_MOUSEMOVE` events from all compositor outputs.
 pub(in super::super) fn drain_input() -> Vec<ForwardedInput> {
-    let events: Vec<ForwardedInput> = std::mem::take(&mut *input_queue().lock());
-    if events.is_empty() {
+    let mut events: Vec<ForwardedInput> = std::mem::take(&mut *input_queue().lock());
+    if events.len() <= 1 {
         return events;
     }
-    let mut coalesced: Vec<ForwardedInput> = Vec::with_capacity(events.len());
-    for ev in events {
+    let mut write = 1usize;
+    for read in 1..events.len() {
+        let ev = events[read];
         if let (
-            Some(ForwardedInput::Mouse {
+            ForwardedInput::Mouse {
                 monitor: pm,
                 msg: prev_msg,
                 w: prev_w,
                 ..
-            }),
+            },
             ForwardedInput::Mouse {
                 monitor,
                 msg: WM_MOUSEMOVE,
                 w,
                 ..
             },
-        ) = (coalesced.last_mut(), ev)
-            && *pm == monitor
-            && *prev_msg == WM_MOUSEMOVE
-            && *prev_w == w
+        ) = (events[write - 1], ev)
+            && pm == monitor
+            && prev_msg == WM_MOUSEMOVE
+            && prev_w == w
         {
-            if let Some(last) = coalesced.last_mut() {
-                *last = ev;
-            }
+            events[write - 1] = ev;
             continue;
         }
-        coalesced.push(ev);
+        if write != read {
+            events[write] = ev;
+        }
+        write += 1;
     }
-    coalesced
+    events.truncate(write);
+    events
 }
 
 pub(super) fn is_session_chord_vk(vk: usize) -> bool {
