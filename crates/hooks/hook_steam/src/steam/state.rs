@@ -398,13 +398,22 @@ fn push(call: u64, id: i32, data: Vec<u8>, server: bool) {
     // a plain callback before a call result (a game waits on a call result's answer,
     // and a later callback of the same kind usually says what a dropped one did).
     if q.len() >= 256 {
-        let plain = |p: &Pending| p.call == 0;
-        let at = q
-            .iter()
-            .position(|p| p.server != server && plain(p))
-            .or_else(|| q.iter().position(plain))
-            .or_else(|| q.iter().position(|p| p.server != server))
-            .unwrap_or(0);
+        let (mut other_plain, mut first_plain, mut first_other) = (None, None, None);
+        for (i, p) in q.iter().enumerate() {
+            let other = p.server != server;
+            let plain = p.call == 0;
+            if other && plain {
+                other_plain = Some(i);
+                break;
+            }
+            if plain && first_plain.is_none() {
+                first_plain = Some(i);
+            }
+            if other && first_other.is_none() {
+                first_other = Some(i);
+            }
+        }
+        let at = other_plain.or(first_plain).or(first_other).unwrap_or(0);
         if let Some(gone) = q.remove(at) {
             let kind = if gone.call == 0 {
                 "callback"

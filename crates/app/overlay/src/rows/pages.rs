@@ -187,17 +187,14 @@ impl Overlay {
         }
         if !st.sdks.is_empty() {
             rows.push(Row::header(t!("overlay.through")));
-            rows.push(
-                Row::info(
-                    st.sdks
-                        .iter()
-                        .map(|s| sdk_label(s))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    "",
-                )
-                .icon(Icon::Link, Tone::Plain),
-            );
+            let mut labels = String::new();
+            for (i, s) in st.sdks.iter().enumerate() {
+                if i > 0 {
+                    labels.push_str(", ");
+                }
+                labels.push_str(sdk_label(s));
+            }
+            rows.push(Row::info(labels, "").icon(Icon::Link, Tone::Plain));
         }
         rows.push(Row::note(t!("overlay.no_addresses")));
         rows

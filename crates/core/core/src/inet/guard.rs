@@ -114,13 +114,15 @@ impl AbuseGuard {
     /// Forgives any addresses recorded for normalized fingerprint `norm_fp`, returning
     /// them so discovery can immediately punch them again.
     pub(super) fn unblock_fingerprint(&mut self, norm_fp: &str) -> Vec<SocketAddr> {
-        let addrs: Vec<SocketAddr> = self
-            .recent_blocks
-            .iter()
-            .filter(|(f, _)| f == norm_fp)
-            .map(|(_, a)| *a)
-            .collect();
-        self.recent_blocks.retain(|(f, _)| f != norm_fp);
+        let mut addrs = Vec::new();
+        self.recent_blocks.retain(|(f, a)| {
+            if f == norm_fp {
+                addrs.push(*a);
+                false
+            } else {
+                true
+            }
+        });
         for a in &addrs {
             if !self.recent_blocks.iter().any(|(_, other)| other == a) {
                 self.blocked_addrs.remove(a);
