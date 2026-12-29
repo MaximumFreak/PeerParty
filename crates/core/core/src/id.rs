@@ -363,14 +363,11 @@ fn held_by_starter(owner: &Path) -> bool {
     let Ok(text) = fs::read_to_string(owner) else {
         return false;
     };
-    let Some(pid) = text
-        .lines()
-        .next()
-        .and_then(|p| p.trim().parse::<u32>().ok())
-    else {
+    let mut lines = text.lines();
+    let Some(pid) = lines.next().and_then(|p| p.trim().parse::<u32>().ok()) else {
         return false;
     };
-    let Some(exe) = text.lines().nth(1) else {
+    let Some(exe) = lines.next() else {
         return false;
     };
     // The owner file names a process id; that id may since belong to another program.

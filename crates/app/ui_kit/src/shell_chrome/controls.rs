@@ -298,8 +298,9 @@ pub fn bottom_hint_bar(
             p.galley(kr.center() - kg.size() * 0.5, kg, TEXT);
             x = kr.right() + 6.0;
         }
-        p.galley(pos2(x, y - lg.size().y * 0.5), lg.clone(), TEXT2);
-        x += lg.size().x + 18.0;
+        let lg_size = lg.size();
+        p.galley(pos2(x, y - lg_size.y * 0.5), lg, TEXT2);
+        x += lg_size.x + 18.0;
         shown += 1;
     }
 

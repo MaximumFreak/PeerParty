@@ -255,7 +255,7 @@ pub(super) fn describe(location: &str) -> Result<Vec<Control>, PortMapError> {
         {
             parse_url(&url)
         } else if url.starts_with('/') {
-            clean(&url).then(|| (base.0, url.clone()))
+            clean(&url).then_some((base.0, url))
         } else {
             let dir = &base.1[..base.1.rfind('/').map_or(0, |i| i + 1)];
             let p = format!("{}{url}", if dir.is_empty() { "/" } else { dir });
@@ -392,7 +392,8 @@ fn add_or_reclaim(
                 &delete_args(external),
                 HTTP_TIMEOUT,
             )?;
-            let ours = element(&r, "NewInternalClient") == Some(client.to_string().as_str())
+            let ours = element(&r, "NewInternalClient").and_then(|s| s.parse::<Ipv4Addr>().ok())
+                == Some(client)
                 && element(&r, "NewInternalPort").and_then(|p| p.parse().ok()) == Some(internal);
             if !ours {
                 return Err(SoapErr::Code(718));
@@ -437,10 +438,8 @@ pub(super) fn upnp_map(
 ) -> Result<Mapping, PortMapError> {
     let mut last = String::from("no service");
     for c in controls {
-        let mut ports = vec![port];
-        for _ in 0..3 {
-            ports.push(49152 + u16::from_le_bytes(super::super::crypto::random_array()) % 16384);
-        }
+        let rand_port = || 49152 + u16::from_le_bytes(super::super::crypto::random_array()) % 16384;
+        let ports = [port, rand_port(), rand_port(), rand_port()];
         for ext in ports {
             match upnp_one(c, client, port, ext) {
                 Ok(m) => return Ok(m),
