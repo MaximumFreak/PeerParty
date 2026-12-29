@@ -21,10 +21,13 @@ fn release_swapchain_images_impl(
     info: *const VkReleaseSwapchainImagesInfoEXT,
     slot: DispatchFn,
 ) -> i32 {
-    if info.is_null() {
+    if info.is_null()
+        || !info.is_aligned()
+        || !crate::sys::win::readable(info as usize, size_of::<VkReleaseSwapchainImagesInfoEXT>())
+    {
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    // SAFETY: Caller checked `info` is non-null; Vulkan guarantees a valid struct pointer.
+    // SAFETY: Caller checked `info` is non-null, aligned, and verified readable.
     let rel = unsafe { *info };
     const MAX_RELEASE_SWAPCHAIN_IMAGES: usize = 256;
     if rel.swapchain != 0 {
@@ -34,6 +37,8 @@ fn release_swapchain_images_impl(
                 return VK_ERROR_INITIALIZATION_FAILED;
             };
             if count > MAX_RELEASE_SWAPCHAIN_IMAGES
+                || rel.p_image_indices.is_null()
+                || !rel.p_image_indices.is_aligned()
                 || !crate::sys::win::readable(rel.p_image_indices as usize, byte_len)
             {
                 return VK_ERROR_INITIALIZATION_FAILED;
@@ -178,15 +183,24 @@ crate::sys::ffi::ffi_fn! {
         counter: *mut u64,
     ) -> i32 {
         if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
-            if !props.is_null() {
-                // SAFETY: Caller checked `props` is non-null.
+            if !props.is_null()
+                && props.is_aligned()
+                && crate::sys::win::writable(
+                    props as usize,
+                    size_of::<VkSwapchainTimingPropertiesEXT>(),
+                )
+            {
+                // SAFETY: `props` is non-null, aligned, and verified writable.
                 unsafe {
                     (*props).refresh_duration = 0;
                     (*props).refresh_interval = 0;
                 }
             }
-            if !counter.is_null() {
-                // SAFETY: Caller checked `counter` is non-null.
+            if !counter.is_null()
+                && counter.is_aligned()
+                && crate::sys::win::writable(counter as usize, size_of::<u64>())
+            {
+                // SAFETY: `counter` is non-null, aligned, and verified writable.
                 unsafe { *counter = 1 };
             }
             return VK_SUCCESS;
@@ -210,12 +224,21 @@ crate::sys::ffi::ffi_fn! {
         counter: *mut u64,
     ) -> i32 {
         if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
-            if !props.is_null() {
-                // SAFETY: Caller checked `props` is non-null.
+            if !props.is_null()
+                && props.is_aligned()
+                && crate::sys::win::writable(
+                    props as usize,
+                    size_of::<VkSwapchainTimeDomainPropertiesEXT>(),
+                )
+            {
+                // SAFETY: `props` is non-null, aligned, and verified writable.
                 unsafe { (*props).time_domain_count = 0 };
             }
-            if !counter.is_null() {
-                // SAFETY: Caller checked `counter` is non-null.
+            if !counter.is_null()
+                && counter.is_aligned()
+                && crate::sys::win::writable(counter as usize, size_of::<u64>())
+            {
+                // SAFETY: `counter` is non-null, aligned, and verified writable.
                 unsafe { *counter = 1 };
             }
             return VK_SUCCESS;
@@ -476,8 +499,11 @@ crate::sys::ffi::ffi_fn! {
         info: *mut VkLatencySleepInfoNV,
     ) -> i32 {
         if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
-            if !info.is_null() {
-                // SAFETY: Caller checked `info` is non-null.
+            if !info.is_null()
+                && info.is_aligned()
+                && crate::sys::win::readable(info as usize, size_of::<VkLatencySleepInfoNV>())
+            {
+                // SAFETY: `info` is non-null, aligned, and verified readable.
                 let sleep_info = unsafe { *info };
                 if sleep_info.signal_semaphore != 0 {
                     let signal_fn = std::panic::catch_unwind(|| {
@@ -522,8 +548,11 @@ crate::sys::ffi::ffi_fn! {
         info: *mut VkGetLatencyMarkerInfoNV,
     ) {
         if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
-            if !info.is_null() {
-                // SAFETY: Caller checked `info` is non-null.
+            if !info.is_null()
+                && info.is_aligned()
+                && crate::sys::win::writable(info as usize, size_of::<VkGetLatencyMarkerInfoNV>())
+            {
+                // SAFETY: `info` is non-null, aligned, and verified writable.
                 unsafe { (*info).timing_count = 0 };
             }
             return;
