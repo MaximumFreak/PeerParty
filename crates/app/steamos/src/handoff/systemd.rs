@@ -60,18 +60,22 @@ pub fn autostart_desktop_content(exe: &Path) -> String {
 }
 
 /// Formats `exe --resume-handoff` for a systemd `ExecStart=` directive (`%` escaped as `%%`,
-/// quoted when the path contains whitespace or special characters).
+/// `$` escaped as `$$`, quoted when the path contains whitespace or special characters).
 pub fn systemd_exec_start(exe: &Path) -> String {
     let raw = exe.to_string_lossy();
     let escaped_pct = raw.replace('%', "%%");
     let needs_quote = escaped_pct.is_empty()
         || escaped_pct
             .chars()
-            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | ';'));
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | ';' | '$'));
     let exec_bin = if needs_quote {
         let mut out = String::with_capacity(escaped_pct.len() + 2);
         out.push('"');
         for c in escaped_pct.chars() {
+            if c == '$' {
+                out.push_str("$$");
+                continue;
+            }
             if matches!(c, '"' | '\\') {
                 out.push('\\');
             }

@@ -541,5 +541,32 @@ Output: 2 DP-1
     ));
 }
 
+#[test]
+fn systemd_exec_start_escapes_dollar_signs() {
+    assert_eq!(
+        systemd_exec_start(Path::new("/home/deck/$FOO/peerparty.AppImage")),
+        "\"/home/deck/$$FOO/peerparty.AppImage\" --resume-handoff"
+    );
+    assert_eq!(
+        systemd_exec_start(Path::new("/home/deck/${BAR}/peerparty")),
+        "\"/home/deck/$${BAR}/peerparty\" --resume-handoff"
+    );
+}
+
+#[test]
+fn kscreen_ignores_non_finite_refresh_rates() {
+    let targets = vec![ConnectorTarget {
+        name: "DP-1".into(),
+        width: 3840,
+        height: 2160,
+    }];
+    let sample_inf = "\
+Output: 1 DP-1
+    enabled
+    Modes:  1:3840x2160@inf*!  2:1920x1080@60
+";
+    assert!(select_preferred_60hz_modes(sample_inf, &targets).is_empty());
+}
+
 #[path = "tests_display.rs"]
 mod display;

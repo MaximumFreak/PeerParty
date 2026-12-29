@@ -159,7 +159,7 @@ pub fn select_preferred_60hz_modes(
             else {
                 continue;
             };
-            if w > 0 && h > 0 && hz > 0.0 {
+            if w > 0 && h > 0 && hz.is_finite() && hz > 0.0 {
                 mode_entries.push((id.to_string(), spec.to_string(), w, h, hz, is_cur, is_pref));
             }
         }
