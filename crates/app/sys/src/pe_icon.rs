@@ -142,17 +142,32 @@ fn read_exact_at<R: Read + Seek>(
     Some(buf)
 }
 
+fn read_array_at<const N: usize, R: Read + Seek>(
+    r: &mut R,
+    file_len: u64,
+    off: u64,
+) -> Option<[u8; N]> {
+    let end = off.checked_add(N as u64)?;
+    if end > file_len {
+        return None;
+    }
+    r.seek(SeekFrom::Start(off)).ok()?;
+    let mut buf = [0u8; N];
+    r.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
 /// Reads the PE header, resource directory RVA, and section table.
 fn parse_pe_resource_table<R: Read + Seek>(
     r: &mut R,
     file_len: u64,
 ) -> Option<(u32, Vec<Section>)> {
-    let dos = read_exact_at(r, file_len, 0, 64)?;
+    let dos = read_array_at::<64, _>(r, file_len, 0)?;
     if &dos[0..2] != b"MZ" {
         return None;
     }
     let pe_off = u64::from(u32_le(&dos, 0x3c)?);
-    let coff = read_exact_at(r, file_len, pe_off, 24)?;
+    let coff = read_array_at::<24, _>(r, file_len, pe_off)?;
     if &coff[0..4] != b"PE\0\0" {
         return None;
     }
@@ -227,6 +242,19 @@ fn read_rva_bytes<R: Read + Seek>(
     read_exact_at(r, file_len, off, want)
 }
 
+fn read_rva_array<const N: usize, R: Read + Seek>(
+    r: &mut R,
+    file_len: u64,
+    sections: &[Section],
+    rva: u32,
+) -> Option<[u8; N]> {
+    let (off, avail) = rva_to_offset(sections, rva)?;
+    if N > avail {
+        return None;
+    }
+    read_array_at::<N, _>(r, file_len, off)
+}
+
 /// Reads an `IMAGE_RESOURCE_DIRECTORY` at `rsrc_rva + dir_rel` and returns its
 /// `(NameOrId, OffsetToData)` entries.
 fn read_dir_entries<R: Read + Seek>(
@@ -237,7 +265,7 @@ fn read_dir_entries<R: Read + Seek>(
     dir_rel: u32,
 ) -> Option<Vec<(u32, u32)>> {
     let dir_rva = rsrc_rva.checked_add(dir_rel)?;
-    let hdr = read_rva_bytes(r, file_len, sections, dir_rva, 16, 16)?;
+    let hdr = read_rva_array::<16, _>(r, file_len, sections, dir_rva)?;
     let named = usize::from(u16_le(&hdr, 12)?);
     let ids = usize::from(u16_le(&hdr, 14)?);
     let total = named.checked_add(ids)?.min(MAX_DIR_ENTRIES);
@@ -294,14 +322,7 @@ fn first_leaf_data<R: Read + Seek>(
     } else {
         level2_off
     };
-    let raw = read_rva_bytes(
-        r,
-        file_len,
-        sections,
-        rsrc_rva.checked_add(data_rel)?,
-        16,
-        16,
-    )?;
+    let raw = read_rva_array::<16, _>(r, file_len, sections, rsrc_rva.checked_add(data_rel)?)?;
     Some(DataEntry {
         rva: u32_le(&raw, 0)?,
         size: u32_le(&raw, 4)?,

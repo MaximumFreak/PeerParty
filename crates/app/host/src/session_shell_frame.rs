@@ -235,28 +235,38 @@ fn build_studio_players(
                 } else if p.is_auto() {
                     "Auto".into()
                 } else {
-                    let mut parts = Vec::new();
+                    let mut summary = String::new();
+                    let push_part = |dst: &mut String, part: &str| {
+                        if !dst.is_empty() {
+                            dst.push_str(" + ");
+                        }
+                        dst.push_str(part);
+                    };
                     if matches!(p.keyboard, KbmDeviceBinding::Pinned(_)) {
-                        parts.push("KB".into());
+                        push_part(&mut summary, "KB");
                     }
                     if matches!(p.mouse, KbmDeviceBinding::Pinned(_)) {
-                        parts.push("Mouse".into());
+                        push_part(&mut summary, "Mouse");
                     }
-                    if parts.is_empty()
+                    if summary.is_empty()
                         && p.keyboard == KbmDeviceBinding::Shared
                         && p.mouse == KbmDeviceBinding::Shared
                         && p.pads.is_empty()
                     {
-                        parts.push("KB/M".into());
+                        summary.push_str("KB/M");
                     }
                     if !p.pads.is_empty() {
-                        parts.push(if p.pads.len() == 1 {
-                            "1 Pad".into()
+                        if p.pads.len() == 1 {
+                            push_part(&mut summary, "1 Pad");
                         } else {
-                            format!("{} Pads", p.pads.len())
-                        });
+                            if !summary.is_empty() {
+                                summary.push_str(" + ");
+                            }
+                            use std::fmt::Write as _;
+                            let _ = write!(&mut summary, "{} Pads", p.pads.len());
+                        }
                     }
-                    parts.join(" + ")
+                    summary
                 }
             });
             match instances.get(i) {
@@ -719,16 +729,15 @@ pub(super) fn frame_shell_inner(
         host.update_pointer(desktop::in_front(std::process::id()));
     }
     if mode == ShellPresentMode::WarmupOnly {
-        if use_gpu && let Some((_layer, mut delta)) = frame {
+        if use_gpu
+            && let Some((_layer, delta)) = frame
+            && let Some(c) = host.compositor.as_mut()
+        {
             host.shell.tex_cache.apply_delta(delta.clone());
-            if let Some(c) = host.compositor.as_mut() {
-                c.queue_overlay_delta(shell_mon, delta);
-                host.shell.last_gpu_mon = Some(shell_mon);
-                host.shell
-                    .set_monitor_overlay_owner(shell_mon, Some(OverlayOwner::Shell));
-            } else {
-                delta.clear();
-            }
+            c.queue_overlay_delta(shell_mon, delta);
+            host.shell.last_gpu_mon = Some(shell_mon);
+            host.shell
+                .set_monitor_overlay_owner(shell_mon, Some(OverlayOwner::Shell));
         }
         return;
     }
