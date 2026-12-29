@@ -212,13 +212,13 @@ impl Rest {
     }
 
     pub(super) fn saw(&mut self, v: f64) {
-        let b = &mut self.bins[Self::bin(v)];
-        if *b == u16::MAX {
+        let idx = Self::bin(v);
+        if self.bins[idx] == u16::MAX {
             for x in &mut self.bins {
                 *x /= 2;
             }
         }
-        self.bins[Self::bin(v)] += 1;
+        self.bins[idx] += 1;
     }
 
     pub(super) fn rest(&self) -> Option<f64> {

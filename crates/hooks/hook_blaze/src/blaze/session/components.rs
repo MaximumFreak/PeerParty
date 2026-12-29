@@ -78,9 +78,6 @@ pub(super) fn handle_util(
     fields: &[(TdfTag, TdfValue)],
     server_ip: Ipv4Addr,
 ) -> (FireFrame, Vec<FireFrame>) {
-    let (_, uid, _) = local_identity();
-    let ip_str = server_ip.to_string();
-    let qos_port = i64::from(qos::udp_port_or_default());
     let mut w = TdfWriter::new();
 
     match req.command {
@@ -94,12 +91,16 @@ pub(super) fn handle_util(
             w.field("SMAP", &TdfValue::string_map(&BTreeMap::new()));
         }
         CMD_UTIL_GET_TELEMETRY_SERVER => {
+            let ip_str = server_ip.to_string();
             write_telemetry_fields(&mut w, &ip_str);
         }
         CMD_UTIL_GET_TICKER_SERVER => {
+            let ip_str = server_ip.to_string();
             write_ticker_fields(&mut w, &ip_str);
         }
         CMD_UTIL_PRE_AUTH => {
+            let ip_str = server_ip.to_string();
+            let qos_port = i64::from(qos::udp_port_or_default());
             w.string("ASRC", "300294");
             w.field(
                 "CIDS",
@@ -128,10 +129,7 @@ pub(super) fn handle_util(
             w.string("PILD", "");
             w.string("PLAT", "pc");
             let qos_server = TdfValue::Group(vec![
-                (
-                    TdfTag::from_str_lossy("PSA"),
-                    TdfValue::String(ip_str.clone()),
-                ),
+                (TdfTag::from_str_lossy("PSA"), TdfValue::String(ip_str)),
                 (TdfTag::from_str_lossy("PSP"), TdfValue::VarInt(qos_port)),
                 (
                     TdfTag::from_str_lossy("SNA"),
@@ -156,6 +154,8 @@ pub(super) fn handle_util(
             w.string("SVER", "Blaze 15.1.1.1.0 (PeerParty)");
         }
         CMD_UTIL_POST_AUTH => {
+            let (_, uid, _) = local_identity();
+            let ip_str = server_ip.to_string();
             let tele = vec![
                 (
                     TdfTag::from_str_lossy("ADRS"),

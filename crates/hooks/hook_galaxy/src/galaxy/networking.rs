@@ -79,15 +79,17 @@ pub(super) fn hold_packet(
     let mut held: usize = packets.values().map(VecDeque::len).sum();
     let mut dropped = 0;
     while held + 1 > P2P_HELD_PACKETS || *bytes + len > P2P_HELD_BYTES {
-        let from_channel = if packets.get(&channel).is_some_and(|q| !q.is_empty()) {
-            Some(channel)
+        let popped = if let Some(q) = packets.get_mut(&channel)
+            && !q.is_empty()
+        {
+            q.pop_front()
         } else {
-            packets.iter().find(|(_, q)| !q.is_empty()).map(|(c, _)| *c)
+            packets
+                .values_mut()
+                .find(|q| !q.is_empty())
+                .and_then(VecDeque::pop_front)
         };
-        let Some((_, old)) = from_channel
-            .and_then(|c| packets.get_mut(&c))
-            .and_then(VecDeque::pop_front)
-        else {
+        let Some((_, old)) = popped else {
             break;
         };
         *bytes -= old.len();
@@ -131,6 +133,15 @@ vmethod! {
         crate::log_throttled!(4, |n| log!("galaxy SendP2PPacket n={n} to {id} {size} bytes ch={channel} -> {r:?}"));
         !matches!(r, peerparty_core::SendResult::Dropped | peerparty_core::SendResult::NoChannel)
     }
+}
+
+pub(super) fn front_len(channel: u8) -> Option<usize> {
+    take_packets();
+    let st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+    st.packets
+        .get(&channel)?
+        .front()
+        .map(|(_, data)| data.len())
 }
 
 pub(super) fn front(channel: u8, take: bool) -> Option<(u64, Vec<u8>)> {
@@ -187,10 +198,10 @@ vmethod! {
 vmethod! {
     fn p2p_available(_this: usize, size: *mut u32, channel: u8) -> bool {
         ours();
-        let Some((_, data)) = front(channel, false) else { return false };
+        let Some(len) = front_len(channel) else { return false };
         if !size.is_null() {
             // SAFETY: caller provides a writable `u32` out-pointer when non-null.
-            unsafe { *size = data.len() as u32 };
+            unsafe { *size = len as u32 };
         }
         true
     }
