@@ -28,9 +28,10 @@ pub fn outline(rect: Rect, r: f32, per: usize, side: [usize; 2]) -> Vec<Pos2> {
         c + vec2(a.cos(), a.sin()) * r
     };
     let mut out = Vec::with_capacity(4 * (per + 1) + 2 * (side[0] + side[1]));
+    let mut prev_corner = corners[3];
     for (i, &(center, start)) in corners.iter().enumerate() {
         // The straight edge leading into this corner (from the previous corner's end).
-        let (prev_center, prev_start) = corners[(i + 3) % 4];
+        let (prev_center, prev_start) = prev_corner;
         let prev = arc_pt(prev_center, prev_start, per);
         let first = arc_pt(center, start, 0);
         let n = if i % 2 == 0 { side[0] } else { side[1] };
@@ -40,6 +41,7 @@ pub fn outline(rect: Rect, r: f32, per: usize, side: [usize; 2]) -> Vec<Pos2> {
         for idx in 0..=per {
             out.push(arc_pt(center, start, idx));
         }
+        prev_corner = (center, start);
     }
     out
 }
