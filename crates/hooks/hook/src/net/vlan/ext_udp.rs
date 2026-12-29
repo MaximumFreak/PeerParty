@@ -96,13 +96,41 @@ fn is_transient_recv_err(kind: std::io::ErrorKind) -> bool {
     )
 }
 
+fn live_ext_udp(map: &traced::Mutex<HashMap<usize, Arc<ExtUdp>>>, s: usize) -> Option<Arc<ExtUdp>> {
+    let mut map = crate::sys::lock(map);
+    if let Some(e) = map.get(&s) {
+        if !e.dead.load(Ordering::Acquire) {
+            return Some(e.clone());
+        }
+        map.remove(&s);
+    }
+    None
+}
+
+fn remove_if_same_ext_udp(
+    map: &traced::Mutex<HashMap<usize, Arc<ExtUdp>>>,
+    s: usize,
+    dead: &Arc<AtomicBool>,
+) -> bool {
+    let mut map = crate::sys::lock(map);
+    if map
+        .get(&s)
+        .is_some_and(|entry| Arc::ptr_eq(&entry.dead, dead))
+    {
+        map.remove(&s);
+        true
+    } else {
+        false
+    }
+}
+
 pub(super) fn get_or_create_ext_udp(
     s: usize,
     slot: u32,
     target: SocketAddrV4,
 ) -> Option<Arc<ExtUdp>> {
-    if let Some(e) = crate::sys::lock(&RUNTIME.ext_udp).get(&s) {
-        return Some(e.clone());
+    if let Some(e) = live_ext_udp(&RUNTIME.ext_udp, s) {
+        return Some(e);
     }
     let _bypass = BypassGuard::enter();
     let sock = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) {
@@ -173,6 +201,8 @@ pub(super) fn get_or_create_ext_udp(
                     Ok(_) => continue,
                     Err(e) if is_transient_recv_err(e.kind()) => continue,
                     Err(e) => {
+                        dead.store(true, Ordering::Release);
+                        remove_if_same_ext_udp(&RUNTIME.ext_udp, s, &dead);
                         crate::log_throttled!(4, |n| {
                             log!(
                                 "vlan: external UDP reader on slot {slot} exiting after fatal recv error: {e} (n={n})"
@@ -198,7 +228,9 @@ pub(super) fn get_or_create_ext_udp(
     }
     let existing = {
         let mut map = crate::sys::lock(&RUNTIME.ext_udp);
-        if let Some(prev) = map.get(&s) {
+        if let Some(prev) = map.get(&s)
+            && !prev.dead.load(Ordering::Acquire)
+        {
             Some(prev.clone())
         } else {
             map.insert(s, ext.clone());
@@ -221,8 +253,29 @@ pub(super) fn get_or_create_ext_udp(
 
 #[cfg(test)]
 mod tests {
-    use super::is_transient_recv_err;
+    use super::{ExtUdp, is_transient_recv_err, live_ext_udp, remove_if_same_ext_udp, traced};
+    use std::collections::HashMap;
     use std::io::ErrorKind;
+    use std::net::{Ipv4Addr, UdpSocket};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn make_ext_udp(slot: u32) -> Arc<ExtUdp> {
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback udp socket");
+        Arc::new(ExtUdp {
+            slot,
+            sock,
+            dead: Arc::new(AtomicBool::new(false)),
+            aliases: Arc::new(traced::Mutex::new(
+                "vlan.ext_udp.test.aliases",
+                HashMap::new(),
+            )),
+            by_local: Arc::new(traced::Mutex::new(
+                "vlan.ext_udp.test.by_local",
+                HashMap::new(),
+            )),
+        })
+    }
 
     #[test]
     fn transient_vs_fatal_recv_errors_are_classified() {
@@ -242,5 +295,50 @@ mod tests {
         ] {
             assert!(!is_transient_recv_err(kind), "{kind:?} should be fatal");
         }
+    }
+
+    #[test]
+    fn live_ext_udp_returns_live_and_evicts_dead_companion() {
+        let map = traced::Mutex::new("vlan.ext_udp.test.map", HashMap::new());
+        let sock_key = 42;
+        let first = make_ext_udp(1);
+        crate::sys::lock(&map).insert(sock_key, first.clone());
+
+        let got = live_ext_udp(&map, sock_key);
+        assert!(
+            got.as_ref()
+                .is_some_and(|e| Arc::ptr_eq(&e.dead, &first.dead))
+        );
+
+        first.dead.store(true, Ordering::Release);
+        assert!(live_ext_udp(&map, sock_key).is_none());
+        assert!(crate::sys::lock(&map).get(&sock_key).is_none());
+
+        let replacement = make_ext_udp(1);
+        crate::sys::lock(&map).insert(sock_key, replacement.clone());
+        let got = live_ext_udp(&map, sock_key);
+        assert!(
+            got.as_ref()
+                .is_some_and(|e| Arc::ptr_eq(&e.dead, &replacement.dead))
+        );
+    }
+
+    #[test]
+    fn remove_if_same_ext_udp_respects_entry_identity() {
+        let map = traced::Mutex::new("vlan.ext_udp.test.map", HashMap::new());
+        let sock_key = 99;
+        let first = make_ext_udp(2);
+        let replacement = make_ext_udp(2);
+        crate::sys::lock(&map).insert(sock_key, replacement.clone());
+
+        assert!(!remove_if_same_ext_udp(&map, sock_key, &first.dead));
+        assert!(
+            crate::sys::lock(&map)
+                .get(&sock_key)
+                .is_some_and(|e| Arc::ptr_eq(&e.dead, &replacement.dead))
+        );
+
+        assert!(remove_if_same_ext_udp(&map, sock_key, &replacement.dead));
+        assert!(crate::sys::lock(&map).get(&sock_key).is_none());
     }
 }
