@@ -225,6 +225,9 @@ pub struct SocialState {
     pub lobbies: HashMap<u64, SocialLobbyData>,
     pub lan_to_social_lobby: HashMap<String, u64>,
     pub pending_lobby_searches: HashMap<u64, PendingLobbyOp>,
+    /// Unmatched `Event::SearchDone` payloads retained briefly to close the TOCTOU window
+    /// between `lan.search` and registering `pending_lobby_searches` in free-threaded mode.
+    pub early_search_results: HashMap<u64, Vec<Lobby>>,
     pub pending_lobby_joins: HashMap<String, Vec<PendingLobbyOp>>,
     pub pending_lobby_joins_order: VecDeque<String>,
     pub messages: VecDeque<MessageData>,
@@ -283,12 +286,14 @@ pub(crate) struct SocialStateOrder {
     pub(crate) lobbies: VecDeque<u64>,
     pub(crate) lan_to_social_lobby: VecDeque<String>,
     pub(crate) pending_lobby_searches: VecDeque<u64>,
+    pub(crate) early_search_results: VecDeque<u64>,
     pub(crate) calls: VecDeque<u64>,
 }
 
 pub(crate) const MAX_SOCIAL_IDS: usize = 512;
 pub(crate) const MAX_SOCIAL_LOBBIES: usize = 256;
 pub(crate) const MAX_SOCIAL_PENDING_SEARCHES: usize = 64;
+pub(crate) const MAX_SOCIAL_EARLY_SEARCH_RESULTS: usize = 64;
 pub(crate) const MAX_SOCIAL_CALLS: usize = 128;
 
 impl SocialState {
@@ -306,6 +311,7 @@ impl SocialState {
             lobbies: HashMap::new(),
             lan_to_social_lobby: HashMap::new(),
             pending_lobby_searches: HashMap::new(),
+            early_search_results: HashMap::new(),
             pending_lobby_joins: HashMap::new(),
             pending_lobby_joins_order: VecDeque::new(),
             messages: VecDeque::new(),
@@ -424,6 +430,25 @@ impl SocialState {
             MAX_SOCIAL_PENDING_SEARCHES,
             false,
         );
+    }
+
+    pub(crate) fn insert_early_search_result(&mut self, search_id: u64, results: Vec<Lobby>) {
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.early_search_results,
+            &mut self.order.early_search_results,
+            search_id,
+            results,
+            MAX_SOCIAL_EARLY_SEARCH_RESULTS,
+            false,
+        );
+    }
+
+    pub(crate) fn take_early_search_result(&mut self, search_id: u64) -> Option<Vec<Lobby>> {
+        let results = self.early_search_results.remove(&search_id)?;
+        self.order
+            .early_search_results
+            .retain(|&id| id != search_id);
+        Some(results)
     }
 
     pub(crate) fn insert_call(&mut self, channel_id: u64, call: Arc<Mutex<CallInner>>) {

@@ -45,16 +45,21 @@ pub(super) fn create_or_join_lobby_impl(
         let mut q = peerparty_core::Query::new(NS);
         q.max_results = 64;
         let search_id = lan_ref.search(q);
-        lock_social(&state, "discord.social.lobby").insert_pending_search(
-            search_id,
-            PendingLobbyOp {
-                secret: secret_str,
-                lobby_id: lid,
-                lobby_metadata,
-                member_metadata,
-                callback: boxed,
-            },
-        );
+        let op = PendingLobbyOp {
+            secret: secret_str,
+            lobby_id: lid,
+            lobby_metadata,
+            member_metadata,
+            callback: boxed,
+        };
+        let mut early_evicted_lan = Vec::new();
+        {
+            let mut st = lock_social(&state, "discord.social.lobby");
+            register_pending_search(&mut st, search_id, op, &mut early_evicted_lan);
+        }
+        for evicted_id in early_evicted_lan {
+            let _ = lan_ref.leave(&evicted_id);
+        }
         return;
     }
     let mut st = lock_social(&state, "discord.social.lobby");

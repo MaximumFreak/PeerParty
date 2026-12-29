@@ -246,6 +246,104 @@ ffi_fn! {
     }
 }
 
+struct LobbyUpdateUndo {
+    /// `(previous, written)` for `r#type`, present only if modified by the transaction.
+    lobby_type: Option<(i32, i32)>,
+    /// `(previous, written)` for `capacity`, present only if modified by the transaction.
+    capacity: Option<(u32, u32)>,
+    /// `(previous, written)` for `locked`, present only if modified by the transaction.
+    locked: Option<(bool, bool)>,
+    /// `(previous, written)` for `owner_id`, present only if modified by the transaction.
+    owner_id: Option<(DiscordUserId, DiscordUserId)>,
+    /// `key -> (previous, written)` for metadata keys modified by the transaction.
+    metadata: BTreeMap<String, (Option<String>, Option<String>)>,
+}
+
+fn apply_lobby_update(local: &mut LocalLobby, txn: LobbyTransactionObj) -> LobbyUpdateUndo {
+    let lobby_type = txn.lobby_type.map(|t| {
+        let prev = local.r#type;
+        local.r#type = t;
+        (prev, t)
+    });
+    let capacity = txn.capacity.map(|raw| {
+        let prev = local.capacity;
+        let next = raw.max(1);
+        local.capacity = next;
+        (prev, next)
+    });
+    let locked = txn.locked.map(|lk| {
+        let prev = local.locked;
+        local.locked = lk;
+        (prev, lk)
+    });
+    let owner_id = txn.owner_id.map(|uid| {
+        let prev = local.owner_id;
+        local.owner_id = uid;
+        (prev, uid)
+    });
+    let mut metadata: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+    for op in txn.meta_ops {
+        match op {
+            MetaOp::Set(k, v) => {
+                let entry = metadata
+                    .entry(k.clone())
+                    .or_insert_with(|| (local.metadata.get(&k).cloned(), None));
+                entry.1 = Some(v.clone());
+                local.metadata.insert(k, v);
+            }
+            MetaOp::Delete(k) => {
+                let entry = metadata
+                    .entry(k.clone())
+                    .or_insert_with(|| (local.metadata.get(&k).cloned(), None));
+                entry.1 = None;
+                local.metadata.remove(&k);
+            }
+        }
+    }
+    LobbyUpdateUndo {
+        lobby_type,
+        capacity,
+        locked,
+        owner_id,
+        metadata,
+    }
+}
+
+fn rollback_lobby_update(local: &mut LocalLobby, undo: LobbyUpdateUndo) {
+    if let Some((prev, written)) = undo.lobby_type
+        && local.r#type == written
+    {
+        local.r#type = prev;
+    }
+    if let Some((prev, written)) = undo.capacity
+        && local.capacity == written
+    {
+        local.capacity = prev;
+    }
+    if let Some((prev, written)) = undo.locked
+        && local.locked == written
+    {
+        local.locked = prev;
+    }
+    if let Some((prev, written)) = undo.owner_id
+        && local.owner_id == written
+    {
+        local.owner_id = prev;
+    }
+    for (k, (prev, written)) in undo.metadata {
+        if local.metadata.get(&k) == written.as_ref() {
+            match prev {
+                Some(v) => {
+                    local.metadata.insert(k, v);
+                }
+                None => {
+                    local.metadata.remove(&k);
+                }
+            }
+        }
+    }
+}
+
 ffi_fn! {
     unsafe extern "C" fn lobby_update(
         mgr: *mut IDiscordLobbyManager,
@@ -273,32 +371,8 @@ ffi_fn! {
         let res = if let Some(local) = st.lobbies.get_mut(&lobby_id) {
             let prev_type = local.r#type;
             let prev_capacity = local.capacity;
-            let prev_locked = local.locked;
-            let prev_owner = local.owner_id;
-            let prev_metadata = local.metadata.clone();
             let prev_attrs = local.build_lan_attrs();
-            if let Some(t) = txn.lobby_type {
-                local.r#type = t;
-            }
-            if let Some(c) = txn.capacity {
-                local.capacity = c.max(1);
-            }
-            if let Some(lk) = txn.locked {
-                local.locked = lk;
-            }
-            if let Some(uid) = txn.owner_id {
-                local.owner_id = uid;
-            }
-            for op in txn.meta_ops {
-                match op {
-                    MetaOp::Set(k, v) => {
-                        local.metadata.insert(k, v);
-                    }
-                    MetaOp::Delete(k) => {
-                        local.metadata.remove(&k);
-                    }
-                }
-            }
+            let undo = apply_lobby_update(local, *txn);
             let lan_id = local.lan_id.clone();
             let capacity = local.capacity;
             let lobby_type = local.r#type;
@@ -318,11 +392,7 @@ ffi_fn! {
                         log!("discord: lobby_update lan.update failed for {lan_id}: {e:?}");
                         let mut st = lock_sdk(&core.state, "discord.lobby");
                         if let Some(local) = st.lobbies.get_mut(&lobby_id) {
-                            local.r#type = prev_type;
-                            local.capacity = prev_capacity;
-                            local.locked = prev_locked;
-                            local.owner_id = prev_owner;
-                            local.metadata = prev_metadata;
+                            rollback_lobby_update(local, undo);
                         }
                         st.push_cb(move || {
                             invoke_result(callback, data, DISCORD_RESULT_INTERNAL_ERROR);
@@ -352,11 +422,7 @@ ffi_fn! {
                     }
                     let mut st = lock_sdk(&core.state, "discord.lobby");
                     if let Some(local) = st.lobbies.get_mut(&lobby_id) {
-                        local.r#type = prev_type;
-                        local.capacity = prev_capacity;
-                        local.locked = prev_locked;
-                        local.owner_id = prev_owner;
-                        local.metadata = prev_metadata;
+                        rollback_lobby_update(local, undo);
                     }
                     st.push_cb(move || {
                         invoke_result(callback, data, DISCORD_RESULT_INTERNAL_ERROR);
@@ -734,5 +800,112 @@ ffi_fn! {
         // SAFETY: Non-null `count` is the out-parameter provided by the caller.
         unsafe { *count = local.members.len() as i32 };
         DISCORD_RESULT_OK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discord::abi::DISCORD_LOBBY_TYPE_PRIVATE;
+    use std::collections::HashMap;
+
+    fn sample_lobby() -> LocalLobby {
+        let mut metadata = BTreeMap::new();
+        metadata.insert("mode".into(), "coop".into());
+        metadata.insert("map".into(), "forest".into());
+        metadata.insert("region".into(), "eu".into());
+        LocalLobby {
+            id: 7,
+            lan_id: "7".into(),
+            r#type: DISCORD_LOBBY_TYPE_PUBLIC,
+            owner_id: 100,
+            secret: "sec".into(),
+            capacity: 4,
+            locked: false,
+            metadata,
+            members: vec![100],
+            member_names: HashMap::new(),
+            member_metadata: HashMap::new(),
+            connected: true,
+        }
+    }
+
+    #[test]
+    fn rollback_lobby_update_preserves_concurrent_field_and_key_mutations() {
+        let mut lobby = sample_lobby();
+        let txn = LobbyTransactionObj {
+            vtable: lobby_txn_vtable(),
+            lobby_type: Some(DISCORD_LOBBY_TYPE_PRIVATE),
+            owner_id: None,
+            capacity: Some(8),
+            locked: Some(true),
+            meta_ops: vec![
+                MetaOp::Set("mode".into(), "versus".into()),
+                MetaOp::Set("difficulty".into(), "hard".into()),
+                MetaOp::Delete("region".into()),
+            ],
+        };
+
+        let undo = apply_lobby_update(&mut lobby, txn);
+
+        // Concurrent edits while core.state is unlocked:
+        // - `owner_id` was untouched by txn -> must stay 200.
+        lobby.owner_id = 200;
+        // - `capacity` was modified by txn (4 -> 8), then concurrently updated to 12 -> must stay 12.
+        lobby.capacity = 12;
+        // - `map` metadata key was untouched by txn -> must stay "desert".
+        lobby.metadata.insert("map".into(), "desert".into());
+        // - `mode` was modified by txn ("coop" -> "versus"), then concurrently set to "ranked" -> must stay "ranked".
+        lobby.metadata.insert("mode".into(), "ranked".into());
+        // - `region` was deleted by txn, then concurrently re-added as "us" -> must stay "us".
+        lobby.metadata.insert("region".into(), "us".into());
+        // - `extra` was added concurrently -> must stay "keep".
+        lobby.metadata.insert("extra".into(), "keep".into());
+
+        rollback_lobby_update(&mut lobby, undo);
+
+        // Still-matching txn writes roll back.
+        assert_eq!(lobby.r#type, DISCORD_LOBBY_TYPE_PUBLIC);
+        assert!(!lobby.locked);
+        assert!(!lobby.metadata.contains_key("difficulty"));
+
+        // Concurrent mutations are preserved.
+        assert_eq!(lobby.owner_id, 200);
+        assert_eq!(lobby.capacity, 12);
+        assert_eq!(
+            lobby.metadata.get("map").map(String::as_str),
+            Some("desert")
+        );
+        assert_eq!(
+            lobby.metadata.get("mode").map(String::as_str),
+            Some("ranked")
+        );
+        assert_eq!(lobby.metadata.get("region").map(String::as_str), Some("us"));
+        assert_eq!(
+            lobby.metadata.get("extra").map(String::as_str),
+            Some("keep")
+        );
+    }
+
+    #[test]
+    fn rollback_lobby_update_restores_key_set_then_deleted_in_same_txn() {
+        let mut lobby = sample_lobby();
+        let txn = LobbyTransactionObj {
+            vtable: lobby_txn_vtable(),
+            lobby_type: None,
+            owner_id: None,
+            capacity: None,
+            locked: None,
+            meta_ops: vec![
+                MetaOp::Set("mode".into(), "tmp".into()),
+                MetaOp::Delete("mode".into()),
+            ],
+        };
+
+        let undo = apply_lobby_update(&mut lobby, txn);
+        assert!(!lobby.metadata.contains_key("mode"));
+
+        rollback_lobby_update(&mut lobby, undo);
+        assert_eq!(lobby.metadata.get("mode").map(String::as_str), Some("coop"));
     }
 }
