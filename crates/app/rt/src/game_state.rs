@@ -401,12 +401,11 @@ impl GameState {
                 .unwrap_or_default()
                 .to_string()
         };
-        let arr = |v: &Value, k: &str| {
+        fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
             v.get(k)
                 .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        };
+                .map_or(&[], Vec::as_slice)
+        }
         let internet_list = arr(v, "internet");
         GameState {
             // An older hook sends neither: on, and set up when it reports any.

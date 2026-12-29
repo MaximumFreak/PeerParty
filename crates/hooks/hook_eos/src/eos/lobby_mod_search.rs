@@ -269,12 +269,19 @@ eos_fn! {
         } else if a.key.eq_ignore_ascii_case("minslotsavailable") {
             Filter::MinSlots(as_int(&a.value))
         } else {
-            Filter::Attr { key: a.key.clone(), op, value: a.value.clone() }
+            Filter::Attr { key: a.key, op, value: a.value }
         };
         const MAX_SEARCH_FILTERS: usize = 64;
-        let key = a.key;
         super::super::lock_sdk(&H, "eos.lobby.h").search.with_mut(h, |s| {
-            s.query.filters.retain(|f| !filter_matches(f, &key, op));
+            {
+                let filter_key = match &filter {
+                    Filter::Bucket { .. } => "bucket",
+                    Filter::MinMembers(_) => "mincurrentmembers",
+                    Filter::MinSlots(_) => "minslotsavailable",
+                    Filter::Attr { key, .. } => key.as_str(),
+                };
+                s.query.filters.retain(|f| !filter_matches(f, filter_key, op));
+            }
             if s.query.filters.len() >= MAX_SEARCH_FILTERS {
                 return LIMIT_EXCEEDED;
             }
