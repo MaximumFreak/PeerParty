@@ -151,9 +151,9 @@ impl SharedSurface {
             pixels: None,
         };
         let mut ok = m.textures.len() == SLOTS;
-        for (i, h) in m.textures.iter().enumerate().take(SLOTS) {
+        for (slot, h) in s.textures.iter_mut().zip(m.textures.iter()) {
             match dup(*h) {
-                Some(d) => s.textures[i] = d,
+                Some(d) => *slot = d,
                 None => ok = false,
             }
         }

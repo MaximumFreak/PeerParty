@@ -181,7 +181,7 @@ pub fn probe_host_dmabuf_caps() -> Option<peerparty_vk_proto::dmabuf::DmabufHost
         let mut props = vec![[0u32; 6]; fc as usize];
         // SAFETY: `props` has length `fc` matching the queried queue family count.
         unsafe { families(p, &mut fc, props.as_mut_ptr()) };
-        (0..fc).any(|f| props[f as usize][0] & 1 != 0)
+        (0..fc).any(|f| props.get(f as usize).is_some_and(|prop| prop[0] & 1 != 0))
     })?;
 
     let probed = probe_dmabuf_device_exts(&vk, instance, phys);
@@ -224,7 +224,8 @@ impl Blitter {
                 // SAFETY: `props` has length `fc` matching the queried queue family count.
                 unsafe { families(p, &mut fc, props.as_mut_ptr()) };
                 let family = (0..fc).find(|&f| {
-                    props[f as usize][0] & 1 != 0 && can_present(vk, instance, p, f, surface)
+                    props.get(f as usize).is_some_and(|prop| prop[0] & 1 != 0)
+                        && can_present(vk, instance, p, f, surface)
                 })?;
                 let score = if let Some(gp) = get_props {
                     // `VkPhysicalDeviceProperties` is ~824 bytes; `deviceType` is a `u32` at offset 16.

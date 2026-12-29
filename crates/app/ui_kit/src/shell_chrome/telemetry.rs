@@ -144,11 +144,12 @@ pub fn sparkline(
     // Translucent area fill rendered as convex trapezoids per segment (zero concave artifacts).
     let fill_col = color.gamma_multiply(0.18);
     for w in pts.windows(2) {
+        let [p0, p1] = w else { continue };
         let quad = vec![
-            w[0],
-            w[1],
-            pos2(w[1].x, inner.bottom()),
-            pos2(w[0].x, inner.bottom()),
+            *p0,
+            *p1,
+            pos2(p1.x, inner.bottom()),
+            pos2(p0.x, inner.bottom()),
         ];
         p.add(egui::Shape::convex_polygon(quad, fill_col, Stroke::NONE));
     }
@@ -169,7 +170,7 @@ pub fn sparkline(
             n - 1 - ago
         })
     });
-    let inspect_pt = inspect_idx.map(|idx| pts[idx]);
+    let inspect_pt = inspect_idx.and_then(|idx| pts.get(idx).copied());
     let last_pt = pts.last().copied();
     p.add(egui::epaint::PathShape::line(pts, Stroke::new(1.6, color)));
 
@@ -195,7 +196,7 @@ pub fn sparkline(
     }
 
     if let (Some(idx), Some(pt)) = (inspect_idx, inspect_pt) {
-        let raw_fps = samples[idx];
+        let raw_fps = samples.get(idx).copied().unwrap_or(0.0);
         let fps = if raw_fps.is_finite() { raw_fps } else { 0.0 };
         let dot_col = dot_color_for(fps);
         paint_sparkline_tooltip(SparklineTooltip {

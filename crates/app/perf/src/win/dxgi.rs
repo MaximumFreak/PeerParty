@@ -86,9 +86,10 @@ pub(super) fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> 
                 .iter()
                 .position(|&c| c == 0)
                 .unwrap_or(desc.description.len());
-            let name = String::from_utf16_lossy(&desc.description[..end])
-                .trim()
-                .to_string();
+            let name =
+                String::from_utf16_lossy(desc.description.get(..end).unwrap_or(&desc.description))
+                    .trim()
+                    .to_string();
             let vram_mib = (desc.dedicated_video_memory / (1024 * 1024)) as u32;
             let cand = ((desc.luid_low, desc.luid_high), name, vram_mib);
             if should_replace_adapter(best.as_ref().map(|(b, sw)| (*sw, b.2)), is_sw, vram_mib) {

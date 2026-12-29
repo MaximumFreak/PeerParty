@@ -195,8 +195,9 @@ mod win {
         let mut class = [0u16; 64];
         // SAFETY: `class` provides a writable UTF-16 buffer of `class.len()` elements.
         let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
-        class_eq_ascii(&class[..n], b"ConsoleWindowClass")
-            || class_eq_ascii(&class[..n], b"CASCADIA_HOSTING_WINDOW_CLASS")
+        let name = class.get(..n).unwrap_or(&[]);
+        class_eq_ascii(name, b"ConsoleWindowClass")
+            || class_eq_ascii(name, b"CASCADIA_HOSTING_WINDOW_CLASS")
     }
 
     /// A standard dialog box (a message box, a game's start-up prompt): Windows' dialog
@@ -209,7 +210,8 @@ mod win {
         let mut class = [0u16; 16];
         // SAFETY: `class` provides a writable UTF-16 buffer of `class.len()` elements.
         let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
-        class_eq_ascii(&class[..n], b"#32770")
+        let name = class.get(..n).unwrap_or(&[]);
+        class_eq_ascii(name, b"#32770")
     }
 
     /// Collects visible top-level dialog boxes for every requested PID in a single

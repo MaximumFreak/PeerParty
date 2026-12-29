@@ -242,13 +242,18 @@ impl<const N: usize> KeyEdges<N> {
 
     /// Pre-latches slot `index` as pressed.
     pub fn latch(&mut self, index: usize) {
-        self.down[index] = true;
+        if let Some(slot) = self.down.get_mut(index) {
+            *slot = true;
+        }
     }
 
     /// Updates slot `index` and returns `true` on a `false -> true` rising edge.
     pub fn update(&mut self, index: usize, now: bool) -> bool {
-        let rose = now && !self.down[index];
-        self.down[index] = now;
+        let Some(slot) = self.down.get_mut(index) else {
+            return false;
+        };
+        let rose = now && !*slot;
+        *slot = now;
         rose
     }
 }

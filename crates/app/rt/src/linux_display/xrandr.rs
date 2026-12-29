@@ -644,8 +644,10 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
         let out_list = super::filter_phantom_monitors(out_list);
         let mut out_list = super::dedupe_mirrored_monitors(out_list);
         if !out_list.is_empty() {
-            if !out_list.iter().any(|m| m.primary) {
-                out_list[0].primary = true;
+            if !out_list.iter().any(|m| m.primary)
+                && let Some(first) = out_list.first_mut()
+            {
+                first.primary = true;
             }
             out_list.sort_by_key(|m| (!m.primary, m.bounds.x, m.bounds.y));
         }

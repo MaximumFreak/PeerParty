@@ -202,8 +202,10 @@ impl SendQueue {
     }
 
     fn flush_pending(&mut self, fd: RawFd) -> io::Result<()> {
-        while self.pending_off < self.pending.len() {
-            match send_raw_nonblocking(fd, &self.pending[self.pending_off..], &[]) {
+        while let Some(rem) = self.pending.get(self.pending_off..)
+            && !rem.is_empty()
+        {
+            match send_raw_nonblocking(fd, rem, &[]) {
                 Ok(n) => self.pending_off += n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
                 Err(e) => {
@@ -247,18 +249,22 @@ impl SendQueue {
                 "dmabuf message out of bounds",
             ));
         }
-        self.frame[..4].copy_from_slice(&(payload_len as u32).to_le_bytes());
+        if let Some(hdr) = self.frame.get_mut(..4) {
+            hdr.copy_from_slice(&(payload_len as u32).to_le_bytes());
+        }
 
         let mut sent = 0usize;
-        while sent < self.frame.len() {
+        while let Some(rem) = self.frame.get(sent..)
+            && !rem.is_empty()
+        {
             let chunk_fds = if sent == 0 { fds } else { &[] };
-            match send_raw_nonblocking(fd, &self.frame[sent..], chunk_fds) {
+            match send_raw_nonblocking(fd, rem, chunk_fds) {
                 Ok(n) => sent += n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     if sent == 0 {
                         return Err(e);
                     }
-                    self.pending.extend_from_slice(&self.frame[sent..]);
+                    self.pending.extend_from_slice(rem);
                     self.pending_off = 0;
                     return Ok(());
                 }
@@ -386,7 +392,10 @@ pub fn recv_msg_with_fds(fd: RawFd, max_fds: usize) -> io::Result<Option<(Vec<u8
     let mut len_buf = [0u8; 4];
     let mut got = 0usize;
     while got < 4 {
-        let chunk = recv_chunk_with_fds_into(fd, &mut len_buf[got..], &mut fds, max_fds, got == 0);
+        let Some(dst) = len_buf.get_mut(got..) else {
+            break;
+        };
+        let chunk = recv_chunk_with_fds_into(fd, dst, &mut fds, max_fds, got == 0);
         match if got == 0 {
             chunk?
         } else {
@@ -406,7 +415,10 @@ pub fn recv_msg_with_fds(fd: RawFd, max_fds: usize) -> io::Result<Option<(Vec<u8
     let mut payload = vec![0u8; payload_len];
     let mut read = 0usize;
     while read < payload_len {
-        let Some(n) = recv_chunk_with_fds_into(fd, &mut payload[read..], &mut fds, max_fds, false)
+        let Some(dst) = payload.get_mut(read..) else {
+            break;
+        };
+        let Some(n) = recv_chunk_with_fds_into(fd, dst, &mut fds, max_fds, false)
             .map_err(map_mid_frame_err)?
         else {
             return Err(io::Error::new(
@@ -477,14 +489,10 @@ impl MsgReader {
     pub(super) fn recv_next(&mut self, fd: RawFd) -> io::Result<Option<(DmabufMsg, RecvFds)>> {
         loop {
             let avail = self.len - self.pos;
-            if avail >= 4 {
-                let len_bytes: [u8; 4] = [
-                    self.buf[self.pos],
-                    self.buf[self.pos + 1],
-                    self.buf[self.pos + 2],
-                    self.buf[self.pos + 3],
-                ];
-                let payload_len = u32::from_le_bytes(len_bytes) as usize;
+            if avail >= 4
+                && let Some(&[b0, b1, b2, b3]) = self.buf.get(self.pos..self.pos + 4)
+            {
+                let payload_len = u32::from_le_bytes([b0, b1, b2, b3]) as usize;
                 if payload_len == 0 || payload_len > MAX_WIRE_PAYLOAD || payload_len > MAX_MSG_BYTES
                 {
                     return Err(io::Error::new(
@@ -495,9 +503,13 @@ impl MsgReader {
                 if avail >= 4 + payload_len {
                     let start = self.pos + 4;
                     let end = start + payload_len;
-                    let msg = DmabufMsg::decode(&self.buf[start..end]).ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidData, "invalid dmabuf message")
-                    })?;
+                    let msg = self
+                        .buf
+                        .get(start..end)
+                        .and_then(DmabufMsg::decode)
+                        .ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::InvalidData, "invalid dmabuf message")
+                        })?;
                     self.pos = end;
                     if self.pos == self.len {
                         self.pos = 0;
@@ -552,13 +564,13 @@ impl MsgReader {
                 self.pos = 0;
             }
             let at_boundary = self.len == 0;
-            let res = recv_chunk_with_fds_into(
-                fd,
-                &mut self.buf[self.len..],
-                &mut self.fds,
-                MAX_WIRE_FDS,
-                at_boundary,
-            );
+            let Some(dst) = self.buf.get_mut(self.len..) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "dmabuf read buffer full",
+                ));
+            };
+            let res = recv_chunk_with_fds_into(fd, dst, &mut self.fds, MAX_WIRE_FDS, at_boundary);
             match res {
                 Ok(None) if !at_boundary => {
                     return Err(io::Error::new(

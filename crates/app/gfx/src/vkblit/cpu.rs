@@ -64,11 +64,18 @@ pub(super) fn blit_bgra_cpu(dst: &mut [u8], args: CpuBlitArgs<'_>) {
             let ny = ((y as f32 - dy0 + 0.5) / rh).clamp(0.0, 1.0);
             let rv = if flip { 1.0 - ny } else { ny };
             let sy = (((v0 + rv * v_span) * sh_f) as usize).min(sh - 1);
-            let src_row = &src[sy * sw_bytes..(sy + 1) * sw_bytes];
+            let Some(src_row) = src.get(sy * sw_bytes..(sy + 1) * sw_bytes) else {
+                continue;
+            };
             let dst_row_start = y * dw_bytes;
-            let dst_row = &mut dst[dst_row_start + x0_bytes..dst_row_start + x1_bytes];
+            let Some(dst_row) = dst.get_mut(dst_row_start + x0_bytes..dst_row_start + x1_bytes)
+            else {
+                continue;
+            };
             for (dst_px, &sx) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
-                dst_px.copy_from_slice(&src_row[sx..sx + 4]);
+                if let Some(src_px) = src_row.get(sx..sx + 4) {
+                    dst_px.copy_from_slice(src_px);
+                }
             }
         }
         return;
@@ -86,10 +93,14 @@ pub(super) fn blit_bgra_cpu(dst: &mut [u8], args: CpuBlitArgs<'_>) {
         let ru = if rot90 { ny } else { 1.0 - ny };
         let sx_bytes = (((u0 + ru * u_span) * sw_f) as usize).min(sw - 1) * 4;
         let dst_row_start = y * dw_bytes;
-        let dst_row = &mut dst[dst_row_start + x0_bytes..dst_row_start + x1_bytes];
+        let Some(dst_row) = dst.get_mut(dst_row_start + x0_bytes..dst_row_start + x1_bytes) else {
+            continue;
+        };
         for (dst_px, &row_off) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(&row_offs) {
             let s = row_off + sx_bytes;
-            dst_px.copy_from_slice(&src[s..s + 4]);
+            if let Some(src_px) = src.get(s..s + 4) {
+                dst_px.copy_from_slice(src_px);
+            }
         }
     }
 }
@@ -117,8 +128,12 @@ pub(super) fn blend_overlay_rgba_over_bgra(
     for y in 0..h {
         let srow_start = y * ow_bytes;
         let drow_start = y * dw_bytes;
-        let src_row = &ov.rgba[srow_start..srow_start + w_bytes];
-        let dst_row = &mut dst[drow_start..drow_start + w_bytes];
+        let Some(src_row) = ov.rgba.get(srow_start..srow_start + w_bytes) else {
+            continue;
+        };
+        let Some(dst_row) = dst.get_mut(drow_start..drow_start + w_bytes) else {
+            continue;
+        };
         for (src_px, dst_px) in src_row
             .as_chunks::<4>()
             .0

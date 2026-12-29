@@ -90,7 +90,9 @@ pub(super) fn remove_output_global_entry(
     let Some(idx) = output_global_names.iter().position(|&n| n == Some(name)) else {
         return false;
     };
-    output_global_names[idx] = None;
+    if let Some(entry) = output_global_names.get_mut(idx) {
+        *entry = None;
+    }
     if let Some(o) = outputs.get_mut(idx) {
         if let Some(xdg) = o.xdg.take() {
             xdg.destroy();

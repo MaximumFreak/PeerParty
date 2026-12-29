@@ -56,8 +56,10 @@ fn poll_wayland(
         },
     ];
     let mut nfds = 1usize;
-    if let Some(w) = &shared.wake {
-        pfds[1].fd = w.read_fd;
+    if let Some(w) = &shared.wake
+        && let Some(pfd) = pfds.get_mut(1)
+    {
+        pfd.fd = w.read_fd;
         nfds = 2;
     }
     // SAFETY: `pfds` is a stack array of length 2 and `nfds` is 1 or 2.
@@ -69,8 +71,10 @@ fn poll_wayland(
         }
         return Err("poll-error");
     }
-    if rc > 0 {
-        if pfds[0].revents & libc::POLLIN != 0 {
+    if rc > 0
+        && let Some(pfd0) = pfds.first()
+    {
+        if pfd0.revents & libc::POLLIN != 0 {
             if let Err(e) = guard.read() {
                 let transient = matches!(
                     &e,
@@ -86,7 +90,7 @@ fn poll_wayland(
             }
             return Ok(());
         }
-        if pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+        if pfd0.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
             drop(guard);
             return Err("compositor-hangup");
         }

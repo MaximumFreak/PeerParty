@@ -61,8 +61,10 @@ fn signal_name(sig: libc::c_int) -> &'static [u8] {
 
 fn push_bytes(buf: &mut [u8], len: &mut usize, src: &[u8]) {
     let take = src.len().min(buf.len().saturating_sub(*len));
-    buf[*len..*len + take].copy_from_slice(&src[..take]);
-    *len += take;
+    if let (Some(dst), Some(part)) = (buf.get_mut(*len..*len + take), src.get(..take)) {
+        dst.copy_from_slice(part);
+        *len += take;
+    }
 }
 
 fn push_u32(buf: &mut [u8], len: &mut usize, mut v: u32) {
@@ -72,16 +74,18 @@ fn push_u32(buf: &mut [u8], len: &mut usize, mut v: u32) {
         tmp[0] = b'0';
         n = 1;
     } else {
-        while v > 0 && n < tmp.len() {
-            tmp[n] = b'0' + (v % 10) as u8;
+        while v > 0
+            && let Some(slot) = tmp.get_mut(n)
+        {
+            *slot = b'0' + (v % 10) as u8;
             v /= 10;
             n += 1;
         }
     }
     while n > 0 {
         n -= 1;
-        if *len < buf.len() {
-            buf[*len] = tmp[n];
+        if let (Some(dst), Some(&b)) = (buf.get_mut(*len), tmp.get(n)) {
+            *dst = b;
             *len += 1;
         }
     }

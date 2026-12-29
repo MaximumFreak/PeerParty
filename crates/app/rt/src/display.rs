@@ -153,7 +153,7 @@ impl MonitorBounds {
                     .iter()
                     .position(|&c| c == 0)
                     .unwrap_or(dd.DeviceString.len());
-                String::from_utf16_lossy(&dd.DeviceString[..len])
+                String::from_utf16_lossy(dd.DeviceString.get(..len).unwrap_or(&dd.DeviceString))
                     .trim()
                     .to_string()
             } else {
@@ -165,7 +165,7 @@ impl MonitorBounds {
                     .iter()
                     .position(|&c| c == 0)
                     .unwrap_or(info.szDevice.len());
-                name = String::from_utf16_lossy(&info.szDevice[..len])
+                name = String::from_utf16_lossy(info.szDevice.get(..len).unwrap_or(&info.szDevice))
                     .trim_start_matches(r"\\.\")
                     .to_string();
             }
@@ -223,12 +223,13 @@ impl MonitorBounds {
     /// wasn't there.
     pub fn numbered(n: Option<u32>) -> (MonitorBounds, Option<String>) {
         let all = MonitorBounds::all();
+        let primary = all.first().copied().unwrap_or_else(MonitorBounds::primary);
         match n {
-            None | Some(1) => (all[0], None),
+            None | Some(1) => (primary, None),
             Some(n) => match n.checked_sub(1).and_then(|i| all.get(i as usize)) {
                 Some(b) => (*b, None),
                 None => (
-                    all[0],
+                    primary,
                     Some(format!(
                         "monitor {n} was asked for, but this PC has {}: the session opens on the main one",
                         all.len()

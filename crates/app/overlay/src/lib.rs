@@ -14,7 +14,7 @@
 //! connection details open from them, and B goes back.
 
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 mod render;
 mod rows;

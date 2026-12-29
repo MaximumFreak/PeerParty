@@ -501,9 +501,10 @@ pub fn note_recent(file: &Path, line: &str, keep: usize) {
             static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let tmp = file.with_extension(format!("tsv.{}.{seq}.tmp", std::process::id()));
-            if fs::write(&tmp, lines[lines.len() - keep..].join("\n") + "\n").is_err()
-                || fs::rename(&tmp, file).is_err()
-            {
+            let tail = lines
+                .get(lines.len().saturating_sub(keep)..)
+                .unwrap_or(&lines);
+            if fs::write(&tmp, tail.join("\n") + "\n").is_err() || fs::rename(&tmp, file).is_err() {
                 let _ = fs::remove_file(&tmp);
             }
         }

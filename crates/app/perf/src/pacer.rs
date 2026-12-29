@@ -160,7 +160,7 @@ impl AutoFairPacer {
         // raw disparity is real GPU starvation and must not be masked by monitor_hz ratios.
         let mut starving = false;
         for (idx, a) in active.iter().enumerate() {
-            for b in &active[idx + 1..] {
+            for b in active.iter().skip(idx + 1) {
                 let (hi, lo) = if a.fps >= b.fps { (*a, *b) } else { (*b, *a) };
                 if hi.fps - lo.fps < 6.0 || lo.fps >= hi.fps * 0.85 {
                     continue;
@@ -317,13 +317,13 @@ fn next_down_cap(current: Option<u16>, lo_fps: f32, avg_fps: f32, hi_fps: f32) -
                     let t = f32::from(tier);
                     t <= sustain * 1.12 && t < hi_fps * 0.95
                 })
-                .unwrap_or(AUTO_PACE_TIERS[AUTO_PACE_TIERS.len() - 1])
+                .unwrap_or(AUTO_PACE_TIERS.last().copied().unwrap_or(30))
         }
         Some(cur) => AUTO_PACE_TIERS
             .iter()
             .copied()
             .find(|&tier| tier < cur)
-            .unwrap_or(AUTO_PACE_TIERS[AUTO_PACE_TIERS.len() - 1]),
+            .unwrap_or(AUTO_PACE_TIERS.last().copied().unwrap_or(30)),
     }
 }
 

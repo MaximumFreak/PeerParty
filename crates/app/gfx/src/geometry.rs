@@ -304,10 +304,10 @@ pub fn panes_cover_viewport(rects: impl IntoIterator<Item = PaneRect>, size: (u3
         if x0 == 0 && y0 == 0 && x1 == w && y1 == h {
             return true;
         }
-        if n == MAX_RECTS {
+        let Some(slot) = clipped.get_mut(n) else {
             return false;
-        }
-        clipped[n] = (x0, y0, x1, y1);
+        };
+        *slot = (x0, y0, x1, y1);
         n += 1;
     }
     if n == 0 {
@@ -315,39 +315,57 @@ pub fn panes_cover_viewport(rects: impl IntoIterator<Item = PaneRect>, size: (u3
     }
 
     let mut ys = [0i64; MAX_RECTS * 2 + 2];
-    ys[0] = 0;
-    ys[1] = h;
+    let [y_first, y_second, ..] = &mut ys;
+    *y_first = 0;
+    *y_second = h;
     let mut yn = 2usize;
-    for &(_, y0, _, y1) in &clipped[..n] {
-        ys[yn] = y0;
-        ys[yn + 1] = y1;
-        yn += 2;
+    for &(_, y0, _, y1) in clipped.iter().take(n) {
+        if let Some([ya, yb]) = ys.get_mut(yn..yn + 2) {
+            *ya = y0;
+            *yb = y1;
+            yn += 2;
+        }
     }
-    ys[..yn].sort_unstable();
+    let Some(ys_used) = ys.get_mut(..yn) else {
+        return false;
+    };
+    ys_used.sort_unstable();
     let mut unique_yn = 1usize;
     for i in 1..yn {
-        if ys[i] != ys[unique_yn - 1] {
-            ys[unique_yn] = ys[i];
+        if let Some(&yi) = ys_used.get(i)
+            && ys_used.get(unique_yn - 1) != Some(&yi)
+            && let Some(dst) = ys_used.get_mut(unique_yn)
+        {
+            *dst = yi;
             unique_yn += 1;
         }
     }
 
     let mut xs = [(0i64, 0i64); MAX_RECTS];
-    for strip in ys[..unique_yn].windows(2) {
-        let (ya, yb) = (strip[0], strip[1]);
+    let Some(ys_unique) = ys_used.get(..unique_yn) else {
+        return false;
+    };
+    for strip in ys_unique.windows(2) {
+        let &[ya, yb] = strip else { continue };
         let mut xn = 0usize;
-        for &(x0, y0, x1, y1) in &clipped[..n] {
-            if y0 <= ya && y1 >= yb {
-                xs[xn] = (x0, x1);
+        for &(x0, y0, x1, y1) in clipped.iter().take(n) {
+            if y0 <= ya
+                && y1 >= yb
+                && let Some(slot) = xs.get_mut(xn)
+            {
+                *slot = (x0, x1);
                 xn += 1;
             }
         }
         if xn == 0 {
             return false;
         }
-        xs[..xn].sort_unstable_by_key(|&(x0, _)| x0);
+        let Some(xs_used) = xs.get_mut(..xn) else {
+            return false;
+        };
+        xs_used.sort_unstable_by_key(|&(x0, _)| x0);
         let mut covered = 0i64;
-        for &(x0, x1) in &xs[..xn] {
+        for &(x0, x1) in xs_used.iter() {
             if x0 > covered {
                 return false;
             }

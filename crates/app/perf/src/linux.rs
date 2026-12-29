@@ -56,10 +56,8 @@ pub fn parse_proc_stat_system(text: &str) -> Option<(u64, u64)> {
         .skip(1)
         .filter_map(|s| s.parse().ok())
         .collect();
-    if vals.len() < 4 {
-        return None;
-    }
-    let idle = vals[3].saturating_add(vals.get(4).copied().unwrap_or(0));
+    let &idle_base = vals.get(3)?;
+    let idle = idle_base.saturating_add(vals.get(4).copied().unwrap_or(0));
     let total: u64 = vals.iter().copied().fold(0u64, u64::saturating_add);
     Some((idle, total))
 }
@@ -452,7 +450,9 @@ pub fn partition_physical_cores(groups: &[Vec<usize>], count: usize) -> Vec<Vec<
         let mut cursor = 0usize;
         for slot in 0..count {
             let take = base + usize::from(slot < rem);
-            let mut cpus: Vec<usize> = groups[cursor..cursor + take]
+            let mut cpus: Vec<usize> = groups
+                .get(cursor..cursor + take)
+                .unwrap_or_default()
                 .iter()
                 .flat_map(|g| g.iter().copied())
                 .collect();
@@ -476,7 +476,7 @@ pub fn partition_physical_cores(groups: &[Vec<usize>], count: usize) -> Vec<Vec<
             } else {
                 start + per
             };
-            out.push(all[start..end].to_vec());
+            out.push(all.get(start..end).unwrap_or_default().to_vec());
         }
         return out;
     }

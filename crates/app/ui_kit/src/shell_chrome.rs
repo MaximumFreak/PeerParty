@@ -437,7 +437,7 @@ pub fn fit_session_status(
     let mut best: Option<String> = None;
     while lo <= hi {
         let mid = lo + (hi - lo) / 2;
-        let prefix: String = chars[..mid].iter().collect();
+        let prefix: String = chars.get(..mid).unwrap_or(&chars).iter().collect();
         let prefix = prefix.trim_end();
         if prefix.is_empty() {
             lo = mid + 1;

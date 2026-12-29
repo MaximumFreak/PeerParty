@@ -133,13 +133,19 @@ impl Renderer {
         self.ctx.ps_set_sampler(0, Some(&self.sampler));
         self.order_scratch.clear();
         self.order_scratch.extend(0..panes.len());
-        crate::frame_plan::sort_pane_order(&mut self.order_scratch, |&i| (panes[i].draw.z, i));
+        crate::frame_plan::sort_pane_order(&mut self.order_scratch, |&i| {
+            (panes.get(i).map_or(0, |p| p.draw.z), i)
+        });
         self.drawn_scratch.clear();
         let order_len = self.order_scratch.len();
         for idx in 0..order_len {
-            let i = self.order_scratch[idx];
-            if let (Some(o), Some(&Some((slot, ready)))) = (panes[i].shown(), take.get(i)) {
-                let p = &panes[i];
+            let Some(&i) = self.order_scratch.get(idx) else {
+                continue;
+            };
+            let Some(p) = panes.get_mut(i) else {
+                continue;
+            };
+            if let (Some(o), Some(&Some((slot, ready)))) = (p.shown(), take.get(i)) {
                 let d = match stage {
                     Some(st) => st.map_rect(p.draw.dest),
                     None => p.draw.dest,
@@ -182,17 +188,18 @@ impl Renderer {
                         }
                         self.params = Some(params);
                     }
+                    let srv_idx = if o.pixels { 0 } else { slot };
                     self.ctx
-                        .ps_set_shader_resource(0, o.srv[if o.pixels { 0 } else { slot }].as_ref());
+                        .ps_set_shader_resource(0, o.srv.get(srv_idx).and_then(Option::as_ref));
                     self.ctx.draw(4, 0);
                     self.drawn_scratch.push((i, slot));
                 }
             }
-            if panes[i].draw.hud.is_some() && stage.is_none() {
-                self.draw_pane_hud(&mut panes[i], stage);
+            if p.draw.hud.is_some() && stage.is_none() {
+                self.draw_pane_hud(p, stage);
             }
-            if panes[i].draw.toast.is_some() {
-                self.draw_pane_toast(&mut panes[i], stage);
+            if p.draw.toast.is_some() {
+                self.draw_pane_toast(p, stage);
             }
         }
         // Layer 2: GPU `egui` overlay / Layout Studio / Input Stage (native HDR-aware).
@@ -568,7 +575,9 @@ impl Renderer {
     pub(super) fn draw_cursors(&mut self, panes: &mut [Pane]) {
         let mut any_cursor = false;
         for &i in &self.order_scratch {
-            let p = &panes[i];
+            let Some(p) = panes.get(i) else {
+                continue;
+            };
             if p.draw.dest.width == 0 || p.draw.dest.height == 0 {
                 continue;
             }
@@ -609,7 +618,9 @@ impl Renderer {
         }
         self.ctx.rs_set_state(Some(&self.raster_scissor));
         for &i in &self.order_scratch {
-            let p = &mut panes[i];
+            let Some(p) = panes.get_mut(i) else {
+                continue;
+            };
             let d = p.draw.dest;
             if d.width == 0 || d.height == 0 {
                 continue;

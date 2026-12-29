@@ -216,7 +216,7 @@ pub(super) fn pump_events(
         }
         // SAFETY: `xwin.dpy` is open and `event` is a 24-`c_long` XEvent buffer.
         unsafe { (xwin.x.next_event)(xwin.dpy, event) };
-        let kind = event[0] as c_int;
+        let kind = event.first().copied().unwrap_or(0) as c_int;
         match kind {
             CONFIGURE_NOTIFY => {
                 // SAFETY: `kind == CONFIGURE_NOTIFY`, and `XConfigureEvent` fits in `[c_long; 24]`.
@@ -278,7 +278,7 @@ pub(super) fn pump_events(
             CLIENT_MESSAGE => {
                 // SAFETY: `kind == CLIENT_MESSAGE`, and `XClientMessageEvent` fits in `[c_long; 24]`.
                 let ev = unsafe { &*(event.as_ptr().cast::<XClientMessageEvent>()) };
-                if ev.data[0] as Atom == xwin.delete {
+                if ev.data.first().copied().unwrap_or(0) as Atom == xwin.delete {
                     shared.close.store(true, Ordering::Release);
                 }
             }

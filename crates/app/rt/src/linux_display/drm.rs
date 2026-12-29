@@ -21,19 +21,21 @@ pub fn clean_drm_connector(dir_name: &str) -> String {
 /// manufacturer code when present.
 pub fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
     const HEADER: [u8; 8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
-    if edid.len() < 128 || edid[..8] != HEADER {
+    if edid.len() < 128 || edid.get(..8) != Some(&HEADER[..]) {
         return None;
     }
     for offset in [54usize, 72, 90, 108] {
-        let block = &edid[offset..offset + 18];
-        if block[0] == 0 && block[1] == 0 && block[2] == 0 && block[3] == 0xFC && block[4] == 0 {
-            let raw = &block[5..18];
+        let Some(block) = edid.get(offset..offset + 18) else {
+            continue;
+        };
+        if let [0, 0, 0, 0xFC, 0, raw @ ..] = block {
             let end = raw
                 .iter()
                 .position(|&b| b == 0x0A || b == 0x00)
                 .unwrap_or(raw.len());
-            let name: String = raw[..end]
+            let name: String = raw
                 .iter()
+                .take(end)
                 .copied()
                 .filter(|b| b.is_ascii_graphic() || *b == b' ')
                 .map(char::from)
@@ -45,7 +47,10 @@ pub fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
         }
     }
     // Fallback: 3-letter PNP manufacturer ID packed into bytes 8..10 (5 bits per letter).
-    let mfg = u16::from_be_bytes([edid[8], edid[9]]);
+    let (Some(&b8), Some(&b9)) = (edid.get(8), edid.get(9)) else {
+        return None;
+    };
+    let mfg = u16::from_be_bytes([b8, b9]);
     let c1 = ((mfg >> 10) & 0x1F) as u8;
     let c2 = ((mfg >> 5) & 0x1F) as u8;
     let c3 = (mfg & 0x1F) as u8;
@@ -66,11 +71,11 @@ pub fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
 /// interpreted as little-endian `u16`.
 pub fn parse_edid_ids(edid: &[u8]) -> Option<(u16, u16)> {
     const HEADER: [u8; 8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
-    if edid.len() < 128 || edid[..8] != HEADER {
+    if edid.len() < 128 || edid.get(..8) != Some(&HEADER[..]) {
         return None;
     }
-    let mfg = u16::from_le_bytes([edid[8], edid[9]]);
-    let prod = u16::from_le_bytes([edid[10], edid[11]]);
+    let mfg = u16::from_le_bytes([*edid.get(8)?, *edid.get(9)?]);
+    let prod = u16::from_le_bytes([*edid.get(10)?, *edid.get(11)?]);
     if mfg == 0 && prod == 0 {
         return None;
     }

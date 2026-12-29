@@ -65,7 +65,12 @@ fn roll_off(c: [f32; 3]) -> [f32; 3] {
 /// Linear light (1.0 = white) to BGRA bytes.
 fn encode(t: &Tables, c: [f32; 3]) -> [u8; 4] {
     let c = roll_off([c[0].max(0.0), c[1].max(0.0), c[2].max(0.0)]);
-    let b = |v: f32| t.encode[((v.min(1.0) * (ENCODE_STEPS - 1) as f32) + 0.5) as usize];
+    let b = |v: f32| {
+        t.encode
+            .get(((v.min(1.0) * (ENCODE_STEPS - 1) as f32) + 0.5) as usize)
+            .copied()
+            .unwrap_or(255)
+    };
     [b(c[2]), b(c[1]), b(c[0]), 255]
 }
 
@@ -124,26 +129,34 @@ pub fn to_bgra(
         let Some(s) = src.get(y * stride..) else {
             return;
         };
-        let d = &mut dst[y * row..(y + 1) * row];
+        let Some(d) = dst.get_mut(y * row..(y + 1) * row) else {
+            return;
+        };
         match format {
-            87 | 91 | 88 | 93 if s.len() >= row => {
+            87 | 91 | 88 | 93 => {
+                let Some(s_row) = s.get(..row) else {
+                    return;
+                };
                 // Word-wise OR of 0xFF00_0000 so LLVM auto-vectorizes the alpha-force pass.
                 for (o, i) in d
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
-                    .zip(s[..row].as_chunks::<4>().0)
+                    .zip(s_row.as_chunks::<4>().0)
                 {
                     let px = u32::from_le_bytes(*i) | 0xFF00_0000;
                     *o = px.to_le_bytes();
                 }
             }
-            28 | 29 if s.len() >= row => {
+            28 | 29 => {
+                let Some(s_row) = s.get(..row) else {
+                    return;
+                };
                 for (o, i) in d
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
-                    .zip(s[..row].as_chunks::<4>().0)
+                    .zip(s_row.as_chunks::<4>().0)
                 {
                     let px = u32::from_le_bytes(*i);
                     let bgra = (px & 0x0000_FF00)
@@ -168,7 +181,8 @@ pub fn to_bgra(
                         ((v >> 20) & 0x3ff) as usize,
                     );
                     let px = if hdr10 {
-                        encode(t, from_2020([t.pq[r], t.pq[g], t.pq[b]]))
+                        let pq = |idx: usize| t.pq.get(idx).copied().unwrap_or(0.0);
+                        encode(t, from_2020([pq(r), pq(g), pq(b)]))
                     } else {
                         [(b >> 2) as u8, (g >> 2) as u8, (r >> 2) as u8, 255]
                     };
@@ -183,7 +197,11 @@ pub fn to_bgra(
                     .iter_mut()
                     .zip(s.as_chunks::<8>().0)
                 {
-                    let c = |n: usize| half(u16::from_le_bytes([i[n], i[n + 1]])) * k;
+                    let c = |n: usize| {
+                        i.get(n..n + 2)
+                            .and_then(|b| b.try_into().ok())
+                            .map_or(0.0, |bytes| half(u16::from_le_bytes(bytes)) * k)
+                    };
                     *o = encode(t, [c(0), c(2), c(4)]);
                 }
             }

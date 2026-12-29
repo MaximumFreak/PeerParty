@@ -518,7 +518,9 @@ impl SplitScreen {
             if self.names.len() <= slot as usize {
                 self.names.resize(slot as usize + 1, String::new());
             }
-            self.names[slot as usize] = saved.chars().take(32).collect();
+            if let Some(entry) = self.names.get_mut(slot as usize) {
+                *entry = saved.chars().take(32).collect();
+            }
         }
     }
 }

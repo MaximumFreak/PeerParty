@@ -114,86 +114,27 @@ impl Blitter {
         if self.panes.len() <= i {
             self.panes.resize_with(i + 1, || None);
         }
-        let raw_info = if use_gpu {
-            raw_vk_format(frames.format, frames.color_space)
-        } else {
-            None
-        };
+        let raw_info = use_gpu
+            .then(|| raw_vk_format(frames.format, frames.color_space))
+            .flatten();
         let want_raw = raw_info.is_some();
-        let same = self.panes[i]
-            .as_ref()
+        let same = self
+            .panes
+            .get(i)
+            .and_then(Option::as_ref)
             .is_some_and(|p| Arc::ptr_eq(&p.frames, frames) && p.raw_gpu == want_raw);
-        if !same {
-            // Ensure neither in-flight frame is still referencing the old pane's buffers/image.
-            if self.panes[i].is_some() {
-                self.wait();
-                if let Some(old) = self.panes[i].take() {
-                    self.drop_pane(old);
-                }
-            }
-            let (w, h) = (frames.width, frames.height);
-            let (vk_fmt, bpp, shader_mode, usage) = match raw_info {
-                Some((fmt, bpp, mode)) => (fmt, bpp, mode, 0x2 | 0x4), // TRANSFER_DST | SAMPLED
-                None => (B8G8R8A8_UNORM, 4, 0, 0x1 | 0x2), // TRANSFER_SRC | TRANSFER_DST
-            };
-            let Some((image, image_mem)) = self.image_fmt(w, h, vk_fmt, usage) else {
-                return false;
-            };
-            let (view, set) = if want_raw {
-                let Some(vs) = self
-                    .gfx
-                    .as_ref()
-                    .and_then(|g| g.alloc_image_set(self.dev, image, vk_fmt))
-                else {
-                    // SAFETY: `image` and `image_mem` were just created and never bound to any command buffer.
-                    unsafe {
-                        (self.fx.destroy_image)(self.dev, image, 0);
-                        (self.fx.free_mem)(self.dev, image_mem, 0);
-                    }
-                    return false;
-                };
-                vs
-            } else {
-                (0, 0)
-            };
-            let Some(buffers) = (w as usize)
-                .checked_mul(h as usize)
-                .and_then(|n| n.checked_mul(bpp))
-                .and_then(|n| self.alloc_staging_pair(n))
-            else {
-                if let Some(g) = self.gfx.as_ref() {
-                    g.free_image_set(self.dev, view, set);
-                }
-                // SAFETY: `image` and `image_mem` were just created and never bound to any command buffer.
-                unsafe {
-                    (self.fx.destroy_image)(self.dev, image, 0);
-                    (self.fx.free_mem)(self.dev, image_mem, 0);
-                }
-                return false;
-            };
-            self.panes[i] = Some(PaneImage {
-                frames: frames.clone(),
-                image,
-                image_mem,
-                view,
-                set,
-                raw_gpu: want_raw,
-                shader_mode,
-                bpp,
-                buffers,
-                staged: None,
-                staged_buf: 0,
-                copied: false,
-                layout: UNDEFINED,
-            });
+        if !same && !self.alloc_pane_image(i, frames, raw_info) {
+            return false;
         }
         let slot = self.slot;
-        let Some(p) = self.panes[i].as_mut() else {
+        let Some(p) = self.panes.get_mut(i).and_then(Option::as_mut) else {
             return false;
         };
         if p.staged != Some(take) {
             let (w, h) = (frames.width as usize, frames.height as usize);
-            let dst_ptr = p.buffers[slot].2;
+            let Some(dst_ptr) = p.buffers.get(slot).map(|b| b.2) else {
+                return false;
+            };
             if p.raw_gpu {
                 let Some(row) = w.checked_mul(p.bpp) else {
                     return false;
@@ -327,8 +268,9 @@ impl Blitter {
                 .checked_mul(ov.height as usize)
                 .and_then(|n| n.checked_mul(4))
                 .filter(|&n| n > 0)?;
+            let buf = o.buffers.get(slot)?;
             // SAFETY: `ov.rgba` is validated by the caller to contain at least `bytes` and `o.buffers[slot]` is mapped for `bytes`.
-            unsafe { std::ptr::copy_nonoverlapping(ov.rgba.as_ptr(), o.buffers[slot].2, bytes) };
+            unsafe { std::ptr::copy_nonoverlapping(ov.rgba.as_ptr(), buf.2, bytes) };
             o.uploaded_key = overlay_key;
         }
         Some((o.set, need_upload))
@@ -505,7 +447,9 @@ impl Blitter {
         self.record_gpu_uploads(partial_plan, ov_upload);
         if egui_ready {
             let slot = self.slot;
-            self.record_egui_uploads(self.cmds[slot], slot);
+            if let Some(&cmd) = self.cmds.get(slot) {
+                self.record_egui_uploads(cmd, slot);
+            }
         }
         if partial_plan != PartialPlan::SkipPass {
             let pass_target = GpuPassTarget {
@@ -546,17 +490,25 @@ impl Blitter {
                 self.drawn_scratch.push((i, false));
             }
         }
-        crate::frame_plan::sort_pane_order(&mut self.drawn_scratch, |&(i, _)| (panes[i].z, i));
+        crate::frame_plan::sort_pane_order(&mut self.drawn_scratch, |&(i, _)| {
+            (panes.get(i).map_or(0, |p| p.z), i)
+        });
 
         self.pane_snapshots_scratch.clear();
         let mut keep_len = 0usize;
         for idx in 0..self.drawn_scratch.len() {
-            let (i, is_dmabuf) = self.drawn_scratch[idx];
+            let Some(&(i, is_dmabuf)) = self.drawn_scratch.get(idx) else {
+                continue;
+            };
             if let Some((source_key, content_seq, src_size, shader_mode, y_flip)) =
                 self.snapshot_meta_for(i, is_dmabuf)
             {
-                let pane = &panes[i];
-                self.drawn_scratch[keep_len] = (i, is_dmabuf);
+                let Some(pane) = panes.get(i) else {
+                    continue;
+                };
+                if let Some(out) = self.drawn_scratch.get_mut(keep_len) {
+                    *out = (i, is_dmabuf);
+                }
                 keep_len += 1;
                 self.pane_snapshots_scratch.push(PaneSnapshot {
                     pane_index: i,
@@ -592,27 +544,31 @@ impl Blitter {
     ) -> Option<(u64, u64, (u32, u32), u32, bool)> {
         #[cfg(unix)]
         if is_dmabuf {
-            return self.dmabuf_panes[i].as_ref().and_then(|dp| {
-                let cur = dp.current_slot?;
-                dp.slots.get(cur)?;
-                let source_key = (Arc::as_ptr(&dp.receiver) as usize as u64)
-                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                    ^ dp.surface_epoch.wrapping_mul(0xbf58_476d_1ce4_e5b9)
-                    ^ (u64::from(dp.generation) << 1)
-                    | 1;
-                let content_seq = (u64::from(dp.last_seq) << 8) | (cur as u64 & 0xff);
-                Some((
-                    source_key,
-                    content_seq,
-                    (dp.width, dp.height),
-                    dp.shader_mode,
-                    dp.y_flip,
-                ))
-            });
+            return self
+                .dmabuf_panes
+                .get(i)
+                .and_then(Option::as_ref)
+                .and_then(|dp| {
+                    let cur = dp.current_slot?;
+                    dp.slots.get(cur)?;
+                    let source_key = (Arc::as_ptr(&dp.receiver) as usize as u64)
+                        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        ^ dp.surface_epoch.wrapping_mul(0xbf58_476d_1ce4_e5b9)
+                        ^ (u64::from(dp.generation) << 1)
+                        | 1;
+                    let content_seq = (u64::from(dp.last_seq) << 8) | (cur as u64 & 0xff);
+                    Some((
+                        source_key,
+                        content_seq,
+                        (dp.width, dp.height),
+                        dp.shader_mode,
+                        dp.y_flip,
+                    ))
+                });
         }
         #[cfg(not(unix))]
         let _ = is_dmabuf;
-        self.panes[i].as_ref().map(|p| {
+        self.panes.get(i).and_then(Option::as_ref).map(|p| {
             let source_key = ((Arc::as_ptr(&p.frames) as usize as u64)
                 .wrapping_mul(0x9e37_79b9_7f4a_7c15)
                 ^ (u64::from(p.frames.generation) << 1))
@@ -632,7 +588,7 @@ impl Blitter {
     fn pane_draw_binding(&self, i: usize, is_dmabuf: bool) -> Option<(u64, (u32, u32), u32, bool)> {
         #[cfg(unix)]
         if is_dmabuf {
-            let dp = self.dmabuf_panes[i].as_ref()?;
+            let dp = self.dmabuf_panes.get(i)?.as_ref()?;
             let cur = dp.current_slot?;
             let slot_img = dp.slots.get(cur)?;
             return Some((
@@ -644,7 +600,7 @@ impl Blitter {
         }
         #[cfg(not(unix))]
         let _ = is_dmabuf;
-        let p = self.panes[i].as_ref()?;
+        let p = self.panes.get(i)?.as_ref()?;
         Some((
             p.set,
             (p.frames.width, p.frames.height),
@@ -655,13 +611,15 @@ impl Blitter {
 
     fn record_gpu_uploads(&mut self, partial_plan: PartialPlan, ov_upload: bool) {
         let slot = self.slot;
-        let cmd = self.cmds[slot];
+        let Some(&cmd) = self.cmds.get(slot) else {
+            return;
+        };
 
         // 1. Batch pre-upload barriers (UNDEFINED / SHADER_READ -> TRANSFER_DST).
         self.barriers_scratch.clear();
         for &(i, is_dmabuf) in &self.drawn_scratch {
             if !is_dmabuf
-                && let Some(p) = self.panes[i].as_ref()
+                && let Some(p) = self.panes.get(i).and_then(Option::as_ref)
                 && !p.copied
             {
                 let src_acc = if p.layout == SHADER_READ { 0x20 } else { 0 };
@@ -714,7 +672,7 @@ impl Blitter {
                         should_use_pane_in_pass(partial_plan, &self.dirty_flags_scratch, k);
                     #[cfg(unix)]
                     if pane_will_draw
-                        && let Some(dp) = self.dmabuf_panes[i].as_mut()
+                        && let Some(dp) = self.dmabuf_panes.get_mut(i).and_then(Option::as_mut)
                         && let Some(cur) = dp.current_slot
                         && let Some(slot_img) = dp.slots.get(cur)
                     {
@@ -729,19 +687,13 @@ impl Blitter {
                     let _ = pane_will_draw;
                     continue;
                 }
-                if let Some(p) = self.panes[i].as_mut()
+                if let Some(p) = self.panes.get_mut(i).and_then(Option::as_mut)
                     && !p.copied
+                    && let Some(buf) = p.buffers.get(p.staged_buf)
                 {
                     let (w, h) = (p.frames.width, p.frames.height);
                     let region = BufferImageCopy::color_2d(0, 0, 0, w, h);
-                    (self.fx.copy_to_image)(
-                        cmd,
-                        p.buffers[p.staged_buf].0,
-                        p.image,
-                        TRANSFER_DST,
-                        1,
-                        &region,
-                    );
+                    (self.fx.copy_to_image)(cmd, buf.0, p.image, TRANSFER_DST, 1, &region);
                     p.layout = SHADER_READ;
                     p.copied = true;
                     self.barriers_scratch.push(image_barrier(
@@ -753,9 +705,12 @@ impl Blitter {
                     ));
                 }
             }
-            if ov_upload && let Some(o) = self.gfx.as_mut().and_then(|g| g.overlay.as_mut()) {
+            if ov_upload
+                && let Some(o) = self.gfx.as_mut().and_then(|g| g.overlay.as_mut())
+                && let Some(buf) = o.buffers.get(slot)
+            {
                 let region = BufferImageCopy::color_2d(0, 0, 0, o.width, o.height);
-                (self.fx.copy_to_image)(cmd, o.buffers[slot].0, o.image, TRANSFER_DST, 1, &region);
+                (self.fx.copy_to_image)(cmd, buf.0, o.image, TRANSFER_DST, 1, &region);
                 o.layout = SHADER_READ;
                 self.barriers_scratch.push(image_barrier(
                     o.image,
@@ -791,7 +746,9 @@ impl Blitter {
         egui_ready: bool,
     ) {
         let slot = self.slot;
-        let cmd = self.cmds[slot];
+        let Some(&cmd) = self.cmds.get(slot) else {
+            return;
+        };
         let size = pass_target.size;
         let (active_pass, use_clear, render_area, att_dst_acc) = match partial_plan {
             PartialPlan::Partial { dirty_area } => (
@@ -915,20 +872,22 @@ impl Blitter {
             else {
                 continue;
             };
-            let d = panes[i].dest;
+            let Some(pane) = panes.get(i) else {
+                continue;
+            };
+            let d = pane.dest;
             let raw_ndc = crate::frame_plan::pane_dest_ndc(d, pass_target.size);
-            let uv = panes[i].uv;
-            let (dest_ndc, uv_rect) = pane_quad_push_rects(raw_ndc, uv, panes[i].rotation, y_flip);
+            let uv = pane.uv;
+            let (dest_ndc, uv_rect) = pane_quad_push_rects(raw_ndc, uv, pane.rotation, y_flip);
             let src_inv = crate::frame_plan::texel_step(src_size);
-            let sharpen =
-                cas_strength_for_pane(uv, src_size, d, panes[i].sharpen, panes[i].rotation);
+            let sharpen = cas_strength_for_pane(uv, src_size, d, pane.sharpen, pane.rotation);
             let push = Push {
                 dest_ndc,
                 uv_rect,
                 src_inv,
                 sharpen,
                 mode: shader_mode,
-                rotation: u32::from(panes[i].rotation & 3),
+                rotation: u32::from(pane.rotation & 3),
             };
             // SAFETY: `desc_set` and `push` match `g.pipeline_layout` and `cmd` is inside the active render pass.
             unsafe {

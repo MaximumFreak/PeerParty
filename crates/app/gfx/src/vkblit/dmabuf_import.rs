@@ -271,7 +271,7 @@ pub(super) fn release_target_slot(
     fence_signaled: impl FnOnce(usize) -> bool,
 ) -> Option<usize> {
     let prev = last_used_in_slot?;
-    if prev < FRAMES && in_flight[prev] && !fence_signaled(prev) {
+    if in_flight.get(prev).copied().unwrap_or(false) && !fence_signaled(prev) {
         Some(prev)
     } else {
         None
@@ -322,12 +322,14 @@ impl Blitter {
         const MAX_POOLED_TEMP_SEMS: usize = 16;
         // Once the slot's fence has signaled, temporary SYNC_FD imports revert to
         // unsignaled per the Vulkan spec and the semaphores can be reused directly.
-        for sem in self.slot_temp_sems[s].drain(..) {
-            if self.free_temp_sems.len() < MAX_POOLED_TEMP_SEMS {
-                self.free_temp_sems.push(sem);
-            } else {
-                // SAFETY: Slot `s`'s fence has signaled, so `sem` is no longer in use by the GPU.
-                unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
+        if let Some(sems) = self.slot_temp_sems.get_mut(s) {
+            for sem in sems.drain(..) {
+                if self.free_temp_sems.len() < MAX_POOLED_TEMP_SEMS {
+                    self.free_temp_sems.push(sem);
+                } else {
+                    // SAFETY: Slot `s`'s fence has signaled, so `sem` is no longer in use by the GPU.
+                    unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
+                }
             }
         }
         for dp in self.dmabuf_panes.iter_mut().flatten() {
@@ -335,8 +337,10 @@ impl Blitter {
                 dp.last_used_in_slot = None;
             }
         }
-        for (dmabuf, peer_id, generation, slot) in self.slot_releases[s].drain(..) {
-            dmabuf.send_release_for_peer(peer_id, generation, slot);
+        if let Some(rels) = self.slot_releases.get_mut(s) {
+            for (dmabuf, peer_id, generation, slot) in rels.drain(..) {
+                dmabuf.send_release_for_peer(peer_id, generation, slot);
+            }
         }
     }
 
@@ -442,7 +446,7 @@ impl Blitter {
             let mut reqs = [0u64; 3];
             // SAFETY: `self.dev` and `image` are valid and `reqs` is 24 bytes matching `VkMemoryRequirements`.
             unsafe { (self.fx.image_reqs)(self.dev, image, &mut reqs) };
-            let mut type_bits = reqs[2];
+            let [req_size, _, mut type_bits] = reqs;
             if let Some(get_props) = self.dmabuf_ext.get_memory_fd_properties {
                 let mut fd_props = VkMemoryFdPropertiesKHR {
                     s_type: VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,
@@ -489,7 +493,7 @@ impl Blitter {
             let ma = MemAlloc {
                 s_type: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                 next: &import_info as *const _ as usize,
-                size: reqs[0],
+                size: req_size,
                 type_index,
             };
             let mut mem = 0u64;
@@ -576,7 +580,9 @@ impl Blitter {
                     let _ = sync_fd.into_raw_fd();
                     self.pending_wait_sems
                         .push((sem, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT));
-                    self.slot_temp_sems[self.slot].push(sem);
+                    if let Some(sems) = self.slot_temp_sems.get_mut(self.slot) {
+                        sems.push(sem);
+                    }
                     return;
                 }
                 // SAFETY: `sem` was not submitted to any queue and failed import.
@@ -610,25 +616,29 @@ impl Blitter {
             self.dmabuf_caps_sent.resize(i + 1, None);
         }
         if !self.dmabuf_ext.can_import() || self.gfx.is_none() {
-            if self.dmabuf_panes[i].is_some() {
+            if self.dmabuf_panes.get(i).is_some_and(Option::is_some) {
                 self.wait();
-                if let Some(old) = self.dmabuf_panes[i].take() {
+                if let Some(old) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
                     self.drop_dmabuf_pane(old);
                 }
             }
             return false;
         }
-        if should_send_host_caps(&mut self.dmabuf_caps_sent[i], dmabuf) {
+        if let Some(caps_slot) = self.dmabuf_caps_sent.get_mut(i)
+            && should_send_host_caps(caps_slot, dmabuf)
+        {
             dmabuf.set_host_caps(self.host_dmabuf_caps.clone());
         }
         let Some(set) = dmabuf.surface() else {
-            if self.dmabuf_panes[i].is_some() {
+            if self.dmabuf_panes.get(i).is_some_and(Option::is_some) {
                 self.wait();
-                if let Some(old) = self.dmabuf_panes[i].take() {
+                if let Some(old) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
                     self.drop_dmabuf_pane(old);
                 }
             }
-            self.dmabuf_failed[i] = None;
+            if let Some(failed) = self.dmabuf_failed.get_mut(i) {
+                *failed = None;
+            }
             return false;
         };
 
@@ -636,29 +646,37 @@ impl Blitter {
         let surface_epoch = set.surface_epoch;
         let peer_id = set.peer_id;
         let rx_key = (Arc::as_ptr(dmabuf) as usize, surface_epoch);
-        let same = self.dmabuf_panes[i]
-            .as_ref()
+        let same = self
+            .dmabuf_panes
+            .get(i)
+            .and_then(Option::as_ref)
             .is_some_and(|p| Arc::ptr_eq(&p.receiver, dmabuf) && p.surface_epoch == surface_epoch);
 
         if !same {
-            if self.dmabuf_failed[i] == Some(rx_key) {
+            if self.dmabuf_failed.get(i).copied().flatten() == Some(rx_key) {
                 return false;
             }
-            if self.dmabuf_panes[i].is_some() {
+            if self.dmabuf_panes.get(i).is_some_and(Option::is_some) {
                 self.wait();
-                if let Some(old) = self.dmabuf_panes[i].take() {
+                if let Some(old) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
                     self.drop_dmabuf_pane(old);
                 }
             }
             match self.import_dmabuf_surface(i, dmabuf, &set) {
                 Some(imported) => {
                     let imported_peer = imported.peer_id;
-                    self.dmabuf_failed[i] = None;
-                    self.dmabuf_panes[i] = Some(imported);
+                    if let Some(failed) = self.dmabuf_failed.get_mut(i) {
+                        *failed = None;
+                    }
+                    if let Some(pane) = self.dmabuf_panes.get_mut(i) {
+                        *pane = Some(imported);
+                    }
                     dmabuf.acquire_import(imported_peer);
                 }
                 None => {
-                    self.dmabuf_failed[i] = Some(rx_key);
+                    if let Some(failed) = self.dmabuf_failed.get_mut(i) {
+                        *failed = Some(rx_key);
+                    }
                     if set.surface.drm_modifier != DRM_FORMAT_MOD_LINEAR
                         && set.surface.drm_modifier != DRM_FORMAT_MOD_INVALID
                     {
@@ -675,7 +693,7 @@ impl Blitter {
 
         let mut release_prev = None;
         let mut sync_to_wait = None;
-        let has_slot = if let Some(dp) = self.dmabuf_panes[i].as_mut() {
+        let has_slot = if let Some(dp) = self.dmabuf_panes.get_mut(i).and_then(Option::as_mut) {
             if let Some((frame, sync_fd)) = dmabuf.take_frame_for_epoch(dp.surface_epoch) {
                 if frame.generation == dp.generation && usize::from(frame.slot) < dp.slots.len() {
                     let new_slot = usize::from(frame.slot);
@@ -706,11 +724,14 @@ impl Blitter {
             false
         };
         if let Some((rx, rel_peer, generation, old_slot, last_used)) = release_prev {
-            // SAFETY: `self.dev` and `self.fences[s]` are valid handles (`s < FRAMES`).
-            if let Some(target_slot) = release_target_slot(last_used, &self.in_flight, |s| unsafe {
-                (self.fx.get_fence_status)(self.dev, self.fences[s]) == 0
-            }) {
-                self.slot_releases[target_slot].push((rx, rel_peer, generation, old_slot));
+            if let Some(target_slot) = release_target_slot(last_used, &self.in_flight, |s| {
+                self.fences.get(s).is_some_and(|&fence| {
+                    // SAFETY: `self.dev` and `fence` (from `self.fences`) are valid handles (`s < FRAMES`).
+                    unsafe { (self.fx.get_fence_status)(self.dev, fence) == 0 }
+                })
+            }) && let Some(rels) = self.slot_releases.get_mut(target_slot)
+            {
+                rels.push((rx, rel_peer, generation, old_slot));
             } else {
                 rx.send_release_for_peer(rel_peer, generation, old_slot);
             }

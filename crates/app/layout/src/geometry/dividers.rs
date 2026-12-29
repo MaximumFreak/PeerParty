@@ -46,17 +46,24 @@ fn collect_axis_dividers(
             .map(|(i, _)| i)
             .collect();
         let touches = neg.iter().any(|&i| {
+            let Some(si) = slots.get(i) else {
+                return false;
+            };
             pos_panes.iter().any(|&j| {
                 i != j
-                    && (a.perp_start)(&slots[i].rect) < (a.perp_end)(&slots[j].rect)
-                    && (a.perp_start)(&slots[j].rect) < (a.perp_end)(&slots[i].rect)
+                    && slots.get(j).is_some_and(|sj| {
+                        (a.perp_start)(&si.rect) < (a.perp_end)(&sj.rect)
+                            && (a.perp_start)(&sj.rect) < (a.perp_end)(&si.rect)
+                    })
             })
         });
         if touches {
             let (mut s0, mut s1) = (NORM_SCALE, 0u16);
             for &i in neg.iter().chain(&pos_panes) {
-                s0 = s0.min((a.perp_start)(&slots[i].rect));
-                s1 = s1.max((a.perp_end)(&slots[i].rect));
+                if let Some(si) = slots.get(i) {
+                    s0 = s0.min((a.perp_start)(&si.rect));
+                    s1 = s1.max((a.perp_end)(&si.rect));
+                }
             }
             if s1 > s0 {
                 out.push(SharedDivider {
@@ -143,18 +150,22 @@ pub(crate) fn apply_divider_drag(
     let mut min_pos = NORM_MIN;
     let mut max_pos = NORM_SCALE - NORM_MIN;
     for &i in &d.neg {
-        let base = match d.axis {
-            Axis::Vertical => start_slots[i].rect.x,
-            Axis::Horizontal => start_slots[i].rect.y,
-        };
-        min_pos = min_pos.max(base.saturating_add(NORM_MIN));
+        if let Some(slot) = start_slots.get(i) {
+            let base = match d.axis {
+                Axis::Vertical => slot.rect.x,
+                Axis::Horizontal => slot.rect.y,
+            };
+            min_pos = min_pos.max(base.saturating_add(NORM_MIN));
+        }
     }
     for &i in &d.pos_panes {
-        let far = match d.axis {
-            Axis::Vertical => start_slots[i].rect.right(),
-            Axis::Horizontal => start_slots[i].rect.bottom(),
-        };
-        max_pos = max_pos.min(far.saturating_sub(NORM_MIN));
+        if let Some(slot) = start_slots.get(i) {
+            let far = match d.axis {
+                Axis::Vertical => slot.rect.right(),
+                Axis::Horizontal => slot.rect.bottom(),
+            };
+            max_pos = max_pos.min(far.saturating_sub(NORM_MIN));
+        }
     }
     if min_pos > max_pos {
         return start_slots.to_vec();
@@ -162,24 +173,28 @@ pub(crate) fn apply_divider_drag(
     let target = snap_value(raw, &[], snap).clamp(min_pos, max_pos);
     let mut next = start_slots.to_vec();
     for &i in &d.neg {
-        match d.axis {
-            Axis::Vertical => next[i].rect.w = target.saturating_sub(next[i].rect.x).max(NORM_MIN),
-            Axis::Horizontal => {
-                next[i].rect.h = target.saturating_sub(next[i].rect.y).max(NORM_MIN);
+        if let Some(slot) = next.get_mut(i) {
+            match d.axis {
+                Axis::Vertical => slot.rect.w = target.saturating_sub(slot.rect.x).max(NORM_MIN),
+                Axis::Horizontal => {
+                    slot.rect.h = target.saturating_sub(slot.rect.y).max(NORM_MIN);
+                }
             }
         }
     }
     for &i in &d.pos_panes {
-        match d.axis {
-            Axis::Vertical => {
-                let far = start_slots[i].rect.right();
-                next[i].rect.x = target;
-                next[i].rect.w = far.saturating_sub(target).max(NORM_MIN);
-            }
-            Axis::Horizontal => {
-                let far = start_slots[i].rect.bottom();
-                next[i].rect.y = target;
-                next[i].rect.h = far.saturating_sub(target).max(NORM_MIN);
+        if let Some(slot) = next.get_mut(i) {
+            match d.axis {
+                Axis::Vertical => {
+                    let far = slot.rect.right();
+                    slot.rect.x = target;
+                    slot.rect.w = far.saturating_sub(target).max(NORM_MIN);
+                }
+                Axis::Horizontal => {
+                    let far = slot.rect.bottom();
+                    slot.rect.y = target;
+                    slot.rect.h = far.saturating_sub(target).max(NORM_MIN);
+                }
             }
         }
     }
@@ -193,13 +208,16 @@ pub(crate) fn hit_pane_edges_on(
     pt: Pos2,
     screen: Vec2,
 ) -> Option<(usize, Edges)> {
-    let i = (0..slots.len())
-        .filter(|&i| {
-            slot_monitor(&slots[i], mon_count) == monitor
-                && norm_to_egui(slots[i].rect, screen).expand(6.0).contains(pt)
+    let i = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            slot_monitor(s, mon_count) == monitor
+                && norm_to_egui(s.rect, screen).expand(6.0).contains(pt)
         })
-        .max_by_key(|&i| (slots[i].z, i))?;
-    let r = norm_to_egui(slots[i].rect, screen);
+        .max_by_key(|&(i, s)| (s.z, i))
+        .map(|(i, _)| i)?;
+    let r = norm_to_egui(slots.get(i)?.rect, screen);
     let edge_m = 12.0;
     let corner_m = 20.0;
     let mut e = Edges {
@@ -350,48 +368,56 @@ pub(crate) fn find_swap_target(
     let drag_area = rect_area(start_rect);
     (0..slots.len())
         .filter(|&i| {
-            if i == dragging || slot_monitor(&slots[i], mon_count) != drag_mon {
+            let Some(si) = slots.get(i) else {
+                return false;
+            };
+            if i == dragging || slot_monitor(si, mon_count) != drag_mon {
                 return false;
             }
             // A floating PiP pane dragged over the larger background pane it already sat on top
             // of should move freely rather than snapping into a swap with the background.
-            if rects_overlap(start_rect, slots[i].rect) && drag_area < rect_area(slots[i].rect) {
+            if rects_overlap(start_rect, si.rect) && drag_area < rect_area(si.rect) {
                 return false;
             }
-            let r = norm_to_egui(slots[i].rect, screen);
+            let r = norm_to_egui(si.rect, screen);
             // Center 65% of the other pane acts as a clear swap drop zone.
             let inner = Rect::from_center_size(r.center(), r.size() * 0.65);
             inner.contains(pt)
         })
-        .max_by_key(|&i| (slots[i].z, i))
+        .max_by_key(|&i| (slots.get(i).map_or(0, |s| s.z), i))
 }
 
 /// Raises `pane` above every other pane on its monitor in Z-order (compactly re-indexed
 /// 0..N per monitor), while keeping smaller floating PiP panes that sit completely inside
 /// `pane` above it so clicking the background pane never hides PiP windows behind it.
 pub(crate) fn bring_to_front(slots: &mut [PaneSlot], pane: usize, mon_count: usize) {
-    if slots.len() <= 1 || pane >= slots.len() {
+    if slots.len() <= 1 {
         return;
     }
-    let pane_mon = slot_monitor(&slots[pane], mon_count);
+    let Some(pane_slot) = slots.get(pane) else {
+        return;
+    };
+    let pane_mon = slot_monitor(pane_slot, mon_count);
+    let pane_rect = pane_slot.rect;
     // Keep Z=0 on non-overlapping tiled panes unless panes on the same monitor overlap.
-    let overlaps = (0..slots.len()).any(|j| {
-        j != pane
-            && slot_monitor(&slots[j], mon_count) == pane_mon
-            && rects_overlap(slots[pane].rect, slots[j].rect)
+    let overlaps = slots.iter().enumerate().any(|(j, sj)| {
+        j != pane && slot_monitor(sj, mon_count) == pane_mon && rects_overlap(pane_rect, sj.rect)
     });
     if !overlaps {
         return;
     }
-    let pane_rect = slots[pane].rect;
     let pane_area = rect_area(pane_rect);
-    let mut ord: Vec<usize> = (0..slots.len())
-        .filter(|&i| slot_monitor(&slots[i], mon_count) == pane_mon)
+    let mut ord: Vec<usize> = slots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, si)| (slot_monitor(si, mon_count) == pane_mon).then_some(i))
         .collect();
     ord.sort_by_key(|&i| {
-        let enclosed_pip = i != pane
-            && rect_contains(pane_rect, slots[i].rect)
-            && rect_area(slots[i].rect) < pane_area;
+        let Some(si) = slots.get(i) else {
+            return (0u8, 0u8, i);
+        };
+        let enclosed_pip =
+            i != pane && rect_contains(pane_rect, si.rect) && rect_area(si.rect) < pane_area;
         let bucket = if enclosed_pip {
             2u8
         } else if i == pane {
@@ -399,10 +425,12 @@ pub(crate) fn bring_to_front(slots: &mut [PaneSlot], pane: usize, mon_count: usi
         } else {
             0
         };
-        (bucket, slots[i].z, i)
+        (bucket, si.z, i)
     });
     for (rank, i) in ord.into_iter().enumerate() {
-        slots[i].z = rank as u8;
+        if let Some(si) = slots.get_mut(i) {
+            si.z = rank as u8;
+        }
     }
 }
 

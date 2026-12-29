@@ -242,5 +242,7 @@ pub fn select_target_output_index(
         .filter(|(_, (n, _, _, _, _))| eligible(n))
         .map(|(i, _)| i)
         .collect();
-    Some(real_indices[fallback_idx.min(real_indices.len() - 1)])
+    real_indices
+        .get(fallback_idx.min(real_indices.len().saturating_sub(1)))
+        .copied()
 }

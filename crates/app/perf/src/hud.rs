@@ -124,7 +124,10 @@ pub fn paint_pane_osd(p: &egui::Painter, args: PaneOsdArgs<'_>) -> Rect {
     let pad_y = 6.0 * scale;
     let accent_w = 2.5;
 
-    let col = PLAYER_COLORS[copy.index % PLAYER_COLORS.len()];
+    let col = PLAYER_COLORS
+        .get(copy.index % PLAYER_COLORS.len())
+        .copied()
+        .unwrap_or(Color32::WHITE);
     let a = |c: Color32| c.gamma_multiply(alpha);
 
     // Build rows as rich monospace/strong lines so we can measure exact box size first.
@@ -368,7 +371,10 @@ pub fn paint_frametime_graph(
         (inner.bottom() - (ms / y_max).clamp(0.0, 1.0) * inner.height())
             .clamp(inner.top(), inner.bottom())
     };
-    let mut prev = pos2(inner.left(), y_of(samples_ms[0]));
+    let Some(&first) = samples_ms.first() else {
+        return;
+    };
+    let mut prev = pos2(inner.left(), y_of(first));
 
     // Color each segment by spike severity (smooth = player/good color, spike = amber/red).
     for (i, &ms) in samples_ms.iter().enumerate().skip(1) {

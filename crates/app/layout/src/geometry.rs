@@ -51,18 +51,24 @@ pub fn move_pane_to_monitor(
     target_mon: usize,
     mon_count: usize,
 ) {
-    if pane >= slots.len() || mon_count <= 1 {
+    if mon_count <= 1 {
         return;
     }
-    let old_mon = slot_monitor(&slots[pane], mon_count);
+    let Some(old_mon) = slots.get(pane).map(|s| slot_monitor(s, mon_count)) else {
+        return;
+    };
     let target_mon = target_mon.min(mon_count - 1);
     if old_mon == target_mon {
         return;
     }
-    slots[pane].monitor = target_mon as u8;
+    if let Some(slot) = slots.get_mut(pane) {
+        slot.monitor = target_mon as u8;
+    }
     for mon in [old_mon, target_mon] {
-        let idxs: Vec<usize> = (0..slots.len())
-            .filter(|&i| slot_monitor(&slots[i], mon_count) == mon)
+        let idxs: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (slot_monitor(s, mon_count) == mon).then_some(i))
             .collect();
         if idxs.is_empty() {
             continue;
@@ -73,9 +79,11 @@ pub fn move_pane_to_monitor(
             n => LayoutPreset::Grid2x2.to_slots(n),
         };
         for (slot_idx, cell) in idxs.into_iter().zip(tiled) {
-            slots[slot_idx].rect = cell.rect;
-            slots[slot_idx].z = cell.z;
-            slots[slot_idx].keep_picture = false;
+            if let Some(slot) = slots.get_mut(slot_idx) {
+                slot.rect = cell.rect;
+                slot.z = cell.z;
+                slot.keep_picture = false;
+            }
         }
     }
 }
@@ -91,17 +99,20 @@ pub(super) fn select_pane_dir(
     mon_count: usize,
 ) -> Option<usize> {
     let n = slots.len();
-    if n <= 1 || cur >= n {
+    if n <= 1 {
         return None;
     }
-    let cur_mon = slot_monitor(&slots[cur], mon_count);
-    let same_mon: Vec<usize> = (0..n)
-        .filter(|&i| slot_monitor(&slots[i], mon_count) == cur_mon)
+    let cur_slot = slots.get(cur)?;
+    let cur_mon = slot_monitor(cur_slot, mon_count);
+    let same_mon: Vec<usize> = slots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (slot_monitor(s, mon_count) == cur_mon).then_some(i))
         .collect();
     if same_mon.len() <= 1 {
         return None;
     }
-    let c = slots[cur].rect;
+    let c = cur_slot.rect;
     let cx = f32::from(c.x) + f32::from(c.w) * 0.5;
     let cy = f32::from(c.y) + f32::from(c.h) * 0.5;
     let mut best: Option<(usize, f32)> = None;
@@ -109,7 +120,9 @@ pub(super) fn select_pane_dir(
         if i == cur {
             continue;
         }
-        let s = &slots[i];
+        let Some(s) = slots.get(i) else {
+            continue;
+        };
         let ox = f32::from(s.rect.x) + f32::from(s.rect.w) * 0.5;
         let oy = f32::from(s.rect.y) + f32::from(s.rect.h) * 0.5;
         let vx = ox - cx;
@@ -134,7 +147,7 @@ pub(super) fn select_pane_dir(
     } else {
         same_mon.len() - 1
     };
-    Some(same_mon[(pos + step) % same_mon.len()])
+    same_mon.get((pos + step) % same_mon.len()).copied()
 }
 
 /// Parameters for a single controller-driven pane resize step.
@@ -164,10 +177,9 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], args: ResizePaneStepArgs<
         screen,
         mon_count,
     } = args;
-    if pane >= slots.len() {
+    let Some(pane_mon) = slots.get(pane).map(|s| slot_monitor(s, mon_count)) else {
         return false;
-    }
-    let pane_mon = slot_monitor(&slots[pane], mon_count);
+    };
     let step = if fine { PAD_STEP_FINE } else { PAD_STEP_COARSE };
     let mut changed = false;
     let try_axis = |slots: &mut [PaneSlot], axis: Axis, dir: i32| -> bool {
@@ -189,18 +201,22 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], args: ResizePaneStepArgs<
             let mut min_pos = NORM_MIN;
             let mut max_pos = NORM_SCALE - NORM_MIN;
             for &i in &d.neg {
-                let base = match axis {
-                    Axis::Vertical => slots[i].rect.x,
-                    Axis::Horizontal => slots[i].rect.y,
-                };
-                min_pos = min_pos.max(base.saturating_add(NORM_MIN));
+                if let Some(slot) = slots.get(i) {
+                    let base = match axis {
+                        Axis::Vertical => slot.rect.x,
+                        Axis::Horizontal => slot.rect.y,
+                    };
+                    min_pos = min_pos.max(base.saturating_add(NORM_MIN));
+                }
             }
             for &i in &d.pos_panes {
-                let far = match axis {
-                    Axis::Vertical => slots[i].rect.right(),
-                    Axis::Horizontal => slots[i].rect.bottom(),
-                };
-                max_pos = max_pos.min(far.saturating_sub(NORM_MIN));
+                if let Some(slot) = slots.get(i) {
+                    let far = match axis {
+                        Axis::Vertical => slot.rect.right(),
+                        Axis::Horizontal => slot.rect.bottom(),
+                    };
+                    max_pos = max_pos.min(far.saturating_sub(NORM_MIN));
+                }
             }
             if min_pos > max_pos {
                 return false;
@@ -212,26 +228,30 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], args: ResizePaneStepArgs<
                 return false;
             }
             for &i in &d.neg {
-                match axis {
-                    Axis::Vertical => {
-                        slots[i].rect.w = target.saturating_sub(slots[i].rect.x).max(NORM_MIN);
-                    }
-                    Axis::Horizontal => {
-                        slots[i].rect.h = target.saturating_sub(slots[i].rect.y).max(NORM_MIN);
+                if let Some(slot) = slots.get_mut(i) {
+                    match axis {
+                        Axis::Vertical => {
+                            slot.rect.w = target.saturating_sub(slot.rect.x).max(NORM_MIN);
+                        }
+                        Axis::Horizontal => {
+                            slot.rect.h = target.saturating_sub(slot.rect.y).max(NORM_MIN);
+                        }
                     }
                 }
             }
             for &i in &d.pos_panes {
-                match axis {
-                    Axis::Vertical => {
-                        let far = slots[i].rect.right();
-                        slots[i].rect.x = target;
-                        slots[i].rect.w = far.saturating_sub(target).max(NORM_MIN);
-                    }
-                    Axis::Horizontal => {
-                        let far = slots[i].rect.bottom();
-                        slots[i].rect.y = target;
-                        slots[i].rect.h = far.saturating_sub(target).max(NORM_MIN);
+                if let Some(slot) = slots.get_mut(i) {
+                    match axis {
+                        Axis::Vertical => {
+                            let far = slot.rect.right();
+                            slot.rect.x = target;
+                            slot.rect.w = far.saturating_sub(target).max(NORM_MIN);
+                        }
+                        Axis::Horizontal => {
+                            let far = slot.rect.bottom();
+                            slot.rect.y = target;
+                            slot.rect.h = far.saturating_sub(target).max(NORM_MIN);
+                        }
                     }
                 }
             }
@@ -239,7 +259,10 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], args: ResizePaneStepArgs<
             return true;
         }
         // Standalone / floating pane (e.g. PiP): grow/shrink the pane directly.
-        let r = slots[pane].rect;
+        let Some(pane_slot) = slots.get(pane) else {
+            return false;
+        };
+        let r = pane_slot.rect;
         let next = match axis {
             Axis::Vertical => {
                 let nw = (i32::from(r.w) + dir * step)
@@ -258,7 +281,7 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], args: ResizePaneStepArgs<
         };
         // A pane that keeps its picture's shape grows as its picture: the other way
         // from its middle, else from one side, never onto another pane.
-        let next = match locked_aspect(&slots[pane], pictures.get(pane).copied().flatten()) {
+        let next = match locked_aspect(pane_slot, pictures.get(pane).copied().flatten()) {
             Some(a) => {
                 let edges = match axis {
                     Axis::Vertical => Edges {
@@ -284,11 +307,11 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], args: ResizePaneStepArgs<
                     ],
                 };
                 let clear = |c: NormRect| {
-                    (0..slots.len()).all(|j| {
+                    slots.iter().enumerate().all(|(j, sj)| {
                         j == pane
-                            || slot_monitor(&slots[j], mon_count) != pane_mon
-                            || !rects_overlap(c, slots[j].rect)
-                            || rects_overlap(r, slots[j].rect)
+                            || slot_monitor(sj, mon_count) != pane_mon
+                            || !rects_overlap(c, sj.rect)
+                            || rects_overlap(r, sj.rect)
                     })
                 };
                 match options.into_iter().find(|c| clear(*c)) {
@@ -298,8 +321,10 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], args: ResizePaneStepArgs<
             }
             None => next,
         };
-        if next != r {
-            slots[pane].rect = next;
+        if next != r
+            && let Some(slot) = slots.get_mut(pane)
+        {
+            slot.rect = next;
             return true;
         }
         false
@@ -373,15 +398,23 @@ pub(super) fn move_rect_by(
 }
 
 pub(super) fn swap_slot_rects(slots: &mut [PaneSlot], a: usize, b: usize) {
-    if a == b || a >= slots.len() || b >= slots.len() {
+    if a == b {
         return;
     }
-    let a_rect = slots[a].rect;
-    let a_z = slots[a].z;
-    slots[a].rect = slots[b].rect;
-    slots[a].z = slots[b].z;
-    slots[b].rect = a_rect;
-    slots[b].z = a_z;
+    let (Some(sa), Some(sb)) = (
+        slots.get(a).map(|s| (s.rect, s.z)),
+        slots.get(b).map(|s| (s.rect, s.z)),
+    ) else {
+        return;
+    };
+    if let Some(slot) = slots.get_mut(a) {
+        slot.rect = sb.0;
+        slot.z = sb.1;
+    }
+    if let Some(slot) = slots.get_mut(b) {
+        slot.rect = sa.0;
+        slot.z = sa.1;
+    }
 }
 
 /// Swaps `pane` with the next pane in screen reading order on its monitor (top-to-bottom,
@@ -389,38 +422,52 @@ pub(super) fn swap_slot_rects(slots: &mut [PaneSlot], a: usize, b: usize) {
 /// swaps its full monitor placement `(monitor, rect, z)` with the next pane across monitors.
 /// Returns `pane`'s resulting monitor index.
 pub(super) fn swap_next_visual(slots: &mut [PaneSlot], pane: usize, mon_count: usize) -> usize {
-    if slots.len() <= 1 || pane >= slots.len() {
+    if slots.len() <= 1 {
         return slots.get(pane).map_or(0, |s| slot_monitor(s, mon_count));
     }
-    let pane_mon = slot_monitor(&slots[pane], mon_count);
-    let mut same_mon: Vec<usize> = (0..slots.len())
-        .filter(|&i| slot_monitor(&slots[i], mon_count) == pane_mon)
+    let Some(pane_mon) = slots.get(pane).map(|s| slot_monitor(s, mon_count)) else {
+        return 0;
+    };
+    let mut same_mon: Vec<usize> = slots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (slot_monitor(s, mon_count) == pane_mon).then_some(i))
         .collect();
     if same_mon.len() > 1 {
-        same_mon.sort_by_key(|&i| (slots[i].rect.y / 500, slots[i].rect.x, i));
+        same_mon.sort_by_key(|&i| {
+            slots
+                .get(i)
+                .map_or((0, 0, i), |s| (s.rect.y / 500, s.rect.x, i))
+        });
         let pos = same_mon.iter().position(|&i| i == pane).unwrap_or(0);
-        let other = same_mon[(pos + 1) % same_mon.len()];
-        swap_slot_rects(slots, pane, other);
+        if let Some(&other) = same_mon.get((pos + 1) % same_mon.len()) {
+            swap_slot_rects(slots, pane, other);
+        }
         return pane_mon;
     }
     let mut order: Vec<usize> = (0..slots.len()).collect();
     order.sort_by_key(|&i| {
-        (
-            slot_monitor(&slots[i], mon_count),
-            slots[i].rect.y / 500,
-            slots[i].rect.x,
-            i,
-        )
+        slots.get(i).map_or((0, 0, 0, i), |s| {
+            (slot_monitor(s, mon_count), s.rect.y / 500, s.rect.x, i)
+        })
     });
     let pos = order.iter().position(|&i| i == pane).unwrap_or(0);
-    let other = order[(pos + 1) % order.len()];
-    if other != pane {
-        let a_mon = slots[pane].monitor;
-        slots[pane].monitor = slots[other].monitor;
-        slots[other].monitor = a_mon;
+    if let Some(&other) = order.get((pos + 1) % order.len())
+        && other != pane
+        && let (Some(a_mon), Some(b_mon)) = (
+            slots.get(pane).map(|s| s.monitor),
+            slots.get(other).map(|s| s.monitor),
+        )
+    {
+        if let Some(slot) = slots.get_mut(pane) {
+            slot.monitor = b_mon;
+        }
+        if let Some(slot) = slots.get_mut(other) {
+            slot.monitor = a_mon;
+        }
         swap_slot_rects(slots, pane, other);
     }
-    slot_monitor(&slots[pane], mon_count)
+    slots.get(pane).map_or(0, |s| slot_monitor(s, mon_count))
 }
 
 // ---- the game's picture in its pane ----
@@ -489,7 +536,10 @@ pub(super) fn relock_divider(
             ) else {
                 continue;
             };
-            let cell = next[i].rect;
+            let Some(slot) = next.get_mut(i) else {
+                continue;
+            };
+            let cell = slot.rect;
             let edges = match (d.axis, before) {
                 (Axis::Vertical, true) => Edges {
                     right: true,
@@ -515,7 +565,7 @@ pub(super) fn relock_divider(
                 (Axis::Horizontal, true) => r.y = cell.bottom().saturating_sub(r.h),
                 (Axis::Horizontal, false) => r.y = cell.y,
             }
-            next[i].rect = NormRect::clamped(r.x, r.y, r.w, r.h);
+            slot.rect = NormRect::clamped(r.x, r.y, r.w, r.h);
         }
     }
 }
@@ -651,7 +701,12 @@ pub(super) fn fit_pictures_on(
     for (_, preset, _) in preset_list(k, 1) {
         let cells = preset.to_slots(k);
         if cells.len() != k
-            || (0..k).any(|i| (i + 1..k).any(|j| rects_overlap(cells[i].rect, cells[j].rect)))
+            || cells.iter().enumerate().any(|(i, ci)| {
+                cells
+                    .iter()
+                    .skip(i + 1)
+                    .any(|cj| rects_overlap(ci.rect, cj.rect))
+            })
         {
             continue;
         }
@@ -670,12 +725,14 @@ pub(super) fn fit_pictures_on(
             };
             area += u64::from(drawn.width) * u64::from(drawn.height);
             let keep_picture = pictures.get(idx).copied().flatten().is_some();
-            out[idx] = PaneSlot {
-                rect: px_to_norm(drawn, screen),
-                fit: PaneFit::Fit,
-                keep_picture,
-                ..slots[idx]
-            };
+            if let (Some(base), Some(dst)) = (slots.get(idx), out.get_mut(idx)) {
+                *dst = PaneSlot {
+                    rect: px_to_norm(drawn, screen),
+                    fit: PaneFit::Fit,
+                    keep_picture,
+                    ..*base
+                };
+            }
         }
         if best.as_ref().is_none_or(|(a, _)| area > *a) {
             best = Some((area, out));

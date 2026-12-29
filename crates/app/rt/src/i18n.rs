@@ -100,7 +100,7 @@ static TABLES: [OnceLock<HashMap<&'static str, &'static str>>; LANGS.len()] =
 
 /// A language's embedded text.
 pub fn text(i: usize) -> &'static str {
-    LANGS[i].2
+    LANGS.get(i).or_else(|| LANGS.first()).map_or("", |l| l.2)
 }
 
 /// Reads a language file: `key = text` lines.
@@ -130,7 +130,11 @@ pub fn parse(text: &'static str) -> HashMap<&'static str, &'static str> {
 }
 
 fn table(i: usize) -> &'static HashMap<&'static str, &'static str> {
-    TABLES[i].get_or_init(|| parse(text(i)))
+    let idx = if i < TABLES.len() { i } else { 0 };
+    TABLES
+        .get(idx)
+        .unwrap_or_else(|| &TABLES[0])
+        .get_or_init(|| parse(text(idx)))
 }
 
 /// The language for a system language tag ("de-AT" -> "de", "zh-Hant-HK" -> "zh-TW",
@@ -190,7 +194,10 @@ pub fn set(choice: &str) {
 
 /// The language in use, as a code from `LANGS`.
 pub fn code() -> &'static str {
-    LANGS[CURRENT.load(Ordering::Relaxed)].0
+    LANGS
+        .get(CURRENT.load(Ordering::Relaxed))
+        .or_else(|| LANGS.first())
+        .map_or("en", |l| l.0)
 }
 
 /// Which CJK font a fallback should prefer for the language in use (`platform::fallback_font`).
@@ -276,7 +283,8 @@ pub fn trf(key: &'static str, args: &[(&str, String)]) -> String {
     let pick = |i: usize| -> Option<&'static str> {
         match n {
             Some(n) => {
-                let form = plural(LANGS[i].0, n);
+                let lang = LANGS.get(i).or_else(|| LANGS.first()).map_or("en", |l| l.0);
+                let form = plural(lang, n);
                 lookup(i, &format!("{key}.{form}"))
                     .or_else(|| lookup(i, &format!("{key}.other")))
                     .or_else(|| lookup(i, &format!("{key}.many")))

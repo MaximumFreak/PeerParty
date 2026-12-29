@@ -275,7 +275,9 @@ impl GameOptions {
                 {
                     other = crate::launch_types::InstanceInputs::auto();
                 }
-                self.split_inputs[j] = other.to_token();
+                if let Some(slot) = self.split_inputs.get_mut(j) {
+                    *slot = other.to_token();
+                }
             }
         }
         self.set_split_input(k, &profile.to_token());
@@ -295,7 +297,9 @@ impl GameOptions {
         if self.split_inputs.len() <= k {
             self.split_inputs.resize(k + 1, "auto".into());
         }
-        self.split_inputs[k] = v.into();
+        if let Some(slot) = self.split_inputs.get_mut(k) {
+            *slot = v.into();
+        }
     }
 
     /// Assigns `token` to player `k`, clearing any duplicate pin on another player so two
@@ -325,7 +329,10 @@ impl GameOptions {
             self.players
                 .clamp(2, crate::launch_types::SplitScreen::MAX_INSTANCES as u8),
         );
-        let active = &self.split_audio_outputs[..self.split_audio_outputs.len().min(n)];
+        let active = self
+            .split_audio_outputs
+            .get(..self.split_audio_outputs.len().min(n))
+            .unwrap_or(&self.split_audio_outputs);
         active
             .iter()
             .any(|s| !s.trim().is_empty())
@@ -644,7 +651,9 @@ impl Prefs {
                 if self.extra_names.len() <= idx {
                     self.extra_names.resize(idx + 1, String::new());
                 }
-                self.extra_names[idx] = value;
+                if let Some(slot) = self.extra_names.get_mut(idx) {
+                    *slot = value;
+                }
                 while self.extra_names.last().is_some_and(|n| n.is_empty()) {
                     self.extra_names.pop();
                 }

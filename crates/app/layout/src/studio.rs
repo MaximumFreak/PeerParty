@@ -282,10 +282,13 @@ impl LayoutStudio {
                 orig_keep_picture,
                 swap_target: Some(other),
                 ..
-            } if other != pane && pane < self.slots.len() && other < self.slots.len() => {
+            } if other != pane
+                && other < self.slots.len()
+                && let Some(slot) = self.slots.get_mut(pane) =>
+            {
                 // Restore dragged pane's pre-drag rect & keep_picture, then swap slots (rect & z) cleanly.
-                self.slots[pane].rect = pane_rect;
-                self.slots[pane].keep_picture = orig_keep_picture;
+                slot.rect = pane_rect;
+                slot.keep_picture = orig_keep_picture;
                 geometry::swap_slot_rects(&mut self.slots, pane, other);
                 actions.push(StudioAction::Commit(self.slots.clone()));
             }

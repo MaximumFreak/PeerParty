@@ -86,12 +86,26 @@ impl X11Win {
             // Publish explicit ICCCM WM_NORMAL_HINTS (USPosition | USSize | PPosition | PSize)
             // before mapping so KWin/Mutter fullscreen this window on its exact target monitor
             // rather than clamping or stacking multi-monitor outputs onto Monitor 0.
-            let mut size_hints: [c_long; 18] = [0; 18];
-            size_hints[0] = 0x0F; // USPosition | USSize | PPosition | PSize
-            size_hints[1] = target_bounds.x as c_long;
-            size_hints[2] = target_bounds.y as c_long;
-            size_hints[3] = w as c_long;
-            size_hints[4] = h as c_long;
+            let size_hints: [c_long; 18] = [
+                0x0F, // USPosition | USSize | PPosition | PSize
+                target_bounds.x as c_long,
+                target_bounds.y as c_long,
+                w as c_long,
+                h as c_long,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ];
             (x.change_property)(
                 dpy,
                 win,
@@ -397,12 +411,26 @@ impl X11Win {
                     self.net_wm_state,
                     [0, self.fullscreen as c_long, 0, 1, 0],
                 );
-                let mut size_hints: [c_long; 18] = [0; 18];
-                size_hints[0] = 0x0F; // USPosition | USSize | PPosition | PSize
-                size_hints[1] = nb.x as c_long;
-                size_hints[2] = nb.y as c_long;
-                size_hints[3] = nw as c_long;
-                size_hints[4] = nh as c_long;
+                let size_hints: [c_long; 18] = [
+                    0x0F, // USPosition | USSize | PPosition | PSize
+                    nb.x as c_long,
+                    nb.y as c_long,
+                    nw as c_long,
+                    nh as c_long,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ];
                 (self.x.change_property)(
                     self.dpy,
                     self.win,
@@ -599,12 +627,16 @@ fn poll_wait(x11_fd: c_int, shared: &Shared, timeout_ms: c_int) -> bool {
         revents: 0,
     }; 2];
     let mut nfds = 0usize;
-    if x11_fd >= 0 {
-        pfds[nfds].fd = x11_fd;
+    if x11_fd >= 0
+        && let Some(pfd) = pfds.get_mut(nfds)
+    {
+        pfd.fd = x11_fd;
         nfds += 1;
     }
-    if let Some(w) = &shared.wake {
-        pfds[nfds].fd = w.read_fd;
+    if let Some(w) = &shared.wake
+        && let Some(pfd) = pfds.get_mut(nfds)
+    {
+        pfd.fd = w.read_fd;
         nfds += 1;
     }
     if nfds > 0 {
@@ -612,7 +644,9 @@ fn poll_wait(x11_fd: c_int, shared: &Shared, timeout_ms: c_int) -> bool {
         let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
         if rc > 0
             && x11_fd >= 0
-            && pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+            && pfds
+                .first()
+                .is_some_and(|p| p.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0)
         {
             shared.close.store(true, Ordering::Release);
             return false;

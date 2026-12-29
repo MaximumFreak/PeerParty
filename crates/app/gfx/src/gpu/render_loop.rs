@@ -517,7 +517,7 @@ impl LoopState {
         });
         if present_ms >= PRESENT_STALL_MS {
             for (i, slot_opt) in take.iter().enumerate() {
-                if let Some(o) = self.panes[i].opened.as_mut()
+                if let Some(o) = self.panes.get_mut(i).and_then(|p| p.opened.as_mut())
                     && (slot_opt.is_some_and(|(_, ready)| ready > 0) || o.last_present_waited)
                 {
                     o.stall_cooldown = STALL_COOLDOWN_PRESENTS;
@@ -561,7 +561,7 @@ impl LoopState {
             }
         }
         for (i, slot_opt) in take.iter().enumerate() {
-            if let Some(o) = self.panes[i].opened.as_mut() {
+            if let Some(o) = self.panes.get_mut(i).and_then(|p| p.opened.as_mut()) {
                 o.last_present_waited = hr >= 0 && slot_opt.is_some_and(|(_, ready)| ready > 0);
             }
         }

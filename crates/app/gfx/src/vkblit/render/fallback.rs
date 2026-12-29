@@ -3,6 +3,80 @@
 use super::super::*;
 
 impl Blitter {
+    pub(super) fn alloc_pane_image(
+        &mut self,
+        i: usize,
+        frames: &Arc<PixelFrames>,
+        raw_info: Option<(u32, usize, u32)>,
+    ) -> bool {
+        let want_raw = raw_info.is_some();
+        // Ensure neither in-flight frame is still referencing the old pane's buffers/image.
+        if self.panes.get(i).is_some_and(Option::is_some) {
+            self.wait();
+            if let Some(old) = self.panes.get_mut(i).and_then(Option::take) {
+                self.drop_pane(old);
+            }
+        }
+        let (w, h) = (frames.width, frames.height);
+        let (vk_fmt, bpp, shader_mode, usage) = match raw_info {
+            Some((fmt, bpp, mode)) => (fmt, bpp, mode, 0x2 | 0x4), // TRANSFER_DST | SAMPLED
+            None => (B8G8R8A8_UNORM, 4, 0, 0x1 | 0x2),             // TRANSFER_SRC | TRANSFER_DST
+        };
+        let Some((image, image_mem)) = self.image_fmt(w, h, vk_fmt, usage) else {
+            return false;
+        };
+        let (view, set) = if want_raw {
+            let Some(vs) = self
+                .gfx
+                .as_ref()
+                .and_then(|g| g.alloc_image_set(self.dev, image, vk_fmt))
+            else {
+                // SAFETY: `image` and `image_mem` were just created and never bound to any command buffer.
+                unsafe {
+                    (self.fx.destroy_image)(self.dev, image, 0);
+                    (self.fx.free_mem)(self.dev, image_mem, 0);
+                }
+                return false;
+            };
+            vs
+        } else {
+            (0, 0)
+        };
+        let Some(buffers) = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(bpp))
+            .and_then(|n| self.alloc_staging_pair(n))
+        else {
+            if let Some(g) = self.gfx.as_ref() {
+                g.free_image_set(self.dev, view, set);
+            }
+            // SAFETY: `image` and `image_mem` were just created and never bound to any command buffer.
+            unsafe {
+                (self.fx.destroy_image)(self.dev, image, 0);
+                (self.fx.free_mem)(self.dev, image_mem, 0);
+            }
+            return false;
+        };
+        if let Some(slot_pane) = self.panes.get_mut(i) {
+            *slot_pane = Some(PaneImage {
+                frames: frames.clone(),
+                image,
+                image_mem,
+                view,
+                set,
+                raw_gpu: want_raw,
+                shader_mode,
+                bpp,
+                buffers,
+                staged: None,
+                staged_buf: 0,
+                copied: false,
+                layout: UNDEFINED,
+            });
+        }
+        true
+    }
+
     /// Fallback `vkCmdBlitImage` / CPU path if a driver cannot render into the target image.
     pub(super) fn record_fallback(&mut self, args: super::RecordFallbackArgs<'_>) -> Vec<usize> {
         let super::RecordFallbackArgs {
@@ -25,11 +99,15 @@ impl Blitter {
                 drawn.push(i);
             }
         }
-        crate::frame_plan::sort_pane_order(&mut drawn, |&i| (panes[i].z, i));
+        crate::frame_plan::sort_pane_order(&mut drawn, |&i| (panes.get(i).map_or(0, |p| p.z), i));
 
         let slot = self.slot;
-        let cmd = self.cmds[slot];
-        let any_rotated = drawn.iter().any(|&i| (panes[i].rotation & 3) != 0);
+        let Some(&cmd) = self.cmds.get(slot) else {
+            return Vec::new();
+        };
+        let any_rotated = drawn
+            .iter()
+            .any(|&i| panes.get(i).is_some_and(|p| (p.rotation & 3) != 0));
         let out_bytes = (size.0 as usize)
             .checked_mul(size.1 as usize)
             .and_then(|n| n.checked_mul(4))
@@ -37,7 +115,7 @@ impl Blitter {
         if (valid_ov.is_some() || any_rotated)
             && let Some(out_len) = out_bytes
             && self.ensure_overlay_stage(slot, size)
-            && let Some(stage) = self.overlay_stage[slot].as_ref()
+            && let Some(stage) = self.overlay_stage.get(slot).and_then(Option::as_ref)
         {
             let stage_ptr = stage.mapped;
             let stage_buf = stage.buffer;
@@ -47,25 +125,29 @@ impl Blitter {
                 *px = [0, 0, 0, 255];
             }
             for &i in &drawn {
-                let Some(p) = self.panes[i].as_ref() else {
+                let (Some(p), Some(pane)) =
+                    (self.panes.get(i).and_then(Option::as_ref), panes.get(i))
+                else {
+                    continue;
+                };
+                let Some(buf) = p.buffers.get(p.staged_buf) else {
                     continue;
                 };
                 let sw = p.frames.width as usize;
                 let sh = p.frames.height as usize;
                 // SAFETY: `p.buffers[p.staged_buf]` is persistently mapped for at least `sw * sh * 4` bytes.
-                let src =
-                    unsafe { std::slice::from_raw_parts(p.buffers[p.staged_buf].2, sw * sh * 4) };
+                let src = unsafe { std::slice::from_raw_parts(buf.2, sw * sh * 4) };
                 blit_bgra_cpu(
                     dst,
                     CpuBlitArgs {
                         src,
                         sw,
                         sh,
-                        uv: panes[i].uv,
-                        rotation: panes[i].rotation,
+                        uv: pane.uv,
+                        rotation: pane.rotation,
                         dw: size.0 as usize,
                         dh: size.1 as usize,
-                        dest: panes[i].dest,
+                        dest: pane.dest,
                     },
                 );
             }
@@ -139,7 +221,12 @@ impl Blitter {
             (fx.clear)(cmd, target, TRANSFER_DST, &[0.0, 0.0, 0.0, 1.0], 1, &range);
         }
         for &i in &drawn {
-            let Some(p) = self.panes[i].as_mut() else {
+            let (Some(p), Some(pane)) =
+                (self.panes.get_mut(i).and_then(Option::as_mut), panes.get(i))
+            else {
+                continue;
+            };
+            let Some(buf) = p.buffers.get(p.staged_buf) else {
                 continue;
             };
             let (w, h) = (p.frames.width, p.frames.height);
@@ -159,14 +246,7 @@ impl Blitter {
                         &image_barrier(p.image, p.layout, TRANSFER_DST, 0, 0x1000),
                     );
                     let region = BufferImageCopy::color_2d(0, 0, 0, w, h);
-                    (fx.copy_to_image)(
-                        cmd,
-                        p.buffers[p.staged_buf].0,
-                        p.image,
-                        TRANSFER_DST,
-                        1,
-                        &region,
-                    );
+                    (fx.copy_to_image)(cmd, buf.0, p.image, TRANSFER_DST, 1, &region);
                     (fx.barrier)(
                         cmd,
                         0x1000,
@@ -182,12 +262,12 @@ impl Blitter {
                     p.layout = TRANSFER_SRC;
                     p.copied = true;
                 }
-                let Some(clipped_dst) = crate::geometry::clamp_rect_to_bounds(panes[i].dest, size)
+                let Some(clipped_dst) = crate::geometry::clamp_rect_to_bounds(pane.dest, size)
                 else {
                     continue;
                 };
                 let Some([sx0, sy0, sx1, sy1]) =
-                    clipped_blit_src_rect(panes[i].dest, clipped_dst, panes[i].uv, (w, h))
+                    clipped_blit_src_rect(pane.dest, clipped_dst, pane.uv, (w, h))
                 else {
                     continue;
                 };
@@ -239,15 +319,17 @@ impl Blitter {
     }
 
     fn ensure_overlay_stage(&mut self, slot: usize, size: (u32, u32)) -> bool {
-        if self.overlay_stage[slot]
-            .as_ref()
+        if self
+            .overlay_stage
+            .get(slot)
+            .and_then(Option::as_ref)
             .is_some_and(|s| s.size == size)
         {
             return true;
         }
-        if self.overlay_stage[slot].is_some() {
+        if self.overlay_stage.get(slot).is_some_and(Option::is_some) {
             self.wait();
-            if let Some(old) = self.overlay_stage[slot].take() {
+            if let Some(old) = self.overlay_stage.get_mut(slot).and_then(Option::take) {
                 self.destroy_overlay_stage(old);
             }
         }
@@ -261,21 +343,32 @@ impl Blitter {
         let Some((buffer, memory, mapped)) = self.buffer(bytes, 0x1) else {
             return false;
         };
-        self.overlay_stage[slot] = Some(OverlayStage {
-            size,
-            buffer,
-            memory,
-            mapped,
-        });
-        true
+        if let Some(slot_stage) = self.overlay_stage.get_mut(slot) {
+            *slot_stage = Some(OverlayStage {
+                size,
+                buffer,
+                memory,
+                mapped,
+            });
+            true
+        } else {
+            self.destroy_overlay_stage(OverlayStage {
+                size,
+                buffer,
+                memory,
+                mapped,
+            });
+            false
+        }
     }
 
     /// Ends the current slot's command buffer and submits it, after `wait` (0: nothing)
     /// and signalling `signal`, then advances to the next frame-in-flight slot.
     pub fn submit(&mut self, wait: u64, signal: u64) -> bool {
         let s = self.slot;
-        let cmd = self.cmds[s];
-        let fence = self.fences[s];
+        let (Some(&cmd), Some(&fence)) = (self.cmds.get(s), self.fences.get(s)) else {
+            return false;
+        };
         // Wait at COLOR_ATTACHMENT_OUTPUT | TRANSFER so both render-pass and fallback paths wait cleanly.
         let stage = 0x400u32 | 0x1000u32;
         // SAFETY: `cmd` is recording for `s` and `fence` is not currently pending on the GPU.
@@ -330,15 +423,17 @@ impl Blitter {
         // SAFETY: `self.queue`, `si` (and its semaphore/cmd slices), and `fence` are valid for this submission.
         let ok = unsafe { (self.fx.submit)(self.queue, 1, &si, fence) } == 0;
         #[cfg(unix)]
-        if !ok {
+        if !ok && let Some(sems) = self.slot_temp_sems.get_mut(s) {
             // Submit failed so the GPU never consumed these temporary SYNC_FD semaphores;
             // destroy rather than pool them because their temporary import state is indeterminate.
-            for sem in self.slot_temp_sems[s].drain(..) {
+            for sem in sems.drain(..) {
                 // SAFETY: Submission failed so `sem` is unused on the GPU and must be destroyed.
                 unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
             }
         }
-        self.in_flight[s] = ok;
+        if let Some(in_flight) = self.in_flight.get_mut(s) {
+            *in_flight = ok;
+        }
         self.slot = (s + 1) % FRAMES;
         ok
     }

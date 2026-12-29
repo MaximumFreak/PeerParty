@@ -39,7 +39,9 @@ pub(super) fn sample_frame_nonblack(data: &[u8]) -> bool {
     let mut idx = 0usize;
     while idx < pixels {
         let off = idx * 4;
-        if data[off] != 0 || data[off + 1] != 0 || data[off + 2] != 0 {
+        if let Some(&[r, g, b]) = data.get(off..off + 3)
+            && (r != 0 || g != 0 || b != 0)
+        {
             return true;
         }
         idx += step;
@@ -75,8 +77,12 @@ pub(super) fn sync_wants(
             _ => false,
         };
         if !same || !same_dmabuf {
-            takes[i] = None;
-            dmabuf_seqs[i] = 0;
+            if let Some(t) = takes.get_mut(i) {
+                *t = None;
+            }
+            if let Some(s) = dmabuf_seqs.get_mut(i) {
+                *s = 0;
+            }
             blitter.forget(i);
         }
         let new_has_source = new.frames.is_some() || new.dmabuf.is_some();
@@ -151,8 +157,10 @@ pub(super) fn poll_sources(
             let mut pane_fresh = false;
             if let Some(dmabuf) = &want.dmabuf {
                 let seq = dmabuf.latest_seq();
-                if seq != dmabuf_seqs[i] {
-                    dmabuf_seqs[i] = seq;
+                if let Some(slot) = dmabuf_seqs.get_mut(i)
+                    && seq != *slot
+                {
+                    *slot = seq;
                     pane_fresh = true;
                 }
             }
@@ -162,11 +170,13 @@ pub(super) fn poll_sources(
                 } else {
                     ring.header().take(frames.generation)
                 };
-                if let Some(p) = frame {
-                    if takes[i] != Some((p.slot, p.seq)) {
+                if let Some(p) = frame
+                    && let Some(t_slot) = takes.get_mut(i)
+                {
+                    if *t_slot != Some((p.slot, p.seq)) {
                         pane_fresh = true;
                     }
-                    takes[i] = Some((p.slot, p.seq));
+                    *t_slot = Some((p.slot, p.seq));
                 }
             }
             if pane_fresh {
@@ -184,7 +194,8 @@ pub(super) fn poll_sources(
             .dmabuf
             .as_ref()
             .is_some_and(|d| d.surface().is_some() && d.is_imported());
-        let is_live = (w.frames.is_some() && t.is_some()) || (has_dmabuf && dmabuf_seqs[i] > 0);
+        let is_live = (w.frames.is_some() && t.is_some())
+            || (has_dmabuf && dmabuf_seqs.get(i).copied().unwrap_or(0) > 0);
         live_buf.push(is_live);
         if (w.frames.is_some() || has_dmabuf) && w.dest.width > 0 && w.dest.height > 0 {
             summary.any_visible_source = true;
@@ -266,13 +277,17 @@ pub(super) fn finish_drawn_panes(
         swap,
     } = args;
     for i in drawn {
-        if let (Some(frames), Some((slot, _))) = (&wants[i].frames, takes.get(i).copied().flatten())
-        {
+        if let (Some(frames), Some((slot, _))) = (
+            wants.get(i).and_then(|w| w.frames.as_ref()),
+            takes.get(i).copied().flatten(),
+        ) {
             if logged_frame_gen.len() <= i {
                 logged_frame_gen.resize(i + 1, None);
             }
-            if logged_frame_gen[i] != Some(frames.generation) {
-                logged_frame_gen[i] = Some(frames.generation);
+            if let Some(log_slot) = logged_frame_gen.get_mut(i)
+                && *log_slot != Some(frames.generation)
+            {
+                *log_slot = Some(frames.generation);
                 let nonblack = sample_frame_nonblack(frames.slot(slot));
                 let mode_name = swap.map_or("NONE", |s| present_mode_name(s.present_mode));
                 let (dst_w, dst_h) = panes_buf
@@ -600,7 +615,9 @@ impl PresentLoop {
         let Some(s) = swap.as_ref() else {
             return true;
         };
-        let acq_sem = s.acquired[b.frame_slot()];
+        let Some(&acq_sem) = s.acquired.get(b.frame_slot()) else {
+            return true;
+        };
         let (swap_handle, swap_size, swap_format, can_render_target) =
             (s.swap, s.size, s.format, s.can_render_target);
         let mut index = 0u32;

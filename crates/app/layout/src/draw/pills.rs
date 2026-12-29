@@ -76,14 +76,20 @@ impl LayoutStudio {
         } = args;
         let to_canvas = |n: NormRect| norm_to_egui(n, canvas_size).translate(origin);
         for &i in order {
-            let pr = to_canvas(shown[i]);
+            let Some(&shown_rect) = shown.get(i) else {
+                continue;
+            };
+            let pr = to_canvas(shown_rect);
             let p_info = info.players.get(i);
             let muted = p_info.is_some_and(|p| p.muted);
             let gone = p_info.is_some_and(|p| p.gone);
             let color = if gone {
                 TEXT2
             } else {
-                PLAYER_COLORS[i % PLAYER_COLORS.len()]
+                PLAYER_COLORS
+                    .get(i % PLAYER_COLORS.len())
+                    .copied()
+                    .unwrap_or(Color32::WHITE)
             };
             let mut pill_y = pr.top() + 10.0;
             if pr.intersects(bar_rect.expand(6.0)) && pill_y < bar_rect.bottom() + 8.0 {
@@ -133,7 +139,7 @@ impl LayoutStudio {
                                     PillActionsArgs {
                                         i,
                                         pr,
-                                        picture: pictures[i],
+                                        picture: pictures.get(i).copied().flatten(),
                                         zoomed: info.zoomed,
                                         muted,
                                         mon_count,
@@ -188,11 +194,11 @@ impl LayoutStudio {
             .unwrap_or("");
         let starting = p_info.is_some_and(|p| p.starting);
         let gone = p_info.is_some_and(|p| p.gone);
-        let phys = self.slots[i]
-            .rect
-            .to_pane_rect(info.screen.0, info.screen.1);
-        let (vw, vh) =
-            self.slots[i].virtual_size_for(phys.width, phys.height, info.screen.0, info.screen.1);
+        let Some(slot) = self.slots.get(i) else {
+            return;
+        };
+        let phys = slot.rect.to_pane_rect(info.screen.0, info.screen.1);
+        let (vw, vh) = slot.virtual_size_for(phys.width, phys.height, info.screen.0, info.screen.1);
         // Player badge dot + name + live resolution readout.
         let title = if compact || pname.is_empty() {
             format!("P{}", i + 1)
@@ -285,7 +291,10 @@ impl LayoutStudio {
             self.pad.mode = PadMode::Adjust;
             self.dirty = true;
         }
-        let fit_txt = match self.slots[i].fit {
+        let Some(cur_fit) = self.slots.get(i).map(|s| s.fit) else {
+            return;
+        };
+        let fit_txt = match cur_fit {
             PaneFit::Fit => t!("studio.fit"),
             PaneFit::Fill => t!("studio.fill"),
             PaneFit::Stretch => t!("studio.stretch"),
@@ -298,18 +307,22 @@ impl LayoutStudio {
         if pill_button(
             ui,
             &fit_label,
-            self.slots[i].fit != PaneFit::Fit,
+            cur_fit != PaneFit::Fit,
             false,
             show_pad.then_some(Glyph::North),
             style,
             Some(t!("studio.tip_scale")),
-        ) {
-            self.slots[i].fit = self.slots[i].fit.next();
+        ) && let Some(slot) = self.slots.get_mut(i)
+        {
+            slot.fit = slot.fit.next();
             self.selected = i;
             actions.push(StudioAction::Commit(self.slots.clone()));
             self.dirty = true;
         }
-        let asp_val = match self.slots[i].aspect {
+        let Some(cur_aspect) = self.slots.get(i).map(|s| s.aspect) else {
+            return;
+        };
+        let asp_val = match cur_aspect {
             VirtualAspect::MatchPane => t!("studio.aspect_match").to_string(),
             VirtualAspect::Ratio { num, den } => format!("{num}:{den}"),
         };
@@ -321,13 +334,14 @@ impl LayoutStudio {
         if pill_button(
             ui,
             &asp_label,
-            self.slots[i].aspect != VirtualAspect::MatchPane,
+            cur_aspect != VirtualAspect::MatchPane,
             false,
             show_pad.then_some(Glyph::West),
             style,
             Some(t!("studio.tip_ratio")),
-        ) {
-            self.slots[i].aspect = self.slots[i].aspect.next();
+        ) && let Some(slot) = self.slots.get_mut(i)
+        {
+            slot.aspect = slot.aspect.next();
             self.selected = i;
             actions.push(StudioAction::Commit(self.slots.clone()));
             self.dirty = true;
@@ -342,14 +356,17 @@ impl LayoutStudio {
                 style,
                 Some(t!("studio.tip_trim")),
             )
+            && let Some(slot) = self.slots.get_mut(i)
         {
-            self.slots[i].rect = pic;
-            self.slots[i].keep_picture = true;
+            slot.rect = pic;
+            slot.keep_picture = true;
             self.selected = i;
             actions.push(StudioAction::Commit(self.slots.clone()));
             self.dirty = true;
         }
-        let rot_deg = self.slots[i].rotation_degrees();
+        let Some(rot_deg) = self.slots.get(i).map(|s| s.rotation_degrees()) else {
+            return;
+        };
         let rot_lbl = format!("{rot_deg}°");
         let rot_glyph = (show_pad && !(embedded && mon_count > 1)).then_some(Glyph::Back);
         if pill_button_ex(
@@ -361,8 +378,9 @@ impl LayoutStudio {
                 tip: Some(t!("studio.tip_rotate")),
                 ..PillButton::new(&rot_lbl, style)
             },
-        ) {
-            self.slots[i].rotate_cw();
+        ) && let Some(slot) = self.slots.get_mut(i)
+        {
+            slot.rotate_cw();
             self.selected = i;
             actions.push(StudioAction::Commit(self.slots.clone()));
             self.dirty = true;
@@ -385,8 +403,10 @@ impl LayoutStudio {
             actions.push(StudioAction::ToggleMute(i));
             self.dirty = true;
         }
-        if mon_count > 1 {
-            let cur_m = slot_monitor(&self.slots[i], mon_count);
+        if mon_count > 1
+            && let Some(slot) = self.slots.get(i)
+        {
+            let cur_m = slot_monitor(slot, mon_count);
             let next_m = (cur_m + 1) % mon_count;
             let move_lbl = format!("→ M{}", next_m + 1);
             if pill_button(
