@@ -77,11 +77,13 @@ pub enum Hello {
     Verify(Vec<u8>),
 }
 
-fn cookie(secret: &[u8], peer: &[u8], random: &[u8; 32]) -> Vec<u8> {
+fn cookie(secret: &[u8], peer: &[u8], random: &[u8; 32]) -> [u8; COOKIE_LEN] {
     let mut m = Vec::with_capacity(peer.len() + random.len());
     m.extend_from_slice(peer);
     m.extend_from_slice(random);
-    hmac_sha256(secret, &m)[..COOKIE_LEN].to_vec()
+    let mut out = [0u8; COOKIE_LEN];
+    out.copy_from_slice(&hmac_sha256(secret, &m)[..COOKIE_LEN]);
+    out
 }
 
 /// The cookie exchange (RFC 6347 4.2.1), statelessly: `peer` is the sender's address
@@ -106,12 +108,14 @@ pub fn check_hello(secret: &[u8], peer: &[u8], d: &[u8]) -> Hello {
     if ct_eq(&hello.cookie, &want) {
         return Hello::Verified;
     }
-    let mut b = DTLS10.to_vec();
+    let mut b = Vec::with_capacity(3 + want.len());
+    b.extend_from_slice(&DTLS10);
     b.push(want.len() as u8);
     b.extend_from_slice(&want);
     let m = handshake_msg(HS_HELLO_VERIFY_REQUEST, msg_seq, &b);
     // The ClientHello's record sequence number, as RFC 6347 asks.
-    let mut out = vec![CT_HANDSHAKE, DTLS10[0], DTLS10[1]];
+    let mut out = Vec::with_capacity(13 + m.len());
+    out.extend_from_slice(&[CT_HANDSHAKE, DTLS10[0], DTLS10[1]]);
     out.extend_from_slice(&seq.to_be_bytes());
     out.extend_from_slice(&(m.len() as u16).to_be_bytes());
     out.extend_from_slice(&m);
@@ -203,8 +207,9 @@ pub fn ciphers(
     client_random: &[u8; 32],
     server_random: &[u8; 32],
 ) -> (Cipher, Cipher) {
-    let mut seed = server_random.to_vec();
-    seed.extend_from_slice(client_random);
+    let mut seed = [0u8; 64];
+    seed[..32].copy_from_slice(server_random);
+    seed[32..].copy_from_slice(client_random);
     let kb = prf(master, "key expansion", &seed, 40);
     let c = Cipher {
         aes: Aes::new(&kb[..16]),
@@ -220,7 +225,8 @@ pub fn ciphers(
 /// A DTLS handshake message as one fragment (the form the transcript hashes).
 pub fn handshake_msg(kind: u8, msg_seq: u16, body: &[u8]) -> Vec<u8> {
     let len = (body.len() as u32).to_be_bytes();
-    let mut m = vec![kind, len[1], len[2], len[3]];
+    let mut m = Vec::with_capacity(12 + body.len());
+    m.extend_from_slice(&[kind, len[1], len[2], len[3]]);
     m.extend_from_slice(&msg_seq.to_be_bytes());
     m.extend_from_slice(&[0, 0, 0, len[1], len[2], len[3]]);
     m.extend_from_slice(body);
@@ -611,8 +617,9 @@ impl Session {
                         48,
                     )
                 } else {
-                    let mut seed = self.client_random.to_vec();
-                    seed.extend_from_slice(&self.server_random);
+                    let mut seed = [0u8; 64];
+                    seed[..32].copy_from_slice(&self.client_random);
+                    seed[32..].copy_from_slice(&self.server_random);
                     prf(&pms, "master secret", &seed, 48)
                 };
                 let (c, s) = ciphers(&self.master, &self.client_random, &self.server_random);
