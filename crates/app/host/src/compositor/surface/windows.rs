@@ -593,22 +593,26 @@ pub fn maintain_outputs(
         .first()
         .and_then(Option::as_ref)
         .is_some_and(|w| w.0.is_minimized());
+    let mut waiting = Vec::new();
     for m in 0..outputs.len() {
         if outputs.get(m).is_none_or(Option::is_none) {
             continue;
         }
-        let waiting: Vec<PaneRect> = shown
-            .iter()
-            .enumerate()
-            .skip(instances.len())
-            .map(|(i, &p)| {
-                if pending.contains(&(i as u32)) && pane_mons.get(i).copied().unwrap_or(0) == m {
-                    p
-                } else {
-                    HIDDEN
-                }
-            })
-            .collect();
+        waiting.clear();
+        waiting.extend(
+            shown
+                .iter()
+                .enumerate()
+                .skip(instances.len())
+                .map(|(i, &p)| {
+                    if pending.contains(&(i as u32)) && pane_mons.get(i).copied().unwrap_or(0) == m
+                    {
+                        p
+                    } else {
+                        HIDDEN
+                    }
+                }),
+        );
         let Some(&bounds) = monitors.get(m) else {
             continue;
         };
