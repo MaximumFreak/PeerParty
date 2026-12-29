@@ -702,7 +702,6 @@ impl Server {
         let Some(c) = self.conns.get_mut(&actor) else {
             return;
         };
-        let mut delivered = Vec::new();
         let mut lost = Vec::new();
         while let Some(e) = c.window.front() {
             let d = distance(e.seq, h.ack);
@@ -713,17 +712,14 @@ impl Server {
             if d <= -64 || h.mask >> (-d) & 1 == 0 {
                 lost.push(e);
             } else {
-                delivered.push(e);
-            }
-        }
-        for e in delivered {
-            if let Some(g) = e.globals {
-                c.acked_globals = g;
-            }
-            for (id, _) in e.objects {
-                if let Some(s) = c.objects.get_mut(&id) {
-                    s.create_unconfirmed = false;
-                    s.create_in_flight = false;
+                if let Some(g) = e.globals {
+                    c.acked_globals = g;
+                }
+                for (id, _) in e.objects {
+                    if let Some(s) = c.objects.get_mut(&id) {
+                        s.create_unconfirmed = false;
+                        s.create_in_flight = false;
+                    }
                 }
             }
         }
