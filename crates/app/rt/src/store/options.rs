@@ -177,10 +177,11 @@ impl GameOptions {
 
     /// The value passed to `--layout` (resolving `"custom"` to its saved `slots:...` string).
     pub fn split_layout_arg(&self) -> String {
-        if self.effective_split_layout() == "custom" {
+        let eff = self.effective_split_layout();
+        if eff == "custom" {
             self.split_custom_layout.clone()
         } else {
-            self.effective_split_layout().to_string()
+            eff.to_string()
         }
     }
 

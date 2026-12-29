@@ -323,15 +323,19 @@ pub fn rewrite(data: &mut [u8], swaps: &[(u64, u64)], accounts: bool) -> Swapped
     } else {
         Vec::new()
     };
-    let wide: Vec<(Vec<u8>, Vec<u8>)> = swaps
-        .iter()
-        .map(|(a, b)| (utf16(&a.to_string()), utf16(&b.to_string())))
-        .filter(|(a, b)| a.len() == b.len())
-        .collect();
     let txt: Vec<(Vec<u8>, Vec<u8>)> = swaps
         .iter()
         .map(|(a, b)| (a.to_string().into_bytes(), b.to_string().into_bytes()))
         .filter(|(a, b)| a.len() == b.len())
+        .collect();
+    let wide: Vec<(Vec<u8>, Vec<u8>)> = txt
+        .iter()
+        .map(|(a, b)| {
+            (
+                a.iter().flat_map(|&c| [c, 0]).collect(),
+                b.iter().flat_map(|&c| [c, 0]).collect(),
+            )
+        })
         .collect();
     let order = byte_order(data, &bin);
     let mut i = 0;
