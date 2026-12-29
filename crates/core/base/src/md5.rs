@@ -93,9 +93,11 @@ pub fn hmac_md5(key: &[u8], data: &[u8]) -> [u8; 16] {
     let mut k_pad = [0u8; 64];
     if key.len() > 64 {
         let hashed = md5(key);
-        k_pad[..16].copy_from_slice(&hashed);
-    } else {
-        k_pad[..key.len()].copy_from_slice(key);
+        if let Some(dst) = k_pad.get_mut(..16) {
+            dst.copy_from_slice(&hashed);
+        }
+    } else if let Some(dst) = k_pad.get_mut(..key.len()) {
+        dst.copy_from_slice(key);
     }
     let mut inner_state = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
     let mut ipad = [0u8; 64];
@@ -108,10 +110,12 @@ pub fn hmac_md5(key: &[u8], data: &[u8]) -> [u8; 16] {
     let inner_digest = finalize_md5(&mut inner_state, data, total_inner_bits);
 
     let mut outer = [0u8; 80];
-    for (dst, &k) in outer[..64].iter_mut().zip(k_pad.iter()) {
+    for (dst, &k) in outer.iter_mut().zip(k_pad.iter()) {
         *dst = k ^ 0x5c;
     }
-    outer[64..80].copy_from_slice(&inner_digest);
+    if let Some(dst) = outer.get_mut(64..80) {
+        dst.copy_from_slice(&inner_digest);
+    }
     md5(&outer)
 }
 
@@ -121,17 +125,25 @@ fn finalize_md5(state: &mut [u32; 4], data: &[u8], total_bits: u64) -> [u8; 16] 
         compress_block(state, block);
     }
     let mut tail = [0u8; 128];
-    tail[..rem.len()].copy_from_slice(rem);
-    tail[rem.len()] = 0x80;
+    if let Some(dst) = tail.get_mut(..rem.len()) {
+        dst.copy_from_slice(rem);
+    }
+    if let Some(slot) = tail.get_mut(rem.len()) {
+        *slot = 0x80;
+    }
     let total_tail_len = if rem.len() < 56 { 64 } else { 128 };
-    tail[total_tail_len - 8..total_tail_len].copy_from_slice(&total_bits.to_le_bytes());
-    let (tail_blocks, _) = tail[..total_tail_len].as_chunks::<64>();
-    for block in tail_blocks {
-        compress_block(state, block);
+    if let Some(dst) = tail.get_mut(total_tail_len - 8..total_tail_len) {
+        dst.copy_from_slice(&total_bits.to_le_bytes());
+    }
+    if let Some(active) = tail.get(..total_tail_len) {
+        let (tail_blocks, _) = active.as_chunks::<64>();
+        for block in tail_blocks {
+            compress_block(state, block);
+        }
     }
     let mut out = [0u8; 16];
-    for (i, x) in state.iter().enumerate() {
-        out[4 * i..4 * i + 4].copy_from_slice(&x.to_le_bytes());
+    for (dst, x) in out.as_chunks_mut::<4>().0.iter_mut().zip(state.iter()) {
+        *dst = x.to_le_bytes();
     }
     out
 }
@@ -150,17 +162,19 @@ fn compress_block(state: &mut [u32; 4], block: &[u8; 64]) {
             32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
             _ => (c ^ (b | !d), (7 * i) % 16),
         };
-        let sum = a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g]);
-        let next_b = b.wrapping_add(sum.rotate_left(S[i]));
+        let sum = a
+            .wrapping_add(f)
+            .wrapping_add(K.get(i).copied().unwrap_or(0))
+            .wrapping_add(m.get(g).copied().unwrap_or(0));
+        let next_b = b.wrapping_add(sum.rotate_left(S.get(i).copied().unwrap_or(0)));
         a = d;
         d = c;
         c = b;
         b = next_b;
     }
-    state[0] = state[0].wrapping_add(a);
-    state[1] = state[1].wrapping_add(b);
-    state[2] = state[2].wrapping_add(c);
-    state[3] = state[3].wrapping_add(d);
+    for (dst, add) in state.iter_mut().zip([a, b, c, d]) {
+        *dst = dst.wrapping_add(add);
+    }
 }
 
 #[cfg(test)]

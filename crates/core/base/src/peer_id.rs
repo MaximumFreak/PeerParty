@@ -15,11 +15,16 @@ pub struct PeerId(
 impl PeerId {
     /// The id of the player with this public key.
     pub fn of_key(key: &[u8; 32]) -> Self {
-        let h = Sha256::new()
+        let h: [u8; 32] = Sha256::new()
             .chain_update(b"peerparty peer id")
             .chain_update(key)
-            .finalize();
-        PeerId(std::array::from_fn(|i| h[i]))
+            .finalize()
+            .into();
+        let mut id = [0u8; 16];
+        if let Some(head) = h.first_chunk::<16>() {
+            id = *head;
+        }
+        PeerId(id)
     }
 
     /// Random bytes in an id's shape (lobby ids and the like; a player's id is `of_key`),
@@ -50,7 +55,7 @@ impl fmt::Display for PeerId {
 impl fmt::Debug for PeerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut buf = [0u8; 8];
-        crate::hex::encode_hex_buf(&self.0[..4], &mut buf);
+        crate::hex::encode_hex_buf(self.0.get(..4).unwrap_or_default(), &mut buf);
         write!(f, "PeerId({})", std::str::from_utf8(&buf).unwrap_or(""))
     }
 }

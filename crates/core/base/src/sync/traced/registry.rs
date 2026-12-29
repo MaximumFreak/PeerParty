@@ -280,7 +280,9 @@ fn register_thread() -> u64 {
 /// comes back to `me`.
 pub(super) fn cycle(reg: &Registry, me: u64) -> Option<([u64; MAX_CYCLE], usize)> {
     let mut path = [0u64; MAX_CYCLE];
-    path[0] = me;
+    if let Some(first) = path.first_mut() {
+        *first = me;
+    }
     let mut n = 1;
     let mut cur = me;
     loop {
@@ -288,10 +290,16 @@ pub(super) fn cycle(reg: &Registry, me: u64) -> Option<([u64; MAX_CYCLE], usize)
         if next == me {
             return Some((path, n));
         }
-        if next == 0 || next == UNKNOWN || n == MAX_CYCLE || path[..n].contains(&next) {
+        if next == 0
+            || next == UNKNOWN
+            || n == MAX_CYCLE
+            || path.get(..n).is_some_and(|seen| seen.contains(&next))
+        {
             return None;
         }
-        path[n] = next;
+        if let Some(slot) = path.get_mut(n) {
+            *slot = next;
+        }
         n += 1;
         cur = next;
     }

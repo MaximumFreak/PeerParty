@@ -141,10 +141,7 @@ impl LogPii {
 
 fn is_bare_root(p: &str) -> bool {
     let b = p.as_bytes();
-    b.is_empty()
-        || p == "/"
-        || p == "\\"
-        || (b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+    b.is_empty() || p == "/" || p == "\\" || matches!(b, [c, b':'] if c.is_ascii_alphabetic())
 }
 
 fn add_path_variants(out: &mut Vec<(String, String)>, path: &str, repl: &str) {
@@ -196,15 +193,24 @@ fn extract_user_dir_prefix(path: &str) -> Option<(String, String, String)> {
     for m in MARKERS {
         let Some(pos) = lower.find(m) else { continue };
         let seg_start = pos + m.len();
-        let rest = &path[seg_start..];
+        let Some(rest) = path.get(seg_start..) else {
+            continue;
+        };
         let seg_len = rest.find(['\\', '/']).unwrap_or(rest.len());
-        let seg = &rest[..seg_len];
+        let Some(seg) = rest.get(..seg_len) else {
+            continue;
+        };
         if seg.is_empty() || seg == "<user>" || is_non_personal_user_dir(seg) {
             continue;
         }
-        let prefix = path[..seg_start + seg_len].to_string();
-        let repl = format!("{}<user>", &path[..seg_start]);
-        return Some((prefix, repl, seg.to_string()));
+        let Some(prefix) = path.get(..seg_start + seg_len) else {
+            continue;
+        };
+        let Some(lead) = path.get(..seg_start) else {
+            continue;
+        };
+        let repl = format!("{lead}<user>");
+        return Some((prefix.to_string(), repl, seg.to_string()));
     }
     None
 }
@@ -400,15 +406,16 @@ pub(super) fn redact_log_line_with<'a>(s: &'a str, pii: &LogPii) -> Cow<'a, str>
 fn match_ci_at(s: &str, i: usize, needle: &str) -> Option<usize> {
     if needle.is_ascii() {
         let end = i.checked_add(needle.len())?;
-        if end <= s.len()
-            && s.is_char_boundary(end)
-            && s.as_bytes()[i..end].eq_ignore_ascii_case(needle.as_bytes())
+        if s.is_char_boundary(end)
+            && s.as_bytes()
+                .get(i..end)
+                .is_some_and(|slice| slice.eq_ignore_ascii_case(needle.as_bytes()))
         {
             return Some(needle.len());
         }
         return None;
     }
-    let mut s_chars = s[i..].char_indices();
+    let mut s_chars = s.get(i..)?.char_indices();
     let mut matched = 0;
     for nc in needle.chars() {
         let (off, sc) = s_chars.next()?;
@@ -421,27 +428,26 @@ fn match_ci_at(s: &str, i: usize, needle: &str) -> Option<usize> {
 }
 
 fn is_path_token_end(s: &str, end: usize) -> bool {
-    if end >= s.len() {
-        return true;
-    }
-    matches!(
-        s.as_bytes()[end],
-        b'\\'
-            | b'/'
-            | b' '
-            | b'\t'
-            | b'\r'
-            | b'\n'
-            | b'"'
-            | b'\''
-            | b')'
-            | b']'
-            | b'}'
-            | b','
-            | b';'
-            | b':'
-            | b'>'
-    )
+    s.as_bytes().get(end).is_none_or(|&b| {
+        matches!(
+            b,
+            b'\\'
+                | b'/'
+                | b' '
+                | b'\t'
+                | b'\r'
+                | b'\n'
+                | b'"'
+                | b'\''
+                | b')'
+                | b']'
+                | b'}'
+                | b','
+                | b';'
+                | b':'
+                | b'>'
+        )
+    })
 }
 
 pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
@@ -449,33 +455,39 @@ pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<S
         return None;
     }
     // Drive-letter prefixes (`C:\...`) can sit right after `\\?\`, `\??\`, or `file:///`.
-    let drive_prefix = needle.len() >= 2
-        && needle.as_bytes()[0].is_ascii_alphabetic()
-        && needle.as_bytes()[1] == b':';
+    let drive_prefix = matches!(needle.as_bytes(), [c, b':', ..] if c.is_ascii_alphabetic());
     if needle.is_ascii() {
         let nbytes = needle.as_bytes();
         let nlen = nbytes.len();
-        let n0_lo = nbytes[0].to_ascii_lowercase();
-        let n0_hi = nbytes[0].to_ascii_uppercase();
+        let &n0 = nbytes.first()?;
+        let n0_lo = n0.to_ascii_lowercase();
+        let n0_hi = n0.to_ascii_uppercase();
         let check_file_uri = needle.starts_with('/') || drive_prefix;
         return rewrite_matches(s, repl, |s, from| {
             let bytes = s.as_bytes();
-            if bytes.len() < nlen || from > bytes.len() - nlen {
+            let limit = bytes.len().checked_sub(nlen)?;
+            if from > limit {
                 return None;
             }
-            let limit = bytes.len() - nlen;
             let mut i = from;
             while i <= limit {
-                let b = bytes[i];
-                if b == n0_lo || b == n0_hi {
+                if let Some(&b) = bytes.get(i)
+                    && (b == n0_lo || b == n0_hi)
+                {
                     let end = i + nlen;
-                    if bytes[i..end].eq_ignore_ascii_case(nbytes) && is_path_token_end(s, end) {
+                    if bytes
+                        .get(i..end)
+                        .is_some_and(|slice| slice.eq_ignore_ascii_case(nbytes))
+                        && is_path_token_end(s, end)
+                    {
                         let file_uri_start = check_file_uri
-                            && i >= 7
-                            && bytes[i - 7..i].eq_ignore_ascii_case(b"file://");
+                            && i.checked_sub(7)
+                                .and_then(|st| bytes.get(st..i))
+                                .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"));
                         let file_uri_drive = drive_prefix
-                            && i >= 8
-                            && bytes[i - 8..i].eq_ignore_ascii_case(b"file:///");
+                            && i.checked_sub(8)
+                                .and_then(|st| bytes.get(st..i))
+                                .is_some_and(|p| p.eq_ignore_ascii_case(b"file:///"));
                         if is_path_token_start(s, i, drive_prefix)
                             || file_uri_start
                             || file_uri_drive
@@ -490,13 +502,17 @@ pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<S
         });
     }
     rewrite_matches(s, repl, |s, from| {
-        for (off, _) in s[from..].char_indices() {
+        let bytes = s.as_bytes();
+        for (off, _) in s.get(from..)?.char_indices() {
             let i = from + off;
-            let file_uri_start = i >= 7
-                && s.as_bytes()[i - 7..i].eq_ignore_ascii_case(b"file://")
-                && (needle.starts_with('/') || drive_prefix);
-            let file_uri_drive =
-                drive_prefix && i >= 8 && s.as_bytes()[i - 8..i].eq_ignore_ascii_case(b"file:///");
+            let file_uri_start = (needle.starts_with('/') || drive_prefix)
+                && i.checked_sub(7)
+                    .and_then(|st| bytes.get(st..i))
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"));
+            let file_uri_drive = drive_prefix
+                && i.checked_sub(8)
+                    .and_then(|st| bytes.get(st..i))
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"file:///"));
             if (is_path_token_start(s, i, drive_prefix) || file_uri_start || file_uri_drive)
                 && let Some(len) = match_ci_at(s, i, needle)
                 && is_path_token_end(s, i + len)
@@ -515,36 +531,47 @@ pub(super) fn replace_word_ci(s: &str, needle: &str, repl: &str) -> Option<Strin
     if needle.is_ascii() {
         let nbytes = needle.as_bytes();
         let nlen = nbytes.len();
-        let n0_lo = nbytes[0].to_ascii_lowercase();
-        let n0_hi = nbytes[0].to_ascii_uppercase();
+        let &n0 = nbytes.first()?;
+        let n0_lo = n0.to_ascii_lowercase();
+        let n0_hi = n0.to_ascii_uppercase();
         return rewrite_matches(s, repl, |s, from| {
             let bytes = s.as_bytes();
-            if bytes.len() < nlen || from > bytes.len() - nlen {
+            let limit = bytes.len().checked_sub(nlen)?;
+            if from > limit {
                 return None;
             }
-            let limit = bytes.len() - nlen;
             let mut i = from;
             while i <= limit {
-                let b = bytes[i];
-                if b == n0_lo || b == n0_hi {
+                if let Some(&b) = bytes.get(i)
+                    && (b == n0_lo || b == n0_hi)
+                {
                     let end = i + nlen;
-                    if bytes[i..end].eq_ignore_ascii_case(nbytes) {
-                        let left_ok = i == 0
-                            || if bytes[i - 1].is_ascii() {
-                                !bytes[i - 1].is_ascii_alphanumeric()
-                            } else {
-                                !s[..i]
-                                    .chars()
-                                    .next_back()
-                                    .is_some_and(char::is_alphanumeric)
-                            };
+                    if bytes
+                        .get(i..end)
+                        .is_some_and(|slice| slice.eq_ignore_ascii_case(nbytes))
+                    {
+                        let left_ok =
+                            i.checked_sub(1)
+                                .and_then(|p| bytes.get(p))
+                                .is_none_or(|&prev| {
+                                    if prev.is_ascii() {
+                                        !prev.is_ascii_alphanumeric()
+                                    } else {
+                                        !s.get(..i)
+                                            .and_then(|p| p.chars().next_back())
+                                            .is_some_and(char::is_alphanumeric)
+                                    }
+                                });
                         if left_ok {
-                            let right_ok = end == bytes.len()
-                                || if bytes[end].is_ascii() {
-                                    !bytes[end].is_ascii_alphanumeric()
+                            let right_ok = bytes.get(end).is_none_or(|&next| {
+                                if next.is_ascii() {
+                                    !next.is_ascii_alphanumeric()
                                 } else {
-                                    !s[end..].chars().next().is_some_and(char::is_alphanumeric)
-                                };
+                                    !s.get(end..)
+                                        .and_then(|p| p.chars().next())
+                                        .is_some_and(char::is_alphanumeric)
+                                }
+                            });
                             if right_ok {
                                 return Some((i, end));
                             }
@@ -557,18 +584,20 @@ pub(super) fn replace_word_ci(s: &str, needle: &str, repl: &str) -> Option<Strin
         });
     }
     rewrite_matches(s, repl, |s, from| {
-        for (off, _) in s[from..].char_indices() {
+        for (off, _) in s.get(from..)?.char_indices() {
             let i = from + off;
-            if s[..i]
-                .chars()
-                .next_back()
+            if s.get(..i)
+                .and_then(|p| p.chars().next_back())
                 .is_some_and(char::is_alphanumeric)
             {
                 continue;
             }
             if let Some(len) = match_ci_at(s, i, needle) {
                 let end = i + len;
-                if s[end..].chars().next().is_none_or(|c| !c.is_alphanumeric()) {
+                if s.get(end..)
+                    .and_then(|p| p.chars().next())
+                    .is_none_or(|c| !c.is_alphanumeric())
+                {
                     return Some((i, end));
                 }
             }

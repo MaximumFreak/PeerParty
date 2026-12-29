@@ -348,28 +348,37 @@ impl<T> Mutex<T> {
         let mut sig_len = 1;
         if known && holder.thread == me {
             kind = Kind::SelfWait;
-            sig[0] = 1;
+            if let Some(slot) = sig.first_mut() {
+                *slot = 1;
+            }
         } else if let Some((p, n)) = known.then(|| cycle(&reg, me)).flatten() {
             path = p;
             kind = Kind::Cycle(n);
-            sig[0] = 2;
-            sig[1..=n].copy_from_slice(&path[..n]);
+            if let Some(slot) = sig.first_mut() {
+                *slot = 2;
+            }
+            if let (Some(dst), Some(src)) = (sig.get_mut(1..=n), path.get(..n)) {
+                dst.copy_from_slice(src);
+            }
             sig_len = n + 1;
         } else if holder.thread != UNKNOWN
             && !reg.threads.get(&holder.thread).is_some_and(|t| t.alive)
         {
             kind = Kind::DeadHolder;
-            sig[0] = 3;
-            sig[1] = holder.thread;
+            if let Some(dst) = sig.get_mut(..2) {
+                dst.copy_from_slice(&[3, holder.thread]);
+            }
             sig_len = 2;
         } else if waited >= self.thresholds.report_after {
             kind = Kind::Long;
-            sig[0] = 4;
+            if let Some(slot) = sig.first_mut() {
+                *slot = 4;
+            }
         } else {
             turn.pending = None;
             return None;
         }
-        let sig = fnv(&sig[..sig_len]);
+        let sig = fnv(sig.get(..sig_len).unwrap_or_default());
         // A cycle or a dead holder read from snapshots that waiters refresh at their own pace could
         // be a moment's mix: it must show twice in a row.
         if matches!(kind, Kind::Cycle(..) | Kind::DeadHolder) {
@@ -409,7 +418,9 @@ impl<T> Mutex<T> {
                 )
             }
             Kind::Cycle(n) => {
-                let hops: Vec<(ThreadSnap, Wait, ThreadSnap)> = path[..n]
+                let hops: Vec<(ThreadSnap, Wait, ThreadSnap)> = path
+                    .get(..n)
+                    .unwrap_or_default()
                     .iter()
                     .filter_map(|t| {
                         let w = *reg.waits.get(t)?;
