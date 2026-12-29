@@ -624,13 +624,8 @@ pub fn handle_player_lookup(raw_path: &str) -> (u16, String) {
 mod tests {
     use super::query_param;
 
-    fn reference_query_param(raw_path: &str, key: &str) -> Option<String> {
-        let (_, params) = crate::util::http::split_path_query(raw_path);
-        crate::util::http::query_one_ignore_case(&params, key).map(str::to_string)
-    }
-
     #[test]
-    fn query_param_matches_reference_across_edge_cases() {
+    fn query_param_handles_edge_cases() {
         let cases = [
             ("/game/player", "a", None),
             ("/game/player?", "a", None),
@@ -667,11 +662,6 @@ mod tests {
             let expected = expected.map(str::to_string);
             let actual = query_param(raw_path, key);
             assert_eq!(actual, expected, "path={raw_path:?} key={key:?}");
-            assert_eq!(
-                actual,
-                reference_query_param(raw_path, key),
-                "parity mismatch path={raw_path:?} key={key:?}"
-            );
         }
     }
 

@@ -10,8 +10,9 @@ use peerparty_core::sync::traced::Mutex;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::uuid;
 use crate::util::json::Json;
+use crate::util::time::unix_now as unix_secs;
 
-use super::auth::{error_json, local_identity, unix_secs};
+use super::auth::{error_json, local_identity};
 use super::config;
 
 /// Maximum number of Cloud Storage objects or KV entries persisted per player.

@@ -1,8 +1,9 @@
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::random_text;
 use crate::util::json::Json;
+use crate::util::time::unix_now as unix_secs;
 
-use super::super::auth::{error_json, local_identity, peer_from_player_id, unix_secs};
+use super::super::auth::{error_json, local_identity, peer_from_player_id};
 use super::super::rooms::{self, room_to_json};
 use super::{
     CHAT_SOCK, CloudAttr, INVITE_SOCK, JOIN_CODE_ALPHABET, LobbyRec, MAX_CHAT_LEN,

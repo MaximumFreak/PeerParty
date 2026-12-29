@@ -8,10 +8,12 @@ fn wait_search_result_wakes_immediately_on_completion() {
     let h = Arc::clone(&test_hub);
     let producer = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(5));
-        h.complete_search(77, vec![Lobby::new(NS)]);
+        h.searches.complete(77, vec![Lobby::new(NS)]);
     });
     let start = Instant::now();
-    let got = test_hub.wait_search_result(77, Duration::from_millis(400));
+    let got = test_hub
+        .searches
+        .wait_timeout(77, Duration::from_millis(400));
     let elapsed = start.elapsed();
     let _ = producer.join();
 
@@ -25,9 +27,11 @@ fn wait_search_result_wakes_immediately_on_completion() {
 #[test]
 fn wait_search_result_handles_precompleted_without_lost_wakeup() {
     let test_hub = BlazeHub::new();
-    test_hub.complete_search(88, vec![Lobby::new(NS)]);
+    test_hub.searches.complete(88, vec![Lobby::new(NS)]);
     let start = Instant::now();
-    let got = test_hub.wait_search_result(88, Duration::from_millis(400));
+    let got = test_hub
+        .searches
+        .wait_timeout(88, Duration::from_millis(400));
     let elapsed = start.elapsed();
 
     assert_eq!(got.map(|v| v.len()), Some(1));
@@ -41,7 +45,9 @@ fn wait_search_result_handles_precompleted_without_lost_wakeup() {
 fn wait_search_result_times_out_when_no_completion() {
     let test_hub = BlazeHub::new();
     let start = Instant::now();
-    let got = test_hub.wait_search_result(99, Duration::from_millis(30));
+    let got = test_hub
+        .searches
+        .wait_timeout(99, Duration::from_millis(30));
     let elapsed = start.elapsed();
 
     assert!(got.is_none());

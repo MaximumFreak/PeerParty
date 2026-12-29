@@ -11,11 +11,10 @@ use std::time::{Duration, Instant};
 
 use peerparty_core::sync::Condvar;
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{JoinResult, Lan, Lobby, PeerId};
+use peerparty_core::{JoinResult, Lan, PeerId};
 
 use super::super::frame::FireFrame;
 
-// ---- Blaze Component IDs ----
 pub const COMP_AUTH: u16 = 0x0001;
 pub const COMP_GAMEMANAGER: u16 = 0x0004;
 pub const COMP_REDIRECTOR: u16 = 0x0005;
@@ -24,10 +23,8 @@ pub const COMP_MESSAGING: u16 = 0x000F;
 pub const COMP_ASSOCIATION: u16 = 0x0019;
 pub const COMP_USERSESSIONS: u16 = 0x7802;
 
-// ---- Redirector (0x0005) ----
 pub(super) const CMD_REDIR_GET_SERVER_INSTANCE: u16 = 0x0001;
 
-// ---- Util (0x0009) ----
 pub(super) const CMD_UTIL_FETCH_CLIENT_CONFIG: u16 = 0x0001;
 pub(super) const CMD_UTIL_PING: u16 = 0x0002;
 pub(super) const CMD_UTIL_LOCALIZE_STRINGS: u16 = 0x0004;
@@ -42,7 +39,6 @@ pub(super) const CMD_UTIL_SET_CLIENT_DATA: u16 = 0x0003;
 pub(super) const CMD_UTIL_SET_CLIENT_METRICS: u16 = 0x0016;
 pub(super) const CMD_UTIL_SET_CONNECTION_STATE: u16 = 0x0017;
 
-// ---- Authentication (0x0001) ----
 pub(super) const CMD_AUTH_LIST_USER_ENTITLEMENTS2: u16 = 0x001D;
 pub(super) const CMD_AUTH_GET_AUTH_TOKEN: u16 = 0x0024;
 pub(super) const CMD_AUTH_LOGIN: u16 = 0x0028;
@@ -53,7 +49,6 @@ pub(super) const CMD_AUTH_LIST_PERSONAS: u16 = 0x0064;
 pub(super) const CMD_AUTH_LOGIN_PERSONA: u16 = 0x006E;
 pub(super) const CMD_AUTH_ORIGIN_LOGIN: u16 = 0x0098;
 
-// ---- UserSessions (0x7802) ----
 pub(super) const CMD_US_FETCH_EXTENDED_DATA: u16 = 0x0003;
 pub(super) const CMD_US_UPDATE_EXTENDED_DATA_ATTR: u16 = 0x0005;
 pub(super) const CMD_US_UPDATE_HARDWARE_FLAGS: u16 = 0x0008;
@@ -72,7 +67,6 @@ pub(super) const NOTIFY_US_USER_ADDED: u16 = 0x0002;
 pub(super) const NOTIFY_US_USER_REMOVED: u16 = 0x0003;
 pub(super) const NOTIFY_US_USER_SESSION_LOGIN: u16 = 0x0008;
 
-// ---- GameManager (0x0004) ----
 pub(super) const CMD_GM_CREATE_GAME: u16 = 0x0001;
 pub(super) const CMD_GM_DESTROY_GAME: u16 = 0x0002;
 pub(super) const CMD_GM_ADVANCE_GAME_STATE: u16 = 0x0003;
@@ -104,7 +98,6 @@ pub(super) const NOTIFY_GM_GAME_STATE_CHANGE: u16 = 0x0064;
 pub(super) const NOTIFY_GM_GAME_SETTINGS_CHANGE: u16 = 0x006E;
 pub(super) const NOTIFY_GM_PLAYER_STATE_CHANGE: u16 = 0x0074;
 
-// ---- Messaging (0x000F) ----
 pub(super) const CMD_MSG_SEND_MESSAGE: u16 = 0x0001;
 pub(super) const CMD_MSG_FETCH_MESSAGES: u16 = 0x0002;
 pub(super) const CMD_MSG_PURGE_MESSAGES: u16 = 0x0003;
@@ -112,7 +105,6 @@ pub(super) const CMD_MSG_TOUCH_MESSAGES: u16 = 0x0004;
 pub(super) const CMD_MSG_GET_MESSAGES: u16 = 0x0005;
 pub(super) const NOTIFY_MSG_MESSAGE: u16 = 0x0001;
 
-// ---- Association (0x0019) ----
 pub(super) const CMD_ASSOC_ADD_USERS: u16 = 0x0001;
 pub(super) const CMD_ASSOC_REMOVE_USERS: u16 = 0x0002;
 pub(super) const CMD_ASSOC_GET_LIST_FOR_USER: u16 = 0x0004;
@@ -308,18 +300,6 @@ impl BlazeHub {
             join_epoch: AtomicU64::new(0),
             messages: Mutex::new("blaze.messages", VecDeque::new()),
         }
-    }
-
-    pub(super) fn complete_search(&self, search_id: u64, results: Vec<Lobby>) {
-        self.searches.complete(search_id, results);
-    }
-
-    pub(super) fn wait_search_result(
-        &self,
-        search_id: u64,
-        timeout: Duration,
-    ) -> Option<Vec<Lobby>> {
-        self.searches.wait_timeout(search_id, timeout)
     }
 
     pub(super) fn complete_join(&self, lobby: String, result: JoinResult) {

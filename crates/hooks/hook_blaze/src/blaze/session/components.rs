@@ -33,8 +33,6 @@ use super::state::{
     blaze_id, hub, local_identity, now_unix_secs, peer_net_info,
 };
 
-// ---- Component 0x0005: Redirector ----
-
 pub(super) fn handle_redirector(
     req: &FireFrame,
     server_ip: Ipv4Addr,
@@ -60,8 +58,6 @@ pub(super) fn handle_redirector(
     }
     (FireFrame::response(req, Vec::new()), Vec::new())
 }
-
-// ---- Component 0x0009: Util ----
 
 fn default_util_conf() -> BTreeMap<String, String> {
     let mut conf = BTreeMap::new();
@@ -248,8 +244,6 @@ fn write_ticker_fields(w: &mut TdfWriter, ip_str: &str) {
     w.string("SKEY", "peerparty-ticker");
 }
 
-// ---- Component 0x0001: Authentication ----
-
 pub(super) fn handle_auth(req: &FireFrame) -> (FireFrame, Vec<FireFrame>) {
     let (me, uid, name) = local_identity();
     let mut w = TdfWriter::new();
@@ -354,8 +348,6 @@ pub(super) fn handle_auth(req: &FireFrame) -> (FireFrame, Vec<FireFrame>) {
 
     (FireFrame::response(req, w.into_bytes()), notifs)
 }
-
-// ---- Component 0x7802: UserSessions ----
 
 pub(super) fn handle_user_sessions(
     req: &FireFrame,
@@ -516,8 +508,6 @@ fn resolve_user(
     (me, local_name.to_string(), hub().net_info.lock().clone())
 }
 
-// ---- Component 0x000F: Messaging ----
-
 fn extract_message_body(fields: &[(TdfTag, TdfValue)]) -> String {
     let Some(map) = find_field(fields, "ATTR").map(TdfValue::as_string_map) else {
         return String::new();
@@ -599,8 +589,6 @@ pub(super) fn handle_messaging(
 
     (FireFrame::response(req, w.into_bytes()), notifs)
 }
-
-// ---- Component 0x0019: Association (Friends List) ----
 
 pub(super) fn handle_association(req: &FireFrame) -> (FireFrame, Vec<FireFrame>) {
     let (me, _, _) = local_identity();

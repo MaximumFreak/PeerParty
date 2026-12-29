@@ -266,9 +266,7 @@ impl FireFrame {
         }
 
         let mut payload = vec![0u8; payload_len];
-        if payload_len > 0 {
-            read_exact_continuing(reader, &mut payload, deadline)?;
-        }
+        read_exact_continuing(reader, &mut payload, deadline)?;
 
         Ok(Some(Self {
             component,
