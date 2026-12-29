@@ -16,6 +16,7 @@ impl GameSaves {
         let mut lines: Vec<String> = Vec::new();
         let mut budget = MAX_COPY;
         if slot == 0 {
+            let mut keys: Vec<String> = Vec::new();
             for d in self.discovered() {
                 match d {
                     Discovered::Files { zone, rel, real } => {
@@ -29,19 +30,13 @@ impl GameSaves {
                     }
                     Discovered::Registry(k) => {
                         if reg::exists(&k) {
+                            keys.push(k.clone());
                             lines.push(Discovered::Registry(k).to_line());
                         }
                     }
                     Discovered::SteamId(_) | Discovered::SteamRemote => {}
                 }
             }
-            let keys: Vec<String> = lines
-                .iter()
-                .filter_map(|l| match Discovered::from_line(l) {
-                    Some(Discovered::Registry(k)) => Some(k),
-                    _ => None,
-                })
-                .collect();
             report.keys += reg::export(&keys, "Software\\", &into.join("registry.json"))?;
             if let Some(remote) = self.steam_cloud_folder() {
                 report.files += copy_tree(

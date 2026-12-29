@@ -95,25 +95,34 @@ fn hid_name_cache() -> &'static HidNameCache {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn contains_ci(hay: &str, needle: &[u8]) -> bool {
+    hay.as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// Reads friendly HID manufacturer + product name from a device interface path (no read access needed).
 pub(crate) fn friendly_kbm_name(path: &str, kind: KbmKind, ordinal: usize) -> (String, String) {
     if let Some((cached_name, badge)) = hid_name_cache().lock().get(path).cloned() {
         let label = cached_name.unwrap_or_else(|| fallback_kbm_name(kind, ordinal));
         return (label, badge);
     }
-    let lower = path.to_ascii_lowercase();
-    let badge = if lower.contains("acpi") || lower.contains("i8042") || lower.contains("ps2") {
-        "PS/2"
-    } else if lower.contains("bth") || lower.contains("00001124") || lower.contains("00001812") {
-        "Bluetooth"
-    } else if lower.contains("hid#") {
-        "USB"
-    } else {
-        "HID"
-    }
-    .to_string();
+    let badge =
+        if contains_ci(path, b"acpi") || contains_ci(path, b"i8042") || contains_ci(path, b"ps2") {
+            "PS/2"
+        } else if contains_ci(path, b"bth")
+            || contains_ci(path, b"00001124")
+            || contains_ci(path, b"00001812")
+        {
+            "Bluetooth"
+        } else if contains_ci(path, b"hid#") {
+            "USB"
+        } else {
+            "HID"
+        }
+        .to_string();
     let mut resolved = None;
-    if lower.contains("hid#") {
+    if contains_ci(path, b"hid#") {
         use windows_sys::Win32::Devices::HumanInterfaceDevice::{
             HidD_GetManufacturerString, HidD_GetProductString,
         };
@@ -186,27 +195,28 @@ pub(crate) fn friendly_kbm_name(path: &str, kind: KbmKind, ordinal: usize) -> (S
 /// Filters out software/virtual KBM drivers (root-enumerated `ROOT\...`, software `SWD\...`,
 /// RDP / Terminal Services, and virtual HID drivers) so only real hardware appears in Input Stage.
 pub(crate) fn is_virtual_ghost(path: &str) -> bool {
-    let l = path.to_ascii_lowercase();
-    let body = l
+    let body = path
         .strip_prefix(r"\\?\")
-        .or_else(|| l.strip_prefix(r"\??\"))
-        .unwrap_or(&l);
-    if body.starts_with("root#")
-        || body.starts_with("root\\")
-        || body.starts_with("swd#")
-        || body.starts_with("swd\\")
+        .or_else(|| path.strip_prefix(r"\??\"))
+        .unwrap_or(path);
+    if body
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("root#") || p.eq_ignore_ascii_case("root\\"))
+        || body
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("swd#") || p.eq_ignore_ascii_case("swd\\"))
     {
         return true;
     }
-    l.contains("rdp_kbd")
-        || l.contains("rdp_mou")
-        || l.contains("ts_mouse")
-        || l.contains("ts_kbd")
-        || l.contains("virtual_keyboard")
-        || l.contains("virtual_mouse")
-        || l.contains("virtualkeyboard")
-        || l.contains("virtualmouse")
-        || l.contains("vmulti")
+    contains_ci(path, b"rdp_kbd")
+        || contains_ci(path, b"rdp_mou")
+        || contains_ci(path, b"ts_mouse")
+        || contains_ci(path, b"ts_kbd")
+        || contains_ci(path, b"virtual_keyboard")
+        || contains_ci(path, b"virtual_mouse")
+        || contains_ci(path, b"virtualkeyboard")
+        || contains_ci(path, b"virtualmouse")
+        || contains_ci(path, b"vmulti")
 }
 
 /// Enumerates all physical keyboards and mice (static hardware descriptors only).

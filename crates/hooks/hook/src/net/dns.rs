@@ -270,7 +270,7 @@ pub fn answered_here(host: &str) -> bool {
     let Some(to) = redirect(host) else {
         return false;
     };
-    crate::https::server().is_some_and(|ip| ip.to_string() == to)
+    crate::https::server().is_some_and(|ip| to.parse::<std::net::Ipv4Addr>() == Ok(ip))
 }
 
 /// Whether `host` is redirected by PeerParty (local HTTPS stand-in, LAN Photon, or vLAN).
