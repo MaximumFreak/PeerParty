@@ -167,7 +167,8 @@ impl DesktopState {
             .into_iter()
             .map(|d| (d.id, d.label))
             .collect();
-        let prev = std::mem::replace(&mut self.nav.known_pads, cur.clone());
+        let prev = std::mem::replace(&mut self.nav.known_pads, cur);
+        let cur = &self.nav.known_pads;
         if self.nav.started_at.elapsed() < Duration::from_secs(2) {
             return;
         }
@@ -186,10 +187,8 @@ impl DesktopState {
             .iter()
             .find(|(id, _)| !prev.iter().any(|(pid, _)| pid == id))
         {
-            self.say_tone(
-                t!("snack.pad_connected", name = name),
-                SnackTone::PadConnected,
-            );
+            let msg = t!("snack.pad_connected", name = name);
+            self.say_tone(msg, SnackTone::PadConnected);
         } else {
             #[cfg(not(windows))]
             let couch = self.window.couch_mode;
