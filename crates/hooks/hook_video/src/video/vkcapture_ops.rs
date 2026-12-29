@@ -2,7 +2,7 @@
 
 use std::ffi::CStr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use peerparty_protocol::frame_ring::SLOTS;
 use peerparty_vk_proto::vk_ffi::raw::BufferBarrier;
@@ -329,8 +329,8 @@ pub(in crate::video) fn capture(
             },
         );
         drop(w);
-        let out = prepared.and_then(|(entry, submit_fn, outcome)| {
-            submit_copy(queue, info, wait, submit_fn, entry, outcome)
+        let out = prepared.and_then(|(entry, submit_fn, outcome, busy)| {
+            submit_copy(queue, info, wait, submit_fn, entry, outcome, busy)
         });
         drop(created_private);
         return out;
@@ -389,13 +389,34 @@ enum SubmitOutcome {
     Readback(Done),
 }
 
+fn prepare_entry(
+    c: &mut super::VkCapture,
+    dev: usize,
+    e: usize,
+    with_busy: bool,
+) -> (SubmitEntry, Option<Arc<AtomicBool>>) {
+    let busy = with_busy.then(|| {
+        c.entries[e].busy.store(true, Ordering::Release);
+        c.entries[e].busy.clone()
+    });
+    let en = &c.entries[e];
+    let id = SubmitEntry {
+        dev,
+        e,
+        cmd: en.cmd,
+        fence: en.fence,
+        sem: en.sem,
+    };
+    (id, busy)
+}
+
 fn capture_locked(
     queue: usize,
     info: &PresentInfo,
     wait: Option<u64>,
     created_private: &mut PrivateDevicePair,
 ) -> Option<u64> {
-    let (entry, submit_fn, outcome) = {
+    let (entry, submit_fn, outcome, busy) = {
         let mut w = crate::sys::lock(&STATE.world);
         let (dev, family) = *w.queues.get(&queue)?;
         // SAFETY: `info.swap_count > 0` and `info.swaps` / `info.indices` are checked non-null.
@@ -423,13 +444,18 @@ fn capture_locked(
             },
         )
     }?;
-    submit_copy(queue, info, wait, submit_fn, entry, outcome)
+    submit_copy(queue, info, wait, submit_fn, entry, outcome, busy)
 }
 
 fn capture_locked_with(
     created_private: &mut PrivateDevicePair,
     target: CaptureTarget<'_>,
-) -> Option<(SubmitEntry, SubmitFn, SubmitOutcome)> {
+) -> Option<(
+    SubmitEntry,
+    SubmitFn,
+    SubmitOutcome,
+    Option<Arc<AtomicBool>>,
+)> {
     let CaptureTarget {
         dev,
         family,
@@ -494,7 +520,7 @@ fn capture_locked_with(
             !c.entries[i].gpu_pending && !c.entries[i].busy.load(Ordering::Acquire)
         })?;
     c.next = (e + 1) % c.entries.len();
-    let (cmd, fence, sem) = (c.entries[e].cmd, c.entries[e].fence, c.entries[e].sem);
+    let (cmd, fence) = (c.entries[e].cmd, c.entries[e].fence);
     let dst = c.images[slot].0;
     let more = c.more.as_ref()?;
     let (before, after) =
@@ -518,17 +544,12 @@ fn capture_locked_with(
         (fx.end)(cmd);
     }
     let submit_fn = fx.submit;
-    let entry = SubmitEntry {
-        dev,
-        e,
-        cmd,
-        fence,
-        sem,
-    };
-    // Reserve the entry before releasing `STATE.world` so no concurrent present reuses or
-    // reclaims this reset `cmd`/`fence` while `submit_on_queue` runs.
+    // Reserve the entry before releasing `STATE.world`; non-timeline uses `busy` so
+    // `reclaim_gpu` cannot reuse `cmd`/`fence` before the worker job is queued.
+    let (entry, busy) = prepare_entry(c, dev, e, content_sem.is_none());
     let outcome = if let Some(content_sem) = content_sem {
         let ready = c.ring.as_mut()?.next_content_value();
+        c.entries[e].gpu_pending = true;
         SubmitOutcome::Timeline {
             generation,
             slot,
@@ -543,8 +564,7 @@ fn capture_locked_with(
             in_flight: c.in_flight.clone(),
         }
     };
-    c.entries[e].gpu_pending = true;
-    Some((entry, submit_fn, outcome))
+    Some((entry, submit_fn, outcome, busy))
 }
 
 fn submit_copy(
@@ -554,6 +574,7 @@ fn submit_copy(
     submit_fn: SubmitFn,
     id: SubmitEntry,
     outcome: SubmitOutcome,
+    busy: Option<Arc<AtomicBool>>,
 ) -> Option<u64> {
     let (wait_count, waits) = match wait.as_ref() {
         Some(s) => (1, s as *const u64),
@@ -617,12 +638,16 @@ fn submit_copy(
         {
             in_flight[*slot].store(0, Ordering::Release);
         }
-        let mut w = crate::sys::lock(&STATE.world);
-        if let Some(c) = w.devices.get_mut(&id.dev).and_then(|d| d.capture.as_mut())
-            && let Some(entry) = c.entries.get_mut(id.e)
-            && (entry.cmd, entry.fence, entry.sem) == (id.cmd, id.fence, id.sem)
-        {
-            entry.gpu_pending = false;
+        if let Some(busy) = busy {
+            busy.store(false, Ordering::Release);
+        } else {
+            let mut w = crate::sys::lock(&STATE.world);
+            if let Some(c) = w.devices.get_mut(&id.dev).and_then(|d| d.capture.as_mut())
+                && let Some(entry) = c.entries.get_mut(id.e)
+                && (entry.cmd, entry.fence, entry.sem) == (id.cmd, id.fence, id.sem)
+            {
+                entry.gpu_pending = false;
+            }
         }
         if !matches!(outcome, SubmitOutcome::Readback(_)) {
             crate::log_throttled!(3, |n| log!(
@@ -654,8 +679,6 @@ fn submit_copy(
         && let Some(entry) = c.entries.get_mut(id.e)
         && (entry.cmd, entry.fence, entry.sem) == (id.cmd, id.fence, id.sem)
     {
-        entry.busy.store(true, Ordering::Release);
-        entry.gpu_pending = false;
         let busy = entry.busy.clone();
         let done = match outcome {
             SubmitOutcome::Publish {
@@ -684,8 +707,13 @@ fn submit_copy(
                 c.in_flight[slot].store(0, Ordering::Release);
             }
         }
-    } else if let Some((slot, in_flight)) = in_flight_ref {
-        in_flight[slot].store(0, Ordering::Release);
+    } else {
+        if let Some(busy) = busy {
+            busy.store(false, Ordering::Release);
+        }
+        if let Some((slot, in_flight)) = in_flight_ref {
+            in_flight[slot].store(0, Ordering::Release);
+        }
     }
     Some(id.sem)
 }
@@ -728,36 +756,23 @@ fn copies_on(d: &mut super::super::Dev, family: u32) -> bool {
 /// Drops any CPU readback buffers on `queue`'s device once zero-copy DMA-BUF is active,
 /// waiting on pending fences/workers and freeing buffers outside `STATE.world`.
 fn bypass_readback_for_dmabuf(queue: usize) {
-    let pending = {
+    let pending = (|| {
         let mut w = crate::sys::lock(&STATE.world);
-        let dev = w.queues.get(&queue).map(|&(dev, _)| dev);
-        if let Some(dev) = dev
-            && let Some(d) = w.devices.get_mut(&dev)
-        {
-            let fx = d
-                .funcs
-                .as_ref()
-                .map(|f| (f.wait_fences, f.destroy_buffer, f.free_mem));
-            if let Some(c) = d.capture.as_mut() {
-                if !c.dmabuf_bypass {
-                    c.dmabuf_bypass = true;
-                    log!("video: zero-copy DMA-BUF active; skipping CPU pixel readback");
-                }
-                if c.readback.is_some()
-                    && let Some((wait_fences, destroy_buffer, free_mem)) = fx
-                {
-                    let (fences, busy) = c.pending_for_idle();
-                    Some((dev, wait_fences, destroy_buffer, free_mem, fences, busy))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
+        let dev = w.queues.get(&queue).map(|&(dev, _)| dev)?;
+        let d = w.devices.get_mut(&dev)?;
+        let fx = d
+            .funcs
+            .as_ref()
+            .map(|f| (f.wait_fences, f.destroy_buffer, f.free_mem));
+        let c = d.capture.as_mut()?;
+        if !c.dmabuf_bypass {
+            c.dmabuf_bypass = true;
+            log!("video: zero-copy DMA-BUF active; skipping CPU pixel readback");
         }
-    };
+        let (wait_fences, destroy_buffer, free_mem) = fx.filter(|_| c.readback.is_some())?;
+        let (fences, busy) = c.pending_for_idle();
+        Some((dev, wait_fences, destroy_buffer, free_mem, fences, busy))
+    })();
     let Some((dev, wait_fences, destroy_buffer, free_mem, fences, busy)) = pending else {
         return;
     };
@@ -823,7 +838,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         bypass_readback_for_dmabuf(queue);
         return None;
     }
-    let (entry, done, submit_fn) = {
+    let (entry, done, busy, submit_fn) = {
         let mut w = crate::sys::lock(&STATE.world);
         let (dev, family) = *w.queues.get(&queue)?;
         // SAFETY: `info.swap_count > 0` and `info.swaps` / `info.indices` are checked non-null.
@@ -906,7 +921,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
             |i| !c.entries[i].gpu_pending && !c.entries[i].busy.load(Ordering::Acquire),
         )?;
         c.next = (e + 1) % c.entries.len();
-        let (cmd, fence, sem) = (c.entries[e].cmd, c.entries[e].fence, c.entries[e].sem);
+        let (cmd, fence) = (c.entries[e].cmd, c.entries[e].fence);
         let (buffer, mem, bits, coherent) = r.buffers[e];
         let more = c.more.as_ref()?;
         let (before_bar, after_bar) =
@@ -968,20 +983,9 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
                 frames: r.frames.clone(),
             },
         };
-        // Reserve the entry before releasing `STATE.world` so no concurrent present reuses or
-        // reclaims this reset `cmd`/`fence` while `submit_on_queue` runs.
-        c.entries[e].gpu_pending = true;
-        (
-            SubmitEntry {
-                dev,
-                e,
-                cmd,
-                fence,
-                sem,
-            },
-            done,
-            fx.submit,
-        )
+        // Reserve via `busy` so `reclaim_gpu` cannot reuse `cmd`/`fence` before worker enqueue.
+        let (entry, busy) = prepare_entry(c, dev, e, true);
+        (entry, done, busy, fx.submit)
     };
     submit_copy(
         queue,
@@ -990,5 +994,6 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         submit_fn,
         entry,
         SubmitOutcome::Readback(done),
+        busy,
     )
 }
