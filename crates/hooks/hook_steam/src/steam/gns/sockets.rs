@@ -63,7 +63,8 @@ pub(super) fn close_conn(s: &mut State, h: u32, reason: i32, debug: &str) -> boo
     }
     if let (Some(p), Some(lan)) = (c.peer, lan()) {
         if c.state == CONNECTED || c.state == CONNECTING {
-            let mut why = reason.to_le_bytes().to_vec();
+            let mut why = Vec::with_capacity(4 + debug.len());
+            why.extend_from_slice(&reason.to_le_bytes());
             why.extend_from_slice(debug.as_bytes());
             lan.send(
                 p,
@@ -266,7 +267,10 @@ vtable_group! {
             let addr = ip_addr(peer.and_then(|p| lan()?.peer_ip(p)), 0);
             // A game server's SteamID: it, not its host player, is who answers.
             // SAFETY: Caller provides a valid or null `Identity` pointer at `who`.
-            let remote = unsafe { identity_steam_id(who) }.filter(|id| crate::steam::gs::is_server(*id)).unwrap_or(0);
+            let who_id = unsafe { identity_steam_id(who) };
+            let remote = who_id
+                .filter(|id| crate::steam::gs::is_server(*id))
+                .unwrap_or(0);
             // SAFETY: Caller provides `n` valid `ConfigValue` entries at `opts` (or null when `n <= 0`).
             let copts = unsafe { read_create_opts(n, opts) };
             let client_server = server_side(this);
@@ -302,8 +306,7 @@ vtable_group! {
             }
             // A SteamID not known yet (an invite read before its sender's presence came
             // in) waits for them a few seconds, as Steam would while it found the route.
-            // SAFETY: Caller provides a valid or null `Identity` pointer at `who`.
-            let wait = unsafe { identity_steam_id(who) }.filter(|&id| id != 0).map(Wait::Steam);
+            let wait = who_id.filter(|&id| id != 0).map(Wait::Steam);
             connect(peer, socket, copts, addr, client_server, remote, wait)
         }
         "ConnectP2P~2" fn connect_p2p_2(this: usize, who: *const Identity, port: i32) -> u32 {

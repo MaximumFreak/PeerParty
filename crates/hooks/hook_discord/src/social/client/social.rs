@@ -340,25 +340,17 @@ ffi_fn! {
             return;
         };
         let mut st = lock_social(&state, "discord.social.invite");
+        let min_lobby = st.lobbies.values().min_by_key(|l| l.id);
         let secret = st
             .activity
             .as_ref()
             .and_then(|a| a.secrets.as_ref())
-            .map(|s| s.join.clone())
+            .map(|s| s.join.as_str())
             .filter(|s| !s.is_empty())
-            .or_else(|| {
-                st.lobbies
-                    .values()
-                    .min_by_key(|l| l.id)
-                    .map(|l| l.secret.clone())
-                    .filter(|s| !s.is_empty())
-            })
+            .or_else(|| min_lobby.map(|l| l.secret.as_str()).filter(|s| !s.is_empty()))
+            .map(str::to_owned)
             .unwrap_or_default();
-        let lan_lobby_id = st
-            .lobbies
-            .values()
-            .min_by_key(|l| l.id)
-            .map(|l| l.lan_id.clone());
+        let lan_lobby_id = min_lobby.map(|l| l.lan_id.clone());
         let boxed = CallbackBox::new(cb, free, ud);
         if secret.is_empty() {
             st.push_cb(move || {

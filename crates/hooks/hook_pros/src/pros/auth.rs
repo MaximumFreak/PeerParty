@@ -109,25 +109,36 @@ pub fn kernel_session_id() -> String {
     format!("pp-{short}")
 }
 
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let nb = needle.as_bytes();
+    if nb.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(nb.len())
+        .any(|w| w.eq_ignore_ascii_case(nb))
+}
+
 /// Shared commerce/entitlement keyword denylist (`LEGAL.md`).
-fn is_blocked_commerce_name(lower: &str) -> bool {
-    lower.contains("entitlement")
-        || lower.contains("economy")
-        || lower.contains("offer")
-        || lower.contains("store")
-        || lower.contains("purchase")
-        || lower.contains("payment")
-        || lower.contains("billing")
-        || lower.contains("iap")
-        || lower.contains("wallet")
-        || lower.contains("commerce")
-        || lower.contains("shop")
-        || lower.contains("dlc")
-        || lower.contains("license")
-        || lower.contains("licence")
-        || lower.contains("redeem")
-        || lower.contains("voucher")
-        || lower.contains("checkout")
+fn is_blocked_commerce_name(name: &str) -> bool {
+    contains_ascii_ci(name, "entitlement")
+        || contains_ascii_ci(name, "economy")
+        || contains_ascii_ci(name, "offer")
+        || contains_ascii_ci(name, "store")
+        || contains_ascii_ci(name, "purchase")
+        || contains_ascii_ci(name, "payment")
+        || contains_ascii_ci(name, "billing")
+        || contains_ascii_ci(name, "iap")
+        || contains_ascii_ci(name, "wallet")
+        || contains_ascii_ci(name, "commerce")
+        || contains_ascii_ci(name, "shop")
+        || contains_ascii_ci(name, "dlc")
+        || contains_ascii_ci(name, "license")
+        || contains_ascii_ci(name, "licence")
+        || contains_ascii_ci(name, "redeem")
+        || contains_ascii_ci(name, "voucher")
+        || contains_ascii_ci(name, "checkout")
 }
 
 /// Returns true for entitlement, economy, offer, store, or IAP gRPC service or method
@@ -151,13 +162,12 @@ pub fn is_store_or_entitlement_path(path: &str) -> bool {
 /// Whether a requested Hydra/PROS `ServiceIdentity` name refers to an entitlement,
 /// economy, or offer service that must be reported as `ENDPOINT_STATUS_DISABLED`.
 fn is_disabled_service_name(name: &str) -> bool {
-    is_blocked_commerce_name(&name.to_ascii_lowercase())
+    is_blocked_commerce_name(name)
 }
 
 /// Hostname to advertise for a given Hydra/PROS service name.
 fn host_for_service(name: &str) -> &'static str {
-    let lower = name.to_ascii_lowercase();
-    if lower.contains("push") {
+    if contains_ascii_ci(name, "push") {
         LOCAL_PUSH_HOST
     } else {
         LOCAL_API_HOST

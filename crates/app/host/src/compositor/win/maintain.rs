@@ -70,11 +70,21 @@ fn is_orphaned_foreground(fg: HWND, instances: &[InstanceConn]) -> (bool, bool) 
         )
     }
     .max(0) as usize;
-    let name = String::from_utf16_lossy(cls.get(..n).unwrap_or(&cls));
-    let desktop = matches!(
-        name.as_str(),
-        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-    );
+    let cls_slice = cls.get(..n).unwrap_or(&cls);
+    let desktop = [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+    ]
+    .iter()
+    .any(|name| {
+        cls_slice.len() == name.len()
+            && cls_slice
+                .iter()
+                .zip(name.bytes())
+                .all(|(&u, b)| u == u16::from(b))
+    });
     (desktop, false)
 }
 
