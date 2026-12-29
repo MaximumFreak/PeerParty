@@ -247,10 +247,6 @@ pub(crate) fn deliver_buddy_message(peer: PeerId, raw: &[u8]) {
     }
 }
 
-fn now_unix_secs() -> u64 {
-    peerparty_hook_rt::util::time::unix_u64()
-}
-
 fn next_sesskey() -> u32 {
     NEXT_SESSKEY.fetch_add(1, Ordering::Relaxed)
 }
@@ -696,7 +692,7 @@ pub fn handle_gstats_message(msg: &[(String, String)], sesskey: u32) -> Vec<u8> 
             .unwrap_or(0);
         let lid_str = lid.to_string();
         let pid_str = pid.to_string();
-        let mod_str = now_unix_secs().to_string();
+        let mod_str = peerparty_hook_rt::util::time::unix_u64().to_string();
         let mut kv = KvBuilder::new();
         let s = store().lock();
         let data = s.stats_pd.get(&(pid, lid)).map_or(&[][..], Vec::as_slice);
@@ -741,7 +737,10 @@ pub fn handle_gstats_message(msg: &[(String, String)], sesskey: u32) -> Vec<u8> 
         kv.pair("setpdr", "1")
             .pair("lid", &lid.to_string())
             .pair("pid", &pid.to_string())
-            .pair("mod", &now_unix_secs().to_string());
+            .pair(
+                "mod",
+                &peerparty_hook_rt::util::time::unix_u64().to_string(),
+            );
         kv.finish()
     } else if cmd.eq_ignore_ascii_case("ka") {
         let mut kv = KvBuilder::new();

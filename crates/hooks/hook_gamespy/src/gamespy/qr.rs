@@ -605,7 +605,7 @@ fn server_from_lobby(lobby: &Lobby) -> Option<GameServer> {
             ("query_port", Value::Int(n)) => query_port = u16::try_from(*n).unwrap_or(0),
             ("local_ip", Value::Str(s)) => local_ip = s.parse().ok(),
             ("local_port", Value::Int(n)) => local_port = u16::try_from(*n).ok(),
-            (k, Value::Str(s)) if k.starts_with("k_") => {
+            (k, Value::Str(s)) => {
                 if let Some(rest) = k.strip_prefix("k_") {
                     keys.insert(rest.to_string(), s.clone());
                 }

@@ -10,8 +10,6 @@ use super::state::{
     hub, now_unix_secs, peer_net_info,
 };
 
-// ---- TDF Notification & Struct Builders ----
-
 fn build_network_address(net: &NetInfo) -> TdfValue {
     let pair = TdfValue::Group(vec![
         (

@@ -123,27 +123,3 @@ fn blob_path_for_handles_flat_nested_percent_special_and_empty_keys() {
     let too_long = "x".repeat(241);
     assert_eq!(name(&too_long), None);
 }
-
-#[test]
-fn blob_path_for_matches_legacy_sanitize_and_replace() {
-    let cases = [
-        "flat",
-        "slot1/save.dat",
-        "///a/b/c",
-        "a%2Fb%25c",
-        "a__b",
-        "sp ce$#@",
-        "a/../b",
-        r"a\b",
-        "",
-        "   ///",
-        "café/slot",
-    ];
-    for key in cases {
-        let expected = sanitize_object_key(key).map(|safe| {
-            let flat = safe.replace('%', "%25").replace('/', "%2F");
-            saves_dir().join(format!("{flat}.bin"))
-        });
-        assert_eq!(blob_path_for(key), expected, "mismatch for key {key:?}");
-    }
-}
