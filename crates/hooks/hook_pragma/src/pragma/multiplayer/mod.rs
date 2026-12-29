@@ -170,11 +170,10 @@ impl PartyRec {
         if !l.members.is_empty() {
             let live_ids: Vec<String> = l.members.iter().map(|m| player_id_of(m.id)).collect();
             players.retain(|p| live_ids.contains(&p.player_id));
-            for m in &l.members {
+            for (m, pid) in l.members.iter().zip(live_ids) {
                 if players.len() >= MAX_PARTY_PLAYERS {
                     break;
                 }
-                let pid = player_id_of(m.id);
                 if !players.iter().any(|p| p.player_id == pid) {
                     let disc = discriminator_of(m.id);
                     let fallback = format!("Player{disc}");
