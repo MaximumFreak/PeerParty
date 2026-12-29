@@ -9,9 +9,10 @@ use peerparty_gfx::render;
 use peerparty_layout::LayoutStudio;
 
 use crate::backend::AppBackend;
+use crate::desktop_slot::DesktopSlot;
 use crate::state::{
-    CloseConfirm, DesktopSlot, InputState, InputsTabState, PerfTabState, PlayersTabState,
-    PointerState, RenderCache, ShellPhase, ShellToast,
+    CloseConfirm, InputState, InputsTabState, PerfTabState, PlayersTabState, PointerState,
+    RenderCache, ShellPhase, ShellToast,
 };
 use crate::types::{ShellMode, ShellTab};
 

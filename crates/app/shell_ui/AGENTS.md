@@ -5,7 +5,7 @@ Unified out-of-game and in-game zoom-out top-tab shell UI built on `egui` and `p
 ## Key Modules
 - `crates/app/shell_ui/src/lib.rs`: shell state machine, phase transitions, drag-and-drop input state, and public view types.
 - `crates/app/shell_ui/src/tick.rs`: frame step, keyboard/pointer/gamepad dispatch, clipboard and URL commands.
-- `crates/app/shell_ui/src/chrome.rs`, `geometry.rs`, `idle.rs`, `types.rs`: chrome layout, stage rect math, idle bars, and shared types.
+- `crates/app/shell_ui/src/chrome.rs`, `desktop_slot.rs`, `geometry.rs`, `idle.rs`, `idle_bars.rs`, `idle_types.rs`, `types.rs`: chrome layout, `DesktopSlot` ownership wrapper, stage rect math, idle lifecycle/bars/types, and shared types.
 - `crates/app/shell_ui/src/players.rs`, `inputs.rs`, `inputs_stage.rs`, `perf.rs`, `perf_stage.rs`: in-game tabs.
 - `crates/app/shell_ui/src/desktop/`: embedded Library, Game Details, Saves, Settings, Play Together, Welcome, and Input Stage views.
 

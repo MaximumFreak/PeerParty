@@ -1,10 +1,11 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
 
 use super::super::display::*;
 use super::super::renderer::Renderer;
-use super::super::*;
+use super::super::types::{RingBlock, Shared};
 use super::frame_sync::{Pane, SHOWN_EVERY, Shown, is_device_lost_hr};
 
 fn release_ring(r: &RingBlock) {

@@ -1,7 +1,8 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
-use windows_sys::Win32::Foundation::{HANDLE, HWND};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows_sys::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, TIMER_ALL_ACCESS,
     WaitForMultipleObjects, WaitForSingleObjectEx,
@@ -10,7 +11,7 @@ use windows_sys::Win32::System::Threading::{
 use super::display::*;
 use super::draw::DrawLayeredArgs;
 use super::renderer::Renderer;
-use super::*;
+use super::types::{Shared, StageTransform};
 use crate::frame_plan::{LateLatchAction, decide_late_latch, should_defer_pace};
 
 mod frame_sync;

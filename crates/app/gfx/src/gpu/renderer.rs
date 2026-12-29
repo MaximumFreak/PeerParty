@@ -12,13 +12,13 @@ use peerparty_base::com::dxgi::{
 };
 use peerparty_base::com::{ComIid, ComPtr, Guid};
 use peerparty_protocol::frame_ring::SLOTS;
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 
 use super::display::*;
 use super::pane::{
     PipelineStates, SwapFallbacks, client_size, create_pipeline_states, note_external_osd,
 };
-use super::*;
+use super::types::{SharedSurface, system_proc};
 use crate::frame_plan::resolve_target_size;
 
 pub(super) struct Renderer {

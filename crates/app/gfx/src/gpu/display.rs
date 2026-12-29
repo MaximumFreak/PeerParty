@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use peerparty_base::com::d3d11::{
     ID3D11Fence, ID3D11ShaderResourceView, ID3D11Texture2D, ID3DBlob,
 };
@@ -5,11 +7,14 @@ use peerparty_base::com::dxgi::{
     IDXGIFactory1, IDXGIFactory1Ext, IDXGIFactory2, IDXGIFactory5, IDXGIOutput6,
 };
 use peerparty_base::com::{ComIid, ComPtr, Guid};
+use peerparty_base::sync::Mutex;
+use peerparty_protocol::frame_ring::SLOTS;
+use peerparty_protocol::session::PaneRect;
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 
 pub(super) use peerparty_base::com::dxgi::Luid;
 
-use super::*;
+use super::types::{SharedSurface, system_proc};
 
 // --- The drawing thread ----------------------------------------------------------------
 

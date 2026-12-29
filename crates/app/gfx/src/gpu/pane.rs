@@ -13,7 +13,7 @@ use peerparty_protocol::session::PaneRect;
 use windows_sys::Win32::Foundation::HWND;
 
 use super::display::Opened;
-use super::{FULL_UV, PaneDraw, PaneToast, SharedSurface, wide};
+use super::types::{FULL_UV, PaneDraw, PaneToast, SharedSurface, wide};
 use crate::frame_plan::PresentationCadence as Shown;
 
 /// Independent per-backend failure latches so a broken swap-chain path is not retried

@@ -15,7 +15,7 @@ use std::time::Instant;
 
 #[cfg(test)]
 use eframe::egui::{self, Rect};
-pub use idle::{
+pub use idle_types::{
     IdleBottomBarFocus, IdleBottomBarModals, IdleBottomBarState, IdlePendingLaunch,
     IdleShortcutResult, IdleTopBarOutput, IdleTopBarState,
 };
@@ -47,8 +47,10 @@ pub(crate) use app::{
 };
 pub use app::{IdleShellUi, ShellUi};
 
+mod desktop_slot;
+pub use desktop_slot::DesktopSlot;
+
 mod state;
-pub use state::DesktopSlot;
 pub(crate) use state::{CloseConfirm, DragPhase, InputDrag, PerfNoticesDrawer, SnapBack};
 
 pub mod backend;
@@ -61,6 +63,8 @@ mod geometry;
 pub use geometry::vk_to_key;
 mod idle;
 mod idle_app;
+mod idle_bars;
+mod idle_types;
 mod input_widgets;
 mod inputs;
 mod inputs_stage;
