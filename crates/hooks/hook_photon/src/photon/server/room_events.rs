@@ -44,9 +44,7 @@ impl Server {
             }
             return;
         }
-        let data = param(&req.params, key::DATA)
-            .cloned()
-            .filter(|d| !d.is_null());
+        let data_ref = param(&req.params, key::DATA).filter(|d| !d.is_null());
         let cache_op = param(&req.params, key::CACHE)
             .and_then(Value::as_u8)
             .unwrap_or(0);
@@ -57,15 +55,16 @@ impl Server {
         let receivers = param(&req.params, key::RECEIVER_GROUP)
             .and_then(Value::as_u8)
             .unwrap_or(0);
-        if self.route_quantum_event(&gk, me, code, data.as_ref(), &mut targets, now) {
+        if self.route_quantum_event(&gk, me, code, data_ref, &mut targets, now) {
             return;
         }
-        if self.route_fusion_relay(&gk, me, code, data.as_ref(), &mut targets, now) {
+        if self.route_fusion_relay(&gk, me, code, data_ref, &mut targets, now) {
             return;
         }
-        if self.route_fusion_protocol(&gk, me, code, data.as_ref(), &mut targets) {
+        if self.route_fusion_protocol(&gk, me, code, data_ref, &mut targets) {
             return;
         }
+        let data = data_ref.cloned();
         let Some(g) = self.games.get_mut(&gk) else {
             return;
         };
@@ -85,7 +84,8 @@ impl Server {
         ) {
             return;
         }
-        let mut params = vec![(key::ACTOR_NR, Value::Int(me))];
+        let mut params = Vec::with_capacity(if data.is_some() { 2 } else { 1 });
+        params.push((key::ACTOR_NR, Value::Int(me)));
         if let Some(d) = data {
             params.push((key::DATA, d));
         }
@@ -272,16 +272,14 @@ impl Server {
 }
 
 fn strip_plugin_target(targets: &mut Option<Vec<i32>>) -> bool {
-    let rest: Vec<i32> = targets
-        .take()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|a| *a != 0)
-        .collect();
-    if rest.is_empty() {
+    let Some(t) = targets.as_mut() else {
+        return true;
+    };
+    t.retain(|a| *a != 0);
+    if t.is_empty() {
+        *targets = None;
         return true;
     }
-    *targets = Some(rest);
     false
 }
 
