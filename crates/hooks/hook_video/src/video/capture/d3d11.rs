@@ -513,7 +513,13 @@ impl D3d11Capture {
             }
         }
         let Some(r) = self.ring.as_mut() else { return };
-        if r.is_device_removed() {
+        let released = r.released();
+        let content = if is_fence_device_removed(released) {
+            u64::MAX
+        } else {
+            r.content_done()
+        };
+        if is_fence_device_removed(released) || is_fence_device_removed(content) {
             log!(
                 "video: Direct3D 11 fence reported device removed (u64::MAX); tearing down capture ring"
             );
@@ -530,7 +536,9 @@ impl D3d11Capture {
             );
             return;
         }
-        let Some(slot) = r.pick() else { return };
+        let Some(slot) = pick_ready(r.generation, released, content) else {
+            return;
+        };
         let dst = &r.textures[slot];
         if src.sample_count > 1 {
             let resolve = if src.format == fmt {
