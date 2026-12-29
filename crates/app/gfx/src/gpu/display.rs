@@ -475,7 +475,9 @@ pub(super) fn sdr_white_level(device: &[u16; 32]) -> Option<f32> {
     {
         return None;
     }
-    let name = |n: &[u16]| n.split(|&c| c == 0).next().unwrap_or(n);
+    fn name(n: &[u16]) -> &[u16] {
+        n.split(|&c| c == 0).next().unwrap_or(n)
+    }
     let want = name(device);
     for p in paths.iter().take(np as usize) {
         // SAFETY: `DISPLAYCONFIG_SOURCE_DEVICE_NAME` is a POD struct where all-zero is valid.
