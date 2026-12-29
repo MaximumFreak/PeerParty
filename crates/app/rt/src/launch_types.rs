@@ -374,16 +374,18 @@ pub enum FpsCap {
 impl FpsCap {
     /// Parses `--fps` (`0`, `1/2` / `half`, `1/3` / `third`, or `15..=240`).
     pub fn parse(raw: &str) -> Option<FpsCap> {
-        let s = raw.trim().to_ascii_lowercase();
-        match s.as_str() {
-            "0" | "display" => Some(FpsCap::Display),
-            "1/2" | "half" => Some(FpsCap::Divisor(2)),
-            "1/3" | "third" => Some(FpsCap::Divisor(3)),
-            _ => s
-                .parse::<u16>()
+        let s = raw.trim();
+        if s == "0" || s.eq_ignore_ascii_case("display") {
+            Some(FpsCap::Display)
+        } else if s == "1/2" || s.eq_ignore_ascii_case("half") {
+            Some(FpsCap::Divisor(2))
+        } else if s == "1/3" || s.eq_ignore_ascii_case("third") {
+            Some(FpsCap::Divisor(3))
+        } else {
+            s.parse::<u16>()
                 .ok()
                 .filter(|n| (15..=240).contains(n))
-                .map(FpsCap::Fixed),
+                .map(FpsCap::Fixed)
         }
     }
 
@@ -463,14 +465,29 @@ impl SplitScreen {
         if let Some(slots) = LayoutPreset::parse_slots(name) {
             return Some(LayoutPreset::Slots(slots));
         }
-        Some(match name.to_ascii_lowercase().as_str() {
-            "horizontal" => LayoutPreset::Horizontal,
-            "vertical" => LayoutPreset::Vertical,
-            "top2" | "2+1" | "two_top" => LayoutPreset::TopTwo,
-            "bottom2" | "1+2" | "two_bottom" => LayoutPreset::BottomTwo,
-            "grid" | "grid2x2" => LayoutPreset::Grid2x2,
-            "monitors" | "multi" | "screens" => LayoutPreset::MultiMonitor,
-            _ => return None,
+        Some(if name.eq_ignore_ascii_case("horizontal") {
+            LayoutPreset::Horizontal
+        } else if name.eq_ignore_ascii_case("vertical") {
+            LayoutPreset::Vertical
+        } else if name.eq_ignore_ascii_case("top2")
+            || name == "2+1"
+            || name.eq_ignore_ascii_case("two_top")
+        {
+            LayoutPreset::TopTwo
+        } else if name.eq_ignore_ascii_case("bottom2")
+            || name == "1+2"
+            || name.eq_ignore_ascii_case("two_bottom")
+        {
+            LayoutPreset::BottomTwo
+        } else if name.eq_ignore_ascii_case("grid") || name.eq_ignore_ascii_case("grid2x2") {
+            LayoutPreset::Grid2x2
+        } else if name.eq_ignore_ascii_case("monitors")
+            || name.eq_ignore_ascii_case("multi")
+            || name.eq_ignore_ascii_case("screens")
+        {
+            LayoutPreset::MultiMonitor
+        } else {
+            return None;
         })
     }
 
