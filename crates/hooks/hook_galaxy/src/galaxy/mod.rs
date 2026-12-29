@@ -238,8 +238,16 @@ static REALS: LazyLock<Mutex<HashMap<usize, (usize, Iface)>>> =
 fn overrides(iface: Iface) -> Vec<(&'static str, usize)> {
     match iface {
         Iface::Registrar => registrar(),
-        Iface::User => [user(), ext::user()].concat(),
-        Iface::Friends => [friends(), ext::friends()].concat(),
+        Iface::User => {
+            let mut v = user();
+            v.extend(ext::user());
+            v
+        }
+        Iface::Friends => {
+            let mut v = friends();
+            v.extend(ext::friends());
+            v
+        }
         Iface::Matchmaking => matchmaking(),
         Iface::Networking => networking(),
         Iface::Stats => ext::stats(),
@@ -507,7 +515,13 @@ fn c_str(text: &str) -> *const c_char {
         return c"".as_ptr();
     }
     m.entry(text.to_string())
-        .or_insert_with(|| CString::new(text.replace('\0', "")).unwrap_or_default())
+        .or_insert_with(|| {
+            if !text.contains('\0') {
+                CString::new(text).unwrap_or_default()
+            } else {
+                CString::new(text.replace('\0', "")).unwrap_or_default()
+            }
+        })
         .as_ptr()
 }
 

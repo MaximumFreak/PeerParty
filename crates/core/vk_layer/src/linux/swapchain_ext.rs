@@ -291,12 +291,18 @@ unsafe fn get_calibrated_timestamps_common(
         };
         if !p_timestamp_infos.is_null() && timestamp_count > 0 {
             let mut has_virtual = false;
-            for i in 0..timestamp_count as usize {
-                if let Some(sc) = calibrated_timestamp_swapchain((*p_timestamp_infos.add(i)).p_next)
-                    && is_virtual_swapchain(&state, sc)
-                {
-                    has_virtual = true;
-                    break;
+            {
+                let mut inner = None;
+                for i in 0..timestamp_count as usize {
+                    if let Some(sc) =
+                        calibrated_timestamp_swapchain((*p_timestamp_infos.add(i)).p_next)
+                    {
+                        let guard = inner.get_or_insert_with(|| state.inner.lock());
+                        if matches!(guard.swapchains.get(&sc), Some(SwapchainEntry::Virtual(_))) {
+                            has_virtual = true;
+                            break;
+                        }
+                    }
                 }
             }
             if has_virtual {
