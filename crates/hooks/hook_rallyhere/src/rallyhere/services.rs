@@ -68,13 +68,16 @@ pub fn friends(world: &World, uuid: &str, blocked: bool, query: &[(String, Strin
             .unwrap_or(d)
     };
     let (page, limit) = (num("page", 0), num("limit", 10000).clamp(1, 10000));
-    let list: Vec<Json> = if blocked {
+    let total = if blocked { 0 } else { world.peers.len() };
+    let shown: Vec<Json> = if blocked {
         Vec::new()
     } else {
         let now = now_iso();
         world
             .peers
             .iter()
+            .skip(page.saturating_mul(limit))
+            .take(limit)
             .map(|p| {
                 let u = player_uuid(p.id);
                 Json::obj(vec![
@@ -87,12 +90,6 @@ pub fn friends(world: &World, uuid: &str, blocked: bool, query: &[(String, Strin
             })
             .collect()
     };
-    let total = list.len();
-    let shown: Vec<Json> = list
-        .into_iter()
-        .skip(page.saturating_mul(limit))
-        .take(limit)
-        .collect();
     Reply::ok(Json::obj(vec![
         ("player_uuid", Json::str(uuid.to_ascii_lowercase())),
         (
@@ -330,8 +327,9 @@ fn keep(st: &mut State, i: usize) -> usize {
 /// Merges a player's fields given in `body` into `player` (an object).
 fn merge_player(player: &mut Vec<(String, Json)>, body: &Json, now: &str) {
     for f in PLAYER_FIELDS {
-        if !body.get(f).is_null() {
-            set(player, f, body.get(f).clone());
+        let v = body.get(f);
+        if !v.is_null() {
+            set(player, f, v.clone());
         }
     }
     set(player, "last_modified_timestamp", Json::str(now));
@@ -409,8 +407,9 @@ pub fn patch_match(st: &mut State, id: &str, body: &Json, size: usize) -> Reply 
         ),
     };
     for f in MATCH_FIELDS {
-        if !body.get(f).is_null() {
-            set(&mut m, f, body.get(f).clone());
+        let v = body.get(f);
+        if !v.is_null() {
+            set(&mut m, f, v.clone());
         }
     }
     if !players.is_empty() {
