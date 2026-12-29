@@ -59,28 +59,29 @@ pub struct AudioSink {
     pub is_default: bool,
 }
 
+fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 impl AudioSink {
     /// Returns true if this sink targets an HDMI or DisplayPort output.
     pub fn is_hdmi_or_dp(&self) -> bool {
-        let lower_name = self.name.to_ascii_lowercase();
-        let lower_port = self.active_port.to_ascii_lowercase();
-        let lower_desc = self.description.to_ascii_lowercase();
-        lower_name.contains("hdmi")
-            || lower_name.contains("displayport")
-            || lower_port.contains("hdmi")
-            || lower_port.contains("displayport")
-            || lower_desc.contains("hdmi")
-            || lower_desc.contains("displayport")
+        contains_ascii_ci(&self.name, b"hdmi")
+            || contains_ascii_ci(&self.name, b"displayport")
+            || contains_ascii_ci(&self.active_port, b"hdmi")
+            || contains_ascii_ci(&self.active_port, b"displayport")
+            || contains_ascii_ci(&self.description, b"hdmi")
+            || contains_ascii_ci(&self.description, b"displayport")
     }
 
     /// Returns true if this sink is a Bluetooth or USB audio device.
     pub fn is_bluetooth_or_usb(&self) -> bool {
-        let lower = self.name.to_ascii_lowercase();
-        let api = self.device_api.to_ascii_lowercase();
-        lower.starts_with("bluez_output.")
-            || lower.contains("bluez")
-            || lower.contains(".usb-")
-            || api.contains("bluez")
+        contains_ascii_ci(&self.name, b"bluez")
+            || contains_ascii_ci(&self.name, b".usb-")
+            || contains_ascii_ci(&self.device_api, b"bluez")
     }
 
     /// Returns true if this sink belongs to the internal built-in sound card.
@@ -88,21 +89,18 @@ impl AudioSink {
         if self.is_hdmi_or_dp() || self.is_bluetooth_or_usb() {
             return false;
         }
-        let lower_name = self.name.to_ascii_lowercase();
-        let lower_card = self.alsa_card_name.to_ascii_lowercase();
-        let lower_desc = self.description.to_ascii_lowercase();
-        lower_name.contains("acp5x")
-            || lower_name.contains("sof-")
-            || lower_name.contains("nau8821")
-            || lower_name.contains("analog")
-            || lower_name.contains("speaker")
-            || lower_name.contains("headphone")
-            || lower_card.contains("acp5x")
-            || lower_card.contains("sof")
-            || lower_card.contains("hda")
-            || lower_desc.contains("speaker")
-            || lower_desc.contains("headphone")
-            || lower_desc.contains("built-in")
+        contains_ascii_ci(&self.name, b"acp5x")
+            || contains_ascii_ci(&self.name, b"sof-")
+            || contains_ascii_ci(&self.name, b"nau8821")
+            || contains_ascii_ci(&self.name, b"analog")
+            || contains_ascii_ci(&self.name, b"speaker")
+            || contains_ascii_ci(&self.name, b"headphone")
+            || contains_ascii_ci(&self.alsa_card_name, b"acp5x")
+            || contains_ascii_ci(&self.alsa_card_name, b"sof")
+            || contains_ascii_ci(&self.alsa_card_name, b"hda")
+            || contains_ascii_ci(&self.description, b"speaker")
+            || contains_ascii_ci(&self.description, b"headphone")
+            || contains_ascii_ci(&self.description, b"built-in")
     }
 
     /// Returns true if internal 3.5 mm headphones/headset are currently active.
@@ -110,13 +108,10 @@ impl AudioSink {
         if !self.is_internal_card() || !self.active_port_available {
             return false;
         }
-        let lower_port = self.active_port.to_ascii_lowercase();
-        let lower_name = self.name.to_ascii_lowercase();
-        let lower_desc = self.description.to_ascii_lowercase();
-        lower_port.contains("headphone")
-            || lower_port.contains("headset")
-            || lower_name.contains("headphone")
-            || lower_desc.contains("headphone")
+        contains_ascii_ci(&self.active_port, b"headphone")
+            || contains_ascii_ci(&self.active_port, b"headset")
+            || contains_ascii_ci(&self.name, b"headphone")
+            || contains_ascii_ci(&self.description, b"headphone")
     }
 
     /// Returns true if this sink is an internal speaker DSP filter-chain sink.
@@ -124,14 +119,12 @@ impl AudioSink {
         if !self.is_filter_chain || self.is_hdmi_or_dp() || self.is_bluetooth_or_usb() {
             return false;
         }
-        let lower_name = self.name.to_ascii_lowercase();
-        let lower_desc = self.description.to_ascii_lowercase();
-        lower_name.contains("filter")
-            || lower_name.contains("speaker")
-            || lower_name.contains("deck")
-            || lower_desc.contains("speaker")
-            || lower_desc.contains("filter")
-            || lower_desc.contains("steam deck")
+        contains_ascii_ci(&self.name, b"filter")
+            || contains_ascii_ci(&self.name, b"speaker")
+            || contains_ascii_ci(&self.name, b"deck")
+            || contains_ascii_ci(&self.description, b"speaker")
+            || contains_ascii_ci(&self.description, b"filter")
+            || contains_ascii_ci(&self.description, b"steam deck")
     }
 }
 
@@ -415,10 +408,9 @@ pub fn short_sink_label(sink: &AudioSink) -> String {
         return "Headphones".into();
     }
     if sink.is_internal_speaker_filter() || (sink.is_internal_card() && !sink.is_hdmi_or_dp()) {
-        let d = sink.description.to_ascii_lowercase();
-        if d.contains("steam deck")
-            || sink.name.to_ascii_lowercase().contains("acp5x")
-            || sink.name.to_ascii_lowercase().contains("nau8821")
+        if contains_ascii_ci(&sink.description, b"steam deck")
+            || contains_ascii_ci(&sink.name, b"acp5x")
+            || contains_ascii_ci(&sink.name, b"nau8821")
         {
             return "Deck Speakers".into();
         }

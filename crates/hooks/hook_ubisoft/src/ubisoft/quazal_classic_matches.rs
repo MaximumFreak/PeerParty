@@ -74,24 +74,35 @@ static MINE: Mutex<Mine> = Mutex::new(
 impl Match {
     /// As shared: a kind, the addresses hidden, the properties and the players.
     fn encode(&self) -> String {
-        let urls: Vec<String> = self
-            .urls
-            .iter()
-            .filter_map(|u| at(u, Ipv4Addr::UNSPECIFIED))
-            .collect();
-        let properties: Vec<String> = self
-            .properties
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect();
-        let players: Vec<String> = self.players.iter().map(u32::to_string).collect();
-        format!(
-            "{} {} {} {}",
-            self.kind,
-            urls.join("|"),
-            properties.join(","),
-            players.join(",")
-        )
+        use std::fmt::Write as _;
+
+        let mut out = String::new();
+        let _ = write!(out, "{} ", self.kind);
+        let mut first = true;
+        for u in &self.urls {
+            if let Some(url) = at(u, Ipv4Addr::UNSPECIFIED) {
+                if !first {
+                    out.push('|');
+                }
+                first = false;
+                out.push_str(&url);
+            }
+        }
+        out.push(' ');
+        for (i, (k, v)) in self.properties.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{k}={v}");
+        }
+        out.push(' ');
+        for (i, p) in self.players.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{p}");
+        }
+        out
     }
 
     /// Another player's match, hosted by them and reached at `ip`.
@@ -158,19 +169,26 @@ fn parts(text: &str, by: char) -> impl Iterator<Item = &str> {
 /// `url` with `ip` as its address, however often it names one; its port and the rest stay.
 /// `None` for one that names none, which nothing could be put in place of.
 fn at(url: &str, ip: Ipv4Addr) -> Option<String> {
+    use std::fmt::Write as _;
+
     let (scheme, fields) = url.split_once(":/")?;
     let mut named = false;
-    let fields: Vec<String> = fields
-        .split(';')
-        .map(|field| match field.split_once('=') {
+    let mut out = String::with_capacity(url.len() + 16);
+    out.push_str(scheme);
+    out.push_str(":/");
+    for (i, field) in fields.split(';').enumerate() {
+        if i > 0 {
+            out.push(';');
+        }
+        match field.split_once('=') {
             Some((key, _)) if key.trim().eq_ignore_ascii_case("address") => {
                 named = true;
-                format!("{key}={ip}")
+                let _ = write!(out, "{key}={ip}");
             }
-            _ => field.to_string(),
-        })
-        .collect();
-    named.then(|| format!("{scheme}:/{}", fields.join(";")))
+            _ => out.push_str(field),
+        }
+    }
+    named.then_some(out)
 }
 
 fn write_urls(w: &mut DdlWriter, urls: &[String]) {
