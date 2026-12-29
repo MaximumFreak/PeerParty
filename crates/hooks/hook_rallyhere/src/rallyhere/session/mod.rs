@@ -232,16 +232,13 @@ impl PlayerFields {
     }
 
     /// These fields with `over`'s set ones in their place.
-    fn merged(&self, over: &PlayerFields) -> PlayerFields {
+    fn merged(self, over: &PlayerFields) -> PlayerFields {
         PlayerFields {
             team: over.team.or(self.team),
-            status: over.status.clone().or_else(|| self.status.clone()),
-            version: over.version.clone().or_else(|| self.version.clone()),
-            client_settings: over
-                .client_settings
-                .clone()
-                .or_else(|| self.client_settings.clone()),
-            joined: over.joined.clone().or_else(|| self.joined.clone()),
+            status: over.status.clone().or(self.status),
+            version: over.version.clone().or(self.version),
+            client_settings: over.client_settings.clone().or(self.client_settings),
+            joined: over.joined.clone().or(self.joined),
         }
     }
 }
@@ -442,9 +439,9 @@ fn over_bound(what: &str) {
 /// A text attribute, cut to `MAX_TEXT`.
 fn text_attr(attrs: &[Attr], key: &str) -> Option<String> {
     find_attr(attrs, key).map(|a| {
-        let s = match &a.value {
-            Value::Str(s) => s.clone(),
-            v => v.text(),
+        let s: std::borrow::Cow<'_, str> = match &a.value {
+            Value::Str(s) => std::borrow::Cow::Borrowed(s.as_str()),
+            v => std::borrow::Cow::Owned(v.text()),
         };
         if s.len() > MAX_TEXT {
             over_bound("text");
@@ -497,9 +494,11 @@ pub(super) fn bounded_map(j: &Json) -> Json {
             over_bound("custom data");
             break;
         }
-        let text = match v {
-            Json::Str(s) => s.clone(),
-            Json::Int(_) | Json::U64(_) | Json::Num(_) | Json::Bool(_) => v.to_string(),
+        let text: std::borrow::Cow<'_, str> = match v {
+            Json::Str(s) => std::borrow::Cow::Borrowed(s.as_str()),
+            Json::Int(_) | Json::U64(_) | Json::Num(_) | Json::Bool(_) => {
+                std::borrow::Cow::Owned(v.to_string())
+            }
             _ => {
                 over_bound("custom data value");
                 continue;
