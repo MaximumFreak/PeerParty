@@ -76,16 +76,14 @@ impl SocialState {
     }
 
     pub(super) fn insert_presence(&mut self, pid: String, rec: PresenceRec) {
-        if !self.presence.contains_key(&pid) {
-            while self.presence.len() >= MAX_PRESENCE {
-                let Some(oldest) = self.presence_order.pop_front() else {
-                    break;
-                };
-                self.presence.remove(&oldest);
-            }
-            self.presence_order.push_back(pid.clone());
-        }
-        self.presence.insert(pid, rec);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.presence,
+            &mut self.presence_order,
+            pid,
+            rec,
+            MAX_PRESENCE,
+            false,
+        );
     }
 
     pub(super) fn presence_entry_mut(&mut self, pid: &str) -> &mut PresenceRec {
@@ -102,16 +100,14 @@ impl SocialState {
     }
 
     pub(super) fn insert_chat_room(&mut self, id: String, rec: ChatRoomRec) {
-        if !self.chat_rooms.contains_key(&id) {
-            while self.chat_rooms.len() >= MAX_CHAT_ROOMS {
-                let Some(oldest) = self.chat_room_order.pop_front() else {
-                    break;
-                };
-                self.chat_rooms.remove(&oldest);
-            }
-            self.chat_room_order.push_back(id.clone());
-        }
-        self.chat_rooms.insert(id, rec);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.chat_rooms,
+            &mut self.chat_room_order,
+            id,
+            rec,
+            MAX_CHAT_ROOMS,
+            false,
+        );
     }
 
     pub(super) fn remove_chat_room(&mut self, id: &str) -> Option<ChatRoomRec> {

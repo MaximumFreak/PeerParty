@@ -84,22 +84,15 @@ pub fn redirect(host: &str) -> Option<String> {
     Some(ip.to_string())
 }
 
-/// Zero-allocation ASCII case-insensitive substring check.
-fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
-    needle.is_empty()
-        || haystack
-            .as_bytes()
-            .windows(needle.len())
-            .any(|w| w.eq_ignore_ascii_case(needle))
-}
+use crate::util::baas::contains_ascii_ci;
 
 fn wants_binary_response(req: &Request) -> bool {
     let ct_bin = req
         .header("content-type")
-        .is_some_and(|v| contains_ascii_ci(v, CONTENT_TYPE_HYDRA_BIN.as_bytes()));
+        .is_some_and(|v| contains_ascii_ci(v, CONTENT_TYPE_HYDRA_BIN));
     let accept_bin = req
         .header("accept")
-        .is_some_and(|v| contains_ascii_ci(v, CONTENT_TYPE_HYDRA_BIN.as_bytes()));
+        .is_some_and(|v| contains_ascii_ci(v, CONTENT_TYPE_HYDRA_BIN));
     ct_bin || accept_bin
 }
 
@@ -109,7 +102,7 @@ fn decode_request_body(req: &Request) -> Json {
     }
     let ct_bin = req
         .header("content-type")
-        .is_some_and(|v| contains_ascii_ci(v, CONTENT_TYPE_HYDRA_BIN.as_bytes()));
+        .is_some_and(|v| contains_ascii_ci(v, CONTENT_TYPE_HYDRA_BIN));
     if ct_bin {
         return codec::decode_value(&req.body).unwrap_or_else(|| Json::obj(vec![]));
     }
@@ -345,15 +338,15 @@ mod tests {
 
     #[test]
     fn contains_ascii_ci_handles_case_short_empty_and_utf8() {
-        let needle = CONTENT_TYPE_HYDRA_BIN.as_bytes();
+        let needle = CONTENT_TYPE_HYDRA_BIN;
         assert!(contains_ascii_ci(CONTENT_TYPE_HYDRA_BIN, needle));
         assert!(contains_ascii_ci(
             "APPLICATION/X-AG-BINARY; charset=utf-8",
             needle
         ));
         assert!(contains_ascii_ci("café application/x-Ag-BiNaRy", needle));
-        assert!(contains_ascii_ci("", b""));
-        assert!(contains_ascii_ci("abc", b""));
+        assert!(contains_ascii_ci("", ""));
+        assert!(contains_ascii_ci("abc", ""));
         assert!(!contains_ascii_ci("", needle));
         assert!(!contains_ascii_ci("application/x-ag-binar", needle));
         assert!(!contains_ascii_ci("application/x-ag-bïnary", needle));

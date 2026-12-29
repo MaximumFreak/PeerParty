@@ -423,18 +423,18 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
             let (prev, rev, doc) = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 ensure_loaded(&mut st, &me.player_ulid);
-                let prev = st.progressions.remove(&key);
+                let Some(prev) = st.progressions.remove(&key) else {
+                    return (204, String::new());
+                };
                 st.rev = st.rev.saturating_add(1);
                 let rev = st.rev;
                 let doc = serialize_store(&st);
                 (prev, rev, doc)
             };
             if let Err(code) = persist_doc_rev_locked(&mut revs, &me.player_ulid, rev, &doc) {
-                if let Some(old) = prev {
-                    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                    if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
-                        st.progressions.insert(key, old);
-                    }
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
+                    st.progressions.insert(key, prev);
                 }
                 return (code, error_json("failed to persist progression"));
             }

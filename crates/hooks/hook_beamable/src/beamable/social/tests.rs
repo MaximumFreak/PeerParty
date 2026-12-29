@@ -265,3 +265,36 @@ fn get_player_party_direct_lookup_matches_local_hit_and_missing() {
         st.parties.remove(&id);
     }
 }
+
+#[test]
+fn delete_player_party_propagates_forbidden_error() {
+    let id = "party-delete-forbidden-test".to_string();
+    let other_player = "other-player-forbidden-test";
+    let rec = PartyRec {
+        id: id.clone(),
+        restriction: "Unrestricted".into(),
+        leader: other_player.into(),
+        max_size: 4,
+        members: vec![other_player.into()],
+        lan_id: None,
+        lan_lobby: None,
+        pending_invites: Vec::new(),
+    };
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        st.parties.insert(id.clone(), rec);
+    }
+
+    let (status, _) = handle_parties(
+        "DELETE",
+        "/api/players/other-player-forbidden-test/parties",
+        "",
+    );
+    assert_eq!(status, 403);
+
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        assert!(st.parties.contains_key(&id));
+        st.parties.remove(&id);
+    }
+}

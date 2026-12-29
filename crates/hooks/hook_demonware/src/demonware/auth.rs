@@ -217,28 +217,7 @@ const OUTLINE_SECRETS: [&str; 7] = [
     "password",
 ];
 
-/// Zero-allocation ASCII case-insensitive substring match against a lowercase ASCII needle.
-///
-/// Exact parity with `haystack.to_ascii_lowercase().contains(needle_lower)` for all UTF-8
-/// inputs because UTF-8 non-ASCII bytes (`>= 0x80`) never match ASCII bytes and are left
-/// unchanged by `to_ascii_lowercase`.
-fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
-    let hb = haystack.as_bytes();
-    let nb = needle_lower.as_bytes();
-    let Some(&first) = nb.first() else {
-        return true;
-    };
-    if nb.len() > hb.len() {
-        return false;
-    }
-    let last = hb.len() - nb.len();
-    for i in 0..=last {
-        if hb[i].to_ascii_lowercase() == first && hb[i..i + nb.len()].eq_ignore_ascii_case(nb) {
-            return true;
-        }
-    }
-    false
-}
+use crate::util::baas::contains_ascii_ci;
 
 /// A JSON value's outline for the log: keys, and each value's type and length, with short
 /// values that aren't credentials shown. Sign-in forms differ by platform (a Steam ticket,

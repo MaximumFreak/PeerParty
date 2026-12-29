@@ -328,3 +328,25 @@ fn select_members_uses_set_lookup_and_preserves_ranks() {
     assert_eq!(partial[0].get_str("member_id"), Some("b"));
     assert_eq!(partial[0].get_u64("rank"), Some(2));
 }
+
+#[test]
+fn delete_missing_progression_does_not_bump_rev() {
+    let me = local_identity();
+    let rev_before = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+        ensure_loaded(&mut st, &me.player_ulid);
+        st.rev
+    };
+    let (code, body) = leaderboards::handle_progressions(
+        "DELETE",
+        "/game/v1/player/progressions/missing-prog-rev-guard-test",
+        "",
+    );
+    assert_eq!(code, 204);
+    assert!(body.is_empty());
+    let rev_after = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+        st.rev
+    };
+    assert_eq!(rev_after, rev_before);
+}
