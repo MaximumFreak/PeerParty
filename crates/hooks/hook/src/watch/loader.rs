@@ -178,6 +178,7 @@ pub(super) fn wrap_entry(base: usize) -> bool {
         entry.entry_point = packed_entry as *mut core::ffi::c_void;
         true
     })
+    .unwrap_or(false)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -333,20 +334,20 @@ pub(super) fn loaded_modules() -> Vec<Mod> {
             })
             .collect()
     })
+    .unwrap_or_default()
 }
 
 /// Runs `f` holding the loader lock, so no other thread loads or unloads a module (and
 /// frees its record) while `f` walks the loader's list. The lock is only tried for, for
 /// up to about 200 ms: a thread holding it (a module's DllMain, or `on_dll`) may be
 /// waiting for a lock the caller holds, and waiting on it outright could deadlock the
-/// game. Not got by then, `f` runs without it, as it always did before. On a thread that
-/// already holds it (`on_dll` runs under it) it's taken again at once.
-fn under_loader_lock<R>(f: impl FnOnce() -> R) -> R {
+/// game. Returns `None` if the lock functions are unavailable or the lock wasn't
+/// acquired in time, rather than running `f` unlocked. On a thread that already holds it
+/// (`on_dll` runs under it) it's taken again at once.
+fn under_loader_lock<R>(f: impl FnOnce() -> R) -> Option<R> {
     const TRY_ONLY: u32 = 2;
     const ACQUIRED: u32 = 1;
-    let Some((lock, unlock)) = *STATE.loader_lock_fns else {
-        return f();
-    };
+    let (lock, unlock) = (*STATE.loader_lock_fns)?;
     let mut cookie = 0usize;
     let mut held = false;
     for attempt in 0..200 {
@@ -366,6 +367,9 @@ fn under_loader_lock<R>(f: impl FnOnce() -> R) -> R {
             1
         }));
     }
+    if !held {
+        return None;
+    }
     struct Guard(LdrUnlockFn, usize);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -373,8 +377,8 @@ fn under_loader_lock<R>(f: impl FnOnce() -> R) -> R {
             unsafe { (self.0)(0, self.1) };
         }
     }
-    let _guard = held.then_some(Guard(unlock, cookie));
-    f()
+    let _guard = Guard(unlock, cookie);
+    Some(f())
 }
 
 /// The loader's record of the module at `base`. Call under `under_loader_lock`.
