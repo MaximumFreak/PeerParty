@@ -656,23 +656,24 @@ fn passes(l: &Lobby, f: &Filter) -> bool {
 
 /// The lobbies a request's filters pass, nearest first, at most its count.
 fn filtered(results: &[Lobby], w: &Wanted) -> Vec<Lobby> {
-    let mut hits: Vec<Lobby> = results
+    let max = w.max_results.unwrap_or(50);
+    let matches = results
         .iter()
         .filter(|l| w.filters.iter().all(|f| passes(l, f)))
-        .filter(|l| w.slots.is_none_or(|n| l.open_slots() >= n))
-        .cloned()
-        .collect();
+        .filter(|l| w.slots.is_none_or(|n| l.open_slots() >= n));
+    if w.near.is_empty() {
+        return matches.take(max).cloned().collect();
+    }
+    let mut hits: Vec<Lobby> = matches.cloned().collect();
     // One stable sort on every near filter's distance in order (a lobby without the
     // key last), so the first filter added decides first.
-    if !w.near.is_empty() {
-        hits.sort_by_cached_key(|l| {
-            w.near
-                .iter()
-                .map(|(k, target)| lobby_int(l, k).map_or(u64::MAX, |v| v.abs_diff(*target)))
-                .collect::<Vec<u64>>()
-        });
-    }
-    hits.truncate(w.max_results.unwrap_or(50));
+    hits.sort_by_cached_key(|l| {
+        w.near
+            .iter()
+            .map(|(k, target)| lobby_int(l, k).map_or(u64::MAX, |v| v.abs_diff(*target)))
+            .collect::<Vec<u64>>()
+    });
+    hits.truncate(max);
     hits
 }
 
