@@ -270,7 +270,7 @@ impl ShellUi {
     fn draw_inputs_selected_banner(&mut self, ui: &mut egui::Ui) {
         // Selected / controller-picked device banner (unconditional push_id so parent auto-IDs stay stable).
         ui.push_id("inputs-selected-banner", |ui| {
-            if let Some(sel) = self.inputs_tab.selected_device.clone() {
+            if let Some(sel) = self.inputs_tab.selected_device.as_ref() {
                 ui.add_space(8.0);
                 let (_, dev_lbl) = sel.name_entry();
                 let banner_txt = if self.inputs_tab.pad_target_pane.is_some() {
@@ -596,12 +596,12 @@ fn paint_sidebar_device_card(
 ) {
     let sub_text = if item.active {
         if item.badge.is_empty() {
-            format!("● {}", t!("input_stage.active"))
+            std::borrow::Cow::Owned(format!("● {}", t!("input_stage.active")))
         } else {
-            format!("● {}", item.badge)
+            std::borrow::Cow::Owned(format!("● {}", item.badge))
         }
     } else {
-        item.badge.to_string()
+        std::borrow::Cow::Borrowed(item.badge)
     };
     paint_device_card_body(
         ui,
