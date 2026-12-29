@@ -82,12 +82,13 @@ impl OffsetTable {
     }
 
     fn next_offset(&mut self, channel: &str) -> u64 {
-        let entry = self.map.entry(channel.to_string()).or_insert_with(|| {
-            self.order.push_back(channel.to_string());
-            0
-        });
-        *entry += 1;
-        *entry
+        if let Some(entry) = self.map.get_mut(channel) {
+            *entry += 1;
+            return *entry;
+        }
+        self.order.push_back(channel.to_string());
+        self.map.insert(channel.to_string(), 1);
+        1
     }
 }
 
@@ -133,44 +134,46 @@ impl WireState {
             }
             o.next_offset(channel)
         };
-        let msg = Json::obj(vec![(
-            "push",
-            Json::obj(vec![
-                ("channel", Json::str(channel)),
-                (
-                    "pub",
-                    Json::obj(vec![
-                        (
-                            "data",
-                            Json::obj(vec![
-                                ("payload", Json::str(payload)),
-                                ("version", Json::str("1")),
-                            ]),
-                        ),
-                        ("offset", Json::Num(offset as f64)),
-                    ]),
-                ),
-            ]),
-        )])
-        .to_string();
         let mut subs = super::lock_sdk(&self.subs, "ugs.wire.subs");
-        let n = subs.get(channel).map(|v| v.len()).unwrap_or(0);
+        let n = subs.get(channel).map_or(0, Vec::len);
         let mut full_conns = Vec::new();
         if let Some(list) = subs.get_mut(channel) {
-            list.retain(|(conn, tx, closed)| match tx.try_send(Out::Text(msg.clone())) {
-                Ok(()) => true,
-                Err(TrySendError::Disconnected(_)) => false,
-                Err(TrySendError::Full(_)) => {
-                    closed.store(true, Ordering::Release);
-                    full_conns.push(*conn);
-                    crate::log::throttled_key(("ugs wire full", &channel), 5, |c| {
-                        log!(
-                            "ugs wire: subscriber {conn} on {channel} outbox full, closing for reconnect n={c}"
-                        );
-                    });
-                    false
-                }
-            });
+            if !list.is_empty() {
+                let msg = Json::obj(vec![(
+                    "push",
+                    Json::obj(vec![
+                        ("channel", Json::str(channel)),
+                        (
+                            "pub",
+                            Json::obj(vec![
+                                (
+                                    "data",
+                                    Json::obj(vec![
+                                        ("payload", Json::str(payload)),
+                                        ("version", Json::str("1")),
+                                    ]),
+                                ),
+                                ("offset", Json::Num(offset as f64)),
+                            ]),
+                        ),
+                    ]),
+                )])
+                .to_string();
+                list.retain(|(conn, tx, closed)| match tx.try_send(Out::Text(msg.clone())) {
+                    Ok(()) => true,
+                    Err(TrySendError::Disconnected(_)) => false,
+                    Err(TrySendError::Full(_)) => {
+                        closed.store(true, Ordering::Release);
+                        full_conns.push(*conn);
+                        crate::log::throttled_key(("ugs wire full", &channel), 5, |c| {
+                            log!(
+                                "ugs wire: subscriber {conn} on {channel} outbox full, closing for reconnect n={c}"
+                            );
+                        });
+                        false
+                    }
+                });
+            }
             if list.is_empty() {
                 subs.remove(channel);
             }
@@ -188,23 +191,25 @@ impl WireState {
     }
 
     pub(crate) fn kick(&self, channel: &str) {
-        let msg = Json::obj(vec![(
-            "push",
-            Json::obj(vec![
-                ("channel", Json::str(channel)),
-                (
-                    "unsubscribe",
-                    Json::obj(vec![
-                        ("code", Json::Num(2000.0)),
-                        ("reason", Json::str("removed from the lobby")),
-                    ]),
-                ),
-            ]),
-        )])
-        .to_string();
         let mut subs_map = super::lock_sdk(&self.subs, "ugs.wire.subs");
         let mut full_conns = Vec::new();
-        if let Some(subs) = subs_map.remove(channel) {
+        if let Some(subs) = subs_map.remove(channel)
+            && !subs.is_empty()
+        {
+            let msg = Json::obj(vec![(
+                "push",
+                Json::obj(vec![
+                    ("channel", Json::str(channel)),
+                    (
+                        "unsubscribe",
+                        Json::obj(vec![
+                            ("code", Json::Num(2000.0)),
+                            ("reason", Json::str("removed from the lobby")),
+                        ]),
+                    ),
+                ]),
+            )])
+            .to_string();
             for (conn, tx, closed) in subs {
                 match tx.try_send(Out::Text(msg.clone())) {
                     Ok(()) | Err(TrySendError::Disconnected(_)) => {}
@@ -369,10 +374,9 @@ fn commands(text: &str, conn: u64, tx: &SyncSender<Out>, closed: &Arc<AtomicBool
                 .get("subscribe")
                 .get("channel")
                 .as_str()
-                .unwrap_or_default()
-                .to_string();
-            if subscribe(&ch, conn, tx, closed) {
-                Json::obj(vec![("id", id), ("subscribe", subscribe_result(&ch))])
+                .unwrap_or_default();
+            if subscribe(ch, conn, tx, closed) {
+                Json::obj(vec![("id", id), ("subscribe", subscribe_result(ch))])
             } else {
                 Json::obj(vec![
                     ("id", id),
@@ -390,9 +394,8 @@ fn commands(text: &str, conn: u64, tx: &SyncSender<Out>, closed: &Arc<AtomicBool
                 .get("unsubscribe")
                 .get("channel")
                 .as_str()
-                .unwrap_or_default()
-                .to_string();
-            unsubscribe(Some(&ch), conn);
+                .unwrap_or_default();
+            unsubscribe(Some(ch), conn);
             Json::obj(vec![("id", id), ("unsubscribe", Json::obj(vec![]))])
         } else if !cmd.get("ping").is_null() {
             Json::obj(vec![("id", id), ("ping", Json::obj(vec![]))])
