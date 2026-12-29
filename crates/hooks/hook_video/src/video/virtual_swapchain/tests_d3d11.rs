@@ -1,10 +1,8 @@
-use peerparty_base::com::d3d11::{
-    ID3D11Device, ID3D11Device5, ID3D11DeviceContext, ID3D11Texture2D, IDXGIFactory1,
-};
+use peerparty_base::com::d3d11::{ID3D11Device, ID3D11Device5, ID3D11Texture2D};
 use peerparty_base::com::{ComPtr, IUnknown};
 
 use super::*;
-use crate::video::com::{self, IID_ID3D11DEVICE, IID_IDXGIFACTORY1};
+use crate::video::com::{self, IID_ID3D11DEVICE};
 use crate::video::virtual_swapchain::com::test_com::{
     D3d11Device1TestExt, D3d11Device5TestExt, D3d11DeviceTestExt, ID3D11Device1, IDXGISwapChain4,
     IID_ID3D11TEXTURE2D, SwapChain4TestExt,
@@ -35,55 +33,8 @@ fn d3d11_virtual_swapchain_zero_copy_present_resize_and_cross_device_open() {
     let (_map, name) = capture::tests::session_ring();
     capture::configure(true, Some(&name), None);
 
-    let dxgi = com::load("dxgi.dll");
-    type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-    // SAFETY: `CreateDXGIFactory1` exported by `dxgi.dll` matches `CreateFactory`.
-    let cf: CreateFactory =
-        unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
-    let mut factory_raw = 0usize;
-    // SAFETY: `factory_raw` is a valid out-pointer for `CreateDXGIFactory1`.
-    assert!(unsafe { cf(&IID_IDXGIFACTORY1, &mut factory_raw) } >= 0);
-    // SAFETY: `CreateDXGIFactory1` returned an owned `IDXGIFactory1` pointer.
-    let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }.unwrap();
-
-    let d3d11_mod = com::load("d3d11.dll");
-    type Create11 = unsafe extern "system" fn(
-        usize,
-        u32,
-        usize,
-        u32,
-        *const u32,
-        u32,
-        u32,
-        *mut usize,
-        *mut u32,
-        *mut usize,
-    ) -> i32;
-    // SAFETY: `D3D11CreateDevice` exported by `d3d11.dll` matches `Create11`.
-    let c11: Create11 =
-        unsafe { std::mem::transmute(com::proc(d3d11_mod, c"D3D11CreateDevice").unwrap()) };
-    let (mut dev_raw, mut ctx_raw, mut fl) = (0usize, 0usize, 0u32);
-    assert!(
-        // SAFETY: All out-pointers are valid stack locals; WARP driver type 5 requires no adapter.
-        unsafe {
-            c11(
-                0,
-                5,
-                0,
-                0x20,
-                std::ptr::null(),
-                0,
-                7,
-                &mut dev_raw,
-                &mut fl,
-                &mut ctx_raw,
-            )
-        } >= 0
-    );
-    // SAFETY: `D3D11CreateDevice` returned owned device and context pointers.
-    let dev = unsafe { ComPtr::<ID3D11Device>::from_raw(dev_raw) }.unwrap();
-    // SAFETY: `D3D11CreateDevice` returned an owned `ID3D11DeviceContext` pointer.
-    let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx_raw) }.unwrap();
+    let factory = capture::tests::create_dxgi_factory1();
+    let (dev, ctx) = capture::tests::create_warp_d3d11();
     let win = com::HiddenWindow::new().unwrap();
     let hwnd = win.0 as usize;
 
@@ -211,28 +162,7 @@ fn d3d11_virtual_swapchain_zero_copy_present_resize_and_cross_device_open() {
         };
         (ring.handles[0], ring.handles[1], ring.handles[SLOTS])
     };
-    let (mut d2_raw, mut d2_ctx_raw, mut fl2) = (0usize, 0usize, 0u32);
-    assert!(
-        // SAFETY: All out-pointers are valid stack locals; WARP driver type 5 requires no adapter.
-        unsafe {
-            c11(
-                0,
-                5,
-                0,
-                0x20,
-                std::ptr::null(),
-                0,
-                7,
-                &mut d2_raw,
-                &mut fl2,
-                &mut d2_ctx_raw,
-            )
-        } >= 0
-    );
-    // SAFETY: `D3D11CreateDevice` returned owned device and context pointers.
-    let d2 = unsafe { ComPtr::<ID3D11Device>::from_raw(d2_raw) }.unwrap();
-    // SAFETY: `D3D11CreateDevice` returned an owned `ID3D11DeviceContext` pointer.
-    let d2_ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(d2_ctx_raw) }.unwrap();
+    let (d2, d2_ctx) = capture::tests::create_warp_d3d11();
     let dev1 = d2.query::<ID3D11Device1>().unwrap();
     let dev5 = d2.query::<ID3D11Device5>().unwrap();
     let opened_tex0 = dev1
@@ -343,55 +273,8 @@ fn d3d11_bitblt_discard_single_buffer_and_srgb_virtual_swapchain() {
     let (_map, name) = capture::tests::session_ring();
     capture::configure(true, Some(&name), None);
 
-    let dxgi = com::load("dxgi.dll");
-    type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-    // SAFETY: `CreateDXGIFactory1` exported by `dxgi.dll` matches `CreateFactory`.
-    let cf: CreateFactory =
-        unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
-    let mut factory_raw = 0usize;
-    // SAFETY: `factory_raw` is a valid out-pointer for `CreateDXGIFactory1`.
-    assert!(unsafe { cf(&IID_IDXGIFACTORY1, &mut factory_raw) } >= 0);
-    // SAFETY: `CreateDXGIFactory1` returned an owned `IDXGIFactory1` pointer.
-    let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }.unwrap();
-
-    let d3d11_mod = com::load("d3d11.dll");
-    type Create11 = unsafe extern "system" fn(
-        usize,
-        u32,
-        usize,
-        u32,
-        *const u32,
-        u32,
-        u32,
-        *mut usize,
-        *mut u32,
-        *mut usize,
-    ) -> i32;
-    // SAFETY: `D3D11CreateDevice` exported by `d3d11.dll` matches `Create11`.
-    let c11: Create11 =
-        unsafe { std::mem::transmute(com::proc(d3d11_mod, c"D3D11CreateDevice").unwrap()) };
-    let (mut dev_raw, mut ctx_raw, mut fl) = (0usize, 0usize, 0u32);
-    assert!(
-        // SAFETY: All out-pointers are valid stack locals; WARP driver type 5 requires no adapter.
-        unsafe {
-            c11(
-                0,
-                5,
-                0,
-                0x20,
-                std::ptr::null(),
-                0,
-                7,
-                &mut dev_raw,
-                &mut fl,
-                &mut ctx_raw,
-            )
-        } >= 0
-    );
-    // SAFETY: `D3D11CreateDevice` returned owned device and context pointers.
-    let dev = unsafe { ComPtr::<ID3D11Device>::from_raw(dev_raw) }.unwrap();
-    // SAFETY: `D3D11CreateDevice` returned an owned `ID3D11DeviceContext` pointer.
-    let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx_raw) }.unwrap();
+    let factory = capture::tests::create_dxgi_factory1();
+    let (dev, ctx) = capture::tests::create_warp_d3d11();
     let win = com::HiddenWindow::new().unwrap();
     let hwnd = win.0 as usize;
 
@@ -492,28 +375,7 @@ fn d3d11_bitblt_discard_single_buffer_and_srgb_virtual_swapchain() {
         };
         (ring.handles[0], ring.handles[SLOTS])
     };
-    let (mut d2_raw, mut d2_ctx_raw, mut fl2) = (0usize, 0usize, 0u32);
-    assert!(
-        // SAFETY: All out-pointers are valid stack locals; WARP driver type 5 requires no adapter.
-        unsafe {
-            c11(
-                0,
-                5,
-                0,
-                0x20,
-                std::ptr::null(),
-                0,
-                7,
-                &mut d2_raw,
-                &mut fl2,
-                &mut d2_ctx_raw,
-            )
-        } >= 0
-    );
-    // SAFETY: `D3D11CreateDevice` returned owned device and context pointers.
-    let d2 = unsafe { ComPtr::<ID3D11Device>::from_raw(d2_raw) }.unwrap();
-    // SAFETY: `D3D11CreateDevice` returned an owned `ID3D11DeviceContext` pointer.
-    let d2_ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(d2_ctx_raw) }.unwrap();
+    let (d2, d2_ctx) = capture::tests::create_warp_d3d11();
     let dev1 = d2.query::<ID3D11Device1>().unwrap();
     let dev5 = d2.query::<ID3D11Device5>().unwrap();
     let opened_tex0 = dev1

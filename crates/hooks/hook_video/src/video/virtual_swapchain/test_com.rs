@@ -9,21 +9,14 @@ use windows_sys::Win32::Foundation::HANDLE;
 use super::base_guid;
 use crate::video::com::{
     Guid, ID3D11UnorderedAccessView, ID3D12CommandQueue, ID3D12Device, IID_ID3D11DEVICE1,
-    IID_ID3D12COMMANDALLOCATOR, IID_ID3D12GRAPHICSCOMMANDLIST, com_call, com_call_out_res,
-    com_call_ptr_res, com_call_sret, com_interfaces,
+    IID_ID3D12COMMANDALLOCATOR, IID_ID3D12DESCRIPTORHEAP, IID_ID3D12GRAPHICSCOMMANDLIST, com_call,
+    com_call_out_res, com_call_ptr_res, com_call_sret, com_interfaces,
 };
 use crate::video::dxgi::SwapChainDesc;
 use crate::video::virtual_swapchain::{IID_IDXGISWAPCHAIN4, SwapChainDesc1};
 
 pub(in super::super) const IID_ID3D11TEXTURE2D: BaseGuid =
     base_guid(crate::video::com::IID_ID3D11TEXTURE2D);
-
-const IID_ID3D12DESCRIPTORHEAP: BaseGuid = BaseGuid(
-    0x8efb471d,
-    0x616c,
-    0x4f49,
-    [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51],
-);
 
 #[repr(C)]
 pub(in super::super) struct Barrier {
@@ -37,7 +30,7 @@ pub(in super::super) struct Barrier {
 
 com_interfaces! {
     pub(in super::super) struct ID3D11Device1 = base_guid(IID_ID3D11DEVICE1);
-    pub(in super::super) struct ID3D12DescriptorHeap = IID_ID3D12DESCRIPTORHEAP;
+    pub(in super::super) struct ID3D12DescriptorHeap = base_guid(IID_ID3D12DESCRIPTORHEAP);
     pub(in super::super) struct ID3D12CommandAllocator = base_guid(IID_ID3D12COMMANDALLOCATOR);
     pub(in super::super) struct ID3D12GraphicsCommandList = base_guid(IID_ID3D12GRAPHICSCOMMANDLIST);
     pub(in super::super) struct IDXGISwapChain4 = base_guid(IID_IDXGISWAPCHAIN4);

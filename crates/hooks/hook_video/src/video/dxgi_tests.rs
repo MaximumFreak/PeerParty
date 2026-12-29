@@ -5,7 +5,7 @@ use super::super::d3d11;
 use super::dxgi_state::{DxgiState, HeldDevice, State, evict_swap_nonblocking};
 use super::dxgi_tables::SwapStateTable;
 use super::*;
-use crate::video::com::{Guid, ID3D12Device};
+use crate::video::com::ID3D12Device;
 
 #[test]
 fn early_guard_restores_nested_reentrancy_flag() {
@@ -200,39 +200,14 @@ fn present_hook_draws_the_shared_frame() {
 /// hook's work is called directly: installing every hook here would race other tests.)
 #[test]
 fn d3d12_presents_are_copied_for_the_session() {
-    use super::super::com::{
-        D3d12DeviceExt, DxgiFactory2Ext, DxgiFactory4Ext, IDXGIFactory2, IDXGIFactory4,
-        IID_ID3D12DEVICE,
-    };
-    use peerparty_base::com::d3d11::IDXGIFactory1;
+    use super::super::com::{D3d12DeviceExt, DxgiFactory2Ext, IDXGIFactory2};
     let _turn = capture::tests::scoped_capture_test();
     let _ = com::load("d3d11.dll");
     let (_map, name) = capture::tests::session_ring();
     capture::configure(true, Some(&name), None);
 
-    type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-    // SAFETY: `CreateDXGIFactory1` export matches the declared ABI signature.
-    let cf: CreateFactory = unsafe {
-        std::mem::transmute(com::proc(com::load("dxgi.dll"), c"CreateDXGIFactory1").unwrap())
-    };
-    let mut factory_raw = 0usize;
-    // SAFETY: Valid IID and output pointer.
-    assert!(unsafe { cf(&com::IID_IDXGIFACTORY1, &mut factory_raw) } >= 0);
-    // SAFETY: `CreateDXGIFactory1` succeeded and transferred ownership of `factory_raw`.
-    let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }.unwrap();
+    let (factory, dev) = capture::tests::create_warp_d3d12_device::<ID3D12Device>();
     let f2 = factory.query::<IDXGIFactory2>().unwrap();
-    let f4 = factory.query::<IDXGIFactory4>().unwrap();
-    let adapter = f4.enum_warp_adapter().unwrap();
-    type Create12 = unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
-    // SAFETY: `D3D12CreateDevice` export matches the declared ABI signature.
-    let c12: Create12 = unsafe {
-        std::mem::transmute(com::proc(com::load("d3d12.dll"), c"D3D12CreateDevice").unwrap())
-    };
-    let mut dev_raw = 0usize;
-    // SAFETY: Valid adapter pointer, feature level, IID, and output pointer.
-    assert!(unsafe { c12(adapter.as_raw(), 0xb000, &IID_ID3D12DEVICE, &mut dev_raw) } >= 0);
-    // SAFETY: `D3D12CreateDevice` succeeded and transferred ownership of `dev_raw`.
-    let dev = unsafe { ComPtr::<ID3D12Device>::from_raw(dev_raw) }.unwrap();
     let queue = dev.create_command_queue(&[0u32; 4]).unwrap();
     let win = HiddenWindow::new().unwrap();
     // DXGI_SWAP_CHAIN_DESC1: 64x32 BGRA, 2 buffers, flip-discard.
@@ -262,39 +237,14 @@ fn d3d12_presents_are_copied_for_the_session() {
 /// chain state and Direct3D 12 command-queue refs before the game tears down its device.
 #[test]
 fn wm_ncdestroy_releases_d3d12_swap_chain_state() {
-    use super::super::com::{
-        D3d12DeviceExt, DxgiFactory2Ext, DxgiFactory4Ext, IDXGIFactory2, IDXGIFactory4,
-        IID_ID3D12DEVICE,
-    };
-    use peerparty_base::com::d3d11::IDXGIFactory1;
+    use super::super::com::{D3d12DeviceExt, DxgiFactory2Ext, IDXGIFactory2};
     let _turn = capture::tests::scoped_capture_test();
     let _ = com::load("d3d11.dll");
     let (_map, name) = capture::tests::session_ring();
     capture::configure(true, Some(&name), None);
 
-    type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-    // SAFETY: `CreateDXGIFactory1` export matches the declared ABI signature.
-    let cf: CreateFactory = unsafe {
-        std::mem::transmute(com::proc(com::load("dxgi.dll"), c"CreateDXGIFactory1").unwrap())
-    };
-    let mut factory_raw = 0usize;
-    // SAFETY: Valid IID and output pointer.
-    assert!(unsafe { cf(&com::IID_IDXGIFACTORY1, &mut factory_raw) } >= 0);
-    // SAFETY: `CreateDXGIFactory1` succeeded and transferred ownership of `factory_raw`.
-    let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }.unwrap();
+    let (factory, dev) = capture::tests::create_warp_d3d12_device::<ID3D12Device>();
     let f2 = factory.query::<IDXGIFactory2>().unwrap();
-    let f4 = factory.query::<IDXGIFactory4>().unwrap();
-    let adapter = f4.enum_warp_adapter().unwrap();
-    type Create12 = unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32;
-    // SAFETY: `D3D12CreateDevice` export matches the declared ABI signature.
-    let c12: Create12 = unsafe {
-        std::mem::transmute(com::proc(com::load("d3d12.dll"), c"D3D12CreateDevice").unwrap())
-    };
-    let mut dev_raw = 0usize;
-    // SAFETY: Valid adapter pointer, feature level, IID, and output pointer.
-    assert!(unsafe { c12(adapter.as_raw(), 0xb000, &IID_ID3D12DEVICE, &mut dev_raw) } >= 0);
-    // SAFETY: `D3D12CreateDevice` succeeded and transferred ownership of `dev_raw`.
-    let dev = unsafe { ComPtr::<ID3D12Device>::from_raw(dev_raw) }.unwrap();
     let queue = dev.create_command_queue(&[0u32; 4]).unwrap();
     let win = HiddenWindow::new().unwrap();
     let hwnd = win.0 as usize;

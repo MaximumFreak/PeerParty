@@ -11,7 +11,7 @@ use windows_sys::Win32::Foundation::HANDLE;
 
 use super::super::capture::ResourceDesc;
 use super::super::com::{
-    self, com_call, com_call_ptr_opt, com_call_ptr_res, com_call_sret, com_interfaces,
+    self, base_guid, com_call, com_call_ptr_opt, com_call_ptr_res, com_call_sret, com_interfaces,
 };
 
 #[cfg(test)]
@@ -36,10 +36,6 @@ pub(crate) struct Barrier {
     pub(crate) after: u32,
 }
 
-const fn base_guid(g: com::Guid) -> Guid {
-    Guid(g.0, g.1, g.2, g.3)
-}
-
 const IID_ID3D11TEXTURE2D: Guid = base_guid(com::IID_ID3D11TEXTURE2D);
 
 // --- Interface marker types ---
@@ -54,26 +50,11 @@ com_interfaces! {
     pub(crate) struct ID3D11On12Device = base_guid(com::IID_ID3D11ON12DEVICE);
     pub(crate) struct IDXGISwapChain3 = base_guid(com::IID_IDXGISWAPCHAIN3);
     #[cfg(test)]
-    pub(crate) struct ID3D12DescriptorHeap = Guid(
-        0x8efb471d,
-        0x616c,
-        0x4f49,
-        [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51],
-    );
+    pub(crate) struct ID3D12DescriptorHeap = base_guid(com::IID_ID3D12DESCRIPTORHEAP);
     #[cfg(test)]
-    pub(crate) struct IDXGIFactory4 = Guid(
-        0x1bc6ea02,
-        0xef36,
-        0x464f,
-        [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
-    );
+    pub(crate) struct IDXGIFactory4 = base_guid(com::IID_IDXGIFACTORY4);
     #[cfg(test)]
-    pub(crate) struct ID3D11Device1 = Guid(
-        0xa04bfb29,
-        0x08ef,
-        0x43d6,
-        [0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86],
-    );
+    pub(crate) struct ID3D11Device1 = base_guid(com::IID_ID3D11DEVICE1);
 }
 
 // --- ID3D12Device ---
@@ -476,13 +457,8 @@ impl DxgiFactory4Ext for ComPtr<IDXGIFactory4> {
     /// `IDXGIFactory4::EnumWarpAdapter` (slot 27).
     #[inline]
     fn enum_warp_adapter(&self) -> Result<ComPtr<IDXGIAdapter>, i32> {
-        const IID_IDXGIADAPTER: Guid = Guid(
-            0x2411e7e1,
-            0x12ac,
-            0x4ccf,
-            [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0],
-        );
-        com_call_ptr_res!(self.as_raw(), 27, (&IID_IDXGIADAPTER => *const Guid))
+        let iid = base_guid(com::IID_IDXGIADAPTER);
+        com_call_ptr_res!(self.as_raw(), 27, (&iid => *const Guid))
     }
 }
 
