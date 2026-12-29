@@ -174,10 +174,10 @@ fn note_public_values() {
 
 /// The address a lookup of `host` resolves to instead, or None to leave it alone.
 pub fn redirect(host: &str) -> Option<String> {
-    if !is_host(host) || !wanted() {
+    let h = config::normalize(host);
+    if h.is_empty() || !hosts().contains(&h) || !wanted() {
         return None;
     }
-    let h = config::normalize(host);
     let ip = crate::https::server()?;
     crate::log::throttled_key(("rallyhere redirect", &h), 2, |n| {
         log!("rallyhere {h} -> {ip} (PeerParty's RallyHere) n={n}");
@@ -469,7 +469,7 @@ fn segments(path: &str) -> Vec<String> {
 pub fn handle(req: &Request) -> crate::https::server::HttpResponse {
     use crate::https::server::HttpResponse;
     let host = config::normalize(req.header("Host").unwrap_or_default());
-    let path = req.path.split('?').next().unwrap_or_default().to_string();
+    let path = req.path.split('?').next().unwrap_or_default();
     crate::log::throttled_key(("rallyhere", &req.method, &host, &path), 3, |n| {
         log!("rallyhere {} {host}{path} n={n}", req.method);
     });

@@ -39,33 +39,37 @@ impl Server {
                 0
             }
         };
-        let mut rows: Vec<(u8, &String, &Game)> = self
-            .lobbies
-            .get(lk)
-            .into_iter()
-            .flat_map(|l| {
-                l.games
-                    .iter()
-                    .filter_map(|n| self.games.get(&(lk.0.clone(), n.clone())).map(|g| (n, g)))
-            })
-            .filter(|(_, g)| g.created && g.visible)
-            .filter(|(_, g)| filter.is_none_or(|f| f.matches(&|c| g.sql_prop(c))))
-            .map(|(n, g)| (rank(g), n, g))
-            .collect();
+        let mut rows: Vec<(u8, &String, &Game)> = Vec::new();
+        if let Some(l) = self.lobbies.get(lk) {
+            let mut gk = (lk.0.clone(), String::new());
+            for n in &l.games {
+                gk.1.clone_from(n);
+                if let Some(g) = self.games.get(&gk)
+                    && g.created
+                    && g.visible
+                    && filter.is_none_or(|f| f.matches(&|c| g.sql_prop(c)))
+                {
+                    rows.push((rank(g), n, g));
+                }
+            }
+        }
         if rows.is_empty() {
-            rows = self
-                .lobbies
-                .iter()
-                .filter(|(k, _)| k.0.0 == lk.0.0 && k.0.1 != lk.0.1 && k.1 == lk.1 && k.2 == lk.2)
-                .flat_map(|(k, l)| {
-                    l.games
-                        .iter()
-                        .filter_map(|n| self.games.get(&(k.0.clone(), n.clone())).map(|g| (n, g)))
-                })
-                .filter(|(_, g)| g.created && g.visible)
-                .filter(|(_, g)| filter.is_none_or(|f| f.matches(&|c| g.sql_prop(c))))
-                .map(|(n, g)| (rank(g), n, g))
-                .collect();
+            for (k, l) in &self.lobbies {
+                if k.0.0 != lk.0.0 || k.0.1 == lk.0.1 || k.1 != lk.1 || k.2 != lk.2 {
+                    continue;
+                }
+                let mut gk = (k.0.clone(), String::new());
+                for n in &l.games {
+                    gk.1.clone_from(n);
+                    if let Some(g) = self.games.get(&gk)
+                        && g.created
+                        && g.visible
+                        && filter.is_none_or(|f| f.matches(&|c| g.sql_prop(c)))
+                    {
+                        rows.push((rank(g), n, g));
+                    }
+                }
+            }
         }
         match filter.filter(|f| f.has_order()) {
             Some(f) => rows.sort_by(|a, b| f.compare(&|c| a.2.sql_prop(c), &|c| b.2.sql_prop(c))),
@@ -267,19 +271,21 @@ impl Server {
         let options = param(&req.params, 2).and_then(Value::as_i32).unwrap_or(0);
         let (mut online, mut rooms) = (vec![], vec![]);
         for u in &users {
-            let conns: Vec<&Conn> = self
-                .conns
-                .values()
-                .filter(|c| {
-                    &c.user_id == u
-                        && c.kill_at.is_none()
-                        && c.app.as_ref().is_some_and(|a| a.0 == app_id)
-                })
-                .collect();
-            online.push(!conns.is_empty());
-            let room = conns
-                .iter()
-                .find(|c| c.actor != 0 && !c.left)
+            let mut is_online = false;
+            let mut in_game = None;
+            for c in self.conns.values() {
+                if &c.user_id == u
+                    && c.kill_at.is_none()
+                    && c.app.as_ref().is_some_and(|a| a.0 == app_id)
+                {
+                    is_online = true;
+                    if in_game.is_none() && c.actor != 0 && !c.left {
+                        in_game = Some(c);
+                    }
+                }
+            }
+            online.push(is_online);
+            let room = in_game
                 .and_then(|c| c.game.as_ref())
                 .filter(|gk| {
                     if options & 0x7 == 0 {
@@ -596,7 +602,7 @@ impl Server {
         let Some(l) = self.lobbies.get(lk) else {
             return;
         };
-        for m in l.members.clone() {
+        for &m in &l.members {
             if let Some(c) = self.conns.get_mut(&m) {
                 c.pending_list.insert(name.to_owned(), view.clone());
             }

@@ -350,7 +350,7 @@ crate::sys::ffi::ffi_fn! {
                 };
                 r.room_id = parsed.room_id.clone();
                 r.voice_room = vr.clone();
-                r.customer = parsed.customer.clone();
+                r.customer = parsed.customer;
                 r.own_user_id = parsed.user_id.clone();
                 if let Some(ud) = parsed.initial_user_data {
                     r.own_user_data = ud;
