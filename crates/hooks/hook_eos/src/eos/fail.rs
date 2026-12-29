@@ -264,7 +264,8 @@ fn thunk_code(id: usize, handler: usize) -> Vec<u8> {
     {
         // Keep the four register arguments across the call; rsp stays 16-byte aligned
         // with 32 bytes of shadow space. Stack arguments aren't touched.
-        let mut c = vec![0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x48, 0x83, 0xEC, 0x28]; // push rcx, rdx, r8, r9; sub rsp,0x28
+        let mut c = Vec::with_capacity(54);
+        c.extend([0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x48, 0x83, 0xEC, 0x28]); // push rcx, rdx, r8, r9; sub rsp,0x28
         c.extend([0x48, 0xB9]); // mov rcx, id
         c.extend((id as u64).to_le_bytes());
         c.extend([0x48, 0xB8]); // mov rax, called
@@ -280,7 +281,8 @@ fn thunk_code(id: usize, handler: usize) -> Vec<u8> {
     #[cfg(target_arch = "x86")]
     {
         // stdcall: `called` pops its own argument; the game's are left as they were.
-        let mut c = vec![0x68]; // push id
+        let mut c = Vec::with_capacity(19);
+        c.push(0x68); // push id
         c.extend((id as u32).to_le_bytes());
         c.push(0xB8); // mov eax, called
         c.extend((note as u32).to_le_bytes());
