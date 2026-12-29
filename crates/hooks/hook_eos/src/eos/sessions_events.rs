@@ -112,18 +112,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                 h.joins_order.retain(|k| k != lobby);
                 let count = waiting.len();
                 let code = match result {
-                    JoinResult::Ok => {
-                        for w in &waiting {
-                            h.sessions.insert(
-                                w.name.clone(),
-                                Session {
-                                    id: lobby.clone(),
-                                    presence: w.presence,
-                                },
-                            );
-                        }
-                        SUCCESS
-                    }
+                    JoinResult::Ok => SUCCESS,
                     JoinResult::Full => SESSION_TOO_MANY_PLAYERS,
                     JoinResult::NotAllowed | JoinResult::WrongSecret => SESSION_NOT_ALLOWED,
                     JoinResult::NotFound | JoinResult::TimedOut => SESSION_INVALID,
@@ -224,9 +213,20 @@ pub(super) fn drop_local_session(lobby: &str) -> Vec<PendingJoin> {
 fn deliver_join_token(token: u64, code: i32) {
     let waiting = {
         let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-        let Some((_lobby_id, waiting)) = h.delivering.remove(&token) else {
+        let Some((lobby_id, waiting)) = h.delivering.remove(&token) else {
             return;
         };
+        if code == SUCCESS {
+            for w in &waiting {
+                h.sessions.insert(
+                    w.name.clone(),
+                    Session {
+                        id: lobby_id.clone(),
+                        presence: w.presence,
+                    },
+                );
+            }
+        }
         waiting
     };
     for w in waiting {
@@ -284,15 +284,42 @@ mod deliver_tests {
         assert_eq!(CALL_COUNT.load(Ordering::SeqCst), 1);
         assert_eq!(LAST_CODE.load(Ordering::SeqCst), SUCCESS);
         assert_eq!(LAST_CD.load(Ordering::SeqCst), 0xBEEF);
-        assert!(
-            !crate::eos::lock_sdk(&H, "eos.sessions.h")
-                .delivering
-                .contains_key(&token)
-        );
+        {
+            let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+            assert!(!h.delivering.contains_key(&token));
+            let sess = h.sessions.remove("slot");
+            assert_eq!(sess.map(|s| s.id).as_deref(), Some("test-lobby-deliver"));
+        }
 
         // Second call is a no-op because the token was already removed.
         deliver_join_token(token, SESSION_INVALID);
         assert_eq!(CALL_COUNT.load(Ordering::SeqCst), 1);
         assert_eq!(LAST_CODE.load(Ordering::SeqCst), SUCCESS);
+
+        // Non-SUCCESS delivery does not register a session entry.
+        let err_token = 0x51A0_0002;
+        {
+            let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+            h.delivering.insert(
+                err_token,
+                (
+                    "test-lobby-evicted".into(),
+                    vec![PendingJoin {
+                        name: "slot-err".into(),
+                        presence: false,
+                        cb: test_cb as *const () as usize,
+                        cd: 0xCAFE,
+                    }],
+                ),
+            );
+        }
+        deliver_join_token(err_token, LIMIT_EXCEEDED);
+        assert_eq!(CALL_COUNT.load(Ordering::SeqCst), 2);
+        assert_eq!(LAST_CODE.load(Ordering::SeqCst), LIMIT_EXCEEDED);
+        assert!(
+            !crate::eos::lock_sdk(&H, "eos.sessions.h")
+                .sessions
+                .contains_key("slot-err")
+        );
     }
 }

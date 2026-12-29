@@ -329,6 +329,9 @@ crate::sys::ffi::ffi_fn! {
             records: Vec<DataRecord>,
         }
         let p = hand_out(Block { info, records }, keep) as *mut Block;
+        if p.is_null() {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `p` is the freshly allocated `Block` registered in `STATE.owned` and `out` is non-null.
         unsafe {
             (*p).info.Records = if (*p).records.is_empty() {

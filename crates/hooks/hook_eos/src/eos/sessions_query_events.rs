@@ -528,6 +528,9 @@ eos_fn! {
             SessionDetails: std::ptr::null(),
         };
         let p = hand_out(Block { info, details, settings }, keep) as *mut Block;
+        if p.is_null() {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `hand_out` returned a freshly allocated `Block`; `out` was checked non-null.
         unsafe {
             (*p).details.Settings = &(*p).settings;
