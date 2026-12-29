@@ -92,7 +92,26 @@ pub fn gamescope_steam_overlay_active() -> bool {
 
 /// True when the launcher should run in SteamOS Game Mode / couch fullscreen.
 pub fn want_couch_fullscreen() -> bool {
-    if let Ok(v) = std::env::var(peerparty_protocol::env::COUCH) {
+    want_couch_fullscreen_with(
+        |k| std::env::var(k).ok(),
+        || {
+            #[cfg(unix)]
+            {
+                crate::linux_display::in_gamescope()
+            }
+            #[cfg(not(unix))]
+            {
+                std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
+            }
+        },
+    )
+}
+
+fn want_couch_fullscreen_with(
+    mut get_env: impl FnMut(&str) -> Option<String>,
+    in_gamescope: impl FnOnce() -> bool,
+) -> bool {
+    if let Some(v) = get_env(peerparty_protocol::env::COUCH) {
         let t = v.trim();
         if t == "1"
             || t.eq_ignore_ascii_case("true")
@@ -109,20 +128,12 @@ pub fn want_couch_fullscreen() -> bool {
             return false;
         }
     }
-    if std::env::var_os("SteamDeck").is_some_and(|v| v == "1")
-        || std::env::var_os("SteamGamepadUI").is_some_and(|v| v == "1")
+    if get_env("SteamDeck").as_deref() == Some("1")
+        || get_env("SteamGamepadUI").as_deref() == Some("1")
     {
         return true;
     }
-    #[cfg(unix)]
-    if crate::linux_display::in_gamescope() {
-        return true;
-    }
-    #[cfg(not(unix))]
-    if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some() {
-        return true;
-    }
-    false
+    in_gamescope()
 }
 
 /// True when this session runs inside SteamOS Game Mode / couch fullscreen.
@@ -181,22 +192,19 @@ mod tests {
 
     #[test]
     fn want_couch_fullscreen_accepts_all_truthy_and_falsy_env_values() {
-        let prev = std::env::var_os(peerparty_protocol::env::COUCH);
         for v in ["1", "true", "TRUE", "yes", "Yes", "on", " ON "] {
-            // SAFETY: Single test owns COUCH env var restoration before returning.
-            unsafe { std::env::set_var(peerparty_protocol::env::COUCH, v) };
-            assert!(want_couch_fullscreen(), "expected true for {v:?}");
+            let got = want_couch_fullscreen_with(
+                |k| (k == peerparty_protocol::env::COUCH).then(|| v.to_owned()),
+                || false,
+            );
+            assert!(got, "expected true for {v:?}");
         }
         for v in ["0", "false", "FALSE", "no", "No", "off", " OFF "] {
-            // SAFETY: Single test owns COUCH env var restoration before returning.
-            unsafe { std::env::set_var(peerparty_protocol::env::COUCH, v) };
-            assert!(!want_couch_fullscreen(), "expected false for {v:?}");
-        }
-        match prev {
-            // SAFETY: Restores original env value.
-            Some(old) => unsafe { std::env::set_var(peerparty_protocol::env::COUCH, old) },
-            // SAFETY: Restores unset env state.
-            None => unsafe { std::env::remove_var(peerparty_protocol::env::COUCH) },
+            let got = want_couch_fullscreen_with(
+                |k| (k == peerparty_protocol::env::COUCH).then(|| v.to_owned()),
+                || true,
+            );
+            assert!(!got, "expected false for {v:?}");
         }
     }
 }

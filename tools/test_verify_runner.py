@@ -180,7 +180,18 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertIs(data["keep_going"], False)
         self.assertEqual(
             [s["name"] for s in data["steps"]],
-            ["fix-map", "hygiene", "tools-tests"],
+            [
+                "fix-ruff-check",
+                "fix-ruff-fmt",
+                "fix-map",
+                "hygiene",
+                "tools-tests",
+                "actionlint",
+                "shellcheck",
+                "ruff",
+                "ruff-format",
+                "typos",
+            ],
         )
         self.assertEqual(data["warnings"], [])
 
@@ -405,30 +416,27 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertTrue(data["warnings"])
         self.assertTrue(any("cargo-deny" in w for w in data["warnings"]))
 
-    def test_strict_with_no_cargo_warns_once(self) -> None:
+    def test_strict_with_no_cargo_checks_missing_linters(self) -> None:
         out_buf = io.StringIO()
         err_buf = io.StringIO()
         with (
+            mock.patch.object(verify, "detect_actionlint", return_value=False),
+            mock.patch.object(verify, "detect_shellcheck", return_value=False),
+            mock.patch.object(verify, "detect_ruff", return_value=False),
+            mock.patch.object(verify, "detect_typos", return_value=False),
+            mock.patch.object(verify, "run_steps") as mock_run_steps,
             contextlib.redirect_stdout(out_buf),
             contextlib.redirect_stderr(err_buf),
         ):
-            rc = verify.main(["--strict", "--no-cargo", "--dry-run", "--json"])
-        self.assertEqual(rc, 0)
+            rc = verify.main(["--strict", "--no-cargo", "--json"])
+        self.assertEqual(rc, 1)
+        mock_run_steps.assert_not_called()
         self.assertEqual(err_buf.getvalue(), "")
         data = json.loads(out_buf.getvalue())
-        self.assertTrue(
-            any("--strict has no effect with --no-cargo" in w for w in data["warnings"])
-        )
-        self.assertEqual(data["base"], "origin/main")
-        self.assertIs(data["no_cargo"], True)
-        self.assertIs(data["no_x86"], False)
-        self.assertIs(data["skip_deny"], False)
-        self.assertIs(data["skip_machete"], False)
-        self.assertIs(data["skip_tests"], False)
-        self.assertIs(data["strict"], True)
-        self.assertIs(data["fix"], False)
-        self.assertIs(data["keep_going"], False)
-        self.assertEqual([s["name"] for s in data["steps"]], ["hygiene", "tools-tests"])
+        self.assertFalse(data["ok"])
+        for linter in ("actionlint", "shellcheck", "ruff", "typos"):
+            self.assertIn(linter, data["error"])
+            self.assertTrue(any(linter in w for w in data["warnings"]), linter)
 
         txt_out = io.StringIO()
         txt_err = io.StringIO()
@@ -436,10 +444,21 @@ class VerifyRunnerTests(unittest.TestCase):
             contextlib.redirect_stdout(txt_out),
             contextlib.redirect_stderr(txt_err),
         ):
-            rc = verify.main(["--strict", "--no-cargo", "--dry-run"])
+            rc = verify.main(["--strict", "--no-cargo", "--no-linters", "--dry-run", "--json"])
         self.assertEqual(rc, 0)
         self.assertEqual(txt_err.getvalue(), "")
-        self.assertEqual(txt_out.getvalue().count("--strict has no effect with --no-cargo"), 1)
+        txt_data = json.loads(txt_out.getvalue())
+        self.assertEqual(txt_data["base"], "origin/main")
+        self.assertIs(txt_data["no_cargo"], True)
+        self.assertIs(txt_data["no_x86"], False)
+        self.assertIs(txt_data["skip_deny"], False)
+        self.assertIs(txt_data["skip_machete"], False)
+        self.assertIs(txt_data["skip_tests"], False)
+        self.assertIs(txt_data["strict"], True)
+        self.assertIs(txt_data["fix"], False)
+        self.assertIs(txt_data["keep_going"], False)
+        self.assertEqual(txt_data["warnings"], [])
+        self.assertEqual([s["name"] for s in txt_data["steps"]], ["hygiene", "tools-tests"])
 
     def test_main_dry_run_json_emits_all_boolean_flags(self) -> None:
         buf = io.StringIO()

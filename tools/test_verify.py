@@ -263,10 +263,27 @@ class VerifyPlanTests(unittest.TestCase):
             no_cargo=True,
             has_cargo_deny=True,
             has_cargo_machete=True,
+            has_ruff=True,
             python_exe="python3",
         )
-        self.assertEqual([s.name for s in steps], ["hygiene", "tools-tests"])
-        self.assertEqual(warnings, [])
+        self.assertEqual([s.name for s in steps], ["hygiene", "tools-tests", "ruff", "ruff-format"])
+        self.assertEqual(len(warnings), 3)
+
+        _, steps_no_linters, warnings_no_linters = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=None,
+            run_all=True,
+            include_x86=True,
+            skip_tests=False,
+            has_nextest=True,
+            has_i686_target=True,
+            no_cargo=True,
+            check_linters=False,
+            python_exe="python3",
+        )
+        self.assertEqual([s.name for s in steps_no_linters], ["hygiene", "tools-tests"])
+        self.assertEqual(warnings_no_linters, [])
 
         fix_steps = verify.build_fix_steps("python3", no_cargo=True)
         self.assertEqual([s.name for s in fix_steps], ["fix-map"])

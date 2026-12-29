@@ -15,6 +15,7 @@ import os
 import pathlib
 import re
 import sys
+from typing import Any
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -90,7 +91,7 @@ def compute_fuzz_plan(
     *,
     event_name: str,
     changed_files: list[str] | None,
-) -> dict[str, object]:
+) -> dict[str, Any]:
     """Compute affected fuzz targets and dynamic shard list for `fuzz.yml`."""
     closures = discover_fuzz_target_closures(graph)
     all_targets = sorted(closures)

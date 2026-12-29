@@ -17,6 +17,7 @@ The ListenerType enum is listed per version too, since listeners are registered 
 import os
 import re
 import sys
+from typing import Any
 
 from _vtable_common import (
     class_body,
@@ -82,7 +83,8 @@ def listener_types(text):
     m = re.search(r"enum\s+ListenerType\s*\{(.*?)\}", text, re.S)
     if not m:
         return []
-    values, value = {}, -1
+    values: dict[str, int] = {}
+    value = -1
     for item in m.group(1).split(","):
         item = item.strip()
         if not item:
@@ -100,7 +102,7 @@ def listener_types(text):
     named = {
         n: v for n, v in values.items() if n not in ("LISTENER_TYPE_BEGIN", "LISTENER_TYPE_END")
     }
-    out = [None] * (max(named.values()) + 1 if named else 0)
+    out: list[str | None] = [None] * (max(named.values()) + 1 if named else 0)
     for n, v in named.items():
         if out[v] is None:
             out[v] = n
@@ -113,8 +115,8 @@ def vkey(v):
 
 def main(root):
     versions = sorted(os.listdir(root), key=vkey)
-    raw = {}
-    enums = {}
+    raw: dict[str, dict[str, list[Any]]] = {}
+    enums: dict[str, list[str]] = {}
     for v in versions:
         raw[v] = {}
         for cls, header in CLASSES.items():
@@ -133,10 +135,10 @@ def main(root):
     if not versions:
         raise SystemExit(f"no SDK version directories found in {root}")
     newest = versions[-1]
-    layouts = {cls: [] for cls in CLASSES}
+    layouts: dict[str, list[tuple[str, ...]]] = {cls: [] for cls in CLASSES}
     table = []
     for v in versions:
-        row = []
+        row: list[int | None] = []
         for cls in CLASSES:
             ms = raw[v].get(cls)
             if ms is None:
@@ -151,13 +153,14 @@ def main(root):
                 for n, sig, at in ms
             )
             if cls in NUMBERED:
-                seen, out = {}, []
+                seen: dict[str, int] = {}
+                numbered_out: list[str] = []
                 for n in names:
                     if names.count(n) > 1:
                         seen[n] = seen.get(n, 0) + 1
                         n = "%s#%d" % (n, seen[n])
-                    out.append(n)
-                names = tuple(out)
+                    numbered_out.append(n)
+                names = tuple(numbered_out)
             if names not in layouts[cls]:
                 layouts[cls].append(names)
             row.append(layouts[cls].index(names))

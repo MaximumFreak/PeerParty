@@ -1,6 +1,7 @@
 """Shared C++ vtable header parsing helpers for galaxy_vtables.py and steam_vtables.py."""
 
 import re
+from typing import Any
 
 
 def strip_comments(text):
@@ -68,7 +69,9 @@ def norm_params(params, strip_prefix=None):
 
 def group_overloads(found):
     """Group overloads at the first declaration's slot in reverse declaration order (MSVC)."""
-    order, seen, placed = [], {}, set()
+    order: list[Any] = []
+    seen: dict[Any, list[Any]] = {}
+    placed: set[Any] = set()
     for item in found:
         seen.setdefault(item[0], []).append(item)
     for item in found:
@@ -82,7 +85,8 @@ def group_overloads(found):
 
 def intern_names(sequences):
     """Intern method names across sequences into a deduplicated pool and index dict."""
-    pool, index = [], {}
+    pool: list[str] = []
+    index: dict[str, int] = {}
     for names in sequences:
         for n in names:
             if n not in index:

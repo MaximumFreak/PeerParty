@@ -536,6 +536,9 @@ jobs:
           set -euo pipefail
           cat release-assets/peerparty.exe.sha256 release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 > release-assets/SHA256SUMS
           cosign sign-blob --yes \
+            --bundle release-assets/peerparty.exe.bundle \
+            release-assets/peerparty.exe
+          cosign sign-blob --yes \
             --bundle release-assets/PeerParty-Linux-SteamOS.AppImage.bundle \
             release-assets/PeerParty-Linux-SteamOS.AppImage
           cosign sign-blob --yes \
@@ -561,6 +564,7 @@ jobs:
             release create "$TAG"
             release-assets/peerparty.exe
             release-assets/peerparty.exe.sha256
+            release-assets/peerparty.exe.bundle
             release-assets/peerparty-windows-sbom.cdx.json
             release-assets/PeerParty-Linux-SteamOS.AppImage
             release-assets/PeerParty-Linux-SteamOS.AppImage.sha256
