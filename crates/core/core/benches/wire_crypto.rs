@@ -56,8 +56,9 @@ fn bench_crypto(c: &mut Criterion) {
             let n = ip_counter;
             ip_counter = ip_counter.wrapping_add(1);
             buf[ad_len..ad_len + plain_len].copy_from_slice(&plain);
-            let sealed_len = ka.seal_in_place_slice(n, &mut buf, ad_len, plain_len);
-            let opened = kb.open_in_place_slice(n, ad, &mut buf[ad_len..sealed_len]);
+            let opened = ka
+                .seal_in_place_slice(n, &mut buf, ad_len, plain_len)
+                .and_then(|sealed_len| kb.open_in_place_slice(n, ad, &mut buf[ad_len..sealed_len]));
             black_box(opened.map(<[u8]>::len))
         });
     });

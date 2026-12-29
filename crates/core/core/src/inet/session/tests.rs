@@ -951,3 +951,44 @@ fn alt_sessions_indexes_ipv6_data_lookup_and_prunes_on_update_and_removal() {
     assert!(reg.remove_slot(v4, &slot));
     assert!(sh.alt_sessions.read().is_empty());
 }
+
+#[test]
+fn admit_inbound_full_returns_existing_without_evicting_outbound() {
+    let now = Instant::now();
+    let sh = test_shared(now);
+    let reg = SessionRegistry::new(&sh);
+
+    // Fill the table with one unanswered outbound punch (oldest) and the rest inbound.
+    let outbound_addr = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 40000));
+    let outbound_slot = SessionSlot::new(Session::new(outbound_addr, 1, now, false, Mode::Room));
+    let mut existing_inbound: Option<(SocketAddr, Arc<SessionSlot>)> = None;
+    {
+        let mut ss = sh.sessions.write();
+        ss.insert(outbound_addr, outbound_slot.clone());
+        for i in 1..sh.max_sessions {
+            let addr = SocketAddr::from((Ipv4Addr::from(0x0a00_0001u32 + i as u32), 40000));
+            let slot = SessionSlot::new(Session::new(
+                addr,
+                (i + 1) as u64,
+                now + Duration::from_secs(1),
+                true,
+                Mode::Room,
+            ));
+            if existing_inbound.is_none() {
+                existing_inbound = Some((addr, slot.clone()));
+            }
+            ss.insert(addr, slot);
+        }
+    }
+    let (dup_addr, dup_slot) = existing_inbound.unwrap();
+    let mut acts = ActBuf::default();
+
+    // A duplicate inbound packet for an already-tracked peer must return its slot
+    // without evicting the live unanswered outbound punch.
+    let admitted = reg.admit_inbound(dup_addr, None, now + Duration::from_secs(2), &mut acts);
+    assert!(admitted.is_some_and(|s| Arc::ptr_eq(&s, &dup_slot)));
+    assert!(sh.sessions.read().contains_key(&outbound_addr));
+    assert!(!outbound_slot.inner.lock().removed);
+    assert_eq!(sh.sessions.read().len(), sh.max_sessions);
+    assert!(acts.acts.is_empty());
+}
