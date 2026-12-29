@@ -550,13 +550,14 @@ impl Pads {
                 let active = hid.iter().find(|h| {
                     h.alive.load(Ordering::Acquire) && h.ff.is_some() && h.state.lock().in_use()
                 });
-                let last_active = self.hid_last_active.as_deref().and_then(|path| {
-                    hid.iter().find(|h| {
-                        h.alive.load(Ordering::Acquire) && h.ff.is_some() && h.path == path
-                    })
-                });
                 active
-                    .or(last_active)
+                    .or_else(|| {
+                        self.hid_last_active.as_deref().and_then(|path| {
+                            hid.iter().find(|h| {
+                                h.alive.load(Ordering::Acquire) && h.ff.is_some() && h.path == path
+                            })
+                        })
+                    })
                     .or_else(|| {
                         hid.iter()
                             .find(|h| h.alive.load(Ordering::Acquire) && h.ff.is_some())

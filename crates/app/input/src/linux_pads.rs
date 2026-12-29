@@ -324,20 +324,22 @@ pub fn button(code: u16) -> Option<u32> {
 /// `hid-nintendo`, raw `hid-steam`, and generic HID pads) return false so they keep
 /// the Linux kernel's positional mapping.
 pub fn uses_xbox_labels(bus: u16, vid: u16, product: &str) -> bool {
+    let _ = bus;
     if matches!(vid, 0x054c | 0x057e) {
         return false;
     }
     if vid == 0x045e {
         return true;
     }
-    let lower = product.to_ascii_lowercase();
-    if bus == 0x06 && (lower.contains("x-box") || lower.contains("xbox")) {
-        return true;
-    }
-    lower.contains("x-box")
-        || lower.contains("xbox")
-        || lower.contains("xinput")
-        || lower.contains("x-input")
+    let bytes = product.as_bytes();
+    [
+        b"x-box".as_slice(),
+        b"xbox".as_slice(),
+        b"xinput".as_slice(),
+        b"x-input".as_slice(),
+    ]
+    .iter()
+    .any(|k| bytes.windows(k.len()).any(|w| w.eq_ignore_ascii_case(k)))
 }
 
 /// An absolute axis's range (`EVIOCGABS`).
