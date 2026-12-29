@@ -271,17 +271,17 @@ impl GameSaves {
 
     /// Where player 1's saves are best shown: a game's folder in Windows' data folders
     /// before one in its own folder, a folder of saves there before any other file.
-    fn best_place(&self) -> Option<(Zone, String, String)> {
+    fn best_place(discovered: &[Discovered]) -> Option<(Zone, &str, &str)> {
         let rank = |zone: Zone, rel: &str| match zone {
             Zone::GameDir if layout::strict_in_game_dir(rel) => 1,
             Zone::GameDir => 2,
             _ => 0,
         };
-        self.discovered()
-            .into_iter()
+        discovered
+            .iter()
             .filter_map(|d| match d {
-                Discovered::Files { zone, rel, real } if Path::new(&real).exists() => {
-                    Some((zone, rel, real))
+                Discovered::Files { zone, rel, real } if Path::new(real).exists() => {
+                    Some((*zone, rel.as_str(), real.as_str()))
                 }
                 _ => None,
             })
@@ -352,7 +352,8 @@ impl GameSaves {
     /// Every player's saves (players 1 to 4).
     pub fn inspect(&self) -> Vec<PlayerSaves> {
         let running = self.running();
-        let best = self.best_place();
+        let discovered = self.discovered();
+        let best = Self::best_place(&discovered);
         (0..layout::MAX_PLAYERS)
             .map(|slot| {
                 let mut p = PlayerSaves {
@@ -373,18 +374,18 @@ impl GameSaves {
                     }
                 };
                 if slot == 0 {
-                    for d in self.discovered() {
-                        if let Discovered::Files { real, .. } = &d {
+                    for d in &discovered {
+                        if let Discovered::Files { real, .. } = d {
                             add(Path::new(real), SourceKind::Files, &mut p);
                         }
-                        if let Discovered::Registry(k) = &d
+                        if let Discovered::Registry(k) = d
                             && reg::exists(k)
                             && !p.kinds.contains(&SourceKind::Prefs)
                         {
                             p.kinds.push(SourceKind::Prefs);
                         }
                     }
-                    p.folder = best.as_ref().map(|(.., real)| PathBuf::from(real));
+                    p.folder = best.as_ref().map(|(.., real)| PathBuf::from(*real));
                 } else {
                     let dir = self.player_dir(slot);
                     add(&dir.join("fs"), SourceKind::Files, &mut p);
@@ -488,10 +489,11 @@ impl GameSaves {
         else {
             return Vec::new();
         };
+        let marker = ["\u{1}".to_string()];
         let matches = |name: &str| {
-            tokens.iter().any(|t| {
-                layout::remap_name(name, std::slice::from_ref(t), &["\u{1}".to_string()]).is_some()
-            })
+            tokens
+                .iter()
+                .any(|t| layout::remap_name(name, std::slice::from_ref(t), &marker).is_some())
         };
         let mut out = Vec::new();
         for (sdk, kind) in STORES {
