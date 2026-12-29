@@ -423,9 +423,22 @@ fn server_cert(
     type QueryOption =
         unsafe extern "system" fn(usize, u32, *mut core::ffi::c_void, *mut u32) -> i32;
     const WINHTTP_OPTION_SERVER_CERT_CONTEXT: u32 = 78;
-    let name: Vec<u16> = "winhttp.dll".encode_utf16().chain(Some(0)).collect();
-    // SAFETY: `name` is a NUL-terminated UTF-16 string literal.
-    let module = unsafe { GetModuleHandleW(name.as_ptr()) };
+    const WINHTTP_DLL: [u16; 12] = [
+        b'w' as u16,
+        b'i' as u16,
+        b'n' as u16,
+        b'h' as u16,
+        b't' as u16,
+        b't' as u16,
+        b'p' as u16,
+        b'.' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        0,
+    ];
+    // SAFETY: `WINHTTP_DLL` is a NUL-terminated UTF-16 string literal.
+    let module = unsafe { GetModuleHandleW(WINHTTP_DLL.as_ptr()) };
     if module.is_null() || request == 0 {
         return None;
     }

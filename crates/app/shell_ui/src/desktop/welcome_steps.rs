@@ -22,15 +22,13 @@ fn choice(
     fixed: Option<&str>,
 ) -> egui::Response {
     let w = ui.available_width();
-    let right_pad = if let Some(badge) = fixed {
+    let badge_text_w = fixed.map(|badge| {
         ui.painter()
             .layout_no_wrap(badge.to_string(), theme::strong(11.0), TEXT)
             .size()
             .x
-            + 42.0
-    } else {
-        56.0
-    };
+    });
+    let right_pad = badge_text_w.map_or(56.0, |bw| bw + 42.0);
     let text_w = (w - 72.0 - right_pad).max(80.0);
     let title_galley = ui
         .painter()
@@ -146,12 +144,8 @@ fn choice(
     p.galley(pos2(rect.left() + 72.0, sub_top), galley, TEXT2);
     // The tick on the right, or the badge.
     let c = pos2(rect.right() - 30.0, rect.center().y);
-    if let Some(badge) = fixed {
-        let bw = p
-            .layout_no_wrap(badge.to_string(), theme::strong(11.0), TEXT)
-            .size()
-            .x
-            + 14.0;
+    if let (Some(badge), Some(badge_w)) = (fixed, badge_text_w) {
+        let bw = badge_w + 14.0;
         widgets::badge(
             p,
             pos2(rect.right() - 18.0 - bw, rect.center().y - 10.0),
