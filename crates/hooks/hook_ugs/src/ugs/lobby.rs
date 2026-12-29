@@ -222,10 +222,10 @@ fn bad_data(data: &Json, lobby_data: bool) -> Option<String> {
                 index.to_ascii_uppercase()
             ));
         }
-        let value = match v.get("value") {
+        let value: std::borrow::Cow<'_, str> = match v.get("value") {
             Json::Null => continue,
-            Json::Str(s) => s.clone(),
-            other => other.to_string(),
+            Json::Str(s) => std::borrow::Cow::Borrowed(s.as_str()),
+            other => std::borrow::Cow::Owned(other.to_string()),
         };
         if value.len() >= 128 {
             return Some(format!("data '{k}' is indexed and 128 bytes or longer"));
@@ -537,21 +537,28 @@ pub fn diff(old: &Json, new: &Json, updated: &str) -> Vec<Json> {
         "maxPlayers",
         "hostId",
     ] {
-        if old.get(k) != new.get(k) && !new.get(k).is_null() {
-            out.push(patch("replace", &format!("/{k}"), Some(new.get(k).clone())));
+        let nv = new.get(k);
+        if old.get(k) != nv && !nv.is_null() {
+            out.push(patch("replace", &format!("/{k}"), Some(nv.clone())));
         }
     }
     diff_data(old.get("data"), new.get("data"), "", &mut out);
-    let ids = |j: &Json| -> Vec<String> {
+    fn ids(j: &Json) -> Vec<std::borrow::Cow<'_, str>> {
         j.get("players")
             .as_arr()
             .iter()
-            .map(|p| text(p, "id"))
+            .map(|p| match p.get("id") {
+                Json::Str(s) => std::borrow::Cow::Borrowed(s.as_str()),
+                Json::Null => std::borrow::Cow::Borrowed(""),
+                other => std::borrow::Cow::Owned(other.to_string()),
+            })
             .collect()
-    };
+    }
     let (oid, nid) = (ids(old), ids(new));
-    let kept_old: Vec<&String> = oid.iter().filter(|i| nid.contains(i)).collect();
-    let kept_new: Vec<&String> = nid.iter().filter(|i| oid.contains(i)).collect();
+    let kept_old: Vec<&std::borrow::Cow<'_, str>> =
+        oid.iter().filter(|i| nid.contains(i)).collect();
+    let kept_new: Vec<&std::borrow::Cow<'_, str>> =
+        nid.iter().filter(|i| oid.contains(i)).collect();
     let (oldp, newp) = (old.get("players").as_arr(), new.get("players").as_arr());
     if kept_old != kept_new {
         // The roster was reordered: replace it all.

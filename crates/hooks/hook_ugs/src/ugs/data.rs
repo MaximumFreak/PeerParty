@@ -147,6 +147,7 @@ fn validate_and_encode(items: Vec<(String, Json)>) -> Result<String, Reply> {
     Ok(encoded)
 }
 
+#[cfg(test)]
 fn query_param(path: &str, name: &str) -> Option<String> {
     let (_, pairs) = http::split_path_query(path);
     http::query_one(&pairs, name).map(str::to_string)
@@ -336,24 +337,25 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
         .as_deref()
         .map(|l| super::lock_sdk(l, "ugs.data.file"));
     let mut items = load(&path_buf);
-    let (_, query_pairs) = http::split_path_query(path);
-    let keys: Vec<&str> = http::query_all(&query_pairs, "keys")
-        .into_iter()
-        .flat_map(|k| k.split(',').filter(|s| !s.is_empty()))
-        .collect();
     let writable = access != "protected" && access != "custom";
     let reply = match (method, op) {
-        ("GET", (Some("items"), None, false)) => listing(&items, &keys, true),
-        ("GET", (Some("keys"), None, false)) => listing(&items, &keys, false),
+        ("GET", (Some("items"), None, false)) | ("GET", (Some("keys"), None, false)) => {
+            let (_, query_pairs) = http::split_path_query(path);
+            let keys: Vec<&str> = http::query_all(&query_pairs, "keys")
+                .into_iter()
+                .flat_map(|k| k.split(',').filter(|s| !s.is_empty()))
+                .collect();
+            listing(&items, &keys, op.0 == Some("items"))
+        }
         ("POST", (Some("items"), None, false)) if writable => {
-            let key = body.get("key").as_str().unwrap_or_default().to_string();
+            let key = body.get("key").as_str().unwrap_or_default();
             let value = body.get("value");
-            if let Err(reply) = validate_item(&key, value) {
+            if let Err(reply) = validate_item(key, value) {
                 return reply;
             }
             match set(
                 &mut items,
-                &key,
+                key,
                 value.clone(),
                 body.get("writeLock").as_str(),
             ) {
@@ -380,17 +382,17 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
             }
             let mut results = Vec::new();
             for d in arr {
-                let key = d.get("key").as_str().unwrap_or_default().to_string();
+                let key = d.get("key").as_str().unwrap_or_default();
                 let value = d.get("value");
-                if let Err(reply) = validate_item(&key, value) {
+                if let Err(reply) = validate_item(key, value) {
                     return reply;
                 }
                 if items.len() > MAX_STORE_ITEMS
-                    || (items.len() == MAX_STORE_ITEMS && !items.iter().any(|(k, _)| k == &key))
+                    || (items.len() == MAX_STORE_ITEMS && !items.iter().any(|(k, _)| k == key))
                 {
                     return payload_too_large("cloud save item limit exceeded");
                 }
-                match set(&mut items, &key, value.clone(), d.get("writeLock").as_str()) {
+                match set(&mut items, key, value.clone(), d.get("writeLock").as_str()) {
                     Ok(lock) => results.push(Json::obj(vec![
                         ("key", Json::str(key)),
                         ("writeLock", Json::str(lock)),
@@ -412,10 +414,11 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
         }
         ("DELETE", (Some("items"), Some(key), false)) if writable => {
             let key = http::url_decode(key);
-            let lock = query_param(path, "writeLock");
+            let (_, query_pairs) = http::split_path_query(path);
+            let lock = http::query_one(&query_pairs, "writeLock");
             match items.iter().position(|(k, _)| *k == key) {
                 Some(i)
-                    if lock.as_deref().is_some_and(|l| {
+                    if lock.is_some_and(|l| {
                         !l.is_empty() && Some(l) != items[i].1.get("writeLock").as_str()
                     }) =>
                 {
