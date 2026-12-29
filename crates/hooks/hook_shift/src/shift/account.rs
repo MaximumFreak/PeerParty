@@ -206,7 +206,7 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
         || lower.contains("/token")
         || lower.contains("/account")
     {
-        return Some(("account.auth", 200, auth_body(path)));
+        return Some(("account.auth", 200, auth_body(&lower)));
     }
 
     None
@@ -272,17 +272,16 @@ fn session_player_json(peer: PeerId, name: &str) -> Json {
     ])
 }
 
-fn auth_body(path: &str) -> String {
+fn auth_body(lower: &str) -> String {
     let (me, name) = current_identity();
     let id = shift_id_str(me);
     let uuid = shift_uuid(me);
     let token = token_for(me);
     let now = time::unix_now();
     let expires_at = now.saturating_add(TOKEN_TTL);
-    let platform = guess_platform(path);
+    let platform = guess_platform(lower);
     let req_id = format!("req-{id}");
     let hawk_key = format!("pp-hawk-{}", me.hex());
-    let lower = path.to_ascii_lowercase();
     // Archway's `/v1/auth/{title}/{platform}/{service}/{lang}` initiates an async auth job
     // and expects `in_progress: true` + `request_id` so the client advances to `/v1/verify/...`.
     // `/v1/auth/login` (Monarchy) and `/v1/verify/...` complete synchronously.
@@ -319,6 +318,7 @@ fn auth_body(path: &str) -> String {
         ("nat_type", Json::str("open")),
         ("in_queue", Json::Bool(false)),
     ]);
+    let player = player_json(me, &name, true);
     Json::obj(vec![
         ("status", Json::str("ok")),
         ("success", Json::Bool(true)),
@@ -372,8 +372,8 @@ fn auth_body(path: &str) -> String {
         ("sign_agreements", Json::str("NO_AGREEMENTS_TO_SIGN")),
         ("archway", archway_obj),
         ("shift", shift_obj),
-        ("account", player_json(me, &name, true)),
-        ("user", player_json(me, &name, true)),
+        ("account", player.clone()),
+        ("user", player),
     ])
     .to_string()
 }
@@ -484,8 +484,7 @@ fn live_peers_json() -> Vec<Json> {
         .collect()
 }
 
-fn guess_platform(path: &str) -> &'static str {
-    let lower = path.to_ascii_lowercase();
+fn guess_platform(lower: &str) -> &'static str {
     if lower.contains("/epic") {
         "epic"
     } else if lower.contains("/steam") {

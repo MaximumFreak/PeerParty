@@ -575,7 +575,8 @@ impl PaneSlot {
             s.push_str(",p");
         }
         if self.monitor > 0 {
-            s.push_str(&format!(",m{}", self.monitor));
+            use std::fmt::Write as _;
+            let _ = write!(s, ",m{}", self.monitor);
         }
         match self.rotation & 3 {
             1 => s.push_str(",r90"),
