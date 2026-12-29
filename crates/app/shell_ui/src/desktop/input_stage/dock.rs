@@ -203,16 +203,9 @@ fn draw_dock_kbm_section(ui: &mut egui::Ui, args: DockKbmArgs<'_>) {
     } = args;
     let (icon, title) = kbm_section_meta(kind);
     draw_device_section_header(ui, None, title, None);
-    let devs: Vec<&KbmDeviceInfo> = kbm.iter().filter(|d| d.kind == kind).collect();
-    if devs.is_empty() {
-        ui.label(
-            egui::RichText::new(t!("input_stage.none"))
-                .size(11.5)
-                .color(TEXT3),
-        );
-        return;
-    }
-    for dev in devs {
+    let mut any = false;
+    for dev in kbm.iter().filter(|d| d.kind == kind) {
+        any = true;
         let sd = stage_device_for_kbm(dev);
         let owner = owner_of_device(profiles, &sd);
         let sub_badge = kbm_activity_sub_badge(dev);
@@ -243,6 +236,13 @@ fn draw_dock_kbm_section(ui: &mut egui::Ui, args: DockKbmArgs<'_>) {
                 };
             }
         }
+    }
+    if !any {
+        ui.label(
+            egui::RichText::new(t!("input_stage.none"))
+                .size(11.5)
+                .color(TEXT3),
+        );
     }
 }
 

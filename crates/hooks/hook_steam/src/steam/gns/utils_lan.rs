@@ -5,12 +5,26 @@ use super::*;
 // ---- ISteamNetworkingUtils ----
 
 /// SteamRelayNetworkStatus_t, all available.
-pub(super) fn relay_bytes() -> Vec<u8> {
-    let mut b = vec![0u8; 16 + 256];
-    b[0..4].copy_from_slice(&AVAILABLE.to_le_bytes());
-    b[8..12].copy_from_slice(&AVAILABLE.to_le_bytes());
-    b[12..16].copy_from_slice(&AVAILABLE.to_le_bytes());
+const fn relay_array() -> [u8; 16 + 256] {
+    let avail = AVAILABLE.to_le_bytes();
+    let mut b = [0u8; 16 + 256];
+    b[0] = avail[0];
+    b[1] = avail[1];
+    b[2] = avail[2];
+    b[3] = avail[3];
+    b[8] = avail[0];
+    b[9] = avail[1];
+    b[10] = avail[2];
+    b[11] = avail[3];
+    b[12] = avail[0];
+    b[13] = avail[1];
+    b[14] = avail[2];
+    b[15] = avail[3];
     b
+}
+
+pub(super) fn relay_bytes() -> Vec<u8> {
+    relay_array().to_vec()
 }
 
 pub(super) fn pending_relay_bits(server: bool, server_used: bool) -> u8 {
@@ -31,7 +45,7 @@ vtable_group! {
     pub fn utils() {
         "GetRelayNetworkStatus" pub(super) fn relay_status(this: usize, out: *mut u8) -> i32 {
             if !out.is_null() {
-                let b = relay_bytes();
+                let b = relay_array();
                 // SAFETY: Non-null `out` points to a caller-allocated `SteamRelayNetworkStatus_t` buffer (`b.len()` bytes).
                 unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len()) };
             } else {

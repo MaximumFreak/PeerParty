@@ -96,9 +96,7 @@ impl RealPrivacyState {
         let Some(a) = Json::parse(answer) else { return };
         let mut guard = super::lock_sdk(&self.learned, "xboxlive.real.learned");
         let l = guard.get_or_insert_with(Learned::default);
-        let before = (l.blocked.clone(), l.muted.clone(), l.permissions.clone());
-        note(l, method, path_and_query, request, &a);
-        if (&l.blocked, &l.muted, &l.permissions) != (&before.0, &before.1, &before.2) {
+        if note(l, method, path_and_query, request, &a) {
             self.generation.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -178,18 +176,18 @@ fn insert_permission(l: &mut Learned, key: (u64, String), verdict: Verdict) {
     );
 }
 
-fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: &Json) {
+fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: &Json) -> bool {
     let (path, q) = path_and_query
         .split_once('?')
         .unwrap_or((path_and_query, ""));
     let mut buf = [""; 4];
     let Some(segs) = super::split_route(path, &mut buf) else {
-        return;
+        return false;
     };
     match segs {
         ["users", _, "people", list @ ("avoid" | "mute")] => {
             if !matches!(a.get("users"), Json::Arr(_)) {
-                return;
+                return false;
             }
             let set: HashSet<u64> = a
                 .get("users")
@@ -198,9 +196,17 @@ fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: 
                 .filter_map(|u| xuid_of(u.get("xuid")))
                 .collect();
             if *list == "avoid" {
-                l.blocked = set;
-            } else {
+                if l.blocked != set {
+                    l.blocked = set;
+                    true
+                } else {
+                    false
+                }
+            } else if l.muted != set {
                 l.muted = set;
+                true
+            } else {
+                false
             }
         }
         ["users", _, "permission", "validate"] if method.eq_ignore_ascii_case("GET") => {
@@ -210,20 +216,27 @@ fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: 
                     .and_then(super::api::parse_xuid),
                 super::api::query(q, "setting"),
             ) else {
-                return;
+                return false;
             };
             let Json::Bool(allowed) = a.get("isAllowed") else {
-                return;
+                return false;
             };
+            let key = (target, setting.to_ascii_lowercase());
             let verdict = (!*allowed).then(|| first_reason(a));
-            insert_permission(l, (target, setting.to_ascii_lowercase()), verdict);
+            if l.permissions.get(&key) != Some(&verdict) {
+                insert_permission(l, key, verdict);
+                true
+            } else {
+                false
+            }
         }
         ["users", _, "permission", "validate"] => {
-            let asked: Vec<String> = request
+            let mut changed = false;
+            let asked: Vec<&str> = request
                 .get("permissions")
                 .as_arr()
                 .iter()
-                .filter_map(|p| p.as_str().map(str::to_string))
+                .filter_map(Json::as_str)
                 .collect();
             for r in a.get("responses").as_arr() {
                 let u = r.get("user");
@@ -236,20 +249,24 @@ fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: 
                     let Some(name) = p
                         .get("permissionRequested")
                         .as_str()
-                        .map(str::to_string)
-                        .or_else(|| asked.get(j).cloned())
+                        .or_else(|| asked.get(j).copied())
                     else {
                         continue;
                     };
                     let Json::Bool(allowed) = p.get("isAllowed") else {
                         continue;
                     };
+                    let key = (target, name.to_ascii_lowercase());
                     let verdict = (!*allowed).then(|| first_reason(p));
-                    insert_permission(l, (target, name.to_ascii_lowercase()), verdict);
+                    if l.permissions.get(&key) != Some(&verdict) {
+                        insert_permission(l, key, verdict);
+                        changed = true;
+                    }
                 }
             }
+            changed
         }
-        _ => {}
+        _ => false,
     }
 }
 
