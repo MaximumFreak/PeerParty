@@ -95,15 +95,16 @@ pub fn tick() {
     if let Some(Some(r)) = super::super::state().relay.server.get() {
         let gone = super::super::lock_sdk(&r.server, "ugs.relay.server").expire(Instant::now());
         for id in gone {
+            let id_str = guid(&id);
             let Some(a) =
                 super::super::lock_sdk(&super::super::state().relay.allocs, "ugs.relay.allocs")
-                    .remove(&guid(&id))
+                    .remove(&id_str)
             else {
                 continue;
             };
             log!(
                 "ugs relay: allocation {} expired{}",
-                guid(&id),
+                id_str,
                 a.code
                     .as_deref()
                     .map(|c| format!(", join code {c} with it"))
@@ -234,29 +235,25 @@ fn allocate(body: &Json) -> Reply {
             "relay allocation limit reached",
         );
     }
-    let region = body.get("region").as_str().unwrap_or("lan").to_string();
+    let region = body.get("region").as_str().unwrap_or("lan");
+    let id_str = guid(&id);
+    let alloc_json = allocation(&id, &key, &data, "127.0.0.1", r.port, region, None);
     super::super::lock_sdk(&super::super::state().relay.allocs, "ugs.relay.allocs").insert(
-        guid(&id),
+        id_str.clone(),
         Alloc {
             id,
-            data: data.clone(),
+            data,
             code: None,
         },
     );
     log!(
         "ugs relay: allocation {} for {max} connection(s), relay on port {}",
-        guid(&id),
+        id_str,
         r.port
     );
     let out = Json::obj(vec![
         ("meta", meta(201)),
-        (
-            "data",
-            Json::obj(vec![(
-                "allocation",
-                allocation(&id, &key, &data, "127.0.0.1", r.port, &region, None),
-            )]),
-        ),
+        ("data", Json::obj(vec![("allocation", alloc_json)])),
     ]);
     (201, out.to_string())
 }
@@ -534,7 +531,7 @@ fn ask_host(
 pub fn serve(lan: &peerparty_core::Lan) {
     while let Some(p) = lan.receive_where(Some(CH_ASK), |s| s == SOCKET) {
         let Some(ask) = p.data.get(..8) else { continue };
-        let code = String::from_utf8_lossy(&p.data[8..]).to_string();
+        let code = String::from_utf8_lossy(&p.data[8..]);
         let mut reply = ask.to_vec();
         // Only someone this copy plays with: a LAN or room player, or a public one in a
         // lobby with us.

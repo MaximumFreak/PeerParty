@@ -48,15 +48,14 @@ impl App {
                 .prefs
                 .modes
                 .get(sdk)
-                .cloned()
-                .unwrap_or_else(|| default.to_string());
+                .map_or(default, String::as_str);
+            let mlabels = mode_labels(sdk);
             let mut labels = vec![t!(
                 "common.default_value",
-                value =
-                    mode_labels(sdk)[mode_values().iter().position(|m| *m == global).unwrap_or(0)]
+                value = mlabels[mode_values().iter().position(|m| *m == global).unwrap_or(0)]
             )];
-            labels.extend(mode_labels(sdk).iter().map(|s| s.to_string()));
-            let cur = o.modes.get(sdk).cloned().unwrap_or_default();
+            labels.extend(mlabels.iter().map(|s| s.to_string()));
+            let cur = o.modes.get(sdk).map_or("", String::as_str);
             let mut i = if cur.is_empty() {
                 0
             } else {
@@ -101,7 +100,7 @@ impl App {
         actions: &mut Vec<Action>,
     ) {
         widgets::section(ui, t!("game.adv_program"));
-        let exe = o.exe.clone().unwrap_or_else(|| g.exe.clone());
+        let exe = o.exe.as_deref().unwrap_or(&g.exe);
         ui.add(
             egui::Label::new(
                 egui::RichText::new(exe.display().to_string())
@@ -168,16 +167,23 @@ impl App {
         // The whole command, as a prompt runs it: peerparty.exe's own path, and each
         // argument quoted the way peerparty reads it back. Shown read-only (it can be
         // selected and copied, not typed into: the options above change it).
-        let quote = |a: &str| {
+        let mut text = String::new();
+        let mut first = true;
+        let mut push_arg = |a: &str| {
+            if !first {
+                text.push(' ');
+            }
+            first = false;
             if a.is_empty() || a.contains([' ', '\t', '"']) {
-                self.backend.crt_quote(a)
+                text.push_str(&self.backend.crt_quote(a));
             } else {
-                a.to_string()
+                text.push_str(a);
             }
         };
-        let mut cmd = vec![quote(&self.sessions.peerparty.to_string_lossy())];
-        cmd.extend(self.command(g, o).iter().map(|a| quote(a)));
-        let text = cmd.join(" ");
+        push_arg(&self.sessions.peerparty.to_string_lossy());
+        for a in &self.command(g, o) {
+            push_arg(a);
+        }
         let cmd_r = ui.add(
             egui::TextEdit::multiline(&mut text.as_str())
                 .font(egui::TextStyle::Monospace)
