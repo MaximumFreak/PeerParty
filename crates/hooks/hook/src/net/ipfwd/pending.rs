@@ -284,41 +284,31 @@ impl PendingState {
         }
     }
 
-    /// Drops any tracked pending receives (and their saved completion routines) on socket `s`
-    /// when it is closed via `closesocket`.
+    /// Drops any tracked pending receives on socket `s` when it is closed via `closesocket`.
+    ///
+    /// Saved completion routines stay in `routines` because closing a socket cancels
+    /// pending overlapped receives and queues `WSA_OPERATION_ABORTED` to `completion_shim`;
+    /// only `completion_shim` (or an immediate failure) removes them.
     pub(super) fn forget_socket(&self, s: usize) {
         if s == 0 || !self.any_pending() {
             return;
         }
-        let removed_routines = {
-            let mut guard = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
-            let t = &mut *guard;
-            let mut removed_events = false;
-            let mut removed_routines = Vec::new();
-            let buckets = &mut t.event_buckets;
-            let count = &mut t.event_count;
-            let mask = &mut t.event_mask;
-            t.map.retain(|ov, p| {
-                if p.socket == s {
-                    removed_events |= PendingTable::dec_event_fields(buckets, count, mask, p.event);
-                    if p.routine.is_some() {
-                        removed_routines.push(*ov);
-                    }
-                    false
-                } else {
-                    true
-                }
-            });
-            if removed_events || t.map.is_empty() {
-                self.publish_counts(t);
+        let mut guard = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
+        let t = &mut *guard;
+        let mut removed_events = false;
+        let buckets = &mut t.event_buckets;
+        let count = &mut t.event_count;
+        let mask = &mut t.event_mask;
+        t.map.retain(|_, p| {
+            if p.socket == s {
+                removed_events |= PendingTable::dec_event_fields(buckets, count, mask, p.event);
+                false
+            } else {
+                true
             }
-            removed_routines
-        };
-        if !removed_routines.is_empty() {
-            let mut routines = lock_ordered(&self.routines, LockLevel::Net, "net.ipfwd.routines");
-            for ov in removed_routines {
-                routines.remove(&ov);
-            }
+        });
+        if removed_events || t.map.is_empty() {
+            self.publish_counts(t);
         }
     }
 
