@@ -114,7 +114,7 @@ fn endpoint_var() -> Option<String> {
 
 /// Whether the host that started the game has the overlay on (it named where it is).
 pub fn enabled() -> bool {
-    endpoint_var().is_some()
+    crate::config::HookConfig::global().process.ipc.is_some()
 }
 
 /// Whether a host is listening (the overlay can be shown).

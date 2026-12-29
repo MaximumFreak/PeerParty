@@ -286,7 +286,19 @@ unsafe fn w_text(p: *const u16) -> String {
     if p.is_null() {
         return String::new();
     }
-    let mut units = Vec::new();
+    let mut stack = [0u16; 256];
+    let mut len = 0;
+    while len < stack.len() {
+        // SAFETY: Caller guarantees `p` is valid up to the NUL terminator or 4096 UTF-16 code units.
+        let u = unsafe { p.add(len).read_unaligned() };
+        if u == 0 {
+            return String::from_utf16_lossy(&stack[..len]);
+        }
+        stack[len] = u;
+        len += 1;
+    }
+    let mut units = Vec::with_capacity(512);
+    units.extend_from_slice(&stack);
     while units.len() < 4096 {
         // SAFETY: Caller guarantees `p` is valid up to the NUL terminator or 4096 UTF-16 code units.
         let u = unsafe { p.add(units.len()).read_unaligned() };
@@ -398,26 +410,30 @@ crate::sys::ffi::ffi_fn! {
 /// Demonware host (or a context already started on the twin), else `None` for `cred`
 /// itself. A copy of the twin: a pointer into TWINS would outlive the lock, and another
 /// credential's insert can move the map's entries while SSPI still reads it.
-fn credential_for(cred: *mut SecHandle, ctx: *mut SecHandle, target: &str) -> Option<SecHandle> {
+fn credential_for(
+    cred: *mut SecHandle,
+    ctx: *mut SecHandle,
+    target_fn: impl FnOnce() -> String,
+) -> Option<SecHandle> {
     let k = key(cred)?;
-    let started_here = key(ctx).is_some_and(|c| super::state().schannel.is_ours(c));
-    let first_to_ours = key(ctx).is_none() && is_target_host(target);
-    if !(started_here || first_to_ours) {
+    let ctx_key = key(ctx);
+    let started_here = ctx_key.is_some_and(|c| super::state().schannel.is_ours(c));
+    if !started_here && ctx_key.is_some() {
         return None;
     }
-    match super::state().schannel.get_twin(k) {
-        Some(t) => {
-            if first_to_ours {
-                crate::log::throttled_key(("schannel tls", &target), 2, |n| {
-                    log!(
-                        "schannel tls: {target} is PeerParty's own server; the game's certificate check for it is PeerParty's n={n}"
-                    );
-                });
-            }
-            Some(t)
+    let t = super::state().schannel.get_twin(k)?;
+    if !started_here {
+        let target = target_fn();
+        if !is_target_host(&target) {
+            return None;
         }
-        None => None,
+        crate::log::throttled_key(("schannel tls", &target), 2, |n| {
+            log!(
+                "schannel tls: {target} is PeerParty's own server; the game's certificate check for it is PeerParty's n={n}"
+            );
+        });
     }
+    Some(t)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -477,8 +493,10 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         let mut twin_handle = {
             let _err = LastErrorGuard::new();
-            // SAFETY: `target` is a readable NUL-terminated ANSI string (or null) passed to `InitializeSecurityContextA`.
-            credential_for(cred, ctx, &unsafe { c_text(target) })
+            credential_for(cred, ctx, || {
+                // SAFETY: `target` is a readable NUL-terminated ANSI string (or null) passed to `InitializeSecurityContextA`.
+                unsafe { c_text(target) }
+            })
         };
         let twin = twin_handle.is_some();
         let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
@@ -511,8 +529,10 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         let mut twin_handle = {
             let _err = LastErrorGuard::new();
-            // SAFETY: `target` is a readable NUL-terminated UTF-16 string (or null) passed to `InitializeSecurityContextW`.
-            credential_for(cred, ctx, &unsafe { w_text(target) })
+            credential_for(cred, ctx, || {
+                // SAFETY: `target` is a readable NUL-terminated UTF-16 string (or null) passed to `InitializeSecurityContextW`.
+                unsafe { w_text(target) }
+            })
         };
         let twin = twin_handle.is_some();
         let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
@@ -594,9 +614,11 @@ mod tests {
             dwLower: 0,
             dwUpper: 0,
         };
-        let c = credential_for(&mut cred, &mut none, "title-pc-auth3.prod.demonware.net");
+        let c = credential_for(&mut cred, &mut none, || {
+            "title-pc-auth3.prod.demonware.net".to_string()
+        });
         assert_eq!(c.map(|c| c.dwLower), Some(0x3333));
-        assert!(credential_for(&mut cred, &mut none, "www.example.com").is_none());
+        assert!(credential_for(&mut cred, &mut none, || "www.example.com".to_string()).is_none());
         // A context started on the twin keeps it, whatever name its later calls give.
         let mut ctx = SecHandle {
             dwLower: 0x5555,
@@ -604,7 +626,7 @@ mod tests {
         };
         note_context(&mut ctx);
         assert_eq!(
-            credential_for(&mut cred, &mut ctx, "").map(|c| c.dwLower),
+            credential_for(&mut cred, &mut ctx, String::new).map(|c| c.dwLower),
             Some(0x3333)
         );
     }
