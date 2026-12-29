@@ -190,11 +190,13 @@ fn is_allowed_lan_signal_context(ctx: &str) -> bool {
     if ctx.is_empty() || ctx.len() > MAX_SIG_CONTEXT_LEN {
         return false;
     }
-    let lower = ctx.to_ascii_lowercase();
-    lower.starts_with("custom.")
-        || lower.starts_with("signal.")
-        || lower.starts_with("p2p.")
-        || lower.starts_with("relay.")
+    let bytes = ctx.as_bytes();
+    const PREFIXES: [&[u8]; 4] = [b"custom.", b"signal.", b"p2p.", b"relay."];
+    PREFIXES.iter().any(|prefix| {
+        bytes
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    })
 }
 
 fn overwrite_gamer_tag(raw_json: &str, sender_tag: i64) -> Option<String> {

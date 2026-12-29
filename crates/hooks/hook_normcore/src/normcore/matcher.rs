@@ -232,8 +232,9 @@ pub fn handle_webhook(body: &str) -> (u16, String) {
     let Some(parsed) = Json::parse(body) else {
         return (400, error_json(400, "ERR_BAD_JSON", "invalid webhook JSON"));
     };
-    let mut results = Vec::new();
-    for (req_guid, _) in parsed.as_obj() {
+    let entries = parsed.as_obj();
+    let mut results = Vec::with_capacity(entries.len());
+    for (req_guid, _) in entries {
         results.push((
             req_guid.clone(),
             Json::obj(vec![("status", Json::str("success"))]),

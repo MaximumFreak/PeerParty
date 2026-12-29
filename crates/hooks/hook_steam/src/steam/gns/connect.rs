@@ -273,21 +273,28 @@ pub(in crate::steam) fn retry_waiting() {
 pub(in crate::steam) fn ports_presence<'a>(
     listens: impl Iterator<Item = &'a Listen>,
 ) -> Vec<(String, String)> {
-    let (mut all, mut gs) = (Vec::new(), Vec::new());
+    use std::fmt::Write;
+    let (mut all, mut gs) = (String::new(), String::new());
     for l in listens {
         if let Some(p) = l.ip_port {
-            all.push(p.to_string());
+            if !all.is_empty() {
+                all.push(',');
+            }
+            let _ = write!(all, "{p}");
             if l.server {
-                gs.push(p.to_string());
+                if !gs.is_empty() {
+                    gs.push(',');
+                }
+                let _ = write!(gs, "{p}");
             }
         }
     }
     let mut kv = Vec::new();
     if !all.is_empty() {
-        kv.push((KEY_IP_PORTS.to_string(), all.join(",")));
+        kv.push((KEY_IP_PORTS.to_string(), all));
     }
     if !gs.is_empty() {
-        kv.push((KEY_GS_IP_PORTS.to_string(), gs.join(",")));
+        kv.push((KEY_GS_IP_PORTS.to_string(), gs));
     }
     kv
 }
