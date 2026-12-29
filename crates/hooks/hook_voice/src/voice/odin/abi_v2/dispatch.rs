@@ -15,11 +15,87 @@ pub(super) static STATE: LazyLock<Mutex<V2State>> =
 /// Serializes out-of-lock callback dispatch against `odin_room_free` / `odin_shutdown`
 /// so freed `OdinRoom` / `OdinSocket` / `OdinCipher` pointers are never dereferenced
 /// concurrently. Never acquired while holding `STATE`.
+///
+/// Acquired via `crate::sys::lock` (not `lock_sdk`) so holding `DISPATCH_LOCK` across
+/// an untrusted host callback or `odin_room_send_datagram` does not trip `lock_order`'s
+/// same-rank `SdkState` reentrancy check when nesting with `STATE`.
 pub(super) static DISPATCH_LOCK: LazyLock<Mutex<()>> =
     LazyLock::new(|| Mutex::new("voice.odin.v2.dispatch", ()));
 
 thread_local! {
     pub(super) static IN_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII guard restoring `IN_DISPATCH` on exit (including unwinds) and draining
+/// `V2State::deferred_frees` when leaving the outermost dispatch frame.
+pub(super) struct InDispatchGuard(bool);
+
+impl InDispatchGuard {
+    pub(super) fn enter() -> Self {
+        Self(IN_DISPATCH.replace(true))
+    }
+}
+
+impl Drop for InDispatchGuard {
+    fn drop(&mut self) {
+        IN_DISPATCH.set(self.0);
+        if !self.0 {
+            let to_free = {
+                let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+                std::mem::take(&mut s.deferred_frees)
+            };
+            for item in to_free {
+                free_v2_resources(item.cipher_ptr, item.sockets, item.room_ptr);
+            }
+        }
+    }
+}
+
+fn call_is_live(call: &PendingV2Call) -> bool {
+    let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+    match call {
+        PendingV2Call::Rpc {
+            room_ptr,
+            cb,
+            user_data,
+            ..
+        } => s.rooms.values().any(|r| {
+            r.ptr == *room_ptr
+                && r.callbacks
+                    .on_rpc
+                    .is_some_and(|cur| std::ptr::fn_addr_eq(cur, *cb))
+                && r.callbacks.user_data == *user_data
+        }),
+        PendingV2Call::Datagram {
+            room_ptr,
+            cb,
+            user_data,
+            cipher_ptr,
+            ..
+        } => s.rooms.values().any(|r| {
+            r.ptr == *room_ptr
+                && r.cipher_ptr == *cipher_ptr
+                && r.callbacks
+                    .on_datagram
+                    .is_some_and(|cur| std::ptr::fn_addr_eq(cur, *cb))
+                && r.callbacks.user_data == *user_data
+        }),
+        PendingV2Call::Socket {
+            socket_ptr,
+            cb,
+            user_data,
+            ..
+        } => s.sockets.values().any(|sk| {
+            sk.ptr == *socket_ptr
+                && s.rooms.get(&sk.room_id).is_some_and(|r| {
+                    r.ptr == sk.room_ptr
+                        && r.callbacks
+                            .on_socket
+                            .is_some_and(|cur| std::ptr::fn_addr_eq(cur, *cb))
+                        && r.callbacks.user_data == *user_data
+                })
+        }),
+    }
 }
 
 pub(super) fn free_v2_resources(cipher_ptr: usize, sockets: Vec<usize>, room_ptr: usize) {
@@ -52,14 +128,14 @@ pub(super) fn dispatch_calls(calls: Vec<PendingV2Call>) {
     let _guard = if IN_DISPATCH.get() {
         None
     } else {
-        Some(crate::voice::lock_sdk(
-            &DISPATCH_LOCK,
-            "voice.odin.v2.dispatch",
-        ))
+        Some(crate::sys::lock(&DISPATCH_LOCK))
     };
-    let prev = IN_DISPATCH.replace(true);
+    let _in_dispatch = InDispatchGuard::enter();
 
     for call in calls {
+        if !call_is_live(&call) {
+            continue;
+        }
         match call {
             PendingV2Call::Rpc {
                 room_ptr,
@@ -136,17 +212,6 @@ pub(super) fn dispatch_calls(calls: Vec<PendingV2Call>) {
                     );
                 };
             }
-        }
-    }
-
-    IN_DISPATCH.set(prev);
-    if !prev {
-        let to_free = {
-            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
-            std::mem::take(&mut s.deferred_frees)
-        };
-        for item in to_free {
-            free_v2_resources(item.cipher_ptr, item.sockets, item.room_ptr);
         }
     }
 }

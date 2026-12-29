@@ -53,107 +53,144 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+pub(super) fn shutdown_inner() {
+    let rooms_to_leave: Vec<String>;
+    let rooms_to_free: Vec<usize>;
+    let ciphers_to_free: Vec<usize>;
+    let sockets_to_free: Vec<usize>;
+    let decoders_to_free: Vec<(usize, usize)>;
+    let encoders_to_free: Vec<(usize, usize)>;
+    let deferred_to_free: Vec<DeferredFree>;
+    let pump_thread: Option<std::thread::JoinHandle<()>>;
+    let defer = IN_DISPATCH.get();
+    {
+        let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+        if !s.initialized {
+            return;
+        }
+        s.initialized = false;
+        if let Some(stop) = s.pump_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        pump_thread = s.pump_thread.take();
+        rooms_to_leave = s
+            .rooms
+            .values()
+            .filter(|r| !r.closed)
+            .map(|r| r.voice_room.clone())
+            .collect();
+        let collected_rooms: Vec<usize> = s.rooms.values().map(|r| r.ptr).collect();
+        let collected_ciphers: Vec<usize> = s
+            .rooms
+            .values()
+            .filter_map(|r| (r.cipher_ptr != 0).then_some(r.cipher_ptr))
+            .collect();
+        let collected_sockets: Vec<usize> = s.sockets.values().map(|sk| sk.ptr).collect();
+        decoders_to_free = s
+            .decoders
+            .values()
+            .map(|d| (d.ptr, d.pipeline_ptr))
+            .collect();
+        encoders_to_free = s
+            .encoders
+            .values()
+            .map(|e| (e.ptr, e.pipeline_ptr))
+            .collect();
+        if defer {
+            for c in collected_ciphers {
+                s.deferred_frees.push(DeferredFree {
+                    cipher_ptr: c,
+                    sockets: Vec::new(),
+                    room_ptr: 0,
+                });
+            }
+            if !collected_sockets.is_empty() {
+                s.deferred_frees.push(DeferredFree {
+                    cipher_ptr: 0,
+                    sockets: collected_sockets,
+                    room_ptr: 0,
+                });
+            }
+            for rp in collected_rooms {
+                s.deferred_frees.push(DeferredFree {
+                    cipher_ptr: 0,
+                    sockets: Vec::new(),
+                    room_ptr: rp,
+                });
+            }
+            rooms_to_free = Vec::new();
+            ciphers_to_free = Vec::new();
+            sockets_to_free = Vec::new();
+            deferred_to_free = Vec::new();
+        } else {
+            rooms_to_free = collected_rooms;
+            ciphers_to_free = collected_ciphers;
+            sockets_to_free = collected_sockets;
+            deferred_to_free = std::mem::take(&mut s.deferred_frees);
+        }
+        s.rooms.clear();
+        s.sockets.clear();
+        s.inbound_sockets.clear();
+        s.decoders.clear();
+        s.encoders.clear();
+        s.pipelines.clear();
+    }
+    if let Some(handle) = pump_thread
+        && handle.thread().id() != std::thread::current().id()
+        && !IN_DISPATCH.get()
+    {
+        let _ = handle.join();
+    }
+    if !defer && !IN_DISPATCH.get() {
+        let _drain = crate::sys::lock(&DISPATCH_LOCK);
+    }
+    if let Some(lan) = net::lan() {
+        for vr in rooms_to_leave {
+            voice::leave(lan, &vr);
+        }
+    }
+    for c in ciphers_to_free {
+        free_v2_resources(c, Vec::new(), 0);
+    }
+    free_v2_resources(0, sockets_to_free, 0);
+    for rp in rooms_to_free {
+        free_v2_resources(0, Vec::new(), rp);
+    }
+    for (ptr, pipe_ptr) in decoders_to_free {
+        // SAFETY: Both pointers were allocated via `Box::into_raw` and removed from `STATE` under `DISPATCH_LOCK`.
+        unsafe {
+            if pipe_ptr != 0 {
+                drop(Box::from_raw(pipe_ptr as *mut OdinPipeline));
+            }
+            if ptr != 0 {
+                drop(Box::from_raw(ptr as *mut OdinDecoder));
+            }
+        }
+    }
+    for (ptr, pipe_ptr) in encoders_to_free {
+        // SAFETY: Both pointers were allocated via `Box::into_raw` and removed from `STATE` under `DISPATCH_LOCK`.
+        unsafe {
+            if pipe_ptr != 0 {
+                drop(Box::from_raw(pipe_ptr as *mut OdinPipeline));
+            }
+            if ptr != 0 {
+                drop(Box::from_raw(ptr as *mut OdinEncoder));
+            }
+        }
+    }
+    for item in deferred_to_free {
+        free_v2_resources(item.cipher_ptr, item.sockets, item.room_ptr);
+    }
+    log!("odin(v2): runtime shut down");
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn odin_shutdown() {
         if !active() {
             fwd!(odin_shutdown, unsafe extern "C" fn(), );
             return;
         }
-        let rooms_to_leave: Vec<String>;
-        let rooms_to_free: Vec<usize>;
-        let ciphers_to_free: Vec<usize>;
-        let sockets_to_free: Vec<usize>;
-        let decoders_to_free: Vec<(usize, usize)>;
-        let encoders_to_free: Vec<(usize, usize)>;
-        let deferred: Vec<DeferredFree>;
-        let pump_thread: Option<std::thread::JoinHandle<()>>;
-        {
-            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
-            if !s.initialized {
-                return;
-            }
-            s.initialized = false;
-            if let Some(stop) = s.pump_stop.take() {
-                stop.store(true, Ordering::Relaxed);
-            }
-            pump_thread = s.pump_thread.take();
-            rooms_to_leave = s
-                .rooms
-                .values()
-                .filter(|r| !r.closed)
-                .map(|r| r.voice_room.clone())
-                .collect();
-            rooms_to_free = s.rooms.values().map(|r| r.ptr).collect();
-            ciphers_to_free = s
-                .rooms
-                .values()
-                .filter_map(|r| (r.cipher_ptr != 0).then_some(r.cipher_ptr))
-                .collect();
-            sockets_to_free = s.sockets.values().map(|sk| sk.ptr).collect();
-            decoders_to_free = s
-                .decoders
-                .values()
-                .map(|d| (d.ptr, d.pipeline_ptr))
-                .collect();
-            encoders_to_free = s
-                .encoders
-                .values()
-                .map(|e| (e.ptr, e.pipeline_ptr))
-                .collect();
-            deferred = std::mem::take(&mut s.deferred_frees);
-            s.rooms.clear();
-            s.sockets.clear();
-            s.inbound_sockets.clear();
-            s.decoders.clear();
-            s.encoders.clear();
-            s.pipelines.clear();
-        }
-        if let Some(handle) = pump_thread
-            && handle.thread().id() != std::thread::current().id()
-        {
-            let _ = handle.join();
-        }
-        if !IN_DISPATCH.get() {
-            let _drain = crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch");
-        }
-        if let Some(lan) = net::lan() {
-            for vr in rooms_to_leave {
-                voice::leave(lan, &vr);
-            }
-        }
-        for c in ciphers_to_free {
-            free_v2_resources(c, Vec::new(), 0);
-        }
-        free_v2_resources(0, sockets_to_free, 0);
-        for rp in rooms_to_free {
-            free_v2_resources(0, Vec::new(), rp);
-        }
-        for (ptr, pipe_ptr) in decoders_to_free {
-            // SAFETY: Both pointers were allocated via `Box::into_raw` and removed from `STATE` under `DISPATCH_LOCK`.
-            unsafe {
-                if pipe_ptr != 0 {
-                    drop(Box::from_raw(pipe_ptr as *mut OdinPipeline));
-                }
-                if ptr != 0 {
-                    drop(Box::from_raw(ptr as *mut OdinDecoder));
-                }
-            }
-        }
-        for (ptr, pipe_ptr) in encoders_to_free {
-            // SAFETY: Both pointers were allocated via `Box::into_raw` and removed from `STATE` under `DISPATCH_LOCK`.
-            unsafe {
-                if pipe_ptr != 0 {
-                    drop(Box::from_raw(pipe_ptr as *mut OdinPipeline));
-                }
-                if ptr != 0 {
-                    drop(Box::from_raw(ptr as *mut OdinEncoder));
-                }
-            }
-        }
-        for item in deferred {
-            free_v2_resources(item.cipher_ptr, item.sockets, item.room_ptr);
-        }
-        log!("odin(v2): runtime shut down");
+        shutdown_inner();
     }
 }
 
@@ -695,8 +732,7 @@ crate::sys::ffi::ffi_fn! {
         // Hold DISPATCH_LOCK across cipher access so `odin_room_free` / `odin_shutdown`
         // cannot free `cipher_ptr` concurrently. Acquired before `STATE` to preserve
         // lock ordering.
-        let _dispatch = (!IN_DISPATCH.get())
-            .then(|| crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch"));
+        let _dispatch = (!IN_DISPATCH.get()).then(|| crate::sys::lock(&DISPATCH_LOCK));
         let lan = net::lan();
         let (vr, ssrc_id, cipher_ptr) = {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
@@ -814,7 +850,7 @@ crate::sys::ffi::ffi_fn! {
             }
         };
         if !deferred {
-            let _drain = crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch");
+            let _drain = crate::sys::lock(&DISPATCH_LOCK);
             drop(_drain);
             free_v2_resources(cipher_ptr, sockets_to_free, room as usize);
         }

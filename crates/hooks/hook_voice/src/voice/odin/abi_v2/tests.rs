@@ -247,3 +247,211 @@ fn v2_handle_caps_reject_excess_rooms_codecs_and_outbound_sockets() {
     }
     assert!(!s.can_add_outbound_socket());
 }
+
+#[test]
+fn dispatch_lock_nests_with_state_without_same_rank_panic() {
+    let _dispatch = crate::sys::lock(&DISPATCH_LOCK);
+    let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+    let _ = s.initialized;
+}
+
+#[test]
+fn dispatch_calls_skips_stale_room_datagram_and_socket_entries() {
+    use std::ffi::{CString, c_char};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static CALLED: AtomicBool = AtomicBool::new(false);
+    CALLED.store(false, Ordering::SeqCst);
+
+    unsafe extern "C" fn rpc_should_not_run(
+        _room: *mut OdinRoom,
+        _json: *const c_char,
+        _ud: *mut c_void,
+    ) {
+        CALLED.store(true, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn dgram_should_not_run(
+        _room: *mut OdinRoom,
+        _props: *const OdinDatagramProperties,
+        _bytes: *const u8,
+        _len: u32,
+        _ud: *mut c_void,
+    ) {
+        CALLED.store(true, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn sock_should_not_run(
+        _sock: *mut OdinSocket,
+        _bytes: *const u8,
+        _len: u32,
+        _ud: *mut c_void,
+    ) {
+        CALLED.store(true, Ordering::SeqCst);
+    }
+
+    dispatch_calls(vec![
+        PendingV2Call::Rpc {
+            room_ptr: 0xdead_0001,
+            cb: rpc_should_not_run,
+            user_data: 0,
+            json: CString::new("{}").expect("valid cstr"),
+        },
+        PendingV2Call::Datagram {
+            room_ptr: 0xdead_0002,
+            cb: dgram_should_not_run,
+            user_data: 0,
+            props: OdinDatagramProperties::default(),
+            bytes: vec![1, 2, 3],
+            cipher_ptr: 0xdead_0003,
+        },
+        PendingV2Call::Socket {
+            socket_ptr: 0xdead_0004,
+            cb: sock_should_not_run,
+            user_data: 0,
+            bytes: vec![4, 5, 6],
+        },
+    ]);
+    assert!(!CALLED.load(Ordering::SeqCst));
+    assert!(!IN_DISPATCH.get());
+}
+
+#[test]
+fn reentrant_shutdown_defers_frees_and_skips_pump_join() {
+    use std::ffi::{CString, c_char};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+
+    static SHUTDOWN_RETURNED: AtomicBool = AtomicBool::new(false);
+    static DEFERRED_BEFORE_EXIT: AtomicBool = AtomicBool::new(false);
+    SHUTDOWN_RETURNED.store(false, Ordering::SeqCst);
+    DEFERRED_BEFORE_EXIT.store(false, Ordering::SeqCst);
+
+    unsafe extern "C" fn reentrant_rpc_cb(
+        _room: *mut OdinRoom,
+        _json: *const c_char,
+        _ud: *mut c_void,
+    ) {
+        let (pump_started_tx, pump_started_rx) = mpsc::channel();
+        let pump_handle = std::thread::spawn(move || {
+            let _ = pump_started_tx.send(());
+            // Blocks on DISPATCH_LOCK held by the outer `dispatch_calls` frame.
+            let _g = crate::sys::lock(&DISPATCH_LOCK);
+        });
+        pump_started_rx.recv().expect("pump thread started");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            s.pump_thread = Some(pump_handle);
+        }
+        room::shutdown_inner();
+        let has_deferred = {
+            let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            !s.deferred_frees.is_empty() && !s.initialized
+        };
+        DEFERRED_BEFORE_EXIT.store(has_deferred, Ordering::SeqCst);
+        SHUTDOWN_RETURNED.store(true, Ordering::SeqCst);
+    }
+
+    let raw_room = Box::into_raw(Box::new(OdinRoom { id: 9001 }));
+    let raw_sock = Box::into_raw(Box::new(OdinSocket { id: 9002 }));
+
+    {
+        let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+        s.initialized = true;
+        s.rooms.insert(
+            9001,
+            RoomV2 {
+                ptr: raw_room as usize,
+                closed: false,
+                room_name: "shutdown-test".to_string(),
+                voice_room: "odin:shutdown-test".to_string(),
+                connection_id: 1,
+                own_peer_id: 1,
+                own_user_id: "me".to_string(),
+                own_user_data: Vec::new(),
+                room_user_data: Vec::new(),
+                own_pos: [0.0; 3],
+                callbacks: RoomCallbacks {
+                    on_datagram: None,
+                    on_rpc: Some(reentrant_rpc_cb),
+                    on_socket: None,
+                    user_data: 0,
+                },
+                cipher_ptr: 0,
+                peers: std::collections::HashMap::new(),
+                stats: OdinConnectionStats::default(),
+                ssrc_id: 1,
+            },
+        );
+        s.sockets.insert(
+            9002,
+            SocketState {
+                ptr: raw_sock as usize,
+                room_id: 9001,
+                room_ptr: raw_room as usize,
+                kind: OdinSocketKind::Reliable,
+                is_inbound: false,
+                remote_peer_id: 1,
+                label: 0,
+                priority: 0,
+                send_closed: false,
+            },
+        );
+    }
+
+    dispatch_calls(vec![PendingV2Call::Rpc {
+        room_ptr: raw_room as usize,
+        cb: reentrant_rpc_cb,
+        user_data: 0,
+        json: CString::new("{}").expect("valid cstr"),
+    }]);
+
+    assert!(SHUTDOWN_RETURNED.load(Ordering::SeqCst));
+    assert!(
+        DEFERRED_BEFORE_EXIT.load(Ordering::SeqCst),
+        "shutdown inside dispatch must defer frees instead of freeing mid-dispatch"
+    );
+    assert!(!IN_DISPATCH.get());
+    let deferred_left = {
+        let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+        s.deferred_frees.len()
+    };
+    assert_eq!(
+        deferred_left, 0,
+        "deferred frees must drain on dispatch exit"
+    );
+}
+
+#[test]
+fn in_dispatch_guard_restores_flag_and_drains_on_unwind() {
+    static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+
+    let raw_room = Box::into_raw(Box::new(OdinRoom { id: 9003 }));
+    let res = std::panic::catch_unwind(|| {
+        let _dispatch = crate::sys::lock(&DISPATCH_LOCK);
+        let _in_dispatch = InDispatchGuard::enter();
+        assert!(IN_DISPATCH.get());
+        {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            s.deferred_frees.push(DeferredFree {
+                cipher_ptr: 0,
+                sockets: Vec::new(),
+                room_ptr: raw_room as usize,
+            });
+        }
+        panic!("simulated callback unwind");
+    });
+
+    assert!(res.is_err());
+    assert!(!IN_DISPATCH.get());
+    let deferred_left = {
+        let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+        s.deferred_frees.len()
+    };
+    assert_eq!(deferred_left, 0);
+}
