@@ -396,6 +396,7 @@ fn copy_at(store: Store, o: *const IndexOptions, out: *mut usize) -> i32 {
         return NOT_FOUND;
     };
     match metadata(store, &name) {
+        Some(0) => LIMIT_EXCEEDED,
         Some(m) => {
             // SAFETY: `out` was checked non-null and caller guarantees it is writable.
             unsafe { *out = m };
@@ -413,6 +414,7 @@ fn copy_by_name(store: Store, o: *const NameOptions, out: *mut usize) -> i32 {
     unsafe { *out = 0 };
     // SAFETY: `o` was checked non-null and `o.filename` is read via `ids::text`.
     match metadata(store, &unsafe { text((*o).filename) }) {
+        Some(0) => LIMIT_EXCEEDED,
         Some(m) => {
             // SAFETY: `out` was checked non-null and caller guarantees it is writable.
             unsafe { *out = m };

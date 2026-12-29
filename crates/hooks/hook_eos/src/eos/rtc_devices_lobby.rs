@@ -99,8 +99,12 @@ unsafe fn copy_device(o: *const IndexOptions, out: *mut usize, output: bool) -> 
         DeviceId: owned_str(&mut keep, &e.id),
         DeviceName: owned_str(&mut keep, &e.name),
     };
+    let p = hand_out(info, keep);
+    if p == 0 {
+        return LIMIT_EXCEEDED;
+    }
     // SAFETY: `out` was checked non-null above.
-    unsafe { *out = hand_out(info, keep) };
+    unsafe { *out = p };
     SUCCESS
 }
 

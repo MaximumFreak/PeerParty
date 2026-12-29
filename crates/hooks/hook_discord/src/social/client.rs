@@ -202,9 +202,12 @@ ffi_fn! {
 ffi_fn! {
     #[expect(non_snake_case, reason = "vendor C ABI PascalCase naming")]
     pub unsafe extern "C" fn Discord_ResetCallbacks() {
-        FREE_THREADED.store(false, Ordering::Release);
-        notify_pump_wake();
-        let handle = super::state::PUMP_THREAD.lock().take();
+        let handle = {
+            let mut slot = super::state::PUMP_THREAD.lock();
+            FREE_THREADED.store(false, Ordering::Release);
+            notify_pump_wake();
+            slot.take()
+        };
         if let Some(h) = handle
             && h.thread().id() != std::thread::current().id()
         {
