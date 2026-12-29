@@ -49,13 +49,9 @@ type MemberData = Vec<(String, Option<String>)>;
 /// member data. This player when the call doesn't say.
 pub(super) fn member_of(body: &Json) -> (EntityKey, MemberData) {
     let m = if matches!(body.get("MemberEntity"), Json::Null) {
-        body.get("Members")
-            .as_arr()
-            .first()
-            .cloned()
-            .unwrap_or(Json::Null)
+        body.get("Members").as_arr().first().unwrap_or(&Json::Null)
     } else {
-        body.clone()
+        body
     };
     let e = m.get("MemberEntity");
     let id = e
@@ -116,12 +112,10 @@ pub(super) fn create_settings(body: &Json) -> crate::playfab::mp::RestCreate {
 pub(super) fn create_lobby(body: &Json) -> (u16, String) {
     lobby_result(
         crate::playfab::mp::rest_create(create_settings(body)).map(|id| {
+            let conn = format!("{}{id}", crate::playfab::mp::CONNECT_PREFIX);
             Json::obj(vec![
-                ("LobbyId", Json::str(id.clone())),
-                (
-                    "ConnectionString",
-                    Json::str(format!("{}{id}", crate::playfab::mp::CONNECT_PREFIX)),
-                ),
+                ("LobbyId", Json::str(id)),
+                ("ConnectionString", Json::str(conn)),
             ])
         }),
     )

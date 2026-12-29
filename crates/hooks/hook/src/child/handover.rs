@@ -91,15 +91,17 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
     if let Err(e) = std::thread::Builder::new()
         .name("peerparty-follow".into())
         .spawn(move || {
-            let handles: Vec<HANDLE> = [event, child]
-                .into_iter()
-                .filter(|&h| h != 0)
-                .map(|h| h as HANDLE)
-                .collect();
-            // SAFETY: `handles` contains only valid open event/process handles live for the wait.
-            let claimed = unsafe {
-                WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE)
-            } == 0;
+            let mut handles: [HANDLE; 2] = [std::ptr::null_mut(); 2];
+            let mut n = 0usize;
+            for h in [event, child] {
+                if h != 0 {
+                    handles[n] = h as HANDLE;
+                    n += 1;
+                }
+            }
+            // SAFETY: `handles[..n]` contains only valid open event/process handles live for the wait.
+            let claimed =
+                unsafe { WaitForMultipleObjects(n as u32, handles.as_ptr(), 0, INFINITE) } == 0;
             let grant = STATE.remove_grant(pid);
             if claimed {
                 // Once: a second program that looks like the game too doesn't take the
@@ -124,7 +126,11 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
                     }
                 }
             }
-            for h in handles.into_iter().chain(grant.map(|g| g as HANDLE)) {
+            for h in handles[..n]
+                .iter()
+                .copied()
+                .chain(grant.map(|g| g as HANDLE))
+            {
                 // SAFETY: Each handle is owned exclusively by this waiter thread and closed once.
                 unsafe { CloseHandle(h) };
             }
@@ -308,13 +314,15 @@ pub(super) fn signal_parent_handover() {
         CloseHandle(event);
     }
     if !grant.is_null() {
-        let mut handles = vec![grant];
+        let mut handles = [grant, std::ptr::null_mut()];
+        let mut count = 1u32;
         if let Some(p) = parent {
-            handles.push(p as _);
+            handles[1] = p as _;
+            count = 2;
         }
-        // SAFETY: `handles` contains valid open handles live for the wait; `grant` is closed once.
+        // SAFETY: `handles[..count]` contains valid open handles live for the wait; `grant` is closed once.
         unsafe {
-            WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, 5_000);
+            WaitForMultipleObjects(count, handles.as_ptr(), 0, 5_000);
             CloseHandle(grant);
         }
     }

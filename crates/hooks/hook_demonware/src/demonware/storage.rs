@@ -16,7 +16,7 @@
 //! account under `<demonware>\user\<title>\<account>\` and returned on reads (tasks 12,
 //! 13, 16), keeping each split-screen player's profile separate.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -368,8 +368,7 @@ fn list_publisher_files_in(
         }
         return Vec::new();
     }
-    let mut seen = HashSet::new();
-    let mut entries = Vec::new();
+    let mut by_lower: HashMap<String, (String, u32, u32)> = HashMap::new();
     for dir in publisher_dirs_in(storage) {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
@@ -381,24 +380,26 @@ fn list_publisher_files_in(
             if is_ignored_cache_file(&name) || !glob_match(pattern, &name) {
                 continue;
             }
-            if !seen.insert(name.to_ascii_lowercase()) {
-                continue;
-            }
-            let ts = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as u32)
-                .unwrap_or(0);
-            entries.push((name, meta.len() as u32, ts));
+            by_lower
+                .entry(name.to_ascii_lowercase())
+                .or_insert_with(|| {
+                    let ts = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as u32)
+                        .unwrap_or(0);
+                    (name, meta.len() as u32, ts)
+                });
         }
     }
-    entries.sort_by_cached_key(|a| a.0.to_ascii_lowercase());
+    let mut entries: Vec<_> = by_lower.into_iter().collect();
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     entries
         .into_iter()
         .skip(offset)
         .take(cap)
-        .map(|(name, size, ts)| encode_file_info(&name, size, ts, ts, false, 0))
+        .map(|(_, (name, size, ts))| encode_file_info(&name, size, ts, ts, false, 0))
         .collect()
 }
 
