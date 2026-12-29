@@ -177,8 +177,7 @@ pub(super) fn verdicts(
     me: PeerId,
     real_entity: impl Fn(PeerId) -> Option<String>,
 ) -> Option<Vec<Attr>> {
-    let mut attrs = l.attrs.clone();
-    let mut changed = false;
+    let mut attrs: Option<Vec<Attr>> = None;
     for m in &l.members {
         if m.id == me {
             continue;
@@ -208,26 +207,32 @@ pub(super) fn verdicts(
             }
         );
         set_attr(
-            &mut attrs,
+            attrs.get_or_insert_with(|| l.attrs.clone()),
             Attr {
                 key: verdict_key(m.id),
                 value: Value::Str(format!("{}\n{invitation}", if ok { "ok" } else { "no" })),
                 public: false,
             },
         );
-        changed = true;
     }
-    let before = attrs.len();
-    attrs.retain(|a| {
+    let verdict_is_valid = |a: &Attr| {
         a.key.strip_prefix(VERDICT_PREFIX).is_none_or(|h| {
             h.len() == 32
                 && h.bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
                 && PeerId::from_hex(h).is_some_and(|pid| l.members.iter().any(|m| m.id == pid))
         })
-    });
-    changed |= attrs.len() != before;
-    changed.then_some(attrs)
+    };
+    let should_prune = match &attrs {
+        Some(list) => list.iter().any(|a| !verdict_is_valid(a)),
+        None => l.attrs.iter().any(|a| !verdict_is_valid(a)),
+    };
+    if should_prune {
+        attrs
+            .get_or_insert_with(|| l.attrs.clone())
+            .retain(verdict_is_valid);
+    }
+    attrs
 }
 
 impl State {
@@ -272,8 +277,14 @@ impl State {
                     if m.id == me || admitted(&l, m.id) {
                         continue;
                     }
-                    present.insert((guid.clone(), m.id));
-                    let since = *self.unadmitted.entry((guid.clone(), m.id)).or_insert(now);
+                    let key = (guid.clone(), m.id);
+                    let since = if let Some(&s) = self.unadmitted.get(&key) {
+                        s
+                    } else {
+                        self.unadmitted.insert(key.clone(), now);
+                        now
+                    };
+                    present.insert(key);
                     if now.duration_since(since) >= UNADMITTED_KICK {
                         log!(
                             "party-lan {} connected to network {guid} but wasn't let in within {}s: dropped",
@@ -366,7 +377,7 @@ impl State {
             return;
         };
         let mut gone = Vec::new();
-        for h in n.invitations.clone() {
+        for &h in &n.invitations {
             let Some(i) = self.invitations.get_mut(&h) else {
                 continue;
             };
