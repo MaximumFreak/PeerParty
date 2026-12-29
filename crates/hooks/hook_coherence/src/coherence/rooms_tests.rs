@@ -259,3 +259,11 @@ fn persist_and_leave_remote_room_preserves_local_owned_rooms() {
         st.remove_room(local_uid);
     }
 }
+
+#[test]
+fn should_leave_remote_room_requires_remote_and_zero_clients() {
+    assert!(should_leave_remote_room(true, 0));
+    assert!(!should_leave_remote_room(true, 1));
+    assert!(!should_leave_remote_room(false, 0));
+    assert!(!should_leave_remote_room(false, 2));
+}

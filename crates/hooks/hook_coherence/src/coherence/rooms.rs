@@ -822,13 +822,23 @@ pub(super) fn ensure_remote_room_joined(room_uid: u64) {
     }
 }
 
+fn should_leave_remote_room(is_remote: bool, connected_players: usize) -> bool {
+    is_remote && connected_players == 0
+}
+
 /// Leaves the `ROOM_NS` LAN lobby and forgets a remote room record when the last
 /// local RS client disconnects from it.
 pub(super) fn leave_room_if_remote(room_uid: u64) {
+    // Re-check after callers released rs_state so a concurrent OOB_CONNECT_REQ
+    // does not lose its remote room record and LAN lobby membership.
+    let connected = rs::connected_players_for_room(room_uid);
+    if connected > 0 {
+        return;
+    }
     let lan_id = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
         let is_remote = st.rooms.get(&room_uid).is_some_and(|r| r.secret.is_empty());
-        if is_remote {
+        if should_leave_remote_room(is_remote, connected) {
             st.remove_room(room_uid).and_then(|r| r.lan_lobby_id)
         } else {
             None
