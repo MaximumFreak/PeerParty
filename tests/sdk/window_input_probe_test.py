@@ -466,4 +466,4 @@ if any(not ok for ok in _H.results):
         relevant = [ln for ln in text.splitlines() if "window:" in ln or "input:" in ln]
         log("\n".join(relevant[-40:]))
 
-finish()
+finish(before_exit=cleanup_sessions)

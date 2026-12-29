@@ -444,4 +444,4 @@ def run_capture_phase(label, virtual_swapchain):
 
 run_capture_phase("virtual", virtual_swapchain=True)
 run_capture_phase("copy", virtual_swapchain=False)
-finish()
+finish(before_exit=cleanup_sessions)

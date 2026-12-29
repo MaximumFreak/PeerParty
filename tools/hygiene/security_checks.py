@@ -250,7 +250,10 @@ def check_ip_redaction(
                         if _is_bare_string_literal(arg):
                             fmt_idx = idx
                             break
-                        if not re.match(r"^\s*[A-Za-z_][A-Za-z0-9_.]*\s*=", arg):
+                        if not re.match(
+                            r"^\s*(?:(?:target|parent|name)\s*:(?!:)|[A-Za-z_][A-Za-z0-9_.]*\s*=)",
+                            arg,
+                        ):
                             break
                 elif top_args and _is_bare_string_literal(top_args[0]):
                     fmt_idx = 0

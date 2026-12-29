@@ -516,4 +516,4 @@ if any(not ok for ok in _H.results):
         ]
         log("\n".join(video_lines[-40:]))
 
-finish()
+finish(before_exit=cleanup_sessions)

@@ -300,6 +300,8 @@ class HygieneSecurityTests(unittest.TestCase):
                 '    eprint!("b {remote_addr}");\n'
                 '    write!(buf, "c {peer_addr}");\n'
                 '    tracing::info!(peer_addr = redact::addr(peer_addr), "{peer_addr}");\n'
+                '    tracing::info!(target: "net", "{peer_addr}");\n'
+                '    tracing::info!(parent: span, "{remote_addr}");\n'
                 '    info!(peer_addr = %redact::addr(peer_addr), "ok");\n'
                 '    tracing::info!(port = peer_addr.port(), "ok");\n'
                 '    write!(buf, "ok {}", redact::addr(peer_addr));\n'
@@ -307,12 +309,12 @@ class HygieneSecurityTests(unittest.TestCase):
                 encoding="utf-8",
             )
             errs = hc.check_ip_redaction(root, ["core/src"], allowlist=frozenset())
-            for ln in range(2, 9):
+            for ln in range(2, 11):
                 self.assertTrue(
                     any(f"tracing_cases.rs:{ln}" in e for e in errs),
                     (ln, errs),
                 )
-            for ln in range(9, 12):
+            for ln in range(11, 14):
                 self.assertFalse(
                     any(f"tracing_cases.rs:{ln}" in e for e in errs),
                     (ln, errs),
