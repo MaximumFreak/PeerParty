@@ -147,6 +147,7 @@ fn test_conn(
         initiator: peer,
         addr: stream.peer_addr().unwrap(),
         key: [0; 32],
+        game: String::new(),
         nonces: ([0; 16], [0; 16]),
         tx: Mutex::new(Some(tx)),
         stream: TransportHandle::Tcp(stream),

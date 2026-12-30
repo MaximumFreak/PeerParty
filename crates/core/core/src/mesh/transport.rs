@@ -173,6 +173,7 @@ pub(super) fn handshake(
     else {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "no hello"));
     };
+    let is_room_tunnel = is_room_tunnel || sink.is_room_addr(addr);
     let game_ok = is_room_tunnel || game == cfg.game;
     if version != VERSION && game_ok && id != cfg.me {
         // A copy of this game on another PeerParty (the same PC's board, or a tunnel):
@@ -233,6 +234,7 @@ pub(super) fn handshake(
         initiator: if expect.is_some() { cfg.me } else { id },
         addr,
         key: their_key,
+        game,
         nonces: (nonce, their_nonce),
         tx: Mutex::new(Some(tx)),
         stream: stream_handle,

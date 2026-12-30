@@ -673,6 +673,13 @@ impl Sink for Inner {
         Sink::conn(self, peer).is_some_and(|c| self.tunnel(&c).is_some())
     }
 
+    fn is_room_addr(&self, addr: SocketAddr) -> bool {
+        addr.ip().is_loopback()
+            && self.tunnels.lock().get(&addr).is_some_and(|e| {
+                e.relayed == Some(Trust::Room) || (!e.tunnel.public && e.relayed.is_none())
+            })
+    }
+
     fn conn(&self, peer: PeerId) -> Option<Arc<Conn>> {
         self.state
             .lock()

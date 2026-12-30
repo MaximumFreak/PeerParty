@@ -56,6 +56,8 @@ pub struct Conn {
     pub addr: SocketAddr,
     /// The peer's identity key, which its id is the hash of (proved in the handshake).
     pub key: [u8; 32],
+    /// The game key the peer advertised (and proved) in its Hello.
+    pub game: String,
     /// The numbers the two sides made up for this connection's handshake: (ours,
     /// theirs). They name this one connection to the peer (see `lan::relay`).
     pub nonces: ([u8; 16], [u8; 16]),
@@ -355,6 +357,7 @@ impl Conn {
             initiator: local,
             addr,
             key: [0; 32],
+            game: String::new(),
             nonces: ([0; 16], [0; 16]),
             tx: Mutex::new(Some(tx)),
             stream: TransportHandle::Tcp(stream),
