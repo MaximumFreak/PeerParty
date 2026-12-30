@@ -3,8 +3,9 @@
 
 use peerparty_base::com::d3d11::{
     ID3D11Device, ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4, ID3D11Fence,
-    ID3D11Texture2D, IDXGIAdapter, IDXGIFactory1, IDXGIResource1, Texture2dDesc,
+    ID3D11Texture2D, Texture2dDesc,
 };
+use peerparty_base::com::dxgi::{IDXGIAdapter, IDXGIFactory1, IDXGIResource1};
 use peerparty_base::com::{ComIid, ComPtr, ComRef, Guid};
 use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::HANDLE;

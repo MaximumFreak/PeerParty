@@ -180,12 +180,8 @@ fn push_u64(mut n: u64, out: &mut Vec<u8>) {
     }
 }
 
-fn push_usize(n: usize, out: &mut Vec<u8>) {
-    push_u64(n as u64, out);
-}
-
 fn push_bytes(b: &[u8], out: &mut Vec<u8>) {
-    push_usize(b.len(), out);
+    push_u64(b.len() as u64, out);
     out.push(b':');
     out.extend_from_slice(b);
 }

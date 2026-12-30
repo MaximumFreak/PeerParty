@@ -52,6 +52,16 @@ fn test_shared(now: Instant) -> Arc<Shared> {
 
 fn test_shared_with_host(now: Instant, me_id: PeerId, host: Arc<dyn Host>) -> Arc<Shared> {
     let cfg = Config::new(RoomCode::generate());
+    test_shared_custom(now, me_id, host, cfg, None)
+}
+
+fn test_shared_custom(
+    now: Instant,
+    me_id: PeerId,
+    host: Arc<dyn Host>,
+    cfg: Config,
+    sock6: Option<UdpSocket>,
+) -> Arc<Shared> {
     let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let local_port = sock.local_addr().unwrap().port();
     Arc::new(Shared {
@@ -83,7 +93,7 @@ fn test_shared_with_host(now: Instant, me_id: PeerId, host: Arc<dyn Host>) -> Ar
         cfg,
         host,
         sock,
-        sock6: None,
+        sock6,
         local_port,
         me: PeerInfo {
             id: me_id,
@@ -805,68 +815,11 @@ fn alt_sessions_indexes_ipv6_data_lookup_and_prunes_on_update_and_removal() {
     let now = Instant::now();
     let mut cfg = Config::new(RoomCode::generate());
     cfg.allow_private = true;
-    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let sock6 = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).ok();
-    let Some(sock6) = sock6 else {
+    let Ok(sock6) = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)) else {
         return;
     };
-    let local_port = sock.local_addr().unwrap().port();
     let me_id = PeerId([1; 16]);
-    let sh = Arc::new(Shared {
-        _own: Vec::new(),
-        room_id: cfg.room.room_id(),
-        init_key: cfg.room.init_key(),
-        psk: cfg.room.psk(),
-        disc: Mutex::new(Disc {
-            dht: None,
-            next_lookup: now,
-            started: now,
-            stun_servers: Vec::new(),
-            stun_tx: HashMap::new(),
-            stun_mapped: HashMap::new(),
-            next_stun: now,
-            cands: HashMap::new(),
-            statics: Vec::new(),
-            selves: HashSet::new(),
-            banned: HashMap::new(),
-            next_banned_expire: None,
-            given_up: HashMap::new(),
-            next_given_up_expire: None,
-            next_cand_expire: None,
-            next_resolve: now,
-            next_save: now + Duration::from_secs(60),
-            relay: RelayState::Unconfigured,
-            relay_peers: HashMap::new(),
-        }),
-        cfg,
-        host: Arc::new(DummyHost(me_id)),
-        sock,
-        sock6: Some(sock6),
-        local_port,
-        me: PeerInfo {
-            id: me_id,
-            game: "test:g".into(),
-            name: "me".into(),
-        },
-        stop: AtomicBool::new(false),
-        sessions: RwLock::new(HashMap::new()),
-        alt_sessions: RwLock::new(HashMap::new()),
-        workers: Arc::new(Workers::default()),
-        naps: Naps::default(),
-        pubs: None,
-        max_sessions: MAX_SESSIONS,
-        abuse: Mutex::new(AbuseGuard::new()),
-        control: Mutex::new(ControlState::default()),
-        stop_mapping: AtomicBool::new(false),
-        room_sig: Some(RoomSig {
-            key: Arc::new(public::IdentityKey::generate()),
-        }),
-        cookie_jar: CookieJar::new(now, COOKIE_FOR),
-        relay_addr_v4: AtomicU64::new(0),
-        relay_room_tag: [0; 16],
-        relay_token: [0; 16],
-        nat_stride: AtomicI32::new(0),
-    });
+    let sh = test_shared_custom(now, me_id, Arc::new(DummyHost(me_id)), cfg, Some(sock6));
     let reg = SessionRegistry::new(&sh);
 
     let v4: SocketAddr = "127.0.0.1:41000".parse().unwrap();

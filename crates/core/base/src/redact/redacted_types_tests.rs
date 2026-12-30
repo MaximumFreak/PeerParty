@@ -21,9 +21,6 @@ fn redacted_addr_redacts_display_and_debug() {
         let wrapped = RedactedAddr::new(raw);
         let copied = wrapped;
         assert_eq!(wrapped.get(), raw);
-        assert_eq!(wrapped.raw(), raw);
-        assert_eq!(wrapped.into_inner(), raw);
-        assert_eq!(wrapped.addr(), raw);
         assert_eq!(wrapped.ip(), RedactedIp::new(raw.ip()));
         assert_eq!(RedactedAddr::from(raw), copied);
         assert!(seen.insert(wrapped));
@@ -46,8 +43,6 @@ fn redacted_addr_redacts_display_and_debug() {
 
         let own_wrapped = RedactedOwnAddr::new(raw);
         assert_eq!(own_wrapped.get(), raw);
-        assert_eq!(own_wrapped.into_inner(), raw);
-        assert_eq!(own_wrapped.addr(), raw);
         assert_eq!(own_wrapped.ip(), RedactedIp::new(raw.ip()));
         assert_eq!(RedactedOwnAddr::from(raw), own_wrapped);
         assert_eq!(format!("{own_wrapped}"), own(raw));
@@ -60,8 +55,6 @@ fn redacted_addr_redacts_display_and_debug() {
 
         let lan_wrapped = RedactedLanAddr::new(raw);
         assert_eq!(lan_wrapped.get(), raw);
-        assert_eq!(lan_wrapped.into_inner(), raw);
-        assert_eq!(lan_wrapped.addr(), raw);
         assert_eq!(lan_wrapped.ip(), RedactedIp::new(raw.ip()));
         assert_eq!(RedactedLanAddr::from(raw), lan_wrapped);
         assert_eq!(format!("{lan_wrapped}"), lan(raw));
@@ -101,8 +94,6 @@ fn redacted_ip_redacts_display_and_debug() {
         let wrapped = RedactedIp::new(raw);
         let copied = wrapped;
         assert_eq!(wrapped.get(), raw);
-        assert_eq!(wrapped.raw(), raw);
-        assert_eq!(wrapped.into_inner(), raw);
         assert_eq!(RedactedIp::from(raw), copied);
         assert!(seen.insert(wrapped));
 

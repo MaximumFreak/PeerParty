@@ -317,9 +317,8 @@ fn is_clean_rest(rest: &str) -> bool {
     !last.is_empty() && last != b"." && last != b".."
 }
 
-fn normalize_slow(path: &str) -> String {
-    let p = path.replace('/', "\\");
-    let p = match p.strip_prefix(r"\\?\") {
+fn strip_long_prefix(path: &str) -> &str {
+    match path.strip_prefix(r"\\?\") {
         Some(rest)
             if !rest
                 .get(..4)
@@ -327,13 +326,13 @@ fn normalize_slow(path: &str) -> String {
         {
             rest
         }
-        _ => p.as_str(),
-    };
-    if p.starts_with(r"\\") {
-        return p.to_string();
+        _ => path,
     }
+}
+
+fn split_drive_prefix(p: &str) -> (&str, &str) {
     let bytes = p.as_bytes();
-    let (prefix, rest) = if let (Some(&b0), Some(&b1)) = (bytes.first(), bytes.get(1))
+    if let (Some(&b0), Some(&b1)) = (bytes.first(), bytes.get(1))
         && b0.is_ascii_alphabetic()
         && b1 == b':'
     {
@@ -344,7 +343,16 @@ fn normalize_slow(path: &str) -> String {
         }
     } else {
         ("", p)
-    };
+    }
+}
+
+fn normalize_slow(path: &str) -> String {
+    let p = path.replace('/', "\\");
+    let p = strip_long_prefix(p.as_str());
+    if p.starts_with(r"\\") {
+        return p.to_string();
+    }
+    let (prefix, rest) = split_drive_prefix(p);
     let mut stack: Vec<&str> = Vec::new();
     for comp in rest.split('\\') {
         match comp {
@@ -369,32 +377,11 @@ fn normalize_slow(path: &str) -> String {
 /// segments, allocating only on the slow path.
 pub fn normalize_cow(path: &str) -> Cow<'_, str> {
     if !path.as_bytes().contains(&b'/') {
-        let p = match path.strip_prefix(r"\\?\") {
-            Some(rest)
-                if !rest
-                    .get(..4)
-                    .is_some_and(|u| u.eq_ignore_ascii_case(r"UNC\")) =>
-            {
-                rest
-            }
-            _ => path,
-        };
+        let p = strip_long_prefix(path);
         if p.starts_with(r"\\") {
             return Cow::Borrowed(p);
         }
-        let bytes = p.as_bytes();
-        let (prefix, rest) = if let (Some(&b0), Some(&b1)) = (bytes.first(), bytes.get(1))
-            && b0.is_ascii_alphabetic()
-            && b1 == b':'
-        {
-            if bytes.get(2) == Some(&b'\\') {
-                (&p[..3], &p[3..])
-            } else {
-                (&p[..2], &p[2..])
-            }
-        } else {
-            ("", p)
-        };
+        let (prefix, rest) = split_drive_prefix(p);
         if (rest.is_empty() || prefix.is_empty() || prefix.ends_with('\\')) && is_clean_rest(rest) {
             return Cow::Borrowed(p);
         }

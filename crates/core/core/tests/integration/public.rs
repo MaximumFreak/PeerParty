@@ -102,14 +102,7 @@ impl Drop for Node {
 }
 
 fn public_cfg(name: &str, port: u16, node: Option<SocketAddr>, peers: Vec<String>) -> inet::Config {
-    let mut c = inet::Config::public(public::PublicCfg::ephemeral(name));
-    c.port = port;
-    c.peers = peers;
-    c.dht = node.is_some();
-    c.bootstrap = node.map(|n| vec![n.to_string()]).unwrap_or_default();
-    c.stun = Vec::new();
-    c.node_cache = None;
-    c.allow_private = true;
+    let mut c = crate::common::public_cfg(name, port, node, peers);
     // Ann and Ben announce to the test node together: look again in a second, not 15.
     c.early_lookup_every = Duration::from_secs(1);
     c

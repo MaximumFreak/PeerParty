@@ -10,9 +10,6 @@ pub(super) mod types;
 
 pub use types::{ID3D11Device, ID3D11Texture2D};
 
-// Re-export the core DXGI types previously hosted directly in `d3d11` so existing callers
-// keep compiling without churn.
-pub use super::dxgi::{AdapterDesc, IDXGIAdapter, IDXGIFactory1, IDXGIResource1};
 use super::{ComIid, ComInterface, ComPtr, E_POINTER, Guid, finish_out};
 
 /// `D3D11_TEXTURE2D_DESC` (11 × `u32`).

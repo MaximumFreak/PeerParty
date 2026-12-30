@@ -14,7 +14,9 @@ use super::super::com::{
 };
 
 #[cfg(test)]
-use peerparty_base::com::d3d11::{ID3D11Device5, ID3D11Fence, IDXGIAdapter};
+use peerparty_base::com::d3d11::{ID3D11Device5, ID3D11Fence};
+#[cfg(test)]
+use peerparty_base::com::dxgi::IDXGIAdapter;
 
 #[repr(C)]
 pub(in crate::video) struct ResourceDesc {

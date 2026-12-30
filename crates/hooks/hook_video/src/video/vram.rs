@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::sys::detour::DetourSlot;
-use peerparty_base::com::d3d11::IDXGIFactory1;
+use peerparty_base::com::dxgi::IDXGIFactory1;
 use peerparty_base::com::{ComPtr, ComRef};
 pub use peerparty_vk_proto::vk_ffi::VkPhysicalDeviceMemoryProperties2 as VkMemoryProperties2;
 use peerparty_vk_proto::vram::{clamp_vulkan_budget_with, fair_budget};
