@@ -121,21 +121,22 @@ impl PartyRec {
 }
 
 pub(super) fn format_i64_stack(n: i64, buf: &mut [u8; 20]) -> &str {
-    let mut u = n.unsigned_abs();
-    let mut pos = buf.len();
-    loop {
+    let (mut u, mut pos) = (n.unsigned_abs(), buf.len());
+    for slot in buf.iter_mut().rev() {
         pos -= 1;
-        buf[pos] = b'0' + (u % 10) as u8;
+        *slot = b'0' + (u % 10) as u8;
         u /= 10;
         if u == 0 {
             break;
         }
     }
-    if n < 0 {
+    if n < 0
+        && let Some(slot) = buf.get_mut(pos.saturating_sub(1))
+    {
         pos -= 1;
-        buf[pos] = b'-';
+        *slot = b'-';
     }
-    std::str::from_utf8(&buf[pos..]).unwrap_or("")
+    std::str::from_utf8(buf.get(pos..).unwrap_or_default()).unwrap_or("")
 }
 
 #[derive(Clone, Debug)]

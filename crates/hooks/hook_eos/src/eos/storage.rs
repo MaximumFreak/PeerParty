@@ -585,7 +585,7 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
                             data: if end == at {
                                 std::ptr::null()
                             } else {
-                                d[at..].as_ptr()
+                                d.get(at..).map_or(std::ptr::null(), <[u8]>::as_ptr)
                             },
                         };
                         let answer = if data_cb == 0 {
@@ -730,7 +730,9 @@ crate::sys::ffi::ffi_fn! {
                     result = LIMIT_EXCEEDED;
                     break;
                 }
-                contents.extend_from_slice(&buf[..take]);
+                if let Some(chunk_bytes) = buf.get(..take) {
+                    contents.extend_from_slice(chunk_bytes);
+                }
                 if progress_cb != 0 {
                     let p = Progress { client_data: cd, local, filename: c_name.as_ptr(), transferred: contents.len() as u32, total: contents.len() as u32 };
                     // SAFETY: Caller supplied `progress_cb` and `p` lives for the call.

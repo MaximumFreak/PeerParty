@@ -217,7 +217,8 @@ fn read_all(param: usize, read: usize) -> Option<Vec<u8>> {
         if out.len().saturating_add(take) > MAX_CLOUD_FILE {
             return None;
         }
-        out.extend_from_slice(&chunk[..take]);
+        let slice = chunk.get(..take)?;
+        out.extend_from_slice(slice);
     }
 }
 

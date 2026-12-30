@@ -166,7 +166,7 @@ impl Iface {
 
     /// The layout at `i` in this class's table.
     fn layout_at(self, i: usize) -> Names {
-        Names::new(vt::NAMES, self.table()[i])
+        Names::new(vt::NAMES, self.table().get(i).copied().unwrap_or(&[]))
     }
 
     fn table(self) -> &'static [&'static [u16]] {

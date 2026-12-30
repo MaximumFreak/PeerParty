@@ -281,9 +281,9 @@ pub(crate) fn pump_core(core: &CoreObject) {
             for pkt in pkts {
                 let sender_uid = discord_user_id(pkt.peer);
                 let sender_peer_id = network_peer_id(pkt.peer);
-                if pkt.socket.as_ref() == SOCK_LOBBY_CHAT && pkt.data.len() >= 8 {
-                    let mut raw_id = [0u8; 8];
-                    raw_id.copy_from_slice(&pkt.data[..8]);
+                if pkt.socket.as_ref() == SOCK_LOBBY_CHAT
+                    && let Some(raw_id) = pkt.data.get(..8).and_then(|s| s.try_into().ok())
+                {
                     let lid = i64::from_le_bytes(raw_id);
                     if !can_dispatch_lobby_packet(&st, lid, sender_uid, false) {
                         continue;
@@ -294,8 +294,9 @@ pub(crate) fn pump_core(core: &CoreObject) {
                         continue;
                     };
                     st.push_cb(move || {
-                        if let Some(on_msg) = lobby_events.and_then(|e| e.on_lobby_message) {
-                            let body_slice = &mut body[8..];
+                        if let Some(on_msg) = lobby_events.and_then(|e| e.on_lobby_message)
+                            && let Some(body_slice) = body.get_mut(8..)
+                        {
                             // SAFETY: `body` lives for the duration of the callback call.
                             unsafe {
                                 on_msg(
@@ -308,9 +309,9 @@ pub(crate) fn pump_core(core: &CoreObject) {
                             }
                         }
                     });
-                } else if pkt.socket.as_ref() == SOCK_LOBBY_NET && pkt.data.len() >= 8 {
-                    let mut raw_id = [0u8; 8];
-                    raw_id.copy_from_slice(&pkt.data[..8]);
+                } else if pkt.socket.as_ref() == SOCK_LOBBY_NET
+                    && let Some(raw_id) = pkt.data.get(..8).and_then(|s| s.try_into().ok())
+                {
                     let lid = i64::from_le_bytes(raw_id);
                     if !can_dispatch_lobby_packet(&st, lid, sender_uid, true) {
                         continue;
@@ -322,8 +323,9 @@ pub(crate) fn pump_core(core: &CoreObject) {
                         continue;
                     };
                     st.push_cb(move || {
-                        if let Some(on_net) = lobby_events.and_then(|e| e.on_network_message) {
-                            let body_slice = &mut body[8..];
+                        if let Some(on_net) = lobby_events.and_then(|e| e.on_network_message)
+                            && let Some(body_slice) = body.get_mut(8..)
+                        {
                             // SAFETY: `body` lives for the duration of the callback call.
                             unsafe {
                                 on_net(

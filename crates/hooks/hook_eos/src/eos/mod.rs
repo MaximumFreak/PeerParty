@@ -540,7 +540,7 @@ pub(crate) fn resolve(name: &str) -> Option<usize> {
     let entry = table::TABLE
         .binary_search_by(|(n, _, _)| (*n).cmp(name))
         .ok()
-        .map(|i| table::TABLE[i]);
+        .and_then(|i| table::TABLE.get(i).copied());
     let (class, slots) = match entry {
         Some((_, class, slots)) => (class, slots),
         // Newer than the table: guess from the name, else let the SDK answer.

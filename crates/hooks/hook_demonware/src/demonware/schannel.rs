@@ -288,13 +288,13 @@ unsafe fn w_text(p: *const u16) -> String {
     }
     let mut stack = [0u16; 256];
     let mut len = 0;
-    while len < stack.len() {
+    while let Some(slot) = stack.get_mut(len) {
         // SAFETY: Caller guarantees `p` is valid up to the NUL terminator or 4096 UTF-16 code units.
         let u = unsafe { p.add(len).read_unaligned() };
         if u == 0 {
-            return String::from_utf16_lossy(&stack[..len]);
+            return String::from_utf16_lossy(stack.get(..len).unwrap_or_default());
         }
-        stack[len] = u;
+        *slot = u;
         len += 1;
     }
     let mut units = Vec::with_capacity(512);

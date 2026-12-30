@@ -315,12 +315,14 @@ fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
             ]);
             push_message_notif("OnMatchFound", &match_payload);
 
-            let invite_payload = Json::obj(vec![
-                ("SessionID", Json::str(&session_id)),
-                ("SenderID", Json::str(peer_user_id(peers[0].0))),
-                ("Namespace", Json::str(&ticket.namespace)),
-            ]);
-            push_message_notif("OnSessionInvited", &invite_payload);
+            if let Some(&(first_peer, _)) = peers.first() {
+                let invite_payload = Json::obj(vec![
+                    ("SessionID", Json::str(&session_id)),
+                    ("SenderID", Json::str(peer_user_id(first_peer))),
+                    ("Namespace", Json::str(&ticket.namespace)),
+                ]);
+                push_message_notif("OnSessionInvited", &invite_payload);
+            }
         }
     }
 }

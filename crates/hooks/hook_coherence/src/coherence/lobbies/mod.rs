@@ -513,7 +513,7 @@ fn resolve_lobby_field(lobby: &LobbyRec, key: &str) -> Option<Json> {
                     .iter()
                     .find(|(is_owner, _, _)| *is_owner)
                     .map(|(_, n, _)| *n)
-                    .unwrap_or(vals[0].1),
+                    .unwrap_or_else(|| vals.first().map(|(_, n, _)| *n).unwrap_or(0)),
                 _ => vals
                     .iter()
                     .fold(0i64, |acc, (_, n, _)| acc.saturating_add(*n)),

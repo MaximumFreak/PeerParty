@@ -163,7 +163,9 @@ pub unsafe fn enumerate(
                 let mut n = 0usize;
                 if !buf.is_null() && cap > 0 {
                     while *pos < items.len() && n < cap {
-                        let xuid = items[*pos];
+                        let Some(&xuid) = items.get(*pos) else {
+                            break;
+                        };
                         // SAFETY: `n < cap` guarantees `(n + 1) * ENTRY_SIZE <= buf_len`.
                         let dst = unsafe { buf.add(n * ENTRY_SIZE) };
                         // SAFETY: `dst` has `ENTRY_SIZE` writable bytes inside `buf`.
@@ -195,7 +197,9 @@ pub unsafe fn enumerate(
                 let mut n = 0usize;
                 if !buf.is_null() && cap > 0 {
                     while *pos < items.len() && n < cap {
-                        let (xuid, name) = &items[*pos];
+                        let Some((xuid, name)) = items.get(*pos) else {
+                            break;
+                        };
                         // SAFETY: `n < cap` guarantees `(n + 1) * ENTRY_SIZE <= buf_len`.
                         let dst = unsafe { buf.add(n * ENTRY_SIZE) };
                         // SAFETY: `dst` has `ENTRY_SIZE` writable bytes inside `buf`.

@@ -116,8 +116,9 @@ pub(super) fn row() -> Option<usize> {
         let (a, b, c) = version;
         match row {
             Some(r) => {
-                let (x, y, z) = vt::VERSIONS[r].0;
-                log!("galaxy SDK {a}.{b}.{c}: layouts of SDK {x}.{y}.{z}");
+                if let Some(&((x, y, z), ..)) = vt::VERSIONS.get(r) {
+                    log!("galaxy SDK {a}.{b}.{c}: layouts of SDK {x}.{y}.{z}");
+                }
             }
             None => {
                 log!("galaxy SDK {a}.{b}.{c} is older than any layout peerparty has: left alone");
@@ -129,12 +130,15 @@ pub(super) fn row() -> Option<usize> {
 
 /// The SDK version PeerParty is using layouts for.
 pub(super) fn sdk() -> (u32, u32, u32) {
-    row().map_or((0, 0, 0), |r| vt::VERSIONS[r].0)
+    row()
+        .and_then(|r| vt::VERSIONS.get(r))
+        .map_or((0, 0, 0), |v| v.0)
 }
 
 /// A ListenerType's value in this SDK.
 pub(super) fn listener_type(name: &str) -> Option<u32> {
-    let enums = vt::LISTENER_TYPES[vt::VERSIONS[row()?].2 as usize];
+    let idx = vt::VERSIONS.get(row()?)?.2 as usize;
+    let enums = vt::LISTENER_TYPES.get(idx)?;
     enums.iter().position(|n| *n == name).map(|i| i as u32)
 }
 
@@ -158,10 +162,16 @@ pub(super) fn rtti_slots(base: usize, class: &str) -> Option<usize> {
         .filter(|s| s.2 & 0x2000_0000 != 0)
         .map(|s| (s.0, s.1))
         .collect();
-    let rd32 = |o: usize| u32::from_le_bytes(std::array::from_fn(|i| img[o + i])) as usize;
+    let rd32 = |o: usize| {
+        img.get(o..o + 4)
+            .and_then(|s| s.try_into().ok())
+            .map_or(0, |b| u32::from_le_bytes(b) as usize)
+    };
     let rdp = |o: usize| {
         if ptr == 8 {
-            u64::from_le_bytes(std::array::from_fn(|i| img[o + i])) as usize
+            img.get(o..o + 8)
+                .and_then(|s| s.try_into().ok())
+                .map_or(0, |b| u64::from_le_bytes(b) as usize)
         } else {
             rd32(o)
         }
@@ -226,7 +236,7 @@ pub(super) fn layout(iface: Iface) -> Option<(Names, usize, usize)> {
     let got = layouts.entry(iface).or_insert_with(|| {
         let r = row()?;
         let at = vt::CLASSES.iter().position(|c| *c == iface.class())?;
-        let index = vt::VERSIONS[r].1[at];
+        let index = *vt::VERSIONS.get(r)?.1.get(at)?;
         if index < 0 {
             return None;
         }
@@ -268,18 +278,20 @@ pub(super) fn nearby_layout(
     table: &'static [&'static [u16]],
     slots: usize,
 ) -> Option<Names> {
-    let (series, ..) = vt::VERSIONS[row];
+    let (series, ..) = *vt::VERSIONS.get(row)?;
     let same = |r: &usize| {
-        let (v, ..) = vt::VERSIONS[*r];
-        (v.0, v.1) == (series.0, series.1)
+        vt::VERSIONS
+            .get(*r)
+            .is_some_and(|(v, ..)| (v.0, v.1) == (series.0, series.1))
     };
     let newer = (row + 1..vt::VERSIONS.len()).take_while(same);
     let older = (0..row).rev().take_while(same);
     newer
         .chain(older)
-        .map(|r| vt::VERSIONS[r].1[at])
+        .filter_map(|r| vt::VERSIONS.get(r)?.1.get(at).copied())
         .filter(|i| *i >= 0)
-        .map(|i| Names::new(vt::NAMES, table[i as usize]))
+        .filter_map(|i| table.get(i as usize).copied())
+        .map(|s| Names::new(vt::NAMES, s))
         .find(|names| names.len() == slots)
 }
 
