@@ -618,9 +618,9 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
 }
 
 mod install;
-#[cfg(test)]
-use install::old_path;
 pub use install::{cancel, clean_up, install};
+#[cfg(test)]
+use install::{clean_up_staging_in, old_path, staging_pid};
 
 #[cfg(test)]
 mod tests;

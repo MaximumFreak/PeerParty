@@ -229,3 +229,58 @@ fn formats_stable_and_nightly_current_versions() {
         "nightly"
     );
 }
+
+#[test]
+fn parses_pid_from_staging_tmp_filename() {
+    assert_eq!(staging_pid("peerparty-update-1234-5.tmp"), Some(1234));
+    assert_eq!(staging_pid("peerparty-update-42-0.tmp"), Some(42));
+    assert_eq!(staging_pid("peerparty-update-0-1.tmp"), None);
+    assert_eq!(staging_pid("peerparty-update-1234.tmp"), None);
+    assert_eq!(staging_pid("peerparty-update-abc-1.tmp"), None);
+    assert_eq!(staging_pid("peerparty-update-1234-abc.tmp"), None);
+    assert_eq!(staging_pid("peerparty-update-1234-.tmp"), None);
+    assert_eq!(staging_pid("other-1234-1.tmp"), None);
+}
+
+#[test]
+fn clean_up_staging_preserves_live_and_recent_files() {
+    let dir = std::env::temp_dir().join(format!(
+        "peerparty-update-cleanup-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let live = dir.join("peerparty-update-1001-1.tmp");
+    let dead = dir.join("peerparty-update-1002-1.tmp");
+    let ambiguous = dir.join("peerparty-update-legacy.tmp");
+    let unrelated = dir.join("keep-me.tmp");
+    for f in [&live, &dead, &ambiguous, &unrelated] {
+        std::fs::write(f, b"tmp").unwrap();
+    }
+
+    let now = std::time::SystemTime::now();
+    clean_up_staging_in(&dir, now, |pid| pid == 1001);
+    assert!(live.exists(), "live instance staging file must be kept");
+    assert!(!dead.exists(), "dead instance staging file must be removed");
+    assert!(
+        ambiguous.exists(),
+        "recent unparsable staging file must be kept"
+    );
+    assert!(unrelated.exists(), "unrelated file must be kept");
+
+    // Once past the grace window, unparsable staging files are swept.
+    let later = now + Duration::from_secs(60 * 60 + 10);
+    clean_up_staging_in(&dir, later, |pid| pid == 1001);
+    assert!(
+        live.exists(),
+        "live instance staging file must still be kept"
+    );
+    assert!(
+        !ambiguous.exists(),
+        "stale unparsable staging file must be removed"
+    );
+    assert!(unrelated.exists(), "unrelated file must still be kept");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
