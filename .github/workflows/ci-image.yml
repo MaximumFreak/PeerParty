@@ -73,6 +73,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Check out repository
@@ -100,6 +102,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push Linux CI image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -116,3 +119,23 @@ jobs:
             org.opencontainers.image.licenses=MIT
           cache-from: type=gha,scope=ci-image-linux
           cache-to: type=gha,mode=max,scope=ci-image-linux
+
+      - name: Install Cosign
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign Linux CI image with Cosign (keyless)
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "ghcr.io/maximumfreak/peerparty-ci-linux@${IMAGE_DIGEST}"
+
+      - name: Generate build provenance attestation
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-name: ghcr.io/maximumfreak/peerparty-ci-linux
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

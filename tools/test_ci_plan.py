@@ -107,6 +107,13 @@ class CiPlanTriggerTests(unittest.TestCase):
                 self.assertFalse(plan["win_full_build"])
                 self.assertFalse(plan["linux_full_build"])
 
+    def test_ruff_and_pyproject_toml_trigger_run_ruff(self) -> None:
+        for path in ("ruff.toml", "pyproject.toml"):
+            with self.subTest(path=path):
+                plan = self._plan([path])
+                self.assertFalse(plan["run_all"])
+                self.assertTrue(plan["run_ruff"])
+
 
 if __name__ == "__main__":
     unittest.main()

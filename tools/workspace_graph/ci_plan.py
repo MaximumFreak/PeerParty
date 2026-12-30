@@ -24,6 +24,7 @@ NON_CODE_FILES = (
     "deny.toml",
     "rustfmt.toml",
     "ruff.toml",
+    "pyproject.toml",
     "LICENSE",
     ".gitignore",
     ".git-blame-ignore-revs",
@@ -103,7 +104,7 @@ def normalize_path(path: str) -> str:
 NON_CODE_RE = re.compile(
     r"^(docs/|fuzz/|\.githooks/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|CODEOWNERS$|dependabot\.yml$|ci/|"
     r"workflows/(nightly|release|auto-merge|ci-image|miri|fuzz|sanitizers|bench|mutants)\.yml$)|"
-    r"(?:deny|rustfmt|ruff)\.toml$|"
+    r"(?:deny|rustfmt|ruff|pyproject)\.toml$|"
     r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$|"
     r"\.editorconfig$|\.gitattributes$|\.typos\.toml$|justfile$)"
 )
@@ -192,6 +193,7 @@ def compute_ci_plan(
         run_deny = True
         run_machete = True
         run_tools_tests = True
+        run_ruff = True
     else:
         affected = graph.affected_members(changed_members)
         core_member = graph.find_member("core")
@@ -241,6 +243,12 @@ def compute_ci_plan(
         run_tools_tests = any(
             p.startswith(TOOLS_TEST_PREFIXES) or p in TOOLS_TEST_FILES for p in norm_files
         )
+        run_ruff = any(
+            p.endswith(".py")
+            or p.startswith(("tools/", "tests/"))
+            or p in {".github/workflows/ci.yml", "ruff.toml", "pyproject.toml"}
+            for p in norm_files
+        )
 
     core_pkgs = graph.pkgs_for(core_members_sel)
     hook_pkgs = graph.pkgs_for(hook_members_sel)
@@ -278,6 +286,7 @@ def compute_ci_plan(
         "run_deny": run_deny,
         "run_machete": run_machete,
         "run_tools_tests": run_tools_tests,
+        "run_ruff": run_ruff,
     }
 
 
