@@ -463,3 +463,96 @@ fn get_value_does_not_read_through_when_player_owns_the_key() {
 fn ansi_encode_handles_empty_string() {
     assert_eq!(<u8 as RegChar>::encode(""), Some(vec![0]));
 }
+
+#[test]
+fn subkey_write_blocks_null_and_empty_on_hkcu_or_followed_for_later_players() {
+    let _g = crate::sys::lock(&vfs::tests::TEST_LOCK);
+    let base = std::env::temp_dir().join(format!("peerparty-reg-skip-null-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let software_handle = 0x5678isize;
+    let redirected_handle = 0x9abcisize;
+    let empty_w: [u16; 1] = [0];
+    let empty_a: [u8; 1] = [0];
+
+    vfs::tests::install(vfs::tests::test_state(&base, 1, false));
+    follow(software_handle);
+
+    let mut called = false;
+    assert_eq!(
+        subkey_write_impl(HKCU, std::ptr::null::<u16>(), true, |_, _| {
+            called = true;
+            0
+        }),
+        ERROR_ACCESS_DENIED
+    );
+    assert!(!called);
+
+    assert_eq!(
+        subkey_write_impl(software_handle, std::ptr::null::<u16>(), true, |_, _| {
+            called = true;
+            0
+        }),
+        ERROR_ACCESS_DENIED
+    );
+    assert!(!called);
+
+    assert_eq!(
+        subkey_write_impl(software_handle, empty_w.as_ptr(), true, |_, _| {
+            called = true;
+            0
+        }),
+        ERROR_ACCESS_DENIED
+    );
+    assert!(!called);
+
+    assert_eq!(
+        subkey_write_impl(software_handle, empty_a.as_ptr(), true, |_, _| {
+            called = true;
+            0
+        }),
+        ERROR_ACCESS_DENIED
+    );
+    assert!(!called);
+
+    // An already-redirected handle passes through untouched.
+    assert_eq!(
+        subkey_write_impl(redirected_handle, std::ptr::null::<u16>(), true, |k, s| {
+            called = true;
+            assert_eq!(k, redirected_handle);
+            assert!(s.is_null());
+            0
+        }),
+        0
+    );
+    assert!(called);
+
+    // Player 1 (slot 0) passes through on HKCU and followed handles.
+    vfs::tests::install(vfs::tests::test_state(&base, 0, false));
+    called = false;
+    assert_eq!(
+        subkey_write_impl(HKCU, std::ptr::null::<u16>(), true, |k, s| {
+            called = true;
+            assert_eq!(k, HKCU);
+            assert!(s.is_null());
+            0
+        }),
+        0
+    );
+    assert!(called);
+
+    called = false;
+    assert_eq!(
+        subkey_write_impl(software_handle, std::ptr::null::<u16>(), true, |k, s| {
+            called = true;
+            assert_eq!(k, software_handle);
+            assert!(s.is_null());
+            0
+        }),
+        0
+    );
+    assert!(called);
+
+    unfollow(software_handle);
+    vfs::tests::uninstall();
+    let _ = std::fs::remove_dir_all(&base);
+}
