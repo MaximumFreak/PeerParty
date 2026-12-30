@@ -91,20 +91,23 @@ pub(crate) fn register_host_services() {
 
 /// Pins the hook DLL in process memory so an unexpected `FreeLibrary` can never unmap
 /// active detours while game threads are executing through them.
-fn pin_self() {
+///
+/// Returns `true` when `GetModuleHandleExW` succeeded.
+fn pin_self() -> bool {
     use windows_sys::Win32::Foundation::HMODULE;
     use windows_sys::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
     };
     let mut pinned: HMODULE = std::ptr::null_mut();
     // SAFETY: `DllMain` is a valid code address inside this module and `pinned` is a valid local out-pointer.
-    unsafe {
+    let ok = unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
             DllMain as *const () as *const u16,
             &mut pinned,
-        );
-    }
+        )
+    };
+    ok != 0
 }
 
 /// DLL entry point invoked by the Windows loader on process attach.
@@ -118,11 +121,16 @@ pub extern "system" fn DllMain(
         // LoadLibrary of the hook runs on the game's main thread, under the
         // loader lock, before the entry point. Keep going even if init panics
         // so a bug here doesn't fail the load with an empty error.
-        pin_self();
+        let pinned_ok = pin_self();
         // Before any lock of core's traced mutexes is taken: what a wait on one finds goes to the log
         // (`deadlock: ...` for a cycle or a lock held twice, `lock: ...` for a gone holder or a long wait).
         peerparty_core::sync::set_reporter(|text| log!("{text}"));
-        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| watch::init(module)));
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            watch::init(module);
+            if !pinned_ok {
+                log!("hook: GetModuleHandleExW failed to pin hook DLL in process memory");
+            }
+        }));
         loaded();
     }
     1

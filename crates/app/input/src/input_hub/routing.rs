@@ -231,7 +231,7 @@ pub struct DirectMouseTarget {
     pub virtual_cursor: bool,
     /// Optional ref-counted Win32 event handle (`gpu.rs` wake event) pulsed on virtual cursor move.
     #[cfg(windows)]
-    pub wake_event: Option<std::sync::Arc<crate::wake::WakeHandle>>,
+    pub wake_event: Option<std::sync::Arc<peerparty_base::wake::WakeHandle>>,
     /// Whether direct posting to this target is currently active.
     pub active: bool,
 }

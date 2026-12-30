@@ -39,16 +39,6 @@ pub use peer_id::PeerId;
 #[cfg(windows)]
 pub use wake::WakeHandle;
 
-/// Read-only view over a copy's input shared-memory cursor channels.
-pub trait CursorInputView: Send + Sync {
-    /// Returns the lock-free fast mouse block, if present.
-    fn fast_mouse(&self) -> Option<&peerparty_protocol::input_shm::FastMouseBlock>;
-    /// Returns the bidirectional cursor and coalesced-move channel, if present.
-    fn cursor_channel(&self) -> Option<&peerparty_protocol::input_shm::CursorChannel>;
-    /// Returns the shared BGRA cursor bitmap slot, if present.
-    fn cursor_bitmap(&self) -> Option<&peerparty_protocol::input_shm::CursorBitmapSlot>;
-}
-
 /// Fills `buf` from the OS's secure random source.
 pub fn random(buf: &mut [u8]) {
     #[expect(clippy::expect_used, reason = "OS CSPRNG failure is unrecoverable")]

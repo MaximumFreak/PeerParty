@@ -17,12 +17,7 @@ mod pad_common;
 pub use pad::types as pad_types;
 pub mod stage;
 pub mod steamdeck_hid;
-#[cfg(windows)]
-pub mod wake;
 pub mod wgi_pads;
-
-#[cfg(windows)]
-pub use wake::WakeHandle;
 
 /// Input event captured while the overlay or shell UI is active.
 #[derive(Clone, Copy, Debug, PartialEq)]
