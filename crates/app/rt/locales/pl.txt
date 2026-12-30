@@ -1235,3 +1235,9 @@ unit.sec_short = {n} s
 unit.min_short = {n} min
 unit.hour_short = {n} godz.
 unit.day_short = {n} d
+
+game.adv_companion_server = Towarzyszący serwer dedykowany
+game.adv_companion_server_none = Brak
+game.adv_companion_server_browse = Przeglądaj…
+game.adv_companion_server_clear = Wyczyść
+game.adv_companion_server_sub = Uruchamia ten serwer dedykowany razem z grą w tym samym pokoju, aby znajomi mogli się połączyć bez przekierowywania portów.

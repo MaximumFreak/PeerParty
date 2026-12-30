@@ -1212,3 +1212,9 @@ unit.sec_short = {n} s
 unit.min_short = {n} min
 unit.hour_short = {n} Std.
 unit.day_short = {n} T.
+
+game.adv_companion_server = Begleitender dedizierter Server
+game.adv_companion_server_none = Keiner
+game.adv_companion_server_browse = Durchsuchen…
+game.adv_companion_server_clear = Entfernen
+game.adv_companion_server_sub = Startet diesen dedizierten Server zusammen mit dem Spiel im selben Raum, damit Freunde ohne Portweiterleitung beitreten können.

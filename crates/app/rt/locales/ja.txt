@@ -1194,3 +1194,9 @@ unit.sec_short = {n}秒
 unit.min_short = {n}分
 unit.hour_short = {n}時間
 unit.day_short = {n}日
+
+game.adv_companion_server = コンパニオン専用サーバー
+game.adv_companion_server_none = なし
+game.adv_companion_server_browse = 参照…
+game.adv_companion_server_clear = クリア
+game.adv_companion_server_sub = ポート開放なしで友達が接続できるよう、ゲームと同じルームでこの専用サーバーを同時に起動します。

@@ -864,3 +864,57 @@ fn solo_compositor_copy_keeps_its_player_and_name() {
         assert_eq!(spec.input_assignment, split.input(0).assignment(0));
     }
 }
+
+#[test]
+fn companion_server_env_sets_dedicated_and_shares_game_and_room() {
+    let mut parent = ChildEnv::default();
+    parent.set(penv::ROOM, "PP1-ABCD-EFGH");
+    parent.set(penv::INTERNET, "1");
+    parent.set(penv::INET_RELAY, "relay.example:3479");
+    parent.set(penv::LOG_DIR, "/tmp/logs");
+    parent.set(penv::PIPE, r"\\.\pipe\pp");
+    parent.set(penv::IPC, "127.0.0.1:9999");
+    parent.set(penv::MULTI_INSTANCE, "1");
+    parent.set(penv::PLAYER_SLOT, "1");
+    parent.set(penv::VOICE, "1");
+    parent.set(penv::SAVE_WATCH, "1");
+
+    let game_exe = Path::new("/games/alpha/MyClient.exe");
+    let game = store::GameOptions {
+        companion_server: Some("/games/alpha/DedicatedHost.exe".into()),
+        ..store::GameOptions::default()
+    };
+
+    let comp = companion_server_env(game_exe, &game, &parent, false).expect("companion env");
+    let os = std::ffi::OsStr::new;
+    assert_eq!(comp.get(penv::DEDICATED).as_deref(), Some(os("1")));
+    assert_eq!(comp.get(penv::GAME).as_deref(), Some(os("myclient")));
+    assert_eq!(comp.get(penv::ROOM).as_deref(), Some(os("PP1-ABCD-EFGH")));
+    assert_eq!(comp.get(penv::INTERNET).as_deref(), Some(os("1")));
+    assert_eq!(
+        comp.get(penv::INET_RELAY).as_deref(),
+        Some(os("relay.example:3479"))
+    );
+    assert_eq!(comp.get(penv::LOG_DIR).as_deref(), Some(os("/tmp/logs")));
+    assert_eq!(comp.get(penv::VOICE).as_deref(), Some(os("0")));
+    assert_eq!(comp.get(penv::PIPE), None);
+    assert_eq!(comp.get(penv::IPC), None);
+    assert_eq!(comp.get(penv::MULTI_INSTANCE), None);
+    assert_eq!(comp.get(penv::PLAYER_SLOT), None);
+    assert_eq!(comp.get(penv::SAVE_WATCH), None);
+
+    // Explicit PEERPARTY_GAME on parent wins over game exe stem.
+    let mut with_key = parent.clone();
+    with_key.set(penv::GAME, "CustomKey.exe");
+    let comp_key = companion_server_env(game_exe, &game, &with_key, false).expect("companion env");
+    assert_eq!(comp_key.get(penv::GAME).as_deref(), Some(os("customkey")));
+
+    // Skipped for hosted inner launches, official servers, or already-dedicated runs.
+    assert!(companion_server_env(game_exe, &game, &parent, true).is_none());
+    let mut official = game.clone();
+    official.official_servers = true;
+    assert!(companion_server_env(game_exe, &official, &parent, false).is_none());
+    let mut already_ded = parent.clone();
+    already_ded.set(penv::DEDICATED, "1");
+    assert!(companion_server_env(game_exe, &game, &already_ded, false).is_none());
+}

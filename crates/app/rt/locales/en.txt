@@ -1212,3 +1212,9 @@ unit.sec_short = {n} s
 unit.min_short = {n} min
 unit.hour_short = {n} h
 unit.day_short = {n} d
+
+game.adv_companion_server = Companion dedicated server
+game.adv_companion_server_none = None
+game.adv_companion_server_browse = Browse…
+game.adv_companion_server_clear = Clear
+game.adv_companion_server_sub = Starts this dedicated server alongside the game in the same room so friends can connect without port forwarding.
