@@ -124,6 +124,10 @@ pub(super) fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, releas
         // SAFETY: Caller passes an array of `n` readable `*mut Message` pointers.
         let m = unsafe { *msgs.add(i) };
         if m.is_null() {
+            if !out.is_null() {
+                // SAFETY: When non-null, `out` points to a writable array of `n` `i64` results.
+                unsafe { *out.add(i) = -(INVALID_PARAM as i64) };
+            }
             continue;
         }
         // SAFETY: `m` is non-null and points to a valid `Message` owned by the caller for this call.
@@ -136,6 +140,13 @@ pub(super) fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, releas
             Some(body) => send(conn, body, flags, lane),
             None => (INVALID_PARAM, 0),
         };
+        if r == INVALID_PARAM {
+            crate::log_throttled!(5, |_| {
+                log!(
+                    "steam-lan gns SendMessages invalid param: conn={conn:#x} size={size} lane={lane} flags={flags:#x}"
+                );
+            });
+        }
         if !out.is_null() {
             // SAFETY: When non-null, `out` points to a writable array of `n` `i64` results.
             unsafe { *out.add(i) = if r == OK { number } else { -(r as i64) } };

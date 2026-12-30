@@ -43,6 +43,9 @@ pub(super) fn pending_relay_bits(server: bool, server_used: bool) -> u8 {
 
 vtable_group! {
     pub fn utils() {
+        "AllocateMessage" fn allocate_message_vmethod(_this: usize, cb: i32) -> *mut Message {
+            allocate_message(cb)
+        }
         "GetRelayNetworkStatus" pub(super) fn relay_status(this: usize, out: *mut u8) -> i32 {
             if !out.is_null() {
                 let b = relay_array();
