@@ -5,7 +5,7 @@ use peerparty_core::sync::traced::Mutex;
 
 use super::{method_of, real};
 use crate::log;
-use crate::steam::obj::{call_real, unwrap};
+use crate::steam::abi::{call_real, unwrap};
 use crate::sys::vtable::vmethod;
 
 /// Steam Input's XInput slot for controller `input` (`GetGamepadIndexForController`,
@@ -13,7 +13,7 @@ use crate::sys::vtable::vmethod;
 /// else steam_api's flat function, found beside the hooked read `sibling`.
 pub(super) fn gamepad_index(this: usize, sibling: &str, input: u64) -> Option<i32> {
     // SAFETY: `real_method` checks whether `this` is a wrapped stand-in with a real vtable entry.
-    if unsafe { crate::steam::obj::real_method(this, "GetGamepadIndexForController") }.is_some() {
+    if unsafe { crate::steam::abi::real_method(this, "GetGamepadIndexForController") }.is_some() {
         return Some(call_real!(
             this,
             "GetGamepadIndexForController",
@@ -71,7 +71,7 @@ pub(super) fn flat_beside(sibling: &str, want: &str) -> Option<usize> {
 pub(super) fn connected_handles(this: usize, sibling: &str) -> Vec<u64> {
     let mut handles = [0u64; 16];
     // SAFETY: `real_method` checks whether `this` is a wrapped stand-in with a real vtable entry.
-    let n = if unsafe { crate::steam::obj::real_method(this, "GetConnectedControllers") }.is_some()
+    let n = if unsafe { crate::steam::abi::real_method(this, "GetConnectedControllers") }.is_some()
     {
         call_real!(
             this,

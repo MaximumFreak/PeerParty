@@ -17,7 +17,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::log;
-use crate::steam::obj::call_real;
+use crate::steam::abi::call_real;
 use crate::sys::vtable::vmethod;
 
 /// Steam's cap on one file (`k_unMaxCloudFileChunkSize`).

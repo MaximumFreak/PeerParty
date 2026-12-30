@@ -636,6 +636,6 @@ vtable_group! {
                 None => false,
             }
         }
-        "RunCallbacks" fn run_callbacks(_this: usize) { let _ = std::panic::catch_unwind(crate::steam::lan::pump); }
+        "RunCallbacks" fn run_callbacks(_this: usize) { let _ = std::panic::catch_unwind(crate::steam::abi::pump); }
     }
 }

@@ -9,6 +9,7 @@
 //! lobby's `CreateLobby`) complete the same two ways: a `SteamAPICallCompleted_t` and
 //! `GetAPICallResult`, or the `CCallResult` registered for the call.
 
+pub(crate) mod abi;
 pub(crate) mod active;
 mod dispatch;
 pub(crate) mod gns;
@@ -19,6 +20,7 @@ pub(crate) mod mm;
 pub(crate) mod obj;
 pub(crate) mod own;
 pub(crate) mod p2p;
+pub(crate) mod pump;
 pub(crate) mod remote;
 mod state;
 #[cfg(test)]

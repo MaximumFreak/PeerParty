@@ -37,7 +37,8 @@ use peerparty_core::{Attr, Lan, Lobby, PeerId, Permission, Value};
 
 use crate::log;
 use crate::net;
-use crate::steam::lan::{bytes, publish_presence};
+use crate::steam::abi::bytes;
+use crate::steam::lan::publish_presence;
 
 /// Lobby namespace used for Steam matchmaking lobbies.
 pub const NS: &str = "steam.lobby";

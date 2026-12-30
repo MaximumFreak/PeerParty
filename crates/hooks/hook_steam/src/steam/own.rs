@@ -100,7 +100,7 @@ pub fn set(own: u64, steam: u64) {
 fn pair() -> Option<(u64, u64)> {
     let mut own = STATE.own.load(Ordering::Acquire);
     if own == 0 {
-        crate::steam::lan::sync_own_id();
+        crate::steam::abi::sync_own_id();
         own = STATE.own.load(Ordering::Acquire);
     }
     (own != 0).then(|| (own, STATE.steam.load(Ordering::Acquire)))
@@ -186,7 +186,7 @@ const MAX_SLOTS: usize = 256;
 fn wrap_wanted() -> bool {
     crate::net::enabled()
         && !crate::net::skip("steamown")
-        && (crate::steam::lan::own_id_on()
+        && (crate::steam::abi::own_id_on()
             || crate::window::session_slot().is_some_and(|s| s != 0)
             || crate::net::lan().is_some_and(|l| l.slot() != 0 && !l.server())
             || std::env::var_os(peerparty_protocol::env::MULTI_INSTANCE).is_some())
@@ -300,7 +300,7 @@ pub unsafe fn original_vtable(obj: usize) -> usize {
 unsafe fn param_size(this: usize, vtable: usize) -> usize {
     // SAFETY: `vtable` is a valid `CCallbackBase` vtable with slot 2 readable.
     let f = unsafe { *((vtable + 2 * W) as *const usize) };
-    crate::steam::obj::call_vmethod!(f, this, fn() -> i32).max(0) as usize
+    crate::steam::abi::call_vmethod!(f, this, fn() -> i32).max(0) as usize
 }
 
 vmethod! {
@@ -314,7 +314,7 @@ vmethod! {
         }
         // SAFETY: `vtable` is the original `CCallbackBase` vtable with slot 1 readable.
         let f = unsafe { *((vtable + W) as *const usize) };
-        crate::steam::obj::call_vmethod!(f, this, fn(*mut u8), param);
+        crate::steam::abi::call_vmethod!(f, this, fn(*mut u8), param);
     }
 }
 
@@ -329,7 +329,7 @@ vmethod! {
         }
         // SAFETY: `vtable` is the original `CCallbackBase` vtable with slot 0 readable.
         let f = unsafe { *(vtable as *const usize) };
-        crate::steam::obj::call_vmethod!(f, this, fn(*mut u8, bool, u64), param, failed, call);
+        crate::steam::abi::call_vmethod!(f, this, fn(*mut u8, bool, u64), param, failed, call);
     }
 }
 

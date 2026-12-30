@@ -30,8 +30,8 @@ pub(super) use std::sync::atomic::Ordering;
 
 pub(super) use crate::log;
 pub(super) use crate::net;
-pub(super) use crate::steam::lan::{bytes, my_steam_id, steam_id};
-pub(super) use crate::steam::obj::{call_real, vtable_group};
+pub(super) use crate::steam::abi::{bytes, call_real, vtable_group};
+pub(super) use crate::steam::lan::{my_steam_id, steam_id};
 
 mod connect;
 mod messages;

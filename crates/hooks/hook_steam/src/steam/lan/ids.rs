@@ -36,7 +36,7 @@ impl IdsState {
 static IDS: IdsState = IdsState::new();
 use crate::log;
 use crate::net;
-use crate::steam::obj::{call_flat_id, call_real};
+use crate::steam::abi::{call_flat_id, call_real};
 
 // ---- ids ----
 
@@ -334,7 +334,7 @@ pub(crate) fn sync_own_id() {
         return;
     }
     let known = LAN.me.load(Ordering::Relaxed);
-    if known == 0 || crate::steam::obj::seen("SteamUser").is_none() {
+    if known == 0 || crate::steam::abi::seen("SteamUser").is_none() {
         return;
     }
     if let Some(game) = real_steam_id() {
@@ -383,7 +383,7 @@ pub fn my_steam_id() -> u64 {
     // plausible SteamID when we're assigning this PC's own ID, so presence still publishes.
     let no_real_needed = first
         && own_id_on()
-        && crate::steam::obj::seen("SteamUser").is_some()
+        && crate::steam::abi::seen("SteamUser").is_some()
         && crate::steam::client_started();
     if real.is_some() || !first || no_real_needed {
         LAN.me.store(id, Ordering::Release);
@@ -496,13 +496,13 @@ pub(crate) fn steam_client_in_game() -> bool {
 }
 
 pub(super) fn real_steam_id() -> Option<u64> {
-    let user = crate::steam::obj::seen("SteamUser")?;
+    let user = crate::steam::abi::seen("SteamUser")?;
     // The flat function where there is one: it returns the SteamID as a plain number,
     // while the C++ method returns a class, whose hidden return pointer not every
     // steam_api build expects in the same place. Some flat APIs without versioned
     // accessors return the class too, through a hidden pointer before `self`.
     if let Some(f) = real("SteamAPI_ISteamUser_GetSteamID") {
-        let out = call_flat_id!(f, crate::steam::obj::unwrap(user));
+        let out = call_flat_id!(f, crate::steam::abi::unwrap(user));
         if plausible_steam_id(out) {
             return Some(out);
         }

@@ -29,20 +29,15 @@ use std::ffi::c_char;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use peerparty_core::PeerId;
 use peerparty_core::sync::RwLock;
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Event, PeerId};
 
 use crate::log;
-use crate::net::{self, Front};
 use crate::sys::pe::Export;
 
 const GAME_RICH_PRESENCE_JOIN_REQUESTED: i32 = 337;
-const GAME_LOBBY_JOIN_REQUESTED: i32 = 333;
 const GAME_OVERLAY_ACTIVATED: i32 = 331;
-const LOBBY_INVITE: i32 = 503;
-const FRIEND_RICH_PRESENCE_UPDATE: i32 = 336;
-const PERSONA_STATE_CHANGE: i32 = 304;
 const GET_AUTH_SESSION_TICKET_RESPONSE: i32 = 163;
 const GET_TICKET_FOR_WEB_API_RESPONSE: i32 = 168;
 const RESULT_OK: u32 = 1;
@@ -50,13 +45,6 @@ const RESULT_OK: u32 = 1;
 const FRIEND_FLAG_IMMEDIATE: i32 = 0x04;
 const PERSONA_ONLINE: i32 = 1;
 const RELATIONSHIP_FRIEND: i32 = 3;
-// EPersonaChange
-const CHANGE_NAME: i32 = 0x01;
-const CHANGE_STATUS: i32 = 0x02;
-const CHANGE_COME_ONLINE: i32 = 0x04;
-const CHANGE_GONE_OFFLINE: i32 = 0x08;
-const CHANGE_GAME_PLAYED: i32 = 0x10;
-const CHANGE_RICH_PRESENCE: i32 = 0x1000;
 
 /// Written when steam_api loads, read on every swapped call: a read lock, so calls from
 /// several game threads never wait on each other. Kept as a top-level `pub static`
@@ -139,26 +127,23 @@ struct JoinRequested {
 
 /// Steam's `FriendRichPresenceUpdate_t`: `CSteamID` is byte-packed (align 1), so
 /// `AppId_t` (`u32`) sets alignment to 4 and total size is 12 bytes (not 16).
+#[cfg(test)]
 #[repr(C, packed(4))]
 struct RichPresenceUpdate {
     friend: u64,
     app_id: u32,
 }
 
+#[cfg(test)]
 const _: () = assert!(
     std::mem::offset_of!(RichPresenceUpdate, app_id) == 8 && size_of::<RichPresenceUpdate>() == 12
 );
 
+#[cfg(test)]
 #[repr(C)]
 struct PersonaStateChange {
     steam_id: u64,
     change_flags: i32,
-}
-
-#[repr(C)]
-struct LobbyJoinRequested {
-    lobby: u64,
-    friend: u64,
 }
 
 #[repr(C)]
@@ -175,38 +160,34 @@ struct WebTicketResponse {
     data: [u8; 2560],
 }
 
-#[repr(C)]
-struct LobbyInvite {
-    user: u64,
-    lobby: u64,
-    game: u64,
-}
-
-/// Attaches Steam LAN shim handlers to exported functions in `module_name`.
-pub fn attach(base: usize, module_name: &str, exports: &[Export]) {
-    {
-        let mut real = REAL.write();
-        for e in exports {
-            if e.name.starts_with("SteamAPI_ISteamFriends_")
-                || STEAM_INPUT_READS.contains(&e.name.as_str())
-                || e.name == "SteamAPI_ISteamUser_GetAuthSessionTicket"
-                || e.name == "SteamAPI_ISteamUser_GetAuthTicketForWebApi"
-                || e.name == "SteamAPI_ISteamUser_CancelAuthTicket"
-                || e.name == "SteamAPI_ISteamUser_GetSteamID"
-                || e.name == "SteamAPI_ISteamUser_RequestEncryptedAppTicket"
-                || e.name == "SteamAPI_ISteamUser_GetEncryptedAppTicket"
-            {
-                real.insert(e.name.clone(), e.addr as usize);
-            }
+/// Records `steam_api` exports that `steam::lan` stands in front of.
+pub(super) fn register_exports(exports: &[Export]) {
+    crate::steam::abi::set_own_hooks(sync_own_id, own_id_on);
+    let mut real = REAL.write();
+    for e in exports {
+        if e.name.starts_with("SteamAPI_ISteamFriends_")
+            || STEAM_INPUT_READS.contains(&e.name.as_str())
+            || e.name == "SteamAPI_ISteamUser_GetAuthSessionTicket"
+            || e.name == "SteamAPI_ISteamUser_GetAuthTicketForWebApi"
+            || e.name == "SteamAPI_ISteamUser_CancelAuthTicket"
+            || e.name == "SteamAPI_ISteamUser_GetSteamID"
+            || e.name == "SteamAPI_ISteamUser_RequestEncryptedAppTicket"
+            || e.name == "SteamAPI_ISteamUser_GetEncryptedAppTicket"
+        {
+            real.insert(e.name.clone(), e.addr as usize);
         }
     }
-    crate::steam::obj::note_flat(exports);
-    crate::steam::own::note(exports);
-    crate::steam::note_dispatch(exports);
-    peerparty_hook_rt::host::swap::register(base, module_name, resolve);
-    net::subscribe(Front::Steam);
+}
+
+/// Marks the Steam LAN stand-in layer as active.
+pub(super) fn mark_on() {
+    crate::steam::abi::set_own_hooks(sync_own_id, own_id_on);
     STATE.on.store(true, Ordering::Relaxed);
-    log!("steam-lan on for {module_name}: LAN peers are friends, invites go over the LAN");
+}
+
+/// Takes and clears the deferred presence republish flag.
+pub(super) fn take_needs_publish() -> bool {
+    STATE.needs_publish.swap(false, Ordering::AcqRel)
 }
 
 /// Whether PeerParty's Steam is on in this game (steam_api loaded, the layer on).
@@ -258,7 +239,26 @@ const STEAM_INPUT_READS: [&str; 6] = [
     "SteamAPI_ISteamController_GetConnectedControllers",
 ];
 
-fn resolve(name: &str) -> Option<usize> {
+pub(super) fn resolve_friend_by_index(returns_class: bool) -> Option<usize> {
+    let f = if returns_class {
+        get_friend_by_index_old as *const () as usize
+    } else {
+        get_friend_by_index as *const () as usize
+    };
+    log::throttled_key(
+        (
+            "steam-lan resolve",
+            &"SteamAPI_ISteamFriends_GetFriendByIndex",
+        ),
+        1,
+        |_| {
+            log!("steam-lan SteamAPI_ISteamFriends_GetFriendByIndex: lan");
+        },
+    );
+    Some(f)
+}
+
+pub(super) fn resolve_lan(name: &str) -> Option<usize> {
     let f: usize = match name {
         "SteamAPI_ISteamInput_GetDigitalActionData" => input_digital as *const () as usize,
         "SteamAPI_ISteamInput_GetAnalogActionData" => input_analog as *const () as usize,
@@ -271,13 +271,6 @@ fn resolve(name: &str) -> Option<usize> {
             controller_connected as *const () as usize
         }
         "SteamAPI_ISteamFriends_GetFriendCount" => get_friend_count as *const () as usize,
-        "SteamAPI_ISteamFriends_GetFriendByIndex" => {
-            if crate::steam::obj::flat_returns_class() {
-                get_friend_by_index_old as *const () as usize
-            } else {
-                get_friend_by_index as *const () as usize
-            }
-        }
         "SteamAPI_ISteamFriends_GetFriendPersonaName" => {
             get_friend_persona_name as *const () as usize
         }
@@ -337,11 +330,7 @@ fn resolve(name: &str) -> Option<usize> {
         "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog" => {
             invite_dialog_lobby as *const () as usize
         }
-        _ => {
-            return crate::steam::dispatch_swap(name)
-                .or_else(|| crate::steam::own::resolve(name))
-                .or_else(|| crate::steam::obj::flat_swap(name));
-        }
+        _ => return None,
     };
     log::throttled_key(("steam-lan resolve", &name), 1, |_| {
         log!("steam-lan {name}: lan");
@@ -402,7 +391,7 @@ fn real(name: &str) -> Option<usize> {
 macro_rules! real_call {
     ($name:literal, fn(usize $(, $t:ty)*) -> $r:ty, $default:expr, $this:expr $(, $arg:expr)*) => {
         // SAFETY: `real_method` checks whether `$this` is a wrapped stand-in with a real vtable entry.
-        if unsafe { crate::steam::obj::real_method($this, method_of($name)) }.is_some() {
+        if unsafe { crate::steam::abi::real_method($this, method_of($name)) }.is_some() {
             call_real!($this, method_of($name), fn($($t),*) -> $r, $default $(, $arg)*)
         } else {
             match real($name) {
@@ -451,141 +440,4 @@ pub use user::{
     ensure_ticket_bytes, is_synthetic_auth_ticket, web_ticket_issued,
 };
 
-// ---- events -> Steam callbacks ----
-
-pub fn bytes<T>(v: &T) -> Vec<u8> {
-    // SAFETY: Caller passes a plain `#[repr(C)]` callback payload struct with no padding invariants violated by reading bytes.
-    unsafe { std::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }.to_vec()
-}
-
-/// Runs from the game's Steam dispatch (RunFrame / RunCallbacks).
-pub fn pump() {
-    if !STATE.on.load(Ordering::Relaxed) {
-        return;
-    }
-    let _ = my_steam_id();
-    if STATE.needs_publish.swap(false, Ordering::AcqRel) {
-        publish_presence();
-    }
-    crate::steam::mm::tick();
-    crate::steam::gns::tick();
-    crate::steam::gs::tick();
-    crate::steam::gs::finish_empty();
-    for ev in net::take(Front::Steam) {
-        if matches!(
-            ev,
-            Event::PeerJoined(_) | Event::PeerLeft(_) | Event::PresenceChanged(_)
-        ) {
-            ids_changed();
-        }
-        crate::steam::mm::on_event(&ev);
-        crate::steam::gs::on_event(&ev);
-        crate::steam::p2p::on_event(&ev);
-        crate::steam::gns::on_event(&ev);
-        match ev {
-            Event::PeerJoined(p) => crate::steam::inject(
-                PERSONA_STATE_CHANGE,
-                bytes(&PersonaStateChange {
-                    steam_id: steam_id(p),
-                    change_flags: CHANGE_COME_ONLINE
-                        | CHANGE_NAME
-                        | CHANGE_STATUS
-                        | CHANGE_GAME_PLAYED,
-                }),
-            ),
-            Event::PeerLeft(p) => crate::steam::inject(
-                PERSONA_STATE_CHANGE,
-                bytes(&PersonaStateChange {
-                    steam_id: steam_id(p),
-                    change_flags: CHANGE_GONE_OFFLINE,
-                }),
-            ),
-            Event::PresenceChanged(p) => {
-                let id = steam_id(p);
-                crate::steam::inject(
-                    FRIEND_RICH_PRESENCE_UPDATE,
-                    bytes(&RichPresenceUpdate {
-                        friend: id,
-                        app_id: app_id(),
-                    }),
-                );
-                crate::steam::inject(
-                    PERSONA_STATE_CHANGE,
-                    bytes(&PersonaStateChange {
-                        steam_id: id,
-                        change_flags: CHANGE_RICH_PRESENCE,
-                    }),
-                );
-            }
-            Event::Invite {
-                from,
-                lobby: Some(lobby),
-                connect,
-            } if lobby.namespace == crate::steam::mm::NS
-                && (connect.is_empty() || crate::steam::delivers(GAME_LOBBY_JOIN_REQUESTED)) =>
-            {
-                let lobby_id = crate::steam::mm::remember(&lobby);
-                let friend = steam_id(from);
-                let decision = crate::invite::decision(from, &connect, Some(&lobby));
-                log!(
-                    "steam-lan invite from {from} to lobby {lobby_id} {}",
-                    if decision.accept() {
-                        "accepted"
-                    } else {
-                        "passed to the game; waiting for the player"
-                    }
-                );
-                if decision == crate::invite::Decision::Forced {
-                    // The game heard of it already (LobbyInvite_t); now it's accepted.
-                } else {
-                    crate::steam::inject(
-                        LOBBY_INVITE,
-                        bytes(&LobbyInvite {
-                            user: friend,
-                            lobby: lobby_id,
-                            game: app_id() as u64,
-                        }),
-                    );
-                }
-                if decision.accept() {
-                    crate::steam::inject(
-                        GAME_LOBBY_JOIN_REQUESTED,
-                        bytes(&LobbyJoinRequested {
-                            lobby: lobby_id,
-                            friend,
-                        }),
-                    );
-                }
-            }
-            Event::Invite {
-                from,
-                connect,
-                lobby,
-            } if !connect.is_empty() => {
-                // Steam has no "invite received" for a rich presence join: it waits for
-                // the player in the overlay.
-                if !crate::invite::decision(from, &connect, lobby.as_ref()).accept() {
-                    log!("steam-lan invite from {from} waits for the player: connect={connect}");
-                    continue;
-                }
-                if crate::steam::gs::is_server_invite(&connect) {
-                    // Not a string for the game: the sender's game server, joined as
-                    // the overlay's Join would.
-                    if lobby.is_some() {
-                        continue;
-                    }
-                    log!("steam-lan invite from {from} to their game server accepted");
-                    if !crate::steam::gs::join_server(from) {
-                        log!(
-                            "steam-lan invite from {from}: they host no game server we can join now"
-                        );
-                    }
-                    continue;
-                }
-                log!("steam-lan invite from {from} accepted: connect={connect}");
-                rich_presence_join(from, &connect);
-            }
-            _ => {}
-        }
-    }
-}
+pub use crate::steam::abi::bytes;
