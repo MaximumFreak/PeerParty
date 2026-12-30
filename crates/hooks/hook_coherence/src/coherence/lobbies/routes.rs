@@ -166,8 +166,10 @@ fn handle_remove_player(id: &str, target_pid: &str) -> (u16, String) {
     let destroy_lan_id = if lobby.players.is_empty() {
         st.remove_lobby(id).and_then(|l| l.lan_lobby_id)
     } else {
-        if lobby.owner_id == target_pid {
-            lobby.owner_id = lobby.players[0].player_id.clone();
+        if lobby.owner_id == target_pid
+            && let Some(first) = lobby.players.first()
+        {
+            lobby.owner_id = first.player_id.clone();
             owner_push = Some(
                 Json::obj(vec![
                     ("lobby_id", Json::str(&lobby.id)),

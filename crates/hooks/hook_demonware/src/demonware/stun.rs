@@ -55,7 +55,9 @@ pub fn serve(sock: UdpSocket) {
         let Ok((n, from)) = sock.recv_from(&mut buf) else {
             continue;
         };
-        let packet = &buf[..n];
+        let Some(packet) = buf.get(..n) else {
+            continue;
+        };
         let kind = packet.first().copied().unwrap_or(0);
         let Some(server) = server else { continue };
         match answer(packet, from, server) {

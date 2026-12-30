@@ -179,17 +179,20 @@ pub fn pump() {
         let Some(p) = lan.receive_where(None, |s| s == IM) else {
             break;
         };
-        if p.data.len() < 8 {
+        let Some(room_bytes) = p.data.get(..8).and_then(|s| s.try_into().ok()) else {
             continue;
-        }
+        };
         let from = galaxy_id(p.peer);
-        let room = u64::from_le_bytes(std::array::from_fn(|i| p.data[i]));
+        let room = u64::from_le_bytes(room_bytes);
         if room != room_of(my_id(), from) {
             log!("galaxy chat message from {from} for a room that isn't ours; dropped");
             continue;
         }
         crate::log_throttled!(4, |n| log!("galaxy chat message n={n} from {from}"));
-        let raw = &p.data[8..p.data.len().min(8 + MAX_CHAT_BYTES)];
+        let raw = p
+            .data
+            .get(8..p.data.len().min(8 + MAX_CHAT_BYTES))
+            .unwrap_or_default();
         let text = String::from_utf8_lossy(raw).into_owned();
         let m = (
             NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed),

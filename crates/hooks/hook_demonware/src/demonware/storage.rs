@@ -301,11 +301,13 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     let t = text.as_bytes();
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star, mut match_ti) = (None, 0usize);
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+    while let Some(&tb) = t.get(ti) {
+        if let Some(&pb) = p.get(pi)
+            && (pb == b'?' || pb.eq_ignore_ascii_case(&tb))
+        {
             pi += 1;
             ti += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
+        } else if p.get(pi) == Some(&b'*') {
             star = Some(pi);
             pi += 1;
             match_ti = ti;
@@ -317,7 +319,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
             return false;
         }
     }
-    while pi < p.len() && p[pi] == b'*' {
+    while p.get(pi) == Some(&b'*') {
         pi += 1;
     }
     pi == p.len()

@@ -91,12 +91,14 @@ pub fn read_fixed_cstr(buf: &[c_char]) -> String {
     let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     if len <= 256 {
         let mut tmp = [0u8; 256];
-        for (dst, &src) in tmp[..len].iter_mut().zip(&buf[..len]) {
+        let mut written = 0usize;
+        for (dst, &src) in tmp.iter_mut().zip(buf.iter().take(len)) {
             *dst = src as u8;
+            written += 1;
         }
-        String::from_utf8_lossy(&tmp[..len]).into_owned()
+        String::from_utf8_lossy(tmp.get(..written).unwrap_or_default()).into_owned()
     } else {
-        let bytes: Vec<u8> = buf[..len].iter().map(|&b| b as u8).collect();
+        let bytes: Vec<u8> = buf.iter().take(len).map(|&b| b as u8).collect();
         String::from_utf8_lossy(&bytes).into_owned()
     }
 }

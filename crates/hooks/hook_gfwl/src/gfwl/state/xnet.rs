@@ -51,7 +51,9 @@ pub unsafe fn pbuffer_alloc(size: u32, out_ptr: *mut *mut u8) -> u32 {
         return E_INVALIDARG;
     }
     let mut buf = vec![0u8; total];
-    buf[..4].copy_from_slice(&size.to_le_bytes());
+    if let Some(hdr) = buf.get_mut(..4) {
+        hdr.copy_from_slice(&size.to_le_bytes());
+    }
     let ptr = buf.as_mut_ptr();
     let key = ptr as usize;
     store.total_bytes = store.total_bytes.saturating_add(total);
@@ -93,8 +95,11 @@ pub unsafe fn pbuffer_get_bytes(ptr: *mut u8, offset: u32, dst: *mut u8, size: u
     if dst.is_null() {
         return E_INVALIDARG;
     }
+    let Some(slice) = buf.get(range) else {
+        return E_INVALIDARG;
+    };
     // SAFETY: `range` is bounds-checked within `buf`, and caller guarantees `dst` has `size` writable bytes.
-    unsafe { std::ptr::copy_nonoverlapping(buf[range].as_ptr(), dst, size as usize) };
+    unsafe { std::ptr::copy_nonoverlapping(slice.as_ptr(), dst, size as usize) };
     ERROR_SUCCESS
 }
 
@@ -113,8 +118,11 @@ pub unsafe fn pbuffer_set_bytes(ptr: *mut u8, offset: u32, src: *const u8, size:
     if src.is_null() {
         return E_INVALIDARG;
     }
+    let Some(slice) = buf.get_mut(range) else {
+        return E_INVALIDARG;
+    };
     // SAFETY: `range` is bounds-checked within `buf`, and caller guarantees `src` has `size` readable bytes.
-    unsafe { std::ptr::copy_nonoverlapping(src, buf[range].as_mut_ptr(), size as usize) };
+    unsafe { std::ptr::copy_nonoverlapping(src, slice.as_mut_ptr(), size as usize) };
     ERROR_SUCCESS
 }
 
@@ -210,17 +218,37 @@ pub unsafe fn qos_lookup(count: u32, event: HANDLE, out_qos: *mut *mut c_void) -
     const INFO_SIZE: usize = 24;
     let total = 8 + n.max(1) * INFO_SIZE;
     let mut buf = vec![0u8; total];
-    buf[0..4].copy_from_slice(&(n as u32).to_le_bytes());
-    buf[4..8].copy_from_slice(&0u32.to_le_bytes()); // cxnqosPending = 0
+    if let Some(dst) = buf.get_mut(0..4) {
+        dst.copy_from_slice(&(n as u32).to_le_bytes());
+    }
+    if let Some(dst) = buf.get_mut(4..8) {
+        dst.copy_from_slice(&0u32.to_le_bytes()); // cxnqosPending = 0
+    }
     for i in 0..n {
         let o = 8 + i * INFO_SIZE;
-        buf[o] = 0x01 | 0x02; // XNET_XNQOSINFO_COMPLETE | XNET_XNQOSINFO_TARGET_CONTACTED
-        buf[o + 2..o + 4].copy_from_slice(&4u16.to_le_bytes()); // cProbesXmit
-        buf[o + 4..o + 6].copy_from_slice(&4u16.to_le_bytes()); // cProbesRecv
-        buf[o + 12..o + 14].copy_from_slice(&1u16.to_le_bytes()); // wRttMinInMsecs
-        buf[o + 14..o + 16].copy_from_slice(&1u16.to_le_bytes()); // wRttMedInMsecs
-        buf[o + 16..o + 20].copy_from_slice(&1_000_000u32.to_le_bytes()); // dwUpBitsPerSec
-        buf[o + 20..o + 24].copy_from_slice(&1_000_000u32.to_le_bytes()); // dwDnBitsPerSec
+        if let Some(entry) = buf.get_mut(o..o + INFO_SIZE) {
+            if let Some(flags) = entry.get_mut(0) {
+                *flags = 0x01 | 0x02; // XNET_XNQOSINFO_COMPLETE | XNET_XNQOSINFO_TARGET_CONTACTED
+            }
+            if let Some(dst) = entry.get_mut(2..4) {
+                dst.copy_from_slice(&4u16.to_le_bytes()); // cProbesXmit
+            }
+            if let Some(dst) = entry.get_mut(4..6) {
+                dst.copy_from_slice(&4u16.to_le_bytes()); // cProbesRecv
+            }
+            if let Some(dst) = entry.get_mut(12..14) {
+                dst.copy_from_slice(&1u16.to_le_bytes()); // wRttMinInMsecs
+            }
+            if let Some(dst) = entry.get_mut(14..16) {
+                dst.copy_from_slice(&1u16.to_le_bytes()); // wRttMedInMsecs
+            }
+            if let Some(dst) = entry.get_mut(16..20) {
+                dst.copy_from_slice(&1_000_000u32.to_le_bytes()); // dwUpBitsPerSec
+            }
+            if let Some(dst) = entry.get_mut(20..24) {
+                dst.copy_from_slice(&1_000_000u32.to_le_bytes()); // dwDnBitsPerSec
+            }
+        }
     }
     let ptr = buf.as_mut_ptr().cast::<c_void>();
     {

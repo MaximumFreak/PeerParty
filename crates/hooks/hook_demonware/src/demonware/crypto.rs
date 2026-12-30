@@ -10,8 +10,8 @@ pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     let mut k = [0u8; 64];
     if key.len() > 64 {
         k[..20].copy_from_slice(&sha1(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
+    } else if let Some(dst) = k.get_mut(..key.len()) {
+        dst.copy_from_slice(key);
     }
     let mut inner = Vec::with_capacity(64 + data.len());
     inner.extend(k.iter().map(|b| b ^ 0x36));
@@ -67,10 +67,18 @@ pub fn derive(session_key: &[u8], transcript: &[u8]) -> Keys {
         client_to_server: [0; 16],
         server_to_client: [0; 16],
     };
-    k.response.copy_from_slice(&chal[8..16]);
-    k.hmac.copy_from_slice(&data[20..40]);
-    k.client_to_server.copy_from_slice(&data[40..56]);
-    k.server_to_client.copy_from_slice(&data[56..72]);
+    if let Some(s) = chal.get(8..16) {
+        k.response.copy_from_slice(s);
+    }
+    if let Some(s) = data.get(20..40) {
+        k.hmac.copy_from_slice(s);
+    }
+    if let Some(s) = data.get(40..56) {
+        k.client_to_server.copy_from_slice(s);
+    }
+    if let Some(s) = data.get(56..72) {
+        k.server_to_client.copy_from_slice(s);
+    }
     k
 }
 
@@ -81,7 +89,9 @@ pub fn cbc_encrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     for chunk in data.chunks(16) {
         let mut b = [0u8; 16];
-        b[..chunk.len()].copy_from_slice(chunk);
+        if let Some(dst) = b.get_mut(..chunk.len()) {
+            dst.copy_from_slice(chunk);
+        }
         for (x, p) in b.iter_mut().zip(prev) {
             *x ^= p;
         }

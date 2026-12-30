@@ -90,10 +90,10 @@ pub struct Player {
 /// the publisher can decrypt) gives what's known of this player instead.
 pub fn read_app_ticket(ticket: &[u8]) -> Player {
     if let Some(steam_bytes) = ticket.get(4..12).and_then(|b| b.try_into().ok())
-        && &ticket[..4] == APP_TICKET_MAGIC
+        && ticket.starts_with(APP_TICKET_MAGIC)
     {
         let steam_id = u64::from_le_bytes(steam_bytes);
-        let included = &ticket[12..];
+        let included = ticket.get(12..).unwrap_or_default();
         let key = included.get(..24).unwrap_or_default().to_vec();
         let name_bytes = included.get(24..).unwrap_or_default();
         let end = name_bytes
@@ -101,7 +101,8 @@ pub fn read_app_ticket(ticket: &[u8]) -> Player {
             .position(|b| *b == 0)
             .unwrap_or(name_bytes.len())
             .min(64);
-        let mut name = String::from_utf8_lossy(&name_bytes[..end]).into_owned();
+        let mut name =
+            String::from_utf8_lossy(name_bytes.get(..end).unwrap_or_default()).into_owned();
         // A game that sends no data of its own with the ticket has no name in it.
         if name.is_empty() {
             name = lan_name();
@@ -160,7 +161,9 @@ pub fn client_ticket(
     t[25..33].copy_from_slice(&player.steam_id.to_le_bytes());
     let name = player.name.as_bytes();
     let n = name.len().min(63);
-    t[33..33 + n].copy_from_slice(&name[..n]);
+    if let (Some(dst), Some(src)) = (t.get_mut(33..33 + n), name.get(..n)) {
+        dst.copy_from_slice(src);
+    }
     t[97..121].copy_from_slice(session_key);
     t
 }
@@ -174,7 +177,9 @@ pub fn server_ticket(player: &Player, session_key: &[u8; 24]) -> [u8; 128] {
     t[28..36].copy_from_slice(&player.steam_id.to_le_bytes());
     let name = player.name.as_bytes();
     let n = name.len().min(63);
-    t[36..36 + n].copy_from_slice(&name[..n]);
+    if let (Some(dst), Some(src)) = (t.get_mut(36..36 + n), name.get(..n)) {
+        dst.copy_from_slice(src);
+    }
     t
 }
 
@@ -369,7 +374,9 @@ pub fn handle(req: &Request) -> (u16, String) {
     let mut session_key = [0u8; 24];
     let rand = crate::util::crypto::random_bytes(24);
     let n = rand.len().min(session_key.len());
-    session_key[..n].copy_from_slice(&rand[..n]);
+    if let (Some(dst), Some(src)) = (session_key.get_mut(..n), rand.get(..n)) {
+        dst.copy_from_slice(src);
+    }
     let client = client_ticket(title_id, &player, &session_key, now);
     let server = server_ticket(&player, &session_key);
     super::lobby::remember_session_key(session_key);

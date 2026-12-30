@@ -2,11 +2,8 @@
 //! interception, lobbies, rich presence, invites, messaging, P2P networking, and local storage
 //! layer for PeerParty.
 
-#![deny(
-    missing_docs,
-    clippy::undocumented_unsafe_blocks,
-    clippy::missing_safety_doc
-)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 pub(crate) use peerparty_hook_rt::{log, sys, util};
 

@@ -9,7 +9,12 @@ use crate::log;
 use crate::net;
 
 pub(super) fn lan_id(peer: PeerId) -> u64 {
-    let v = u64::from_le_bytes(std::array::from_fn(|i| peer.0[i])) & 0x007F_FFFF_FFFF_FFFF;
+    let bytes: [u8; 8] = peer
+        .0
+        .get(..8)
+        .and_then(|s| s.try_into().ok())
+        .unwrap_or([0; 8]);
+    let v = u64::from_le_bytes(bytes) & 0x007F_FFFF_FFFF_FFFF;
     (2u64 << 56) | (1u64 << 55) | v
 }
 

@@ -239,9 +239,13 @@ pub(crate) unsafe fn copy_cstr_sized(
 fn peer_hex_cstr(peer: PeerId) -> [u8; 33] {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = [0u8; 33];
-    for (i, &b) in peer.0.iter().enumerate() {
-        out[i * 2] = HEX[(b >> 4) as usize];
-        out[i * 2 + 1] = HEX[(b & 0x0f) as usize];
+    for ([dst_hi, dst_lo], &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(peer.0.iter()) {
+        if let (Some(&hi), Some(&lo)) =
+            (HEX.get(usize::from(b >> 4)), HEX.get(usize::from(b & 0x0f)))
+        {
+            *dst_hi = hi;
+            *dst_lo = lo;
+        }
     }
     out
 }

@@ -41,7 +41,7 @@ impl Session {
         let start = r.at;
         r.u32()?;
         r.u32()?;
-        let head = info[start..r.at].to_vec();
+        let head = info.get(start..r.at)?.to_vec();
         Some(Session {
             id,
             addr,
@@ -67,7 +67,7 @@ impl Session {
     pub fn ids(&self) -> Vec<u64> {
         let g = &self.game;
         (0..g.len().saturating_sub(8))
-            .filter(|i| g[*i] == typed::UINT64)
+            .filter(|&i| g.get(i) == Some(&typed::UINT64))
             .filter_map(|i| g.get(i + 1..i + 9)?.try_into().ok().map(u64::from_le_bytes))
             .collect()
     }
@@ -194,7 +194,7 @@ impl MmState {
                 let Some(s) = Session::from_info(id, args) else {
                     log!(
                         "demonware mm: a session this can't read: {}",
-                        hex(&args[..args.len().min(96)])
+                        hex(args.get(..args.len().min(96)).unwrap_or_default())
                     );
                     return Some(Vec::new());
                 };
@@ -311,7 +311,9 @@ fn new_id() -> [u8; 8] {
     let mut id = [0u8; 8];
     let rand = crate::util::crypto::random_bytes(8);
     let n = rand.len().min(id.len());
-    id[..n].copy_from_slice(&rand[..n]);
+    if let (Some(dst), Some(src)) = (id.get_mut(..n), rand.get(..n)) {
+        dst.copy_from_slice(src);
+    }
     id
 }
 

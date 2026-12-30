@@ -83,13 +83,13 @@ impl<'a> Reader<'a> {
     }
 
     fn tag(&mut self, t: u8) -> Option<()> {
-        (self.take(1)?[0] == t).then_some(())
+        (self.take(1)?.first().copied()? == t).then_some(())
     }
 
     /// Reads a typed boolean value.
     pub fn bool(&mut self) -> Option<bool> {
         self.tag(typed::BOOL)?;
-        Some(self.take(1)?[0] != 0)
+        Some(self.take(1)?.first().copied()? != 0)
     }
 
     /// Reads a typed little-endian `u16` value.
@@ -123,7 +123,7 @@ impl<'a> Reader<'a> {
         let rest = self.b.get(self.at..)?;
         let n = rest.iter().position(|c| *c == 0)?;
         self.at += n + 1;
-        Some(&rest[..n])
+        rest.get(..n)
     }
 
     /// Returns the remaining unread bytes.

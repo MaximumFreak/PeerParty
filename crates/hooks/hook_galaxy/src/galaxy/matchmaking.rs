@@ -92,7 +92,11 @@ pub(super) fn lobby_of(core: &str) -> Option<u64> {
 
 pub(super) fn new_lobby_id() -> u64 {
     let raw = PeerId::random().0;
-    let v = u64::from_le_bytes(std::array::from_fn(|i| raw[i])) & 0x007F_FFFF_FFFF_FFFF;
+    let bytes: [u8; 8] = raw
+        .get(..8)
+        .and_then(|s| s.try_into().ok())
+        .unwrap_or([0; 8]);
+    let v = u64::from_le_bytes(bytes) & 0x007F_FFFF_FFFF_FFFF;
     (1u64 << 56) | (1u64 << 55) | v
 }
 
@@ -106,8 +110,9 @@ pub(super) fn view(lobby: u64) -> Option<Lobby> {
 }
 
 pub(super) fn is_hidden(key: &str) -> bool {
-    key.len() >= HIDDEN.len()
-        && key.as_bytes()[..HIDDEN.len()].eq_ignore_ascii_case(HIDDEN.as_bytes())
+    key.as_bytes()
+        .get(..HIDDEN.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(HIDDEN.as_bytes()))
 }
 
 pub(super) fn text(l: &Lobby, key: &str) -> Option<String> {

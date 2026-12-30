@@ -688,7 +688,10 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
                 match_types.push("default".to_string());
             }
             let team = parsed.get_str("team").unwrap_or("team_0").to_string();
-            let match_type = match_types[0].clone();
+            let match_type = match_types
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "default".to_string());
 
             // Immediately create or join a matching LAN lobby so LAN matchmaking completes cleanly.
             let existing_lobby = discover_all_lobbies()
