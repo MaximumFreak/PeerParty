@@ -1,28 +1,21 @@
 //! Leaf hub for brainCloud RTT WebSocket socket registry, search waiters, and broadcasts.
 
-use std::collections::HashMap;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+#[cfg(test)]
+use std::sync::mpsc::SyncSender;
 
 use peerparty_core::Lobby;
-use peerparty_core::sync::traced::Mutex;
 
-use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::json::Json;
+use crate::util::ws::{WsSocketReg, WsSocketRegistry};
 
 pub(crate) const MAX_SOCKETS: usize = 32;
 pub(crate) const MAX_OUTGOING_QUEUE: usize = 64;
 
-#[derive(Default)]
-struct WsState {
-    sockets: HashMap<u64, SyncSender<String>>,
-}
-
-fn state() -> &'static Mutex<WsState> {
-    static STATE: OnceLock<Mutex<WsState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new("braincloud.ws", WsState::default()))
+fn sockets() -> &'static WsSocketRegistry {
+    static REG: OnceLock<WsSocketRegistry> = OnceLock::new();
+    REG.get_or_init(|| WsSocketRegistry::new("braincloud.ws", MAX_SOCKETS, MAX_OUTGOING_QUEUE))
 }
 
 fn searches() -> &'static SearchHub {
@@ -30,30 +23,16 @@ fn searches() -> &'static SearchHub {
     HUB.get_or_init(|| SearchHub::new("braincloud.ws.search"))
 }
 
-fn next_conn_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-pub(crate) type SocketReg = (u64, SyncSender<String>, Receiver<String>);
+pub(crate) type SocketReg = WsSocketReg;
 
 /// Registers a WebSocket connection sender if under `MAX_SOCKETS`.
 pub(crate) fn register_socket() -> Option<SocketReg> {
-    let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::sync_channel::<String>(MAX_OUTGOING_QUEUE);
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
-    if st.sockets.len() >= MAX_SOCKETS {
-        return None;
-    }
-    st.sockets.insert(conn_id, tx.clone());
-    Some((conn_id, tx, rx))
+    sockets().register()
 }
 
 /// Removes a previously registered WebSocket connection sender.
 pub(crate) fn remove_socket(conn_id: u64) {
-    lock_ordered(state(), LockLevel::SdkState, "braincloud.ws")
-        .sockets
-        .remove(&conn_id);
+    sockets().remove(conn_id);
 }
 
 /// Broadcasts a brainCloud RTT event (`{ "service", "operation", "data" }`) to all
@@ -65,28 +44,7 @@ pub fn broadcast_rtt(service: &str, operation: &str, data: Json) {
         ("data", data),
     ])
     .to_string();
-    let txs: Vec<(u64, SyncSender<String>)> = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
-        st.sockets
-            .iter()
-            .map(|(id, tx)| (*id, tx.clone()))
-            .collect()
-    };
-    let mut stalled = Vec::new();
-    for (id, tx) in txs {
-        match tx.try_send(text.clone()) {
-            Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                stalled.push(id);
-            }
-        }
-    }
-    if !stalled.is_empty() {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
-        for id in stalled {
-            st.sockets.remove(&id);
-        }
-    }
+    sockets().broadcast_pruning(&text);
 }
 
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
@@ -106,12 +64,10 @@ pub(crate) fn has_search_waiter(search_id: u64) -> bool {
 
 #[cfg(test)]
 pub(crate) fn insert_test_socket(conn_id: u64, tx: SyncSender<String>) {
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
-    st.sockets.insert(conn_id, tx);
+    sockets().insert_test_socket(conn_id, tx);
 }
 
 #[cfg(test)]
 pub(crate) fn take_test_socket(conn_id: u64) -> Option<SyncSender<String>> {
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
-    st.sockets.remove(&conn_id)
+    sockets().take_test_socket(conn_id)
 }

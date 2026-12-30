@@ -377,10 +377,7 @@ impl DdlWriter {
     /// truncating safely on a UTF-8 char boundary.
     pub fn write_string(&mut self, s: &str) {
         let max_bytes = MAX_DDL_STRING.saturating_sub(1);
-        let mut take = s.len().min(max_bytes);
-        while take > 0 && !s.is_char_boundary(take) {
-            take -= 1;
-        }
+        let take = s.floor_char_boundary(max_bytes);
         let wire_len = (take + 1) as u16;
         self.write_u16(wire_len);
         if let Some(prefix) = s.as_bytes().get(..take) {

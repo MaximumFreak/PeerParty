@@ -106,10 +106,7 @@ fn ticket(session_key: &[u8; 24]) -> Vec<u8> {
     t.extend(super::my_id().to_le_bytes()); // the licence
     t.extend(super::my_id().to_le_bytes());
     let name = super::super::quazal::local_player_name();
-    let mut cut = name.len().min(63);
-    while !name.is_char_boundary(cut) {
-        cut -= 1;
-    }
+    let cut = name.floor_char_boundary(63);
     if let Some(prefix) = name.as_bytes().get(..cut) {
         t.extend(prefix);
     }

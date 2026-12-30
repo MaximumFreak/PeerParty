@@ -159,9 +159,7 @@ impl InstanceDefaults {
 }
 
 /// A host as compared: no port, no trailing dot, lowercase.
-pub fn normalize(host: &str) -> String {
-    peerparty_hook_rt::util::baas::normalize_host(host)
-}
+pub use peerparty_hook_rt::util::baas::normalize_host as normalize;
 
 /// Parses and validates a RallyHere `config.json` document.
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
