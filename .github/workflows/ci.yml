@@ -888,15 +888,39 @@ jobs:
             cargo check --locked -p "$crate" --all-features
           done
 
-  # Note: ci-image.yml signs newly published images with keyless Cosign, but the
-  # currently pinned digest (1.101.0@sha256:fd8f06ad...) predates signing and
-  # returned "Error: no signatures found" (exit 10) in cosign verify (run 52767313897).
-  # Re-enable a blocking cosign verify job once ci-image.yml publishes a signed digest
-  # (note: fork PRs must keep packages: read and rely on public package access or
-  # repository-scoped secrets).
+  verify-ci-image:
+    name: Verify Linux CI Image Signature (Cosign)
+    needs: changes
+    if: >-
+      (needs.changes.outputs.linux_ci == 'true' && (
+        needs.changes.outputs.linux_app_pkgs != '' ||
+        needs.changes.outputs.linux_full_build == 'true'
+      )) ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.run_release_check == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Verify Linux CI image signature with Cosign
+        env:
+          IMAGE_REF: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --certificate-identity-regexp='^https://github\.com/MaximumFreak/PeerParty/\.github/workflows/ci-image\.yml@refs/heads/main$' \
+            --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
+            "${IMAGE_REF}"
+
   linux-app:
     name: Linux Checks & Tests (app & vk_layer)
-    needs: changes
+    needs: [changes, verify-ci-image]
     if: needs.changes.outputs.linux_ci == 'true' && needs.changes.outputs.linux_app_pkgs != ''
     runs-on: ubuntu-latest
     permissions:
@@ -904,7 +928,7 @@ jobs:
       packages: read
     # Prebaked Ubuntu 22.04 image with GUI deps, pinned Rust (rust-toolchain.toml), clippy, lld, and cargo-nextest.
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -992,14 +1016,14 @@ jobs:
 
   linux-build:
     name: Linux Build (SteamOS / x86_64)
-    needs: changes
+    needs: [changes, verify-ci-image]
     if: needs.changes.outputs.linux_full_build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: read
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -1074,9 +1098,9 @@ jobs:
 
   linux-release-check:
     name: Release Profile Build Check (Linux)
-    needs: changes
+    needs: [changes, verify-ci-image]
     if: >-
-      always() && (
+      always() && needs.verify-ci-image.result == 'success' && (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.run_release_check == 'true')
@@ -1086,7 +1110,7 @@ jobs:
       contents: read
       packages: read
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -1193,6 +1217,7 @@ jobs:
     name: Build & Test (Linux / SteamOS)
     needs:
       - changes
+      - verify-ci-image
       - linux-core-hooks
       - linux-app
       - linux-build
