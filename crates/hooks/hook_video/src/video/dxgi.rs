@@ -203,11 +203,11 @@ pub fn install() -> bool {
     any_enabled
 }
 
-fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label: &str)
+fn arm<T>(slot: &'static DetourSlot<T>, addr: usize, detour: T, label: &str)
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    let _ = slot.try_arm_at(addr, detour, "video", label, true);
+    let _ = slot.try_arm_at_batched(addr, detour, "video", label, true);
 }
 
 /// Handles outbound capture, viewport reporting, and inbound overlay blitting for `swap`.

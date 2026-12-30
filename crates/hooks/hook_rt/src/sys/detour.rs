@@ -268,6 +268,26 @@ where
         try_arm_inner(&self.0, target, detour, tag, label, freeze, false)
     }
 
+    /// Arms `detour` on the function at `addr` into a `'static` slot, deferring enable
+    /// into an enclosing [`batch`] so all detours in the batch share one thread-freeze
+    /// pause. Returns [`Armed::Untouched`] if `addr == 0`.
+    #[inline]
+    pub fn try_arm_at_batched(
+        &'static self,
+        addr: usize,
+        detour: T,
+        tag: &str,
+        label: &str,
+        freeze: bool,
+    ) -> Armed {
+        if addr == 0 {
+            return Armed::Untouched;
+        }
+        // SAFETY: Caller guarantees non-zero `addr` points to a function matching `T`'s ABI.
+        let target: T = unsafe { T::from_ptr(addr as *const ()) };
+        try_arm_inner(&self.0, target, detour, tag, label, freeze, true)
+    }
+
     /// Arms `detour` on `target` without freezing other threads (see [`arm`]).
     #[inline]
     pub fn arm(&self, target: T, detour: T, tag: &str, label: &str) -> bool {
