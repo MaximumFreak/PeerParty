@@ -29,11 +29,13 @@ pub fn attach(sdk: SteamSdk, exports: &[Export]) -> Typed {
         skip: HashSet::new(),
         hooked: 0,
     };
+    if should_ensure_active(sdk) {
+        // Repair a dead foreign ActiveProcess entry before the game loads
+        // steamclient{,64}.dll via exports called ahead of *Init*.
+        super::active::ensure();
+    }
     match sdk {
         SteamSdk::SteamApi => {
-            // Repair a dead foreign ActiveProcess entry before the game loads
-            // steamclient{,64}.dll via exports called ahead of *Init*.
-            super::active::ensure();
             // A patched prologue stays out of the generic pass. If the detour was
             // never written, the generic pass logs the call instead.
             try_typed(
@@ -424,9 +426,26 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Whether `attach` should run `active::ensure()` to repair a stale `ActiveProcess`
+/// registry entry before the game loads `steamclient{,64}.dll`.
+fn should_ensure_active(sdk: SteamSdk) -> bool {
+    matches!(sdk, SteamSdk::SteamApi)
+}
+
 /// The game server's classic dispatch (`SteamGameServer_RunCallbacks`).
 pub fn deliver_server() {
     if !STATE.atomics.manual.load(Ordering::Relaxed) {
         deliver_registered(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_ensure_active_only_runs_for_steam_api_attach() {
+        assert!(should_ensure_active(SteamSdk::SteamApi));
+        assert!(!should_ensure_active(SteamSdk::SteamClient));
     }
 }

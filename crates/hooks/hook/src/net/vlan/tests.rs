@@ -588,16 +588,26 @@ fn local_dns_ip_in_handles_empty_real_and_synthetic_hosts() {
 #[test]
 fn native_loopback_ports_track_ephemeral_binds_per_protocol_and_evict_oldest() {
     let base_port = 55000u16;
+    assert!(!is_native_loopback_port(false, 0));
+    note_native_loopback_port(false, 0);
+    assert!(!is_native_loopback_port(false, 0));
+
     assert!(!is_native_loopback_port(false, base_port));
     assert!(!is_native_loopback_port(true, base_port));
+    note_native_loopback_port(false, base_port);
+    // Duplicate recording must not push extra eviction-queue entries.
     note_native_loopback_port(false, base_port);
     assert!(is_native_loopback_port(false, base_port));
     assert!(!is_native_loopback_port(true, base_port));
 
-    // Filling past MAX_NATIVE_LOOPBACK_PORTS evicts the oldest recorded port.
-    for offset in 1..=(MAX_NATIVE_LOOPBACK_PORTS as u16) {
+    // Filling to MAX_NATIVE_LOOPBACK_PORTS - 1 more entries keeps base_port live.
+    for offset in 1..(MAX_NATIVE_LOOPBACK_PORTS as u16) {
         note_native_loopback_port(false, base_port + offset);
     }
+    assert!(is_native_loopback_port(false, base_port));
+
+    // One more entry evicts the oldest recorded port.
+    note_native_loopback_port(false, base_port + MAX_NATIVE_LOOPBACK_PORTS as u16);
     assert!(!is_native_loopback_port(false, base_port));
     assert!(is_native_loopback_port(
         false,
