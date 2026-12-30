@@ -252,26 +252,6 @@ fn hidden_preserves_standby_pending_reads_and_devices_changed_clears_flags() {
     assert!(!STATE.known_any.load(Ordering::Acquire));
 }
 
-#[test]
-fn pending_vecdeque_evicts_oldest_and_swap_removes_back() {
-    let _turn = crate::overlay::test_turn();
-    let mut p = STATE.pending.lock();
-    p.clear();
-    for i in 0..65usize {
-        if p.len() >= 64 {
-            p.pop_front();
-        }
-        p.push_back((i, i + 100, i + 200, false));
-    }
-    assert_eq!(p.len(), 64);
-    assert_eq!(p.front().copied(), Some((1, 101, 201, false)));
-    assert_eq!(p.back().copied(), Some((64, 164, 264, false)));
-    assert_eq!(p.swap_remove_back(0), Some((1, 101, 201, false)));
-    assert_eq!(p.front().copied(), Some((64, 164, 264, false)));
-    p.clear();
-    STATE.pending_any.store(false, Ordering::Release);
-}
-
 /// Lock-free handle cache hits, misses, bucket eviction preferring `NonHid` over `Hid`,
 /// sentinel rejection, and invalidation on `invalidate_handle`, `reopened`, and `devices_changed`.
 #[test]

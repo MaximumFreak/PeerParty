@@ -213,9 +213,7 @@ pub fn error_json(message: &str) -> String {
     .to_string()
 }
 
-fn clamp_str(s: &str) -> String {
-    crate::util::baas::clamp_trimmed_chars(s, MAX_FIELD_LEN)
-}
+use crate::util::baas::clamp_trimmed_chars;
 
 /// Returns the first value matching query parameter `key` (case-insensitive).
 pub fn query_param(raw_path: &str, key: &str) -> Option<String> {
@@ -250,7 +248,7 @@ pub fn handle_session_start(provider: &str, body: &str) -> (u16, String) {
         .get_str("player_identifier")
         .or_else(|| req.get_str("steam_id"))
         .or_else(|| req.get_str("email"))
-        .map(clamp_str)
+        .map(|s| clamp_trimmed_chars(s, MAX_FIELD_LEN))
         .unwrap_or_default();
 
     let (peer, lan_name) = if let Some(lan) = crate::net::lan_if_started() {
@@ -276,7 +274,7 @@ pub fn handle_session_start(provider: &str, body: &str) -> (u16, String) {
     }
     let suffix = random_text(24, b"abcdefghijklmnopqrstuvwxyz0123456789");
     st.session_token = format!("pp-ll-{public_uid}-{suffix}");
-    let prov = clamp_str(provider);
+    let prov = clamp_trimmed_chars(provider, MAX_FIELD_LEN);
     if !prov.is_empty() && prov != "guest" && st.connected_accounts.len() < MAX_CONNECTED {
         st.connected_accounts.insert(prov);
     }
@@ -349,7 +347,7 @@ pub fn handle_white_label(method: &str, clean_path: &str, body: &str) -> (u16, S
     let req = Json::parse(body).unwrap_or(Json::Null);
     let email = req
         .get_str("email")
-        .map(clamp_str)
+        .map(|s| clamp_trimmed_chars(s, MAX_FIELD_LEN))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "player@local.lan".to_string());
     let id = local_identity().player_id;
@@ -439,7 +437,7 @@ pub fn handle_connected_accounts(method: &str, clean_path: &str) -> (u16, String
     let provider = clean_path
         .strip_prefix("/game/v1/connected-accounts/")
         .or_else(|| clean_path.strip_prefix("/game/connected-accounts/"))
-        .map(clamp_str);
+        .map(|s| clamp_trimmed_chars(s, MAX_FIELD_LEN));
     let me = local_identity();
 
     match (method, provider) {
@@ -510,7 +508,10 @@ pub fn handle_player_name(method: &str, body: &str) -> (u16, String) {
         }
         "PATCH" | "POST" | "PUT" => {
             let req = Json::parse(body).unwrap_or(Json::Null);
-            let name = req.get_str("name").map(clamp_str).unwrap_or_default();
+            let name = req
+                .get_str("name")
+                .map(|s| clamp_trimmed_chars(s, MAX_FIELD_LEN))
+                .unwrap_or_default();
             if name.is_empty() {
                 return (400, error_json("name must not be empty"));
             }

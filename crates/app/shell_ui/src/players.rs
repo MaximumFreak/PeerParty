@@ -14,6 +14,19 @@ use peerparty_ui_kit::shell_chrome;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
 use peerparty_ui_kit::widgets;
 
+pub(super) fn photon_room_label(l: &peerparty_rt::game_state::LobbyInfo) -> String {
+    if l.max > 0 {
+        t!(
+            "overlay.in_room_max",
+            code = l.id,
+            n = l.members.len(),
+            max = l.max
+        )
+    } else {
+        t!("overlay.in_room", code = l.id, n = l.members.len())
+    }
+}
+
 struct ActivePlayersCtx<'a> {
     view: &'a ShellSessionView,
     game: &'a peerparty_rt::game_state::GameState,
@@ -275,16 +288,7 @@ impl ShellUi {
                         } else if let Some(l) =
                             game.lobby.as_ref().filter(|l| l.kind == "photon.room")
                         {
-                            if l.max > 0 {
-                                t!(
-                                    "overlay.in_room_max",
-                                    code = l.id,
-                                    n = l.members.len(),
-                                    max = l.max
-                                )
-                            } else {
-                                t!("overlay.in_room", code = l.id, n = l.members.len())
-                            }
+                            photon_room_label(l)
                         } else {
                             t!("shell.players_sub").to_string()
                         };
@@ -497,16 +501,7 @@ impl ShellUi {
                 }
             })
             .collect();
-        let base_title = if l.max > 0 {
-            t!(
-                "overlay.in_room_max",
-                code = l.id,
-                n = l.members.len(),
-                max = l.max
-            )
-        } else {
-            t!("overlay.in_room", code = l.id, n = l.members.len())
-        };
+        let base_title = photon_room_label(l);
         let title = if total_players > 1 {
             format!("P{} · {base_title}", ci + 1)
         } else {

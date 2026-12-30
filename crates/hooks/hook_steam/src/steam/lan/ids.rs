@@ -41,9 +41,7 @@ use crate::steam::abi::{call_flat_id, call_real};
 // ---- ids ----
 
 /// A LAN SteamID for a copy without a real one (see `steam/ids`).
-pub(super) fn lan_steam_id(peer: PeerId) -> u64 {
-    crate::steam::ids::lan_steam_id(peer)
-}
+pub(super) use crate::steam::ids::lan_steam_id;
 
 /// The SteamID book, worked out again when presence may have changed.
 /// When `allow_publish` is false (callers holding `LockLevel::SdkState`), defers

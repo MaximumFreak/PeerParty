@@ -550,6 +550,18 @@ impl ShellUi {
         } else {
             self.pointer.cursor = next;
         }
+        self.commit_pointer_move(env, out, ptr, || {
+            format!("shell_ui: received mouse move dx={dx} dy={dy}")
+        });
+    }
+
+    fn commit_pointer_move(
+        &mut self,
+        env: &RawInputEnv<'_>,
+        out: &mut TickDispatch<'_>,
+        ptr: &mut PointerStep,
+        prefix: impl FnOnce() -> String,
+    ) {
         widgets::set_nav_mode(&self.ctx, false);
         self.input.last_nav_was_pad = false;
         self.pointer.visible = true;
@@ -557,8 +569,12 @@ impl ShellUi {
         if !self.pointer.mouse_logged {
             self.pointer.mouse_logged = true;
             peerparty_rt::logging::shell_note(&format!(
-                "shell_ui: received mouse move dx={dx} dy={dy} -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
-                self.pointer.cursor.x, self.pointer.cursor.y, env.screen.x, env.screen.y
+                "{} -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
+                prefix(),
+                self.pointer.cursor.x,
+                self.pointer.cursor.y,
+                env.screen.x,
+                env.screen.y
             ));
         }
         out.events
@@ -597,21 +613,10 @@ impl ShellUi {
                 }
             }
         }
-        widgets::set_nav_mode(&self.ctx, false);
-        self.input.last_nav_was_pad = false;
         self.pointer.cursor = next;
-        self.pointer.visible = true;
-        ptr.moved_now = true;
-        if !self.pointer.mouse_logged {
-            self.pointer.mouse_logged = true;
-            peerparty_rt::logging::shell_note(&format!(
-                "shell_ui: received hardware mouse pos ({x},{y}) -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
-                self.pointer.cursor.x, self.pointer.cursor.y, env.screen.x, env.screen.y
-            ));
-        }
-        out.events
-            .push(egui::Event::PointerMoved(self.pointer.cursor));
-        self.cache.dirty = true;
+        self.commit_pointer_move(env, out, ptr, || {
+            format!("shell_ui: received hardware mouse pos ({x},{y})")
+        });
     }
 
     fn handle_raw_pointer_button(

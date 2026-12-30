@@ -310,6 +310,37 @@ unsafe fn w_text(p: *const u16) -> String {
     String::from_utf16_lossy(&units)
 }
 
+/// Acquires a manual-validation twin credential when `package` is Schannel and
+/// remembers it against `cred`.
+///
+/// # Safety
+/// `cred` must be a valid credential out-pointer from the preceding
+/// `AcquireCredentialsHandle{A,W}` call, and `call_orig` must invoke the matching
+/// real export with valid forwarded arguments.
+unsafe fn acquire_twin<F>(
+    r: i32,
+    is_pkg_schannel: impl FnOnce() -> bool,
+    use_: u32,
+    auth: *const c_void,
+    cred: *mut SecHandle,
+    call_orig: F,
+) where
+    F: FnOnce(*const c_void, *mut SecHandle) -> i32,
+{
+    if r == 0 {
+        let _err = LastErrorGuard::new();
+        if is_pkg_schannel()
+            && let Some(sc) = twin_cred(use_, auth)
+        {
+            // SAFETY: `SecHandle` is plain integer fields; zero is a valid uninitialized handle.
+            let mut twin: SecHandle = unsafe { std::mem::zeroed() };
+            if call_orig(sc.as_ptr(), &mut twin) == 0 {
+                remember_twin(cred, twin);
+            }
+        }
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn acquire_a(
         principal: *const i8,
@@ -327,32 +358,28 @@ crate::sys::ffi::ffi_fn! {
         };
         // SAFETY: Forwards the caller's exact `AcquireCredentialsHandleA` arguments to the real sspicli export.
         let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
-        if r == 0 {
-            let _err = LastErrorGuard::new();
-            // SAFETY: `package` is a readable NUL-terminated ANSI string (or null) passed to `AcquireCredentialsHandleA`.
-            if is_schannel(&unsafe { c_text(package) })
-                && let Some(sc) = twin_cred(use_, auth)
-            {
-                // SAFETY: `SecHandle` is plain integer fields; zero is a valid uninitialized handle.
-                let mut twin: SecHandle = unsafe { std::mem::zeroed() };
-                // SAFETY: Invokes the real `AcquireCredentialsHandleA` with our manual-validation `sc` copy.
-                let ok = unsafe {
+        // SAFETY: `package` is a readable NUL-terminated ANSI string (or null) passed to `AcquireCredentialsHandleA`.
+        unsafe {
+            acquire_twin(
+                r,
+                || is_schannel(&c_text(package)),
+                use_,
+                auth,
+                cred,
+                |sc, twin| {
                     orig.call(
                         principal,
                         package,
                         use_,
                         logon,
-                        sc.as_ptr(),
+                        sc,
                         get_key,
                         arg,
-                        &mut twin,
+                        twin,
                         std::ptr::null_mut(),
                     )
-                };
-                if ok == 0 {
-                    remember_twin(cred, twin);
-                }
-            }
+                },
+            );
         }
         r
     }
@@ -375,32 +402,28 @@ crate::sys::ffi::ffi_fn! {
         };
         // SAFETY: Forwards the caller's exact `AcquireCredentialsHandleW` arguments to the real sspicli export.
         let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
-        if r == 0 {
-            let _err = LastErrorGuard::new();
-            // SAFETY: `package` is a readable NUL-terminated UTF-16 string (or null) passed to `AcquireCredentialsHandleW`.
-            if is_schannel(&unsafe { w_text(package) })
-                && let Some(sc) = twin_cred(use_, auth)
-            {
-                // SAFETY: `SecHandle` is plain integer fields; zero is a valid uninitialized handle.
-                let mut twin: SecHandle = unsafe { std::mem::zeroed() };
-                // SAFETY: Invokes the real `AcquireCredentialsHandleW` with our manual-validation `sc` copy.
-                let ok = unsafe {
+        // SAFETY: `package` is a readable NUL-terminated UTF-16 string (or null) passed to `AcquireCredentialsHandleW`.
+        unsafe {
+            acquire_twin(
+                r,
+                || is_schannel(&w_text(package)),
+                use_,
+                auth,
+                cred,
+                |sc, twin| {
                     orig.call(
                         principal,
                         package,
                         use_,
                         logon,
-                        sc.as_ptr(),
+                        sc,
                         get_key,
                         arg,
-                        &mut twin,
+                        twin,
                         std::ptr::null_mut(),
                     )
-                };
-                if ok == 0 {
-                    remember_twin(cred, twin);
-                }
-            }
+                },
+            );
         }
         r
     }
@@ -476,6 +499,29 @@ fn note_context(new_ctx: *mut SecHandle) {
     }
 }
 
+/// Runs an `InitializeSecurityContext{A,W}` call using the twin credential when
+/// targeting a Demonware host and records the resulting context handle.
+fn call_isc_with_twin(
+    cred: *mut SecHandle,
+    ctx: *mut SecHandle,
+    new_ctx: *mut SecHandle,
+    target_fn: impl FnOnce() -> String,
+    call_orig: impl FnOnce(*mut SecHandle) -> i32,
+) -> i32 {
+    let mut twin_handle = {
+        let _err = LastErrorGuard::new();
+        credential_for(cred, ctx, target_fn)
+    };
+    let twin = twin_handle.is_some();
+    let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
+    let r = call_orig(use_cred);
+    if twin && r >= 0 {
+        let _err = LastErrorGuard::new();
+        note_context(new_ctx);
+    }
+    r
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn isc_a(
         cred: *mut SecHandle,
@@ -491,24 +537,17 @@ crate::sys::ffi::ffi_fn! {
         attrs: *mut u32,
         expiry: *mut i64,
     ) -> i32 {
-        let mut twin_handle = {
-            let _err = LastErrorGuard::new();
-            credential_for(cred, ctx, || {
-                // SAFETY: `target` is a readable NUL-terminated ANSI string (or null) passed to `InitializeSecurityContextA`.
-                unsafe { c_text(target) }
-            })
-        };
-        let twin = twin_handle.is_some();
-        let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
-        // SAFETY: Forwards the caller's `InitializeSecurityContextA` arguments, substituting our stack-local twin handle copy if active.
-        let r = ISC_A.call_or(-1, |orig| unsafe {
-            orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry)
-        });
-        if twin && r >= 0 {
-            let _err = LastErrorGuard::new();
-            note_context(new_ctx);
-        }
-        r
+        call_isc_with_twin(
+            cred,
+            ctx,
+            new_ctx,
+            // SAFETY: `target` is a readable NUL-terminated ANSI string (or null) passed to `InitializeSecurityContextA`.
+            || unsafe { c_text(target) },
+            // SAFETY: Forwards the caller's `InitializeSecurityContextA` arguments, substituting our stack-local twin handle copy if active.
+            |use_cred| ISC_A.call_or(-1, |orig| unsafe {
+                orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry)
+            }),
+        )
     }
 }
 
@@ -527,24 +566,17 @@ crate::sys::ffi::ffi_fn! {
         attrs: *mut u32,
         expiry: *mut i64,
     ) -> i32 {
-        let mut twin_handle = {
-            let _err = LastErrorGuard::new();
-            credential_for(cred, ctx, || {
-                // SAFETY: `target` is a readable NUL-terminated UTF-16 string (or null) passed to `InitializeSecurityContextW`.
-                unsafe { w_text(target) }
-            })
-        };
-        let twin = twin_handle.is_some();
-        let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
-        // SAFETY: Forwards the caller's `InitializeSecurityContextW` arguments, substituting our stack-local twin handle copy if active.
-        let r = ISC_W.call_or(-1, |orig| unsafe {
-            orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry)
-        });
-        if twin && r >= 0 {
-            let _err = LastErrorGuard::new();
-            note_context(new_ctx);
-        }
-        r
+        call_isc_with_twin(
+            cred,
+            ctx,
+            new_ctx,
+            // SAFETY: `target` is a readable NUL-terminated UTF-16 string (or null) passed to `InitializeSecurityContextW`.
+            || unsafe { w_text(target) },
+            // SAFETY: Forwards the caller's `InitializeSecurityContextW` arguments, substituting our stack-local twin handle copy if active.
+            |use_cred| ISC_W.call_or(-1, |orig| unsafe {
+                orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry)
+            }),
+        )
     }
 }
 

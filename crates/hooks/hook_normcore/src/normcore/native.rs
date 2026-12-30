@@ -427,37 +427,49 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+unsafe fn recv_client_data(
+    handle: *mut c_void,
+    data: *mut u8,
+    data_len: i32,
+    take: fn(usize, usize, bool) -> Option<Vec<u8>>,
+) -> u8 {
+    let h = handle as usize;
+    if data_len < 0 {
+        return 0;
+    }
+    let cap = (data_len as usize).min(MAX_CLIENT_MSG_LEN);
+    if data.is_null() || (cap > 0 && !crate::sys::win::writable(data as usize, cap)) {
+        return 0;
+    }
+    let Some(msg) = take(h, cap, true) else {
+        return 0;
+    };
+    if !msg.is_empty() {
+        // SAFETY: `data` was verified writable for `cap` bytes and `take` ensures `msg.len() <= cap`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
+        }
+    }
+    if cap > msg.len() {
+        // SAFETY: `data` was verified writable for `cap > msg.len()` bytes, so trailing bytes are in bounds.
+        unsafe {
+            std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
+        }
+    }
+    1
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_client_recv_persist_data(
         handle: *mut c_void,
         data: *mut u8,
         data_len: i32,
     ) -> u8 {
-        let h = handle as usize;
-        if client::is_managed_handle(h) {
-            if data_len < 0 {
-                return 0;
+        if client::is_managed_handle(handle as usize) {
+            // SAFETY: Caller supplies `data` and `data_len` per the `ClientReceiveIncomingPersistenceMessageData` ABI.
+            unsafe {
+                recv_client_data(handle, data, data_len, client::take_persistence_data_if_fits)
             }
-            let cap = (data_len as usize).min(MAX_CLIENT_MSG_LEN);
-            if data.is_null() || (cap > 0 && !crate::sys::win::writable(data as usize, cap)) {
-                return 0;
-            }
-            let Some(msg) = client::take_persistence_data_if_fits(h, cap, true) else {
-                return 0;
-            };
-            if !msg.is_empty() {
-                // SAFETY: `data` was verified writable for `cap` bytes and `take_persistence_data_if_fits` ensures `msg.len() <= cap`.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
-                }
-            }
-            if cap > msg.len() {
-                // SAFETY: `data` was verified writable for `cap > msg.len()` bytes, so trailing bytes are in bounds.
-                unsafe {
-                    std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
-                }
-            }
-            1
         } else {
             // SAFETY: Forwards unmanaged handle and buffer arguments to the original `ClientReceiveIncomingPersistenceMessageData` export.
             CLIENT_RECV_PERSIST_DATA.call_or(0, |orig| unsafe { orig.call(handle, data, data_len) })
@@ -532,31 +544,9 @@ crate::sys::ffi::ffi_fn! {
         data: *mut u8,
         data_len: i32,
     ) -> u8 {
-        let h = handle as usize;
-        if client::is_managed_handle(h) {
-            if data_len < 0 {
-                return 0;
-            }
-            let cap = (data_len as usize).min(MAX_CLIENT_MSG_LEN);
-            if data.is_null() || (cap > 0 && !crate::sys::win::writable(data as usize, cap)) {
-                return 0;
-            }
-            let Some(msg) = client::take_rpc_data_if_fits(h, cap, true) else {
-                return 0;
-            };
-            if !msg.is_empty() {
-                // SAFETY: `data` was verified writable for `cap` bytes and `take_rpc_data_if_fits` ensures `msg.len() <= cap`.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
-                }
-            }
-            if cap > msg.len() {
-                // SAFETY: `data` was verified writable for `cap > msg.len()` bytes, so trailing bytes are in bounds.
-                unsafe {
-                    std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
-                }
-            }
-            1
+        if client::is_managed_handle(handle as usize) {
+            // SAFETY: Caller supplies `data` and `data_len` per the `ClientReceiveIncomingRPCMessageData` ABI.
+            unsafe { recv_client_data(handle, data, data_len, client::take_rpc_data_if_fits) }
         } else {
             // SAFETY: Forwards unmanaged handle and buffer arguments to the original `ClientReceiveIncomingRPCMessageData` export.
             CLIENT_RECV_RPC_DATA.call_or(0, |orig| unsafe { orig.call(handle, data, data_len) })

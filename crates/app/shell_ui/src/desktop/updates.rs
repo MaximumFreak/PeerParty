@@ -198,7 +198,7 @@ impl App {
                         ui.set_max_width(width);
                         self.update_modal_body(ui, &status, needs_focus, &mut act);
                     });
-                    paint_update_modal_chrome(ui, shell, out.response.rect);
+                    super::chrome::paint_modal_chrome(ui, shell, out.response.rect, 16, 44, 42.0);
                 });
             });
 
@@ -474,10 +474,6 @@ struct CardAction {
     notes: Option<String>,
     cancel: bool,
     install: Option<(crate::backend::UpdateRelease, std::path::PathBuf)>,
-}
-
-fn paint_update_modal_chrome(ui: &mut egui::Ui, shell: egui::layers::ShapeIdx, r: egui::Rect) {
-    super::chrome::paint_modal_chrome(ui, shell, r, 16, 44, 42.0);
 }
 
 fn updates_channel_row(ui: &mut egui::Ui, channel: &mut Channel, restarting: bool) -> bool {

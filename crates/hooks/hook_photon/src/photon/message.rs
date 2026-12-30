@@ -239,24 +239,9 @@ fn parse_init(p: &[u8]) -> R<Init> {
     let head = p
         .first_chunk::<39>()
         .ok_or("init payload must be at least 39 bytes")?;
-    let app_field = head
-        .get(7..39)
-        .ok_or("init payload must be at least 39 bytes")?;
+    let &[p0, p1, p2, p3, p4, p5, _, ..] = head;
+    let app_field = &head[7..];
     let end = app_field.iter().position(|b| *b == 0).unwrap_or(32);
-    let (&p0, &p1, &p2, &p3, &p4, &p5) = (
-        head.first()
-            .ok_or("init payload must be at least 39 bytes")?,
-        head.get(1)
-            .ok_or("init payload must be at least 39 bytes")?,
-        head.get(2)
-            .ok_or("init payload must be at least 39 bytes")?,
-        head.get(3)
-            .ok_or("init payload must be at least 39 bytes")?,
-        head.get(4)
-            .ok_or("init payload must be at least 39 bytes")?,
-        head.get(5)
-            .ok_or("init payload must be at least 39 bytes")?,
-    );
     Ok(Init {
         proto_major: p0,
         proto_minor: p1,

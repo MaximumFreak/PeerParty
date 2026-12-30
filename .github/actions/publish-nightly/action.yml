@@ -24,6 +24,9 @@ runs:
       run: |
         set -euo pipefail
         if [ -n "$INPUT_WIN_SHA" ]; then
+          if [ ! -f release-assets/peerparty.exe.sha256 ]; then
+            printf "%s  peerparty.exe\n" "$INPUT_WIN_SHA" > release-assets/peerparty.exe.sha256
+          fi
           echo "sha256=$INPUT_WIN_SHA" >> "$GITHUB_OUTPUT"
         else
           WIN_SHA="$(sha256sum release-assets/peerparty.exe | awk '{print $1}')"
@@ -65,14 +68,10 @@ runs:
           release-assets/peerparty.exe
           release-assets/PeerParty-Linux-SteamOS.AppImage
 
-    - name: Generate SHA256SUMS
-      shell: bash
-      run: |
-        set -euo pipefail
-        (
-          cd release-assets
-          sha256sum peerparty.exe PeerParty-Linux-SteamOS.AppImage
-        ) > release-assets/SHA256SUMS
+    - name: Generate SHA256SUMS and sign nightly assets with Cosign
+      uses: ./.github/actions/sign-release-assets
+      with:
+        assets-dir: release-assets
 
     - name: Update rolling nightly tag and pre-release
       shell: bash
@@ -118,29 +117,30 @@ runs:
         # Brief settle pause after force-updating the tag before mutating the linked release.
         sleep 2
 
+        ASSETS=(
+          release-assets/peerparty.exe
+          release-assets/peerparty.exe.bundle
+          release-assets/PeerParty-Linux-SteamOS.AppImage
+          release-assets/PeerParty-Linux-SteamOS.AppImage.bundle
+          release-assets/peerparty-windows-sbom.cdx.json
+          release-assets/peerparty-windows-sbom.cdx.json.bundle
+          release-assets/peerparty-linux-sbom.cdx.json
+          release-assets/peerparty-linux-sbom.cdx.json.bundle
+          release-assets/THIRD-PARTY-NOTICES.md
+          release-assets/THIRD-PARTY-NOTICES.md.bundle
+          release-assets/SHA256SUMS
+          release-assets/SHA256SUMS.bundle
+        )
         if gh release view nightly >/dev/null 2>&1; then
           retry gh release edit nightly \
             --title "$TITLE" \
             --notes "$NOTES" \
             --target "$TARGET_SHA" \
             --prerelease
-          retry gh release upload nightly \
-            release-assets/peerparty.exe \
-            release-assets/PeerParty-Linux-SteamOS.AppImage \
-            release-assets/SHA256SUMS \
-            --clobber
+          retry gh release upload nightly "${ASSETS[@]}" --clobber
           for old_asset in \
             peerparty.exe.sha256 \
-            peerparty.exe.bundle \
             PeerParty-Linux-SteamOS.AppImage.sha256 \
-            PeerParty-Linux-SteamOS.AppImage.bundle \
-            SHA256SUMS.bundle \
-            peerparty-windows-sbom.cdx.json \
-            peerparty-windows-sbom.cdx.json.bundle \
-            peerparty-linux-sbom.cdx.json \
-            peerparty-linux-sbom.cdx.json.bundle \
-            THIRD-PARTY-NOTICES.md \
-            THIRD-PARTY-NOTICES.md.bundle \
             peerparty-verification.zip \
             peerparty-nightly-sbom.cdx.json \
             peerparty-linux-x86_64.tar.gz \
@@ -150,10 +150,7 @@ runs:
             gh release delete-asset nightly "$old_asset" --yes 2>/dev/null || true
           done
         else
-          retry gh release create nightly \
-            release-assets/peerparty.exe \
-            release-assets/PeerParty-Linux-SteamOS.AppImage \
-            release-assets/SHA256SUMS \
+          retry gh release create nightly "${ASSETS[@]}" \
             --target "$TARGET_SHA" \
             --title "$TITLE" \
             --notes "$NOTES" \

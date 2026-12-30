@@ -8,4 +8,4 @@ mod devices;
 mod players;
 mod widgets;
 
-pub(super) use widgets::{choice, stacked};
+pub(super) use widgets::{choice, fold_styled, stacked};

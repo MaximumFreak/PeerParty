@@ -299,6 +299,25 @@ struct EventCacheArgs<'a> {
     data: &'a Option<Value>,
 }
 
+fn push_cached(g: &mut Game, args: &EventCacheArgs<'_>, total_bytes: usize) {
+    let weight = args.data.as_ref().map_or(0, Value::weight);
+    if g.cache.len() < CACHE_EVENTS && total_bytes.saturating_add(weight) <= CACHE_BYTES {
+        let slice = param(args.params, key::CACHE_SLICE_INDEX)
+            .and_then(Value::as_i32)
+            .unwrap_or(g.cache_slice);
+        g.cache.push(Cached {
+            code: args.code,
+            sender: args.me,
+            data: args.data.clone(),
+            weight,
+            channel: args.channel,
+            reliable: true,
+            slice,
+            group: args.group,
+        });
+    }
+}
+
 /// Applies Photon event-cache operations. Returns `true` when the caller should skip broadcast.
 fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
     let EventCacheArgs {
@@ -350,52 +369,15 @@ fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
                     entry.reliable = true;
                 }
             } else {
-                let weight = data.as_ref().map_or(0, Value::weight);
-                if g.cache.len() < CACHE_EVENTS && total_bytes.saturating_add(weight) <= CACHE_BYTES
-                {
-                    let slice = param(params, key::CACHE_SLICE_INDEX)
-                        .and_then(Value::as_i32)
-                        .unwrap_or(g.cache_slice);
-                    g.cache.push(Cached {
-                        code,
-                        sender: me,
-                        data: data.clone(),
-                        weight,
-                        channel,
-                        reliable: true,
-                        slice,
-                        group,
-                    });
-                }
+                push_cached(g, &args, total_bytes);
             }
         }
         2 if targets.is_none() && receivers != 2 => {
             // Legacy PUN Classic ReplaceCache: replace all (code, sender == me, group) entries.
             g.cache
                 .retain(|e| !(e.code == code && e.sender == me && e.group == group));
-            let weight = data.as_ref().map_or(0, Value::weight);
-            if g.cache.len() < CACHE_EVENTS
-                && g.cache
-                    .iter()
-                    .map(|e| e.weight)
-                    .sum::<usize>()
-                    .saturating_add(weight)
-                    <= CACHE_BYTES
-            {
-                let slice = param(params, key::CACHE_SLICE_INDEX)
-                    .and_then(Value::as_i32)
-                    .unwrap_or(g.cache_slice);
-                g.cache.push(Cached {
-                    code,
-                    sender: me,
-                    data: data.clone(),
-                    weight,
-                    channel,
-                    reliable: true,
-                    slice,
-                    group,
-                });
-            }
+            let total_bytes: usize = g.cache.iter().map(|e| e.weight).sum();
+            push_cached(g, &args, total_bytes);
         }
         3 => {
             // Legacy PUN Classic RemoveCache: remove cached events by (code, sender == me, group);

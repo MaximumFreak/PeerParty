@@ -115,7 +115,7 @@ fn help_awaiting_auth(
     ui.add(egui::Label::new(RichText::new(t!("help.upload_scan_auth")).color(TEXT)).wrap());
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
-        paint_qr(ui, verification_uri, 164.0);
+        crate::companion_card::paint_qr_code(ui, verification_uri, 164.0);
         ui.add_space(12.0);
         ui.vertical(|ui| {
             egui::Frame::new()
@@ -203,7 +203,7 @@ fn help_done(
     );
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
-        paint_qr(ui, issue_url, 184.0);
+        crate::companion_card::paint_qr_code(ui, issue_url, 184.0);
         ui.add_space(12.0);
         ui.vertical(|ui| {
             ui.add(egui::Label::new(RichText::new(gist_url).size(12.0).color(TEXT3)).wrap());
@@ -414,11 +414,6 @@ impl App {
     }
 }
 
-/// Paints a crisp QR code with a standard 4-module white quiet zone.
-fn paint_qr(ui: &mut egui::Ui, text: &str, target_size: f32) {
-    crate::companion_card::paint_qr_code(ui, text, target_size);
-}
-
 /// Everything about the overlay: whether it shows, its notifications, what opens it
 /// (the controller chord recorded here), and how it looks. A game running picks changes
 /// up as they're saved.
@@ -588,21 +583,35 @@ pub(super) fn overlay(
     });
 }
 
+macro_rules! for_resettable_fields {
+    ($cb:ident, $($arg:expr),+ $(,)?) => {
+        $cb!(
+            $($arg,)+
+            modes => clone,
+            hotkeys => clone,
+            overlay => copy,
+            overlay_scale => copy,
+            glyphs => clone,
+            draw => clone,
+            steam_saves => copy,
+            ui.toasts => copy,
+            ui.effects => copy,
+            ui.haptics => copy,
+            perf_hud => clone,
+            ui.perf_hud_graph => copy,
+        )
+    };
+}
+
 /// Anything "Reset to recommended" would change.
 pub(super) fn differs_from_recommended(p: &Prefs) -> bool {
+    macro_rules! any_ne {
+        ($a:expr, $b:expr, $($($f:ident).+ => $k:ident,)+) => {
+            false $(|| $a.$($f).+ != $b.$($f).+)+
+        };
+    }
     let d = Prefs::default();
-    p.modes != d.modes
-        || p.hotkeys != d.hotkeys
-        || p.overlay != d.overlay
-        || p.overlay_scale != d.overlay_scale
-        || p.glyphs != d.glyphs
-        || p.draw != d.draw
-        || p.steam_saves != d.steam_saves
-        || p.ui.toasts != d.ui.toasts
-        || p.ui.effects != d.ui.effects
-        || p.ui.haptics != d.ui.haptics
-        || p.perf_hud != d.perf_hud
-        || p.ui.perf_hud_graph != d.ui.perf_hud_graph
+    for_resettable_fields!(any_ne, p, d)
 }
 
 /// The recommended answer to everything but who you are and who can join you.
@@ -615,22 +624,26 @@ pub(super) fn undo_reset(p: &mut Prefs, before: &Prefs) {
     take_resettable(p, before);
 }
 
-/// The settings "Reset to recommended" covers, taken from `from`. Only `p` changes:
-/// `differs_from_recommended` runs this on a copy every frame, so the effects setting
-/// is applied by the buttons that change it.
+/// Copies the settings "Reset to recommended" covers from `from` into `p`.
+/// Effects are applied by the buttons that change them.
 fn take_resettable(p: &mut Prefs, from: &Prefs) {
-    p.modes = from.modes.clone();
-    p.hotkeys = from.hotkeys.clone();
-    p.overlay = from.overlay;
-    p.overlay_scale = from.overlay_scale;
-    p.glyphs = from.glyphs.clone();
-    p.draw = from.draw.clone();
-    p.steam_saves = from.steam_saves;
-    p.ui.toasts = from.ui.toasts;
-    p.ui.effects = from.ui.effects;
-    p.ui.haptics = from.ui.haptics;
-    p.perf_hud = from.perf_hud.clone();
-    p.ui.perf_hud_graph = from.ui.perf_hud_graph;
+    macro_rules! assign {
+        ($dst:expr, $src:expr, $f:ident => clone) => {
+            $dst.$f = $src.$f.clone();
+        };
+        ($dst:expr, $src:expr, $f:ident => copy) => {
+            $dst.$f = $src.$f;
+        };
+        ($dst:expr, $src:expr, $($f:ident).+ => copy) => {
+            $dst.$($f).+ = $src.$($f).+;
+        };
+    }
+    macro_rules! copy_all {
+        ($dst:expr, $src:expr, $($($f:ident).+ => $k:ident,)+) => {
+            $(assign!($dst, $src, $($f).+ => $k);)+
+        };
+    }
+    for_resettable_fields!(copy_all, p, from);
 }
 
 /// A service's name as the list shows it.

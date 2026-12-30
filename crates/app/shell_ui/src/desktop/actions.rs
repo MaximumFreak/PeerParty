@@ -418,6 +418,4 @@ impl App {
             });
         }
     }
-
-    // ---- controller and keyboard ----
 }

@@ -281,22 +281,40 @@ pub(crate) fn pump_core(core: &CoreObject) {
             for pkt in pkts {
                 let sender_uid = discord_user_id(pkt.peer);
                 let sender_peer_id = network_peer_id(pkt.peer);
-                if pkt.socket.as_ref() == SOCK_LOBBY_CHAT
+                let sock = pkt.socket.as_ref();
+                let is_lobby_net = sock == SOCK_LOBBY_NET;
+                if (sock == SOCK_LOBBY_CHAT || is_lobby_net)
                     && let Some(raw_id) = pkt.data.get(..8).and_then(|s| s.try_into().ok())
                 {
                     let lid = i64::from_le_bytes(raw_id);
-                    if !can_dispatch_lobby_packet(&st, lid, sender_uid, false) {
+                    if !can_dispatch_lobby_packet(&st, lid, sender_uid, is_lobby_net) {
                         continue;
                     }
                     st.insert_id(sender_uid, pkt.peer);
+                    let ch = pkt.channel;
                     let mut body = pkt.data;
                     let Ok(body_len) = u32::try_from(body.len() - 8) else {
                         continue;
                     };
                     st.push_cb(move || {
-                        if let Some(on_msg) = lobby_events.and_then(|e| e.on_lobby_message)
-                            && let Some(body_slice) = body.get_mut(8..)
-                        {
+                        let Some(body_slice) = body.get_mut(8..) else {
+                            return;
+                        };
+                        if is_lobby_net {
+                            if let Some(on_net) = lobby_events.and_then(|e| e.on_network_message) {
+                                // SAFETY: `body` lives for the duration of the callback call.
+                                unsafe {
+                                    on_net(
+                                        event_data as *mut c_void,
+                                        lid,
+                                        sender_uid,
+                                        ch,
+                                        body_slice.as_mut_ptr(),
+                                        body_len,
+                                    );
+                                }
+                            }
+                        } else if let Some(on_msg) = lobby_events.and_then(|e| e.on_lobby_message) {
                             // SAFETY: `body` lives for the duration of the callback call.
                             unsafe {
                                 on_msg(
@@ -309,37 +327,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                             }
                         }
                     });
-                } else if pkt.socket.as_ref() == SOCK_LOBBY_NET
-                    && let Some(raw_id) = pkt.data.get(..8).and_then(|s| s.try_into().ok())
-                {
-                    let lid = i64::from_le_bytes(raw_id);
-                    if !can_dispatch_lobby_packet(&st, lid, sender_uid, true) {
-                        continue;
-                    }
-                    st.insert_id(sender_uid, pkt.peer);
-                    let ch = pkt.channel;
-                    let mut body = pkt.data;
-                    let Ok(body_len) = u32::try_from(body.len() - 8) else {
-                        continue;
-                    };
-                    st.push_cb(move || {
-                        if let Some(on_net) = lobby_events.and_then(|e| e.on_network_message)
-                            && let Some(body_slice) = body.get_mut(8..)
-                        {
-                            // SAFETY: `body` lives for the duration of the callback call.
-                            unsafe {
-                                on_net(
-                                    event_data as *mut c_void,
-                                    lid,
-                                    sender_uid,
-                                    ch,
-                                    body_slice.as_mut_ptr(),
-                                    body_len,
-                                );
-                            }
-                        }
-                    });
-                } else if pkt.socket.as_ref() == SOCK_NET {
+                } else if sock == SOCK_NET {
                     st.insert_id(sender_uid, pkt.peer);
                     let ch = pkt.channel;
                     let mut body = pkt.data;

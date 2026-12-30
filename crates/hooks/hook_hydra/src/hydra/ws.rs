@@ -182,10 +182,6 @@ fn run_ws_loop<S: Read + Write>(
         },
     );
 
-    cleanup_socket(conn_id);
-}
-
-fn cleanup_socket(conn_id: u64) {
     ws_hub::remove_socket(conn_id);
 }
 

@@ -78,15 +78,6 @@ class Status(C.Structure):
     ]
 
 
-def text_id(p):
-    buf = C.create_string_buffer(64)
-    n = C.c_int32(64)
-    fn("EOS_ProductUserId_ToString", C.c_int32, C.c_void_p, C.c_char_p, C.POINTER(C.c_int32))(
-        p, buf, C.byref(n)
-    )
-    return buf.value
-
-
 ev = {"changed": [], "status": []}
 done = {}
 # Games register for the room's connection before creating or joining, as here.

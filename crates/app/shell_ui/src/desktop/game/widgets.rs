@@ -173,21 +173,25 @@ pub(super) fn tri(ui: &mut egui::Ui, label: &str, v: &mut Option<bool>, global: 
     });
 }
 
-/// A folding section: a header row (icon, title, a line, a dot when something in it
-/// differs from the recommended) that opens what's under it.
-pub(super) fn fold(
+pub(in crate::desktop) fn fold_styled(
     ui: &mut egui::Ui,
-    id: &str,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
     icon: Icon,
     title: &str,
-    sub: &str,
-    changed: bool,
+    sub: Option<(&str, bool)>,
+    compact: bool,
     add: impl FnOnce(&mut egui::Ui),
 ) {
-    let id = ui.make_persistent_id(id);
+    let id = ui.make_persistent_id(id_salt);
     let mut state =
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
+    let (h, radius, base_fill, icon_x, icon_sz, title_sz, title_x, chev_x, body_pad_x, body_pad_b) =
+        if compact {
+            (34.0, 9.0, theme::FIELD, 16.0, 13.5, 13.0, 32.0, 15.0, 4, 4)
+        } else {
+            (50.0, 12.0, theme::CARD, 22.0, 16.0, 14.0, 44.0, 20.0, 6, 8)
+        };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.clicked() {
         state.toggle(ui);
@@ -201,74 +205,109 @@ pub(super) fn fold(
     let press = theme::anim(ui.ctx(), id.with("down"), resp.is_pointer_button_down_on());
     let p = ui.painter();
     let fill = theme::mix(
-        theme::mix(theme::CARD, theme::CARD_HI, hot.max(open * 0.45)),
-        theme::CARD,
+        theme::mix(base_fill, theme::CARD_HI, hot.max(open * 0.45)),
+        base_fill,
         0.35 * press,
     );
-    p.rect_filled(rect, 12.0, fill);
+    p.rect_filled(rect, radius, fill);
+    let hi_base = if compact { 14.0 } else { 16.0 };
     peerparty_ui_kit::fx::paint_top_hairline(
         p,
         rect,
-        12.0,
-        (16.0 + 12.0 * hot.max(open * 0.5)) as u8,
+        radius,
+        (hi_base + 12.0 * hot.max(open * 0.5)) as u8,
     );
     p.rect_stroke(
         rect,
-        12.0,
+        radius,
         egui::Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)),
         egui::StrokeKind::Inside,
     );
-    let dy = 0.8 * press;
+    let dy = if compact { 0.6 } else { 0.8 } * press;
     icon.paint(
         p,
-        pos2(rect.left() + 22.0, rect.center().y + dy),
-        16.0,
+        pos2(rect.left() + icon_x, rect.center().y + dy),
+        icon_sz,
         theme::mix(TEXT2, TEXT, hot),
     );
-    let room = (rect.width() - 44.0 - if changed { 52.0 } else { 36.0 }).max(0.0);
-    let mut tjob =
-        egui::text::LayoutJob::simple_singleline(title.to_string(), theme::strong(14.0), TEXT);
+    let changed = sub.is_some_and(|(_, c)| c);
+    let right_pad = if compact {
+        24.0
+    } else if changed {
+        52.0
+    } else {
+        36.0
+    };
+    let room = (rect.width() - title_x - right_pad).max(0.0);
+    let title_color = if compact {
+        theme::mix(TEXT2, TEXT, hot.max(open * 0.5).max(0.75))
+    } else {
+        TEXT
+    };
+    let mut tjob = egui::text::LayoutJob::simple_singleline(
+        title.to_string(),
+        theme::strong(title_sz),
+        title_color,
+    );
     tjob.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let tg = p.layout_job(tjob);
-    p.galley(
-        pos2(
-            rect.left() + 44.0,
-            rect.center().y - 8.0 - tg.size().y / 2.0 + dy,
-        ),
-        tg,
-        TEXT,
-    );
-    let mut job =
-        egui::text::LayoutJob::simple_singleline(sub.to_string(), theme::font(12.0), TEXT3);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
-    let g = p.layout_job(job);
-    p.galley(
-        pos2(rect.left() + 44.0, rect.center().y + 2.0 + dy),
-        g,
-        TEXT3,
-    );
-    if changed {
-        let c = pos2(rect.right() - 40.0, rect.center().y + dy);
-        p.circle_filled(c, 7.0, ACCENT.gamma_multiply(0.22));
-        fx::dot(p, c, 3.5, ACCENT_HI);
+    let title_y = if sub.is_some() {
+        rect.center().y - 8.0 - tg.size().y / 2.0 + dy
+    } else {
+        rect.center().y - tg.size().y * 0.5 + dy
+    };
+    p.galley(pos2(rect.left() + title_x, title_y), tg, TEXT);
+    if let Some((sub_txt, has_dot)) = sub {
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(sub_txt.to_string(), theme::font(12.0), TEXT3);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let g = p.layout_job(job);
+        p.galley(
+            pos2(rect.left() + title_x, rect.center().y + 2.0 + dy),
+            g,
+            TEXT3,
+        );
+        if has_dot {
+            let c = pos2(rect.right() - 40.0, rect.center().y + dy);
+            p.circle_filled(c, 7.0, ACCENT.gamma_multiply(0.22));
+            fx::dot(p, c, 3.5, ACCENT_HI);
+        }
     }
     // The chevron turns down as it opens.
-    let c = pos2(rect.right() - 20.0, rect.center().y + dy);
+    let c = pos2(rect.right() - chev_x, rect.center().y + dy);
     let a = open * std::f32::consts::FRAC_PI_2;
     let rot = |v: Vec2| vec2(v.x * a.cos() - v.y * a.sin(), v.x * a.sin() + v.y * a.cos());
-    let st = egui::Stroke::new(1.6, theme::mix(TEXT2, TEXT, hot));
-    p.line_segment([c + rot(vec2(-2.5, -5.0)), c + rot(vec2(2.5, 0.0))], st);
-    p.line_segment([c + rot(vec2(2.5, 0.0)), c + rot(vec2(-2.5, 5.0))], st);
-    widgets::ring(ui, &resp, 12.0);
+    let st = egui::Stroke::new(
+        if compact { 1.5 } else { 1.6 },
+        theme::mix(TEXT2, TEXT, hot),
+    );
+    let (cx, cy) = if compact { (2.2, 4.4) } else { (2.5, 5.0) };
+    p.line_segment([c + rot(vec2(-cx, -cy)), c + rot(vec2(cx, 0.0))], st);
+    p.line_segment([c + rot(vec2(cx, 0.0)), c + rot(vec2(-cx, cy))], st);
+    widgets::ring(ui, &resp, radius);
     state.show_body_unindented(ui, |ui| {
         ui.add_space(6.0);
         egui::Frame::new()
             .inner_margin(egui::Margin {
-                left: 6,
-                right: 6,
+                left: body_pad_x,
+                right: body_pad_x,
                 top: 0,
-                bottom: 8,
+                bottom: body_pad_b,
             })
             .show(ui, add);
     });
+}
+
+/// A folding section: a header row (icon, title, a line, a dot when something in it
+/// differs from the recommended) that opens what's under it.
+pub(super) fn fold(
+    ui: &mut egui::Ui,
+    id: &str,
+    icon: Icon,
+    title: &str,
+    sub: &str,
+    changed: bool,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    fold_styled(ui, id, icon, title, Some((sub, changed)), false, add);
 }

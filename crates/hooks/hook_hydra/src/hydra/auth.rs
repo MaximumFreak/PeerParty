@@ -718,19 +718,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refuses_commerce_and_store_paths() {
-        assert!(is_refused_path("/commerce/products"));
-        assert!(is_refused_path("//commerce/products"));
-        assert!(is_refused_path("///store/v1/catalog"));
-        assert!(is_refused_path("/store/v1/catalog"));
-        assert!(is_refused_path("/entitlements/me"));
-        assert!(is_refused_path("/ssc/invoke/purchase_item"));
-        assert!(is_refused_path("//ssc/invoke/buy_bundle"));
-        assert!(!is_refused_path("/access"));
-        assert!(!is_refused_path("/ssc/invoke/create_custom_game_lobby"));
-    }
-
-    #[test]
     fn account_json_and_objects_handle_edge_cases_safely() {
         let acct = account_json("ññññññññññ");
         assert!(

@@ -633,15 +633,7 @@ impl ShellUi {
                         ) {
                             actions.push(ShellAction::SetRenderScale(auto_val));
                         }
-                        for (lbl, pct) in [
-                            ("100%", 100u8),
-                            ("85%", 85),
-                            ("75%", 75),
-                            ("67%", 67),
-                            ("50%", 50),
-                            ("40%", 40),
-                            ("33%", 33),
-                        ] {
+                        for (pct, lbl) in crate::perf_cards::RENDER_SCALE_PRESETS {
                             if shell_chrome::pill_button(
                                 ui,
                                 lbl,

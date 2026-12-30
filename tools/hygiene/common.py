@@ -17,7 +17,7 @@ if _TOOLS_DIR not in sys.path:
 from workspace_graph import ROOT_DEFAULT  # noqa: E402, F401
 from workspace_graph.cycles import (  # noqa: E402
     _raw_string_hashes,
-    _skip_block_comment,
+    _scan_rust_line_core,
     _skip_rust_char_literal,
 )
 
@@ -212,93 +212,15 @@ def _scan_rust_line(
     (`raw_hashes`) across lines. String/raw-string/char literals are preserved verbatim in the
     returned code string so downstream literal-matching regexes continue to work.
     """
-    n = len(line)
-    if (
-        block_depth == 0
-        and raw_hashes is None
-        and "/" not in line
-        and '"' not in line
-        and "'" not in line
-    ):
-        opens = line.count("{")
-        closes = line.count("}")
-        fast_delims = "".join(ch for ch in line if ch in "()[]{};")
-        return line, opens, closes, fast_delims, 0, None
-
-    i = 0
-    opens = 0
-    closes = 0
-    delims: list[str] = []
-    code_parts: list[str] | None = None
-    chunk_start = 0
-
-    if raw_hashes is not None:
-        end_tok = '"' + ("#" * raw_hashes)
-        k = line.find(end_tok)
-        if k == -1:
-            masked = " " * (len(line) - 1) + "\n" if line.endswith("\n") else " " * len(line)
-            return masked, 0, 0, "", 0, raw_hashes
-        i = k + len(end_tok)
-        code_parts = [" " * i]
-        chunk_start = i
-        raw_hashes = None
-
-    while i < n:
-        ch = line[i]
-        # Inside a nested block comment.
-        if block_depth > 0:
-            if code_parts is None:
-                code_parts = [line[:chunk_start]]
-            comment_start = i
-            i, block_depth = _skip_block_comment(line, i, block_depth)
-            code_parts.append(" " * (i - comment_start))
-            chunk_start = i
-            continue
-        # Line comment outside literals.
-        if ch == "/" and i + 1 < n and line[i + 1] == "/":
-            if code_parts is None:
-                return line[:i], opens, closes, "".join(delims), 0, None
-            code_parts.append(line[chunk_start:i])
-            return "".join(code_parts), opens, closes, "".join(delims), 0, None
-        # Block comment start outside literals.
-        if ch == "/" and i + 1 < n and line[i + 1] == "*":
-            if code_parts is None:
-                code_parts = [line[:i]]
-            else:
-                code_parts.append(line[chunk_start:i])
-            comment_start = i
-            i, block_depth = _skip_block_comment(line, i + 2, 1)
-            code_parts.append(" " * (i - comment_start))
-            chunk_start = i
-            continue
-        # Raw string literal: track unclosed multi-line raw strings via `raw_hashes`.
-        raw = _raw_string_hashes(line, i)
-        if raw is not None:
-            content_start, hashes = raw
-            end_tok = '"' + ("#" * hashes)
-            k = line.find(end_tok, content_start)
-            if k != -1:
-                i = k + len(end_tok)
-                continue
-            raw_hashes = hashes
-            break
-        # Normal/byte string or char literal.
-        if ch in ('"', "'"):
-            lit_end = _skip_rust_literal(line, i)
-            if lit_end is not None:
-                i = lit_end
-                continue
-        if ch == "{":
-            opens += 1
-        elif ch == "}":
-            closes += 1
-        if ch in "()[]{};":
-            delims.append(ch)
-        i += 1
-    if code_parts is None:
-        return line, opens, closes, "".join(delims), block_depth, raw_hashes
-    code_parts.append(line[chunk_start:])
-    return "".join(code_parts), opens, closes, "".join(delims), block_depth, raw_hashes
+    code, opens, closes, delims, block_depth, raw_hashes, _ = _scan_rust_line_core(
+        line,
+        block_depth,
+        raw_hashes,
+        False,
+        mask_literals=False,
+        collect_delims=True,
+    )
+    return code, opens, closes, delims, block_depth, raw_hashes
 
 
 def _scan_code_line(line: str) -> tuple[str, int, int]:

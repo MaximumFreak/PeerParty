@@ -9,7 +9,7 @@ fn storage_files() -> Vec<(String, u32, u32)> {
 }
 
 fn storage_entry(name: *const c_char) -> Option<(String, u32, u32)> {
-    let n = safe(&s(name))?;
+    let n = crate::util::local_store::file_name(&s(name))?;
     storage_files().into_iter().find(|(f, ..)| *f == n)
 }
 
@@ -246,22 +246,26 @@ vtable_group! {
         "GetFileList" fn cloud_list(_this: usize, container: *const c_char, listener: usize) {
             ours();
             let c = s(container);
-            let files: Vec<(String, u32, u32, String)> = listing(root().zip(safe(&c)).map(|(r, c)| r.join("cloud").join(c)))
-                .into_iter()
-                .map(|(n, size, t)| {
-                    let hash = cloud_path(&c, &n)
-                        .and_then(|p| {
-                            let f = std::fs::File::open(p).ok()?;
-                            let len = f.metadata().ok()?.len();
-                            if len > MAX_CLOUD_FILE as u64 {
-                                return None;
-                            }
-                            crate::util::crypto::md5_hex_reader(f, MAX_CLOUD_FILE as u64).ok()
-                        })
-                        .unwrap_or_default();
-                    (n, size, t, hash)
-                })
-                .collect();
+            let files: Vec<(String, u32, u32, String)> = listing(
+                root()
+                    .zip(crate::util::local_store::file_name(&c))
+                    .map(|(r, c)| r.join("cloud").join(c)),
+            )
+            .into_iter()
+            .map(|(n, size, t)| {
+                let hash = cloud_path(&c, &n)
+                    .and_then(|p| {
+                        let f = std::fs::File::open(p).ok()?;
+                        let len = f.metadata().ok()?.len();
+                        if len > MAX_CLOUD_FILE as u64 {
+                            return None;
+                        }
+                        crate::util::crypto::md5_hex_reader(f, MAX_CLOUD_FILE as u64).ok()
+                    })
+                    .unwrap_or_default();
+                (n, size, t, hash)
+            })
+            .collect();
             let count = files.len() as u32;
             let used = files.iter().fold(0u32, |a, f| a.saturating_add(f.1));
             crate::galaxy::lock_sdk(&X, "galaxy.ext.x").cloud_list = files;

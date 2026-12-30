@@ -324,10 +324,6 @@ fn welcome_footer(
         });
 }
 
-fn paint_welcome_chrome(ui: &egui::Ui, shell: egui::layers::ShapeIdx, r: egui::Rect) {
-    super::chrome::paint_modal_chrome(ui, shell, r, 18, 48, 46.0);
-}
-
 impl App {
     pub(super) fn welcome_modal(&mut self, ctx: &egui::Context) {
         let Some(mut w) = self.modals.welcome.take() else {
@@ -464,7 +460,7 @@ impl App {
                     });
                 });
                 let r = out.response.rect;
-                paint_welcome_chrome(ui, shell, r);
+                super::chrome::paint_modal_chrome(ui, shell, r, 18, 48, 46.0);
                 #[cfg(test)]
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(super::welcome_steps::tests::card_id(), r));

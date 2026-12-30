@@ -178,61 +178,57 @@ fn name_of(p: *const c_char) -> Option<String> {
     }
 }
 
-/// The player's files, by the game's names (`a/b.sav`), sorted.
-fn list(dir: &Path) -> Vec<(String, u64)> {
-    fn walk(base: &Path, p: &Path, out: &mut Vec<(String, u64)>) {
-        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-            if out.len() >= 10_000 {
-                return;
+fn walk_files(
+    base: &Path,
+    p: &Path,
+    seen: &mut usize,
+    on_file: &mut impl FnMut(&Path, &std::fs::DirEntry),
+) {
+    for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+        if *seen >= 10_000 {
+            return;
+        }
+        let path = e.path();
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            // write_whole's work folder.
+            if e.file_name() != ".peerparty-writing" {
+                walk_files(base, &path, seen, on_file);
             }
-            let path = e.path();
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_symlink() {
-                continue;
-            }
-            if ft.is_dir() {
-                // write_whole's work folder.
-                if e.file_name() != ".peerparty-writing" {
-                    walk(base, &path, out);
-                }
-            } else if ft.is_file()
-                && let Ok(meta) = e.metadata()
-                && let Ok(rel) = path.strip_prefix(base)
-            {
-                out.push((rel.to_string_lossy().replace('\\', "/"), meta.len()));
-            }
+        } else if ft.is_file() && path.strip_prefix(base).is_ok() {
+            *seen += 1;
+            on_file(&path, &e);
         }
     }
+}
+
+/// The player's files, by the game's names (`a/b.sav`), sorted.
+fn list(dir: &Path) -> Vec<(String, u64)> {
     let mut out = Vec::new();
-    walk(dir, dir, &mut out);
+    let mut seen = 0;
+    walk_files(dir, dir, &mut seen, &mut |path, e| {
+        if let Ok(meta) = e.metadata()
+            && let Ok(rel) = path.strip_prefix(dir)
+        {
+            out.push((rel.to_string_lossy().replace('\\', "/"), meta.len()));
+        }
+    });
     out.sort();
     out
 }
 
 /// Counts the player's files without allocating names or sorting.
 fn count_files(dir: &Path) -> usize {
-    fn walk(base: &Path, p: &Path, count: &mut usize) {
-        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-            if *count >= 10_000 {
-                return;
-            }
-            let path = e.path();
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_symlink() {
-                continue;
-            }
-            if ft.is_dir() {
-                // write_whole's work folder.
-                if e.file_name() != ".peerparty-writing" {
-                    walk(base, &path, count);
-                }
-            } else if ft.is_file() && e.metadata().is_ok() && path.strip_prefix(base).is_ok() {
-                *count += 1;
-            }
-        }
-    }
     let mut count = 0;
-    walk(dir, dir, &mut count);
+    let mut seen = 0;
+    walk_files(dir, dir, &mut seen, &mut |_, e| {
+        if e.metadata().is_ok() {
+            count += 1;
+        }
+    });
     count
 }
 

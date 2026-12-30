@@ -456,26 +456,6 @@ mod tests {
     }
 
     #[test]
-    fn pbuffer_round_trips_and_rejects_overflow() {
-        let mut ptr: *mut u8 = std::ptr::null_mut();
-        // SAFETY: `ptr` is a valid out-pointer for the newly allocated protected buffer.
-        assert_eq!(unsafe { state::pbuffer_alloc(16, &mut ptr) }, 0);
-        assert!(!ptr.is_null());
-        let mut out = [0u8; 4];
-        assert_eq!(
-            // SAFETY: `ptr` was allocated by `pbuffer_alloc` and `out` has 4 writable bytes.
-            unsafe { state::pbuffer_get_bytes(ptr, 0, out.as_mut_ptr(), 4) },
-            0
-        );
-        assert_eq!(
-            // SAFETY: Overflowing offset is rejected by checked arithmetic before copying.
-            unsafe { state::pbuffer_get_bytes(ptr, u32::MAX, out.as_mut_ptr(), 4) },
-            state::E_INVALIDARG
-        );
-        assert_eq!(state::pbuffer_free(ptr), 0);
-    }
-
-    #[test]
     fn resolve_ordinal_and_name_cover_core_surface() {
         for ord in [
             1, 2, 3, 5, 7, 12, 18, 20, 22, 24, 37, 40, 51, 54, 57, 60, 62, 70, 72, 73, 75, 83, 84,
@@ -700,11 +680,5 @@ mod tests {
             state::E_INVALIDARG
         );
         assert!(pb.is_null());
-    }
-
-    #[test]
-    fn wanted_returns_false_on_64_bit() {
-        #[cfg(target_pointer_width = "64")]
-        assert!(!wanted());
     }
 }

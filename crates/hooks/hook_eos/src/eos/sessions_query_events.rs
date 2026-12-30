@@ -264,17 +264,6 @@ eos_fn! {
 
 // ---- details & active sessions ----
 
-fn with_details<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
-    let l = super::super::lock_sdk(&H, "eos.sessions.h")
-        .details
-        .get(&h)
-        .map(|l| (**l).clone());
-    match l {
-        Some(l) => f(&l),
-        None => missing,
-    }
-}
-
 fn with_details_ref<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
     let guard = super::super::lock_sdk(&H, "eos.sessions.h");
     match guard.details.get(&h) {
@@ -447,7 +436,10 @@ eos_fn! {
         if out.is_null() { return INVALID_PARAMETERS; }
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = 0 };
-        let p = with_details(h, 0, hand_out_details_info);
+        let Some(l) = with_details_ref(h, None, |l| Some(l.clone())) else {
+            return INVALID_PARAMETERS;
+        };
+        let p = hand_out_details_info(&l);
         if p == 0 { return INVALID_PARAMETERS; }
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = p };

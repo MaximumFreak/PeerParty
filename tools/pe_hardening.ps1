@@ -18,7 +18,10 @@ param(
     [string]$Format,
 
     [Parameter(Mandatory = $false)]
-    [string]$DisplayName = ""
+    [string]$DisplayName = "",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$RequireCfg
 )
 
 $ErrorActionPreference = "Stop"
@@ -55,6 +58,9 @@ if ($expectedMagic -eq 0x020B) {
         @("DYNAMICBASE", 0x0040),
         @("NXCOMPAT",    0x0100)
     )
+}
+if ($RequireCfg) {
+    $requiredFlags += ,@("GUARD_CF", 0x4000)
 }
 foreach ($item in $requiredFlags) {
     if (($dllChars -band $item[1]) -eq 0) {

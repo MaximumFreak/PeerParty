@@ -122,7 +122,7 @@ fn respond_to_invite_returns_respond_response_type_and_joins_party() {
 fn kick_self_clears_current_party_and_create_game_honors_port() {
     let _g = test_guard();
     let (local_peer, _, _, _) = local_identity();
-    let local_pid = player_id_of(local_peer);
+    let local_pid = social_id_of(local_peer);
 
     let (c1, _) = handle_rpc(20, "PartyRpc.CreateV1Request", &Json::obj(vec![]));
     assert_eq!(c1, 200);
@@ -163,8 +163,8 @@ fn kick_self_clears_current_party_and_create_game_honors_port() {
 fn from_lan_lobby_prunes_departed_members_promotes_leader_and_keeps_metadata() {
     let peer_a = PeerId([0x11; 16]);
     let peer_b = PeerId([0x22; 16]);
-    let pid_a = player_id_of(peer_a);
-    let pid_b = player_id_of(peer_b);
+    let pid_a = social_id_of(peer_a);
+    let pid_b = social_id_of(peer_b);
 
     let players_json = Json::Arr(vec![
         PartyPlayerRec {
@@ -222,7 +222,7 @@ fn from_lan_lobby_prunes_departed_members_promotes_leader_and_keeps_metadata() {
 #[test]
 fn non_host_cannot_mutate_or_end_game_instance() {
     let _g = test_guard();
-    let other_host = player_id_of(PeerId([0x77; 16]));
+    let other_host = social_id_of(PeerId([0x77; 16]));
     let gid = "gi-non-host-auth".to_string();
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
@@ -298,8 +298,8 @@ fn party_from_lan_lobby_caps_players_at_max() {
 fn assign_leader_only_mutates_on_authorized_existing_member() {
     let _g = test_guard();
     let (local_peer, local_social_id, local_name, local_disc) = local_identity();
-    let local_pid = player_id_of(local_peer);
-    let other_pid = player_id_of(PeerId([0x44; 16]));
+    let local_pid = social_id_of(local_peer);
+    let other_pid = social_id_of(PeerId([0x44; 16]));
     let party_id = "party-assign-leader-test".to_string();
 
     {

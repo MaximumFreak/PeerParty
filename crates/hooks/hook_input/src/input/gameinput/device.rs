@@ -117,30 +117,25 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
         // SAFETY: Slot 19 on v4 `IGameInputDevice` is `GetPnpPath`.
         let get_pnp: unsafe extern "system" fn(usize, u32, *mut u8) -> u32 =
             unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(19)) };
-        let mut buf = [0u8; 512];
-        // SAFETY: `buf` is writable for `buf.len()` bytes.
-        let n = unsafe { get_pnp(d, buf.len() as u32, buf.as_mut_ptr()) };
-        let key = if let Some(slice) = (n > 0).then(|| buf.get(..n as usize)).flatten() {
+        let decode = |buf: &[u8], len: u32| {
+            let slice = (len > 0).then(|| buf.get(..len as usize)).flatten()?;
             let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
             slice
                 .get(..end)
                 .and_then(|s| std::str::from_utf8(s).ok())
                 .map(kbm_device_key)
                 .filter(|&k| k != 0)
+        };
+        let mut buf = [0u8; 512];
+        // SAFETY: `buf` is writable for `buf.len()` bytes.
+        let n = unsafe { get_pnp(d, buf.len() as u32, buf.as_mut_ptr()) };
+        let key = if let Some(k) = decode(&buf, n) {
+            Some(k)
         } else if (n as usize) > buf.len() && n <= 4096 {
             let mut big = vec![0u8; n as usize];
             // SAFETY: `big` is allocated with length `n`.
             let n2 = unsafe { get_pnp(d, n, big.as_mut_ptr()) };
-            if let Some(slice) = (n2 > 0).then(|| big.get(..n2 as usize)).flatten() {
-                let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-                slice
-                    .get(..end)
-                    .and_then(|s| std::str::from_utf8(s).ok())
-                    .map(kbm_device_key)
-                    .filter(|&k| k != 0)
-            } else {
-                None
-            }
+            decode(&big, n2)
         } else {
             None
         };

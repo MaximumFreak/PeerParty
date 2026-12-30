@@ -45,6 +45,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 from _win32_capture import (  # noqa: E402
     copy_probe_scripts,
     interpreter,
+    pid_alive,
     read_own_log,
     write_json_atomic,
 )
@@ -410,15 +411,7 @@ k32.CloseHandle.argtypes = [ctypes.c_void_p]
 
 
 def alive(pid):
-    h = k32.OpenProcess(0x1000, False, pid)
-    if not h:
-        return False
-    try:
-        code = ctypes.c_uint32(0)
-        ok = k32.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
-        return bool(ok) and code.value == 259
-    finally:
-        k32.CloseHandle(ctypes.c_void_p(h))
+    return pid_alive(k32, pid)
 
 
 def terminate_pid(pid):

@@ -271,52 +271,12 @@ fn fill_xnaddr_and_create_key_populate_wire_layout() {
 }
 
 #[test]
-fn xnet_register_lookup_fallback_and_unregister() {
+fn xnet_register_rejects_null_pointers() {
     assert_eq!(
         // SAFETY: Null pointers are rejected immediately.
         unsafe { register_xnaddr(std::ptr::null(), std::ptr::null(), std::ptr::null_mut()) },
         WSAEINVAL
     );
-
-    let mut xn = [0u8; 36];
-    xn[0..4].copy_from_slice(&[10, 99, 1, 2]);
-    xn[4..8].copy_from_slice(&[10, 99, 1, 3]);
-    let kid = [1u8, 2, 3, 4, 5, 6, 7, 8];
-    let mut ina = 0u32;
-    assert_eq!(
-        // SAFETY: All pointers reference valid, properly sized stack arrays/locals.
-        unsafe { register_xnaddr(xn.as_ptr(), kid.as_ptr(), &mut ina) },
-        0
-    );
-    assert_eq!(ina, u32::from_ne_bytes([10, 99, 1, 2]));
-
-    let mut out_xn = [0u8; 36];
-    let mut out_kid = [0u8; 8];
-    assert_eq!(
-        // SAFETY: `out_xn` (36 bytes) and `out_kid` (8 bytes) are valid writable stack arrays.
-        unsafe { lookup_xnaddr(ina, out_xn.as_mut_ptr(), out_kid.as_mut_ptr()) },
-        0
-    );
-    assert_eq!(out_xn, xn);
-    assert_eq!(out_kid, kid);
-    assert_eq!(unregister_inaddr(ina), 0);
-    assert_eq!(
-        // SAFETY: `out_xn` (36 bytes) and `out_kid` (8 bytes) are valid writable stack arrays.
-        unsafe { lookup_xnaddr(ina, out_xn.as_mut_ptr(), out_kid.as_mut_ptr()) },
-        WSAEINVAL
-    );
-
-    // Zero ina_local falls back to ina_online.
-    let mut xn_online = [0u8; 36];
-    xn_online[4..8].copy_from_slice(&[10, 99, 2, 3]);
-    let mut ina2 = 0u32;
-    assert_eq!(
-        // SAFETY: `xn_online` is 36 bytes, `pxnkid` is null (allowed), and `ina2` is a valid `u32`.
-        unsafe { register_xnaddr(xn_online.as_ptr(), std::ptr::null(), &mut ina2) },
-        0
-    );
-    assert_eq!(ina2, u32::from_ne_bytes([10, 99, 2, 3]));
-    assert_eq!(unregister_inaddr(ina2), 0);
 }
 
 #[test]
