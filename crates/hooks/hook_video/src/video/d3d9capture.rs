@@ -364,15 +364,20 @@ impl D3d9Capture {
         let mut order = [0usize; 4];
         let mut count = 0usize;
         for (i, copy) in self.copies.iter().take(order.len()).enumerate() {
-            if copy.pending {
-                order[count] = i;
+            if let (true, Some(slot)) = (copy.pending, order.get_mut(count)) {
+                *slot = i;
                 count += 1;
             }
         }
-        order[..count].sort_by_key(|&i| self.copies[i].order);
+        let Some(active) = order.get_mut(..count) else {
+            return;
+        };
+        active.sort_by_key(|&i| self.copies.get(i).map_or(u64::MAX, |c| c.order));
         let (w, h) = self.size;
-        for &i in &order[..count] {
-            let c = &self.copies[i];
+        for &i in active.iter() {
+            let Some(c) = self.copies.get(i) else {
+                continue;
+            };
             // IDirect3DQuery9::GetData (7) with D3DGETDATA_FLUSH (1): S_OK once the GPU is
             // past it, flushing any queued command buffer under DXVK/Wine so readback slots
             // never stall pending.
@@ -383,7 +388,9 @@ impl D3d9Capture {
                 (Way::On12 { .. }, _) => true,
                 (Way::Shared { ring, .. }, InFlightOther::Shared(tex11)) => match ring.pick() {
                     Some(slot) => {
-                        ring.ctx.copy_resource(&ring.textures[slot], tex11);
+                        if let Some(dst) = ring.textures.get(slot) {
+                            ring.ctx.copy_resource(dst, tex11);
+                        }
                         ring.finish(slot);
                         true
                     }
@@ -412,7 +419,9 @@ impl D3d9Capture {
             if !taken {
                 break;
             }
-            self.copies[i].pending = false;
+            if let Some(c) = self.copies.get_mut(i) {
+                c.pending = false;
+            }
         }
     }
 
@@ -426,7 +435,7 @@ impl D3d9Capture {
 
     /// Starts copying `back` (the back buffer about to be presented), if a copy is free.
     fn start(&mut self, back: &ComPtr<IDirect3DSurface9>) {
-        let Some(i) = self.copies.iter().position(|c| !c.pending) else {
+        let Some(c) = self.copies.iter_mut().find(|c| !c.pending) else {
             return;
         };
         let (w, h) = self.size;
@@ -440,7 +449,6 @@ impl D3d9Capture {
         {
             return;
         }
-        let c = &self.copies[i];
         // StretchRect (34): the whole surface, converted (and resolved), no filtering.
         if self.device.stretch_rect(back, &c.target, 0) < 0 {
             return;
@@ -455,7 +463,6 @@ impl D3d9Capture {
         c.query.issue(1);
         c.query.get_data(None, 1);
         self.next_order += 1;
-        let c = &mut self.copies[i];
         c.pending = true;
         c.order = self.next_order;
     }

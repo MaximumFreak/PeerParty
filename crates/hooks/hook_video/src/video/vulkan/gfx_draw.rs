@@ -77,7 +77,7 @@ fn prepare_draw_wait(
     let (at, cmd, fence, sem) = {
         let (_, ring, next) = d.pools.get(&family)?;
         let at = *next;
-        let (cmd, fence, sem) = ring[at];
+        let (cmd, fence, sem) = ring.get(at).copied()?;
         (at, cmd, fence, sem)
     };
     let enc = encoding(swap.format, swap.color_space);
@@ -258,7 +258,7 @@ pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option
     let (short, long);
     let stages: &[u32] = if info.wait_count <= 16 {
         short = [0x10000u32; 16];
-        &short[..info.wait_count as usize]
+        short.get(..info.wait_count as usize).unwrap_or(&short)
     } else {
         long = vec![0x10000u32; info.wait_count as usize];
         &long
@@ -306,16 +306,17 @@ pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option
                 };
                 let mut fresh = 0u64;
                 let replaced = if let Some((_, ring, _)) = d.pools.get_mut(&family)
-                    && ring.get(at).is_some_and(|e| e.1 == fence)
+                    && let Some(entry) = ring.get_mut(at)
+                    && entry.1 == fence
                 {
                     // SAFETY: Submit failed so `fence` is not in flight on the GPU, and
                     // `_wait_guard` excludes concurrent `vkWaitForFences` callers.
                     unsafe { (fx.destroy_fence)(dev, fence, 0) };
-                    ring[at].1 = 0;
+                    entry.1 = 0;
                     // SAFETY: `dev`, `fence_info`, and `&mut fresh` are valid for `vkCreateFence`.
                     let r = unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fresh) };
                     if made(r, &mut fresh) {
-                        ring[at].1 = fresh;
+                        entry.1 = fresh;
                         true
                     } else {
                         false

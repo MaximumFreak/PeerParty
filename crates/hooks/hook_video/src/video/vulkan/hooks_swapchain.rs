@@ -88,7 +88,9 @@ pub(super) fn preferred_present_mode(dev: usize, surface: u64, given_mode: u32) 
     if unsafe { get_modes(phys, surface, &mut count, modes.as_mut_ptr()) } < 0 {
         return given_mode;
     }
-    let list = &modes[..(count as usize).min(cap)];
+    let Some(list) = modes.get(..(count as usize).min(cap)) else {
+        return given_mode;
+    };
     // MAILBOX (1) never blocks and never tears; IMMEDIATE (0) is the fallback.
     if list.contains(&1) {
         1

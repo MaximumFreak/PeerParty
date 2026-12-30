@@ -82,7 +82,9 @@ pub(super) fn pack_wgi_gamepad(pad: &VirtualPad, out: &mut [u8; 64]) {
     let rx = (f64::from(pad.thumb_rx) / 32767.0).clamp(-1.0, 1.0);
     let ry = (f64::from(pad.thumb_ry) / 32767.0).clamp(-1.0, 1.0);
     for (i, v) in [lt, rt, lx, ly, rx, ry].into_iter().enumerate() {
-        out[16 + i * 8..24 + i * 8].copy_from_slice(&v.to_le_bytes());
+        if let Some(dst) = out.get_mut(16 + i * 8..24 + i * 8) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
     }
 }
 

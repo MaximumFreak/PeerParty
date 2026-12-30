@@ -58,7 +58,7 @@ fn is_companion_strip<T: Copy + Into<u32>>(entry: &[T]) -> bool {
         .iter()
         .position(|&c| c.into() == b'=' as u32)
         .unwrap_or(entry.len());
-    let name = &entry[..eq];
+    let name = entry.get(..eq).unwrap_or(entry);
     COMPANION_STRIP.iter().any(|&strip| {
         name.len() == strip.len()
             && name
@@ -75,7 +75,9 @@ fn env_key_upper<T: Copy + Into<u32>>(entry: &[T]) -> Vec<u32> {
         .iter()
         .position(|&c| c.into() == b'=' as u32)
         .unwrap_or(entry.len());
-    entry[..eq]
+    entry
+        .get(..eq)
+        .unwrap_or(entry)
         .iter()
         .map(|&c| {
             let u = c.into();

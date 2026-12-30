@@ -23,7 +23,7 @@ use crate::input::{GLOBALS, Policy, device, first_use, policy, shm, topology};
 use crate::log;
 
 pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
-    let Some(h) = DETOURS.dev_state.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_state.hooks.get(i).and_then(|s| s.get()) else {
         return E_FAIL;
     };
     // SAFETY: Forwards the caller's `GetDeviceState` arguments to the real method.
@@ -393,7 +393,7 @@ pub(super) fn dev_data(
     count: *mut u32,
     flags: u32,
 ) -> i32 {
-    let Some(h) = DETOURS.dev_data.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_data.hooks.get(i).and_then(|s| s.get()) else {
         return E_FAIL;
     };
     let room = if count.is_null() {
@@ -448,7 +448,7 @@ pub(super) fn dev_data(
 }
 
 pub(super) fn dev_release(i: usize, this: usize) -> u32 {
-    let Some(h) = DETOURS.dev_release.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_release.hooks.get(i).and_then(|s| s.get()) else {
         return 0;
     };
     // SAFETY: Forwards `Release` to the real COM method.
@@ -460,7 +460,7 @@ pub(super) fn dev_release(i: usize, this: usize) -> u32 {
 }
 
 pub(super) fn set_property(i: usize, this: usize, prop: usize, value: *const u8) -> i32 {
-    let Some(h) = DETOURS.dev_property.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_property.hooks.get(i).and_then(|s| s.get()) else {
         return E_FAIL;
     };
     // SAFETY: Forwards the caller's `SetProperty` arguments to the real method.
@@ -472,7 +472,7 @@ pub(super) fn set_property(i: usize, this: usize, prop: usize, value: *const u8)
 }
 
 pub(super) fn set_data_format(i: usize, this: usize, format: *const DataFormat) -> i32 {
-    let Some(h) = DETOURS.dev_format.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_format.hooks.get(i).and_then(|s| s.get()) else {
         return E_FAIL;
     };
     // SAFETY: Forwards the caller's `SetDataFormat` arguments to the real method.
@@ -559,7 +559,7 @@ pub(super) fn allow_foreground_fallback(
 }
 
 pub(super) fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u32) -> i32 {
-    let Some(h) = DETOURS.dev_coop.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_coop.hooks.get(i).and_then(|s| s.get()) else {
         return E_FAIL;
     };
     if crate::window::focus_spoofed() || shm::attached() {
@@ -658,7 +658,7 @@ pub(super) fn create_effect(
     out: *mut usize,
     outer: usize,
 ) -> i32 {
-    let Some(h) = DETOURS.dev_effect.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_effect.hooks.get(i).and_then(|s| s.get()) else {
         return E_FAIL;
     };
     if feedback_refused(this, "CreateEffect") {
@@ -673,7 +673,7 @@ pub(super) fn create_effect(
 }
 
 pub(super) fn send_command(i: usize, this: usize, flags: u32) -> i32 {
-    let Some(h) = DETOURS.dev_command.hooks[i].get() else {
+    let Some(h) = DETOURS.dev_command.hooks.get(i).and_then(|s| s.get()) else {
         return E_FAIL;
     };
     if feedback_refused(this, "SendForceFeedbackCommand") {

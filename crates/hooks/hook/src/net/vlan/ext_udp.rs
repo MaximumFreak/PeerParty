@@ -22,7 +22,7 @@ impl ExtUdp {
                             let Ok(n) = rx_local.recv(&mut buf) else {
                                 continue;
                             };
-                            let _ = tx_ext.send_to(&buf[..n], dest);
+                            let _ = tx_ext.send_to(buf.get(..n).unwrap_or(&buf), dest);
                         }
                     })
                     .ok()?;
@@ -234,7 +234,7 @@ pub(super) fn get_or_create_ext_udp(
                         if let Some((asock, _, _)) =
                             get_or_alloc_ext_alias(&aliases, &by_local, from, slot, false)
                         {
-                            let _ = asock.send_to(&buf[..n], target);
+                            let _ = asock.send_to(buf.get(..n).unwrap_or(&buf), target);
                         }
                     }
                     Ok(_) => continue,

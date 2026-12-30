@@ -342,7 +342,7 @@ pub(super) unsafe fn dispatch_udp_send(
                     && let Some(payload) = gather(r as usize, false)
                 {
                     let n = (r as usize).min(payload.len());
-                    f.relay_broadcast(local, dest, &payload[..n]);
+                    f.relay_broadcast(local, dest, payload.get(..n).unwrap_or(&payload));
                 }
             }
             r
@@ -452,8 +452,10 @@ unsafe fn log_connect_diag(
         let is_udp = unsafe { is_datagram(s) };
         // SAFETY: Checked `name` is non-null and `len >= 4`.
         let b = unsafe { std::slice::from_raw_parts(name, (len as usize).min(28)) };
-        let family = u16::from_le_bytes([b[0], b[1]]);
-        let port = u16::from_be_bytes([b[2], b[3]]);
+        let (family, port) = match b {
+            &[b0, b1, b2, b3, ..] => (u16::from_le_bytes([b0, b1]), u16::from_be_bytes([b2, b3])),
+            _ => (0, 0),
+        };
         crate::log::throttled_key(
             ("ipfwd diag-unparsed", api, family, len, port, err),
             4,
@@ -495,10 +497,11 @@ unsafe fn is_local_or_lan_dest(name: *const u8, len: i32) -> bool {
     if !name.is_null() && len >= 24 {
         // SAFETY: Checked `name` is non-null and `len >= 24` for a `SOCKADDR_IN6` header+addr.
         let b = unsafe { std::slice::from_raw_parts(name, 24) };
-        let family = u16::from_le_bytes([b[0], b[1]]);
-        if family == 23 {
+        if let (&[b0, b1, ..], Some(addr)) = (b, b.get(8..24))
+            && u16::from_le_bytes([b0, b1]) == 23
+        {
             let mut octets = [0u8; 16];
-            octets.copy_from_slice(&b[8..24]);
+            octets.copy_from_slice(addr);
             let v6 = std::net::Ipv6Addr::from(octets);
             return v6.is_loopback()
                 || v6.is_unique_local()

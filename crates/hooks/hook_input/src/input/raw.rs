@@ -10,9 +10,10 @@ pub(super) fn note_raw_reached(kind: u32, report: &[u8], header: usize) {
     }
     match kind {
         RIM_TYPEKEYBOARD
-            if report.len() >= header + 4
-                && u16::from_le_bytes([report[header + 2], report[header + 3]]) & RI_KEY_BREAK
-                    == 0 =>
+            if report
+                .get(header + 2..header + 4)
+                .and_then(|s| s.first_chunk::<2>().copied())
+                .is_some_and(|b| u16::from_le_bytes(b) & RI_KEY_BREAK == 0) =>
         {
             GLOBALS
                 .overlay_hold
@@ -33,13 +34,22 @@ pub(super) fn note_raw_reached(kind: u32, report: &[u8], header: usize) {
 /// button press, not only buttons let go. RAWMOUSE as `releases_only_at` has it:
 /// usButtonFlags at 4, lLastX at 12, lLastY at 16.
 pub(super) fn raw_mouse_input(report: &[u8], header: usize) -> bool {
-    if report.len() < header + 20 {
+    let Some(m) = report.get(header..header + 20) else {
         return false;
-    }
-    let m = header;
-    u16::from_le_bytes([report[m + 4], report[m + 5]]) & !MOUSE_UPS != 0
-        || i32::from_le_bytes(std::array::from_fn(|i| report[m + 12 + i])) != 0
-        || i32::from_le_bytes(std::array::from_fn(|i| report[m + 16 + i])) != 0
+    };
+    let btns = m
+        .get(4..6)
+        .and_then(|s| s.first_chunk::<2>().copied())
+        .map_or(0, u16::from_le_bytes);
+    let lx = m
+        .get(12..16)
+        .and_then(|s| s.first_chunk::<4>().copied())
+        .map_or(0, i32::from_le_bytes);
+    let ly = m
+        .get(16..20)
+        .and_then(|s| s.first_chunk::<4>().copied())
+        .map_or(0, i32::from_le_bytes);
+    btns & !MOUSE_UPS != 0 || lx != 0 || ly != 0
 }
 
 pub(super) fn hook_raw_input() -> usize {
@@ -396,12 +406,12 @@ pub(super) fn finalize_raw_input_data(
     if kept {
         return rc;
     }
-    if report.len() >= header + RAWMOUSE_SIZE {
-        let kind = u32::from_le_bytes([report[0], report[1], report[2], report[3]]);
-        if kind == RIM_TYPEMOUSE {
-            report[header..header + RAWMOUSE_SIZE].fill(0);
-            return rc;
-        }
+    if let Some(kind_bytes) = report.first_chunk::<4>().copied()
+        && u32::from_le_bytes(kind_bytes) == RIM_TYPEMOUSE
+        && let Some(payload) = report.get_mut(header..header + RAWMOUSE_SIZE)
+    {
+        payload.fill(0);
+        return rc;
     }
     u32::MAX
 }
@@ -452,9 +462,14 @@ pub(crate) fn spoof_raw_foreground(report: &mut [u8], header: usize) -> bool {
         return false;
     }
     let wparam_off = 8 + (header - 8) / 2;
-    let wparam = &mut report[wparam_off..header];
-    if wparam[0] == 1 && wparam[1..].iter().all(|&b| b == 0) {
-        wparam[0] = 0;
+    let Some(wparam) = report.get_mut(wparam_off..header) else {
+        return false;
+    };
+    if let Some((first, rest)) = wparam.split_first_mut()
+        && *first == 1
+        && rest.iter().all(|&b| b == 0)
+    {
+        *first = 0;
         true
     } else {
         false
@@ -470,10 +485,20 @@ pub(super) fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> b
     if report.len() < header {
         return true;
     }
-    let kind = u32::from_le_bytes([report[0], report[1], report[2], report[3]]);
-    if kind == RIM_TYPEKEYBOARD && report.len() >= header + 8 {
-        let flags = u16::from_le_bytes([report[header + 2], report[header + 3]]);
-        let vk = u16::from_le_bytes([report[header + 6], report[header + 7]]);
+    let Some(kind_bytes) = report.first_chunk::<4>().copied() else {
+        return true;
+    };
+    let kind = u32::from_le_bytes(kind_bytes);
+    if kind == RIM_TYPEKEYBOARD
+        && let Some(flags_bytes) = report
+            .get(header + 2..header + 4)
+            .and_then(|s| s.first_chunk::<2>().copied())
+        && let Some(vk_bytes) = report
+            .get(header + 6..header + 8)
+            .and_then(|s| s.first_chunk::<2>().copied())
+    {
+        let flags = u16::from_le_bytes(flags_bytes);
+        let vk = u16::from_le_bytes(vk_bytes);
         // Drop Windows keys in contained virtual panes so frameworks never trigger
         // fullscreen minimize/deactivate paths on Raw Input keyboard reports.
         if matches!(pol, Policy::Virtual(_)) && matches!(vk, 0x5B | 0x5C) {
@@ -489,7 +514,13 @@ pub(super) fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> b
     }
     // RAWINPUTHEADER: type, size, then the device's handle (its low bytes first in a
     // 64-bit header too).
-    let dev = || isize::from_le_bytes(std::array::from_fn(|i| report[8 + i]));
+    let dev = || {
+        let mut b = [0u8; size_of::<isize>()];
+        if let Some(src) = report.get(8..8 + size_of::<isize>()) {
+            b.copy_from_slice(src);
+        }
+        isize::from_le_bytes(b)
+    };
     let mut overlay_held = false;
     let mut other_kbm_dev = false;
     let block = match pol {
@@ -754,7 +785,10 @@ pub(super) unsafe fn filter_batch(
         }
         // SAFETY: `read + header <= room` with `header >= 8`, so bytes `read + 4..read + 8` are in bounds.
         let raw = unsafe { std::slice::from_raw_parts(data.add(read + 4), 4) };
-        let len = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+        let Some(len_bytes) = raw.first_chunk::<4>().copied() else {
+            break;
+        };
+        let len = u32::from_le_bytes(len_bytes) as usize;
         let Some(read_end) = read.checked_add(len) else {
             break;
         };
@@ -802,12 +836,14 @@ pub(super) fn releases_only(kind: u32, report: &mut [u8]) -> bool {
 /// motion, wheel or presses. False (the report is held back) for a key down or an
 /// absolute mouse.
 pub(super) fn releases_only_at(kind: u32, report: &mut [u8], header: usize) -> bool {
-    let u16_at = |r: &[u8], at: usize| u16::from_le_bytes([r[at], r[at + 1]]);
+    let u16_at = |r: &[u8], at: usize| {
+        r.get(at..at + 2)
+            .and_then(|s| s.first_chunk::<2>().copied())
+            .map(u16::from_le_bytes)
+    };
     match kind {
         // RAWKEYBOARD: MakeCode, Flags, Reserved, VKey, Message, ExtraInformation.
-        RIM_TYPEKEYBOARD => {
-            report.len() >= header + 4 && u16_at(report, header + 2) & RI_KEY_BREAK != 0
-        }
+        RIM_TYPEKEYBOARD => u16_at(report, header + 2).is_some_and(|f| f & RI_KEY_BREAK != 0),
         // RAWMOUSE: usFlags, 2 bytes, usButtonFlags, usButtonData, ulRawButtons,
         // lLastX, lLastY, ulExtraInformation.
         RIM_TYPEMOUSE => {
@@ -815,16 +851,25 @@ pub(super) fn releases_only_at(kind: u32, report: &mut [u8], header: usize) -> b
             if report.len() < m + 20 {
                 return false;
             }
-            let ups = u16_at(report, m + 4) & MOUSE_UPS;
+            let Some(btn_flags) = u16_at(report, m + 4) else {
+                return false;
+            };
+            let ups = btn_flags & MOUSE_UPS;
             // An absolute mouse's position can't be taken out: it would jump. Any
             // other report goes as its releases alone, or as nothing at all: a report
             // held back is an error the game may log every time (Unity does).
-            if u16_at(report, m) & MOUSE_MOVE_ABSOLUTE != 0 {
+            if u16_at(report, m).is_some_and(|f| f & MOUSE_MOVE_ABSOLUTE != 0) {
                 return false;
             }
-            report[m + 4..m + 6].copy_from_slice(&ups.to_le_bytes());
-            report[m + 6..m + 8].fill(0);
-            report[m + 8..m + 20].fill(0);
+            if let Some(dst) = report.get_mut(m + 4..m + 6) {
+                dst.copy_from_slice(&ups.to_le_bytes());
+            }
+            if let Some(dst) = report.get_mut(m + 6..m + 8) {
+                dst.fill(0);
+            }
+            if let Some(dst) = report.get_mut(m + 8..m + 20) {
+                dst.fill(0);
+            }
             true
         }
         _ => false,

@@ -305,14 +305,14 @@ fn chain(next: usize) -> Option<usize> {
     let mut free = None;
     for (i, slot) in STATE.chain_next.iter().enumerate() {
         match slot.load(Ordering::Acquire) {
-            n if n == next => return Some(CHAINED[i] as usize),
+            n if n == next => return CHAINED.get(i).map(|&c| c as usize),
             0 if free.is_none() => free = Some(i),
             _ => {}
         }
     }
     let i = free?;
-    STATE.chain_next[i].store(next, Ordering::Release);
-    Some(CHAINED[i] as usize)
+    STATE.chain_next.get(i)?.store(next, Ordering::Release);
+    CHAINED.get(i).map(|&c| c as usize)
 }
 
 fn is_ours(f: usize) -> bool {
@@ -322,7 +322,9 @@ fn is_ours(f: usize) -> bool {
 fn is_loader_module(module: usize) -> bool {
     let ends_ci = |hay: &str, suffix: &[u8]| {
         let b = hay.as_bytes();
-        b.len() >= suffix.len() && b[b.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        b.len() >= suffix.len()
+            && b.get(b.len() - suffix.len()..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
     };
     crate::watch::modules_full().iter().any(|(b, full)| {
         *b == module && (ends_ci(full, br"\kernel32.dll") || ends_ci(full, br"\kernelbase.dll"))
@@ -482,7 +484,11 @@ unsafe extern "system" fn chained_get_proc<const N: usize>(
 ) -> usize {
     // SAFETY: Forwarding the caller's `module` and `name` arguments along with the chained target.
     crate::sys::ffi::catch_ffi(0, || unsafe {
-        get_proc(module, name, STATE.chain_next[N].load(Ordering::Acquire))
+        let next = STATE
+            .chain_next
+            .get(N)
+            .map_or(0, |s| s.load(Ordering::Acquire));
+        get_proc(module, name, next)
     })
 }
 

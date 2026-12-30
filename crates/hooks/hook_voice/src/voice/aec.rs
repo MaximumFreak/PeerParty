@@ -517,7 +517,9 @@ impl Capture {
                 return false;
             }
             let n = (self.buf.len as usize).min(self.buf.data.len()) / 2;
-            append_pcm_le_i16(&self.buf.data[..n * 2], out);
+            if let Some(bytes) = self.buf.data.get(..n * 2) {
+                append_pcm_le_i16(bytes, out);
+            }
             // DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE: more is ready.
             if ob.status & 0x0100_0000 == 0 || n == 0 {
                 return true;

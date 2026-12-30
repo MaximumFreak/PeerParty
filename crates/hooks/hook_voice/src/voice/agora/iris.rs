@@ -707,14 +707,20 @@ pub(super) fn drain_pull_ring(
     if avail > 0 {
         let (s1, s2) = ring.as_slices();
         let n1 = s1.len().min(avail);
-        out[..n1].copy_from_slice(&s1[..n1]);
+        if let (Some(dst1), Some(src1)) = (out.get_mut(..n1), s1.get(..n1)) {
+            dst1.copy_from_slice(src1);
+        }
         let n2 = avail - n1;
-        if n2 > 0 {
-            out[n1..avail].copy_from_slice(&s2[..n2]);
+        if n2 > 0
+            && let (Some(dst2), Some(src2)) = (out.get_mut(n1..avail), s2.get(..n2))
+        {
+            dst2.copy_from_slice(src2);
         }
         ring.drain(..avail);
     }
-    out[avail..].fill(0);
+    if let Some(rest) = out.get_mut(avail..) {
+        rest.fill(0);
+    }
     avail
 }
 
@@ -754,7 +760,9 @@ pub(super) fn pull_audio_frame_inner(frame: *mut IrisAudioFrame) -> c_int {
     if pull_scratch.len() < sample_count {
         pull_scratch.resize(sample_count, 0);
     }
-    drain_pull_ring(pull_ring, &mut pull_scratch[..sample_count]);
+    if let Some(scratch) = pull_scratch.get_mut(..sample_count) {
+        drain_pull_ring(pull_ring, scratch);
+    }
     // SAFETY: `f.buffer` was verified writable for `byte_len` bytes; copying as
     // raw bytes avoids UB if `f.buffer` is not 2-byte aligned.
     unsafe {

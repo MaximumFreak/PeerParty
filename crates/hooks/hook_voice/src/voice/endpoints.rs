@@ -354,12 +354,14 @@ pub fn snapshot() -> Arc<Snapshot> {
 pub fn choose(output: bool, c: Choice) {
     let changed = {
         let mut ch = crate::sys::lock(&CHOICE);
-        if ch[output as usize] != c {
+        let [inp, out] = &mut *ch;
+        let slot = if output { out } else { inp };
+        if *slot != c {
             log!(
                 "voice: {} set to {c:?}",
                 if output { "speakers" } else { "microphone" }
             );
-            ch[output as usize] = c;
+            *slot = c;
             true
         } else {
             false
@@ -372,7 +374,9 @@ pub fn choose(output: bool, c: Choice) {
 
 /// Returns the currently selected input or output device choice.
 pub fn chosen(output: bool) -> Choice {
-    crate::sys::lock(&CHOICE)[output as usize].clone()
+    let ch = crate::sys::lock(&CHOICE);
+    let [inp, out] = &*ch;
+    if output { out.clone() } else { inp.clone() }
 }
 
 /// The endpoint voice uses now each way, by the game's choice.

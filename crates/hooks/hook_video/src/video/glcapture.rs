@@ -221,15 +221,15 @@ impl GlCapture {
 
     fn attach_fbos(&self) -> bool {
         let pairs: [(u32, u32, usize); SLOTS] = match self.target.as_ref() {
-            Some(Target::Direct(slots)) => {
-                std::array::from_fn(|i| (self.fbos[i], slots[i].0, slots[i].1))
-            }
+            Some(Target::Direct(slots)) => std::array::from_fn(|i| {
+                let fbo = self.fbos.get(i).copied().unwrap_or(0);
+                let (tex, obj) = slots.get(i).copied().unwrap_or((0, 0));
+                (fbo, tex, obj)
+            }),
             Some(Target::Staging { pair, .. }) => std::array::from_fn(|i| {
-                if i < 2 {
-                    (self.fbos[i], pair[i].1, pair[i].2)
-                } else {
-                    (0, 0, 0)
-                }
+                let fbo = self.fbos.get(i).copied().unwrap_or(0);
+                let (tex, obj) = pair.get(i).map_or((0, 0), |(_, tex, obj)| (*tex, *obj));
+                (fbo, tex, obj)
             }),
             None => return false,
         };
@@ -238,7 +238,9 @@ impl GlCapture {
             Some(Target::Staging { .. }) => 2,
             None => 0,
         };
-        attach_slot_fbos(&self.fns, self.interop, &pairs[..count])
+        pairs
+            .get(..count)
+            .is_some_and(|p| attach_slot_fbos(&self.fns, self.interop, p))
     }
 
     fn ensure(&mut self, w: u32, h: u32) -> bool {
@@ -445,14 +447,18 @@ impl GlCapture {
         };
         let (tex, obj, fbo, fbo_idx, staging_idx) = match self.target.as_mut() {
             Some(Target::Direct(slots)) => {
-                let (tex, obj) = slots[slot];
-                (tex, obj, self.fbos[slot], slot, None)
+                let (Some(&(tex, obj)), Some(&fbo)) = (slots.get(slot), self.fbos.get(slot)) else {
+                    return CaptureOutcome::Failed;
+                };
+                (tex, obj, fbo, slot, None)
             }
             Some(Target::Staging { pair, idx }) => {
                 let cur = *idx;
                 *idx = (cur + 1) & 1;
-                let (_, tex, obj) = pair[cur];
-                (tex, obj, self.fbos[cur], cur, Some(cur))
+                let (Some(&(_, tex, obj)), Some(&fbo)) = (pair.get(cur), self.fbos.get(cur)) else {
+                    return CaptureOutcome::Failed;
+                };
+                (tex, obj, fbo, cur, Some(cur))
             }
             None => return CaptureOutcome::Failed,
         };
@@ -499,8 +505,9 @@ impl GlCapture {
         if let Some(r) = self.ring.as_mut() {
             if let (Some(cur), Some(Target::Staging { pair, .. })) =
                 (staging_idx, self.target.as_ref())
+                && let (Some(dst), Some((src, _, _))) = (r.textures.get(slot), pair.get(cur))
             {
-                r.ctx.copy_resource(&r.textures[slot], &pair[cur].0);
+                r.ctx.copy_resource(dst, src);
             }
             r.finish(slot);
             return CaptureOutcome::Captured;

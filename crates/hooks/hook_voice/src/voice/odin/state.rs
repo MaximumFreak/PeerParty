@@ -233,9 +233,9 @@ pub fn encode_hello(
     out.push(wire::HELLO);
     out.extend_from_slice(&peer_id.to_le_bytes());
     out.extend_from_slice(&(uid_len as u16).to_le_bytes());
-    out.extend_from_slice(&uid[..uid_len]);
+    out.extend_from_slice(uid.get(..uid_len).unwrap_or(uid));
     out.extend_from_slice(&(ud_len as u32).to_le_bytes());
-    out.extend_from_slice(&user_data[..ud_len]);
+    out.extend_from_slice(user_data.get(..ud_len).unwrap_or(user_data));
     for c in pos.unwrap_or([0.0, 0.0, 0.0]) {
         out.extend_from_slice(&c.to_le_bytes());
     }
@@ -252,30 +252,28 @@ pub struct HelloMsg {
 }
 
 pub fn decode_hello(data: &[u8]) -> Option<HelloMsg> {
-    if data.first() != Some(&wire::HELLO) || data.len() < 1 + 4 + 2 {
+    let (&tag, rest) = data.split_first()?;
+    if tag != wire::HELLO {
         return None;
     }
-    let peer_id = u32::from_le_bytes(data[1..5].try_into().ok()?);
-    let uid_len = u16::from_le_bytes(data[5..7].try_into().ok()?) as usize;
-    let uid_end = 7usize.checked_add(uid_len)?;
-    if data.len() < uid_end.checked_add(4)? {
-        return None;
-    }
-    let user_id = String::from_utf8_lossy(&data[7..uid_end]).into_owned();
-    let ud_len = u32::from_le_bytes(data[uid_end..uid_end + 4].try_into().ok()?) as usize;
+    let (&[p0, p1, p2, p3, u0, u1], rest) = rest.split_first_chunk::<6>()?;
+    let peer_id = u32::from_le_bytes([p0, p1, p2, p3]);
+    let uid_len = u16::from_le_bytes([u0, u1]) as usize;
+    let (uid_bytes, rest) = rest.split_at_checked(uid_len)?;
+    let (&[d0, d1, d2, d3], rest) = rest.split_first_chunk::<4>()?;
+    let user_id = String::from_utf8_lossy(uid_bytes).into_owned();
+    let ud_len = u32::from_le_bytes([d0, d1, d2, d3]) as usize;
     if ud_len > MAX_USER_DATA {
         return None;
     }
-    let ud_start = uid_end + 4;
-    let ud_end = ud_start.checked_add(ud_len)?;
-    if data.len() < ud_end.checked_add(12)? {
-        return None;
-    }
-    let user_data = data[ud_start..ud_end].to_vec();
-    let x = f32::from_le_bytes(data[ud_end..ud_end + 4].try_into().ok()?);
-    let y = f32::from_le_bytes(data[ud_end + 4..ud_end + 8].try_into().ok()?);
-    let z = f32::from_le_bytes(data[ud_end + 8..ud_end + 12].try_into().ok()?);
-    let has_pos = match data.get(ud_end + 12).copied() {
+    let (ud_bytes, rest) = rest.split_at_checked(ud_len)?;
+    let (&[x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3], tail) =
+        rest.split_first_chunk::<12>()?;
+    let user_data = ud_bytes.to_vec();
+    let x = f32::from_le_bytes([x0, x1, x2, x3]);
+    let y = f32::from_le_bytes([y0, y1, y2, y3]);
+    let z = f32::from_le_bytes([z0, z1, z2, z3]);
+    let has_pos = match tail.first().copied() {
         Some(flag) => flag != 0,
         None => x != 0.0 || y != 0.0 || z != 0.0,
     };
@@ -296,7 +294,7 @@ pub fn encode_tagged(tag: u8, payload: &[u8], limit: usize) -> Vec<u8> {
     let len = payload.len().min(limit);
     let mut out = Vec::with_capacity(1 + len);
     out.push(tag);
-    out.extend_from_slice(&payload[..len]);
+    out.extend_from_slice(payload.get(..len).unwrap_or(payload));
     out
 }
 
@@ -310,12 +308,14 @@ pub fn encode_position(pos: [f32; 3]) -> Vec<u8> {
 }
 
 pub fn decode_position(data: &[u8]) -> Option<[f32; 3]> {
-    if data.first() != Some(&wire::POSITION) || data.len() < 13 {
+    let (&tag, rest) = data.split_first()?;
+    if tag != wire::POSITION {
         return None;
     }
-    let x = f32::from_le_bytes(data[1..5].try_into().ok()?);
-    let y = f32::from_le_bytes(data[5..9].try_into().ok()?);
-    let z = f32::from_le_bytes(data[9..13].try_into().ok()?);
+    let (&[x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3], _) = rest.split_first_chunk::<12>()?;
+    let x = f32::from_le_bytes([x0, x1, x2, x3]);
+    let y = f32::from_le_bytes([y0, y1, y2, y3]);
+    let z = f32::from_le_bytes([z0, z1, z2, z3]);
     if x.is_finite() && y.is_finite() && z.is_finite() {
         Some([x, y, z])
     } else {
@@ -329,17 +329,19 @@ pub fn encode_v2_datagram(channel_mask: u64, ssrc_id: u32, payload: &[u8]) -> Ve
     out.push(wire::V2_DATAGRAM);
     out.extend_from_slice(&channel_mask.to_le_bytes());
     out.extend_from_slice(&ssrc_id.to_le_bytes());
-    out.extend_from_slice(&payload[..len]);
+    out.extend_from_slice(payload.get(..len).unwrap_or(payload));
     out
 }
 
 pub fn decode_v2_datagram(data: &[u8]) -> Option<(u64, u32, &[u8])> {
-    if data.first() != Some(&wire::V2_DATAGRAM) || data.len() < 13 {
+    let (&tag, rest) = data.split_first()?;
+    if tag != wire::V2_DATAGRAM {
         return None;
     }
-    let channel_mask = u64::from_le_bytes(data[1..9].try_into().ok()?);
-    let ssrc_id = u32::from_le_bytes(data[9..13].try_into().ok()?);
-    let payload = &data[13..];
+    let (&[c0, c1, c2, c3, c4, c5, c6, c7, s0, s1, s2, s3], payload) =
+        rest.split_first_chunk::<12>()?;
+    let channel_mask = u64::from_le_bytes([c0, c1, c2, c3, c4, c5, c6, c7]);
+    let ssrc_id = u32::from_le_bytes([s0, s1, s2, s3]);
     if payload.len() > MAX_DATAGRAM_LEN {
         return None;
     }
@@ -353,18 +355,18 @@ pub fn encode_v2_socket_data(kind: u8, label: i32, priority: i32, payload: &[u8]
     out.push(kind);
     out.extend_from_slice(&label.to_le_bytes());
     out.extend_from_slice(&priority.to_le_bytes());
-    out.extend_from_slice(&payload[..len]);
+    out.extend_from_slice(payload.get(..len).unwrap_or(payload));
     out
 }
 
 pub fn decode_v2_socket_data(data: &[u8]) -> Option<(u8, i32, i32, &[u8])> {
-    if data.first() != Some(&wire::V2_SOCKET_DATA) || data.len() < 10 {
+    let (&tag, rest) = data.split_first()?;
+    if tag != wire::V2_SOCKET_DATA {
         return None;
     }
-    let kind = data[1];
-    let label = i32::from_le_bytes(data[2..6].try_into().ok()?);
-    let priority = i32::from_le_bytes(data[6..10].try_into().ok()?);
-    let payload = &data[10..];
+    let (&[kind, l0, l1, l2, l3, p0, p1, p2, p3], payload) = rest.split_first_chunk::<9>()?;
+    let label = i32::from_le_bytes([l0, l1, l2, l3]);
+    let priority = i32::from_le_bytes([p0, p1, p2, p3]);
     if payload.len() > MAX_MSG_LEN {
         return None;
     }
@@ -379,10 +381,12 @@ pub fn encode_v2_socket_reset(label: i32) -> Vec<u8> {
 }
 
 pub fn decode_v2_socket_reset(data: &[u8]) -> Option<i32> {
-    if data.first() != Some(&wire::V2_SOCKET_RESET) || data.len() < 5 {
+    let (&tag, rest) = data.split_first()?;
+    if tag != wire::V2_SOCKET_RESET {
         return None;
     }
-    Some(i32::from_le_bytes(data[1..5].try_into().ok()?))
+    let (&label_bytes, _) = rest.split_first_chunk::<4>()?;
+    Some(i32::from_le_bytes(label_bytes))
 }
 
 /// ODIN v1 unit-circle proximity check: peers within scaled radius 1.0 can hear each other.
@@ -436,25 +440,27 @@ pub fn convert_interleaved_f32(
     }
 
     let ch_adapted: std::borrow::Cow<'_, [f32]> = if from_ch == to_ch {
-        std::borrow::Cow::Borrowed(&input[..in_frames * from_ch])
+        std::borrow::Cow::Borrowed(input.get(..in_frames * from_ch).unwrap_or(input))
     } else if from_ch == 1 && to_ch == 2 {
         let mut out = Vec::with_capacity(in_frames * 2);
-        for &s in &input[..in_frames] {
+        for &s in input.iter().take(in_frames) {
             out.push(s);
             out.push(s);
         }
         std::borrow::Cow::Owned(out)
     } else if from_ch == 2 && to_ch == 1 {
         let mut out = Vec::with_capacity(in_frames);
-        for frame in input[..in_frames * 2].as_chunks::<2>().0 {
+        let slice = input.get(..in_frames * 2).unwrap_or(input);
+        for frame in slice.as_chunks::<2>().0 {
             out.push(0.5 * (frame[0] + frame[1]));
         }
         std::borrow::Cow::Owned(out)
     } else {
         let mut out = Vec::with_capacity(in_frames * to_ch);
-        for frame in input[..in_frames * from_ch].chunks_exact(from_ch) {
+        let slice = input.get(..in_frames * from_ch).unwrap_or(input);
+        for frame in slice.chunks_exact(from_ch) {
             for c in 0..to_ch {
-                out.push(frame[c % from_ch]);
+                out.push(frame.get(c % from_ch).copied().unwrap_or(0.0));
             }
         }
         std::borrow::Cow::Owned(out)
@@ -474,8 +480,8 @@ pub fn convert_interleaved_f32(
         let next = (idx + 1).min(in_frames - 1);
         let frac = (pos - idx as f64) as f32;
         for c in 0..to_ch {
-            let a = ch_adapted[idx * to_ch + c];
-            let b = ch_adapted[next * to_ch + c];
+            let a = ch_adapted.get(idx * to_ch + c).copied().unwrap_or(0.0);
+            let b = ch_adapted.get(next * to_ch + c).copied().unwrap_or(0.0);
             out.push(a + (b - a) * frac);
         }
     }
@@ -507,7 +513,7 @@ pub fn push_ring(ring: &mut VecDeque<f32>, samples: &[f32], max_samples: usize) 
     let cap = max_samples.max(1);
     if samples.len() >= cap {
         ring.clear();
-        ring.extend(&samples[samples.len() - cap..]);
+        ring.extend(samples.get(samples.len() - cap..).unwrap_or(samples));
         return;
     }
     let overflow = (ring.len() + samples.len()).saturating_sub(cap);
@@ -523,14 +529,20 @@ pub fn read_ring_into(ring: &mut VecDeque<f32>, out: &mut [f32]) -> usize {
     if n > 0 {
         let (s1, s2) = ring.as_slices();
         let c1 = s1.len().min(n);
-        out[..c1].copy_from_slice(&s1[..c1]);
+        if let (Some(dst1), Some(src1)) = (out.get_mut(..c1), s1.get(..c1)) {
+            dst1.copy_from_slice(src1);
+        }
         let c2 = n - c1;
-        if c2 > 0 {
-            out[c1..n].copy_from_slice(&s2[..c2]);
+        if c2 > 0
+            && let (Some(dst2), Some(src2)) = (out.get_mut(c1..n), s2.get(..c2))
+        {
+            dst2.copy_from_slice(src2);
         }
         ring.drain(..n);
     }
-    out[n..].fill(0.0);
+    if let Some(rest) = out.get_mut(n..) {
+        rest.fill(0.0);
+    }
     n
 }
 
@@ -540,14 +552,16 @@ pub fn generate_access_key() -> String {
     let mut bytes = [0u8; 32];
     bytes[0] = 0x01;
     let rnd = crypto::random_bytes(31);
-    bytes[1..].copy_from_slice(&rnd[..31]);
+    if let (Some(dst), Some(src)) = (bytes.get_mut(1..), rnd.get(..31)) {
+        dst.copy_from_slice(src);
+    }
     encoding::base64(&bytes)
 }
 
 /// Derive a deterministic key ID string from an access key.
 pub fn access_key_id(access_key: &str) -> String {
     let digest = crypto::sha256(access_key.as_bytes());
-    encoding::base64url(&digest[..9])
+    encoding::base64url(digest.get(..9).unwrap_or(&digest))
 }
 
 /// Derive a deterministic Base64 public key placeholder from an access key.

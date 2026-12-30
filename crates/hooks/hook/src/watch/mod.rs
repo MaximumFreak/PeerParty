@@ -316,13 +316,15 @@ crate::sys::ffi::ffi_fn! {
             if c == 0 {
                 break;
             }
-            buf[len] = c;
+            if let Some(slot) = buf.get_mut(len) {
+                *slot = c;
+            }
             len += 1;
         }
         if len == 0 || len == 512 {
             return handle;
         }
-        let req = String::from_utf16_lossy(&buf[..len]);
+        let req = String::from_utf16_lossy(buf.get(..len).unwrap_or(&buf));
         let Some(full) = resolve_plugin_dll(plugin_dir, &req) else {
             return handle;
         };
@@ -694,7 +696,9 @@ fn module_path(module: *mut core::ffi::c_void) -> PathBuf {
     if n == 0 {
         return PathBuf::from("unknown");
     }
-    PathBuf::from(String::from_utf16_lossy(&buf[..n as usize]))
+    PathBuf::from(String::from_utf16_lossy(
+        buf.get(..n as usize).unwrap_or(&buf),
+    ))
 }
 
 /// (base, full path) of every loaded module.

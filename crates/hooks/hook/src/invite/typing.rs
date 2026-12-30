@@ -128,9 +128,9 @@ fn scan(vk: u32) -> u16 {
 fn type_char(c: char) {
     let mut utf16 = [0u16; 2];
     let units = c.encode_utf16(&mut utf16);
-    let found = if units.len() == 1 {
+    let found = if let [unit] = *units {
         // SAFETY: `VkKeyScanW` takes only a plain UTF-16 code unit.
-        unsafe { VkKeyScanW(units[0]) }
+        unsafe { VkKeyScanW(unit) }
     } else {
         -1
     };
@@ -189,9 +189,9 @@ fn post_char(hwnd: usize, c: char) {
     };
     let mut utf16 = [0u16; 2];
     let units = c.encode_utf16(&mut utf16);
-    let found = if units.len() == 1 {
+    let found = if let [unit] = *units {
         // SAFETY: `VkKeyScanW` takes only a plain UTF-16 code unit.
-        unsafe { VkKeyScanW(units[0]) }
+        unsafe { VkKeyScanW(unit) }
     } else {
         -1
     };

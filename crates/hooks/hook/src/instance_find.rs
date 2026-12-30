@@ -42,7 +42,8 @@ pub(super) fn log_other_copies() {
             .position(|c| *c == 0)
             .unwrap_or(e.szExeFile.len());
         if e.th32ProcessID != me
-            && String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(&mine)
+            && String::from_utf16_lossy(e.szExeFile.get(..n).unwrap_or(&e.szExeFile))
+                .eq_ignore_ascii_case(&mine)
             && same_program(e.th32ProcessID)
         {
             others.push(e.th32ProcessID);
@@ -82,7 +83,9 @@ fn same_program(pid: u32) -> bool {
     let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0;
     // SAFETY: `h` is a valid handle owned by this function.
     unsafe { CloseHandle(h) };
-    let theirs = ok.then(|| String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase());
+    let theirs = ok.then(|| {
+        String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&buf)).to_ascii_lowercase()
+    });
     let mine = std::env::current_exe()
         .ok()
         .map(|p| p.to_string_lossy().to_ascii_lowercase());
@@ -162,7 +165,9 @@ fn other_copy(hwnd: isize) -> bool {
     let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0;
     // SAFETY: `h` is a valid handle owned by this function.
     unsafe { CloseHandle(h) };
-    let theirs = ok.then(|| String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase());
+    let theirs = ok.then(|| {
+        String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&buf)).to_ascii_lowercase()
+    });
     let mine = std::env::current_exe()
         .ok()
         .map(|p| p.to_string_lossy().to_ascii_lowercase());

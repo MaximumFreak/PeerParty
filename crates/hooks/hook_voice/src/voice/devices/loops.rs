@@ -55,8 +55,7 @@ fn capture_with_aec(gate: &mut Gate, target: &[Option<Endpoint>; 2]) -> bool {
             break;
         }
         let mut at = 0;
-        while pending.len() - at >= FRAME {
-            let frame = &pending[at..at + FRAME];
+        while let Some(frame) = pending.get(at..at + FRAME) {
             if gate.open(frame) {
                 from_microphone(frame);
             }
@@ -164,7 +163,7 @@ pub(super) fn capture_loop() {
             // SAFETY: Resets `h`, unprepares only the `prepared` headers, and closes `h` while `b` is still live.
             unsafe {
                 waveInReset(h);
-                for hdr in b.hdrs[..prepared].iter_mut() {
+                for hdr in b.hdrs.iter_mut().take(prepared) {
                     waveInUnprepareHeader(h, hdr, HDR);
                 }
                 waveInClose(h);
@@ -206,8 +205,11 @@ pub(super) fn capture_loop() {
                         failed = true;
                         break;
                     }
-                    if n > 0 && gate.open(&samples[..n]) {
-                        from_microphone(&samples[..n]);
+                    if n > 0
+                        && let Some(s) = samples.get(..n)
+                        && gate.open(s)
+                    {
+                        from_microphone(s);
                     }
                 }
             }
@@ -291,7 +293,7 @@ pub(super) fn playback_loop() {
             // SAFETY: Resets `h`, unprepares only the `prepared` headers while `b` is live, and closes `h`.
             unsafe {
                 waveOutReset(h);
-                for hdr in b.hdrs[..prepared].iter_mut() {
+                for hdr in b.hdrs.iter_mut().take(prepared) {
                     waveOutUnprepareHeader(h, hdr, HDR);
                 }
                 waveOutClose(h);

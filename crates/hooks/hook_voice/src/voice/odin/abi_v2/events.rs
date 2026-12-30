@@ -147,7 +147,13 @@ fn handle_room_data(
             }
         }
         wire::PEER_USER_DATA => {
-            let payload: Vec<u8> = bytes[1..].iter().copied().take(MAX_USER_DATA).collect();
+            let payload: Vec<u8> = bytes
+                .get(1..)
+                .unwrap_or(&[])
+                .iter()
+                .copied()
+                .take(MAX_USER_DATA)
+                .collect();
             if let Some(r) = s.rooms.get(&rid)
                 && let Some(rp) = r.peers.get(&peer)
             {
@@ -169,7 +175,13 @@ fn handle_room_data(
             }
         }
         wire::ROOM_USER_DATA => {
-            let payload: Vec<u8> = bytes[1..].iter().copied().take(MAX_USER_DATA).collect();
+            let payload: Vec<u8> = bytes
+                .get(1..)
+                .unwrap_or(&[])
+                .iter()
+                .copied()
+                .take(MAX_USER_DATA)
+                .collect();
             if let Some(r) = s.rooms.get_mut(&rid) {
                 r.room_user_data = payload.clone();
                 if let Some(on_rpc) = r.callbacks.on_rpc {
@@ -192,7 +204,13 @@ fn handle_room_data(
             let _ = decode_position(bytes);
         }
         wire::MESSAGE => {
-            let payload: Vec<u8> = bytes[1..].iter().copied().take(MAX_MSG_LEN).collect();
+            let payload: Vec<u8> = bytes
+                .get(1..)
+                .unwrap_or(&[])
+                .iter()
+                .copied()
+                .take(MAX_MSG_LEN)
+                .collect();
             if let Some(r) = s.rooms.get_mut(&rid) {
                 let odin_id = r
                     .peers
@@ -258,7 +276,8 @@ fn handle_room_data(
             }
         }
         wire::V2_RPC => {
-            if let Ok(text) = std::str::from_utf8(&bytes[1..])
+            if let Some(rest) = bytes.get(1..)
+                && let Ok(text) = std::str::from_utf8(rest)
                 && let Some(r) = s.rooms.get(&rid)
                 && let Some(on_rpc) = r.callbacks.on_rpc
             {

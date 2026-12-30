@@ -24,7 +24,7 @@ pub(super) fn current_detours() -> [Current; 8] {
 }
 
 fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> i32 {
-    let Some(h) = DETOURS.current.hooks[i].get() else {
+    let Some(h) = DETOURS.current.hooks.get(i).and_then(|s| s.get()) else {
         return NOT_FOUND;
     };
     if out.is_null() {
@@ -232,7 +232,7 @@ pub(super) fn next_detours() -> [Next; 8] {
 }
 
 fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: *mut usize) -> i32 {
-    let Some(h) = DETOURS.next.hooks[i].get() else {
+    let Some(h) = DETOURS.next.hooks.get(i).and_then(|s| s.get()) else {
         return NOT_FOUND;
     };
     if out.is_null() {

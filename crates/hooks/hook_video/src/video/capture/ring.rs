@@ -79,8 +79,13 @@ pub(in crate::video) fn is_slot_busy_for(
         let sampled = reading != peerparty_protocol::frame_ring::NONE
             && (reading >> 32) as u32 == generation
             && (reading & 0xff) as usize == slot;
-        let unreleased = r.released_gen[slot].load(Ordering::SeqCst) == generation
-            && r.released[slot].load(Ordering::SeqCst) > release_completed;
+        let unreleased = r
+            .released_gen
+            .get(slot)
+            .is_some_and(|g| g.load(Ordering::SeqCst) == generation)
+            && r.released
+                .get(slot)
+                .is_some_and(|v| v.load(Ordering::SeqCst) > release_completed);
         sampled || unreleased
     })
     .unwrap_or(false)
@@ -122,8 +127,10 @@ pub(super) fn slot_wait_info_in_ring(
             has_reading_only = true;
             continue;
         }
-        if r.released_gen[slot].load(Ordering::SeqCst) == generation {
-            let val = r.released[slot].load(Ordering::SeqCst);
+        if let (Some(gen_atom), Some(rel_atom)) = (r.released_gen.get(slot), r.released.get(slot))
+            && gen_atom.load(Ordering::SeqCst) == generation
+        {
+            let val = rel_atom.load(Ordering::SeqCst);
             if val > release_completed {
                 min_release_fence = Some(min_release_fence.map_or(val, |cur| cur.min(val)));
             }

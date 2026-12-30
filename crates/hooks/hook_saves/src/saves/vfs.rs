@@ -149,7 +149,7 @@ fn shell_folder(name: &str) -> Option<String> {
         return None;
     }
     let n = (len as usize / 2).min(buf.len());
-    let s = String::from_utf16_lossy(&buf[..n])
+    let s = String::from_utf16_lossy(buf.get(..n).unwrap_or(&buf))
         .trim_end_matches('\0')
         .to_string();
     (!s.is_empty() && !s.contains('%')).then_some(s)
@@ -399,7 +399,10 @@ fn game_dir_tracked(rel: &str, any_noted: bool, any_own: bool, any_white: bool) 
         for (dst, src) in buf.iter_mut().zip(rel.as_bytes()) {
             *dst = src.to_ascii_lowercase();
         }
-        if let Ok(key) = std::str::from_utf8(&buf[..rel.len()]) {
+        if let Some(key) = buf
+            .get(..rel.len())
+            .and_then(|b| std::str::from_utf8(b).ok())
+        {
             return check(key);
         }
     }

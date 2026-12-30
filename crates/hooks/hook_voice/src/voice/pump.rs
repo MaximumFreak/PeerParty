@@ -154,7 +154,11 @@ pub fn pump(lan: &Lan) {
                     }
                 }
                 DATA if r.blocked.contains(&p.peer) => {}
-                DATA => r.push_event(RoomEvent::Data(p.peer, p.data[1..].to_vec())),
+                DATA => {
+                    if let Some(rest) = p.data.get(1..) {
+                        r.push_event(RoomEvent::Data(p.peer, rest.to_vec()));
+                    }
+                }
                 _ => {}
             }
         }

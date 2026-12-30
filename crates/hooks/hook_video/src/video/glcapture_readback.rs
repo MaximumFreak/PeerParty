@@ -267,16 +267,19 @@ impl GlReadback {
             [0, 1]
         };
         for i in order {
-            if buffers[i].1 == 0 {
+            let Some(slot) = buffers.get_mut(i) else {
+                continue;
+            };
+            if slot.1 == 0 {
                 continue;
             }
-            let (name, sync, _) = buffers[i];
-            // SAFETY: `sync` is a live GLsync object owned by `buffers[i]` on the current context.
+            let (name, sync, _) = *slot;
+            // SAFETY: `sync` is a live GLsync object owned by `slot` on the current context.
             let r = unsafe { (pbo.client_wait)(sync, 0, 0) };
             if r == WAIT_FAILED {
-                // SAFETY: `sync` is valid and will not be used again after clearing `buffers[i].1`.
+                // SAFETY: `sync` is valid and will not be used again after clearing `slot.1`.
                 unsafe { (pbo.delete_sync)(sync) };
-                buffers[i].1 = 0;
+                slot.1 = 0;
                 crate::log_throttled!(2, |n| log!(
                     "video: an OpenGL fence for a frame read back failed (call {n}); that frame is dropped"
                 ));
@@ -287,7 +290,7 @@ impl GlReadback {
             }
             // SAFETY: `sync` is signaled and deleted exactly once here.
             unsafe { (pbo.delete_sync)(sync) };
-            buffers[i].1 = 0;
+            slot.1 = 0;
             let Some(bytes) = row
                 .checked_mul(h as usize)
                 .filter(|&n| n <= isize::MAX as usize)
@@ -444,7 +447,7 @@ impl GlReadback {
         let ReadbackBackend::Async { pbo, buffers, next } = &mut self.backend else {
             return;
         };
-        let Some(i) = (0..2).find(|&i| buffers[i].1 == 0) else {
+        let Some(slot) = buffers.iter_mut().find(|s| s.1 == 0) else {
             return;
         };
         if !self.frames.wants(kind) {
@@ -453,17 +456,17 @@ impl GlReadback {
         let core = &self.core;
         let mut guard =
             PackStateGuard::new(core, Some(pbo.bind_buffer), Some(pbo.bind_framebuffer));
-        // SAFETY: The OpenGL context is current, `buffers[i].0` is allocated with `bytes`
+        // SAFETY: The OpenGL context is current, `slot.0` is allocated with `bytes`
         // bytes, and `guard` restores all touched pack/read/FBO/PBO states on drop.
         unsafe {
             guard.save_and_reset(false);
-            (pbo.bind_buffer)(PIXEL_PACK_BUFFER, buffers[i].0);
+            (pbo.bind_buffer)(PIXEL_PACK_BUFFER, slot.0);
             (core.read_pixels)(0, 0, w as i32, h as i32, GL_BGRA, GL_UNSIGNED_BYTE, 0);
             drop(guard);
             let sync = (pbo.fence)(SYNC_GPU_COMMANDS_COMPLETE, 0);
             (core.flush)();
             *next += 1;
-            buffers[i] = (buffers[i].0, sync, *next);
+            *slot = (slot.0, sync, *next);
         }
     }
 }

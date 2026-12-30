@@ -142,12 +142,19 @@ impl SharedD3d12Ring {
             format: self.format,
             color_space,
         };
+        let (Some(tex), Some(&content), Some(&release)) = (
+            self.handles.get(..SLOTS),
+            self.handles.get(SLOTS),
+            self.handles.get(SLOTS + 1),
+        ) else {
+            return;
+        };
         capture::report_replacing(
             replacing,
             self.generation,
-            &self.handles[..SLOTS],
-            self.handles[SLOTS],
-            self.handles[SLOTS + 1],
+            tex,
+            content,
+            release,
             kind,
             "d3d12",
         );

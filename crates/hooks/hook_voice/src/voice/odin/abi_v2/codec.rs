@@ -707,7 +707,7 @@ crate::sys::ffi::ffi_fn! {
                         enc.channels as u8,
                         &enc.positions,
                         true,
-                        &opus_buf[..n],
+                        opus_buf.get(..n).unwrap_or(&opus_buf),
                     )
                 } else {
                     let mut pcm_bytes = Vec::with_capacity(frame.len() * 2);

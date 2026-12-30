@@ -485,7 +485,7 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), H
         let _ = tls.set_read_timeout(Some(rem));
         match tls.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => got.extend_from_slice(&chunk[..n]),
+            Ok(n) => got.extend_from_slice(chunk.get(..n).unwrap_or(&chunk)),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e)
                 if !got.is_empty()
@@ -584,8 +584,10 @@ fn parse_response_framed_at(
     decode_body: bool,
 ) -> Option<(u16, String, bool, bool)> {
     if let Some(st) = chunked_state.as_mut() {
-        if st.fed_until < got.len() {
-            st.pending.extend_from_slice(&got[st.fed_until..]);
+        if let Some(tail) = got.get(st.fed_until..)
+            && !tail.is_empty()
+        {
+            st.pending.extend_from_slice(tail);
             st.fed_until = got.len();
             st.complete = st.dechunk.feed(&mut st.pending).ok()?;
         }
@@ -630,7 +632,7 @@ fn parse_response_framed_at(
         .filter(|t| !t.is_empty())
         .last()
         .is_some_and(|t| t.eq_ignore_ascii_case("chunked"));
-    let rest = &got[end + 4..];
+    let rest = got.get(end + 4..)?;
     if is_chunked {
         // The sizes are the server's: one past anything read so far is "not yet" (the
         // read stops at MAX_ANSWER), never a sum that wraps.
@@ -660,7 +662,7 @@ fn parse_response_framed_at(
     match content_length {
         Some(n) => {
             let body = if decode_body {
-                String::from_utf8_lossy(&rest[..rest.len().min(n)]).into()
+                String::from_utf8_lossy(rest.get(..rest.len().min(n)).unwrap_or(rest)).into()
             } else {
                 String::new()
             };

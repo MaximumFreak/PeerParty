@@ -160,7 +160,9 @@ pub(super) fn claim_slot(
             // SAFETY: `GetCurrentProcessId` takes no parameters and has no preconditions.
             let pid = unsafe { GetCurrentProcessId() };
             with_board(b, |shm| {
-                let entry = &mut shm.slots[s as usize];
+                let Some(entry) = shm.slots.get_mut(s as usize) else {
+                    return;
+                };
                 prune_slot(entry);
                 if !entry.pids.contains(&pid)
                     && let Some(empty) = entry.pids.iter_mut().find(|p| **p == 0)
@@ -196,7 +198,9 @@ pub(super) fn register_in_board(
     // SAFETY: `GetCurrentProcessId` takes no parameters and has no preconditions.
     let pid = unsafe { GetCurrentProcessId() };
     with_board(b, |shm| {
-        let s = &mut shm.slots[slot];
+        let Some(s) = shm.slots.get_mut(slot) else {
+            return;
+        };
         prune_slot(s);
         if !s.pids.contains(&pid)
             && let Some(empty) = s.pids.iter_mut().find(|p| **p == 0)
@@ -213,7 +217,9 @@ pub(super) fn unregister_from_board(b: &BoardMapping, slot: usize) {
     // SAFETY: `GetCurrentProcessId` takes no parameters and has no preconditions.
     let pid = unsafe { GetCurrentProcessId() };
     with_board(b, |shm| {
-        let s = &mut shm.slots[slot];
+        let Some(s) = shm.slots.get_mut(slot) else {
+            return;
+        };
         for p in &mut s.pids {
             if *p == pid {
                 *p = 0;
@@ -229,7 +235,9 @@ pub(super) fn board_port_op(st: &State, is_udp: bool, loopback: bool, port: u16,
     }
     let Some(b) = &st.board else { return };
     with_board(b, |shm| {
-        let s = &mut shm.slots[st.slot as usize];
+        let Some(s) = shm.slots.get_mut(st.slot as usize) else {
+            return;
+        };
         let arr = match (is_udp, loopback) {
             (true, false) => &mut s.udp_ports,
             (false, false) => &mut s.tcp_ports,
@@ -268,7 +276,9 @@ pub(super) fn board_mcast_op(st: &State, group: Ipv4Addr, port: u16, add: bool) 
     let Some(b) = &st.board else { return };
     let g = group.octets();
     with_board(b, |shm| {
-        let s = &mut shm.slots[st.slot as usize];
+        let Some(s) = shm.slots.get_mut(st.slot as usize) else {
+            return;
+        };
         if add {
             if !s.mcast.iter().any(|e| e.group == g && e.port == port)
                 && let Some(empty) = s.mcast.iter_mut().find(|e| e.port == 0)

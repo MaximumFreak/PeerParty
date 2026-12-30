@@ -24,14 +24,17 @@ pub(super) unsafe fn parse(sa: *const u8, len: i32) -> Option<(SocketAddrV4, boo
     }
     // SAFETY: Caller guarantees `sa` is readable for `len.min(28)` bytes when non-null and `len >= 16`.
     let b = unsafe { std::slice::from_raw_parts(sa, (len as usize).min(28)) };
-    let port = u16::from_be_bytes([b[2], b[3]]);
-    match u16::from_le_bytes([b[0], b[1]]) {
+    let &[b0, b1, b2, b3, b4, b5, b6, b7, ..] = b else {
+        return None;
+    };
+    let port = u16::from_be_bytes([b2, b3]);
+    match u16::from_le_bytes([b0, b1]) {
         AF_INET => Some((
-            SocketAddrV4::new(Ipv4Addr::new(b[4], b[5], b[6], b[7]), port),
+            SocketAddrV4::new(Ipv4Addr::new(b4, b5, b6, b7), port),
             false,
         )),
-        AF_INET6 if b.len() >= 24 => {
-            let a: [u8; 16] = b[8..24].try_into().ok()?;
+        AF_INET6 => {
+            let a: [u8; 16] = b.get(8..24)?.try_into().ok()?;
             std::net::Ipv6Addr::from(a)
                 .to_ipv4_mapped()
                 .map(|v4| (SocketAddrV4::new(v4, port), true))
@@ -60,19 +63,23 @@ pub(in crate::net) unsafe fn put_with(
     };
     // SAFETY: Caller guarantees `sa` is valid for writes of `n` bytes.
     let b = unsafe { std::slice::from_raw_parts_mut(sa, n) };
-    b[2..4].copy_from_slice(&to.port().to_be_bytes());
+    if let Some(dst) = b.get_mut(2..4) {
+        dst.copy_from_slice(&to.port().to_be_bytes());
+    }
     if v6 {
         let octets = if preserve_unspec && to.ip().is_unspecified() {
             std::net::Ipv6Addr::UNSPECIFIED.octets()
         } else {
             to.ip().to_ipv6_mapped().octets()
         };
-        b[8..24].copy_from_slice(&octets);
-        if n >= 28 {
-            b[24..28].copy_from_slice(&0u32.to_ne_bytes());
+        if let Some(dst) = b.get_mut(8..24) {
+            dst.copy_from_slice(&octets);
         }
-    } else {
-        b[4..8].copy_from_slice(&to.ip().octets());
+        if let Some(dst) = b.get_mut(24..28) {
+            dst.copy_from_slice(&0u32.to_ne_bytes());
+        }
+    } else if let Some(dst) = b.get_mut(4..8) {
+        dst.copy_from_slice(&to.ip().octets());
     }
 }
 
@@ -97,17 +104,17 @@ pub(super) unsafe fn parse_addr(sa: *const u8, len: i32) -> Option<(std::net::So
     }
     // SAFETY: Caller guarantees `sa` is readable for `len.min(28)` bytes when non-null and `len >= 16`.
     let b = unsafe { std::slice::from_raw_parts(sa, (len as usize).min(28)) };
-    let port = u16::from_be_bytes([b[2], b[3]]);
-    match u16::from_le_bytes([b[0], b[1]]) {
+    let &[b0, b1, b2, b3, b4, b5, b6, b7, ..] = b else {
+        return None;
+    };
+    let port = u16::from_be_bytes([b2, b3]);
+    match u16::from_le_bytes([b0, b1]) {
         AF_INET => Some((
-            std::net::SocketAddr::V4(SocketAddrV4::new(
-                Ipv4Addr::new(b[4], b[5], b[6], b[7]),
-                port,
-            )),
+            std::net::SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(b4, b5, b6, b7), port)),
             false,
         )),
-        AF_INET6 if b.len() >= 24 => {
-            let a: [u8; 16] = b[8..24].try_into().ok()?;
+        AF_INET6 => {
+            let a: [u8; 16] = b.get(8..24)?.try_into().ok()?;
             let ip6 = std::net::Ipv6Addr::from(a);
             match ip6.to_ipv4_mapped() {
                 Some(v4) => Some((std::net::SocketAddr::V4(SocketAddrV4::new(v4, port)), true)),

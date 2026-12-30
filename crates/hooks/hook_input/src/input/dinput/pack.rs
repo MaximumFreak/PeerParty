@@ -51,7 +51,9 @@ pub(super) fn pack(
     pad: Option<&VirtualPad>,
 ) {
     let n = (f.size as usize).min(out.len());
-    out[..n].fill(0);
+    if let Some(prefix) = out.get_mut(..n) {
+        prefix.fill(0);
+    }
     let b = pad.map_or(0, VirtualPad::xinput_buttons);
     for (i, o) in f.objs.iter().enumerate() {
         let at = o.ofs as usize;
@@ -73,8 +75,10 @@ pub(super) fn pack(
                     }
                     None => middle(range.0, range.1),
                 };
-                if at + 4 <= n {
-                    out[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                if at + 4 <= n
+                    && let Some(dst) = out.get_mut(at..at + 4)
+                {
+                    dst.copy_from_slice(&v.to_le_bytes());
                 }
             }
             What::Pov(k) => {
@@ -83,14 +87,18 @@ pub(super) fn pack(
                 } else {
                     u32::MAX
                 };
-                if at + 4 <= n {
-                    out[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                if at + 4 <= n
+                    && let Some(dst) = out.get_mut(at..at + 4)
+                {
+                    dst.copy_from_slice(&v.to_le_bytes());
                 }
             }
             What::Button(k) => {
                 let down = pad.is_some() && BTN_BITS.get(k as usize).is_some_and(|m| b & m != 0);
-                if at < n {
-                    out[at] = if down { 0x80 } else { 0 };
+                if at < n
+                    && let Some(dst) = out.get_mut(at)
+                {
+                    *dst = if down { 0x80 } else { 0 };
                 }
             }
         }
@@ -158,8 +166,10 @@ pub(super) fn pack_keyboard_with_map(out: &mut [u8], kb: &VirtualKeyboard, map: 
             let vk = base + bit;
             if let Some(entry) = map.get(vk) {
                 let sc = entry.load(Ordering::Relaxed) as usize;
-                if sc > 0 && sc < out.len() {
-                    out[sc] = 0x80;
+                if sc > 0
+                    && let Some(dst) = out.get_mut(sc)
+                {
+                    *dst = 0x80;
                 }
             }
         }
@@ -191,7 +201,9 @@ fn dik_map() -> &'static [AtomicU8; 256] {
                     }
                 }
             };
-            STATE.dik_map[vk as usize].store(sc.min(255) as u8, Ordering::Relaxed);
+            if let Some(slot) = STATE.dik_map.get(vk as usize) {
+                slot.store(sc.min(255) as u8, Ordering::Relaxed);
+            }
         }
         STATE.dik_layout.store(layout, Ordering::Release);
     }
@@ -243,14 +255,19 @@ pub(super) fn pack_mouse_state(
         ),
         None => (0, 0, 0),
     };
-    if buf.len() >= 16 {
-        buf[0..4].copy_from_slice(&dx.to_le_bytes());
-        buf[4..8].copy_from_slice(&dy.to_le_bytes());
-        buf[8..12].copy_from_slice(&dz.to_le_bytes());
-        let btn_n = (buf.len() - 12).min(5);
-        for b in 0..btn_n {
+    if let Some((head, btns)) = buf.split_at_mut_checked(12) {
+        if let Some(dst) = head.get_mut(0..4) {
+            dst.copy_from_slice(&dx.to_le_bytes());
+        }
+        if let Some(dst) = head.get_mut(4..8) {
+            dst.copy_from_slice(&dy.to_le_bytes());
+        }
+        if let Some(dst) = head.get_mut(8..12) {
+            dst.copy_from_slice(&dz.to_le_bytes());
+        }
+        for (b, slot) in btns.iter_mut().take(5).enumerate() {
             if m.buttons & (1u32 << b) != 0 {
-                buf[12 + b] = 0x80;
+                *slot = 0x80;
             }
         }
     }
@@ -284,8 +301,8 @@ pub(super) unsafe fn emit_joystick_events(
     let size = f.size as usize;
     let mut stack_now = [0u8; 272];
     let mut heap_now = Vec::new();
-    let now: &mut [u8] = if size <= stack_now.len() {
-        &mut stack_now[..size]
+    let now: &mut [u8] = if let Some(prefix) = stack_now.get_mut(..size) {
+        prefix
     } else {
         heap_now.resize(size, 0);
         &mut heap_now
@@ -312,12 +329,17 @@ pub(super) unsafe fn emit_joystick_events(
                 4
             },
         );
-        if a + width > now.len() || now[a..a + width] == given[a..a + width] {
+        let (Some(now_slice), Some(given_slice)) =
+            (now.get(a..a + width), given.get_mut(a..a + width))
+        else {
+            continue;
+        };
+        if now_slice == given_slice {
             continue;
         }
         let value = if width == 1 {
-            u32::from(now[a])
-        } else if let Ok(bytes) = now[a..a + 4].try_into() {
+            u32::from(now_slice.first().copied().unwrap_or(0))
+        } else if let Ok(bytes) = now_slice.try_into() {
             u32::from_le_bytes(bytes)
         } else {
             continue;
@@ -332,7 +354,7 @@ pub(super) unsafe fn emit_joystick_events(
             std::ptr::write_unaligned(e.add(8) as *mut u32, at);
             std::ptr::write_unaligned(e.add(12) as *mut u32, next_seq());
         }
-        given[a..a + width].copy_from_slice(&now[a..a + width]);
+        given_slice.copy_from_slice(now_slice);
         w += 1;
     }
     (w, given)
@@ -362,19 +384,19 @@ pub(super) unsafe fn emit_pinned_keyboard_events(
         _ => [0u8; 256],
     };
     let mut w = 0u32;
-    for dik in 0..256usize {
-        if now[dik] != given[dik] && w < room {
+    for (dik, (&n_val, g_slot)) in now.iter().zip(given.iter_mut()).enumerate() {
+        if n_val != *g_slot && w < room {
             // SAFETY: `w < room`, and caller guarantees `data` holds `room * sz` writable bytes with `sz >= 16`.
             let e = unsafe { data.add(w as usize * sz) };
             // SAFETY: `e` points to `sz >= 16` writable bytes within the caller's event buffer.
             unsafe {
                 std::ptr::write_bytes(e, 0, sz);
                 std::ptr::write_unaligned(e as *mut u32, dik as u32);
-                std::ptr::write_unaligned(e.add(4) as *mut u32, u32::from(now[dik]));
+                std::ptr::write_unaligned(e.add(4) as *mut u32, u32::from(n_val));
                 std::ptr::write_unaligned(e.add(8) as *mut u32, at);
                 std::ptr::write_unaligned(e.add(12) as *mut u32, next_seq());
             }
-            given[dik] = now[dik];
+            *g_slot = n_val;
             w += 1;
         }
     }

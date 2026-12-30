@@ -191,7 +191,7 @@ fn real_create_device(di: usize) -> Option<(usize, &'static GenericDetour<Create
         .lock()
         .iter()
         .position(|a| *a == at)?;
-    Some((target_di, DETOURS.create_device.hooks[i].get()?))
+    Some((target_di, DETOURS.create_device.hooks.get(i)?.get()?))
 }
 
 fn input_vtable_slots(di: usize) -> [usize; 2] {
@@ -520,7 +520,7 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
 }
 
 fn enum_devices(i: usize, this: usize, kind: u32, cb: usize, rf: usize, flags: u32) -> i32 {
-    let Some(h) = DETOURS.enum_devices.hooks[i].get() else {
+    let Some(h) = DETOURS.enum_devices.hooks.get(i).and_then(|s| s.get()) else {
         return E_FAIL;
     };
     if cb == 0 || !matches!(topology(), Policy::Virtual(_)) {
@@ -565,7 +565,7 @@ fn create_device(
     out: *mut usize,
     outer: usize,
 ) -> i32 {
-    let Some(h) = DETOURS.create_device.hooks[i].get() else {
+    let Some(h) = DETOURS.create_device.hooks.get(i).and_then(|s| s.get()) else {
         return E_FAIL;
     };
     // SAFETY: Forwards the caller's `CreateDevice` arguments to the real method.

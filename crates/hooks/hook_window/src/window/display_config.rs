@@ -63,10 +63,14 @@ pub(super) fn patch_display_config_modes(modes: &mut [DisplayConfigModeInfo], w:
                 m.payload[0..4].copy_from_slice(&wi.to_ne_bytes());
                 m.payload[4..8].copy_from_slice(&hi.to_ne_bytes());
                 for base in [8usize, 24usize] {
-                    m.payload[base..base + 4].copy_from_slice(&0i32.to_ne_bytes());
-                    m.payload[base + 4..base + 8].copy_from_slice(&0i32.to_ne_bytes());
-                    m.payload[base + 8..base + 12].copy_from_slice(&wi.to_ne_bytes());
-                    m.payload[base + 12..base + 16].copy_from_slice(&hi.to_ne_bytes());
+                    if let Some(r) = m.payload.get_mut(base..base + 16)
+                        && let [l, t, ri, b] = r.as_chunks_mut::<4>().0
+                    {
+                        l.copy_from_slice(&0i32.to_ne_bytes());
+                        t.copy_from_slice(&0i32.to_ne_bytes());
+                        ri.copy_from_slice(&wi.to_ne_bytes());
+                        b.copy_from_slice(&hi.to_ne_bytes());
+                    }
                 }
             }
             _ => {}

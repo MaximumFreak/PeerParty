@@ -222,7 +222,9 @@ fn process_running(exe: &str) -> bool {
             .iter()
             .position(|c| *c == 0)
             .unwrap_or(e.szExeFile.len());
-        if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(exe) {
+        if String::from_utf16_lossy(e.szExeFile.get(..n).unwrap_or(&e.szExeFile))
+            .eq_ignore_ascii_case(exe)
+        {
             found = true;
             break;
         }

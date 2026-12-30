@@ -82,7 +82,8 @@ pub(in super::super) fn wave_index(output: bool, id: &str) -> Option<u32> {
             return false;
         }
         let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-        String::from_utf16_lossy(&buf[..n]).eq_ignore_ascii_case(id)
+        let slice = buf.get(..n).unwrap_or(&buf);
+        String::from_utf16_lossy(slice).eq_ignore_ascii_case(id)
     })
 }
 
@@ -209,8 +210,9 @@ pub(super) struct Buffers {
 /// Buffers of `samples` 16-bit samples each.
 pub(super) fn buffers(samples: usize) -> Buffers {
     let mut data: Vec<Vec<i16>> = (0..BUFFERS).map(|_| vec![0i16; samples]).collect();
-    let hdrs = Box::new(std::array::from_fn(|i| WaveHdr {
-        data: data[i].as_mut_ptr() as *mut u8,
+    let mut data_ptrs = data.iter_mut().map(|v| v.as_mut_ptr() as *mut u8);
+    let hdrs = Box::new(std::array::from_fn(|_| WaveHdr {
+        data: data_ptrs.next().unwrap_or(std::ptr::null_mut()),
         buffer_length: (samples * 2) as u32,
         bytes_recorded: 0,
         user: 0,

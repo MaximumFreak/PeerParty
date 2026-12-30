@@ -106,7 +106,7 @@ pub(crate) fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
             *dst = cu;
             n += 1;
         }
-        &stack[..n]
+        stack.get(..n).unwrap_or(&stack)
     } else {
         heap.extend(p.encode_utf16());
         &heap
@@ -353,7 +353,10 @@ pub(super) unsafe fn might_be_screen_ini_w(name: *const u16) -> bool {
         return false;
     }
     let mut ext = [0u8; 16];
-    for (i, slot) in ext[..ext_len].iter_mut().enumerate() {
+    let Some(ext_slice) = ext.get_mut(..ext_len) else {
+        return false;
+    };
+    for (i, slot) in ext_slice.iter_mut().enumerate() {
         // SAFETY: `dot + 1 + i < len < max_units` stays within the readable region.
         let ch = unsafe { name.add(dot + 1 + i).read_unaligned() };
         if ch > 0x7f {
@@ -363,7 +366,7 @@ pub(super) unsafe fn might_be_screen_ini_w(name: *const u16) -> bool {
     }
     crate::saves::screen_learn::TEXT_EXTS
         .iter()
-        .any(|e| e.as_bytes() == &ext[..ext_len])
+        .any(|e| e.as_bytes() == &*ext_slice)
 }
 
 /// A move's source the call moved away (vfs.rs `gone`).

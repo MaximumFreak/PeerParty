@@ -203,11 +203,13 @@ pub(super) fn install(d3d: usize, ex: bool) -> usize {
     let mut n = 0;
     for (i, s) in [4usize, 5, 6, 7, 8, 15].into_iter().enumerate() {
         let at = hook_slot(d3d, s);
-        if ex && STATE.plain[i].load(Ordering::Acquire) == at {
-            continue;
-        }
-        if !ex {
-            STATE.plain[i].store(at, Ordering::Release);
+        if let Some(plain) = STATE.plain.get(i) {
+            if ex && plain.load(Ordering::Acquire) == at {
+                continue;
+            }
+            if !ex {
+                plain.store(at, Ordering::Release);
+            }
         }
         n += match (s, k) {
             (4, 0) => super::arm_slot(
@@ -308,8 +310,11 @@ pub(super) fn install(d3d: usize, ex: bool) -> usize {
 }
 
 fn adapter_count(k: usize, this: usize) -> u32 {
-    // SAFETY: `d` is the original `GetAdapterCount` trampoline; forwarding caller arguments verbatim.
-    let real = HOOKS.adapter_count[k].call_or_default(|d| unsafe { d.call(this) });
+    let real = HOOKS
+        .adapter_count
+        .get(k)
+        // SAFETY: `d` is the original `GetAdapterCount` trampoline; forwarding caller arguments verbatim.
+        .map_or(0, |s| s.call_or_default(|d| unsafe { d.call(this) }));
     if single_monitor().is_some() {
         let clamped = pane_adapter_count(real);
         if real > clamped && !STATE.told_adapters.swap(true, Ordering::Relaxed) {
@@ -329,9 +334,11 @@ fn adapter_ident(
     flags: u32,
     out: *mut AdapterIdentifierPrefix,
 ) -> i32 {
-    let hr = HOOKS.adapter_ident[k].call_or(D3DERR_INVALIDCALL, |d| {
-        // SAFETY: `d` is the original `GetAdapterIdentifier` trampoline; forwarding caller arguments verbatim.
-        unsafe { d.call(this, adapter, flags, out) }
+    let hr = HOOKS.adapter_ident.get(k).map_or(D3DERR_INVALIDCALL, |s| {
+        s.call_or(D3DERR_INVALIDCALL, |d| {
+            // SAFETY: `d` is the original `GetAdapterIdentifier` trampoline; forwarding caller arguments verbatim.
+            unsafe { d.call(this, adapter, flags, out) }
+        })
     });
     if hr >= 0
         && !out.is_null()
@@ -346,15 +353,19 @@ fn adapter_ident(
 }
 
 fn adapter_mon(k: usize, this: usize, adapter: u32) -> isize {
-    // SAFETY: `d` is the original `GetAdapterMonitor` trampoline; forwarding caller arguments verbatim.
-    let real = HOOKS.adapter_mon[k].call_or_default(|d| unsafe { d.call(this, adapter) });
+    let real = HOOKS.adapter_mon.get(k).map_or(0, |s| {
+        // SAFETY: `d` is the original `GetAdapterMonitor` trampoline; forwarding caller arguments verbatim.
+        s.call_or_default(|d| unsafe { d.call(this, adapter) })
+    });
     let pane_mon = (adapter == 0 && real != 0).then(single_monitor).flatten();
     pane_adapter_monitor(adapter, real, pane_mon)
 }
 
 fn count(k: usize, this: usize, adapter: u32, format: u32) -> u32 {
-    // SAFETY: `d` is the original `GetAdapterModeCount` trampoline; forwarding caller arguments verbatim.
-    let real = HOOKS.count[k].call_or_default(|d| unsafe { d.call(this, adapter, format) });
+    let real = HOOKS.count.get(k).map_or(0, |s| {
+        // SAFETY: `d` is the original `GetAdapterModeCount` trampoline; forwarding caller arguments verbatim.
+        s.call_or_default(|d| unsafe { d.call(this, adapter, format) })
+    });
     match pane() {
         Some(p) => {
             told("GetAdapterModeCount", p);
@@ -373,9 +384,11 @@ fn enum_modes(
     out: *mut DisplayMode,
 ) -> i32 {
     let real = |i: u32, out: *mut DisplayMode| {
-        HOOKS.enum_modes[k].call_or(D3DERR_INVALIDCALL, |d| {
-            // SAFETY: `d` is the original `EnumAdapterModes` trampoline; forwarding caller arguments verbatim.
-            unsafe { d.call(this, adapter, format, i, out) }
+        HOOKS.enum_modes.get(k).map_or(D3DERR_INVALIDCALL, |s| {
+            s.call_or(D3DERR_INVALIDCALL, |d| {
+                // SAFETY: `d` is the original `EnumAdapterModes` trampoline; forwarding caller arguments verbatim.
+                unsafe { d.call(this, adapter, format, i, out) }
+            })
         })
     };
     let Some(p) = pane() else {
@@ -389,7 +402,12 @@ fn enum_modes(
     let first = (real(0, &mut first) >= 0).then_some(first);
     let mut now = DisplayMode::default();
     // A 9Ex object whose GetAdapterDisplayMode is the plain one's has it hooked there.
-    let refresh = match HOOKS.current[k].get().or(HOOKS.current[0].get()) {
+    let refresh = match HOOKS
+        .current
+        .get(k)
+        .and_then(|s| s.get())
+        .or(HOOKS.current[0].get())
+    {
         // SAFETY: `h` is the original `GetAdapterDisplayMode` trampoline and `&mut now` is valid.
         Some(h) if unsafe { h.call(this, adapter, &mut now) } >= 0 => now.refresh,
         _ => 0,
@@ -405,9 +423,11 @@ fn enum_modes(
 }
 
 fn current(k: usize, this: usize, adapter: u32, out: *mut DisplayMode) -> i32 {
-    let hr = HOOKS.current[k].call_or(D3DERR_INVALIDCALL, |d| {
-        // SAFETY: `d` is the original `GetAdapterDisplayMode` trampoline; forwarding caller arguments verbatim.
-        unsafe { d.call(this, adapter, out) }
+    let hr = HOOKS.current.get(k).map_or(D3DERR_INVALIDCALL, |s| {
+        s.call_or(D3DERR_INVALIDCALL, |d| {
+            // SAFETY: `d` is the original `GetAdapterDisplayMode` trampoline; forwarding caller arguments verbatim.
+            unsafe { d.call(this, adapter, out) }
+        })
     });
     if hr >= 0
         && !out.is_null()

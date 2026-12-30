@@ -66,8 +66,7 @@ fn present_d3d12(
     } = frame_info;
     if let Some(f) = frame()
         && let Some(ring) = ring.as_ref()
-        && cur < SLOTS
-        && let Some(target_res) = ring.textures[cur].as_ref()
+        && let Some(target_res) = ring.textures.get(cur).and_then(Option::as_ref)
     {
         let q = queue.as_ref().map_or(0, ComPtr::as_raw);
         let renderer = overlay.get_or_insert_with(|| d3d12::Renderer::new_on_queue(device_raw, q));
@@ -160,28 +159,32 @@ fn present_d3d11(
         && pub_slot < SLOTS
     {
         if let Some(msaa) = ring.msaa_backbuffer.as_ref() {
-            if let Some(dst_tex) = ring.textures[pub_slot].as_ref() {
+            if let Some(dst_tex) = ring.textures.get(pub_slot).and_then(Option::as_ref) {
                 ring.ctx
                     .resolve_subresource(dst_tex, 0, msaa, 0, ring.format);
             }
         } else if use_copy_out
             && let (Some(src_tex), Some(dst_tex)) = (
-                ring.textures[*last_returned_slot].as_ref(),
-                ring.textures[pub_slot].as_ref(),
+                ring.textures
+                    .get(*last_returned_slot)
+                    .and_then(Option::as_ref),
+                ring.textures.get(pub_slot).and_then(Option::as_ref),
             )
             && src_tex != dst_tex
         {
             ring.ctx.copy_resource(dst_tex, src_tex);
         }
         if let Some(f) = frame()
-            && let Some(tex) = ring.textures[pub_slot].as_ref()
+            && let Some(tex) = ring.textures.get(pub_slot).and_then(Option::as_ref)
         {
             let renderer = overlay.get_or_insert_with(|| d3d11::Renderer::new(device_raw));
-            if let Some(r) = renderer.as_mut() {
-                if ring.overlay_rtvs[pub_slot].is_none() {
-                    ring.overlay_rtvs[pub_slot] = r.rtv_for_tex_format(tex, ring.format);
+            if let Some(r) = renderer.as_mut()
+                && let Some(rtv_slot) = ring.overlay_rtvs.get_mut(pub_slot)
+            {
+                if rtv_slot.is_none() {
+                    *rtv_slot = r.rtv_for_tex_format(tex, ring.format);
                 }
-                if let Some(rtv) = ring.overlay_rtvs[pub_slot].as_ref() {
+                if let Some(rtv) = rtv_slot.as_ref() {
                     r.hdr10 = hdr10;
                     r.draw_rtv(rtv, w, h, &f);
                     crate::video::drew("Direct3D 11");

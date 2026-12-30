@@ -73,7 +73,7 @@ pub(super) fn seed_key(real: &str, mine: &str, slot: u32) {
         if rc != 0 {
             break;
         }
-        let n = String::from_utf16_lossy(&name[..name_len as usize]);
+        let n = String::from_utf16_lossy(name.get(..name_len as usize).unwrap_or(&name));
         match crate::screen_prefs::is_default(&n) {
             Some(true) if kind == REG_DWORD && len == 4 => defaults.push((n, v)),
             Some(_) => screen = true,

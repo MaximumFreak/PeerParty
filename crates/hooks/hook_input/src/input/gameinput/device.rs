@@ -117,22 +117,22 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
         let mut buf = [0u8; 512];
         // SAFETY: `buf` is writable for `buf.len()` bytes.
         let n = unsafe { get_pnp(d, buf.len() as u32, buf.as_mut_ptr()) };
-        let key = if n > 0 && (n as usize) <= buf.len() {
-            let slice = &buf[..n as usize];
+        let key = if let Some(slice) = (n > 0).then(|| buf.get(..n as usize)).flatten() {
             let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-            std::str::from_utf8(&slice[..end])
-                .ok()
+            slice
+                .get(..end)
+                .and_then(|s| std::str::from_utf8(s).ok())
                 .map(kbm_device_key)
                 .filter(|&k| k != 0)
         } else if (n as usize) > buf.len() && n <= 4096 {
             let mut big = vec![0u8; n as usize];
             // SAFETY: `big` is allocated with length `n`.
             let n2 = unsafe { get_pnp(d, n, big.as_mut_ptr()) };
-            if n2 > 0 && (n2 as usize) <= big.len() {
-                let slice = &big[..n2 as usize];
+            if let Some(slice) = (n2 > 0).then(|| big.get(..n2 as usize)).flatten() {
                 let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-                std::str::from_utf8(&slice[..end])
-                    .ok()
+                slice
+                    .get(..end)
+                    .and_then(|s| std::str::from_utf8(s).ok())
                     .map(kbm_device_key)
                     .filter(|&k| k != 0)
             } else {
@@ -268,7 +268,7 @@ pub(super) fn controller_has_input(reading: usize) -> bool {
         // SAFETY: `buttons` is writable for `btn_cnt <= 64` booleans.
         let got = (unsafe { get_btn_state(r, btn_cnt as u32, buttons.as_mut_ptr()) } as usize)
             .min(btn_cnt);
-        if buttons[..got].iter().any(|&b| b) {
+        if buttons.get(..got).is_some_and(|s| s.iter().any(|&b| b)) {
             release(r);
             return true;
         }
@@ -286,7 +286,10 @@ pub(super) fn controller_has_input(reading: usize) -> bool {
         // SAFETY: `switches` is writable for `sw_cnt <= 8` `u32` values.
         let got =
             (unsafe { get_sw_state(r, sw_cnt as u32, switches.as_mut_ptr()) } as usize).min(sw_cnt);
-        if switches[..got].iter().any(|&sw| sw != 0) {
+        if switches
+            .get(..got)
+            .is_some_and(|s| s.iter().any(|&sw| sw != 0))
+        {
             release(r);
             return true;
         }
@@ -444,17 +447,19 @@ pub(super) fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
     let mut own = crate::input::lock_state(&STATE.own, "input.gameinput.own");
     own.sync_extra_stamp(stamp);
     if let Some(pos) = own.extra.iter().position(|(_, d, _)| *d == dev) {
-        let port = own.extra[pos].0;
-        if let Some(g) = got {
-            let want = pad_to_gamepad_state(&own_pad_at(snap, port));
-            if (pad_active(&want) || pad_active(&g)) && !gamepad_matches(&want, &g) {
-                own.extra[pos].2 += 1;
-                if own.extra[pos].2 >= OWN_DISAGREES {
-                    own.extra.remove(pos);
-                    return false;
+        if let Some((port, _, disagrees)) = own.extra.get_mut(pos) {
+            let port = *port;
+            if let Some(g) = got {
+                let want = pad_to_gamepad_state(&own_pad_at(snap, port));
+                if (pad_active(&want) || pad_active(&g)) && !gamepad_matches(&want, &g) {
+                    *disagrees += 1;
+                    if *disagrees >= OWN_DISAGREES {
+                        own.extra.remove(pos);
+                        return false;
+                    }
+                } else if pad_active(&want) {
+                    *disagrees = 0;
                 }
-            } else if pad_active(&want) {
-                own.extra[pos].2 = 0;
             }
         }
         return true;
