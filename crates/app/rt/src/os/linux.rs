@@ -260,21 +260,19 @@ pub fn default_games_dir() -> PathBuf {
 
 /// The user's languages from the usual locale variables ("de_DE.UTF-8" reads as "de-DE").
 pub fn languages() -> Vec<String> {
-    ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
-        .iter()
-        .filter_map(|v| std::env::var(v).ok())
-        .flat_map(|v| {
-            v.split(':')
-                .map(|s| {
-                    s.split(['.', '@'])
-                        .next()
-                        .unwrap_or_default()
-                        .replace('_', "-")
-                })
-                .collect::<Vec<_>>()
-        })
-        .filter(|s| !s.is_empty() && s != "C" && s != "POSIX")
-        .collect()
+    let mut out = Vec::new();
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+        let Ok(value) = std::env::var(var) else {
+            continue;
+        };
+        for part in value.split(':') {
+            let tag = part.split(['.', '@']).next().unwrap_or_default();
+            if !tag.is_empty() && tag != "C" && tag != "POSIX" {
+                out.push(tag.replace('_', "-"));
+            }
+        }
+    }
+    out
 }
 
 /// The current user's login name from `$USER` or `$LOGNAME`.

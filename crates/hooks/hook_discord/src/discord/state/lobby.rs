@@ -80,8 +80,8 @@ impl LocalLobby {
             }
         }
         let mut members = Vec::with_capacity(lobby.members.len());
-        let mut member_names = HashMap::new();
-        let mut member_metadata = HashMap::new();
+        let mut member_names = HashMap::with_capacity(lobby.members.len());
+        let mut member_metadata = HashMap::with_capacity(lobby.members.len());
         for m in &lobby.members {
             let uid = discord_user_id(m.id);
             members.push(uid);
