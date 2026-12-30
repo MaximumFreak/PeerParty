@@ -45,16 +45,23 @@ runs:
     - name: Generate SHA256SUMS and sign nightly assets with Cosign (keyless)
       uses: ./.github/actions/sign-release-assets
 
-    - name: Generate nightly CycloneDX SBOM
+    - name: Generate Windows nightly CycloneDX SBOM
       uses: ./.github/actions/generate-sbom
       with:
-        out-path: release-assets/peerparty-nightly-sbom.cdx.json
+        out-path: release-assets/peerparty-windows-sbom.cdx.json
         version: nightly-${{ inputs.target-sha }}
-        target: windows+linux
+        target: x86_64-pc-windows-msvc
         profile: testexe
-        artifacts: |
-          peerparty.exe=${{ steps.win_sha.outputs.sha256 }}
-          PeerParty-Linux-SteamOS.AppImage=${{ steps.package.outputs.sha256 }}
+        artifacts: peerparty.exe=${{ steps.win_sha.outputs.sha256 }}
+
+    - name: Generate Linux nightly CycloneDX SBOM
+      uses: ./.github/actions/generate-sbom
+      with:
+        out-path: release-assets/peerparty-linux-sbom.cdx.json
+        version: nightly-${{ inputs.target-sha }}
+        target: x86_64-unknown-linux-gnu
+        profile: testexe
+        artifacts: PeerParty-Linux-SteamOS.AppImage=${{ steps.package.outputs.sha256 }}
         extra-artifacts-dir: linux-bin
 
     - name: Update rolling nightly tag and pre-release
@@ -116,9 +123,11 @@ runs:
             release-assets/PeerParty-Linux-SteamOS.AppImage.bundle \
             release-assets/SHA256SUMS \
             release-assets/SHA256SUMS.bundle \
-            release-assets/peerparty-nightly-sbom.cdx.json \
+            release-assets/peerparty-windows-sbom.cdx.json \
+            release-assets/peerparty-linux-sbom.cdx.json \
             THIRD-PARTY-NOTICES.md \
             --clobber
+          gh release delete-asset nightly peerparty-nightly-sbom.cdx.json --yes 2>/dev/null || true
           gh release delete-asset nightly peerparty-linux-x86_64.tar.gz --yes 2>/dev/null || true
           gh release delete-asset nightly peerparty-linux-x86_64.tar.gz.sha256 --yes 2>/dev/null || true
           gh release delete-asset nightly PeerParty-x86_64.AppImage --yes 2>/dev/null || true
@@ -133,7 +142,8 @@ runs:
             release-assets/PeerParty-Linux-SteamOS.AppImage.bundle \
             release-assets/SHA256SUMS \
             release-assets/SHA256SUMS.bundle \
-            release-assets/peerparty-nightly-sbom.cdx.json \
+            release-assets/peerparty-windows-sbom.cdx.json \
+            release-assets/peerparty-linux-sbom.cdx.json \
             THIRD-PARTY-NOTICES.md \
             --target "$TARGET_SHA" \
             --title "$TITLE" \
