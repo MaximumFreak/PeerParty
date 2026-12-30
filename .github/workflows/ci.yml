@@ -181,29 +181,15 @@ jobs:
             echo "run_typos=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Restore pinned Linux Rust toolchain (rustfmt + clippy)
-        id: rustup_cache
+      - name: Setup pinned Linux Rust toolchain (rustfmt + clippy)
         if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/${{ steps.scope.outputs.rust_channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.scope.outputs.rust_channel }}
-
-      - name: Install pinned Linux Rust toolchain (rustfmt + clippy)
-        if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
-        uses: ./.github/actions/install-rustup-toolchain
+        uses: ./.github/actions/setup-rust-linux
         with:
           channel: ${{ steps.scope.outputs.rust_channel }}
           set-minimal-profile: "true"
           check-fmt-clippy: "true"
-
-      - name: Save pinned Linux Rust toolchain (rustfmt + clippy)
-        if: github.ref == 'refs/heads/main' && (needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true') && steps.rustup_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/${{ steps.scope.outputs.rust_channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.scope.outputs.rust_channel }}
+          always-run-install: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Restore cargo-deny
         id: deny_cache
@@ -284,8 +270,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Pinned in .github/requirements-mypy.txt: mypy==2.5.0
           python3 -m venv "$HOME/.local/share/mypy-venv"
-          "$HOME/.local/share/mypy-venv/bin/pip" install --quiet --no-cache-dir mypy==2.5.0
+          "$HOME/.local/share/mypy-venv/bin/pip" install --quiet --no-cache-dir --require-hashes -r .github/requirements-mypy.txt
 
       - name: Save mypy
         if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_ruff == 'true' && steps.mypy_cache.outputs.cache-hit != 'true'
@@ -833,35 +820,13 @@ jobs:
           fallback-profile: testexe
 
       - name: Summarize and check Windows binary sizes
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $files = @(
-            @{ Label = "peerparty.exe"; Path = "target/testexe/peerparty.exe"; MaxBytes = 83886080 },
-            @{ Label = "peerparty_hook64.dll"; Path = "hook-dlls/peerparty_hook64.dll"; MaxBytes = 33554432 },
-            @{ Label = "peerparty_hook32.dll"; Path = "hook-dlls/peerparty_hook32.dll"; MaxBytes = 25165824 }
-          )
-          $lines = @("### Windows Binary Sizes (CI testexe)", "", "| Artifact | Bytes | MiB | Budget MiB |", "| --- | ---: | ---: | ---: |")
-          $failures = @()
-          foreach ($f in $files) {
-            $budgetMib = [Math]::Round($f.MaxBytes / 1MB, 2)
-            if (Test-Path -LiteralPath $f.Path) {
-              $bytes = (Get-Item -LiteralPath $f.Path).Length
-              $mib = [Math]::Round($bytes / 1MB, 2)
-              $lines += "| ``$($f.Label)`` | $bytes | $mib | $budgetMib |"
-              if ($bytes -gt $f.MaxBytes) {
-                $failures += "$($f.Label) exceeded budget: $bytes > $($f.MaxBytes) bytes ($mib > $budgetMib MiB)"
-              }
-            } else {
-              $lines += "| ``$($f.Label)`` | _(not found)_ | - | $budgetMib |"
-              $failures += "$($f.Label) not found at $($f.Path)"
-            }
-          }
-          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          $lines | ForEach-Object { Write-Host $_ }
-          if ($failures.Count -gt 0) {
-            throw ("Binary size budget exceeded:`n" + ($failures -join "`n"))
-          }
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Windows Binary Sizes (CI testexe)"
+          entries: |
+            peerparty.exe|target/testexe/peerparty.exe|83886080
+            peerparty_hook64.dll|hook-dlls/peerparty_hook64.dll|33554432
+            peerparty_hook32.dll|hook-dlls/peerparty_hook32.dll|25165824
 
       - name: Run headless Windows runtime probes
         uses: ./.github/actions/run-win-probes
@@ -893,39 +858,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve pinned Rust channel
-        id: rust
-        shell: bash
-        run: |
-          set -euo pipefail
-          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
-          if [ -z "$channel" ]; then
-            echo "Failed to read channel from rust-toolchain.toml" >&2
-            exit 1
-          fi
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
-          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
-
-      - name: Restore pinned Linux Rust toolchain (rustfmt + clippy)
-        id: toolchain_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Setup pinned Linux Rust toolchain (rustfmt + clippy)
+        uses: ./.github/actions/setup-rust-linux
         with:
-          path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
-
-      - name: Install pinned Linux Rust toolchain (rustfmt + clippy)
-        if: steps.toolchain_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-toolchain
-        with:
-          channel: ${{ steps.rust.outputs.channel }}
-
-      - name: Save pinned Linux Rust toolchain (rustfmt + clippy)
-        if: github.ref == 'refs/heads/main' && steps.toolchain_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -1021,6 +957,12 @@ jobs:
             cargo check --locked -p "$crate" --all-features
           done
 
+  # Note: ci-image.yml signs newly published images with keyless Cosign, but the
+  # currently pinned digest (1.101.0@sha256:fd8f06ad...) predates signing and
+  # returned "Error: no signatures found" (exit 10) in cosign verify (run 52767313897).
+  # Re-enable a blocking cosign verify job once ci-image.yml publishes a signed digest
+  # (note: fork PRs must keep packages: read and rely on public package access or
+  # repository-scoped secrets).
   linux-app:
     name: Linux Checks & Tests (app & vk_layer)
     needs: changes
@@ -1155,36 +1097,13 @@ jobs:
           vk-layer-out-dir: linux-out/vk-layer
 
       - name: Summarize and check Linux binary sizes
-        run: |
-          python3 - << 'EOF'
-          import os, pathlib, sys
-          items = [
-              ("peerparty", pathlib.Path("target/testexe/peerparty"), 64 * 1024 * 1024),
-              ("libpeerparty_vk_layer.so", pathlib.Path("linux-out/vk-layer/libpeerparty_vk_layer.so"), 10 * 1024 * 1024),
-              ("libpeerparty_vk_layer32.so", pathlib.Path("linux-out/vk-layer/libpeerparty_vk_layer32.so"), 10 * 1024 * 1024),
-          ]
-          lines = ["### Linux Binary Sizes (CI testexe)", "", "| Artifact | Bytes | MiB | Budget MiB |", "| --- | ---: | ---: | ---: |"]
-          failures = []
-          for label, p, max_bytes in items:
-              budget_mib = max_bytes / (1024 * 1024)
-              if p.is_file():
-                  size = p.stat().st_size
-                  mib = size / (1024 * 1024)
-                  lines.append(f"| `{label}` | {size} | {mib:.2f} | {budget_mib:.2f} |")
-                  if size > max_bytes:
-                      failures.append(f"{label} exceeded budget: {size} > {max_bytes} bytes ({mib:.2f} > {budget_mib:.2f} MiB)")
-              else:
-                  lines.append(f"| `{label}` | _(not found)_ | - | {budget_mib:.2f} |")
-                  failures.append(f"{label} not found at {p}")
-          text = "\n".join(lines) + "\n"
-          print(text)
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as fh:
-                  fh.write(text)
-          if failures:
-              sys.exit("Binary size budget exceeded:\n" + "\n".join(failures))
-          EOF
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Linux Binary Sizes (CI testexe)"
+          entries: |
+            peerparty|target/testexe/peerparty|67108864
+            libpeerparty_vk_layer.so|linux-out/vk-layer/libpeerparty_vk_layer.so|10485760
+            libpeerparty_vk_layer32.so|linux-out/vk-layer/libpeerparty_vk_layer32.so|10485760
 
       - name: Ensure headless Vulkan ICD (Lavapipe) and xvfb
         uses: ./.github/actions/install-lavapipe

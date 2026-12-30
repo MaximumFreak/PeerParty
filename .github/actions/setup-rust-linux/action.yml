@@ -1,0 +1,73 @@
+name: Setup Rust (Linux)
+description: Restore, install, and optionally cache the pinned Linux Rust toolchain.
+
+inputs:
+  channel:
+    description: Optional Rust channel override. If empty, reads from rust-toolchain.toml.
+    required: false
+    default: ""
+  set-minimal-profile:
+    description: Set rustup default profile to minimal before installing.
+    required: false
+    default: "false"
+  check-fmt-clippy:
+    description: Verify rustfmt and clippy components are installed.
+    required: false
+    default: "false"
+  always-run-install:
+    description: Run install-rustup-toolchain even when the toolchain cache hits.
+    required: false
+    default: "false"
+  save-if:
+    description: Set to "true" to save the toolchain cache on a miss.
+    required: false
+    default: "false"
+
+outputs:
+  channel:
+    description: Resolved pinned Rust channel.
+    value: ${{ steps.rust.outputs.channel }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve pinned Rust channel
+      id: rust
+      shell: bash
+      env:
+        INPUT_CHANNEL: ${{ inputs.channel }}
+      run: |
+        set -euo pipefail
+        channel="$INPUT_CHANNEL"
+        if [ -z "$channel" ]; then
+          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
+        fi
+        if [ -z "$channel" ]; then
+          echo "Failed to read channel from rust-toolchain.toml" >&2
+          exit 1
+        fi
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
+        echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+    - name: Restore pinned Linux Rust toolchain (rustfmt + clippy)
+      id: toolchain_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
+        key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
+
+    - name: Install pinned Linux Rust toolchain (rustfmt + clippy)
+      if: inputs.always-run-install == 'true' || steps.toolchain_cache.outputs.cache-hit != 'true'
+      uses: ./.github/actions/install-rustup-toolchain
+      with:
+        channel: ${{ steps.rust.outputs.channel }}
+        set-minimal-profile: ${{ inputs.set-minimal-profile }}
+        check-fmt-clippy: ${{ inputs.check-fmt-clippy }}
+
+    - name: Save pinned Linux Rust toolchain (rustfmt + clippy)
+      if: inputs.save-if == 'true' && steps.toolchain_cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
+        key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
