@@ -67,7 +67,7 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, INFINITE, WaitForMultipleObjects,
+        GetCurrentProcess, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForMultipleObjects,
     };
     // Our own handle to the child: the caller may close the one CreateProcess gave it.
     let mut child: HANDLE = std::ptr::null_mut();
@@ -86,7 +86,27 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
             DUPLICATE_SAME_ACCESS,
         )
     } != 0;
-    let child = if dup { child as usize } else { 0 };
+    let child = if dup {
+        child as usize
+    } else if pid != 0 {
+        // SAFETY: `pid` is the child process id from `CreateProcess`.
+        let opened = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if opened.is_null() { 0 } else { opened as usize }
+    } else {
+        0
+    };
+    if child == 0 {
+        log!(
+            "child: could not duplicate or open process handle for pid {pid}: {}; aborting hand-over waiter",
+            std::io::Error::last_os_error()
+        );
+        let grant = STATE.remove_grant(pid);
+        for h in std::iter::once(event).chain(grant).map(|h| h as HANDLE) {
+            // SAFETY: Waiter thread was not spawned, so this function owns `event` and `grant`.
+            unsafe { CloseHandle(h) };
+        }
+        return;
+    }
     let image = image.to_string();
     if let Err(e) = std::thread::Builder::new()
         .name("peerparty-follow".into())
@@ -299,7 +319,7 @@ pub(super) fn signal_parent_handover() {
     };
     const SYNCHRONIZE: u32 = 0x0010_0000;
     static SIGNALED: AtomicBool = AtomicBool::new(false);
-    if SIGNALED.swap(true, Ordering::AcqRel) {
+    if SIGNALED.load(Ordering::Acquire) {
         return;
     }
     let pid = std::process::id();
@@ -312,10 +332,21 @@ pub(super) fn signal_parent_handover() {
     let grant = unsafe { OpenEventW(SYNCHRONIZE, 0, grant_event(pid).as_ptr()) };
     let parent = parent_process();
     // SAFETY: `event` is a valid open handle owned by this function and closed once.
-    unsafe {
-        SetEvent(event);
-        CloseHandle(event);
+    let signaled = unsafe { SetEvent(event) != 0 };
+    // SAFETY: `event` is a valid open handle owned by this function and closed once.
+    unsafe { CloseHandle(event) };
+    if !signaled {
+        if !grant.is_null() {
+            // SAFETY: `grant` is a valid open handle owned by this function and closed once.
+            unsafe { CloseHandle(grant) };
+        }
+        if let Some(p) = parent {
+            // SAFETY: `p` is a valid open process handle owned by this function and closed once.
+            unsafe { CloseHandle(p as _) };
+        }
+        return;
     }
+    SIGNALED.store(true, Ordering::Release);
     if !grant.is_null() {
         let mut handles = [grant, std::ptr::null_mut()];
         let mut count = 1u32;
