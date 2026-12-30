@@ -111,7 +111,7 @@ impl DesktopState {
             return;
         }
         self.nav.pad_mode = true;
-        widgets::set_nav_mode(true);
+        widgets::set_nav_mode(ctx, true);
         let popup = egui::Popup::is_any_open(ctx);
         if self.modals.input_stage.is_some() {
             self.controller_input_stage(ctx, raw, fire, focused, popup);
@@ -195,7 +195,7 @@ impl DesktopState {
         {
             self.nav.pad_scroll_y = scroll_vel;
             self.nav.pad_mode = true;
-            widgets::set_nav_mode(true);
+            widgets::set_nav_mode(ctx, true);
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         if let Some(stage) = self.modals.input_stage.as_mut() {
@@ -229,7 +229,7 @@ impl DesktopState {
                 if delta != 0 {
                     self.nav.pad_page_jump += delta;
                     self.nav.pad_mode = true;
-                    widgets::set_nav_mode(true);
+                    widgets::set_nav_mode(ctx, true);
                     ctx.request_repaint();
                 }
             }

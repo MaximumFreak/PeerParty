@@ -15,6 +15,7 @@ pub(crate) mod lobby;
 pub(crate) mod rollback;
 pub(crate) mod social;
 pub mod ws;
+mod ws_hub;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -77,6 +78,7 @@ pub fn redirect(host: &str) -> Option<String> {
         return None;
     }
     let ip = crate::https::server()?;
+    ws_hub::register_lobby_callbacks(lobby::on_invite_packet, lobby::on_lan_lobby_updated);
     ws::ensure_pump_started();
     if !ACTIVE.swap(true, Ordering::AcqRel) {
         crate::log!("hydra stand-in active on {ip} (host {host})");

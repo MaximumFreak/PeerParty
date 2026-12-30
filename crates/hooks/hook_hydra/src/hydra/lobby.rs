@@ -12,7 +12,7 @@ use crate::util::encoding::random_text;
 use crate::util::json::Json;
 
 use super::config::{account_id_of, local_identity, peer_from_account_id};
-use super::{INVITE_SOCK, MATCH_NS, PARTY_NS, ws};
+use super::{INVITE_SOCK, MATCH_NS, PARTY_NS, ws_hub};
 
 mod mutations;
 mod ops;
@@ -110,7 +110,7 @@ pub fn on_invite_packet(from: PeerId, data: &[u8]) {
             ]),
         ),
     ]);
-    ws::push_notification(&notif);
+    ws_hub::push_notification(&notif);
 }
 
 /// Handles `/ssc/invoke/{verb}` endpoints.

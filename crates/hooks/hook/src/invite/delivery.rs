@@ -89,7 +89,8 @@ pub(super) fn real_connect() -> Option<String> {
     {
         return Some(c);
     }
-    learned_connect()
+    let lobby = current_lobby();
+    learned_connect(lobby.as_ref().map(|l| l.id.as_str()))
 }
 
 /// Where a friend joining us should go: the first carrier's presence (Steam's `connect`,

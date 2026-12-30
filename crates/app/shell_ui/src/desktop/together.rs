@@ -187,7 +187,7 @@ pub(super) fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) ->
                     }
                     if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
                         st.prompt = InlinePrompt::None;
-                        if widgets::nav_mode() {
+                        if widgets::nav_mode(ui.ctx()) {
                             st.focus_target = Some(CardFocus::PublicSwitch);
                         }
                     }
@@ -590,7 +590,7 @@ impl App {
             self.together.prompt = InlinePrompt::None;
         }
         self.save_settings();
-        if self.nav.pad_mode || widgets::nav_mode() {
+        if self.nav.pad_mode {
             self.together.focus_target = Some(CardFocus::Room);
         }
     }
@@ -607,7 +607,7 @@ impl App {
             Err(_) => false,
         };
         self.together.refresh(&*self.backend);
-        if self.nav.pad_mode || widgets::nav_mode() {
+        if self.nav.pad_mode {
             self.together.focus_target = Some(CardFocus::PublicBlocked);
         }
         // The list is a file; if it couldn't be written, they are still blocked.

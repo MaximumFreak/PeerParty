@@ -9,7 +9,7 @@ use peerparty_base::sync::traced::Mutex;
 
 use crate::log;
 
-use super::fit::{SwapchainFit, cancel_pending_resize};
+use super::fit_model::SwapchainFit;
 
 /// Lock-free hot-path flags, packed sizes, and throttled-look timestamp.
 pub(super) struct FullscreenAtomics {
@@ -301,6 +301,29 @@ pub(in crate::video) fn forget_swap(swap: usize) {
     *crate::sys::lock(&STATE.mismatch) = None;
     if STATE.atomics.stretched_size.load(Ordering::Relaxed) != 0 {
         set_stretched(None, (0, 0));
+    }
+}
+
+/// Cancels any pending `swapchain_fit` resize on `chain` (or any chain when `chain == 0`).
+pub(in crate::video) fn cancel_pending_resize(chain: usize) {
+    if !STATE.atomics.has_pending_resize.load(Ordering::Acquire) {
+        return;
+    }
+    let cancelled = {
+        let mut fit = crate::sys::lock(&STATE.swapchain_fit);
+        let c = fit.cancel_pending(chain);
+        STATE
+            .atomics
+            .has_pending_resize
+            .store(fit.has_pending(), Ordering::Release);
+        c
+    };
+    if let Some((w, h)) = cancelled {
+        crate::log_throttled!(4, |_| {
+            log!(
+                "video: cancelled pending {w}x{h} swapchain_fit resize (buffers matched window or swap chain released)"
+            );
+        });
     }
 }
 

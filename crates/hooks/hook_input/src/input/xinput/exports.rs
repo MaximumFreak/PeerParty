@@ -237,7 +237,7 @@ pub(super) fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 
                     unsafe { h.call(k, flags, out) }
                 }
                 Route::Virtual | Route::Standby => {
-                    prime_xinput14();
+                    prime_xinput14(hook_xinput);
                     if r == Route::Standby {
                         GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
                         GLOBALS.xinput.standby.fetch_add(1, Ordering::Relaxed);
@@ -252,7 +252,7 @@ pub(super) fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 
                     0
                 }
                 Route::Absent => {
-                    prime_xinput14();
+                    prime_xinput14(hook_xinput);
                     ERROR_DEVICE_NOT_CONNECTED
                 }
             };

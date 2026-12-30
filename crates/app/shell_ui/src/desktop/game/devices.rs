@@ -204,7 +204,7 @@ impl App {
                     cgal,
                     ACCENT_HI,
                 );
-                if std::mem::take(&mut self.nav.focus_configure) && widgets::nav_mode() {
+                if std::mem::take(&mut self.nav.focus_configure) && widgets::nav_mode(ui.ctx()) {
                     cresp.request_focus();
                 }
                 widgets::ring(ui, &cresp, 7.0);

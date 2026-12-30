@@ -102,7 +102,7 @@ fn room_join_form(
             st.show_code = false;
         }
         st.prompt = InlinePrompt::None;
-        if widgets::nav_mode() {
+        if widgets::nav_mode(ui.ctx()) {
             st.focus_target = Some(CardFocus::Room);
         }
     }
@@ -153,7 +153,7 @@ fn room_leave_confirm(ui: &mut egui::Ui, args: RoomLeaveConfirmArgs<'_>) {
                     p.room.clear();
                     st.show_code = false;
                     st.prompt = InlinePrompt::None;
-                    if pad_mode || widgets::nav_mode() {
+                    if pad_mode || widgets::nav_mode(ui.ctx()) {
                         st.focus_target = Some(CardFocus::Room);
                     }
                 }
@@ -163,7 +163,7 @@ fn room_leave_confirm(ui: &mut egui::Ui, args: RoomLeaveConfirmArgs<'_>) {
                 }
                 if cancel.clicked() {
                     st.prompt = InlinePrompt::None;
-                    if pad_mode || widgets::nav_mode() {
+                    if pad_mode || widgets::nav_mode(ui.ctx()) {
                         st.focus_target = Some(CardFocus::Room);
                     }
                 }
@@ -524,7 +524,7 @@ impl App {
                                 }
                                 if cancel.clicked() {
                                     self.together.prompt = InlinePrompt::None;
-                                    if pad_mode || widgets::nav_mode() {
+                                    if pad_mode || widgets::nav_mode(ui.ctx()) {
                                         self.together.focus_target = Some(CardFocus::PublicBlocked);
                                     }
                                 }
@@ -559,7 +559,7 @@ impl App {
                 }
             };
             self.together.refresh(&*self.backend);
-            if self.nav.pad_mode || widgets::nav_mode() {
+            if self.nav.pad_mode || widgets::nav_mode(ui.ctx()) {
                 self.together.focus_target = Some(CardFocus::PublicBlocked);
             }
             self.say(

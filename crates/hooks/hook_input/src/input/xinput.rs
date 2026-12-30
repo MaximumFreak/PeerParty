@@ -498,17 +498,17 @@ fn get_state_block_all(i: usize, pad: u32, out: *mut u8) -> u32 {
         None => pad,
         Some(Route::Real(k)) => k,
         Some(Route::Absent) => {
-            prime_xinput14();
+            prime_xinput14(hook_xinput);
             return ERROR_DEVICE_NOT_CONNECTED;
         }
         Some(Route::Standby) => {
             GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
-            prime_xinput14();
+            prime_xinput14(hook_xinput);
             write_block_all_rest(port, out);
             return 0;
         }
         Some(Route::Virtual) => {
-            prime_xinput14();
+            prime_xinput14(hook_xinput);
             write_block_all_rest(port, out);
             return 0;
         }
@@ -693,7 +693,7 @@ fn get_state_virtual_real(i: usize, pad: u32, k: u32, out: *mut u8, snap: &Input
 }
 
 fn get_state_virtual_pad(i: usize, pad: u32, out: *mut u8, snap: &InputSnapshot) -> u32 {
-    prime_xinput14();
+    prime_xinput14(hook_xinput);
     let port = (pad as usize).min(3);
     let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
     if port == 0 && GLOBALS.xinput.was_standby.swap(false, Ordering::Relaxed) {
@@ -741,7 +741,7 @@ fn get_state_virtual_pad(i: usize, pad: u32, out: *mut u8, snap: &InputSnapshot)
 }
 
 fn get_state_virtual_standby(i: usize, out: *mut u8) -> u32 {
-    prime_xinput14();
+    prime_xinput14(hook_xinput);
     GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
     let pkt = GLOBALS.xinput.last_pkt[0].load(Ordering::Relaxed).max(1);
     if !STATE.log_once.standby.swap(true, Ordering::Relaxed) {
@@ -779,7 +779,7 @@ fn get_state_virtual(i: usize, pad: u32, out: *mut u8, snap: &InputSnapshot) -> 
         Route::Virtual => get_state_virtual_pad(i, pad, out, snap),
         Route::Standby => get_state_virtual_standby(i, out),
         Route::Absent => {
-            prime_xinput14();
+            prime_xinput14(hook_xinput);
             GLOBALS.xinput.absent.fetch_add(1, Ordering::Relaxed);
             if let Some(cnt) = GLOBALS.xinput.absent_by_pad.get((pad as usize).min(3)) {
                 cnt.fetch_add(1, Ordering::Relaxed);

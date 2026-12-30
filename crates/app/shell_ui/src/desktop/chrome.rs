@@ -117,7 +117,7 @@ impl DesktopState {
                     } else {
                         visible.last()
                     } {
-                        widgets::set_nav_mode(true);
+                        widgets::set_nav_mode(ctx, true);
                         self.nav.pad_mode = false;
                         self.select_game(Some(self.lib.entry_key(idx).to_string()));
                         self.lib.scroll_to_selected = true;
@@ -433,7 +433,7 @@ impl DesktopState {
         if closed {
             if let Some(prev) = self.nav.saved_focus.take() {
                 ctx.memory_mut(|m| m.request_focus(prev));
-            } else if self.nav.pad_mode || widgets::nav_mode() {
+            } else if self.nav.pad_mode || widgets::nav_mode(ctx) {
                 self.nav.focus_configure = true;
             }
             ctx.request_repaint();

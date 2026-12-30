@@ -52,7 +52,7 @@ impl IdleShellUi {
         let ctx = ui.ctx().clone();
         let (modal_open, pad_mode) = self.desktop().frame_modal_and_pad_mode();
         widgets::set_pad_mode(&ctx, pad_mode);
-        if !widgets::nav_mode() || ctx.memory(|m| m.focused()).is_none() {
+        if !widgets::nav_mode(&ctx) || ctx.memory(|m| m.focused()).is_none() {
             widgets::reset_focus_scroll(&ctx);
         }
         let popup_open = egui::Popup::is_any_open(&ctx);

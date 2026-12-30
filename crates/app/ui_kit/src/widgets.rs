@@ -3,8 +3,6 @@
 //! turns into those keys) reach all of them; the focus ring shows only while the
 //! keyboard or a controller is what's being used.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 mod layout;
 mod selectors;
 
@@ -22,16 +20,14 @@ use super::nav;
 use super::theme::{self, ACCENT, ACCENT_HI, CARD, CARD_HI, TEXT, TEXT2, TEXT3, VIOLET};
 use peerparty_input::pad;
 
-static NAV: AtomicBool = AtomicBool::new(false);
-
-/// The keyboard or a controller is what's in use (focus rings show).
-pub fn nav_mode() -> bool {
-    NAV.load(Ordering::Relaxed)
+/// The keyboard or a controller is what's in use for `ctx` (focus rings show).
+pub fn nav_mode(ctx: &egui::Context) -> bool {
+    nav::nav_mode(ctx)
 }
 
-/// Enables or disables keyboard/controller navigation mode (controls focus-ring visibility).
-pub fn set_nav_mode(on: bool) {
-    NAV.store(on, Ordering::Relaxed);
+/// Enables or disables keyboard/controller navigation mode for `ctx` (controls focus-ring visibility).
+pub fn set_nav_mode(ctx: &egui::Context, on: bool) {
+    nav::set_nav_mode(ctx, on);
 }
 
 const PAD_MODE_KEY: &str = "peerparty-nav-pad-mode";
@@ -50,7 +46,7 @@ pub fn set_pad_mode(ctx: &egui::Context, on: bool) {
 }
 
 fn focused(r: &Response) -> bool {
-    r.has_focus() && nav_mode()
+    r.has_focus() && nav_mode(&r.ctx)
 }
 
 /// Whether `r` currently owns keyboard or controller focus (in nav mode).

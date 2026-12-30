@@ -629,8 +629,7 @@ mod tests;
 use exports::{ContextInitFn, CreateFn, ID_UNKNOWN, Legacy, UserFn};
 
 pub(crate) use exports::{flat_id, flat_returns_class};
-pub use exports::{flat_swap, note_flat};
-pub use netutils::attach;
+pub use netutils::{attach, flat_swap, note_flat};
 
 // ---- ISteamClient: hands out stand-ins ----
 

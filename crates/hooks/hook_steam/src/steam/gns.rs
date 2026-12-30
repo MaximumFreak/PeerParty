@@ -23,7 +23,6 @@ pub(super) use peerparty_core::Lan;
 #[cfg(test)]
 pub(super) use peerparty_core::sync::traced::Mutex;
 pub(super) use peerparty_core::{CloseReason, Event, PeerId};
-pub(super) use std::collections::HashMap;
 pub(super) use std::ffi::c_char;
 #[cfg(test)]
 pub(super) use std::sync::LazyLock;
@@ -49,33 +48,26 @@ mod utils_lan;
 pub(super) use connect::{
     Listener, choose_listener, is_local_ip_with, lists_port, resolve_online_peer,
 };
-pub(super) use connect::{
-    LoopbackConnectParams, connect, connect_loopback, find_ip_listener, find_local_listen,
-    ip_listener_server, is_local_ip, ports_presence, retry_waiting,
-};
+pub(super) use connect::{find_local_listen, ports_presence, retry_waiting};
 pub use messages::messages;
 pub use sockets::sockets;
 pub(super) use state::{
     AUTH_STATUS, AVAILABLE, CB_AUTH, CB_RELAY, CB_SESSION_FAILED, CB_SESSION_REQUEST, CB_STATUS,
     CLOSED_BY_PEER, CONFIG_INT32, CONFIG_INT64, CONFIG_PTR, CONFIG_USER_DATA, CONNECTED,
-    CONNECTING, CONTROL, END_APP_GENERIC, END_NO_CONNECTION, END_REMOTE_TIMEOUT, INVALID_PARAM,
-    INVALID_STATE, LIMIT_EXCEEDED, MAX_LANES, MAX_MESSAGE, MSG_SOCKET, NO_CONNECTION, NONE, OK,
-    PREFIX, PROBLEM, RELAY_STATUS, SCOPE_CONNECTION, SCOPE_GLOBAL, SCOPE_LISTEN, SEND_RELIABLE,
-    SESSION_FAILED, SESSION_REQUEST,
-};
-use state::{
-    CreateOpts, Listen, PENDING_AUTH_CLIENT, PENDING_AUTH_SERVER, PENDING_RELAY_CLIENT,
-    PENDING_RELAY_SERVER, STATE, State, Wait, flush, info_of, lan, local_id, new_conn, new_handle,
-    nonce, now_us, read_create_opts, remote_of, server_side, set_state, text_into,
+    CONNECTING, CONTROL, END_APP_GENERIC, END_NO_CONNECTION, END_REMOTE_TIMEOUT, MSG_SOCKET,
+    PREFIX, PROBLEM, RELAY_STATUS, SCOPE_CONNECTION, SCOPE_GLOBAL, SCOPE_LISTEN, SESSION_FAILED,
+    SESSION_REQUEST,
 };
 #[cfg(test)]
 use state::{
     KEY_GS_IP_PORTS, KEY_IP_PORTS, MAX_FLUSH_ROUNDS, STATUS_CHANGED, flush_state, init_gns_state,
 };
+use state::{
+    PENDING_AUTH_CLIENT, PENDING_AUTH_SERVER, PENDING_RELAY_CLIENT, PENDING_RELAY_SERVER, STATE,
+    State, flush, lan, new_conn, new_handle, now_us, server_side, set_state, text_into,
+};
+pub use types::Message;
 #[cfg(test)]
 use types::StatusChanged;
-pub(super) use types::{
-    ConfigValue, identity_steam_id, ip_addr, ipv4_of, peer_of_identity, steam_identity,
-};
-pub use types::{ConnInfo, Identity, IpAddr, Message, RealTimeStatus};
+pub(super) use types::{ip_addr, steam_identity};
 pub use utils_lan::{on_event, on_server_shutdown, tick, utils};
