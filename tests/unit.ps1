@@ -17,6 +17,7 @@ $ErrorActionPreference = 'Continue'
 $root = Split-Path $PSScriptRoot
 $savedHooks = [Environment]::GetEnvironmentVariable('PEERPARTY_HOOKS', 'Process')
 $savedLoopback = [Environment]::GetEnvironmentVariable('PEERPARTY_LOOPBACK', 'Process')
+$savedTestTurns = [Environment]::GetEnvironmentVariable('PEERPARTY_TEST_TURNS', 'Process')
 
 $hasTarget = $false
 foreach ($a in $CargoArgs) {
@@ -36,8 +37,9 @@ Push-Location $root
 try {
     $env:PEERPARTY_HOOKS = 'none'
     $env:PEERPARTY_LOOPBACK = '1'
+    $env:PEERPARTY_TEST_TURNS = '10'
     if ($useNextest) {
-        & cargo nextest run @argsList
+        & cargo nextest run --profile ci --test-threads 6 @argsList
     }
     else {
         & cargo test @argsList
@@ -49,5 +51,7 @@ finally {
     else { Set-Item Env:\PEERPARTY_HOOKS -Value $savedHooks }
     if ($null -eq $savedLoopback) { Remove-Item Env:\PEERPARTY_LOOPBACK -ErrorAction SilentlyContinue }
     else { Set-Item Env:\PEERPARTY_LOOPBACK -Value $savedLoopback }
+    if ($null -eq $savedTestTurns) { Remove-Item Env:\PEERPARTY_TEST_TURNS -ErrorAction SilentlyContinue }
+    else { Set-Item Env:\PEERPARTY_TEST_TURNS -Value $savedTestTurns }
     Pop-Location
 }

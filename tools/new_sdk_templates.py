@@ -37,6 +37,7 @@ workspace = true
     lib_rs = f"""//! {display} local LAN stand-in.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]
 
 peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 
@@ -303,7 +304,7 @@ fn state_tracks_inserted_sessions() {{
 Local LAN stand-in for {display} HTTPS/HTTP endpoints, extracted from `peerparty_hook`.
 
 ## Key Modules
-- `crates/hooks/hook_{slug}/src/lib.rs`: crate root enforcing `#![forbid(unsafe_code)]`, prelude wiring, and conformance test macro.
+- `crates/hooks/hook_{slug}/src/lib.rs`: crate root enforcing `#![forbid(unsafe_code)]`, `#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]`, prelude wiring, and conformance test macro.
 - `crates/hooks/hook_{slug}/src/{slug}/mod.rs`: `SESSION_NS`, `cert_names()`, `wanted()`, and `redirect()`.
 - `crates/hooks/hook_{slug}/src/{slug}/config.rs`: `HOST_RULES`, custom host loading, and SDK detection stub.
 - `crates/hooks/hook_{slug}/src/{slug}/state.rs`: traced in-memory session state (`LockLevel::SdkState`).
@@ -311,6 +312,7 @@ Local LAN stand-in for {display} HTTPS/HTTP endpoints, extracted from `peerparty
 
 ## Invariants
 - `#![forbid(unsafe_code)]` — pure safe Rust.
+- `#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]` — no panicking indexing/panic/unreachable in non-test code.
 - Store, billing, purchase, entitlement, license, and admin endpoints must strictly return `403` (`LEGAL.md`).
 - Use `peerparty_base::sync::traced::Mutex` with `LockLevel::SdkState`.
 

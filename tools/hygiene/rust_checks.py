@@ -600,18 +600,23 @@ def check_unsafe_policy(root: pathlib.Path, members: list[str]) -> list[str]:
     return errors
 
 
-_INDEXING_SLICING_DENY_RE = re.compile(
-    r"#!\[\s*cfg_attr\(\s*not\(\s*test\s*\)\s*,\s*deny\([^)]*\bclippy::indexing_slicing\b[^)]*\)\s*\)\s*\]",
+_REQUIRED_NON_TEST_DENY_LINTS = (
+    "clippy::indexing_slicing",
+    "clippy::panic",
+    "clippy::unreachable",
+)
+_CFG_ATTR_NOT_TEST_DENY_RE = re.compile(
+    r"#!\[\s*cfg_attr\(\s*not\(\s*test\s*\)\s*,\s*deny\(([^)]*)\)\s*\)\s*\]",
     re.DOTALL,
 )
 
 
 def check_indexing_slicing_policy(root: pathlib.Path, members: list[str]) -> list[str]:
-    """Verify every workspace crate root declares `#![cfg_attr(not(test), deny(clippy::indexing_slicing...))]`."""
+    """Verify every workspace crate root denies indexing_slicing, panic, and unreachable under `not(test)`."""
     errors: list[str] = []
     for member in sorted(members):
         found_root = False
-        has_attr = False
+        denied_lints: set[str] = set()
         for name in ("lib.rs", "main.rs"):
             entry = root / member / "src" / name
             if not entry.is_file():
@@ -625,14 +630,19 @@ def check_indexing_slicing_policy(root: pathlib.Path, members: list[str]) -> lis
                     line, block_depth, raw_hashes
                 )
                 code_lines.append(code)
-            if _INDEXING_SLICING_DENY_RE.search("".join(code_lines)):
-                has_attr = True
-                break
-        if found_root and not has_attr:
-            errors.append(
-                f"{member}: crate root missing "
-                "`#![cfg_attr(not(test), deny(clippy::indexing_slicing))]`"
-            )
+            joined = "".join(code_lines)
+            for m in _CFG_ATTR_NOT_TEST_DENY_RE.finditer(joined):
+                for lint in m.group(1).split(","):
+                    cleaned = lint.strip()
+                    if cleaned:
+                        denied_lints.add(cleaned)
+        if found_root:
+            missing = [lint for lint in _REQUIRED_NON_TEST_DENY_LINTS if lint not in denied_lints]
+            if missing:
+                errors.append(
+                    f"{member}: crate root missing "
+                    f"`#![cfg_attr(not(test), deny({', '.join(missing)}))]`"
+                )
     return errors
 
 
