@@ -335,6 +335,8 @@ const COMPANION_STRIP_VARS: &[&str] = &[
     penv::CPU_CORES,
     penv::SCREEN_OFF,
     penv::COMPOSITOR,
+    penv::DXVK,
+    penv::D3D9ON12,
     penv::DMABUF_SOCK,
     penv::VK_LAYER,
     penv::GL_LAYER,
@@ -344,6 +346,7 @@ const COMPANION_STRIP_VARS: &[&str] = &[
     penv::PAD_STANDBY,
     penv::FOLLOW,
     penv::GAME_ROOT,
+    penv::PUBLIC,
     penv::PUBLIC_PORT,
     penv::INET_PORT,
     penv::COMPANION_OF,
@@ -358,15 +361,16 @@ pub(super) fn companion_game_key(
     parent_env: &ChildEnv,
 ) -> Option<String> {
     if let Some(raw) = parent_env.get(penv::GAME) {
-        let s = raw.to_string_lossy();
-        let trimmed = s.trim().trim_end_matches(".exe").to_ascii_lowercase();
+        let lower = raw.to_string_lossy().trim().to_ascii_lowercase();
+        let trimmed = lower.trim_end_matches(".exe");
         if !trimmed.is_empty() {
-            return Some(trimmed);
+            return Some(trimmed.to_string());
         }
     }
-    let configured = game.game_key.trim().trim_end_matches(".exe");
+    let configured = game.game_key.trim().to_ascii_lowercase();
+    let configured = configured.trim_end_matches(".exe");
     if !configured.is_empty() {
-        return Some(configured.to_ascii_lowercase());
+        return Some(configured.to_string());
     }
     game_exe
         .file_stem()

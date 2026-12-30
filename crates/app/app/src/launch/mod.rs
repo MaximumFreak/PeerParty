@@ -287,14 +287,152 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         .map_err(|e| log_failure(&log_dir, &exe, e))
 }
 
-/// Keeps a companion dedicated server child running for the duration of the game session
-/// and terminates it cleanly when `start()` returns.
-struct CompanionGuard(std::process::Child);
+/// Keeps a companion dedicated server wrapper and its spawned process tree alive for the
+/// duration of the game session and terminates the entire tree when `start()` returns.
+struct CompanionGuard {
+    child: std::process::Child,
+    #[cfg(windows)]
+    job: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+fn attach_kill_on_close_job(child: &std::process::Child) -> windows_sys::Win32::Foundation::HANDLE {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    // SAFETY: Creating an anonymous job object with no name or security attributes.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return std::ptr::null_mut();
+    }
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: `job` is a valid job handle and `info` matches `JobObjectExtendedLimitInformation`.
+    let set_ok = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const info).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if set_ok == 0 {
+        // SAFETY: `job` is owned here and unused.
+        unsafe { CloseHandle(job) };
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `child` is still owned by the caller and its raw handle is valid.
+    let assigned = unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) };
+    if assigned == 0 {
+        // SAFETY: `job` is owned here and failed to assign.
+        unsafe { CloseHandle(job) };
+        return std::ptr::null_mut();
+    }
+    job
+}
+
+#[cfg(target_os = "linux")]
+fn signal_proc_descendants(root_pid: u32, sig: libc::c_int) {
+    let self_pid = std::process::id();
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for entry in rd.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid <= 1 || pid == self_pid {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // comm is wrapped in parentheses and may contain spaces; ppid is the 2nd field after ')'.
+        let Some(after) = stat.rsplit_once(')').map(|(_, rest)| rest) else {
+            continue;
+        };
+        if let Some(ppid) = after
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u32>().ok())
+        {
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    let mut stack = vec![root_pid];
+    let mut found = Vec::new();
+    while let Some(cur) = stack.pop() {
+        if let Some(kids) = children.get(&cur) {
+            for &kid in kids {
+                if kid > 1 && kid != self_pid && !found.contains(&kid) {
+                    found.push(kid);
+                    stack.push(kid);
+                }
+            }
+        }
+    }
+    for k in found {
+        // SAFETY: `k` is a positive descendant PID (> 1, != `self_pid`) discovered under `/proc`.
+        unsafe { libc::kill(k as libc::pid_t, sig) };
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn signal_proc_descendants(_root_pid: u32, _sig: libc::c_int) {}
 
 impl Drop for CompanionGuard {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            if !self.job.is_null() {
+                // SAFETY: `self.job` is a valid job object owned by this guard.
+                unsafe {
+                    TerminateJobObject(self.job, 1);
+                    CloseHandle(self.job);
+                }
+            } else {
+                let _ = self.child.kill();
+            }
+            let _ = self.child.wait();
+        }
+        #[cfg(unix)]
+        {
+            let pid = self.child.id();
+            let group = -(pid as libc::pid_t);
+            signal_proc_descendants(pid, libc::SIGTERM);
+            // SAFETY: `pid` was spawned with `process_group(0)`, so `-pid` targets only its group.
+            unsafe { libc::kill(group, libc::SIGTERM) };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                if matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    signal_proc_descendants(pid, libc::SIGKILL);
+                    // SAFETY: `pid` was spawned with `process_group(0)`.
+                    unsafe { libc::kill(group, libc::SIGKILL) };
+                    let _ = self.child.wait();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -338,11 +476,18 @@ fn spawn_companion_server(
     if let Some(dir) = server_exe.parent().filter(|p| !p.as_os_str().is_empty()) {
         cmd.current_dir(dir);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     match cmd.spawn() {
         Ok(child) => {
+            #[cfg(windows)]
+            let job = attach_kill_on_close_job(&child);
             let game_key = comp_env
                 .get(penv::GAME)
                 .map(|v| v.to_string_lossy().into_owned())
@@ -353,7 +498,11 @@ fn spawn_companion_server(
                 child.id(),
                 game_key
             ));
-            Some(CompanionGuard(child))
+            Some(CompanionGuard {
+                child,
+                #[cfg(windows)]
+                job,
+            })
         }
         Err(e) => {
             shell_note(&format!(
