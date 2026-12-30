@@ -367,7 +367,7 @@ fn capture_slot_tracks_failed_keys_and_pitch_validation() {
     assert!(slot.is_failed(k1));
     assert!(!slot.is_failed(k2), "resize changes capture key");
     assert!(
-        slot.clear_active().is_none(),
+        slot.clear_active_gen().is_none(),
         "empty slot returns None on clear"
     );
     assert!(

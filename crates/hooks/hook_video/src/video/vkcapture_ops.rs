@@ -15,38 +15,11 @@ use super::{
     ImageInfo, Import, ImportImageDesc, ImportSemaphoreWin32, Job, MemAlloc, More, Pfn,
     PfnCmdCopyImage, PfnCmdCopyImageToBuffer, PfnGetMemoryWin32HandleProperties,
     PfnImportSemaphoreWin32Handle, PfnInvalidateMappedMemoryRanges, PfnWaitSemaphores, PresentInfo,
-    SEMAPHORE_TYPE_TIMELINE, STATE, SemaphoreTypeInfo, SharedImageDesc, SubmitInfo, TRANSFER_DST,
-    TRANSFER_SRC, TimelineSubmitInfo, Win32Props, dxgi_color_space, made, pixel_format,
+    SEMAPHORE_TYPE_TIMELINE, STATE, SemaphoreTypeInfo, SubmitInfo, TRANSFER_DST, TRANSFER_SRC,
+    TimelineSubmitInfo, Win32Props, dxgi_color_space, made, pixel_format,
 };
 use crate::log;
 use crate::video::capture::{self, Kind};
-
-/// An image of `w x h` in `format` on the memory of the Direct3D 11 texture `handle`.
-pub(super) fn import(
-    fx: &Funcs,
-    more: &More,
-    dev: usize,
-    phys: usize,
-    desc: SharedImageDesc,
-) -> Option<(u64, u64)> {
-    import_image(
-        fx,
-        more,
-        dev,
-        phys,
-        ImportImageDesc {
-            handle: desc.handle,
-            w: desc.w,
-            h: desc.h,
-            format: desc.format,
-            flags: 0,
-            usage: 0x1 | 0x2,
-            sharing: 0,
-            queue_families: &[],
-            view_formats: &[],
-        },
-    )
-}
 
 /// Imports a shared Direct3D 11 texture NT `handle` into `dev` as a `VkImage` with the
 /// requested `flags`, `format`, `usage`, `sharing` mode, concurrent `queue_families`, and

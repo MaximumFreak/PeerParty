@@ -566,10 +566,6 @@ impl CaptureSlot {
         self.seq = self.seq.wrapping_add(1);
         self.active.take()
     }
-
-    fn clear_active(&mut self) -> Option<D3d9Capture> {
-        self.clear_active_gen()
-    }
 }
 
 /// Armed Direct3D 9 entry-point detours (`DetourSlot`, write-once during `redirect`,
@@ -763,13 +759,13 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
 
 /// Before Reset: default-pool surfaces must go.
 pub(super) fn release_all() {
-    let _removed = crate::sys::lock(&STATE.slot).clear_active();
+    let _removed = crate::sys::lock(&STATE.slot).clear_active_gen();
 }
 
 /// The device's frames go through Vulkan underneath (DXVK) and are copied there: this
 /// side's copy goes, or the session would get two sets.
 pub(super) fn lower_layer_took_over() {
-    let removed = crate::sys::lock(&STATE.slot).clear_active();
+    let removed = crate::sys::lock(&STATE.slot).clear_active_gen();
     if removed.is_some() {
         drop(removed);
         log!(
