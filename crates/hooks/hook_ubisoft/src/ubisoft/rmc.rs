@@ -135,20 +135,19 @@ pub fn encode_rmc_request(
     method_id: u32,
     params: &[u8],
 ) -> Vec<u8> {
-    let mut body = Vec::with_capacity(12 + params.len());
+    let proto_len = if protocol_id < 0x7F { 1 } else { 3 };
+    let body_len = proto_len + 8 + params.len();
+    let mut out = Vec::with_capacity(4 + body_len);
+    out.extend_from_slice(&(body_len as u32).to_le_bytes());
     if protocol_id < 0x7F {
-        body.push((protocol_id as u8) | 0x80);
+        out.push((protocol_id as u8) | 0x80);
     } else {
-        body.push(0xFF);
-        body.extend_from_slice(&protocol_id.to_le_bytes());
+        out.push(0xFF);
+        out.extend_from_slice(&protocol_id.to_le_bytes());
     }
-    body.extend_from_slice(&call_id.to_le_bytes());
-    body.extend_from_slice(&method_id.to_le_bytes());
-    body.extend_from_slice(params);
-
-    let mut out = Vec::with_capacity(4 + body.len());
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(&body);
+    out.extend_from_slice(&call_id.to_le_bytes());
+    out.extend_from_slice(&method_id.to_le_bytes());
+    out.extend_from_slice(params);
     out
 }
 
@@ -159,40 +158,38 @@ pub fn encode_rmc_success(
     method_id: u32,
     result: &[u8],
 ) -> Vec<u8> {
-    let mut body = Vec::with_capacity(14 + result.len());
+    let proto_len = if protocol_id < 0x7F { 1 } else { 3 };
+    let body_len = proto_len + 9 + result.len();
+    let mut out = Vec::with_capacity(4 + body_len);
+    out.extend_from_slice(&(body_len as u32).to_le_bytes());
     if protocol_id < 0x7F {
-        body.push(protocol_id as u8);
+        out.push(protocol_id as u8);
     } else {
-        body.push(0x7F);
-        body.extend_from_slice(&protocol_id.to_le_bytes());
+        out.push(0x7F);
+        out.extend_from_slice(&protocol_id.to_le_bytes());
     }
-    body.push(1u8); // success
-    body.extend_from_slice(&call_id.to_le_bytes());
-    body.extend_from_slice(&(method_id | 0x8000).to_le_bytes());
-    body.extend_from_slice(result);
-
-    let mut out = Vec::with_capacity(4 + body.len());
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(&body);
+    out.push(1u8); // success
+    out.extend_from_slice(&call_id.to_le_bytes());
+    out.extend_from_slice(&(method_id | 0x8000).to_le_bytes());
+    out.extend_from_slice(result);
     out
 }
 
 /// Encodes a Quazal RMC error response.
 pub fn encode_rmc_error(protocol_id: u16, call_id: u32, error_code: u32) -> Vec<u8> {
-    let mut body = Vec::with_capacity(12);
+    let proto_len = if protocol_id < 0x7F { 1 } else { 3 };
+    let body_len = proto_len + 9;
+    let mut out = Vec::with_capacity(4 + body_len);
+    out.extend_from_slice(&(body_len as u32).to_le_bytes());
     if protocol_id < 0x7F {
-        body.push(protocol_id as u8);
+        out.push(protocol_id as u8);
     } else {
-        body.push(0x7F);
-        body.extend_from_slice(&protocol_id.to_le_bytes());
+        out.push(0x7F);
+        out.extend_from_slice(&protocol_id.to_le_bytes());
     }
-    body.push(0u8); // error
-    body.extend_from_slice(&error_code.to_le_bytes());
-    body.extend_from_slice(&call_id.to_le_bytes());
-
-    let mut out = Vec::with_capacity(4 + body.len());
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(&body);
+    out.push(0u8); // error
+    out.extend_from_slice(&error_code.to_le_bytes());
+    out.extend_from_slice(&call_id.to_le_bytes());
     out
 }
 

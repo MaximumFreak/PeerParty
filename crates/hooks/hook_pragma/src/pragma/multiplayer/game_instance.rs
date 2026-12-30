@@ -213,8 +213,12 @@ pub(super) fn handle_game_instance_rpc(
         "GameInstanceRpc.UpdateGameInstanceV1Request" => {
             let result = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-                let cur = st.current_game_id.clone();
-                match cur.as_deref().and_then(|gid| st.games.get_mut(gid)) {
+                let st = &mut *st;
+                match st
+                    .current_game_id
+                    .as_deref()
+                    .and_then(|gid| st.games.get_mut(gid))
+                {
                     Some(g) if g.host_player_id != local_player_id => Err(()),
                     Some(g) => {
                         if !payload.get("ext").is_null() {
