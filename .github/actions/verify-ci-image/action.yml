@@ -1,0 +1,25 @@
+name: Verify Linux CI Image Signature
+description: Verifies the keyless Cosign signature on the pinned peerparty-ci-linux container image.
+
+inputs:
+  image:
+    description: Full container image reference with tag and sha256 digest
+    required: false
+    default: "ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b"
+
+runs:
+  using: composite
+  steps:
+    - name: Install Cosign
+      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+    - name: Verify Linux CI image signature with Cosign
+      shell: bash
+      env:
+        IMAGE_REF: ${{ inputs.image }}
+      run: |
+        set -euo pipefail
+        cosign verify \
+          --certificate-identity-regexp='^https://github\.com/MaximumFreak/PeerParty/\.github/workflows/ci-image\.yml@refs/heads/main$' \
+          --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
+          "${IMAGE_REF}"

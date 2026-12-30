@@ -9,8 +9,9 @@ fuzz_target!(|data: &[u8]| {
 
     // Also exercise fixed-tag decoding across every client message tag on slices
     // stripped of their first byte to quickly reach deeper JSON/binary branches.
-    if data.len() > 1 {
-        let body = &data[1..];
+    if let Some((_, body)) = data.split_first()
+        && !body.is_empty()
+    {
         let mut buf = Vec::with_capacity(body.len().min(protocol::MAX_CLIENT_MSG_BYTES) + 1);
         for &tag in &[
             protocol::MSG_HELLO,
@@ -25,7 +26,9 @@ fuzz_target!(|data: &[u8]| {
             buf.clear();
             buf.push(tag);
             let take = body.len().min(protocol::MAX_CLIENT_MSG_BYTES - 1);
-            buf.extend_from_slice(&body[..take]);
+            if let Some(chunk) = body.get(..take) {
+                buf.extend_from_slice(chunk);
+            }
             let _ = protocol::decode_client_msg(&buf);
         }
     }

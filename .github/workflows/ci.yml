@@ -109,7 +109,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls
-          key: hooks-testexe-v4-${{ steps.plan.outputs.hook_hash }}
+          key: hooks-testexe-v5-${{ steps.plan.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -583,7 +583,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Run app Clippy, non-test warning check, and tests
+      - name: Run app Clippy, rustdoc, and tests
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
@@ -701,7 +701,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls
-          key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
+          key: hooks-testexe-v5-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built hook DLLs
@@ -718,7 +718,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls
-          key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
+          key: hooks-testexe-v5-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Check prebuilt hook DLLs
@@ -905,18 +905,15 @@ jobs:
       contents: read
       packages: read
     steps:
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Verify Linux CI image signature with Cosign
-        env:
-          IMAGE_REF: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
-        run: |
-          set -euo pipefail
-          cosign verify \
-            --certificate-identity-regexp='^https://github\.com/MaximumFreak/PeerParty/\.github/workflows/ci-image\.yml@refs/heads/main$' \
-            --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
-            "${IMAGE_REF}"
+        uses: ./.github/actions/verify-ci-image
+        with:
+          image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
 
   linux-app:
     name: Linux Checks & Tests (app & vk_layer)

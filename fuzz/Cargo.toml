@@ -31,6 +31,7 @@ match_bool = "deny"
 inefficient_to_string = "deny"
 panic = "deny"
 unreachable = "deny"
+indexing_slicing = "deny"
 
 [package.metadata]
 cargo-fuzz = true

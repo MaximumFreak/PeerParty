@@ -12,8 +12,8 @@ fuzz_target!(|data: &[u8]| {
         let re = msg.encode();
         assert_eq!(DmabufMsg::decode(&re), Some(msg));
     }
-    if data.len() >= 4 {
-        let fmt = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+    if let Some(bytes) = data.first_chunk::<4>() {
+        let fmt = u32::from_le_bytes(*bytes);
         let _ = vk_format_raw_unorm(fmt);
         let _ = vk_format_to_dxgi(fmt);
         let _ = vk_format_dxgi_and_bpp(fmt);
