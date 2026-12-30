@@ -563,7 +563,9 @@ fn handle_status_envelope(
         for (peer, name) in lan.peers() {
             let pid = peer_uuid(peer);
             let want = (initial_len == 0 && usernames.is_empty())
-                || resolved_ids[..initial_len].iter().any(|u| u == &pid)
+                || resolved_ids
+                    .get(..initial_len)
+                    .is_some_and(|s| s.iter().any(|u| u == &pid))
                 || usernames.iter().any(|u| u.eq_ignore_ascii_case(&name));
             if want {
                 if !usernames.is_empty() && !resolved_ids.contains(&pid) {

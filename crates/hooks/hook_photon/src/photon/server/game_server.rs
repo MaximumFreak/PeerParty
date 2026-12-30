@@ -5,18 +5,19 @@ impl Server {
     // ------------------------------------------------------------ game server
 
     pub(super) fn gs_fail(&mut self, id: u64, code: u8, ret: i16, why: &str) {
-        let addr = RedactedLanAddr::new(self.conns[&id].addr);
-        self.log(&format!(
-            "photon: game server {addr} op {code} failed: {why}"
-        ));
+        if let Some(c) = self.conns.get(&id) {
+            let addr = RedactedLanAddr::new(c.addr);
+            self.log(&format!(
+                "photon: game server {addr} op {code} failed: {why}"
+            ));
+        }
         self.respond(id, resp(code, ret, Some(why), vec![]), 0, false);
     }
 
     /// Luxon `GameServer::handle_create_game` / `handle_join_game`.
     pub(super) fn on_gs_join(&mut self, id: u64, req: &Request, now: i64) {
         let code = req.code;
-        let (invited, user, ip, addr, cur_actor) = {
-            let c = &self.conns[&id];
+        let Some((invited, user, ip, addr, cur_actor)) = self.conns.get(&id).map(|c| {
             (
                 c.game.clone(),
                 c.user_id.clone(),
@@ -24,6 +25,8 @@ impl Server {
                 c.addr,
                 if c.left { 0 } else { c.actor },
             )
+        }) else {
+            return;
         };
         if cur_actor != 0 {
             return self.gs_fail(id, code, err::OPERATION_INVALID, "Already in a game");
@@ -175,11 +178,7 @@ impl Server {
                 (key::GAME_FLAGS, Value::Int(g.flags as i32)),
             ],
         );
-        let joined_groups = g
-            .actors
-            .iter()
-            .find(|a| a.nr == nr)
-            .map_or([1, 0, 0, 0], |a| a.groups);
+        let joined_groups = g.actor(nr).map_or([1, 0, 0, 0], |a| a.groups);
         let cache = g.cache.clone();
         let (count, max) = (g.actors.len(), g.max_players);
         let Some(c) = self.conns.get_mut(&id) else {
@@ -237,7 +236,9 @@ impl Server {
             // Newly joined actors start subscribed only to interest group 0;
             // rejoining actors keep their existing group subscriptions.
             if e.group != 0
-                && joined_groups[(e.group / 64) as usize] & (1u64 << (e.group % 64)) == 0
+                && joined_groups
+                    .get((e.group / 64) as usize)
+                    .is_none_or(|word| word & (1u64 << (e.group % 64)) == 0)
             {
                 continue;
             }
@@ -336,8 +337,7 @@ impl Server {
         let Some(pos) = g.actors.iter().position(|a| a.nr == nr) else {
             return;
         };
-        let was_active = g.actors[pos].inactive_until.is_none();
-        g.actors.remove(pos);
+        let was_active = g.actors.remove(pos).inactive_until.is_none();
         let mut fusion_lines = Vec::new();
         let fusion_out = g
             .fusion
@@ -447,9 +447,12 @@ impl Server {
 
     /// Luxon `GameServer::handle_set_properties`.
     pub(super) fn on_set_properties(&mut self, id: u64, req: &Request) {
-        let (gk, me) = {
-            let c = &self.conns[&id];
-            (c.game.clone(), if c.left { 0 } else { c.actor })
+        let Some((gk, me)) = self
+            .conns
+            .get(&id)
+            .map(|c| (c.game.clone(), if c.left { 0 } else { c.actor }))
+        else {
+            return;
         };
         let code = op::SET_PROPERTIES;
         let Some(gk) = gk.filter(|_| me != 0) else {
@@ -601,9 +604,12 @@ impl Server {
     /// Photon `GetProperties` (op 251): returns game and/or actor properties, optionally
     /// filtered by key list and actor list.
     pub(super) fn on_get_properties(&mut self, id: u64, req: &Request) {
-        let (gk, me) = {
-            let c = &self.conns[&id];
-            (c.game.clone(), if c.left { 0 } else { c.actor })
+        let Some((gk, me)) = self
+            .conns
+            .get(&id)
+            .map(|c| (c.game.clone(), if c.left { 0 } else { c.actor }))
+        else {
+            return;
         };
         let code = op::GET_PROPERTIES;
         let Some(gk) = gk.filter(|_| me != 0) else {
@@ -672,9 +678,12 @@ impl Server {
 
     /// Luxon `GameServer::handle_change_groups`: an empty array means every group.
     pub(super) fn on_change_groups(&mut self, id: u64, req: &Request) {
-        let (gk, me) = {
-            let c = &self.conns[&id];
-            (c.game.clone(), if c.left { 0 } else { c.actor })
+        let Some((gk, me)) = self
+            .conns
+            .get(&id)
+            .map(|c| (c.game.clone(), if c.left { 0 } else { c.actor }))
+        else {
+            return;
         };
         if me == 0 {
             return self.gs_fail(
@@ -692,7 +701,9 @@ impl Server {
                 Some([]) => a.groups = [1, 0, 0, 0],
                 Some(list) => {
                     for g in list.iter().filter(|g| **g != 0) {
-                        a.groups[(*g / 64) as usize] &= !(1u64 << (*g % 64));
+                        if let Some(word) = a.groups.get_mut((*g / 64) as usize) {
+                            *word &= !(1u64 << (*g % 64));
+                        }
                     }
                 }
                 None => {}
@@ -701,7 +712,9 @@ impl Server {
                 Some([]) => a.groups = [u64::MAX; 4],
                 Some(list) => {
                     for g in list {
-                        a.groups[(*g / 64) as usize] |= 1u64 << (*g % 64);
+                        if let Some(word) = a.groups.get_mut((*g / 64) as usize) {
+                            *word |= 1u64 << (*g % 64);
+                        }
                     }
                 }
                 None => {}
@@ -844,11 +857,10 @@ fn apply_room_options(g: &mut Game, p: &Params, log: &mut Vec<String>) {
     if let Some(t) = param(p, key::GAME_PROPERTIES).and_then(Value::as_table) {
         let mut t = t.clone();
         // `249 = false` inside the room props is the old "don't clean up" marker.
-        if let Some(pos) = t.iter().position(|(k, _)| *k == Value::Byte(249)) {
-            if t[pos].1 == Value::Bool(false) {
-                g.flags &= !flag::DELETE_CACHE_ON_LEAVE;
-            }
-            t.remove(pos);
+        if let Some(pos) = t.iter().position(|(k, _)| *k == Value::Byte(249))
+            && t.remove(pos).1 == Value::Bool(false)
+        {
+            g.flags &= !flag::DELETE_CACHE_ON_LEAVE;
         }
         g.apply(&t);
     }

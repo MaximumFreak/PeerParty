@@ -322,15 +322,15 @@ fn scan_file_for_markers<'a>(path: &std::path::Path, markers: &[&'a [u8]]) -> Op
     let overlap = max_len.saturating_sub(1);
     let mut buf = vec![0u8; 64 * 1024 + overlap];
     let mut carry = 0usize;
-    loop {
-        let n = match file.read(&mut buf[carry..]) {
+    while let Some(dst) = buf.get_mut(carry..) {
+        let n = match file.read(dst) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return None,
         };
         let total = carry + n;
-        if let Some(found) = find_any_marker(&buf[..total], markers) {
+        if let Some(found) = buf.get(..total).and_then(|s| find_any_marker(s, markers)) {
             return Some(found);
         }
         carry = total.min(overlap);
@@ -342,7 +342,7 @@ fn scan_file_for_markers<'a>(path: &std::path::Path, markers: &[&'a [u8]]) -> Op
 fn find_any_marker<'a>(hay: &[u8], markers: &[&'a [u8]]) -> Option<&'a [u8]> {
     for (i, &b) in hay.iter().enumerate() {
         for &marker in markers {
-            if marker.first() == Some(&b) && hay[i..].starts_with(marker) {
+            if marker.first() == Some(&b) && hay.get(i..).is_some_and(|s| s.starts_with(marker)) {
                 return Some(marker);
             }
         }

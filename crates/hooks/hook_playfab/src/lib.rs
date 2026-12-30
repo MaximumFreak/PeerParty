@@ -6,6 +6,7 @@
     clippy::undocumented_unsafe_blocks,
     clippy::missing_safety_doc
 )]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 pub(crate) use peerparty_hook_rt::{config, log, sys, util};
 pub(crate) use peerparty_hook_voice as voice;

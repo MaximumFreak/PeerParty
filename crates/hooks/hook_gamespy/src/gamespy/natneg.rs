@@ -118,7 +118,9 @@ impl CookieStore {
             peers: [None, None],
             updated: now,
         });
-        entry.peers[slot] = Some(peer);
+        if let Some(p) = entry.peers.get_mut(slot) {
+            *p = Some(peer);
+        }
         entry.updated = now;
         let pair = if let (Some(p0), Some(p1)) = (entry.peers[0], entry.peers[1]) {
             Some((p0, p1))
@@ -148,13 +150,16 @@ impl NatNegServer {
         let SocketAddr::V4(from_v4) = from else {
             return Vec::new();
         };
-        if data.len() < 12 || data[..6] != NN_MAGIC {
+        let Some((hdr, _)) = data.split_first_chunk::<12>() else {
+            return Vec::new();
+        };
+        if hdr[..6] != NN_MAGIC {
             return Vec::new();
         }
 
-        let version = data[6];
-        let record_type = data[7];
-        let cookie = u32::from_be_bytes([data[8], data[9], data[10], data[11]]);
+        let version = hdr[6];
+        let record_type = hdr[7];
+        let cookie = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
 
         match record_type {
             NN_INIT => self.handle_init(data, from_v4, version, cookie),
@@ -179,7 +184,9 @@ impl NatNegServer {
             }
             NN_ERTTEST => {
                 let mut reply = data.to_vec();
-                reply[7] = NN_ERTACK;
+                if let Some(b) = reply.get_mut(7) {
+                    *b = NN_ERTACK;
+                }
                 vec![(SocketAddr::V4(from_v4), reply)]
             }
             NN_REPORT => {
@@ -213,16 +220,14 @@ impl NatNegServer {
         // INIT: [magic(6), ver(1), 0, cookie(4), port_type(1), client_index(1), use_gameport(1), local_ip(4), local_port(2)]
         let port_type = data.get(12).copied().unwrap_or(0);
         let client_index = data.get(13).copied().unwrap_or(0);
-        let local_ip = if data.len() >= 19 {
-            Ipv4Addr::new(data[15], data[16], data[17], data[18])
-        } else {
-            *from_v4.ip()
-        };
-        let local_port = if data.len() >= 21 {
-            u16::from_be_bytes([data[19], data[20]])
-        } else {
-            from_v4.port()
-        };
+        let local_ip = data
+            .get(15..19)
+            .and_then(|s| <[u8; 4]>::try_from(s).ok())
+            .map_or(*from_v4.ip(), Ipv4Addr::from);
+        let local_port = data
+            .get(19..21)
+            .and_then(|s| <[u8; 2]>::try_from(s).ok())
+            .map_or_else(|| from_v4.port(), u16::from_be_bytes);
 
         let connect_ip = if local_ip.is_unspecified() {
             *from_v4.ip()
@@ -327,8 +332,10 @@ pub(crate) fn ensure_udp_server(ip: Ipv4Addr) -> Option<u16> {
                 loop {
                     match sock.recv_from(&mut buf) {
                         Ok((n, peer)) => {
-                            for (dest, reply) in server.handle_datagram(&buf[..n], peer) {
-                                let _ = sock.send_to(&reply, dest);
+                            if let Some(pkt) = buf.get(..n) {
+                                for (dest, reply) in server.handle_datagram(pkt, peer) {
+                                    let _ = sock.send_to(&reply, dest);
+                                }
                             }
                         }
                         Err(e)

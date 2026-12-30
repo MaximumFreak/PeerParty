@@ -200,15 +200,19 @@ impl Peer {
     pub fn accept(hdr: &Header, cmds: &[Cmd], peer_id: i16, now: i64) -> Option<Peer> {
         let connect = cmds.iter().find(|c| c.ty == ct::CONNECT)?;
         let (mut mtu, mut channels) = (1200, 2);
-        if connect.payload.len() >= 12 {
-            mtu = u16::from_be_bytes([connect.payload[2], connect.payload[3]]) as usize;
-            channels = connect.payload[11].max(1);
+        if let Some(head) = connect.payload.get(..12)
+            && let (Some(&m0), Some(&m1), Some(&c)) = (head.get(2), head.get(3), head.get(11))
+        {
+            mtu = u16::from_be_bytes([m0, m1]) as usize;
+            channels = c.max(1);
         }
         let mut p = Peer::blank(peer_id, hdr.challenge, mtu, channels, now);
         p.crc = hdr.crc;
         let mut v = Cmd::new(ct::VERIFY_CONNECT, CONTROL, FLAG_RELIABLE);
         v.payload = vec![0; 32];
-        v.payload[..2].copy_from_slice(&peer_id.to_be_bytes());
+        if let Some(head) = v.payload.get_mut(..2) {
+            head.copy_from_slice(&peer_id.to_be_bytes());
+        }
         p.queue_reliable(v);
         Some(p)
     }
@@ -219,15 +223,23 @@ impl Peer {
         p.is_client = true;
         let mut c = Cmd::new(ct::CONNECT, CONTROL, FLAG_RELIABLE);
         // The constants every Photon client sends (Luxon `send_connect`).
-        let mut pl = vec![0u8; 32];
-        pl[2..4].copy_from_slice(&1200u16.to_be_bytes());
-        pl[6] = 128;
-        pl[11] = channel_count;
-        pl[22] = 19;
-        pl[23] = 136;
-        pl[27] = 2;
-        pl[31] = 2;
-        c.payload = pl;
+        let mut pl = [0u8; 32];
+        if let Some(slot) = pl.get_mut(2..4) {
+            slot.copy_from_slice(&1200u16.to_be_bytes());
+        }
+        for (idx, val) in [
+            (6, 128),
+            (11, channel_count),
+            (22, 19),
+            (23, 136),
+            (27, 2),
+            (31, 2),
+        ] {
+            if let Some(slot) = pl.get_mut(idx) {
+                *slot = val;
+            }
+        }
+        c.payload = pl.to_vec();
         p.queue_reliable(c);
         p
     }
@@ -287,7 +299,7 @@ impl Peer {
                 } else {
                     ch_num as usize
                 };
-                let num = enc_key[idx % enc_key.len()] as u32;
+                let num = enc_key.get(idx % enc_key.len()).copied().unwrap_or(0) as u32;
                 let ch = self.channels.entry(ch_num).or_default();
                 ch.in_rel_seq = num;
                 ch.out_rel_seq = num;
@@ -302,7 +314,7 @@ impl Peer {
     pub fn parse_datagram(&self, data: &[u8]) -> Result<(Header, Vec<Cmd>), &'static str> {
         if let Some(crypto) = &self.datagram_crypto {
             parse_encrypted(data, &crypto.aes, &crypto.hmac_key)
-        } else if data.len() >= 3 && data[2] == ENCRYPTED_TYPE {
+        } else if data.get(2) == Some(&ENCRYPTED_TYPE) {
             Err("encrypted datagram without keys")
         } else {
             parse(data)
@@ -328,7 +340,9 @@ impl Peer {
             let mut iv = [0u8; IV_LEN];
             let r = random_bytes(IV_LEN);
             let n = r.len().min(IV_LEN);
-            iv[..n].copy_from_slice(&r[..n]);
+            if let (Some(dst), Some(src)) = (iv.get_mut(..n), r.get(..n)) {
+                dst.copy_from_slice(src);
+            }
             build_encrypted(hdr, cmds, &crypto.aes, &crypto.hmac_key, &iv)
         } else {
             build(hdr, cmds)
@@ -402,7 +416,7 @@ impl Peer {
             c.frag_no = i;
             c.frag_total = payload.len() as u32;
             c.frag_off = off as u32;
-            c.payload = payload[off..end].to_vec();
+            c.payload = payload.get(off..end).unwrap_or_default().to_vec();
             self.queue_reliable(c);
         }
         true
@@ -494,8 +508,11 @@ impl Peer {
     fn execute(&mut self, c: Cmd) {
         match c.ty {
             ct::VERIFY_CONNECT => {
-                if self.is_client && self.state == State::Connecting && c.payload.len() >= 2 {
-                    self.peer_id = i16::from_be_bytes([c.payload[0], c.payload[1]]);
+                if self.is_client
+                    && self.state == State::Connecting
+                    && let Some(&[b0, b1]) = c.payload.first_chunk::<2>()
+                {
+                    self.peer_id = i16::from_be_bytes([b0, b1]);
                     self.state = State::Connected;
                 }
             }
@@ -557,13 +574,20 @@ impl Peer {
             if ahead >= 0x8000_0000 {
                 return false;
             }
+            let bit = 1u32 << (idx % 32);
             if ahead >= 128 {
                 self.in_group = g - idx;
                 self.group_window = [0; 4];
-            } else if self.group_window[(idx / 32) as usize] & (1 << (idx % 32)) != 0 {
+            } else if self
+                .group_window
+                .get((idx / 32) as usize)
+                .is_some_and(|w| w & bit != 0)
+            {
                 return false;
             }
-            self.group_window[(idx / 32) as usize] |= 1 << (idx % 32);
+            if let Some(word) = self.group_window.get_mut((idx / 32) as usize) {
+                *word |= bit;
+            }
             let Some(ch) = self.channel(c.ch) else {
                 return false;
             };
@@ -661,7 +685,9 @@ impl Peer {
                 return;
             };
             let off = f.frag_off as usize;
-            full[off..off + f.payload.len()].copy_from_slice(&f.payload);
+            if let Some(dst) = full.get_mut(off..off + f.payload.len()) {
+                dst.copy_from_slice(&f.payload);
+            }
             if i == 0 {
                 head = f;
             }
@@ -742,8 +768,7 @@ impl Peer {
         // Resends.
         let mut resend = Vec::new();
         let mut i = 0;
-        while i < self.sent.len() {
-            let s = &self.sent[i];
+        while let Some(s) = self.sent.get(i) {
             if now - s.sent_at > s.rto {
                 if s.count > MAX_RESENDS || now > s.deadline {
                     self.state = State::TimedOut;

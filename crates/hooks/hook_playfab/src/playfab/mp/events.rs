@@ -204,7 +204,9 @@ impl State {
                 Vec::new(),
             );
         }
-        let id = self.lobbies[&h].id.clone();
+        let Some(id) = self.lobbies.get(&h).map(|l| l.id.clone()) else {
+            return;
+        };
         for (entity, ty) in d.removed.iter().filter(|(e, _)| *e != me) {
             log!("pfmp-lan {entity} left lobby {id}");
             self.lobby_changes.push(
@@ -301,7 +303,10 @@ pub(super) fn pump(s: &mut State) {
                 };
                 if is_local_departure(lan.me(), member, status) {
                     let removed = (status == MemberStatus::Kicked).then_some(LOCAL_REMOVED);
-                    if matches!(s.lobbies[&h].phase, Phase::Joined) {
+                    if s.lobbies
+                        .get(&h)
+                        .is_some_and(|l| matches!(l.phase, Phase::Joined))
+                    {
                         s.gone(h, removed, None);
                     }
                 } else if let Some(l) = s.lobbies.get_mut(&h) {

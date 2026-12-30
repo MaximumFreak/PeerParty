@@ -187,15 +187,13 @@ pub(super) struct Notify {
 
 impl Notify {
     fn read(b: &[u8]) -> Option<Notify> {
-        if b.len() < packet::HEADER {
-            return None;
-        }
-        let mask: [u8; 8] = b.get(6..14)?.try_into().ok()?;
+        let (&[kind, fragment, s0, s1, a0, a1], rest) = b.split_first_chunk::<6>()?;
+        let mask: [u8; 8] = rest.get(..8)?.try_into().ok()?;
         Some(Notify {
-            kind: b[0],
-            fragment: b[1],
-            seq: u16::from_le_bytes([b[2], b[3]]),
-            ack: u16::from_le_bytes([b[4], b[5]]),
+            kind,
+            fragment,
+            seq: u16::from_le_bytes([s0, s1]),
+            ack: u16::from_le_bytes([a0, a1]),
             mask: u64::from_le_bytes(mask),
         })
     }
@@ -284,9 +282,11 @@ impl Object {
         self.words.get(self.flags_at).copied().unwrap_or(0)
     }
     fn set(&mut self, i: usize, v: i32, tick: i32) {
-        if i < self.words.len() && self.words[i] != v {
-            self.words[i] = v;
-            self.changed[i] = tick;
+        if let (Some(word), Some(changed)) = (self.words.get_mut(i), self.changed.get_mut(i))
+            && *word != v
+        {
+            *word = v;
+            *changed = tick;
         }
     }
     fn set_authority(&mut self, raw: i32, tick: i32) {

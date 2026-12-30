@@ -179,7 +179,9 @@ pub fn handle_leaderboards(
             let total = ranked.len();
             let slice_start = after.min(total);
             let slice_end = slice_start.saturating_add(count).min(total);
-            let items: Vec<Json> = ranked[slice_start..slice_end]
+            let items: Vec<Json> = ranked
+                .get(slice_start..slice_end)
+                .unwrap_or(&[])
                 .iter()
                 .enumerate()
                 .map(|(idx, row)| score_item_json(slice_start + idx + 1, row))

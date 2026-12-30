@@ -105,7 +105,9 @@ pub fn ulid_of(peer: PeerId) -> String {
     let mut acc: u128 = u128::from_be_bytes(peer.0);
     for _ in 0..22 {
         let idx = (acc & 0x1F) as usize;
-        out.push(CROCKFORD[idx] as char);
+        if let Some(&ch) = CROCKFORD.get(idx) {
+            out.push(ch as char);
+        }
         acc >>= 5;
     }
     out
@@ -120,7 +122,9 @@ pub fn public_uid_of(peer: PeerId) -> String {
     ]);
     for _ in 0..8 {
         let idx = (acc & 0x1F) as usize;
-        out.push(CROCKFORD[idx] as char);
+        if let Some(&ch) = CROCKFORD.get(idx) {
+            out.push(ch as char);
+        }
         acc >>= 5;
     }
     out

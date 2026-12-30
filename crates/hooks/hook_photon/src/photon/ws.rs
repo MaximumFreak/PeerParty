@@ -60,15 +60,19 @@ fn handshake_too_long() -> io::Error {
 /// Finds how many bytes from `chunk` complete `\r\n\r\n` when appended to `accum`.
 /// Handles `\r\n\r\n` split across the boundary between `accum` and `chunk`.
 fn find_header_end_in_chunk(accum: &[u8], chunk: &[u8]) -> Option<usize> {
-    let tail = &accum[accum.len().saturating_sub(3)..];
+    let tail = accum.get(accum.len().saturating_sub(3)..).unwrap_or(accum);
     for i in 1..=chunk.len().min(3) {
         if tail.len() + i < 4 {
             continue;
         }
         let mut window = [0u8; 4];
         let from_tail = 4 - i;
-        window[..from_tail].copy_from_slice(&tail[tail.len() - from_tail..]);
-        window[from_tail..].copy_from_slice(&chunk[..i]);
+        if let Some((dst1, dst2)) = window.split_at_mut_checked(from_tail)
+            && let (Some(src1), Some(src2)) = (tail.get(tail.len() - from_tail..), chunk.get(..i))
+        {
+            dst1.copy_from_slice(src1);
+            dst2.copy_from_slice(src2);
+        }
         if &window == b"\r\n\r\n" {
             return Some(i);
         }
@@ -94,7 +98,10 @@ fn read_head_with_peek<S>(
             return Err(handshake_too_long());
         }
         let limit = (MAX_HEAD + 1 - head.len()).min(HEAD_PEEK_CHUNK);
-        let n = match peek(stream, &mut chunk[..limit]) {
+        let Some(peek_buf) = chunk.get_mut(..limit) else {
+            return Err(handshake_too_long());
+        };
+        let n = match peek(stream, peek_buf) {
             Ok(0) => {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -105,15 +112,20 @@ fn read_head_with_peek<S>(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         };
-        if let Some(take) = find_header_end_in_chunk(&head, &chunk[..n]) {
+        let slice = chunk.get(..n).unwrap_or(&chunk);
+        if let Some(take) = find_header_end_in_chunk(&head, slice) {
             let start = head.len();
             head.resize(start + take, 0);
-            read_exact(stream, &mut head[start..])?;
+            if let Some(dst) = head.get_mut(start..) {
+                read_exact(stream, dst)?;
+            }
             return Ok(head);
         }
         let start = head.len();
         head.resize(start + n, 0);
-        read_exact(stream, &mut head[start..])?;
+        if let Some(dst) = head.get_mut(start..) {
+            read_exact(stream, dst)?;
+        }
     }
 }
 
@@ -234,20 +246,24 @@ pub enum Message {
 
 /// Sorts a client message; `server_time` stamps ping answers.
 pub fn sort(msg: Vec<u8>, proto: Proto, server_time: i32) -> Message {
-    if msg.first() == Some(&0xFB) && msg.len() >= 7 {
-        let len = u32::from_be_bytes([msg[1], msg[2], msg[3], msg[4]]) as usize;
+    if msg.first() == Some(&0xFB)
+        && let Some(len_bytes) = msg.get(1..5).and_then(|s| <[u8; 4]>::try_from(s).ok())
+        && msg.len() >= 7
+    {
+        let len = u32::from_be_bytes(len_bytes) as usize;
         let end = if (7..=msg.len()).contains(&len) {
             len
         } else {
             msg.len()
         };
-        return Message::ToServer(msg[7..end].to_vec());
+        if let Some(body) = msg.get(7..end) {
+            return Message::ToServer(body.to_vec());
+        }
     }
     // An internal operation request (kind 6), code 1: a ping.
-    if msg.len() >= 3
-        && matches!(msg[0], 0xF3 | 0xFD)
-        && msg[1] & 0x7F == 6
-        && msg[2] == 1
+    if msg.first().is_some_and(|b| matches!(b, 0xF3 | 0xFD))
+        && msg.get(1).is_some_and(|b| b & 0x7F == 6)
+        && msg.get(2) == Some(&1)
         && let Ok((Msg::InternalRequest(q), _)) = proto.decode(&msg, None)
     {
         let theirs = q

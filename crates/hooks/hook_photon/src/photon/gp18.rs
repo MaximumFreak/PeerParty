@@ -585,7 +585,11 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
         BOOLS => {
             let n = r_len(r)?;
             let bytes = r.take(n.div_ceil(8))?;
-            Value::Bools((0..n).map(|i| bytes[i / 8] & (1 << (i % 8)) != 0).collect())
+            Value::Bools(
+                (0..n)
+                    .map(|i| bytes.get(i / 8).is_some_and(|b| b & (1 << (i % 8)) != 0))
+                    .collect(),
+            )
         }
         BYTES => {
             let n = r_len(r)?;

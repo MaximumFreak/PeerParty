@@ -18,7 +18,8 @@ impl State {
                 self.lists.len() - 1
             }
         };
-        (n, self.lists[i].as_ptr() as usize)
+        let ptr = self.lists.get(i).map_or(0, |v| v.as_ptr() as usize);
+        (n, ptr)
     }
 
     /// Hands the queued changes to the game as a new batch: (count, array).
@@ -208,14 +209,16 @@ impl State {
             })
             .unwrap_or_default();
         let ep_of = |s: &State, peer: PeerId| {
-            s.networks[&net]
+            s.networks
+                .get(&net)?
                 .remote
                 .iter()
                 .copied()
                 .find(|e| s.endpoints.get(e).is_some_and(|x| x.peer == Some(peer)))
         };
         let chat_of = |s: &State, peer: PeerId| {
-            s.networks[&net]
+            s.networks
+                .get(&net)?
                 .chats
                 .iter()
                 .copied()
@@ -243,7 +246,8 @@ impl State {
             }
             if let Some(c) = chat {
                 // A different entity means they replaced their chat control.
-                let replaced = show_chats && announced.is_some_and(|(e, _)| !self.chats[&c].is(e));
+                let replaced = show_chats
+                    && announced.is_some_and(|(e, _)| self.chats.get(&c).is_some_and(|x| !x.is(e)));
                 if !want_chat || replaced {
                     self.remote_chat_left(net, c, REASON_DISCONNECTED);
                 }
@@ -259,11 +263,10 @@ impl State {
             if !want_ep && !want_chat {
                 continue;
             }
-            let shown = self.networks[&net]
-                .devices
-                .iter()
-                .find(|d| d.1 == peer)
-                .map(|d| d.0);
+            let shown = self
+                .networks
+                .get(&net)
+                .and_then(|n| n.devices.iter().find(|d| d.1 == peer).map(|d| d.0));
             let device = match shown {
                 Some(d) => d,
                 None => {
@@ -318,7 +321,7 @@ impl State {
                 });
                 log!(
                     "party-lan {entity} joined network {}",
-                    self.networks[&net].guid
+                    self.networks.get(&net).map_or("", |n| n.guid.as_str())
                 );
             }
             if let Some((entity, language)) =
@@ -334,7 +337,7 @@ impl State {
                 self.chat_joined(net, c);
                 log!(
                     "party-lan chat control {entity} ({language}) joined network {}",
-                    self.networks[&net].guid
+                    self.networks.get(&net).map_or("", |n| n.guid.as_str())
                 );
                 self.apply_audio(net);
             }
@@ -424,7 +427,11 @@ impl State {
         for (device, peer) in devices {
             self.drop_peer(net, device, peer, reason);
         }
-        let stray = self.networks[&net].remote.clone();
+        let stray = self
+            .networks
+            .get(&net)
+            .map(|n| n.remote.clone())
+            .unwrap_or_default();
         for ep in stray {
             self.drop_endpoint(net, ep, reason);
         }
@@ -437,7 +444,11 @@ impl State {
         if let Some(p) = self.networks.get_mut(&net).and_then(|n| n.auth.take()) {
             self.auth_done(lan, net, p, cancel_code);
         }
-        if self.networks[&net].held_endpoint.is_some() {
+        if self
+            .networks
+            .get(&net)
+            .is_some_and(|n| n.held_endpoint.is_some())
+        {
             self.release_endpoint(Some(lan), net, cancel_code);
         }
         if let Some(ep) = self
@@ -471,7 +482,11 @@ impl State {
             network: net,
         });
         self.forget.push(net);
-        let invites = self.networks[&net].invitations.clone();
+        let invites = self
+            .networks
+            .get(&net)
+            .map(|n| n.invitations.clone())
+            .unwrap_or_default();
         self.forget.extend(invites);
         if let Some(n) = self.networks.get_mut(&net) {
             n.connected = false;
@@ -611,16 +626,21 @@ pub(super) fn pump(s: &mut State) {
                 let Some(h) = s.network_of_guid(&lobby) else {
                     continue;
                 };
-                if s.networks[&h].connected {
+                let Some((is_connected, descriptor, async_id)) = s
+                    .networks
+                    .get(&h)
+                    .map(|n| (n.connected, n.descriptor, n.connect_async))
+                else {
+                    continue;
+                };
+                if is_connected {
                     continue;
                 }
-                let descriptor = s.networks[&h].descriptor;
                 if result == JoinResult::Ok {
                     if let Some(n) = s.networks.get_mut(&h) {
                         n.connected = true;
                     }
                     log!("party-lan connected to network {lobby}");
-                    let async_id = s.networks[&h].connect_async;
                     connected(s, h, descriptor, async_id);
                     publish_endpoint(s, lan, h);
                     s.reconcile(lan, h);
@@ -645,7 +665,7 @@ pub(super) fn pump(s: &mut State) {
                     continue;
                 };
                 if let Some(reason) = local_departure_reason(lan.me(), member, status) {
-                    if s.networks[&h].connected {
+                    if s.networks.get(&h).is_some_and(|n| n.connected) {
                         s.end_network(lan, h, reason, None);
                     }
                 } else {
@@ -656,7 +676,7 @@ pub(super) fn pump(s: &mut State) {
                 if let Some(h) = s.network_of_guid(&lobby) {
                     // The owner's verdict on our user may be in it: judged this pump,
                     // so messages held for it wait no longer than they must.
-                    if s.networks[&h].auth.is_some() {
+                    if s.networks.get(&h).is_some_and(|n| n.auth.is_some()) {
                         s.auth_ticked = None;
                     }
                     s.reconcile(lan, h);
@@ -710,7 +730,8 @@ pub(super) fn receive(
     // Behind an earlier message from the same peer that's still waiting: it waits too.
     let behind = s.early_from.contains(&(p.peer, net));
     let find = |s: &State| {
-        s.networks[&net]
+        s.networks
+            .get(&net)?
             .remote
             .iter()
             .copied()
@@ -723,9 +744,11 @@ pub(super) fn receive(
         sender = find(s);
     }
     // Not before the game is told its user got in: a game can drop what comes before.
-    let local = s.networks[&net]
-        .local_endpoint
-        .filter(|_| signed_in(&s.networks[&net]));
+    let local = s
+        .networks
+        .get(&net)
+        .filter(|n| signed_in(n))
+        .and_then(|n| n.local_endpoint);
     let (Some(sender), Some(local)) = (sender, local) else {
         if came.elapsed() >= EARLY_WAIT {
             s.drop_message(&p, "no endpoint was shown for it in time");
@@ -847,7 +870,13 @@ pub(super) fn connected(s: &mut State, net: usize, descriptor: Descriptor, async
         async_id,
         network: net,
     });
-    let config = &*s.networks[&net].config as *const NetConfig as usize;
+    let Some(config) = s
+        .networks
+        .get(&net)
+        .map(|n| &*n.config as *const NetConfig as usize)
+    else {
+        return;
+    };
     s.push(ConfigMadeAvailable {
         ty: NETWORK_CONFIGURATION_MADE_AVAILABLE,
         network: net,

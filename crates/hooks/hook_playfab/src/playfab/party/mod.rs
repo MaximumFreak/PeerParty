@@ -669,7 +669,7 @@ fn fixed<const N: usize>(s: &str) -> [u8; N] {
 
 fn fixed_str(b: &[u8]) -> String {
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-    String::from_utf8_lossy(&b[..end]).to_string()
+    String::from_utf8_lossy(b.get(..end).unwrap_or(b)).to_string()
 }
 
 fn descriptor_for(guid: &str) -> Descriptor {

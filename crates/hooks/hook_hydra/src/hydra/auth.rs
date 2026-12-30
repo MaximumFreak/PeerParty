@@ -58,18 +58,20 @@ pub fn is_refused_path(path: &str) -> bool {
     }
     let trimmed = clean.trim_start_matches('/').as_bytes();
     if REFUSED_PREFIXES.iter().any(|p| {
-        let prefix = &p.as_bytes()[1..];
-        trimmed.len() >= prefix.len()
-            && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+        let prefix = p.as_bytes().get(1..).unwrap_or_default();
+        trimmed
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
             && matches!(trimmed.get(prefix.len()), None | Some(b'/'))
     }) {
         return true;
     }
     let ssc_prefix = b"ssc/invoke/";
-    if trimmed.len() >= ssc_prefix.len()
-        && trimmed[..ssc_prefix.len()].eq_ignore_ascii_case(ssc_prefix)
+    if trimmed
+        .get(..ssc_prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(ssc_prefix))
     {
-        let verb = &trimmed[ssc_prefix.len()..];
+        let verb = trimmed.get(ssc_prefix.len()..).unwrap_or_default();
         return REFUSED_SSC_TOKENS.iter().any(|tok| {
             let needle = tok.as_bytes();
             verb.windows(needle.len())

@@ -20,8 +20,12 @@ const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 fn encode_hex_8(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(16);
     for &b in bytes {
-        out.push(HEX_UPPER[(b >> 4) as usize] as char);
-        out.push(HEX_UPPER[(b & 0x0f) as usize] as char);
+        if let Some(&hi) = HEX_UPPER.get((b >> 4) as usize) {
+            out.push(hi as char);
+        }
+        if let Some(&lo) = HEX_UPPER.get((b & 0x0f) as usize) {
+            out.push(lo as char);
+        }
     }
     out
 }

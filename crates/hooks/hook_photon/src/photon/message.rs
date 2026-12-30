@@ -157,25 +157,25 @@ impl Proto {
 
     /// Decodes one message. Returns the message and whether it arrived encrypted.
     pub fn decode(self, data: &[u8], key: Option<&Aes>) -> R<(Msg, bool)> {
-        if data.len() < 2 {
+        let (Some(&magic), Some(&kind_byte), Some(rest)) =
+            (data.first(), data.get(1), data.get(2..))
+        else {
             return Err("message too short");
-        }
-        if data[0] != MAGIC && data[0] != 0xFD {
+        };
+        if magic != MAGIC && magic != 0xFD {
             return Err("bad message magic");
         }
-        let encrypted = data[1] & 0x80 != 0;
-        let k = data[1] & 0x7F;
+        let encrypted = kind_byte & 0x80 != 0;
+        let k = kind_byte & 0x7F;
         let plain;
         let body: &[u8] = if encrypted && k != kind::INIT && k != kind::INIT_RESPONSE {
             let aes = key.ok_or("encrypted message before the key exchange")?;
-            plain = aes
-                .decrypt_cbc(&data[2..])
-                .ok_or("message didn't decrypt")?;
+            plain = aes.decrypt_cbc(rest).ok_or("message didn't decrypt")?;
             &plain
         } else if encrypted {
             return Err("init marked encrypted");
         } else {
-            &data[2..]
+            rest
         };
         let mut r = Rd::new(body);
         let msg = match k {
@@ -227,25 +227,43 @@ fn write_init(p: &mut Vec<u8>, i: &Init) {
     p.push(0);
     let mut app = [0u8; 32];
     let n = i.app_id.len().min(32);
-    app[..n].copy_from_slice(&i.app_id.as_bytes()[..n]);
+    if let (Some(dst), Some(src)) = (app.get_mut(..n), i.app_id.as_bytes().get(..n)) {
+        dst.copy_from_slice(src);
+    }
     p.extend_from_slice(&app);
 }
 
 /// The binary Init payload: at least 39 bytes (7-byte header + 32-byte AppId),
 /// with optional trailing Photon 5/6 flags/extensions ignored.
 fn parse_init(p: &[u8]) -> R<Init> {
-    if p.len() < 39 {
-        return Err("init payload must be at least 39 bytes");
-    }
-    let app_field = &p[7..39];
+    let head = p
+        .first_chunk::<39>()
+        .ok_or("init payload must be at least 39 bytes")?;
+    let app_field = head
+        .get(7..39)
+        .ok_or("init payload must be at least 39 bytes")?;
     let end = app_field.iter().position(|b| *b == 0).unwrap_or(32);
+    let (&p0, &p1, &p2, &p3, &p4, &p5) = (
+        head.first()
+            .ok_or("init payload must be at least 39 bytes")?,
+        head.get(1)
+            .ok_or("init payload must be at least 39 bytes")?,
+        head.get(2)
+            .ok_or("init payload must be at least 39 bytes")?,
+        head.get(3)
+            .ok_or("init payload must be at least 39 bytes")?,
+        head.get(4)
+            .ok_or("init payload must be at least 39 bytes")?,
+        head.get(5)
+            .ok_or("init payload must be at least 39 bytes")?,
+    );
     Ok(Init {
-        proto_major: p[0],
-        proto_minor: p[1],
-        sdk: p[2] >> 1,
-        version: [(p[3] >> 4) & 7, p[3] & 0x0F, p[4], p[5]],
-        ipv6: p[3] & 0x80 != 0,
-        app_id: String::from_utf8_lossy(&app_field[..end]).into_owned(),
+        proto_major: p0,
+        proto_minor: p1,
+        sdk: p2 >> 1,
+        version: [(p3 >> 4) & 7, p3 & 0x0F, p4, p5],
+        ipv6: p3 & 0x80 != 0,
+        app_id: String::from_utf8_lossy(app_field.get(..end).unwrap_or(app_field)).into_owned(),
     })
 }
 
@@ -262,11 +280,15 @@ pub fn parse_hello(data: &[u8]) -> R<Hello> {
     if data.starts_with(b"POST ") {
         return parse_http_init(data);
     }
-    if data.len() < 2 || (data[0] != MAGIC && data[0] != 0xFD) || data[1] != kind::INIT {
+    let (Some(&magic), Some(&kind_byte), Some(rest)) = (data.first(), data.get(1), data.get(2..))
+    else {
+        return Err("first message isn't an Init");
+    };
+    if (magic != MAGIC && magic != 0xFD) || kind_byte != kind::INIT {
         return Err("first message isn't an Init");
     }
     Ok(Hello {
-        init: parse_init(&data[2..])?,
+        init: parse_init(rest)?,
         token: None,
     })
 }
@@ -278,8 +300,9 @@ fn parse_http_init(data: &[u8]) -> R<Hello> {
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .ok_or("HTTP init without a body")?;
-    let head = std::str::from_utf8(&data[..split]).map_err(|_| "HTTP init head isn't text")?;
-    let body = &data[split + 4..];
+    let head_bytes = data.get(..split).ok_or("HTTP init without a body")?;
+    let head = std::str::from_utf8(head_bytes).map_err(|_| "HTTP init head isn't text")?;
+    let body = data.get(split + 4..).ok_or("HTTP init without a body")?;
     let line = head.lines().next().unwrap_or("");
     let target = line.split(' ').nth(1).ok_or("HTTP init without a target")?;
     let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
@@ -295,7 +318,9 @@ fn parse_http_init(data: &[u8]) -> R<Hello> {
             "app" => init.app_id = crate::util::http::url_decode(v),
             "clientversion" => {
                 for (i, part) in v.split('.').take(4).enumerate() {
-                    init.version[i] = part.parse().unwrap_or(0);
+                    if let Some(slot) = init.version.get_mut(i) {
+                        *slot = part.parse().unwrap_or(0);
+                    }
                 }
             }
             "protocol" => {

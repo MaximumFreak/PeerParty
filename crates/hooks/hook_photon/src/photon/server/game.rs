@@ -73,7 +73,11 @@ pub(super) struct Actor {
 
 impl Actor {
     pub(super) fn in_group(&self, g: u8) -> bool {
-        g == 0 || self.groups[(g / 64) as usize] & (1 << (g % 64)) != 0
+        g == 0
+            || self
+                .groups
+                .get((g / 64) as usize)
+                .is_some_and(|word| word & (1 << (g % 64)) != 0)
     }
 }
 

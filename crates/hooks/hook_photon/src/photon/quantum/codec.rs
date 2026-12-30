@@ -122,7 +122,7 @@ impl<'a> BitReader<'a> {
         let mut w = BitWriter::new();
         for i in 0..bit_count {
             let idx = start_bit + i;
-            let bit = (self.data[idx / 8] >> (idx % 8)) & 1;
+            let bit = self.data.get(idx / 8).map_or(0, |b| (b >> (idx % 8)) & 1);
             w.write_bool(bit != 0);
         }
         let bits = w.inner.bit_len();
@@ -179,7 +179,7 @@ impl BitWriter {
                 self.write_bool(true);
                 let len = bytes.len().min(u16::MAX as usize);
                 self.write_u16(len as u16);
-                for &b in &bytes[..len] {
+                for &b in bytes.iter().take(len) {
                     self.write_u8(b);
                 }
             }
@@ -193,7 +193,7 @@ impl BitWriter {
                 self.write_bool(true);
                 let len = slice.len().min(u16::MAX as usize);
                 self.write_u16(len as u16);
-                for &v in &slice[..len] {
+                for &v in slice.iter().take(len) {
                     self.write_i32(v);
                 }
             }
@@ -208,7 +208,7 @@ impl BitWriter {
                 let bytes = text.as_bytes();
                 let len = bytes.len().min(MAX_STR_BYTES);
                 self.write_u16(len as u16);
-                for &b in &bytes[..len] {
+                for &b in bytes.iter().take(len) {
                     self.write_u8(b);
                 }
             }
@@ -231,7 +231,7 @@ impl BitWriter {
     pub(super) fn write_raw_bits(&mut self, bits: &[u8], bit_len: usize) {
         let clamped = bit_len.min(bits.len().saturating_mul(8));
         for idx in 0..clamped {
-            let b = (bits[idx / 8] >> (idx % 8)) & 1;
+            let b = bits.get(idx / 8).map_or(0, |x| (x >> (idx % 8)) & 1);
             self.write_bool(b != 0);
         }
     }
@@ -540,8 +540,8 @@ pub(super) fn encode_verified_tick_v3(
             && !data.is_empty()
         {
             w.write_bool(true);
-            if data.len() >= input_fixed_size {
-                w.write_raw_bytes(&data[..input_fixed_size]);
+            if let Some(head) = data.get(..input_fixed_size) {
+                w.write_raw_bytes(head);
             } else {
                 w.write_raw_bytes(data);
                 for _ in 0..(input_fixed_size - data.len()) {

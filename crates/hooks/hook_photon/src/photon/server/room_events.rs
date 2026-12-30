@@ -10,9 +10,12 @@ impl Server {
         reliable: bool,
         now: i64,
     ) {
-        let (gk, me) = {
-            let c = &self.conns[&id];
-            (c.game.clone(), if c.left { 0 } else { c.actor })
+        let Some((gk, me)) = self
+            .conns
+            .get(&id)
+            .map(|c| (c.game.clone(), if c.left { 0 } else { c.actor }))
+        else {
+            return;
         };
         let Some(gk) = gk.filter(|_| me != 0) else {
             return;
@@ -240,8 +243,9 @@ impl Server {
             let unique = || {
                 let mut id = [0u8; 8];
                 let bytes = random_bytes(id.len());
-                let n = bytes.len().min(id.len());
-                id[..n].copy_from_slice(&bytes[..n]);
+                for (dst, src) in id.iter_mut().zip(bytes.iter()) {
+                    *dst = *src;
+                }
                 id[7] |= 1;
                 id
             };
@@ -313,14 +317,14 @@ fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
             // Legacy PUN Classic MergeCache: merge into existing (code, sender == me)
             // entry if present (merging Hashtables when both are Hashtables), else add.
             let total_bytes: usize = g.cache.iter().map(|e| e.weight).sum();
-            if let Some(pos) = g
+            if let Some(entry) = g
                 .cache
-                .iter()
-                .position(|e| e.code == code && e.sender == me && e.group == group)
+                .iter_mut()
+                .find(|e| e.code == code && e.sender == me && e.group == group)
             {
                 let delete_null = g.flags & flag::DELETE_NULL_PROPS != 0;
-                let old_weight = g.cache[pos].weight;
-                let merged = match (&g.cache[pos].data, data) {
+                let old_weight = entry.weight;
+                let merged = match (&entry.data, data) {
                     (Some(Value::Hashtable(existing)), Some(Value::Hashtable(incoming))) => {
                         let mut table = existing.clone();
                         for (k, v) in incoming {
@@ -340,7 +344,6 @@ fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
                     .saturating_add(new_weight)
                     <= CACHE_BYTES
                 {
-                    let entry = &mut g.cache[pos];
                     entry.data = merged;
                     entry.weight = new_weight;
                     entry.channel = channel;

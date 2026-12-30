@@ -637,9 +637,9 @@ fn decode_value(buf: &[u8], pos: &mut usize, ty: TdfType, depth: usize) -> Optio
         }
         TdfType::Float => {
             let end = pos.checked_add(4)?;
-            let raw = buf.get(*pos..end)?;
+            let raw: [u8; 4] = buf.get(*pos..end)?.try_into().ok()?;
             *pos = end;
-            let bits = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+            let bits = u32::from_be_bytes(raw);
             Some(TdfValue::Float(f32::from_bits(bits)))
         }
         TdfType::Generic => {

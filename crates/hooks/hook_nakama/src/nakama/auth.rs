@@ -47,7 +47,9 @@ impl AuthState {
         let mut key = [0u8; 32];
         let rnd = random_bytes(32);
         let n = rnd.len().min(32);
-        key[..n].copy_from_slice(&rnd[..n]);
+        if let (Some(dst), Some(src)) = (key.get_mut(..n), rnd.get(..n)) {
+            dst.copy_from_slice(src);
+        }
         Self {
             signing_key: key,
             profile: Mutex::new("nakama.profile", None),

@@ -293,7 +293,11 @@ impl Server {
             .collect();
         let (mut gone, mut kept) = (0, 0);
         for id in owned {
-            if self.objects[&id].flags() & f::DESTROY_WHEN_STATE_AUTHORITY_LEAVES != 0 {
+            if self
+                .objects
+                .get(&id)
+                .is_some_and(|o| o.flags() & f::DESTROY_WHEN_STATE_AUTHORITY_LEAVES != 0)
+            {
                 self.destroy(id, None);
                 gone += 1;
             } else if let Some(o) = self.objects.get_mut(&id) {
@@ -322,7 +326,8 @@ impl Server {
         let named = self
             .objects
             .get(&RUNTIME_CONFIG)
-            .map_or(NONE, |o| o.words[rc::MASTER]);
+            .and_then(|o| o.words.get(rc::MASTER).copied())
+            .unwrap_or(NONE);
         self.core.resolve_master_raw(
             named,
             self.conns.get(&self.core.master).map(Conn::raw),
@@ -338,7 +343,7 @@ impl Server {
         let Some(o) = self.objects.get_mut(&RUNTIME_CONFIG) else {
             return;
         };
-        if o.words[rc::MASTER] == raw {
+        if o.words.get(rc::MASTER).copied() == Some(raw) {
             return;
         }
         o.set(rc::MASTER, raw, tick);
@@ -443,7 +448,7 @@ impl Server {
             *last = Some(id);
             self.take_object(actor, id, words);
         }
-        let raw = self.conns[&actor].raw();
+        let raw = self.conns.get(&actor)?.raw();
         let master_raw = self.master_raw();
         for id in destroys {
             // The server's own objects are its own: no player destroys them.
@@ -465,7 +470,9 @@ impl Server {
     }
 
     fn take_object(&mut self, actor: i32, id: u32, words: Words) {
-        let raw = self.conns[&actor].raw();
+        let Some(raw) = self.conns.get(&actor).map(Conn::raw) else {
+            return;
+        };
         let master_raw = self.master_raw();
         let tick = self.core.tick + 1;
         if !self.objects.contains_key(&id) {
@@ -488,20 +495,27 @@ impl Server {
                 return;
             }
             let mut ws = vec![0; count];
-            ws[w::ID] = id as i32;
+            if let Some(slot) = ws.get_mut(w::ID) {
+                *slot = id as i32;
+            }
             for (i, v) in &words {
-                if *i != w::PLAYER_FLAGS && *i != w::PLUGIN_VERSION {
-                    ws[*i] = *v;
+                if *i != w::PLAYER_FLAGS
+                    && *i != w::PLUGIN_VERSION
+                    && let Some(slot) = ws.get_mut(*i)
+                {
+                    *slot = *v;
                 }
             }
             // The creator holds state authority (or the master client, for an object it gives
             // the master client), until it says otherwise.
-            let a = ws[w::STATE_AUTHORITY];
-            ws[w::STATE_AUTHORITY] = if a == MASTER_CLIENT && raw == master_raw {
-                MASTER_CLIENT
-            } else {
-                raw
-            };
+            let a = ws.get(w::STATE_AUTHORITY).copied().unwrap_or(NONE);
+            if let Some(slot) = ws.get_mut(w::STATE_AUTHORITY) {
+                *slot = if a == MASTER_CLIENT && raw == master_raw {
+                    MASTER_CLIENT
+                } else {
+                    raw
+                };
+            }
             self.objects.insert(id, Obj::new(ws, tick));
             // Its creator has it.
             if let Some(c) = self.conns.get_mut(&actor) {
@@ -547,7 +561,7 @@ impl Server {
             }
         }
         if id == SCENE_INFO {
-            let now = &o.words[w::STRUCT_DATA..];
+            let now = o.words.get(w::STRUCT_DATA..).unwrap_or_default();
             if self.scene.as_slice() != now {
                 self.scene.clear();
                 self.scene.extend_from_slice(now);
@@ -632,7 +646,9 @@ impl Server {
     }
 
     fn internal(&mut self, actor: i32, m: &Msg) {
-        let raw = self.conns[&actor].raw();
+        let Some((raw, pd)) = self.conns.get(&actor).map(|c| (c.raw(), c.player_data)) else {
+            return;
+        };
         let master_raw = self.master_raw();
         let tick = self.core.tick + 1;
         match m.kind {
@@ -678,7 +694,6 @@ impl Server {
             }
             internal::SET_PLAYER_OBJECT => {
                 let Some(obj) = m.u32_at(0) else { return };
-                let pd = self.conns[&actor].player_data;
                 if let Some(o) = self.objects.get_mut(&pd) {
                     o.set(w::STRUCT_DATA + 1, obj as i32, tick);
                     self.log.push(format!(
@@ -702,6 +717,10 @@ impl Server {
     /// A whole group on the Streaming channel: a raw SimulationMessageHeader (flags at 0,
     /// payload length at 4, source at 8, target at 12, type or key at 16) and its payload.
     fn streaming(&mut self, actor: i32, body: &[u8]) {
+        let Some(&flags) = body.first() else {
+            self.parse_failed(actor, "reliable data header", 0, body.len(), None);
+            return;
+        };
         if body.len() < 32 {
             self.parse_failed(actor, "reliable data header", 0, body.len(), None);
             return;
@@ -709,7 +728,6 @@ impl Server {
         let Some(raw) = self.conns.get(&actor).map(|c| c.raw()) else {
             return;
         };
-        let flags = body[0];
         if flags & mflag::INTERNAL != 0 {
             return;
         }
@@ -731,7 +749,9 @@ impl Server {
         };
         let target = i32::from_le_bytes(target_bytes);
         let mut data = body.to_vec();
-        data[8..12].copy_from_slice(&raw.to_le_bytes());
+        if let Some(dst) = data.get_mut(8..12) {
+            dst.copy_from_slice(&raw.to_le_bytes());
+        }
         let targets = self.targets(actor, flags, target);
         let reliable_data = flags & mflag::RELIABLE_DATA != 0;
         if targets.is_empty() && reliable_data {
@@ -782,10 +802,9 @@ impl Server {
                 .map(|(a, c)| format!("{} (actor {a})", c.player))
                 .collect();
             who.sort();
-            let scene = self
-                .objects
-                .get(&SCENE_INFO)
-                .map_or("-".into(), |o| format!("{:?}", &o.words[w::STRUCT_DATA..]));
+            let scene = self.objects.get(&SCENE_INFO).map_or("-".into(), |o| {
+                format!("{:?}", o.words.get(w::STRUCT_DATA..).unwrap_or_default())
+            });
             self.log.push(format!(
                 "photon: Fusion 2.1 Shared tick {}: players {}, {} objects, scene {scene}",
                 self.core.tick,
