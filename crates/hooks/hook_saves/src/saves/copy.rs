@@ -7,11 +7,15 @@ use crate::log;
 
 use super::state::STATE;
 
-/// Copies what is newer under `from` to `to`. A link or junction inside the save is
-/// left out: following one would copy what `size_of_tree` didn't count (it doesn't
-/// follow them), and one pointing back up would never end. `from` itself is followed.
+/// Copies what is newer under `from` to `to`. A link or junction (including `from`
+/// itself) is left out: following one would copy what `size_of_tree` didn't count, and
+/// one pointing back up would never end.
 pub(super) fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
-    let meta = std::fs::metadata(from)?;
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.file_type().is_symlink() {
+        log!("saves: {} is a link; not copied", from.display());
+        return Ok(0);
+    }
     if meta.is_dir() {
         std::fs::create_dir_all(to)?;
         let mut n = 0;
@@ -314,5 +318,21 @@ mod tests {
         assert!(worth_copying("", None));
         assert!(worth_copying(r"C:\Games\SaveData", Some(r"C:\Temp")));
         assert!(!worth_copying(r"C:\Temp\sub\save", Some(r"C:\Temp\")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_newer_skips_root_symlink() {
+        let base = std::env::temp_dir().join(format!("peerparty-copy-sym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let target = base.join("target.dat");
+        std::fs::write(&target, b"target-data").unwrap();
+        let link = base.join("link.dat");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let dest = base.join("dest.dat");
+        assert_eq!(copy_newer(&link, &dest).unwrap(), 0);
+        assert!(!dest.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

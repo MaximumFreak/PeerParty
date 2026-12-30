@@ -24,7 +24,7 @@ use crate::sys::win::LastErrorGuard;
 use super::vfs::Intent;
 
 #[cfg(test)]
-use extra::rename_target;
+use extra::{rename_target, rename_target_with};
 pub(crate) use path::encode_ansi;
 pub use path::open_intent;
 #[cfg(test)]
@@ -33,9 +33,9 @@ use path::{
     might_be_screen_ini_w, move_flags,
 };
 use path::{
-    COPY_ALLOWED as MOVE_COPY_ALLOWED, Own, PathChar, arm, done, fail, gone_path, harvest_path,
-    missing_trampoline_handle, move_flags as effective_move_flags, moved, not_there, one_path_impl,
-    own, read_share_mode, two_path_impl,
+    COPY_ALLOWED as MOVE_COPY_ALLOWED, ERROR_NO_UNICODE_TRANSLATION, Own, PathChar, arm, done,
+    fail, gone_path, harvest_path, missing_trampoline_handle, move_flags as effective_move_flags,
+    moved, not_there, one_path_impl, own, read_share_mode, two_path_impl,
 };
 
 /// Arms the file hooks now, from kernelbase as it's loaded (also for a split-screen
@@ -249,8 +249,22 @@ fn create_file_impl<C: PathChar>(
     }
     C::touch(name);
     let asked = name;
-    own!(C::own, name, intent, keep, not_there());
-    own!(C::ini, name, intent, keep_ini, not_there());
+    own!(
+        C::own,
+        name,
+        intent,
+        keep,
+        not_there(),
+        fail(ERROR_NO_UNICODE_TRANSLATION, -1)
+    );
+    own!(
+        C::ini,
+        name,
+        intent,
+        keep_ini,
+        not_there(),
+        fail(ERROR_NO_UNICODE_TRANSLATION, -1)
+    );
     let h = call(name);
     {
         let _err = LastErrorGuard::new();
@@ -265,7 +279,14 @@ fn create_file_impl<C: PathChar>(
 fn find_impl<C: PathChar>(name: *const C, call: impl FnOnce(*const C) -> isize) -> isize {
     C::touch(name);
     let asked = name;
-    own!(C::own, name, Intent::Read, keep, not_there());
+    own!(
+        C::own,
+        name,
+        Intent::Read,
+        keep,
+        not_there(),
+        fail(ERROR_NO_UNICODE_TRANSLATION, -1)
+    );
     if matches!(keep, Own::Same) {
         C::check_listing(asked);
     }
@@ -279,8 +300,22 @@ fn move_impl<C: PathChar>(
 ) -> i32 {
     let asked = from;
     let to_asked = to;
-    own!(C::own, from, Intent::MoveFrom, keep_f, done());
-    own!(C::own, to, Intent::Create, keep_t, done());
+    own!(
+        C::own,
+        from,
+        Intent::MoveFrom,
+        keep_f,
+        done(),
+        fail(ERROR_NO_UNICODE_TRANSLATION, 0)
+    );
+    own!(
+        C::own,
+        to,
+        Intent::Create,
+        keep_t,
+        done(),
+        fail(ERROR_NO_UNICODE_TRANSLATION, 0)
+    );
     let ok = call(from, to, moved(&keep_f, &keep_t));
     if ok != 0 {
         let _err = LastErrorGuard::new();
@@ -299,9 +334,31 @@ fn replace_impl<C: PathChar>(
     let asked = replacement;
     let to_asked = replaced;
     let denied = || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0);
-    own!(C::own, replaced, Intent::WriteExisting, keep_r, denied());
-    own!(C::own, replacement, Intent::MoveFrom, keep_n, denied());
-    own!(C::own, backup, Intent::Create, keep_b, denied());
+    let unencodable = || fail(ERROR_NO_UNICODE_TRANSLATION, 0);
+    own!(
+        C::own,
+        replaced,
+        Intent::WriteExisting,
+        keep_r,
+        denied(),
+        unencodable()
+    );
+    own!(
+        C::own,
+        replacement,
+        Intent::MoveFrom,
+        keep_n,
+        denied(),
+        unencodable()
+    );
+    own!(
+        C::own,
+        backup,
+        Intent::Create,
+        keep_b,
+        denied(),
+        unencodable()
+    );
     let ok = call(replaced, replacement, backup);
     if ok != 0 {
         let _err = LastErrorGuard::new();
@@ -371,7 +428,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = ATTRS.get() else {
             return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, u32::MAX);
         };
-        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, u32::MAX), |n| {
+        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, u32::MAX), u32::MAX, |n| {
             // SAFETY: Forwards live routed path `n` to the real `GetFileAttributesW` trampoline.
             unsafe { real.call(n) }
         })
@@ -383,7 +440,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = ATTRS_A.get() else {
             return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, u32::MAX);
         };
-        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, u32::MAX), |n| {
+        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, u32::MAX), u32::MAX, |n| {
             // SAFETY: Forwards live routed path `n` to the real `GetFileAttributesA` trampoline.
             unsafe { real.call(n) }
         })
@@ -395,7 +452,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = ATTRS_EX.get() else {
             return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, 0), |n| {
+        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, 0), 0, |n| {
             // SAFETY: Forwards caller arguments (with live routed path `n`) to the real `GetFileAttributesExW` trampoline.
             unsafe { real.call(n, level, info) }
         })
@@ -407,7 +464,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = ATTRS_EX_A.get() else {
             return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, 0), |n| {
+        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, 0), 0, |n| {
             // SAFETY: Forwards caller arguments (with live routed path `n`) to the real `GetFileAttributesExA` trampoline.
             unsafe { real.call(n, level, info) }
         })
@@ -467,7 +524,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = MKDIR.get() else {
             return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        one_path_impl(name, true, Intent::Mkdir, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |n| {
+        one_path_impl(name, true, Intent::Mkdir, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), 0, |n| {
             // SAFETY: Forwards caller arguments (with live routed path `n`) to the real `CreateDirectoryW` trampoline.
             unsafe { real.call(n, sa) }
         })
@@ -479,7 +536,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = MKDIR_A.get() else {
             return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        one_path_impl(name, true, Intent::Mkdir, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |n| {
+        one_path_impl(name, true, Intent::Mkdir, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), 0, |n| {
             // SAFETY: Forwards caller arguments (with live routed path `n`) to the real `CreateDirectoryA` trampoline.
             unsafe { real.call(n, sa) }
         })
@@ -491,7 +548,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = MKDIR_EX.get() else {
             return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        two_path_impl(template, name, Some(name), Intent::Read, Intent::Mkdir, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |t, n| {
+        two_path_impl(template, name, Some(name), (Intent::Read, Intent::Mkdir), || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), 0, |t, n| {
             // SAFETY: Forwards caller arguments (with live routed paths `t`, `n`) to the real `CreateDirectoryExW` trampoline.
             unsafe { real.call(t, n, sa) }
         })
@@ -503,7 +560,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = MKDIR_EX_A.get() else {
             return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        two_path_impl(template, name, Some(name), Intent::Read, Intent::Mkdir, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |t, n| {
+        two_path_impl(template, name, Some(name), (Intent::Read, Intent::Mkdir), || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), 0, |t, n| {
             // SAFETY: Forwards caller arguments (with live routed paths `t`, `n`) to the real `CreateDirectoryExA` trampoline.
             unsafe { real.call(t, n, sa) }
         })
@@ -518,7 +575,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = DELETE.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::Delete, done, |n| {
+        one_path_impl(name, false, Intent::Delete, done, 0, |n| {
             // SAFETY: Forwards live routed path `n` to the real `DeleteFileW` trampoline.
             unsafe { real.call(n) }
         })
@@ -530,7 +587,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = DELETE_A.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::Delete, done, |n| {
+        one_path_impl(name, false, Intent::Delete, done, 0, |n| {
             // SAFETY: Forwards live routed path `n` to the real `DeleteFileA` trampoline.
             unsafe { real.call(n) }
         })
@@ -542,7 +599,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = RMDIR.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::RemoveDir, done, |n| {
+        one_path_impl(name, false, Intent::RemoveDir, done, 0, |n| {
             // SAFETY: Forwards live routed path `n` to the real `RemoveDirectoryW` trampoline.
             unsafe { real.call(n) }
         })
@@ -554,7 +611,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = RMDIR_A.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::RemoveDir, done, |n| {
+        one_path_impl(name, false, Intent::RemoveDir, done, 0, |n| {
             // SAFETY: Forwards live routed path `n` to the real `RemoveDirectoryA` trampoline.
             unsafe { real.call(n) }
         })
@@ -566,7 +623,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = SET_ATTRS.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::WriteExisting, done, |n| {
+        one_path_impl(name, false, Intent::WriteExisting, done, 0, |n| {
             // SAFETY: Forwards caller arguments (with live routed path `n`) to the real `SetFileAttributesW` trampoline.
             unsafe { real.call(n, attrs) }
         })
@@ -578,7 +635,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = SET_ATTRS_A.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::WriteExisting, done, |n| {
+        one_path_impl(name, false, Intent::WriteExisting, done, 0, |n| {
             // SAFETY: Forwards caller arguments (with live routed path `n`) to the real `SetFileAttributesA` trampoline.
             unsafe { real.call(n, attrs) }
         })
