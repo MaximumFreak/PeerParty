@@ -345,3 +345,17 @@ fn reset_throttle_for_test_clears_sharded_tables() {
     assert_eq!(throttle_hash(call_shard, hash, 1, MAX_SHARD_KEYS), Some(1));
     assert!(record_gap_hash(gap_shard, hash, MAX_SHARD_KEYS));
 }
+
+#[test]
+fn format_log_name_separates_split_screen_slots_and_preserves_pid_suffix() {
+    assert_eq!(
+        format_log_name("game", "20261231-030829", None, 344),
+        "game-20261231-030829-344.log"
+    );
+    let s0 = format_log_name("game", "20261231-030829", Some(0), 344);
+    let s1 = format_log_name("game", "20261231-030829", Some(1), 344);
+    assert_eq!(s0, "game-20261231-030829-s0-344.log");
+    assert_eq!(s1, "game-20261231-030829-s1-344.log");
+    assert_ne!(s0, s1);
+    assert!(s0.ends_with("-344.log") && s1.ends_with("-344.log"));
+}
