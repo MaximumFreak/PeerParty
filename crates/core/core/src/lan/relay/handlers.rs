@@ -45,14 +45,18 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
     let ok = if let Some(End { tx, queued, crypt }) = s.relay.ends.get_mut(&key) {
         match crypt {
             Crypt::Offered(mine) => {
-                let far_key = s.peers.get(&far).map(|p| p.conn.key);
+                let far_peer = s.peers.get(&far);
+                let far_key = far_peer.map(|p| p.conn.key);
+                let verify_game = far_peer
+                    .filter(|p| p.trust == Trust::Room)
+                    .map_or(inner.game.as_str(), |p| p.conn.game.as_str());
                 let keys = parse_answer(&data)
                     .zip(far_key)
                     .filter(|((blob, sig), k)| {
                         public::relay_proves(
                             k,
                             sig,
-                            &answer_transcript(&inner.game, far, me, stream, blob, &mine.blob),
+                            &answer_transcript(verify_game, far, me, stream, blob, &mine.blob),
                         )
                     })
                     .and_then(|((blob, _), _)| Keys::derive(&psk(me, far, stream), mine, &blob));
@@ -134,11 +138,16 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
         refuse(s);
         return;
     };
+    let verify_game = if p.trust == Trust::Room {
+        p.conn.game.as_str()
+    } else {
+        inner.game.as_str()
+    };
     let signed = public::relay_proves(
         &p.conn.key,
         &sig,
         &offer_transcript(
-            &inner.game,
+            verify_game,
             far,
             me,
             stream,

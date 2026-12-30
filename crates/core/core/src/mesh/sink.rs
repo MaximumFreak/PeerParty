@@ -50,6 +50,11 @@ pub(crate) trait Sink: Send + Sync + 'static {
     fn knows(&self, peer: PeerId) -> bool;
     /// Known, but only through an internet tunnel: a LAN connection would replace it.
     fn upgradable(&self, peer: PeerId) -> bool;
+    /// True when `addr` is a registered private-room connection (direct or relayed)
+    /// whose peer may advertise a different derived `game` key.
+    fn is_room_addr(&self, _addr: std::net::SocketAddr) -> bool {
+        false
+    }
     /// The live connection to a peer.
     fn conn(&self, peer: PeerId) -> Option<Arc<Conn>>;
     /// A copy of our game that speaks another wire version (an older or newer PeerParty)
