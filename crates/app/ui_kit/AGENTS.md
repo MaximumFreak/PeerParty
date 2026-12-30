@@ -14,5 +14,5 @@ Shared `egui` UI primitives modularized from `app` (`peerparty_ui_kit`): theme t
 - **Cross-platform UI primitives:** Avoid OS-only assumptions so both desktop UI and in-game shell renderers can share every widget.
 
 ## Verification
-- `PEERPARTY_HOOKS=none cargo clippy --locked --no-deps --all-targets -p peerparty_ui_kit -- -D warnings`
+- `PEERPARTY_HOOKS=none cargo clippy --locked --no-deps --all-targets -p peerparty_ui_kit -- -D warnings -D dead_code -D unused_imports`
 - `PEERPARTY_HOOKS=none cargo nextest run --locked -p peerparty_ui_kit`

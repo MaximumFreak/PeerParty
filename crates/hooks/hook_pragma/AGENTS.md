@@ -15,5 +15,5 @@ Pragma Engine local LAN stand-in (`peerparty_hook_pragma`).
 - **No game names:** Describe Pragma Engine API behavior, never specific game titles.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_pragma -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_pragma -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_hook_pragma`

@@ -15,5 +15,5 @@ Shared app runtime, persistent settings, localization, OS primitives, display di
 - `peerparty_protocol::icon_art` is re-exported from `crates/app/rt/src/lib.rs`; keep it lightweight with no GUI deps.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_rt -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_rt -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_rt`

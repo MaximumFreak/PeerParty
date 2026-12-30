@@ -16,5 +16,5 @@ PROS / Hydra local LAN stand-in (`peerparty_hook_pros`).
 - **No game names:** Describe PROS / Hydra API behavior, never specific game titles.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_pros -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_pros -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_hook_pros`

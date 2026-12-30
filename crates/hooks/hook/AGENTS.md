@@ -16,5 +16,5 @@ Injected DLL (`peerparty_hook.dll`, x64 and x86) wiring `hook_rt` and all extrac
 
 ## Verification
 - `cargo clippy --locked --no-deps --lib -p peerparty_hook -- -D warnings -D dead_code -D unused_imports`
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_hook`

@@ -57,7 +57,7 @@ install-hooks:
 # Fast workspace unit and loopback tests without building/embedding hook DLLs
 [unix]
 unit *args:
-    PEERPARTY_HOOKS=none PEERPARTY_LOOPBACK=1 PEERPARTY_TEST_TURNS=10 sh -c 'set -eu; pkgs=$(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args); if command -v cargo-nextest >/dev/null 2>&1; then exec cargo nextest run --profile ci --test-threads 6 --locked $pkgs "$@"; else exec cargo test --locked $pkgs "$@"; fi' -- {{args}}
+    PEERPARTY_HOOKS=none PEERPARTY_LOOPBACK=1 PEERPARTY_TEST_TURNS=10 sh -c 'set -eu; pkgs=$(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args); if command -v cargo-nextest >/dev/null 2>&1; then threads=""; case " $pkgs " in *" peerparty_core "*|*" peerparty_base "*|*" peerparty_protocol "*|*" peerparty_vk_proto "*) threads="--test-threads 6";; esac; exec cargo nextest run --profile ci $threads --locked $pkgs "$@"; else exec cargo test --locked $pkgs "$@"; fi' -- {{args}}
 
 [windows]
 unit *args:

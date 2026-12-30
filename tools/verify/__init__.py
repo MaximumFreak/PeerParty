@@ -54,6 +54,7 @@ from .diagnostics import (  # noqa: E402, F401
     parse_notices_diagnostics,
     parse_ruff_format_diagnostics,
     parse_rustfmt_diagnostics,
+    parse_shader_diagnostics,
     parse_test_diagnostics,
     parse_unittest_diagnostics,
     parse_vendor_retour_diagnostics,
@@ -114,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Fail instead of warning when optional tools "
-            "(cargo-deny, cargo-machete, naga, actionlint, shellcheck, ruff, mypy, typos) "
+            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, mypy, typos) "
             "are missing"
         ),
     )
@@ -321,6 +322,7 @@ __all__ = [
     "parse_notices_diagnostics",
     "parse_ruff_format_diagnostics",
     "parse_rustfmt_diagnostics",
+    "parse_shader_diagnostics",
     "parse_test_diagnostics",
     "parse_unittest_diagnostics",
     "parse_vendor_retour_diagnostics",

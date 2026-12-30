@@ -15,5 +15,5 @@ Compact in-game overlay state machine, controller-first navigation rows, toasts,
 - **Controller-first navigation:** Keep every interactive control reachable via `Nav` edges (up/down/left/right/select/second/third/back/tabs).
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_overlay -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_overlay -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_overlay`

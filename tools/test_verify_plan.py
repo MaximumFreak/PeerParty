@@ -148,7 +148,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
                 python_exe="python3",
             )
             self.assertTrue(
-                any("naga" in w and "(--strict)" in w for w in strict_warnings),
+                any("naga" in w and "(--strict)" not in w for w in strict_warnings),
                 strict_warnings,
             )
 

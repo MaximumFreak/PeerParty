@@ -28,6 +28,7 @@ from .diagnostics import (
     parse_ruff_diagnostics,
     parse_ruff_format_diagnostics,
     parse_rustfmt_diagnostics,
+    parse_shader_diagnostics,
     parse_shellcheck_diagnostics,
     parse_test_diagnostics,
     parse_typos_diagnostics,
@@ -92,6 +93,7 @@ _DIAG_PARSERS: dict[str, tuple[_DiagParser, Callable[[str], bool] | None]] = {
     "tests-x86": (lambda out, root: parse_test_diagnostics(out, root=root), None),
     "doctests": (lambda out, root: parse_test_diagnostics(out, root=root), None),
     "vk-layer-probe": (lambda out, root: parse_vk_layer_probe_diagnostics(out, root=root), None),
+    "shaders-check": (lambda out, root: parse_shader_diagnostics(out, root=root), None),
 }
 
 

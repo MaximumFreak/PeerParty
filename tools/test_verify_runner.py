@@ -455,6 +455,7 @@ class VerifyRunnerTests(unittest.TestCase):
         txt_out = io.StringIO()
         txt_err = io.StringIO()
         with (
+            mock.patch.object(verify, "detect_changed_files", return_value=None),
             mock.patch.object(verify.shutil, "which", return_value="/usr/bin/naga"),
             contextlib.redirect_stdout(txt_out),
             contextlib.redirect_stderr(txt_err),

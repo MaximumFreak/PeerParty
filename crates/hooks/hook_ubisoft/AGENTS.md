@@ -18,5 +18,5 @@ Ubisoft Connect, Quazal, and Storm local LAN stand-in (`peerparty_hook_ubisoft`)
 - **No game names:** Describe Ubisoft Connect / Quazal / Storm protocol behavior, never specific game titles.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_ubisoft -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_ubisoft -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_hook_ubisoft`

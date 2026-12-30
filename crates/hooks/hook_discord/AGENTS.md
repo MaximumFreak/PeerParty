@@ -18,5 +18,5 @@ Discord Game SDK (`discord_game_sdk.dll` v2/v3) and Discord Social SDK (`discord
 - **Lock ordering:** Use `peerparty_base::sync::traced::Mutex` with `LockLevel::SdkState` and never hold locks across game callbacks.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_discord -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_discord -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_hook_discord`
