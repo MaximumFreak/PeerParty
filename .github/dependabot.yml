@@ -1,3 +1,8 @@
+# Manual update ownership (not managed by Dependabot):
+# - rust-toolchain.toml: Rust stable channel (keep in sync with Cargo.toml,
+#   fuzz/Cargo.toml, and .github/ci/Dockerfile.linux via ci_checks.py).
+# - .github/tool-versions.toml: pinned CI tool versions and SHA-256 digests
+#   (keep in sync with workflows, actions, and Dockerfile.linux via ci_checks.py).
 version: 2
 updates:
   - package-ecosystem: "github-actions"

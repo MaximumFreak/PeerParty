@@ -319,6 +319,8 @@ jobs:
           if [ "$RUN_DENY" = "true" ]; then
             start "Supply chain (cargo-deny)" cargo-deny --log-level warn --manifest-path ./Cargo.toml --locked check licenses bans sources advisories
             # fuzz/deny.toml mirrors root deny.toml and adds NCSA strictly for libfuzzer-sys in fuzz targets.
+            # NOTE: `bans` is deferred until fuzz/deny.toml/Cargo.lock skips duplicate windows-link (0.2.1 vs 0.101.0)
+            # and windows-sys (0.61.2 vs 0.101.0) pulled via rustix 1.1.7.
             start "Supply chain (cargo-deny fuzz)" cargo-deny --log-level warn --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml --locked check advisories licenses sources
             start "THIRD-PARTY-NOTICES.md freshness" python3 tools/check_notices.py
           fi

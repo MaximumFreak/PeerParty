@@ -43,7 +43,7 @@ RUN apt-get update -qq -o Acquire::Retries=3 \
     && curl -fsSL --retry 4 --retry-all-errors -o /tmp/rustup-init "${RUSTUP_URL}" \
     && printf "%s  /tmp/rustup-init\n" "${RUSTUP_SHA256}" | sha256sum -c - \
     && chmod 755 /tmp/rustup-init \
-    && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_CHANNEL}" --component clippy --target i686-unknown-linux-gnu \
+    && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_CHANNEL}" --component clippy --component rustfmt --target i686-unknown-linux-gnu \
     && rm -f /tmp/rustup-init \
     && chmod -R a+rX "${RUSTUP_HOME}" "${CARGO_HOME}" \
     && NEXTEST_VERSION="0.9.154" \
@@ -61,6 +61,7 @@ RUN apt-get update -qq -o Acquire::Retries=3 \
     && chmod 755 /usr/local/bin/appimagetool \
     && rustc --version \
     && cargo clippy --version \
+    && cargo fmt --version \
     && cargo nextest --version \
     && ld.lld --version \
     && xvfb-run --help >/dev/null \

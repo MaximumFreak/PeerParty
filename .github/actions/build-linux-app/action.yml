@@ -61,8 +61,8 @@ runs:
         else
           cargo build --profile "$APP_PROFILE" --locked -p peerparty
         fi
-        cargo build --locked --release -p peerparty_vk_layer
-        cargo build --locked --release --target i686-unknown-linux-gnu -p peerparty_vk_layer
+        cargo rustc --locked --release -p peerparty_vk_layer -- -D warnings
+        cargo rustc --locked --release --target i686-unknown-linux-gnu -p peerparty_vk_layer -- -D warnings
 
         mkdir -p "$VK_LAYER_OUT_DIR"
         cp target/release/libpeerparty_vk_layer.so "$VK_LAYER_OUT_DIR/libpeerparty_vk_layer.so"
@@ -96,24 +96,34 @@ runs:
         readelf = shutil.which("readelf")
         assert readelf is not None, "readelf is required to verify Linux ELF hardening and glibc floor"
 
-        hdr = subprocess.check_output([readelf, "-h", str(elf)], text=True)
-        if not re.search(r"^\s*Type:\s+DYN\b", hdr, re.MULTILINE):
-            raise SystemExit(f"ELF hardening check failed: {elf} is not PIE (expected ET_DYN)")
+        def verify_elf_hardening(path: pathlib.Path) -> str:
+            hdr = subprocess.check_output([readelf, "-h", str(path)], text=True)
+            if not re.search(r"^\s*Type:\s+DYN\b", hdr, re.MULTILINE):
+                raise SystemExit(f"ELF hardening check failed: {path} is not PIE/shared ET_DYN")
 
-        phdrs = subprocess.check_output([readelf, "-lW", str(elf)], text=True)
-        if "GNU_RELRO" not in phdrs:
-            raise SystemExit(f"ELF hardening check failed: {elf} is missing GNU_RELRO")
-        dyn = subprocess.check_output([readelf, "-dW", str(elf)], text=True)
-        if not re.search(r"\b(?:BIND_NOW|DF_1_NOW)\b|FLAGS_1[^\n]*\bNOW\b", dyn):
-            raise SystemExit(
-                f"ELF hardening check failed: {elf} is missing Full RELRO (BIND_NOW / FLAGS_1 NOW)"
-            )
-        stack_match = re.search(r"^\s*GNU_STACK\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S+)", phdrs, re.MULTILINE)
-        if not stack_match:
-            raise SystemExit(f"ELF hardening check failed: {elf} is missing GNU_STACK header")
-        stack_flags = stack_match.group(1)
-        if "E" in stack_flags:
-            raise SystemExit(f"ELF hardening check failed: {elf} has executable stack (GNU_STACK flags={stack_flags!r})")
+            phdrs = subprocess.check_output([readelf, "-lW", str(path)], text=True)
+            if "GNU_RELRO" not in phdrs:
+                raise SystemExit(f"ELF hardening check failed: {path} is missing GNU_RELRO")
+            dyn = subprocess.check_output([readelf, "-dW", str(path)], text=True)
+            if not re.search(r"\b(?:BIND_NOW|DF_1_NOW)\b|FLAGS_1[^\n]*\bNOW\b", dyn):
+                raise SystemExit(
+                    f"ELF hardening check failed: {path} is missing Full RELRO (BIND_NOW / FLAGS_1 NOW)"
+                )
+            if re.search(r"\((?:RPATH|RUNPATH)\)", dyn):
+                raise SystemExit(
+                    f"ELF hardening check failed: {path} contains disallowed RPATH/RUNPATH"
+                )
+            stack_match = re.search(r"^\s*GNU_STACK\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S+)", phdrs, re.MULTILINE)
+            if not stack_match:
+                raise SystemExit(f"ELF hardening check failed: {path} is missing GNU_STACK header")
+            stack_flags = stack_match.group(1)
+            if "E" in stack_flags:
+                raise SystemExit(f"ELF hardening check failed: {path} has executable stack (GNU_STACK flags={stack_flags!r})")
+            return stack_flags
+
+        stack_flags = verify_elf_hardening(elf)
+        layer_stack_flags = verify_elf_hardening(layer)
+        layer32_stack_flags = verify_elf_hardening(layer32)
 
         verinfo = subprocess.check_output([readelf, "--version-info", str(elf)], text=True)
         max_ver = (0, 0, 0)
@@ -129,7 +139,9 @@ runs:
             )
         ver_str = f"{max_ver[0]}.{max_ver[1]}" + (f".{max_ver[2]}" if max_ver[2] else "")
         print(
-            f"Verified Linux ELF binary (PIE/ET_DYN, Full RELRO GNU_RELRO+BIND_NOW, NX GNU_STACK={stack_flags}, "
-            f"max GLIBC_{ver_str} <= 2.35), 64-bit & 32-bit Vulkan capture layer .so, and PNG icon."
+            f"Verified Linux ELF binary (PIE/ET_DYN, Full RELRO GNU_RELRO+BIND_NOW, no RPATH/RUNPATH, "
+            f"NX GNU_STACK={stack_flags}, max GLIBC_{ver_str} <= 2.35), "
+            f"64-bit Vulkan layer (NX={layer_stack_flags}), 32-bit Vulkan layer (NX={layer32_stack_flags}), "
+            f"and PNG icon."
         )
         EOF
