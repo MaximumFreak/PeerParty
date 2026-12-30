@@ -10,7 +10,7 @@ Top-level `peerparty` / `peerparty.exe` binary composition root: CLI dispatch, g
 - `crates/app/app/src/platform/`: OS windowing/system bridge (`windows.rs`, `linux.rs`).
 - `crates/app/app/src/ui/`: host window wiring (`backend_impl.rs` & `backend_impl/`, `covers.rs`, `shell_chrome.rs`, `shell_win/`).
 - `crates/app/app/src/update.rs` & `update/install.rs`: HTTPS update verification and atomic self-replace.
-- `crates/app/app/src/hooks.rs`, `log_upload.rs`, `icon_art.rs`: embedded hook extraction, redacted Gist log upload, icon helpers.
+- `crates/app/app/src/hooks.rs`, `log_upload.rs`: embedded hook extraction, redacted Gist log upload (icon art lives in `crates/core/protocol/src/icon_art.rs` and generation in `crates/app/app/build_support/icon.rs`).
 
 ## Invariants
 - **No app-folder DLL hijacking:** `peerparty.exe` must load system DLLs only (`only_system_dlls` in `main.rs`, `/DEPENDENTLOADFLAG:0x800` and `MSVC_DELAY_LOAD_DLLS` in `build.rs`). Re-run `tools/dll-search-check.ps1` after changing dependencies.

@@ -1,0 +1,34 @@
+name: Sign Release Assets
+description: Combines per-artifact SHA-256 digests into SHA256SUMS and signs assets and SHA256SUMS with keyless Cosign.
+
+inputs:
+  assets-dir:
+    description: Directory containing peerparty.exe, PeerParty-Linux-SteamOS.AppImage, and their .sha256 files.
+    required: false
+    default: release-assets
+
+runs:
+  using: composite
+  steps:
+    - name: Install Cosign
+      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+    - name: Generate SHA256SUMS and sign assets with Cosign (keyless)
+      shell: bash
+      env:
+        ASSETS_DIR: ${{ inputs.assets-dir }}
+      run: |
+        set -euo pipefail
+        cat \
+          "${ASSETS_DIR}/peerparty.exe.sha256" \
+          "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage.sha256" \
+          > "${ASSETS_DIR}/SHA256SUMS"
+        cosign sign-blob --yes \
+          --bundle "${ASSETS_DIR}/peerparty.exe.bundle" \
+          "${ASSETS_DIR}/peerparty.exe"
+        cosign sign-blob --yes \
+          --bundle "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage.bundle" \
+          "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage"
+        cosign sign-blob --yes \
+          --bundle "${ASSETS_DIR}/SHA256SUMS.bundle" \
+          "${ASSETS_DIR}/SHA256SUMS"

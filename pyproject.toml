@@ -4,3 +4,7 @@ check_untyped_defs = true
 ignore_missing_imports = true
 warn_redundant_casts = true
 warn_unused_ignores = true
+exclude = [
+    "^tools/verify\\.py$",
+    "^tools/workspace_graph\\.py$",
+]

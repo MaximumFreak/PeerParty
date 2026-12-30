@@ -4,7 +4,7 @@ Game library discovery, shortcut/LNK parsing, main executable detection, Steam A
 
 ## Key Modules
 - `crates/app/scan/src/lib.rs`: enforces `#![forbid(unsafe_code)]`; exposes `scan_installed_games` and `steam_dir`.
-- `crates/app/scan/src/scan.rs`, `win_scan.rs`, `win_reg.rs`, `linux_scan.rs`, `heroic.rs`, `lnk.rs`, `xml_config.rs`: store and shortcut discovery.
+- `crates/app/scan/src/scan.rs`, `win_scan.rs`, `linux_scan.rs`, `heroic.rs`, `lnk.rs`, `xml_config.rs`: store and shortcut discovery (registry helpers live in `crates/app/sys/src/win_reg.rs`).
 - `crates/app/scan/src/compat.rs`: SDK/layer compatibility inspection (keep in sync with `crates/core/protocol/src/catalog.rs`).
 - `crates/app/scan/src/mainexe/`: main game executable heuristic (`mod.rs`, `tests.rs`).
 - `crates/app/scan/src/saves/`: per-slot save isolation helpers (`mod.rs`, `fs_ops.rs`, `ops.rs`, `reg.rs`).

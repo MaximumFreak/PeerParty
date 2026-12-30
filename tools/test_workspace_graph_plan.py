@@ -399,6 +399,7 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 changed_files=["crates/app/ui_kit/tests/smoke.rs"],
                 pr_labels=set(),
             )
+            assert isinstance(p_app_test["app_pkgs"], list)
             self.assertNotIn("peerparty_rt", p_app_test["app_pkgs"])
             self.assertTrue(p_app_test["run_fmt"])
             self.assertTrue(p_app_test["run_machete"])
@@ -411,6 +412,9 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 changed_files=["crates/app/ui_kit/src/lib.rs"],
                 pr_labels=set(),
             )
+            assert isinstance(p_app_src["app_pkgs"], list)
+            assert isinstance(p_app_src["linux_app_pkgs"], list)
+            assert isinstance(p_app_src["linux_hook_pkgs"], list)
             self.assertIn("peerparty_rt", p_app_src["app_pkgs"])
             self.assertEqual(
                 p_app_src["linux_app_pkgs"] + p_app_src["linux_hook_pkgs"],
@@ -508,6 +512,7 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             changed_files=["crates/core/vk_proto/src/lib.rs"],
         )
         self.assertTrue(plan_proto["sanitizers"])
+        assert isinstance(plan_proto["sanitizer_core_pkgs"], list)
         self.assertIn("peerparty_vk_proto", plan_proto["sanitizer_core_pkgs"])
         self.assertTrue(plan_proto["coverage"])
 

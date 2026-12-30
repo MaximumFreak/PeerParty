@@ -56,31 +56,66 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
         rf"(?<![A-Za-z0-9_./\\-])(?:{alt})[\\/][A-Za-z0-9_./\\-]+{DOC_PATH_EXT_RE}"
     )
     backtick_re = re.compile(r"`([A-Za-z0-9_./\\-]+/[A-Za-z0-9_./\\-]*)`")
+    bare_rs_re = re.compile(r"`([A-Za-z0-9_]+\.rs)`")
+    member_set = set(members)
+    src_rs_cache: dict[str, set[str]] = {}
 
-    def _path_exists(target: str) -> bool:
-        if (root / target).exists():
-            return True
+    def _crate_src_rs(member: str) -> set[str]:
+        cached = src_rs_cache.get(member)
+        if cached is not None:
+            return cached
+        src_dir = root / member / "src"
+        names = (
+            {p.name for p in src_dir.rglob("*.rs") if p.is_file()} if src_dir.is_dir() else set()
+        )
+        src_rs_cache[member] = names
+        return names
+
+    def _resolve_target(target: str) -> pathlib.Path | None:
+        p = root / target
+        if p.exists():
+            return p
         if target in leaf_to_member and (root / leaf_to_member[target]).exists():
-            return True
+            return root / leaf_to_member[target]
         if "/" in target:
             top, rest = target.split("/", 1)
             mapped = leaf_to_member.get(top)
             if mapped and (root / mapped / rest).exists():
-                return True
-        return False
+                return root / mapped / rest
+        return None
+
+    def _path_exists(target: str) -> bool:
+        return _resolve_target(target) is not None
+
+    def _owner_member(rel_doc: str) -> str | None:
+        if not rel_doc.endswith("/AGENTS.md"):
+            return None
+        parent = rel_doc.rsplit("/", 1)[0]
+        return parent if parent in member_set else None
 
     doc_files = _collect_doc_files(root, members)
 
-    def _scan_lines(rel_doc: str, lines: list[tuple[int, str]], errors: list[str]) -> None:
+    def _scan_lines(
+        rel_doc: str,
+        lines: list[tuple[int, str]],
+        errors: list[str],
+        owner_member: str | None = None,
+    ) -> None:
         for ln, line in lines:
             seen: set[str] = set()
+            src_prefix_dirs: list[pathlib.Path] = []
             for m in path_re.finditer(line):
                 target = m.group(0).replace("\\", "/")
                 if target in seen:
                     continue
                 seen.add(target)
-                if not _path_exists(target):
+                resolved = _resolve_target(target)
+                if resolved is None:
                     errors.append(f"{rel_doc}:{ln}: broken path `{target}`")
+                elif owner_member is not None and "/src/" in target:
+                    base_dir = resolved if resolved.is_dir() else resolved.parent
+                    if base_dir not in src_prefix_dirs:
+                        src_prefix_dirs.append(base_dir)
             for m in backtick_re.finditer(line):
                 raw = m.group(1).replace("\\", "/")
                 if any(tok in raw for tok in ("*", "<", ">", "...")) or raw.startswith("/"):
@@ -92,8 +127,25 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
                 if top not in known_prefixes:
                     continue
                 seen.add(target)
-                if not _path_exists(target):
+                resolved = _resolve_target(target)
+                if resolved is None:
                     errors.append(f"{rel_doc}:{ln}: broken path `{raw}`")
+                elif owner_member is not None and ("/src/" in target or target.endswith("/src")):
+                    base_dir = resolved if resolved.is_dir() else resolved.parent
+                    if base_dir not in src_prefix_dirs:
+                        src_prefix_dirs.append(base_dir)
+            if owner_member is not None and src_prefix_dirs:
+                owner_rs = _crate_src_rs(owner_member)
+                for m in bare_rs_re.finditer(line):
+                    fname = m.group(1)
+                    if fname in seen or fname == "build.rs":
+                        continue
+                    seen.add(fname)
+                    if any((d / fname).is_file() for d in src_prefix_dirs):
+                        continue
+                    if fname in owner_rs:
+                        continue
+                    errors.append(f"{rel_doc}:{ln}: broken path `{fname}`")
 
     errors: list[str] = []
     for doc in doc_files:
@@ -102,6 +154,7 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
             rel_doc,
             list(enumerate(doc.read_text(encoding="utf-8").splitlines(), 1)),
             errors,
+            owner_member=_owner_member(rel_doc),
         )
 
     env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
@@ -642,21 +695,44 @@ def _collect_linked_paths(md_path: pathlib.Path) -> set[pathlib.Path]:
 
 
 def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
-    """Verify every `docs/schemas/*.json` is linked in `docs/README.md` and every ADR in `docs/adr/README.md`."""
+    """Verify schemas, design docs, and usage guides are linked in `docs/README.md` and ADRs in `docs/adr/README.md`."""
     errors: list[str] = []
+    docs_readme = root / "docs" / "README.md"
+    docs_linked: set[pathlib.Path] | None = None
+
+    def _get_docs_linked() -> set[pathlib.Path]:
+        nonlocal docs_linked
+        if docs_linked is None:
+            docs_linked = _collect_linked_paths(docs_readme)
+        return docs_linked
 
     schemas_dir = root / "docs" / "schemas"
     if schemas_dir.is_dir():
         schema_files = sorted(p for p in schemas_dir.glob("*.json") if p.is_file())
-        docs_readme = root / "docs" / "README.md"
         if schema_files and not docs_readme.is_file():
             errors.append("docs/README.md: missing docs index for docs/schemas/*.json")
         elif schema_files:
-            linked = _collect_linked_paths(docs_readme)
+            linked = _get_docs_linked()
             for schema in schema_files:
                 if schema.resolve() not in linked:
                     rel = schema.relative_to(root).as_posix()
                     errors.append(f"docs/README.md: unindexed schema `{rel}`")
+
+    for subdir, label in (("design", "design doc"), ("usage", "usage guide")):
+        sub_dir = root / "docs" / subdir
+        if not sub_dir.is_dir():
+            continue
+        md_files = sorted(
+            p for p in sub_dir.glob("*.md") if p.is_file() and p.name.lower() != "readme.md"
+        )
+        if md_files and not docs_readme.is_file():
+            errors.append(f"docs/README.md: missing docs index for docs/{subdir}/*.md")
+        elif md_files:
+            linked = _get_docs_linked()
+            for doc_file in md_files:
+                if doc_file.resolve() not in linked:
+                    rel = doc_file.relative_to(root).as_posix()
+                    errors.append(f"docs/README.md: unindexed {label} `{rel}`")
 
     adr_dir = root / "docs" / "adr"
     if adr_dir.is_dir():

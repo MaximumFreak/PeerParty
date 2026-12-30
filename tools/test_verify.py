@@ -393,6 +393,7 @@ class VerifyPlanTests(unittest.TestCase):
     def test_doc_crates_linux_includes_hook_rt(self) -> None:
         self.assertIs(verify.DOC_CRATES_LINUX, wg.DOC_CRATES_LINUX)
         self.assertIs(verify.linux_doc_crates, wg.linux_doc_crates)
+        assert isinstance(verify.DOC_CRATES_LINUX, (list, tuple, set, frozenset))
         self.assertIn("peerparty_hook_rt", verify.DOC_CRATES_LINUX)
 
     def test_linux_doc_crates_is_derived_from_workspace_graph(self) -> None:

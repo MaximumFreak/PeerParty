@@ -561,7 +561,7 @@ class HygieneCheckTests(unittest.TestCase):
                 violations = hc.check_repo(root, check_git_tracked=False, as_json=True)
             tier_vs = [v for v in violations if v["rule"] == "tier-direction"]
             self.assertEqual(len(tier_vs), 1, tier_vs)
-            self.assertIn("ValueError: bad manifest", tier_vs[0]["message"])
+            self.assertIn("ValueError: bad manifest", str(tier_vs[0]["message"]))
 
     def test_root_default_unified_with_workspace_graph(self) -> None:
         self.assertIs(hc.ROOT_DEFAULT, wg.ROOT_DEFAULT)
@@ -646,6 +646,47 @@ class HygieneCheckTests(unittest.TestCase):
                 errs = hc.check_module_cycles(root, members)
                 self.assertEqual(len(errs), 1)
                 self.assertIn("stale cycle entry in demo: a <-> b", errs[0])
+
+    def test_check_doc_paths_bare_rs_on_crate_src_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "app" / "scan" / "src"
+            nested = src / "saves"
+            nested.mkdir(parents=True)
+            (src / "scan.rs").write_text("// ok\n", encoding="utf-8")
+            (nested / "fs_ops.rs").write_text("// ok\n", encoding="utf-8")
+            (root / "crates" / "app" / "scan" / "AGENTS.md").write_text(
+                "- `crates/app/scan/src/scan.rs`, `fs_ops.rs`, `ghost.rs`: discovery.\n"
+                "- No prefix here: `ignored_bare.rs`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, ["crates/app/scan"])
+            self.assertEqual(
+                errs,
+                ["crates/app/scan/AGENTS.md:1: broken path `ghost.rs`"],
+            )
+
+    def test_check_doc_index_completeness_checks_design_and_usage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "design").mkdir(parents=True)
+            (root / "docs" / "usage").mkdir(parents=True)
+            (root / "docs" / "design" / "linked.md").write_text("# Linked\n", encoding="utf-8")
+            (root / "docs" / "design" / "unlinked.md").write_text("# Unlinked\n", encoding="utf-8")
+            (root / "docs" / "usage" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+            (root / "docs" / "usage" / "missing.md").write_text("# Missing\n", encoding="utf-8")
+            (root / "docs" / "README.md").write_text(
+                "- [linked.md](design/linked.md)\n- [guide.md](usage/guide.md)\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_index_completeness(root)
+            self.assertEqual(
+                errs,
+                [
+                    "docs/README.md: unindexed design doc `docs/design/unlinked.md`",
+                    "docs/README.md: unindexed usage guide `docs/usage/missing.md`",
+                ],
+            )
 
 
 if __name__ == "__main__":

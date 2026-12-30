@@ -405,27 +405,7 @@ jobs:
           if [ "$RUN_RUFF" = "true" ]; then
             start "Python lint (ruff)" ruff check tools tests
             start "Python format (ruff)" ruff format --check tools tests
-            start "Python types (mypy)" "$HOME/.local/share/mypy-venv/bin/mypy" \
-              tools/hygiene/__init__.py \
-              tools/hygiene/common.py \
-              tools/hygiene/doc_checks.py \
-              tools/hygiene/rust_checks.py \
-              tools/hygiene/security_checks.py \
-              tools/hygiene/workspace_checks.py \
-              tools/hygiene_check.py \
-              tools/fuzz_plan.py \
-              tools/new_sdk.py \
-              tools/new_sdk_templates.py \
-              tools/eos_table.py \
-              tools/galaxy_vtables.py \
-              tools/steam_vtables.py \
-              tools/_vtable_common.py \
-              tools/vk_shaders.py \
-              tools/workspace_graph \
-              tools/verify \
-              tools/bench_summary.py \
-              tools/check_notices.py \
-              tools/check_vendor_retour.py
+            start "Python types (mypy)" "$HOME/.local/share/mypy-venv/bin/mypy" tools
           fi
           if [ "$RUN_TYPOS" = "true" ]; then
             start "Typo check (typos)" typos \
@@ -1520,25 +1500,9 @@ jobs:
             release-assets/peerparty.exe
             release-assets/PeerParty-Linux-SteamOS.AppImage
 
-      - name: Install Cosign
-        if: steps.guard.outputs.should_publish == 'true'
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-
       - name: Generate SHA256SUMS and sign nightly assets with Cosign (keyless)
         if: steps.guard.outputs.should_publish == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cat release-assets/peerparty.exe.sha256 release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 > release-assets/SHA256SUMS
-          cosign sign-blob --yes \
-            --bundle release-assets/peerparty.exe.bundle \
-            release-assets/peerparty.exe
-          cosign sign-blob --yes \
-            --bundle release-assets/PeerParty-Linux-SteamOS.AppImage.bundle \
-            release-assets/PeerParty-Linux-SteamOS.AppImage
-          cosign sign-blob --yes \
-            --bundle release-assets/SHA256SUMS.bundle \
-            release-assets/SHA256SUMS
+        uses: ./.github/actions/sign-release-assets
 
       - name: Update rolling nightly tag and pre-release
         if: steps.guard.outputs.should_publish == 'true'
