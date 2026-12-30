@@ -141,16 +141,7 @@ pub fn sync_active() -> bool {
 /// Whether any form of frame pacing is active (compositor sync, hidden-pane throttle, or
 /// an explicit split-screen FPS cap).
 pub fn pace_active() -> bool {
-    if !enabled() {
-        return false;
-    }
-    let guard = crate::sys::lock(&STATE.link);
-    let Some(link) = guard.link.as_ref() else {
-        return false;
-    };
-    // SAFETY: `link.view` stays mapped for the duration of `guard`.
-    unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
-        .is_some_and(|h| h.pace_active())
+    enabled() && with_ring(RingHeader::pace_active).unwrap_or(false)
 }
 
 /// Whether either compositor-locked sync or any other frame pacing is active, checked

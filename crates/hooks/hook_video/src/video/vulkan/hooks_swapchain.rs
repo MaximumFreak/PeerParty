@@ -455,45 +455,40 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+fn queue_submit2_with(
+    dispatch_fn: DispatchFn,
+    queue: usize,
+    count: u32,
+    submits: usize,
+    fence: u64,
+) -> i32 {
+    let dev = device_for_queue(queue);
+    let pfn = real_for(dev, dispatch_fn);
+    if pfn == 0 {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    with_submit_lock(queue, || {
+        if let Some(detour) = HOOKS.detours.queue_submit2.detour_for(pfn) {
+            // SAFETY: Calling the saved `vkQueueSubmit2` export detour trampoline.
+            unsafe { detour.call(queue, count, submits, fence) }
+        } else {
+            // SAFETY: `pfn` was captured from Vulkan for `vkQueueSubmit2(KHR)`.
+            let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
+            // SAFETY: Forwarding original Vulkan arguments unchanged.
+            unsafe { real(queue, count, submits, fence) }
+        }
+    })
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(in crate::video::vulkan) unsafe extern "system" fn queue_submit2(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
-        let dev = device_for_queue(queue);
-        let pfn = real_for(dev, DispatchFn::QueueSubmit2);
-        if pfn == 0 {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        with_submit_lock(queue, || {
-            if let Some(detour) = HOOKS.detours.queue_submit2.detour_for(pfn) {
-                // SAFETY: Calling the saved `vkQueueSubmit2` export detour trampoline.
-                unsafe { detour.call(queue, count, submits, fence) }
-            } else {
-                // SAFETY: `pfn` was captured from Vulkan for `vkQueueSubmit2`.
-                let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
-                // SAFETY: Forwarding original Vulkan arguments unchanged.
-                unsafe { real(queue, count, submits, fence) }
-            }
-        })
+        queue_submit2_with(DispatchFn::QueueSubmit2, queue, count, submits, fence)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(in crate::video::vulkan) unsafe extern "system" fn queue_submit2_khr(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
-        let dev = device_for_queue(queue);
-        let pfn = real_for(dev, DispatchFn::QueueSubmit2Khr);
-        if pfn == 0 {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        with_submit_lock(queue, || {
-            if let Some(detour) = HOOKS.detours.queue_submit2.detour_for(pfn) {
-                // SAFETY: Calling the saved `vkQueueSubmit2` export detour trampoline.
-                unsafe { detour.call(queue, count, submits, fence) }
-            } else {
-                // SAFETY: `pfn` was captured from Vulkan for `vkQueueSubmit2KHR`.
-                let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
-                // SAFETY: Forwarding original Vulkan arguments unchanged.
-                unsafe { real(queue, count, submits, fence) }
-            }
-        })
+        queue_submit2_with(DispatchFn::QueueSubmit2Khr, queue, count, submits, fence)
     }
 }
 

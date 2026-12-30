@@ -374,6 +374,21 @@ fn device_removed_hresults_are_detected() {
     assert!(!is_device_removed_hr(E_FAIL));
 }
 
+fn test_state(swap: usize, epoch: u64, drawer: Option<Drawer>) -> State {
+    State {
+        swap,
+        epoch,
+        resize_gen: 0,
+        in_present: 0,
+        window: 0,
+        kind: Kind::Other,
+        drawer,
+        capture11: D3d11Capture::default(),
+        capture12: D3d12Frames::default(),
+        _device: HeldDevice::Other,
+    }
+}
+
 #[test]
 fn forget_and_nonblocking_evict_clear_swap_state_and_color_space() {
     use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, COLOR_SPACE_SRGB};
@@ -383,38 +398,8 @@ fn forget_and_nonblocking_evict_clear_swap_state_and_color_space() {
     {
         let mut evicted = Vec::new();
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
-        st.insert(
-            swap_a,
-            State {
-                swap: swap_a,
-                epoch: 101,
-                resize_gen: 0,
-                in_present: 0,
-                window: 0,
-                kind: Kind::Other,
-                drawer: None,
-                capture11: D3d11Capture::default(),
-                capture12: D3d12Frames::default(),
-                _device: HeldDevice::Other,
-            },
-            &mut evicted,
-        );
-        st.insert(
-            swap_b,
-            State {
-                swap: swap_b,
-                epoch: 102,
-                resize_gen: 0,
-                in_present: 0,
-                window: 0,
-                kind: Kind::Other,
-                drawer: None,
-                capture11: D3d11Capture::default(),
-                capture12: D3d12Frames::default(),
-                _device: HeldDevice::Other,
-            },
-            &mut evicted,
-        );
+        st.insert(swap_a, test_state(swap_a, 101, None), &mut evicted);
+        st.insert(swap_b, test_state(swap_b, 102, None), &mut evicted);
     }
     note_color_space(swap_a, COLOR_SPACE_HDR10);
     note_color_space(swap_b, COLOR_SPACE_HDR10);
@@ -460,22 +445,7 @@ fn nonblocking_evict_queues_and_drains_when_states_contended() {
     {
         let mut evicted = Vec::new();
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
-        st.insert(
-            swap_c,
-            State {
-                swap: swap_c,
-                epoch: 103,
-                resize_gen: 0,
-                in_present: 0,
-                window: 0,
-                kind: Kind::Other,
-                drawer: None,
-                capture11: D3d11Capture::default(),
-                capture12: D3d12Frames::default(),
-                _device: HeldDevice::Other,
-            },
-            &mut evicted,
-        );
+        st.insert(swap_c, test_state(swap_c, 103, None), &mut evicted);
         // Simulate a stale epoch callback and a matching destruction callback while held.
         evict_swap_nonblocking(swap_c, 98);
         evict_swap_nonblocking(swap_c, 103);
@@ -495,22 +465,7 @@ fn nonblocking_evict_drains_color_space_when_only_color_spaces_contended() {
     {
         let mut evicted = Vec::new();
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
-        st.insert(
-            swap_d,
-            State {
-                swap: swap_d,
-                epoch: 104,
-                resize_gen: 0,
-                in_present: 0,
-                window: 0,
-                kind: Kind::Other,
-                drawer: None,
-                capture11: D3d11Capture::default(),
-                capture12: D3d12Frames::default(),
-                _device: HeldDevice::Other,
-            },
-            &mut evicted,
-        );
+        st.insert(swap_d, test_state(swap_d, 104, None), &mut evicted);
     }
     {
         let _cs_guard = lock_ordered(
@@ -535,22 +490,7 @@ fn deferred_evict_preserves_recycled_swapchain_color_space() {
     {
         let mut evicted = Vec::new();
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
-        st.insert(
-            swap_e,
-            State {
-                swap: swap_e,
-                epoch: 105,
-                resize_gen: 0,
-                in_present: 0,
-                window: 0,
-                kind: Kind::Other,
-                drawer: None,
-                capture11: D3d11Capture::default(),
-                capture12: D3d12Frames::default(),
-                _device: HeldDevice::Other,
-            },
-            &mut evicted,
-        );
+        st.insert(swap_e, test_state(swap_e, 105, None), &mut evicted);
     }
     {
         let _cs_guard = lock_ordered(
@@ -583,18 +523,7 @@ fn prepare_resize_bumps_gen_and_takes_drawer() {
         let mut st = lock_ordered(&state.states, LockLevel::Video, "video.dxgi.states");
         st.insert(
             swap,
-            State {
-                swap,
-                epoch: 201,
-                resize_gen: 0,
-                in_present: 0,
-                window: 0,
-                kind: Kind::Other,
-                drawer: Some(Drawer::None),
-                capture11: D3d11Capture::default(),
-                capture12: D3d12Frames::default(),
-                _device: HeldDevice::Other,
-            },
+            test_state(swap, 201, Some(Drawer::None)),
             &mut evicted,
         );
     }

@@ -480,7 +480,7 @@ fn container_of_interface(path: &[u16]) -> Option<[u8; 16]> {
 unsafe fn read_wide_512(s: *const u16) -> String {
     let mut n = 0;
     // SAFETY: Caller guarantees `s` is readable up to the first NUL or 512 code units.
-    while unsafe { *s.add(n) } != 0 && n < 512 {
+    while n < 512 && unsafe { *s.add(n) } != 0 {
         n += 1;
     }
     // SAFETY: `s` is readable for `n` `u16` elements verified above.
