@@ -393,8 +393,10 @@ fn capture_slot_tracks_failed_keys_and_pitch_validation() {
 fn redirecting_guard_closes_has_early_redirect_window() {
     let _turn = ct::scoped_capture_test();
     let prev_done = STATE.early_done.swap(false, Ordering::AcqRel);
-    let armed = HOOKS.create9.is_armed() || HOOKS.create9ex.is_armed();
-    if !armed {
+    let active_without_guard = (HOOKS.create9.get().is_some_and(|h| h.is_enabled())
+        || HOOKS.create9ex.get().is_some_and(|h| h.is_enabled()))
+        && STATE.system_d3d9.load(Ordering::Acquire) != 0;
+    if !active_without_guard {
         assert!(!has_early_redirect());
     }
     let g1 = RedirectingGuard::enter();
@@ -406,10 +408,23 @@ fn redirecting_guard_closes_has_early_redirect_window() {
         "nested redirecting guard stays active until the last exits"
     );
     drop(g2);
-    if !armed {
+    if !active_without_guard {
         assert!(!has_early_redirect());
     }
     STATE.early_done.store(prev_done, Ordering::Release);
+}
+
+#[test]
+fn early_redirect_active_requires_enabled_and_loaded_module() {
+    assert!(!early_redirect_active(0, false, 0, false));
+    assert!(!early_redirect_active(0, false, 0x1234_0000, false));
+    assert!(
+        !early_redirect_active(0, true, 0, false),
+        "unloaded d3d9.dll must not defer ensure_hooks forever"
+    );
+    assert!(early_redirect_active(0, true, 0x1234_0000, false));
+    assert!(early_redirect_active(1, false, 0, false));
+    assert!(!early_redirect_active(1, true, 0x1234_0000, true));
 }
 
 #[test]
