@@ -441,12 +441,15 @@ pub(super) fn on_invite(s: &mut State, from: PeerId, connect: &str) {
     let mut text = Strings::default();
     let connection = text.add(connect);
     let lobby_id = text.add(connect.strip_prefix(CONNECT_PREFIX).unwrap_or(connect));
-    log!("pfmp-lan invite from {} to {connect}", api::entity_of(from));
+    log!(
+        "pfmp-lan invite from {} to {connect}",
+        pf_common::entity_of(from)
+    );
     s.lobby_changes.push(
         InviteReceived {
             ty: INVITE_RECEIVED,
             listener: key(&lid, &lty),
-            inviter: key(&api::entity_of(from), ENTITY_TYPE),
+            inviter: key(&pf_common::entity_of(from), ENTITY_TYPE),
             connection,
             lobby_id,
         },

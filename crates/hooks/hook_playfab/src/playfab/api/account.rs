@@ -109,7 +109,7 @@ pub(super) fn login_result(body: &Json, title_id: &str, now: &str) -> Json {
 }
 
 pub(super) fn player_profile(title_id: &str) -> Json {
-    let avatar = super::super::lock_sdk(&STATE, "playfab.api.state")
+    let avatar = crate::playfab::common::lock_sdk(&STATE, "playfab.api.state")
         .avatar_url
         .clone();
     Json::obj(vec![

@@ -264,9 +264,9 @@ impl State {
             };
             if lan.is_owner(&guid) {
                 let serving = crate::https::serving();
-                if let Some(attrs) =
-                    verdicts(&l, me, |p| serving.then(|| crate::playfab::entity_of(p)))
-                {
+                if let Some(attrs) = verdicts(&l, me, |p| {
+                    serving.then(|| crate::playfab::common::entity_of(p))
+                }) {
                     l.attrs = attrs;
                     match lan.update(&guid, Some(&l), &[], &[]) {
                         // Our own edit raises no lobby event here, so nothing else would

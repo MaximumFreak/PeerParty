@@ -2,19 +2,17 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Event, Lobby, PeerId, Query};
+use peerparty_core::{Lobby, PeerId};
 
 use crate::log;
-use crate::net::{self, Front};
+use crate::net;
 use crate::util::baas::bounded_fifo_insert;
 use crate::util::json::Json;
 
 use super::state::{ENTITY_TYPE, entity_id, error, ok};
 
-const SEARCH_WAIT: Duration = Duration::from_secs(2);
 const MAX_CHANGE_NUMS: usize = 512;
 
 type ChangeNumMap = (HashMap<String, u64>, VecDeque<String>);
@@ -27,7 +25,7 @@ static CHANGE_NUMS: LazyLock<Mutex<ChangeNumMap>> = LazyLock::new(|| {
 });
 
 fn lobby_change_number(id: &str) -> u64 {
-    crate::playfab::lock_sdk(&CHANGE_NUMS, "playfab.api.lobby.change_nums")
+    crate::playfab::common::lock_sdk(&CHANGE_NUMS, "playfab.api.lobby.change_nums")
         .0
         .get(id)
         .copied()
@@ -35,7 +33,7 @@ fn lobby_change_number(id: &str) -> u64 {
 }
 
 fn bump_lobby_change_number(id: &str) -> u64 {
-    let mut nums = crate::playfab::lock_sdk(&CHANGE_NUMS, "playfab.api.lobby.change_nums");
+    let mut nums = crate::playfab::common::lock_sdk(&CHANGE_NUMS, "playfab.api.lobby.change_nums");
     let (map, order) = &mut *nums;
     let next = map.get(id).copied().unwrap_or(1).saturating_add(1);
     bounded_fifo_insert(map, order, id.to_string(), next, MAX_CHANGE_NUMS, false);
@@ -138,59 +136,7 @@ pub(super) fn lobby_result(r: Result<Json, &'static str>) -> (u16, String) {
     }
 }
 
-const MAX_WAIT_SLICE: Duration = Duration::from_millis(20);
-const SPURIOUS_BACKOFF: Duration = Duration::from_millis(5);
-
-/// Waits up to `min(remaining, 20ms)` for an event on PlayFab so callers do not starve
-/// `lan.tick()`/`lan.poll()` when no other thread pumps net. Returns `None` if `deadline`
-/// has already been reached, or `Some(elapsed)` so the caller can back off only after
-/// checking its queue and finding no matching event.
-pub(crate) fn wait_next(deadline: Instant) -> Option<Duration> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return None;
-    }
-    let before = Instant::now();
-    net::wait_events(Front::PlayFab, left.min(MAX_WAIT_SLICE));
-    Some(before.elapsed())
-}
-
-/// Applies a short backoff only after a sub-1ms wakeup where the caller found no matching
-/// event, then waits for the next event slice up to `deadline`.
-pub(crate) fn wait_after_miss(deadline: Instant, prev_wait: Option<Duration>) -> Option<Duration> {
-    if prev_wait.is_some_and(|d| d < Duration::from_millis(1)) {
-        let backoff = SPURIOUS_BACKOFF.min(deadline.saturating_duration_since(Instant::now()));
-        if !backoff.is_zero() {
-            std::thread::sleep(backoff);
-        }
-    }
-    wait_next(deadline)
-}
-
-/// Every lobby on the LAN in namespace `ns`, ours included (waits for the answers).
-pub(super) fn lan_lobbies(lan: &peerparty_core::Lan, ns: &str) -> Vec<Lobby> {
-    net::subscribe(Front::PlayFab);
-    let mut q = Query::new(ns);
-    q.max_results = 200;
-    let id = lan.search(q);
-    let deadline = Instant::now() + SEARCH_WAIT;
-    let mut last_wait = None;
-    loop {
-        // Other requests' searches and joins wait in the same queue (net::take_one).
-        let mine = |e: &Event| matches!(e, Event::SearchDone { search, .. } if *search == id);
-        if let Some(Event::SearchDone { results, .. }) =
-            net::take_one(Front::PlayFab, mine, waited_for)
-        {
-            return results;
-        }
-        let Some(elapsed) = wait_after_miss(deadline, last_wait) else {
-            break;
-        };
-        last_wait = Some(elapsed);
-    }
-    log!("playfab search of {ns} timed out");
-    Vec::new()
-}
+pub(super) use crate::playfab::common::lan_lobbies;
 
 /// The address a player's PlayFab lobby advertises for game port `port`: a search
 /// value of theirs that reads as an `ip:port` with that port (a dedicated server's
@@ -220,11 +166,6 @@ pub(super) fn address_in<'a>(
                 .is_ok_and(|a| a.port() == port)
         })
         .map(|v| v.trim().to_string())
-}
-
-/// The events requests wait for in the PlayFab queue (here and pfmp.rs's REST joins).
-pub(crate) fn waited_for(e: &Event) -> bool {
-    matches!(e, Event::SearchDone { .. } | Event::JoinDone { .. })
 }
 
 /// A JSON object of strings and a list of keys to delete, as (key, Some(value) / None).

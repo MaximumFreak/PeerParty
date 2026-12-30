@@ -12,6 +12,7 @@ pub mod input;
 pub mod input_hub;
 pub mod linux_pads;
 pub mod pad;
+mod pad_common;
 /// Shared gamepad types and button bitmasks used by `pad` and `wgi_pads`.
 pub use pad::types as pad_types;
 pub mod stage;

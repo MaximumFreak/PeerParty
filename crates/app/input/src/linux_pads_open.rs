@@ -21,7 +21,9 @@ use super::{
     EVIOCGBIT_EV, EVIOCGBIT_KEY, EVIOCGID, EVIOCGKEY, EVIOCGNAME, EVIOCGPHYS, EVIOCGUNIQ,
     NON_GAMEPADS, POLL_MS, classify_kind, eviocgabs, read_ioctl_str,
 };
-use crate::pad::{Hid, Threads, style_of};
+#[cfg(target_os = "linux")]
+use crate::pad_common::RumbleSink;
+use crate::pad_common::{Hid, Threads, style_of};
 
 /// Clears the negative non-gamepad cache (called on explicit `request_rescan()`).
 #[cfg(target_os = "linux")]
@@ -339,12 +341,12 @@ pub(super) fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: 
                 .open(&path)
                 .ok()
                 .map(|f| {
-                    Arc::new(Mutex::new(FfHandle {
+                    Arc::new(Mutex::new(Box::new(FfHandle {
                         file: f,
                         effect_id: -1,
                         last_at: None,
                         disabled: false,
-                    }))
+                    }) as Box<dyn RumbleSink>))
                 })
         } else {
             None
@@ -414,7 +416,7 @@ pub(super) fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: 
         }
         // Clear any held buttons/axes before marking dead so sleep/wake or sudden
         // disconnects never leave a ghost button stuck in the UI or overlay.
-        publish_state(&state, crate::pad::State::default());
+        publish_state(&state, crate::pad_common::State::default());
         alive.store(false, Ordering::Release);
     };
     if !threads.spawn("peerparty-pad-evdev", read) {
@@ -495,12 +497,12 @@ pub(super) fn attach_deck_steam_companion(
             .open(&path)
             .ok()
             .map(|f| {
-                Arc::new(Mutex::new(FfHandle {
+                Arc::new(Mutex::new(Box::new(FfHandle {
                     file: f,
                     effect_id: -1,
                     last_at: None,
                     disabled: false,
-                }))
+                }) as Box<dyn RumbleSink>))
             })
     } else {
         None

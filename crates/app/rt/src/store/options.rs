@@ -667,3 +667,24 @@ impl Prefs {
         }
     }
 }
+
+impl crate::launch_types::SplitScreen {
+    /// Players 3..N with no `--names` of their own get the ones in Settings
+    /// (`Prefs::local_name`); players 1 and 2 have theirs from the environment
+    /// (`PEERPARTY_NAME`, `PEERPARTY_OTHER_NAME`).
+    pub fn fill_names(&mut self, prefs: &Prefs) {
+        let cap = self.instances.min(Self::MAX_INSTANCES);
+        for slot in 2..cap {
+            let saved = prefs.local_name(slot).trim();
+            if saved.is_empty() || self.name(slot).is_some() {
+                continue;
+            }
+            if self.names.len() <= slot as usize {
+                self.names.resize(slot as usize + 1, String::new());
+            }
+            if let Some(entry) = self.names.get_mut(slot as usize) {
+                *entry = saved.chars().take(32).collect();
+            }
+        }
+    }
+}

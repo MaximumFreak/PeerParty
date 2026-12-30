@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use super::BTN_SOUTH;
 use crate::input_hub::{KbmDeviceInfo, KbmKind};
-use crate::pad::{DeviceKind, Hid, Threads};
+use crate::pad_common::{DeviceKind, Hid, Threads};
 
 #[path = "linux_pads_open.rs"]
 mod open_impl;
@@ -83,14 +83,21 @@ pub struct FfHandle {
 }
 
 #[cfg(target_os = "linux")]
+impl crate::pad_common::RumbleSink for FfHandle {
+    fn pulse(&mut self, haptic: crate::pad_common::Haptic) {
+        self.pulse(haptic);
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl FfHandle {
-    pub(crate) fn pulse(&mut self, haptic: crate::pad::Haptic) {
+    pub(crate) fn pulse(&mut self, haptic: crate::pad_common::Haptic) {
         use std::io::Write;
         if self.disabled {
             return;
         }
         let now = std::time::Instant::now();
-        if haptic == crate::pad::Haptic::Tick
+        if haptic == crate::pad_common::Haptic::Tick
             && self.last_at.is_some_and(|t| {
                 now.saturating_duration_since(t) < std::time::Duration::from_millis(40)
             })

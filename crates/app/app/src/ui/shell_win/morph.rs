@@ -294,7 +294,8 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
         }
     }
 
-    st.session_wdata.store(params.wdata, Ordering::Release);
+    st.session_wdata
+        .store(params.wdata.cast(), Ordering::Release);
     st.lifecycle.transition(LifecycleEvent::AttachSession);
     st.launching_ppp_bits.store(0, Ordering::Release);
     st.underlay_evicted.raise();

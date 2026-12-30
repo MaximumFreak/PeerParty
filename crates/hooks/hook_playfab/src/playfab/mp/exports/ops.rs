@@ -52,7 +52,7 @@ unsafe fn mp_create_and_join_impl(
     );
     let h = handle();
     {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         s.lobbies.insert(
             h,
             LobbyObj {
@@ -73,7 +73,7 @@ unsafe fn mp_create_and_join_impl(
         );
     }
     let created = lan.create_lobby(lobby);
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     match created {
         Ok(l) => {
             if let Some(entry) = s.lobbies.get_mut(&h) {
@@ -154,7 +154,7 @@ crate::sys::ffi::ffi_fn! {
         ctx: usize,
         out: *mut usize,
     ) -> i32 {
-        let Some(entity) = crate::playfab::resolve_entity_handle(creator) else { return E_INVALIDARG };
+        let Some(entity) = crate::playfab::common::resolve_entity_handle(creator) else { return E_INVALIDARG };
         // SAFETY: Caller guarantees `create`, `join`, and `out` satisfy `mp_create_and_join_impl`.
         unsafe { mp_create_and_join_impl(entity, create, join, ctx, out) }
     }
@@ -191,7 +191,7 @@ unsafe fn mp_join_impl(
     };
     log!("pfmp-lan join lobby {id} as {} member={props:?}", entity.0);
     let mine = member_attrs(&entity, &props);
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     let h = begin_join(&mut s, lan, &id, &entity, mine, (JoinKind::Join, ctx, None));
     // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
     unsafe { put(out, h) };
@@ -231,7 +231,7 @@ crate::sys::ffi::ffi_fn! {
         ctx: usize,
         out: *mut usize,
     ) -> i32 {
-        let Some(entity) = crate::playfab::resolve_entity_handle(member) else { return E_INVALIDARG };
+        let Some(entity) = crate::playfab::common::resolve_entity_handle(member) else { return E_INVALIDARG };
         // SAFETY: Caller guarantees `connection`, `config`, and `out` satisfy `mp_join_impl`.
         unsafe { mp_join_impl(entity, connection, config, ctx, out) }
     }
@@ -256,7 +256,7 @@ unsafe fn mp_connect_to_lobby_impl(
     }
     log!("pfmp-lan connect to lobby {id} as {}", entity.0);
     let mine = member_attrs(&entity, &[]);
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     let h = begin_join(
         &mut s,
         lan,
@@ -301,7 +301,7 @@ crate::sys::ffi::ffi_fn! {
         ctx: usize,
         out: *mut usize,
     ) -> i32 {
-        let Some(entity) = crate::playfab::resolve_entity_handle(member) else { return E_INVALIDARG };
+        let Some(entity) = crate::playfab::common::resolve_entity_handle(member) else { return E_INVALIDARG };
         // SAFETY: Caller guarantees `lobby_id` and `out` satisfy `mp_connect_to_lobby_impl`.
         unsafe { mp_connect_to_lobby_impl(entity, lobby_id, ctx, out) }
     }
@@ -360,11 +360,11 @@ unsafe fn mp_join_arranged_impl(
     );
     let h = if we_create {
         let h = {
-            let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+            let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
             insert_joining(&mut s, &id, &entity, mine, JoinKind::Arranged, ctx, None)
         };
         let created = lan.create_lobby(lobby);
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         match created {
             Ok(_) | Err(peerparty_core::LobbyError::AlreadyIn) => {
                 s.joined(lan, h, JoinKind::Arranged, ctx);
@@ -376,7 +376,7 @@ unsafe fn mp_join_arranged_impl(
         }
         h
     } else {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         if creator.is_some() {
             // The creator is named: give it a head start, then join (pump makes the try).
             let h = insert_joining(&mut s, &id, &entity, mine, JoinKind::Arranged, ctx, None);
@@ -435,7 +435,7 @@ crate::sys::ffi::ffi_fn! {
         ctx: usize,
         out: *mut usize,
     ) -> i32 {
-        let Some(entity) = crate::playfab::resolve_entity_handle(member) else { return E_INVALIDARG };
+        let Some(entity) = crate::playfab::common::resolve_entity_handle(member) else { return E_INVALIDARG };
         // SAFETY: Caller guarantees `arrangement`, `config`, and `out` satisfy `mp_join_arranged_impl`.
         unsafe { mp_join_arranged_impl(entity, arrangement, config, ctx, out) }
     }
@@ -475,7 +475,7 @@ unsafe fn mp_find_lobbies_impl(
     let mut q = Query::new(NS);
     q.max_results = 200;
     let id = lan.search(q);
-    let mut st = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut st = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     if st.searches.len() >= 64
         && let Some(oldest) = st.searches.keys().next().copied()
     {
@@ -522,14 +522,14 @@ crate::sys::ffi::ffi_fn! {
         config: *const SearchConfig,
         ctx: usize,
     ) -> i32 {
-        let Some(entity) = crate::playfab::resolve_entity_handle(searcher) else { return E_INVALIDARG };
+        let Some(entity) = crate::playfab::common::resolve_entity_handle(searcher) else { return E_INVALIDARG };
         // SAFETY: Caller guarantees `config` satisfies `mp_find_lobbies_impl`.
         unsafe { mp_find_lobbies_impl(entity, config, ctx) }
     }
 }
 
 fn mp_start_listening_impl(entity: (String, String)) -> i32 {
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     if s.listening.insert(entity.clone()) {
         log!("pfmp-lan listening for lobby invites as {}", entity.0);
         s.lobby_changes.push(
@@ -556,13 +556,13 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(in crate::playfab::mp) extern "system" fn mp_start_listening_with_entity_handle(_0: usize, entity: usize) -> i32 {
-        let Some(entity) = crate::playfab::resolve_entity_handle(entity) else { return E_INVALIDARG };
+        let Some(entity) = crate::playfab::common::resolve_entity_handle(entity) else { return E_INVALIDARG };
         mp_start_listening_impl(entity)
     }
 }
 
 fn mp_stop_listening_impl(entity: (String, String)) -> i32 {
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     if s.listening.remove(&entity) {
         s.lobby_changes.push(
             ListenerChanged {
@@ -588,7 +588,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(in crate::playfab::mp) extern "system" fn mp_stop_listening_with_entity_handle(_0: usize, entity: usize) -> i32 {
-        let Some(entity) = crate::playfab::resolve_entity_handle(entity) else { return E_INVALIDARG };
+        let Some(entity) = crate::playfab::common::resolve_entity_handle(entity) else { return E_INVALIDARG };
         mp_stop_listening_impl(entity)
     }
 }
@@ -616,7 +616,7 @@ unsafe fn open_and_watch_ticket(
         entity.0
     );
     let h = handle();
-    crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+    crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state")
         .tickets
         .insert(
             h,
@@ -719,7 +719,7 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: `users` was checked non-null with `user_count > 0`.
         let first = unsafe { *users };
-        let Some(entity) = crate::playfab::resolve_entity_handle(first) else { return E_INVALIDARG };
+        let Some(entity) = crate::playfab::common::resolve_entity_handle(first) else { return E_INVALIDARG };
         // SAFETY: Caller guarantees `attributes`, `config`, and `out` satisfy `mp_create_ticket_impl`.
         unsafe { mp_create_ticket_impl(entity, attributes, config, ctx, out) }
     }
@@ -754,7 +754,7 @@ unsafe fn mp_join_ticket_from_id_impl(
     // Reuse an existing local ticket with the requested id when present so polling tracks `tid`
     // rather than silently minting an unrelated ticket. Check and insert under a single lock.
     let existing_handle = {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         if s.tickets.values().any(|t| t.id == tid && t.queue == queue) {
             let h = handle();
             s.tickets.insert(
@@ -789,7 +789,7 @@ unsafe fn mp_join_ticket_from_id_impl(
         return E_FAIL;
     };
     let h = handle();
-    crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+    crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state")
         .tickets
         .insert(
             h,
@@ -814,7 +814,7 @@ unsafe fn mp_join_ticket_from_id_impl(
         .map(|a| a.value.text())
         .unwrap_or_default();
     let set_outcome = move |outcome: Poll| {
-        if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+        if let Some(t) = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state")
             .tickets
             .get_mut(&h)
             && t.outcome.is_none()
@@ -826,7 +826,7 @@ unsafe fn mp_join_ticket_from_id_impl(
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(750));
-            let active = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+            let active = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state")
                 .tickets
                 .get(&h)
                 .is_some_and(|t| !t.done && t.outcome.is_none());
@@ -908,7 +908,7 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: `users` was checked non-null with `user_count > 0`.
         let first = unsafe { *users };
-        let Some(entity) = crate::playfab::resolve_entity_handle(first) else { return E_INVALIDARG };
+        let Some(entity) = crate::playfab::common::resolve_entity_handle(first) else { return E_INVALIDARG };
         // SAFETY: Caller guarantees remaining pointers satisfy `mp_join_ticket_from_id_impl`.
         unsafe { mp_join_ticket_from_id_impl(entity, attributes, ticket_id, queue_name, ctx, out) }
     }
@@ -923,7 +923,7 @@ mod tests {
     fn ticket_reuse_requires_matching_queue_name() {
         let tid = format!("tid-queue-test-{}", handle());
         let h = handle();
-        crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+        crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state")
             .tickets
             .insert(
                 h,
@@ -968,7 +968,7 @@ mod tests {
         assert_ne!(out_a, 0);
         assert_eq!(rc_b, E_FAIL);
         assert_eq!(out_b, 0);
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         s.tickets.remove(&h);
         s.tickets.remove(&out_a);
     }

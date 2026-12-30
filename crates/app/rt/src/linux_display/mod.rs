@@ -30,8 +30,8 @@ mod xrandr;
 use std::path::{Path, PathBuf};
 
 #[cfg(any(unix, test))]
-use crate::display::MonitorBounds;
-use crate::display::MonitorInfo;
+use crate::display_types::MonitorBounds;
+use crate::display_types::MonitorInfo;
 
 #[cfg(test)]
 use drm::read_drm_monitors_with_dpi;

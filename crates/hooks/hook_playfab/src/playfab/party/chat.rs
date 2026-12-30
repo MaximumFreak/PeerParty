@@ -740,7 +740,7 @@ pub(super) fn pump_chat(s: &mut State, lan: &Lan) {
 
 // ---- the exports ----
 
-crate::playfab::pf_exports! {
+crate::playfab::common::pf_exports! {
     "PartyGetChatControls" => get_chat_controls,
     "PartyDeviceGetChatControls" => device_get_chat_controls,
     "PartyNetworkGetChatControls" => network_get_chat_controls,

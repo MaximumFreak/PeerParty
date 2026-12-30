@@ -150,7 +150,7 @@ fn filters_and_sorts_like_playfab() {
 #[test]
 fn current_connect_answers_while_state_is_held() {
     // An invite delivered from pump (STATE held) asks current_connect: it mustn't lock again.
-    let s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    let s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
     joined_connect(&s);
     assert_eq!(current_connect(), None);
     drop(s);
@@ -386,10 +386,10 @@ fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
         0
     }
 
-    let _guard = crate::playfab::ENTITY_KEY_TEST_LOCK
+    let _guard = crate::playfab::common::ENTITY_KEY_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    crate::playfab::set_entity_key_fns_for_test(
+    crate::playfab::common::set_entity_key_fns_for_test(
         mock_size as *const () as usize,
         mock_key as *const () as usize,
     );
@@ -452,19 +452,19 @@ fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
 
     // read_init_title safely handles both struct and C-string forms even if unified flag mismatches.
     assert_eq!(
-        crate::playfab::read_init_title(&cfg as *const MpInitConfig as usize, true),
+        crate::playfab::common::read_init_title(&cfg as *const MpInitConfig as usize, true),
         "5678"
     );
     assert_eq!(
-        crate::playfab::read_init_title(c"1234".as_ptr() as usize, false),
+        crate::playfab::common::read_init_title(c"1234".as_ptr() as usize, false),
         "1234"
     );
     assert_eq!(
-        crate::playfab::read_init_title(c"1234".as_ptr() as usize, true),
+        crate::playfab::common::read_init_title(c"1234".as_ptr() as usize, true),
         "1234"
     );
     assert_eq!(
-        crate::playfab::read_init_title(&cfg as *const MpInitConfig as usize, false),
+        crate::playfab::common::read_init_title(&cfg as *const MpInitConfig as usize, false),
         "5678"
     );
 
@@ -474,12 +474,12 @@ fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
         unsafe { *size = 4 };
         0
     }
-    crate::playfab::set_entity_key_fns_for_test(
+    crate::playfab::common::set_entity_key_fns_for_test(
         mock_tiny_size as *const () as usize,
         mock_key as *const () as usize,
     );
-    assert_eq!(crate::playfab::resolve_entity_handle(0xBEEF), None);
+    assert_eq!(crate::playfab::common::resolve_entity_handle(0xBEEF), None);
 
     let _ = exports::mp_uninitialize(handle_v1);
-    crate::playfab::set_entity_key_fns_for_test(0, 0);
+    crate::playfab::common::set_entity_key_fns_for_test(0, 0);
 }

@@ -292,7 +292,7 @@ impl State {
             // (pfmp.rs `member_entity`): an endpoint can't claim another player's.
             let ep_entity = ep_entity.map(|e| {
                 if crate::https::serving() {
-                    crate::playfab::entity_of(peer)
+                    crate::playfab::common::entity_of(peer)
                 } else {
                     e
                 }
@@ -527,7 +527,7 @@ impl State {
         let (creator, entities, revocability) = match made {
             Some(m) => (
                 if crate::https::serving() {
-                    crate::playfab::entity_of(m.creator)
+                    crate::playfab::common::entity_of(m.creator)
                 } else {
                     String::new()
                 },

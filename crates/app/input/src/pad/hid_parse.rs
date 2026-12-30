@@ -391,15 +391,6 @@ pub(in crate::pad) fn is_supported_hid_usage(usage_page: u16, usage: u16) -> boo
     }
 }
 
-/// The glyphs for a pad by its USB vendor.
-pub(crate) fn style_of(vid: u16) -> Style {
-    match vid {
-        0x054c => Style::PlayStation,
-        0x057e => Style::Nintendo,
-        _ => Style::Xbox,
-    }
-}
-
 /// Whether an `&IG_` HID correlation entry should be retained on a HID rescan.
 /// Metadata-only (`!readable`) entries have no reader thread to clear `alive` on
 /// disconnect, so they must be pruned once their device path disappears from `hid_paths()`.

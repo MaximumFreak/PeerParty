@@ -3,7 +3,7 @@ use peerparty_core::sync::traced::Mutex;
 use super::endpoints::*;
 use super::state::{connect_failed, connected, pump};
 use super::*;
-use crate::playfab::{pf_exports, pf_getter, pf_stubs};
+use crate::playfab::common::{pf_exports, pf_getter, pf_stubs};
 
 // ---- the exports ----
 
@@ -221,7 +221,7 @@ pf_getter! {
     /// # Safety
     /// If `count` or `regions` is non-null, it must be valid for writing.
     pub(super) party_get_regions(_0: usize, count: *mut u32, regions: *mut usize) -> u32 => {
-        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         // SAFETY: Caller guarantees `count` and `regions` are valid for writes if non-null.
         unsafe {
             put(count, s.regions.len() as u32);
@@ -232,7 +232,7 @@ pf_getter! {
     /// # Safety
     /// If `out` is non-null, it must be valid for writing a `usize`.
     pub(super) party_get_local_device(_0: usize, out: *mut usize) -> u32 => {
-        let d = crate::playfab::lock_sdk(&STATE, "playfab.party.state").local_device;
+        let d = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state").local_device;
         // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, d) };
         OK
@@ -240,7 +240,7 @@ pf_getter! {
     /// # Safety
     /// If `count` or `out` is non-null, it must be valid for writing.
     pub(super) party_get_local_users(_0: usize, count: *mut u32, out: *mut usize) -> u32 => {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         let users: Vec<usize> = s.users.keys().copied().filter(|u| !s.forgotten(*u)).collect();
         let (n, p) = s.list(users);
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
@@ -250,7 +250,7 @@ pf_getter! {
     /// # Safety
     /// If `out` is non-null, it must be valid for writing a `*const c_char`.
     pub(super) party_local_user_get_entity_id(user: usize, out: *mut *const c_char) -> u32 => {
-        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         let Some(u) = s.users.get(&user) else { return E_BAD_HANDLE; };
         // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, u.entity.as_ptr()) };
@@ -259,7 +259,7 @@ pf_getter! {
     /// # Safety
     /// If `out` is non-null, it must be valid for writing a `*const c_char`.
     pub(super) party_local_user_get_entity_type(user: usize, out: *mut *const c_char) -> u32 => {
-        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         let Some(u) = s.users.get(&user) else { return E_BAD_HANDLE; };
         // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, u.entity_type.as_ptr()) };
@@ -268,7 +268,7 @@ pf_getter! {
     /// # Safety
     /// If `count` or `out` is non-null, it must be valid for writing.
     pub(super) party_get_networks(_0: usize, count: *mut u32, out: *mut usize) -> u32 => {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         let nets: Vec<usize> = s.networks.keys().copied().filter(|n| !s.forgotten(*n)).collect();
         let (n, p) = s.list(nets);
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
@@ -286,8 +286,8 @@ crate::sys::ffi::ffi_fn! {
         if unified && first == 0 {
             return E_BAD_ARG;
         }
-        let title = crate::playfab::read_init_title(first, unified);
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let title = crate::playfab::common::read_init_title(first, unified);
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         if s.initialized {
             return E_BAD_ARG;
         }
@@ -315,7 +315,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) extern "system" fn party_cleanup(_0: usize) -> u32 {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         if let Some(lan) = net::lan() {
             s.chats_cleanup(lan);
             for n in s.networks.values() {
@@ -366,7 +366,7 @@ crate::sys::ffi::ffi_fn! {
                 crate::swap::patch_imports();
             }
         });
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         pump(&mut s);
         let (n, p) = s.start_batch();
         if n > 0
@@ -414,7 +414,7 @@ crate::sys::ffi::ffi_fn! {
     /// # Safety
     /// If `count > 0`, `changes` must be non-null and readable for `count` `usize` entries.
     pub(super) unsafe extern "system" fn party_finish_processing(_0: usize, count: u32, changes: *const usize) -> u32 {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         if count == 0 {
             return OK;
         }
@@ -446,7 +446,7 @@ crate::sys::ffi::ffi_fn! {
         arg3: *mut usize,
     ) -> u32 {
         let (entity, entity_type, out) = if UNIFIED.load(Ordering::Relaxed) {
-            let Some((id, ty)) = crate::playfab::resolve_entity_handle(arg1) else {
+            let Some((id, ty)) = crate::playfab::common::resolve_entity_handle(arg1) else {
                 return E_BAD_ARG;
             };
             (id, ty, arg2 as *mut usize)
@@ -459,7 +459,7 @@ crate::sys::ffi::ffi_fn! {
             return E_BAD_ARG;
         }
         let h = handle();
-        crate::playfab::lock_sdk(&STATE, "playfab.party.state").users.insert(
+        crate::playfab::common::lock_sdk(&STATE, "playfab.party.state").users.insert(
             h,
             User {
                 entity: cstring(&entity),
@@ -497,7 +497,7 @@ crate::sys::ffi::ffi_fn! {
             ty
         };
         let h = handle();
-        crate::playfab::lock_sdk(&STATE, "playfab.party.state").users.insert(
+        crate::playfab::common::lock_sdk(&STATE, "playfab.party.state").users.insert(
             h,
             User {
                 entity: cstring(&entity),
@@ -513,7 +513,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) extern "system" fn party_destroy_local_user(_0: usize, user: usize, async_id: usize) -> u32 {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         if !s.users.contains_key(&user) || s.forgotten(user) {
             return E_BAD_HANDLE;
         }
@@ -608,7 +608,7 @@ crate::sys::ffi::ffi_fn! {
             "party-lan created network {guid} for {} devices (invitation {invitation_id})",
             config.max_devices
         );
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         const MAX_HOSTED: usize = 64;
         let st_ref = &mut *s;
         crate::util::baas::bounded_fifo_insert(
@@ -663,7 +663,7 @@ crate::sys::ffi::ffi_fn! {
         if guid.is_empty() {
             return E_BAD_ARG;
         }
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         if let Some(h) = s.network_of_guid(&guid) {
             // SAFETY: Caller guarantees `out` is valid for writes if non-null.
             unsafe { put(out, h) };
@@ -706,7 +706,7 @@ crate::sys::ffi::ffi_fn! {
         );
         // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, h) };
-        let me = crate::playfab::entity_id();
+        let me = crate::playfab::common::entity_id();
         if !invitation.is_empty() {
             s.add_invitation(h, &invitation, &me, &entities, revocability);
         }

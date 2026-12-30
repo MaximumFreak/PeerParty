@@ -83,7 +83,7 @@ impl HostWindow {
             title: title_w,
             icon_big,
             icon_small,
-            wdata,
+            wdata: wdata.cast(),
             hidden,
             out_gpu: None,
             accepted: false,

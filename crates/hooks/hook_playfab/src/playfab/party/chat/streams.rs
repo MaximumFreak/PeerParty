@@ -32,7 +32,7 @@ unsafe fn configure_stream(
         });
         Some((format, c.max_total_ms))
     };
-    let mut guard = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+    let mut guard = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
     let s = &mut *guard;
     if s.forgotten(chat) {
         return E_BAD_HANDLE;
@@ -113,7 +113,7 @@ unsafe fn configure_stream(
 /// # Safety
 /// If `out` is non-null, it must be valid for writing a `usize`.
 unsafe fn get_stream(chat: usize, out: *mut usize, kind: StreamKind) -> u32 {
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+    let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
     let Some(c) = s.chats.get_mut(&chat) else {
         return E_BAD_HANDLE;
     };
@@ -131,7 +131,7 @@ unsafe fn stream_get<T>(
     voice_only: bool,
     f: impl FnOnce(&Stream) -> T,
 ) -> u32 {
-    let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+    let s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
     let Some(st) = s
         .streams
         .get(&stream)
@@ -144,7 +144,7 @@ unsafe fn stream_get<T>(
     OK
 }
 
-crate::playfab::pf_getter! {
+crate::playfab::common::pf_getter! {
     /// # Safety
     /// If `config` is non-null, it must satisfy `configure_stream`'s contract.
     pub(super) configure_voice_stream(chat: usize, config: *const StreamConfig, async_id: usize) -> u32 =>
@@ -192,9 +192,9 @@ crate::playfab::pf_getter! {
         unsafe { stream_get(stream, out, true, |st| st.queue.len() as u32) };
 }
 
-crate::playfab::pf_getter! { safe;
+crate::playfab::common::pf_getter! { safe;
     pub(super) source_return_buffer(stream: usize, buffer: usize) -> u32 => {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         let Some(st) = s.streams.get_mut(&stream).filter(|st| st.kind == StreamKind::Voice) else {
             return E_BAD_HANDLE;
         };
@@ -209,7 +209,7 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return E_BAD_ARG;
         }
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         let Some(st) = s.streams.get_mut(&stream).filter(|st| st.kind == StreamKind::Voice) else {
             return E_BAD_HANDLE;
         };
@@ -240,7 +240,7 @@ crate::sys::ffi::ffi_fn! {
         if b.len > MAX_SINK_BUFFER_BYTES || (b.len > 0 && b.buffer == 0) {
             return E_BAD_ARG;
         }
-        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let s = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state");
         let Some(st) = s.streams.get(&stream) else {
             return E_BAD_HANDLE;
         };

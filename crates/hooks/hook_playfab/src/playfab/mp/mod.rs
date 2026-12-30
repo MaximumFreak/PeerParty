@@ -34,7 +34,8 @@ use peerparty_core::{
 
 use crate::log;
 use crate::net::{self, Front};
-use crate::playfab::api::{self, Poll};
+use crate::playfab::common as pf_common;
+use crate::playfab::tickets::{self as api, Poll};
 use crate::sys::pe::Export;
 
 mod events;
@@ -217,7 +218,7 @@ unsafe fn entity_in(p: *const EntityKey) -> Option<(String, String)> {
 
 // ---- helpers ----
 
-pub(super) use crate::playfab::cstring;
+pub(super) use crate::playfab::common::cstring;
 
 /// # Safety
 ///
@@ -311,7 +312,7 @@ fn attr_text(attrs: &[Attr], key: &str) -> Option<String> {
     peerparty_core::find_attr(attrs, key).map(|a| a.value.text())
 }
 
-pub(super) use crate::playfab::new_guid;
+pub(super) use crate::playfab::common::new_guid;
 
 /// Text kept alive with a queued state change, plus a pointer array over it.
 #[derive(Default)]
@@ -404,7 +405,7 @@ fn entities_are_ours() -> bool {
 fn member_entity(m: &Member) -> Option<(String, String)> {
     let id = attr_text(&m.attrs, "pf")?;
     if entities_are_ours() {
-        let real = api::entity_of(m.id);
+        let real = pf_common::entity_of(m.id);
         if id != real {
             crate::log::throttled_key(("pfmp-lan entity", m.id), 1, |_| {
                 log!(
@@ -714,17 +715,11 @@ unsafe impl Send for State {}
 static STATE: LazyLock<Mutex<State>> =
     LazyLock::new(|| Mutex::new("playfab.mp.state", Default::default()));
 static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(0x504D_0000);
-static LOADED: AtomicBool = AtomicBool::new(false);
 static UNIFIED: AtomicBool = AtomicBool::new(false);
 const MP_HANDLE: usize = 0x504D_5048;
 
 fn handle() -> usize {
     NEXT_HANDLE.fetch_add(0x10, Ordering::Relaxed)
-}
-
-/// Whether the game has a PlayFab Multiplayer library loaded (and PeerParty took it over).
-pub fn loaded() -> bool {
-    LOADED.load(Ordering::Relaxed)
 }
 
 /// Attaches PlayFab Multiplayer stand-in exports on x64 targets.
@@ -741,11 +736,11 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     let unified = exports
         .iter()
         .any(|e| e.name.ends_with("WithEntityHandle") || e.name.ends_with("WithEntityHandles"))
-        || crate::playfab::imports_playfab_core(base);
+        || crate::playfab::common::imports_playfab_core(base);
     UNIFIED.store(unified, Ordering::Relaxed);
     crate::swap::register(base, module_name, resolve);
     net::subscribe(Front::PfLobby);
-    LOADED.store(true, Ordering::Relaxed);
+    crate::playfab::common::MP_LOADED.store(true, Ordering::Relaxed);
     let ours = exports.iter().filter(|e| e.name.starts_with("PF")).count();
     let abi = if unified {
         "Unified SDK v2"
