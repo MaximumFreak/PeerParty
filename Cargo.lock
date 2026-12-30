@@ -3241,9 +3241,9 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty-opus"
-version = "1.1.1"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8acfb69e58b5082d511451aae511dd1b1d0fe693e54ddb29535b480ac48bf8b9"
+checksum = "9493e64f84637ebf0a0a3e5a5fd72de8b0235e40dec3b10ffbdcdf14a64e0bd3"
 
 [[package]]
 name = "same-file"
