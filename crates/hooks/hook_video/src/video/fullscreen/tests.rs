@@ -2,7 +2,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use super::fit::{RESIZE_SETTLE, STRETCH_SETTLE};
+use super::fit_model::{RESIZE_SETTLE, STRETCH_SETTLE};
 use super::output::{OutputDesc, closest_in_pane};
 use super::state::STATE;
 use super::swapchain::{finish_create, made_swap};

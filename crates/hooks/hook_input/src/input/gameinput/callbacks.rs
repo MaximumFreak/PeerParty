@@ -15,7 +15,7 @@ use super::abi::{
 use super::device::{
     all_own_known, controller_has_input, device_is_controller, gamepad_matches, gamepad_state,
     is_own_device, learn_own, note_seen_device, own_for_seat, own_kbm_device, own_pad, own_pad_at,
-    pad_active, pad_to_gamepad_state,
+    pad_active, pad_to_gamepad_state, replay_device_callbacks,
 };
 use super::reading::{relay, relay_v0};
 use super::rumble::{call_current, hook_rumble};
@@ -181,113 +181,6 @@ crate::sys::ffi::ffi_fn! {
                 }
             }
         }
-    }
-}
-
-/// Replays connected/disconnected notifications for all active device callbacks once
-/// `own_id` is learnt (or after a seat swap).
-pub(super) fn replay_device_callbacks(own_id: usize) {
-    let own_seen = {
-        let seen = STATE.seen_devices.lock();
-        seen.iter().find(|s| s.id == own_id).map(|s| {
-            // SAFETY: `s.device` is retained inside `STATE.seen_devices` while the lock is held.
-            unsafe { add_ref(s.device) };
-            (s.device, s.timestamp, s.status)
-        })
-    };
-    let relays: Vec<Arc<DeviceRelay>> = STATE
-        .device_relays
-        .lock()
-        .iter()
-        .map(|(_, a)| a.clone())
-        .collect();
-    for r in relays {
-        if r.stopped.load(Ordering::Acquire) || !held_kind(r.kind) {
-            continue;
-        }
-        let _guard = InFlight::enter(&r);
-        if r.stopped.load(Ordering::Acquire) {
-            continue;
-        }
-        let token = r.token.load(Ordering::Acquire);
-        if token == 0 {
-            continue;
-        }
-        // Disconnect any previously announced controller that is no longer this copy's own.
-        let stale: Vec<(usize, usize, u32)> = {
-            let mut ann = r.announced.lock();
-            let mut out = Vec::new();
-            let mut k = 0;
-            while let Some(&(id, _, _)) = ann.get(k) {
-                if id != own_id && !is_own_device(id) {
-                    out.push(ann.swap_remove(k));
-                } else {
-                    k += 1;
-                }
-            }
-            out
-        };
-        for (old_id, old_dev, old_status) in stale {
-            if r.is_v4 {
-                // SAFETY: `r.is_v4` guarantees `r.callback` has the `DeviceCallbackV4` signature.
-                let f: DeviceCallbackV4 = unsafe { std::mem::transmute(r.callback) };
-                log!(
-                    "input: GameInput v4 controller {old_id:#x} disconnected from device callback (seat switched to {own_id:#x})"
-                );
-                // SAFETY: `old_dev` is still AddRef'd until `release(old_dev)` below.
-                unsafe { f(token, r.context, DEVICE_EVENT_DISCONNECTED, old_dev) };
-            } else if r.status_filter & DEVICE_CONNECTED != 0 {
-                // SAFETY: `!r.is_v4` guarantees `r.callback` has the `DeviceCallback` signature.
-                let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
-                log!(
-                    "input: GameInput controller {old_id:#x} disconnected from device callback (seat switched to {own_id:#x})"
-                );
-                // SAFETY: `old_dev` is still AddRef'd until `release(old_dev)` below.
-                unsafe {
-                    f(
-                        token,
-                        r.context,
-                        old_dev,
-                        0,
-                        old_status & !DEVICE_CONNECTED,
-                        old_status,
-                    );
-                }
-            }
-            release(old_dev);
-        }
-        // Announce this copy's own controller if it is connected and not yet announced.
-        if let Some((own_dev, ts, status)) = own_seen
-            && !r.stopped.load(Ordering::Acquire)
-            && r.record_announced(own_id, own_dev, status)
-        {
-            log!(
-                "input: GameInput controller {own_id:#x} announced to device callback (token {token:#x})"
-            );
-            if r.is_v4 {
-                // SAFETY: `r.is_v4` guarantees `r.callback` has the `DeviceCallbackV4` signature.
-                let f: DeviceCallbackV4 = unsafe { std::mem::transmute(r.callback) };
-                // SAFETY: `own_dev` is AddRef'd for this function and inside `r.announced`.
-                unsafe { f(token, r.context, DEVICE_EVENT_CONNECTED, own_dev) };
-            } else {
-                // SAFETY: `!r.is_v4` guarantees `r.callback` has the `DeviceCallback` signature.
-                let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
-                // SAFETY: `own_dev` is AddRef'd for this function and inside `r.announced`.
-                unsafe {
-                    f(
-                        token,
-                        r.context,
-                        own_dev,
-                        ts,
-                        status,
-                        status & !DEVICE_CONNECTED,
-                    );
-                }
-            }
-        }
-    }
-    if let Some((own_dev, _, _)) = own_seen {
-        release(own_dev);
     }
 }
 

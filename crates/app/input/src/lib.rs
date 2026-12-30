@@ -9,6 +9,9 @@ pub mod input;
 pub mod input_hub;
 pub mod linux_pads;
 pub mod pad;
+/// Shared gamepad types and button bitmasks used by `pad` and `wgi_pads`.
+#[path = "pad/types.rs"]
+pub mod pad_types;
 pub mod stage;
 pub mod steamdeck_hid;
 #[cfg(windows)]

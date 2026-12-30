@@ -601,7 +601,7 @@ impl ShellUi {
         pad_connected: bool,
     ) {
         let bot_y = screen.y - BOTTOM_BAR_H * ease;
-        let nav_active = widgets::nav_mode();
+        let nav_active = widgets::nav_mode(ui.ctx());
         let pad_hints = self.input.last_nav_was_pad && (pad_connected || self.on_steamos);
         let spark_focused = self.perf_tab.sparkline_focused;
         let on_close_confirm = self.tab == ShellTab::Players

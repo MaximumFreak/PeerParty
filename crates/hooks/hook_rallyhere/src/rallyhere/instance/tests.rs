@@ -1,5 +1,8 @@
 use super::*;
 use crate::rallyhere::config;
+use crate::rallyhere::instance_view::{for_reader, reach_with, rewrite};
+use peerparty_core::PeerId;
+use peerparty_core::fwd::Forwarder;
 
 fn ip(s: &str) -> Ipv4Addr {
     s.parse().unwrap()

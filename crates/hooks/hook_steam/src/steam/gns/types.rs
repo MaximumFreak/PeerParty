@@ -146,3 +146,23 @@ pub(in crate::steam) fn ipv4_of(a: &IpAddr) -> Option<std::net::Ipv4Addr> {
     (b[..10].iter().all(|x| *x == 0) && b[10] == 0xff && b[11] == 0xff)
         .then(|| std::net::Ipv4Addr::new(b[12], b[13], b[14], b[15]))
 }
+
+pub(super) fn status_of(state: i32) -> RealTimeStatus {
+    RealTimeStatus {
+        state,
+        ping: 1,
+        quality_local: 1.0,
+        quality_remote: 1.0,
+        out_packets: 0.0,
+        out_bytes: 0.0,
+        in_packets: 0.0,
+        in_bytes: 0.0,
+        send_rate: 100_000_000,
+        pending_unreliable: 0,
+        pending_reliable: 0,
+        sent_unacked: 0,
+        queue_time: 0,
+        max_jitter: 0,
+        reserved: [0; 15],
+    }
+}

@@ -452,6 +452,7 @@ pub fn install() {
         return;
     }
     STATE.install.call_once(|| {
+        seat::register_xinput_callbacks(xinput::stop_all_rumble, reset_xinput_shm_fallback);
         let mut n = 0;
         for dll in XINPUT {
             n += hook_xinput(dll);

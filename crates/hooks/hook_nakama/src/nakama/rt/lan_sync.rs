@@ -4,7 +4,6 @@ use crate::util::encoding::base64;
 use crate::util::time::now_iso;
 
 use super::super::auth::local_username;
-use super::handlers::{error_reply, make_lobby, reply_with};
 use super::*;
 
 pub(super) fn presence_json(

@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Lobby, Permission, Query};
+use peerparty_core::{Attr, Lobby, Member, PeerId, Permission, Query, Value};
 
 use crate::https::Request;
 use crate::net::Front;
@@ -57,6 +57,58 @@ const OUT_QUEUE_CAP: usize = 256;
 
 enum Out {
     Text(String),
+}
+
+pub(super) fn reply_with(cid: Option<&str>, field: Option<(&str, Json)>) -> String {
+    let mut pairs = Vec::with_capacity(2);
+    if let Some(c) = cid {
+        pairs.push(("cid", Json::str(c)));
+    }
+    if let Some((k, v)) = field {
+        pairs.push((k, v));
+    }
+    Json::obj(pairs).to_string()
+}
+
+pub(super) fn error_reply(cid: Option<&str>, code: i64, message: &str) -> String {
+    reply_with(
+        cid,
+        Some((
+            "error",
+            Json::obj(vec![
+                ("code", Json::int(code)),
+                ("message", Json::str(message)),
+            ]),
+        )),
+    )
+}
+
+pub(super) fn make_lobby(
+    id: String,
+    ns: &'static str,
+    owner: PeerId,
+    max_members: u32,
+    permission: Permission,
+    label: &str,
+) -> Lobby {
+    let mut lobby = Lobby::new(ns);
+    lobby.id = id;
+    lobby.owner = owner;
+    lobby.max_members = max_members;
+    lobby.permission = permission;
+    lobby.join_by_id = true;
+    lobby.members.push(Member {
+        id: owner,
+        attrs: Vec::new(),
+    });
+    if !label.is_empty() {
+        lobby.attrs.push(Attr {
+            key: "label".into(),
+            value: Value::Str(label.into()),
+            public: true,
+        });
+    }
+    lobby
 }
 
 fn try_send_out(tx: &SyncSender<Out>, msg: Out) {

@@ -233,7 +233,7 @@ fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
 #[test]
 fn stepper_keyboard_traversal_and_value_change_signal() {
     let ctx = egui::Context::default();
-    widgets::set_nav_mode(true);
+    widgets::set_nav_mode(&ctx, true);
     let labels: Vec<String> = ["Auto", "Xbox", "PlayStation", "Nintendo"]
         .into_iter()
         .map(String::from)
@@ -285,7 +285,7 @@ fn stepper_keyboard_traversal_and_value_change_signal() {
 #[test]
 fn confirm_close_tracks_button_and_renders_hold_overlay() {
     let ctx = egui::Context::default();
-    widgets::set_nav_mode(true);
+    widgets::set_nav_mode(&ctx, true);
     let mut shell = IdleShellUi::new_desktop_with_scan(
         ctx.clone(),
         Settings {
@@ -356,7 +356,7 @@ fn confirm_close_tracks_button_and_renders_hold_overlay() {
 #[test]
 fn post_end_pass_focus_delta_detects_move_and_stays_silent_at_boundary() {
     let ctx = egui::Context::default();
-    widgets::set_nav_mode(true);
+    widgets::set_nav_mode(&ctx, true);
     let mut shell = IdleShellUi::new_desktop_with_scan(
         ctx.clone(),
         Settings {

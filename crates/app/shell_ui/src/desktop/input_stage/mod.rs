@@ -318,7 +318,7 @@ fn draw_modal_header_and_presets(
                 t!("input_stage.done"),
                 widgets::Kind::Primary,
             );
-            if std::mem::take(&mut stage.focus_first) && widgets::nav_mode() {
+            if std::mem::take(&mut stage.focus_first) && widgets::nav_mode(ui.ctx()) {
                 done_resp.request_focus();
             }
             if done_resp.clicked() {

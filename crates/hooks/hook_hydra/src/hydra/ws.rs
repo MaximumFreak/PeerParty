@@ -12,34 +12,30 @@
 //!    (`0x06` + `u16 BE len` + Hydra binary map).
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::Duration;
 
-use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Event, Lan, Lobby};
 
 use crate::https::Request;
 use crate::net::Front;
-use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::baas::SearchHub;
-use crate::util::json::Json;
 use crate::util::ws::{
     FrameAction, KeepaliveConfig, OP_BINARY, frame, handshake_response, serve_frames_with_keepalive,
 };
 
 use super::codec;
-use super::lobby;
+use super::ws_hub;
+pub use super::ws_hub::push_notification;
 
 const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(25);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
 const MAX_SILENCE: Duration = Duration::from_secs(64);
-const MAX_SOCKETS: usize = 32;
 const OUT_QUEUE_CAP: usize = 256;
 const MAX_FRAME_BYTES: usize = 1 << 20;
 
@@ -48,48 +44,14 @@ const SERVER_ID_FRAME: &[u8] = b"\x09\x01\x00\x24954e7760-539b-436c-a57d-b5623f6
 /// Hydra Realtime application-level keepalive ping (`0x0C`).
 const KEEPALIVE_PING: &[u8] = &[0x0C];
 
-#[derive(Default)]
-struct WsState {
-    sockets: HashMap<u64, SyncSender<Vec<u8>>>,
-}
-
 fn searches() -> &'static SearchHub {
     static HUB: OnceLock<SearchHub> = OnceLock::new();
     HUB.get_or_init(|| SearchHub::new("hydra.ws.search"))
 }
 
-fn state() -> &'static Mutex<WsState> {
-    static STATE: OnceLock<Mutex<WsState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new("hydra.ws", WsState::default()))
-}
-
 fn next_conn_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-/// Broadcasts a Hydra JSON notification (encoded as `0x06`-framed Hydra binary) to all
-/// connected local Realtime WebSocket clients.
-pub fn push_notification(val: &Json) {
-    let Some(bytes) = codec::encode_ws_push(val) else {
-        return;
-    };
-    let mut dead = Vec::new();
-    {
-        let st = lock_ordered(state(), LockLevel::SdkState, "hydra.ws");
-        for (&id, tx) in &st.sockets {
-            match tx.try_send(bytes.clone()) {
-                Ok(()) | Err(TrySendError::Full(_)) => {}
-                Err(TrySendError::Disconnected(_)) => dead.push(id),
-            }
-        }
-    }
-    if !dead.is_empty() {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.ws");
-        for id in dead {
-            st.sockets.remove(&id);
-        }
-    }
 }
 
 /// Runs a bounded LAN lobby search on `Front::Hydra` and waits up to `timeout` for results.
@@ -124,7 +86,7 @@ fn pump_loop() {
             }
             while let Some(pkt) = lan.receive_where(None, |s| s == super::INVITE_SOCK) {
                 had_work = true;
-                lobby::on_invite_packet(pkt.peer, &pkt.data);
+                ws_hub::dispatch_invite_packet(pkt.peer, &pkt.data);
             }
         }
         if !had_work {
@@ -145,7 +107,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
         }
         Event::LobbyUpdated { lobby: lobby_id } => {
             if let Some(l) = lan.lobby(&lobby_id) {
-                lobby::on_lan_lobby_updated(&l);
+                ws_hub::dispatch_lobby_updated(&l);
             }
         }
         Event::PeerJoined(_) | Event::PeerLeft(_) => {}
@@ -170,15 +132,7 @@ fn run_ws_loop<S: Read + Write>(
 
     let (tx, rx): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) = mpsc::sync_channel(OUT_QUEUE_CAP);
     let conn_id = next_conn_id();
-    {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.ws");
-        if st.sockets.len() >= MAX_SOCKETS
-            && let Some(oldest) = st.sockets.keys().copied().min()
-        {
-            st.sockets.remove(&oldest);
-        }
-        st.sockets.insert(conn_id, tx);
-    }
+    ws_hub::register_socket(conn_id, tx);
 
     let id_sent = Cell::new(false);
     let keepalive = KeepaliveConfig {
@@ -232,9 +186,7 @@ fn run_ws_loop<S: Read + Write>(
 }
 
 fn cleanup_socket(conn_id: u64) {
-    lock_ordered(state(), LockLevel::SdkState, "hydra.ws")
-        .sockets
-        .remove(&conn_id);
+    ws_hub::remove_socket(conn_id);
 }
 
 /// Upgrades a stream to a Hydra Realtime WebSocket connection.

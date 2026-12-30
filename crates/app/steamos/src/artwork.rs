@@ -4,10 +4,10 @@ use std::fs;
 use std::path::Path;
 
 use peerparty_rt::icon_art;
+use peerparty_rt::store::unique_tmp_path;
 use peerparty_sys::steamos_art;
 
 use crate::error::SteamosError;
-use crate::install::unique_tmp_path;
 
 fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Result<(), SteamosError> {
     if let Some(parent) = path.parent() {

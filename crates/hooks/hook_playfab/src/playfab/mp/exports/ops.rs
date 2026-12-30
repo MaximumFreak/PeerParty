@@ -1,8 +1,9 @@
 //! Lobby creation, joining, search, invite listener, and matchmaking ticket exports.
 
+use super::super::lobby::{member_attrs, new_lobby};
 use super::super::search::*;
 use super::super::*;
-use super::{begin_join, insert_joining, member_attrs, new_lobby};
+use super::{begin_join, insert_joining};
 
 /// # Safety
 ///

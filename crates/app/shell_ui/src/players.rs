@@ -224,7 +224,7 @@ impl ShellUi {
                                     self.confirm_close = None;
                                 } else {
                                     self.confirm_close = Some(super::CloseConfirm {
-                                        focus: widgets::nav_mode(),
+                                        focus: widgets::nav_mode(ui.ctx()),
                                         btn_id: None,
                                     });
                                 }

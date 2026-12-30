@@ -141,7 +141,7 @@ impl<S> ShellUi<S> {
                     );
                     out.bar_ids.push(r.id);
                     if r.clicked() {
-                        out.arm_close_confirm = Some(widgets::nav_mode());
+                        out.arm_close_confirm = Some(widgets::nav_mode(ui.ctx()));
                     }
                 }
             });

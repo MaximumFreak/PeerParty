@@ -555,7 +555,7 @@ impl ShellUi {
 
         // Card body click / controller A: pick up device.
         if !state.pill_hit && resp.clicked() && !state.dragging_this {
-            if self.input.last_nav_was_pad || widgets::nav_mode() {
+            if self.input.last_nav_was_pad || widgets::nav_mode(ui.ctx()) {
                 let target = next_unassigned_pane(
                     profiles,
                     item.dev,

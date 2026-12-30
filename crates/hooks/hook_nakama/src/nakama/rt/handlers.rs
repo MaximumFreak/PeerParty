@@ -1,4 +1,6 @@
-use peerparty_core::{Attr, Lan, Lobby, Member, PeerId, Permission, Query, Value};
+#[cfg(test)]
+use peerparty_core::PeerId;
+use peerparty_core::{Attr, Lan, Permission, Query, Value};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::{base64_decode, uuid};
@@ -12,8 +14,9 @@ use super::lan_sync::{
 };
 use super::{
     CHAT_SOCK, JoinKind, MATCH_NS, MATCH_SOCK, MAX_PER_SOCKET, MAX_RELAY_PAYLOAD, MM_NS,
-    MatchmakerTicket, PARTY_NS, PARTY_SOCK, next_join_token, peer_from_uuid, peer_uuid,
-    register_pending_join, register_search, rollback_pending_join, state,
+    MatchmakerTicket, PARTY_NS, PARTY_SOCK, error_reply, make_lobby, next_join_token,
+    peer_from_uuid, peer_uuid, register_pending_join, register_search, reply_with,
+    rollback_pending_join, state,
 };
 
 /// Parses a protojson `int64` field, which clients may send as either a string or number.
@@ -23,58 +26,6 @@ pub(super) fn parse_i64_field(j: &Json, key: &str) -> i64 {
         return n;
     }
     v.as_str().and_then(|s| s.parse().ok()).unwrap_or(0)
-}
-
-pub(super) fn reply_with(cid: Option<&str>, field: Option<(&str, Json)>) -> String {
-    let mut pairs = Vec::with_capacity(2);
-    if let Some(c) = cid {
-        pairs.push(("cid", Json::str(c)));
-    }
-    if let Some((k, v)) = field {
-        pairs.push((k, v));
-    }
-    Json::obj(pairs).to_string()
-}
-
-pub(super) fn error_reply(cid: Option<&str>, code: i64, message: &str) -> String {
-    reply_with(
-        cid,
-        Some((
-            "error",
-            Json::obj(vec![
-                ("code", Json::int(code)),
-                ("message", Json::str(message)),
-            ]),
-        )),
-    )
-}
-
-pub(super) fn make_lobby(
-    id: String,
-    ns: &'static str,
-    owner: PeerId,
-    max_members: u32,
-    permission: Permission,
-    label: &str,
-) -> Lobby {
-    let mut lobby = Lobby::new(ns);
-    lobby.id = id;
-    lobby.owner = owner;
-    lobby.max_members = max_members;
-    lobby.permission = permission;
-    lobby.join_by_id = true;
-    lobby.members.push(Member {
-        id: owner,
-        attrs: Vec::new(),
-    });
-    if !label.is_empty() {
-        lobby.attrs.push(Attr {
-            key: "label".into(),
-            value: Value::Str(label.into()),
-            public: true,
-        });
-    }
-    lobby
 }
 
 fn sanitize_match_name(raw: &str) -> Option<&str> {

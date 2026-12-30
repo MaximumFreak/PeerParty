@@ -41,7 +41,7 @@ use peerparty_core::{
 };
 
 use super::users::{player_id, player_uuid};
-use super::{etag_of, instance};
+use super::{etag_of, instance_view};
 use crate::log;
 use crate::util::json::Json;
 
@@ -644,7 +644,7 @@ pub fn render(l: &Lobby) -> Json {
         ("session_id", Json::str(short(&l.id, MAX_TEXT))),
     ];
     if let Some(i) = s.instance {
-        out.push(("instance", instance::visible(i)));
+        out.push(("instance", instance_view::visible(i)));
     }
     out.extend([
         ("joinable", Json::Bool(s.joinability.joinable())),
@@ -705,7 +705,8 @@ pub fn etag(l: &Lobby) -> String {
 /// The session JSON as `lan`'s copy answers it: `render`, with the instance's connection
 /// strings rewritten for a reader other than the host (instance.rs).
 pub fn render_for(lan: &Lan, l: &Lobby) -> Json {
-    instance::for_viewer(lan, l, render(l))
+    let raw = Session::from_lobby(l).instance;
+    instance_view::for_viewer_raw(lan, l, raw.as_ref(), render(l))
 }
 
 /// The ETag of `render_for`.

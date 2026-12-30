@@ -51,7 +51,7 @@ impl App {
         let mut need = Vec::new();
         let scroll_to = std::mem::take(&mut self.lib.scroll_to_selected);
         let width = ui.available_width();
-        let list_focused = widgets::nav_mode()
+        let list_focused = widgets::nav_mode(ui.ctx())
             && ui.ctx().memory(|m| m.focused()).is_none()
             && self.modals.input_stage.is_none()
             && !egui::Popup::is_any_open(ui.ctx());
@@ -288,7 +288,7 @@ impl App {
             fx::focus_ring(p, rect, 10.0);
         } else {
             let stroke_col = if sel > 0.01 {
-                let alpha = if widgets::nav_mode() {
+                let alpha = if widgets::nav_mode(ui.ctx()) {
                     0.45 * sel
                 } else {
                     0.65 * sel

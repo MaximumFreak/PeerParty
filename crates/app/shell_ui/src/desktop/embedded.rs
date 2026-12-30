@@ -233,7 +233,7 @@ impl DesktopState {
                     self.save_settings();
                 }
                 if closed {
-                    if self.nav.pad_mode || widgets::nav_mode() {
+                    if self.nav.pad_mode || widgets::nav_mode(ctx) {
                         self.nav.focus_configure = true;
                     }
                     ctx.request_repaint();
@@ -283,7 +283,7 @@ fn embedded_now_playing_bar(
                                         *confirm_close = false;
                                     } else {
                                         *confirm_close = true;
-                                        armed_now = widgets::nav_mode();
+                                        armed_now = widgets::nav_mode(ui.ctx());
                                     }
                                 }
                                 if *confirm_close {

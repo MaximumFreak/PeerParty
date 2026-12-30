@@ -260,7 +260,7 @@ impl App {
         let running = !self.sessions.running(&key).is_empty();
         self.card_badges(&p, g, &key, rect, running);
 
-        let grid_focused = widgets::nav_mode()
+        let grid_focused = widgets::nav_mode(ui.ctx())
             && ui.ctx().memory(|m| m.focused()).is_none()
             && self.modals.input_stage.is_none()
             && !egui::Popup::is_any_open(ui.ctx());
@@ -410,7 +410,11 @@ impl App {
         if (selected && grid_focused) || self.is_widget_focused(ui, resp) {
             fx::focus_ring(p, rect, r);
         } else if sel > 0.0 {
-            let alpha = if widgets::nav_mode() { 0.55 * sel } else { sel };
+            let alpha = if widgets::nav_mode(ui.ctx()) {
+                0.55 * sel
+            } else {
+                sel
+            };
             p.rect_stroke(
                 rect,
                 r,

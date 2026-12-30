@@ -1,5 +1,58 @@
-use super::exports::{member_attrs, new_lobby};
 use super::*;
+
+/// Our member attributes: our entity, then the game's member properties.
+pub(super) fn member_attrs(
+    entity: &(String, String),
+    props: &[(String, Option<String>)],
+) -> Vec<Attr> {
+    let mut out = vec![
+        str_attr("pf".into(), &entity.0, true),
+        str_attr("pft".into(), &entity.1, true),
+    ];
+    for (k, v) in props {
+        if let Some(v) = v {
+            out.push(str_attr(format!("m:{k}"), v, false));
+        }
+    }
+    out
+}
+
+/// A new LAN lobby holding a PlayFab lobby's settings, with us as its only member.
+pub(super) fn new_lobby(
+    id: &str,
+    lan: &Lan,
+    (max, migration, access): (u32, u32, u32),
+    search: &[(String, Option<String>)],
+    props: &[(String, Option<String>)],
+    mine: Vec<Attr>,
+) -> Lobby {
+    let mut l = Lobby::new(NS);
+    l.id = id.to_string();
+    l.max_members = max.clamp(2, 128);
+    l.permission = permission_of(access);
+    l.host_migration = true;
+    l.join_by_id = true;
+    l.attrs = vec![
+        str_attr("acc".into(), &access.to_string(), true),
+        str_attr("mig".into(), &migration.to_string(), true),
+        str_attr("lock".into(), "0", true),
+    ];
+    for (k, v) in search {
+        if let Some(v) = v {
+            l.attrs.push(str_attr(format!("s:{k}"), v, true));
+        }
+    }
+    for (k, v) in props {
+        if let Some(v) = v {
+            l.attrs.push(str_attr(format!("l:{k}"), v, false));
+        }
+    }
+    l.members = vec![Member {
+        id: lan.me(),
+        attrs: mine,
+    }];
+    l
+}
 
 // ---- lobby operations ----
 

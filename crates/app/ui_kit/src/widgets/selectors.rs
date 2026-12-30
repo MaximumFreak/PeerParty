@@ -421,7 +421,7 @@ pub fn stepper(
     p.with_clip_rect(text_rect).galley(at, galley, text_col);
     ring(ui, &resp, 9.0);
     let popup_id = id.with("list");
-    let focus_selected_on_open = open_list && nav_mode();
+    let focus_selected_on_open = open_list && nav_mode(ui.ctx());
     if open_list {
         egui::Popup::open_id(ui.ctx(), popup_id);
     }

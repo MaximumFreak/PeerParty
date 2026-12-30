@@ -122,7 +122,8 @@ pub fn connect_of(front: Front) -> String {
 /// Sends an invite with an explicit connect string (the game's own invite button).
 /// The lobby we're in rides along. Returns how many peers it reached.
 pub fn send(to: Option<PeerId>, connect: &str) -> usize {
-    learn(connect);
+    let lobby = current_lobby();
+    learn(connect, lobby.as_ref().map(|l| l.id.as_str()));
     deliver_to(to, connect, here()).len()
 }
 

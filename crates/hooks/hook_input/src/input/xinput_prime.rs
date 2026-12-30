@@ -1,6 +1,5 @@
 //! Safe one-shot `xinput1_4.dll` priming for early XInput hooks.
 
-use super::xinput::hook_xinput;
 use super::*;
 
 static PRIMED_XINPUT14: AtomicBool = AtomicBool::new(false);
@@ -26,7 +25,7 @@ pub(super) fn should_prime_xinput14(xinput14_loaded: bool, overlay_loaded: bool)
 /// hooking `xinput1_4.dll` once outside the loader lock keeps the legacy wrapper's
 /// detours intact, unless `gameoverlayrenderer64.dll` / `gameoverlayrenderer.dll` is
 /// already loaded (in which case priming would trigger an overlay hook failure).
-pub(super) fn prime_xinput14() {
+pub(super) fn prime_xinput14(hook_fn: fn(&str) -> usize) {
     if PRIMED_XINPUT14.load(Ordering::Relaxed) || crate::watch::in_loader() {
         return;
     }
@@ -51,7 +50,7 @@ pub(super) fn prime_xinput14() {
             )
         };
         if !m.is_null() {
-            let n = hook_xinput("xinput1_4.dll");
+            let n = hook_fn("xinput1_4.dll");
             log!("input: primed xinput1_4.dll (extra_hooked={n}) while serving early XInput calls");
         }
     } else if !xinput14_loaded && overlay_loaded {
