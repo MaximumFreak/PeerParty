@@ -65,6 +65,7 @@ impl LockLevel {
 #[cfg(any(debug_assertions, test))]
 mod imp {
     use std::cell::RefCell;
+    use std::fmt::Write;
     use std::marker::PhantomData;
 
     use super::LockLevel;
@@ -79,7 +80,7 @@ mod imp {
             if i > 0 {
                 out.push_str(" -> ");
             }
-            out.push_str(&format!("{name}({}:{})", lvl.name(), lvl.rank()));
+            let _ = write!(out, "{name}({}:{})", lvl.name(), lvl.rank());
         }
         out
     }

@@ -267,11 +267,11 @@ pub fn fingerprint(key: &[u8; KEY_LEN]) -> String {
 
 /// A fingerprint as typed (any case, with or without dashes), in its usual form.
 pub fn normalize_fingerprint(s: &str) -> Option<String> {
-    let h: String = s
+    let mut h: String = s
         .chars()
         .filter(|c| !matches!(c, '-' | ' ' | ':'))
-        .collect::<String>()
-        .to_ascii_lowercase();
+        .collect();
+    h.make_ascii_lowercase();
     if h.len() != 16 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
