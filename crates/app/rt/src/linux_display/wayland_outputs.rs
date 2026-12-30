@@ -305,7 +305,7 @@ pub fn scale_map() -> Vec<(String, f32)> {
 /// per-output fractional DPI from `wl_output.mode` + `zxdg_output_v1.logical_size`.
 pub fn enumerate() -> Option<Vec<MonitorInfo>> {
     let entries = probe()?;
-    let mut out_list: Vec<MonitorInfo> = Vec::new();
+    let mut out_list: Vec<MonitorInfo> = Vec::with_capacity(entries.len());
     for (idx, o) in entries.into_iter().enumerate() {
         let rotated = matches!(o.transform, 1 | 3 | 5 | 7);
         let (pw, ph) = if rotated {

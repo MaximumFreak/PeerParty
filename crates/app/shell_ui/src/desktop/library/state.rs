@@ -156,8 +156,8 @@ impl LibraryState {
     }
 
     pub(crate) fn rebuild(&mut self, settings: &Settings) {
-        let mut at: HashMap<String, usize> = HashMap::new();
-        let mut out: Vec<Game> = Vec::new();
+        let mut at: HashMap<String, usize> = HashMap::with_capacity(self.scanned.len());
+        let mut out: Vec<Game> = Vec::with_capacity(self.scanned.len());
         for g in &self.scanned {
             let idx = *at.entry(store::key_of(&g.exe)).or_insert(out.len());
             if idx == out.len() {
