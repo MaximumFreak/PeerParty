@@ -648,15 +648,10 @@ crate::sys::ffi::ffi_fn! {
             return match field {
                 // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
                 Field::Pid => unsafe { write_reg_bytes(REG_DWORD, &ov.pid.to_le_bytes(), kind, data, len) },
-                Field::Dll32 => {
-                    // SAFETY: `ov.dll32_w` is a live `Vec<u16>`, so viewing its backing store as `len * 2` bytes is valid.
-                    let bytes = unsafe { std::slice::from_raw_parts(ov.dll32_w.as_ptr().cast::<u8>(), ov.dll32_w.len() * 2) };
-                    // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
-                    unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
-                }
-                Field::Dll64 => {
-                    // SAFETY: `ov.dll64_w` is a live `Vec<u16>`, so viewing its backing store as `len * 2` bytes is valid.
-                    let bytes = unsafe { std::slice::from_raw_parts(ov.dll64_w.as_ptr().cast::<u8>(), ov.dll64_w.len() * 2) };
+                Field::Dll32 | Field::Dll64 => {
+                    let wide = if matches!(field, Field::Dll32) { &ov.dll32_w } else { &ov.dll64_w };
+                    // SAFETY: `wide` is a live `Vec<u16>`, so viewing its backing store as `len * 2` bytes is valid.
+                    let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
                     // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
                     unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
                 }
@@ -748,12 +743,24 @@ mod tests {
         assert!(is_active_process_key(
             r"\registry\user\s-1-5-21-123\software\valve\steam\activeprocess\"
         ));
+        assert!(is_active_process_key(
+            r"\registry\user\s-1\SOFTWARE\VALVE\STEAM\ACTIVEPROCESS\\\"
+        ));
+        assert!(is_active_process_key(ACTIVE_PROCESS_SUFFIX));
         assert!(!is_active_process_key(
             r"\REGISTRY\USER\S-1-5-21-123\Software\Valve\Steam"
         ));
         assert!(!is_active_process_key(
             r"\REGISTRY\USER\S-1-5-21-123\Software\Other\ActiveProcess"
         ));
+        assert!(!is_active_process_key(
+            r"Software\Valve\Steam\ActiveProcess"
+        ));
+        assert!(!is_active_process_key(
+            r"\REGISTRY\USER\S-1\Software\Valve\Steam\ActiveProcess2"
+        ));
+        assert!(!is_active_process_key(""));
+        assert!(!is_active_process_key(r"\\\"));
     }
 
     #[test]
@@ -815,24 +822,5 @@ mod tests {
         assert_eq!(calls, 2);
         assert_eq!(got.as_deref(), Some(full.as_str()));
         assert!(got.as_deref().is_some_and(is_active_process_key));
-    }
-
-    #[test]
-    fn is_active_process_key_matches_suffix_case_insensitively() {
-        assert!(is_active_process_key(
-            r"\REGISTRY\USER\S-1-5-21\Software\Valve\Steam\ActiveProcess"
-        ));
-        assert!(is_active_process_key(
-            r"\registry\user\s-1\SOFTWARE\VALVE\STEAM\ACTIVEPROCESS\\\"
-        ));
-        assert!(is_active_process_key(ACTIVE_PROCESS_SUFFIX));
-        assert!(!is_active_process_key(
-            r"Software\Valve\Steam\ActiveProcess"
-        ));
-        assert!(!is_active_process_key(
-            r"\REGISTRY\USER\S-1\Software\Valve\Steam\ActiveProcess2"
-        ));
-        assert!(!is_active_process_key(""));
-        assert!(!is_active_process_key(r"\\\"));
     }
 }

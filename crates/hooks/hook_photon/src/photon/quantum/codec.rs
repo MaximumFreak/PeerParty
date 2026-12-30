@@ -4,8 +4,6 @@ use super::*;
 pub(super) struct BitReader<'a> {
     data: &'a [u8],
     inner: crate::photon::fusion::BitReader<'a>,
-    pub(super) bit_pos: usize,
-    bit_len: usize,
 }
 
 impl<'a> BitReader<'a> {
@@ -13,19 +11,19 @@ impl<'a> BitReader<'a> {
         Self {
             data,
             inner: crate::photon::fusion::BitReader::new(data),
-            bit_pos: 0,
-            bit_len: data.len().saturating_mul(8),
         }
     }
 
+    pub(super) fn bit_pos(&self) -> usize {
+        self.inner.pos()
+    }
+
     pub(super) fn remaining(&self) -> usize {
-        self.bit_len.saturating_sub(self.bit_pos)
+        self.inner.left()
     }
 
     pub(super) fn read_bits(&mut self, count: usize) -> Option<u64> {
-        let val = self.inner.bits(count)?;
-        self.bit_pos = self.inner.pos();
-        Some(val)
+        self.inner.bits(count)
     }
 
     pub(super) fn read_bool(&mut self) -> Option<bool> {
@@ -116,7 +114,7 @@ impl<'a> BitReader<'a> {
         start_bit: usize,
         bit_count: usize,
     ) -> Option<(Vec<u8>, usize)> {
-        if start_bit.saturating_add(bit_count) > self.bit_len {
+        if start_bit.saturating_add(bit_count) > self.data.len().saturating_mul(8) {
             return None;
         }
         let mut w = BitWriter::new();
@@ -594,7 +592,7 @@ pub(super) fn read_session_config(
     r: &mut BitReader<'_>,
     protocol_version: &str,
 ) -> Option<SessionConfigBits> {
-    let start_bit = r.bit_pos;
+    let start_bit = r.bit_pos();
     let is_null = r.read_bool()?;
     if is_null {
         return Some((SessionTiming::default(), None));
@@ -654,7 +652,7 @@ pub(super) fn read_session_config(
         let _extra_flag = r.read_bool()?;
     }
 
-    let bit_len = r.bit_pos.saturating_sub(start_bit);
+    let bit_len = r.bit_pos().saturating_sub(start_bit);
     let raw = r.peek_bits_slice(start_bit, bit_len)?;
     Some((timing, Some(raw)))
 }

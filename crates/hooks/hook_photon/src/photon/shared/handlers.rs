@@ -1,6 +1,18 @@
 use super::conn::*;
 use super::*;
 
+pub(super) fn drain_window_overflow(
+    window: &mut std::collections::VecDeque<Envelope>,
+) -> Vec<Envelope> {
+    let mut evicted = Vec::new();
+    while window.len() > 1024 {
+        if let Some(e) = window.pop_front() {
+            evicted.push(e);
+        }
+    }
+    evicted
+}
+
 impl Server {
     // -------------------------------------------------------------- what clients send
 
@@ -436,12 +448,7 @@ impl Server {
         };
         carried.seq = c.send_seq;
         c.window.push_back(carried);
-        let mut evicted = Vec::new();
-        while c.window.len() > 1024 {
-            if let Some(e) = c.window.pop_front() {
-                evicted.push(e);
-            }
-        }
+        let evicted = drain_window_overflow(&mut c.window);
         let mut bytes = h.bytes().to_vec();
         bytes.extend_from_slice(body);
         if !evicted.is_empty() {

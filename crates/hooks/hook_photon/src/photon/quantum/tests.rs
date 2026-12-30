@@ -308,7 +308,7 @@ fn decode_v3_verified_packet(bytes: &[u8]) -> (i32, usize, usize, i32, Vec<TickI
     let player_count = r.read_bits(8).expect("player_count") as usize;
     let fixed_size = r.read_bits(10).expect("fixed_size") as usize;
     // RoundToByte
-    let rem = r.bit_pos % 8;
+    let rem = r.bit_pos() % 8;
     if rem != 0 {
         let _ = r.read_bits(8 - rem);
     }

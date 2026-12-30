@@ -155,6 +155,24 @@ impl State {
         self.lobbies.insert(lobby_id, lobby);
     }
 
+    fn push_join_error(&mut self, w: PendingJoin) {
+        let cb = w.callback;
+        let data = w.callback_data;
+        self.push_cb(move || {
+            if let Some(f) = cb {
+                let mut out = super::abi::DiscordLobby::default();
+                // SAFETY: Callback pointer and `data` come from the game; `out` is live.
+                unsafe {
+                    f(
+                        data as *mut std::ffi::c_void,
+                        super::abi::DISCORD_RESULT_INTERNAL_ERROR,
+                        &mut out,
+                    );
+                };
+            }
+        });
+    }
+
     pub(crate) fn push_pending_join(&mut self, lan_id: String, join: PendingJoin) {
         if !self.pending_joins.contains_key(&lan_id) {
             while self.pending_joins.len() >= MAX_PENDING_JOINS {
@@ -163,21 +181,7 @@ impl State {
                 };
                 if let Some(evicted) = self.pending_joins.remove(&oldest) {
                     for w in evicted {
-                        let cb = w.callback;
-                        let data = w.callback_data;
-                        self.push_cb(move || {
-                            if let Some(f) = cb {
-                                let mut out = super::abi::DiscordLobby::default();
-                                // SAFETY: Callback pointer and `data` come from the game; `out` is live.
-                                unsafe {
-                                    f(
-                                        data as *mut std::ffi::c_void,
-                                        super::abi::DISCORD_RESULT_INTERNAL_ERROR,
-                                        &mut out,
-                                    );
-                                };
-                            }
-                        });
+                        self.push_join_error(w);
                     }
                 }
             }
@@ -189,21 +193,7 @@ impl State {
             .get_mut(&lan_id)
             .and_then(|v| (v.len() >= MAX_WAITERS_PER_JOIN).then(|| v.remove(0)));
         if let Some(w) = evicted {
-            let cb = w.callback;
-            let data = w.callback_data;
-            self.push_cb(move || {
-                if let Some(f) = cb {
-                    let mut out = super::abi::DiscordLobby::default();
-                    // SAFETY: Callback pointer and `data` come from the game; `out` is live.
-                    unsafe {
-                        f(
-                            data as *mut std::ffi::c_void,
-                            super::abi::DISCORD_RESULT_INTERNAL_ERROR,
-                            &mut out,
-                        );
-                    };
-                }
-            });
+            self.push_join_error(w);
         }
         self.pending_joins.entry(lan_id).or_default().push(join);
     }

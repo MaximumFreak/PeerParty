@@ -230,29 +230,8 @@ impl Chat {
             .and_then(Value::as_strs)
             .unwrap_or_default();
         for name in &names {
-            if let Some(ch) = self.channels.get_mut(app).and_then(|m| m.get_mut(name))
-                && ch.subscribers.remove(&conn)
-                && ch.publish_subscribers
-            {
-                let still_in = ch.subscribers.iter().any(|s| {
-                    self.users
-                        .get(s)
-                        .is_some_and(|x| x.app == app && x.id == me)
-                });
-                if !still_in {
-                    for s in &ch.subscribers {
-                        out.push((
-                            *s,
-                            event(
-                                ev::USER_UNSUBSCRIBED,
-                                vec![
-                                    (key::CHANNEL, Value::Str(name.clone())),
-                                    (key::USER_ID, Value::Str(me.to_string())),
-                                ],
-                            ),
-                        ));
-                    }
-                }
+            if let Some(ch) = self.channels.get_mut(app).and_then(|m| m.get_mut(name)) {
+                Self::remove_and_notify(ch, conn, &self.users, app, me, name, out);
             }
         }
         self.prune_empty_channels();

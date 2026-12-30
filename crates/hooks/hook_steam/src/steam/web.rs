@@ -256,7 +256,10 @@ mod tests {
             "/ISteamWebAPIUtil/GetServerInfo/v1/",
             "/ISteamWebAPIUtil/GetServerInfo/v1",
             "/isteamwebapiutil/getserverinfo/v0001/",
+            "/ISteamWebAPIUtil/GetServerInfo/V0001",
             "/ISteamWebAPIUtil/GetServerInfo/",
+            "/ISteamWebAPIUtil/GetServerInfo",
+            "/ISteamWebAPIUtil/GetServerInfo//",
         ] {
             assert!(is_server_info(p), "{p}");
         }
@@ -264,7 +267,10 @@ mod tests {
             "/ISteamWebAPIUtil/GetSupportedAPIList/v1/",
             "/ISteamUser/GetPlayerSummaries/v2/",
             "/ISteamWebAPIUtil/GetServerInfo/v2/",
-            "/ISteamWebAPIUtil/GetServerInfo/v1/x",
+            "/ISteamWebAPIUtil/GetServerInfo/v1/extra",
+            "/ISteamUser/GetServerInfo/v1/",
+            "/ISteamWebAPIUtil/Other/v1/",
+            "/ISteamWebAPIUtil",
             "/",
         ] {
             assert!(!is_server_info(p), "{p}");
@@ -318,21 +324,5 @@ mod tests {
             parsed.get("error").as_str(),
             Some("PeerParty couldn't reach Steam's Web API: bad \"host\"\\line1\nline2\x07")
         );
-    }
-
-    #[test]
-    fn is_server_info_matches_case_insensitively_and_rejects_invalid_paths() {
-        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo/v1/"));
-        assert!(is_server_info("/isteamwebapiutil/getserverinfo/V1"));
-        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo/v0001/"));
-        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo/V0001"));
-        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo/"));
-        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo"));
-        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo//"));
-        assert!(!is_server_info("/ISteamWebAPIUtil/GetServerInfo/v2/"));
-        assert!(!is_server_info("/ISteamWebAPIUtil/GetServerInfo/v1/extra"));
-        assert!(!is_server_info("/ISteamUser/GetServerInfo/v1/"));
-        assert!(!is_server_info("/ISteamWebAPIUtil/Other/v1/"));
-        assert!(!is_server_info("/ISteamWebAPIUtil"));
     }
 }
