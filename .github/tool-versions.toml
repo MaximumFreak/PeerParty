@@ -1,6 +1,6 @@
 # Single documented source of truth for pinned CI tool versions and SHA-256 digests.
 #
-# Hygiene note: `tools/hygiene/workspace_checks.py:check_ci_image_tags()` enforces inline
+# Hygiene note: `tools/hygiene/ci_checks.py:check_ci_image_tags()` enforces inline
 # version and cache-key parity across `.github/workflows/*.yml`, `.github/actions/*/action.yml`,
 # and `.github/ci/Dockerfile.linux`. When updating any pin below, update every listed location
 # in the same PR so hygiene and cache keys stay synchronized.

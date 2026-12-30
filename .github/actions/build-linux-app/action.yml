@@ -18,10 +18,6 @@ inputs:
     description: When 'true', builds the main app with cargo rustc and -D dead_code -D unused_imports
     required: false
     default: "false"
-  use-sccache:
-    description: Whether to wrap rustc with sccache ('true' or 'false')
-    required: false
-    default: "false"
   icon-out:
     description: Output path for the rendered PNG icon
     required: false
@@ -48,14 +44,10 @@ runs:
         PEERPARTY_NO_BUILD_SHA: ${{ inputs.no-build-sha }}
         PEERPARTY_ICON_OUT: ${{ github.workspace }}/${{ inputs.icon-out }}
         STRICT_WARNINGS: ${{ inputs.strict-warnings }}
-        USE_SCCACHE: ${{ inputs.use-sccache }}
         VK_LAYER_OUT_DIR: ${{ inputs.vk-layer-out-dir }}
         COPY_APP_TO: ${{ inputs.copy-app-to }}
       run: |
         set -euo pipefail
-        if [ "$USE_SCCACHE" = "true" ]; then
-          export RUSTC_WRAPPER=sccache
-        fi
         if ! grep -qx i686-unknown-linux-gnu < <(rustup target list --installed); then
           rustup target add i686-unknown-linux-gnu
         fi
