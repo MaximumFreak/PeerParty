@@ -660,6 +660,7 @@ def build_plan(
                         "--locked",
                         "check",
                         "advisories",
+                        "bans",
                         "licenses",
                         "sources",
                     ),

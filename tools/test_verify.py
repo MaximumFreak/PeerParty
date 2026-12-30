@@ -381,6 +381,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "--locked",
                 "check",
                 "advisories",
+                "bans",
                 "licenses",
                 "sources",
             ),
