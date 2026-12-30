@@ -82,11 +82,10 @@ pub fn link_attr(list: &Json) -> Option<Attr> {
         .as_arr()
         .first()?
         .get("platform_session_id_base64")
-        .as_str()?
-        .to_string();
+        .as_str()?;
     Some(Attr {
         key: LINK.into(),
-        value: Value::Str(key(&decode(&psid)?)),
+        value: Value::Str(key(&decode(psid)?)),
         public: true,
     })
 }
@@ -144,12 +143,17 @@ pub fn link(world: &World, platform: &str, psid_b64: &str, id: &str) -> Reply {
     let mut s = Session::from_lobby(&l);
     let e = entry(platform, &s.kind, psid_b64);
     s.platform_session = Some(Json::Arr(vec![e.clone()]));
-    let mut edited = l.clone();
+    let mut edited = l;
     edited.attrs = s.to_attrs();
-    if let Err(r) = told(lan, &l.id, Why::Other, || apply(lan, &l.id, &edited)) {
+    if let Err(r) = told(lan, &edited.id, Why::Other, || {
+        apply(lan, &edited.id, &edited)
+    }) {
         return r;
     }
-    log!("rallyhere: session {} linked to a {platform} session", l.id);
+    log!(
+        "rallyhere: session {} linked to a {platform} session",
+        edited.id
+    );
     Reply::ok(e)
 }
 
@@ -180,14 +184,16 @@ pub fn unlink(world: &World, platform: &str, psid_b64: &str, id: &str) -> Reply 
         return link_not_found();
     }
     s.platform_session = None;
-    let mut edited = l.clone();
+    let mut edited = l;
     edited.attrs = s.to_attrs();
-    if let Err(r) = told(lan, &l.id, Why::Other, || apply(lan, &l.id, &edited)) {
+    if let Err(r) = told(lan, &edited.id, Why::Other, || {
+        apply(lan, &edited.id, &edited)
+    }) {
         return r;
     }
     log!(
         "rallyhere: session {} unlinked from its platform session",
-        l.id
+        edited.id
     );
     Reply::empty(204)
 }
