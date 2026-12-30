@@ -249,6 +249,7 @@ jobs:
         uses: ./.github/actions/build-win-app
         with:
           profile: release
+          strict-warnings: "true"
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         id: verify
@@ -374,6 +375,7 @@ jobs:
         uses: ./.github/actions/build-linux-app
         with:
           profile: release
+          strict-warnings: "true"
           icon-out: linux-out/peerparty.png
           vk-layer-out-dir: linux-out
           copy-app-to: linux-out/peerparty
