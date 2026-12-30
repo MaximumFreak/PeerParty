@@ -31,6 +31,7 @@ from .diagnostics import (
     parse_typos_diagnostics,
     parse_unittest_diagnostics,
     parse_vendor_retour_diagnostics,
+    parse_vk_layer_probe_diagnostics,
 )
 
 # Read-only pre-Cargo checks that do not mutate source files or share Cargo's
@@ -155,6 +156,11 @@ def _execute_step(
                 has_error_diag = True
         elif s.name in ("tests", "tests-x86", "doctests") and res.returncode != 0:
             parsed = parse_test_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name == "vk-layer-probe" and res.returncode != 0:
+            parsed = parse_vk_layer_probe_diagnostics(captured_out, root=root)
             if parsed:
                 diagnostics = parsed
                 has_error_diag = True

@@ -575,6 +575,64 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertEqual(step["diagnostics"][0]["code"], "test-failed")
         self.assertIn("gamma::bad", step["diagnostics"][0]["message"])
 
+    def test_parse_test_diagnostics_rustc_error_spans(self) -> None:
+        rustc_out = (
+            "   Compiling peerparty_base v0.1.0\n"
+            "error[E0425]: cannot find value `missing` in this scope\n"
+            "  --> crates/core/base/src/lib.rs:19:9\n"
+            "   |\n"
+            "19 |     let x = missing;\n"
+            "   |             ^^^^^^^ not found in this scope\n"
+            "\n"
+            "error: aborting due to 1 previous error\n"
+            "error: could not compile `peerparty_base` (lib test) due to 1 previous error\n"
+        )
+        diags = vd.parse_test_diagnostics(rustc_out)
+        self.assertEqual(len(diags), 1)
+        self.assertEqual(diags[0]["file"], "crates/core/base/src/lib.rs")
+        self.assertEqual(diags[0]["line"], 19)
+        self.assertEqual(diags[0]["code"], "E0425")
+        self.assertIn("cannot find value `missing`", str(diags[0]["message"]))
+
+    def test_parse_vk_layer_probe_diagnostics_and_runner_dispatch(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        probe_out = (
+            "PASS: libpeerparty_vk_layer.so loads via dlopen\n"
+            "FAIL: dlopen(RTLD_NOW) failed for target/debug/libpeerparty_vk_layer.so: undefined symbol: foo\n"
+            "FAIL: libpeerparty_vk_layer.so missing required exported symbols: glXSwapBuffers\n"
+        )
+        diags = vd.parse_vk_layer_probe_diagnostics(probe_out, root=root)
+        self.assertEqual(len(diags), 2)
+        self.assertEqual(diags[0]["code"], "dlopen-failed")
+        self.assertEqual(diags[0]["file"], "target/debug/libpeerparty_vk_layer.so")
+        self.assertIsNone(diags[0]["line"])
+        self.assertEqual(diags[1]["code"], "missing-symbols")
+
+        steps = [
+            vp.Step(
+                "vk-layer-probe",
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys; print('FAIL: vulkaninfo not found in PATH'); sys.exit(1)",
+                ),
+            )
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = vr.run_steps(
+                steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+            )
+        self.assertEqual(rc, 1)
+        step = json.loads(buf.getvalue())["steps"][0]
+        self.assertEqual(step["tail"], "")
+        self.assertEqual(step["diagnostics"][0]["code"], "missing-tool")
+        self.assertEqual(step["diagnostics"][0]["file"], "tests/linux_runtime_probe.py")
+
 
 if __name__ == "__main__":
     unittest.main()

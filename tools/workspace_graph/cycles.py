@@ -9,6 +9,9 @@ from collections.abc import Iterable
 from .graph import WorkspaceGraph
 
 _USE_STMT_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?use\s+(crate|super)::([^;]+);")
+_INLINE_CRATE_PATH_RE = re.compile(
+    r"\bcrate::([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::"
+)
 _TEST_FILE_NAMES = frozenset({"tests.rs"})
 
 
@@ -381,6 +384,10 @@ def find_module_cycles(
                     target = _resolve_target_module(mod_name, anchor, expanded, known_mods)
                     if target and target != mod_name:
                         adj[mod_name].add(target)
+            for match in _INLINE_CRATE_PATH_RE.finditer(text):
+                target = _resolve_target_module(mod_name, "crate", match.group(1), known_mods)
+                if target and target != mod_name:
+                    adj[mod_name].add(target)
 
         cycles = _tarjan_cycles(known_mods, adj)
         if cycles:

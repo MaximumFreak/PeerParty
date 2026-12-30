@@ -309,6 +309,8 @@ def _append_windows_steps(
                     (
                         "cargo",
                         "rustc",
+                        "--profile",
+                        "testexe",
                         "--locked",
                         "-p",
                         "peerparty",
@@ -395,6 +397,8 @@ def _append_linux_steps(
                 (
                     "cargo",
                     "rustc",
+                    "--profile",
+                    "testexe",
                     "--locked",
                     "-p",
                     "peerparty",
@@ -453,7 +457,7 @@ def _append_linux_steps(
             steps.append(
                 Step(
                     "vk-layer-build",
-                    ("cargo", "build", "--locked", "-p", "peerparty_vk_layer"),
+                    ("cargo", "build", "--locked", "-p", "peerparty_vk_layer", *msg_fmt),
                     vk_env,
                 )
             )
@@ -603,12 +607,16 @@ def build_plan(
                         "cargo",
                         "deny",
                         *deny_fmt,
+                        "--log-level",
+                        "warn",
+                        "--manifest-path",
+                        "./Cargo.toml",
+                        "--locked",
                         "check",
                         "licenses",
                         "bans",
                         "sources",
                         "advisories",
-                        "--locked",
                     ),
                 ),
                 Step(
@@ -617,14 +625,16 @@ def build_plan(
                         "cargo",
                         "deny",
                         *deny_fmt,
-                        "check",
-                        "advisories",
-                        "sources",
+                        "--log-level",
+                        "warn",
+                        "--manifest-path",
+                        "fuzz/Cargo.toml",
                         "--config",
                         "deny.toml",
                         "--locked",
-                        "--manifest-path",
-                        "fuzz/Cargo.toml",
+                        "check",
+                        "advisories",
+                        "sources",
                     ),
                 ),
             ],
@@ -721,11 +731,16 @@ def build_fix_steps(
     *,
     no_cargo: bool = False,
     has_ruff: bool = False,
+    changed_files: list[str] | None = None,
 ) -> list[Step]:
     """Return auto-fix steps executed before verification when `--fix` is supplied."""
     steps: list[Step] = []
     if not no_cargo:
         steps.append(Step("fix-fmt", ("cargo", "fmt", "--all")))
+        if changed_files is None or _needs_rustfmt_fuzz(changed_files):
+            steps.append(
+                Step("fix-fmt-fuzz", ("cargo", "fmt", "--manifest-path", "fuzz/Cargo.toml"))
+            )
     if has_ruff:
         steps.append(Step("fix-ruff-check", ("ruff", "check", "--fix", "tools", "tests")))
         steps.append(Step("fix-ruff-fmt", ("ruff", "format", "tools", "tests")))

@@ -572,6 +572,23 @@ class WorkspaceGraphCliTests(unittest.TestCase):
             self.assertEqual(payload["crate_cycles"], [])
             self.assertEqual(payload["module_cycles"], {"c1": [["alpha", "beta"]]})
 
+            # Inline crate::<mod>:: reference cycle (no `use` statement).
+            (root / "c2" / "src" / "alpha.rs").write_text(
+                "pub fn a() { crate::beta::b(); }\n", encoding="utf-8"
+            )
+            (root / "c2" / "src" / "beta.rs").write_text(
+                "pub fn b() { crate::alpha::a(); }\n", encoding="utf-8"
+            )
+            buf_inline = io.StringIO()
+            with contextlib.redirect_stdout(buf_inline):
+                rc = wg.main(["--root", str(root), "cycles", "--json"])
+            self.assertEqual(rc, 0)
+            payload_inline = json.loads(buf_inline.getvalue())
+            self.assertEqual(
+                payload_inline["module_cycles"],
+                {"c1": [["alpha", "beta"]], "c2": [["alpha", "beta"]]},
+            )
+
     def test_cycles_strip_nested_comments_and_literals(self) -> None:
         from workspace_graph.cycles import _strip_comments_and_cfg_test
 

@@ -86,6 +86,7 @@ from hygiene import (  # noqa: E402, F401
     check_env_vars_doc,
     check_file_sizes,
     check_fn_sizes,
+    check_indexing_slicing_policy,
     check_ip_redaction,
     check_last_error_guard,
     check_locale_sync,
@@ -448,6 +449,12 @@ def check_repo(
                 "Unsafe-code policy violations",
                 check_unsafe_policy(root, members),
                 "Add crate-root #![forbid(unsafe_code)], #![deny(unsafe_code)], or #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]",
+            )
+            record(
+                "indexing-slicing-policy",
+                "Workspace crate roots missing #![cfg_attr(not(test), deny(clippy::indexing_slicing))]",
+                check_indexing_slicing_policy(root, members),
+                "Add `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]` to crate root src/{lib,main}.rs",
             )
             record(
                 "fn-size",

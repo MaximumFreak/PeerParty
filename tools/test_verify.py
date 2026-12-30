@@ -270,7 +270,11 @@ class VerifyPlanTests(unittest.TestCase):
 
     def test_build_fix_steps_order(self) -> None:
         steps = verify.build_fix_steps("python")
-        self.assertEqual([s.name for s in steps], ["fix-fmt", "fix-map"])
+        self.assertEqual([s.name for s in steps], ["fix-fmt", "fix-fmt-fuzz", "fix-map"])
+        fuzz_steps = verify.build_fix_steps("python", changed_files=["fuzz/fuzz_targets/a.rs"])
+        self.assertEqual([s.name for s in fuzz_steps], ["fix-fmt", "fix-fmt-fuzz", "fix-map"])
+        non_fuzz_steps = verify.build_fix_steps("python", changed_files=["README.md"])
+        self.assertEqual([s.name for s in non_fuzz_steps], ["fix-fmt", "fix-map"])
 
     def test_no_cargo_plan_and_fix_steps(self) -> None:
         _, steps, warnings = verify.build_plan(
@@ -344,21 +348,36 @@ class VerifyPlanTests(unittest.TestCase):
         by_name = {s.name: s for s in steps_present}
         self.assertEqual(
             by_name["cargo-deny"].cmd,
-            ("cargo", "deny", "check", "licenses", "bans", "sources", "advisories", "--locked"),
+            (
+                "cargo",
+                "deny",
+                "--log-level",
+                "warn",
+                "--manifest-path",
+                "./Cargo.toml",
+                "--locked",
+                "check",
+                "licenses",
+                "bans",
+                "sources",
+                "advisories",
+            ),
         )
         self.assertEqual(
             by_name["cargo-deny-fuzz"].cmd,
             (
                 "cargo",
                 "deny",
-                "check",
-                "advisories",
-                "sources",
+                "--log-level",
+                "warn",
+                "--manifest-path",
+                "fuzz/Cargo.toml",
                 "--config",
                 "deny.toml",
                 "--locked",
-                "--manifest-path",
-                "fuzz/Cargo.toml",
+                "check",
+                "advisories",
+                "sources",
             ),
         )
         self.assertEqual(by_name["check-notices"].cmd, ("python3", "tools/check_notices.py"))
@@ -508,7 +527,7 @@ class VerifyPlanTests(unittest.TestCase):
             changed_files=None,
             run_all=True,
             include_x86=False,
-            skip_tests=True,
+            skip_tests=False,
             has_nextest=False,
             has_i686_target=False,
             skip_deny=True,
@@ -517,8 +536,12 @@ class VerifyPlanTests(unittest.TestCase):
             python_exe="python3",
         )
         linux_by_name = {s.name: s for s in linux_steps}
-        for name in ("clippy-linux", "doc-check", "bin-check"):
+        for name in ("clippy-linux", "doc-check", "bin-check", "vk-layer-build"):
             self.assertIn("--message-format=json", linux_by_name[name].cmd, name)
+        self.assertEqual(
+            linux_by_name["bin-check"].cmd[:4], ("cargo", "rustc", "--profile", "testexe")
+        )
+        self.assertEqual(by_name["bin-check"].cmd[:4], ("cargo", "rustc", "--profile", "testexe"))
 
     def test_build_plan_skips_crates_without_doc_code_blocks(self) -> None:
         with tempfile.TemporaryDirectory() as td:
