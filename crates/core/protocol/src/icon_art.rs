@@ -150,39 +150,42 @@ pub fn icon_rgba(n: usize) -> Vec<u8> {
     let unit = 64.0 / n as f32;
     let mut rgba = vec![0u8; n * n * 4];
     for y in 0..n {
+        let y_base = y as f32;
+        let rows: [RowTerms; S] = std::array::from_fn(|sy| {
+            let fy = (y_base + (sy as f32 + 0.5) * INV_S) * unit;
+            let cy = fy.clamp(TILE_R, TILE_MAX);
+            let tile_dy = fy - cy;
+            RowTerms {
+                fy,
+                tile_dy2: tile_dy * tile_dy,
+                node_dy2: [
+                    (fy - d.at[0].1) * (fy - d.at[0].1),
+                    (fy - d.at[1].1) * (fy - d.at[1].1),
+                    (fy - d.at[2].1) * (fy - d.at[2].1),
+                ],
+                seg_ay_dy: [fy - segs[0].ay, fy - segs[1].ay, fy - segs[2].ay],
+                seg_proj_y: [
+                    (fy - segs[0].ay) * segs[0].dy,
+                    (fy - segs[1].ay) * segs[1].dy,
+                    (fy - segs[2].ay) * segs[2].dy,
+                ],
+                confetti_dy2: [
+                    (fy - CONFETTI[0].0.1) * (fy - CONFETTI[0].0.1),
+                    (fy - CONFETTI[1].0.1) * (fy - CONFETTI[1].0.1),
+                    (fy - CONFETTI[2].0.1) * (fy - CONFETTI[2].0.1),
+                    (fy - CONFETTI[3].0.1) * (fy - CONFETTI[3].0.1),
+                    (fy - CONFETTI[4].0.1) * (fy - CONFETTI[4].0.1),
+                ],
+            }
+        });
         for x in 0..n {
             let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
             let x_base = x as f32;
-            for sy in 0..S {
-                let fy = (y as f32 + (sy as f32 + 0.5) * INV_S) * unit;
-                let cy = fy.clamp(TILE_R, TILE_MAX);
-                let tile_dy = fy - cy;
-                let row = RowTerms {
-                    fy,
-                    tile_dy2: tile_dy * tile_dy,
-                    node_dy2: [
-                        (fy - d.at[0].1) * (fy - d.at[0].1),
-                        (fy - d.at[1].1) * (fy - d.at[1].1),
-                        (fy - d.at[2].1) * (fy - d.at[2].1),
-                    ],
-                    seg_ay_dy: [fy - segs[0].ay, fy - segs[1].ay, fy - segs[2].ay],
-                    seg_proj_y: [
-                        (fy - segs[0].ay) * segs[0].dy,
-                        (fy - segs[1].ay) * segs[1].dy,
-                        (fy - segs[2].ay) * segs[2].dy,
-                    ],
-                    confetti_dy2: [
-                        (fy - CONFETTI[0].0.1) * (fy - CONFETTI[0].0.1),
-                        (fy - CONFETTI[1].0.1) * (fy - CONFETTI[1].0.1),
-                        (fy - CONFETTI[2].0.1) * (fy - CONFETTI[2].0.1),
-                        (fy - CONFETTI[3].0.1) * (fy - CONFETTI[3].0.1),
-                        (fy - CONFETTI[4].0.1) * (fy - CONFETTI[4].0.1),
-                    ],
-                };
+            for row in &rows {
                 for sx in 0..S {
                     let fx = (x_base + (sx as f32 + 0.5) * INV_S) * unit;
                     if let Some(c) =
-                        sample(fx, &row, &d, &segs, (node_sq, gap_sq, link_sq, inv_node))
+                        sample(fx, row, &d, &segs, (node_sq, gap_sq, link_sq, inv_node))
                     {
                         r += c[0];
                         g += c[1];
