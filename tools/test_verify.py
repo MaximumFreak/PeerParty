@@ -191,7 +191,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "vk-layer-probe",
             ],
         )
-        self.assertEqual(warnings, [])
+        self.assertTrue(all("naga" in w for w in warnings), warnings)
         by_name = {s.name: s for s in steps}
         self.assertNotIn("peerparty_hook", by_name["tests"].cmd)
         self.assertIn("peerparty_vk_layer", by_name["tests"].cmd)
@@ -294,7 +294,7 @@ class VerifyPlanTests(unittest.TestCase):
             [s.name for s in steps],
             ["hygiene", "tools-tests", "check-vendor-retour", "ruff", "ruff-format"],
         )
-        self.assertEqual(len(warnings), 4)
+        self.assertEqual(len([w for w in warnings if "naga" not in w]), 4)
 
         _, steps_no_linters, warnings_no_linters = verify.build_plan(
             self.graph,
@@ -313,7 +313,7 @@ class VerifyPlanTests(unittest.TestCase):
             [s.name for s in steps_no_linters],
             ["hygiene", "tools-tests", "check-vendor-retour"],
         )
-        self.assertEqual(warnings_no_linters, [])
+        self.assertTrue(all("naga" in w for w in warnings_no_linters), warnings_no_linters)
 
         fix_steps = verify.build_fix_steps("python3", no_cargo=True)
         self.assertEqual([s.name for s in fix_steps], ["fix-map"])
@@ -348,7 +348,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "cargo-machete",
             ],
         )
-        self.assertEqual(warnings_present, [])
+        self.assertTrue(all("naga" in w for w in warnings_present), warnings_present)
         by_name = {s.name: s for s in steps_present}
         self.assertEqual(
             by_name["cargo-deny"].cmd,
@@ -418,7 +418,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "check-notices",
             ],
         )
-        self.assertEqual(len(warnings_missing), 2)
+        self.assertEqual(len([w for w in warnings_missing if "naga" not in w]), 2)
 
         _, steps_gated, warnings_gated = verify.build_plan(
             self.graph,

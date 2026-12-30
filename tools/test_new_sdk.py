@@ -322,7 +322,8 @@ class NewSdkTests(unittest.TestCase):
             out = buf.getvalue()
             self.assertIn("Would wire: Cargo.toml", out)
             self.assertIn("Would wire: crates/hooks/hook/Cargo.toml", out)
-            self.assertIn("Would wire: crates/hooks/hook/src/lib.rs", out)
+            self.assertNotIn("Would wire: crates/hooks/hook/src/lib.rs", out)
+            self.assertIn("deferred by `--wire` until the shim exists", out)
             self.assertIn("Would wire: crates/core/protocol/src/env.rs", out)
             self.assertIn("Would wire: crates/core/protocol/src/catalog.rs", out)
             self.assertIn("Would wire: tools/workspace_graph/graph.py", out)
@@ -355,7 +356,6 @@ class NewSdkTests(unittest.TestCase):
                 [
                     "Cargo.toml",
                     "crates/hooks/hook/Cargo.toml",
-                    "crates/hooks/hook/src/lib.rs",
                     "crates/core/protocol/src/env.rs",
                     "crates/core/protocol/src/catalog.rs",
                     "tools/workspace_graph/graph.py",
@@ -378,6 +378,16 @@ class NewSdkTests(unittest.TestCase):
                 'peerparty_hook_beta = { path = "../hook_beta" }',
                 (root / "crates/hooks/hook/Cargo.toml").read_text(encoding="utf-8"),
             )
+            self.assertNotIn(
+                "mod beta;",
+                (root / "crates/hooks/hook/src/lib.rs").read_text(encoding="utf-8"),
+            )
+            # Once the shim file exists, re-running wire_workspace registers `mod beta;`.
+            (root / "crates/hooks/hook/src/beta.rs").write_text("// shim\n", encoding="utf-8")
+            self.assertEqual(
+                new_sdk.wire_workspace(root, "beta", "Beta SDK"),
+                ["crates/hooks/hook/src/lib.rs"],
+            )
             self.assertIn(
                 "mod alpha;\nmod beta;\nmod omega;",
                 (root / "crates/hooks/hook/src/lib.rs").read_text(encoding="utf-8"),
@@ -388,7 +398,7 @@ class NewSdkTests(unittest.TestCase):
             )
             cat_text = (root / "crates/core/protocol/src/catalog.rs").read_text(encoding="utf-8")
             self.assertIn('layer: Some("beta")', cat_text)
-            self.assertIn('..service("beta", true)', cat_text)
+            self.assertIn('..service("beta", false)', cat_text)
 
             env_doc = (root / "docs" / "env-vars.md").read_text(encoding="utf-8")
             self.assertIn(
@@ -558,6 +568,7 @@ class NewSdkTests(unittest.TestCase):
             hook_lib = root / "crates" / "hooks" / "hook" / "src" / "lib.rs"
             hook_lib.parent.mkdir(parents=True)
             hook_lib.write_text("// No anchor comment here\n", encoding="utf-8")
+            (hook_lib.parent / "gamma.rs").write_text("// shim\n", encoding="utf-8")
             err_buf = io.StringIO()
             with contextlib.redirect_stderr(err_buf):
                 wired = new_sdk.wire_workspace(root, "gamma", "Gamma SDK")

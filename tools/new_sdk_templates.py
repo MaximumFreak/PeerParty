@@ -336,8 +336,8 @@ Local LAN stand-in for {display} HTTPS/HTTP endpoints, extracted from `peerparty
 - Use `peerparty_base::sync::traced::Mutex` with `LockLevel::SdkState`.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings`
-- `cargo nextest run --locked -p peerparty_hook_{slug}`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings -D dead_code -D unused_imports`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_{slug}`
 """
 
     return {
@@ -393,8 +393,8 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
      - python3 tools/verify.py  # or `just verify`
      - python3 tools/hygiene_check.py
      - python3 -m unittest discover -s tools -p 'test_*.py' -v
-     - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings
-     - cargo nextest run --locked -p peerparty_hook_{slug}
+     - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings -D dead_code -D unused_imports
+     - cargo nextest run --profile ci --locked -p peerparty_hook_{slug}
 """
 
 
@@ -411,11 +411,17 @@ def format_remaining_checklist(
     wired_note = (
         "\nMechanically wired:\n" + "".join(f"  - {rel}\n" for rel in wired) if wired else ""
     )
+    shim_item = (
+        f"crates/hooks/hook/src/{slug}.rs:\n"
+        f"     - Add shim module exporting `HTTPS`, `DNS`, `SESSION_NS`, `handle`, `redirect`, `config`, `wanted`."
+    )
+    if "crates/hooks/hook/src/lib.rs" not in done_docs:
+        shim_item += (
+            f"\n     - Register `mod {slug};` in `crates/hooks/hook/src/lib.rs` "
+            "(deferred by `--wire` until the shim exists)."
+        )
     items: list[str] = [
-        (
-            f"crates/hooks/hook/src/{slug}.rs:\n"
-            f"     - Add shim module exporting `HTTPS`, `DNS`, `SESSION_NS`, `handle`, `redirect`, `config`, `wanted`."
-        ),
+        shim_item,
         (
             "crates/hooks/hook/src/hub/mod.rs:\n"
             f"     - Add `&crate::{slug}::DNS` to `DNS`.\n"
@@ -465,8 +471,8 @@ def format_remaining_checklist(
         "     - python3 tools/verify.py  # or `just verify`\n"
         "     - python3 tools/hygiene_check.py\n"
         "     - python3 -m unittest discover -s tools -p 'test_*.py' -v\n"
-        f"     - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings\n"
-        f"     - cargo nextest run --locked -p peerparty_hook_{slug}"
+        f"     - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings -D dead_code -D unused_imports\n"
+        f"     - cargo nextest run --profile ci --locked -p peerparty_hook_{slug}"
     )
     numbered = "".join(f"  {idx}. {body}\n" for idx, body in enumerate(items, 1))
     return f"""{wired_note}
