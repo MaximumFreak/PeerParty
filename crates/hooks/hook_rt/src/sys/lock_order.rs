@@ -111,6 +111,13 @@ mod imp {
     /// or lock-order inversion.
     #[track_caller]
     #[inline]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::panic,
+            reason = "debug-only lock-order violation check intentionally panics"
+        )
+    )]
     pub fn enter(level: LockLevel, name: &'static str) -> OrderGuard {
         let _ = HELD.try_with(|cell| {
             let mut stack = cell.borrow_mut();
@@ -143,6 +150,13 @@ mod imp {
     /// Panics if the current thread currently holds any tracked lock before `callout`.
     #[track_caller]
     #[inline]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::panic,
+            reason = "debug-only callout-under-lock check intentionally panics"
+        )
+    )]
     pub fn assert_no_locks_held(callout: &str) {
         let _ = HELD.try_with(|cell| {
             let stack = cell.borrow();
