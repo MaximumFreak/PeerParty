@@ -111,15 +111,13 @@ pub(super) fn join_library_paths(libraries: &[PathBuf]) -> Option<String> {
         libraries
             .iter()
             .map(|p| {
-                let path = if p
-                    .file_name()
+                if p.file_name()
                     .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
                 {
-                    p.clone()
+                    p.to_string_lossy()
                 } else {
-                    p.join("steamapps")
-                };
-                path.to_string_lossy().into_owned()
+                    std::borrow::Cow::Owned(p.join("steamapps").to_string_lossy().into_owned())
+                }
             })
             .collect::<Vec<_>>()
             .join(":"),
@@ -150,7 +148,7 @@ pub fn find_steam_linux_runtime(libraries: &[PathBuf]) -> Option<PathBuf> {
 /// Finds UMU's own container runtime (`steamrt3` > `steamrt4`) `_v2-entry-point` under
 /// `$XDG_DATA_HOME/umu` or `~/.local/share/umu` when no Steam Linux Runtime is installed.
 fn find_umu_linux_runtime(home: &Path, xdg_data_home: Option<&Path>) -> Option<PathBuf> {
-    let mut bases = Vec::new();
+    let mut bases = Vec::with_capacity(2);
     if let Some(xdg) = xdg_data_home.filter(|p| !p.as_os_str().is_empty()) {
         bases.push(xdg.join("umu"));
     }

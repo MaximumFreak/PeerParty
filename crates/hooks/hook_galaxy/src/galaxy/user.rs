@@ -226,16 +226,16 @@ sign_in_shims! {
 // asked without them. Ours lives for the run; anyone else's is empty.
 
 /// A user data's owner: GalaxyID() (0) is this player.
-pub(super) fn user_data_of(user: Gid) -> Vec<(String, String)> {
+fn user_data_entry_of(user: Gid, index: usize) -> Option<(String, String)> {
     let id = gid(user);
     if id != 0 && id != my_id() {
-        return Vec::new();
+        return None;
     }
     crate::galaxy::lock_sdk(&S, "galaxy.s")
         .user_data
         .iter()
+        .nth(index)
         .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
 }
 
 pub(super) fn user_data_value_of(id: u64, key: &str) -> Option<String> {
@@ -313,7 +313,7 @@ vmethod! { fn get_user_data_count(_this: usize, user: Gid) -> u32 { ours(); user
 vmethod! {
     fn get_user_data_by_index(_this: usize, index: u32, key: *mut c_char, klen: u32, value: *mut c_char, vlen: u32, user: Gid) -> bool {
         ours();
-        let Some((k, v)) = user_data_of(user).into_iter().nth(index as usize) else { return false };
+        let Some((k, v)) = user_data_entry_of(user, index as usize) else { return false };
         copy_out(&k, key, klen);
         copy_out(&v, value, vlen);
         true

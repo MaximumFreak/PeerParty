@@ -80,8 +80,9 @@ ffi_fn! {
         if out.is_null() {
             return;
         }
-        let ids = call_ref(h).map(|c| c.0.lock().participants.clone()).unwrap_or_default();
-        let (ptr, size) = alloc_span_raw(&ids);
+        let (ptr, size) = call_ref(h).map_or((std::ptr::null_mut(), 0), |c| {
+            alloc_span_raw(&c.0.lock().participants)
+        });
         // SAFETY: Caller guarantees non-null `out` is valid for writes.
         unsafe { *out = Discord_UInt64Span { ptr, size } };
     }
@@ -338,10 +339,8 @@ ffi_fn! {
         if out.is_null() {
             return;
         }
-        let ids = call_info_ref(h)
-            .map(|d| d.participants.clone())
-            .unwrap_or_default();
-        let (ptr, size) = alloc_span_raw(&ids);
+        let (ptr, size) = call_info_ref(h)
+            .map_or((std::ptr::null_mut(), 0), |d| alloc_span_raw(&d.participants));
         // SAFETY: Caller guarantees non-null `out` is valid for writes.
         unsafe { *out = Discord_UInt64Span { ptr, size } };
     }
