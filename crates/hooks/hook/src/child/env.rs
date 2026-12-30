@@ -138,22 +138,21 @@ pub(super) unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
     out
 }
 
-/// The environment a companion server child gets: the caller's (or this process's)
-/// environment without split-screen/IPC vars, plus `extras`.
-pub(super) fn companion_env(env: usize, unicode: bool, extras: &[(&str, String)]) -> Option<Block> {
+fn map_env_block(
+    env: usize,
+    unicode: bool,
+    on_wide: impl FnOnce(*const u16) -> Option<Vec<u16>>,
+    on_ansi: impl FnOnce(*const u8) -> Option<Vec<u8>>,
+) -> Option<Block> {
     use windows_sys::Win32::System::Environment::{
         FreeEnvironmentStringsW, GetEnvironmentStringsW,
     };
-    let push_wide = |s: &str, out: &mut Vec<u16>| out.extend(s.encode_utf16());
-    let push_ansi = |s: &str, out: &mut Vec<u8>| out.extend_from_slice(s.as_bytes());
     if env != 0 {
-        return Some(if unicode {
-            // SAFETY: Non-null caller-provided Unicode environment block for `CreateProcessInternalW`.
-            Block::Wide(unsafe { companion_block(env as *const u16, extras, push_wide) })
+        return if unicode {
+            on_wide(env as *const u16).map(Block::Wide)
         } else {
-            // SAFETY: Non-null caller-provided ANSI environment block for `CreateProcessInternalW`.
-            Block::Ansi(unsafe { companion_block(env as *const u8, extras, push_ansi) })
-        });
+            on_ansi(env as *const u8).map(Block::Ansi)
+        };
     }
     // SAFETY: `GetEnvironmentStringsW` has no preconditions and returns null on failure.
     let own = unsafe { GetEnvironmentStringsW() };
@@ -161,10 +160,25 @@ pub(super) fn companion_env(env: usize, unicode: bool, extras: &[(&str, String)]
         return None;
     }
     // SAFETY: `own` is a valid non-null double-NUL-terminated UTF-16 block owned until `FreeEnvironmentStringsW`.
-    let block = unsafe { companion_block(own as *const u16, extras, push_wide) };
+    let block = on_wide(own as *const u16);
     // SAFETY: `own` was returned by `GetEnvironmentStringsW` and is freed once here.
     unsafe { FreeEnvironmentStringsW(own) };
-    Some(Block::Wide(block))
+    block.map(Block::Wide)
+}
+
+/// The environment a companion server child gets: the caller's (or this process's)
+/// environment without split-screen/IPC vars, plus `extras`.
+pub(super) fn companion_env(env: usize, unicode: bool, extras: &[(&str, String)]) -> Option<Block> {
+    let push_wide = |s: &str, out: &mut Vec<u16>| out.extend(s.encode_utf16());
+    let push_ansi = |s: &str, out: &mut Vec<u8>| out.extend_from_slice(s.as_bytes());
+    map_env_block(
+        env,
+        unicode,
+        // SAFETY: Valid non-null double-NUL-terminated UTF-16 environment block.
+        |p| Some(unsafe { companion_block(p, extras, push_wide) }),
+        // SAFETY: Valid non-null double-NUL-terminated ANSI environment block.
+        |p| Some(unsafe { companion_block(p, extras, push_ansi) }),
+    )
 }
 
 /// The entries of a block that ends in an empty one, without PeerParty's; None when it
@@ -209,26 +223,12 @@ pub(super) unsafe fn filter_block<T: Copy + Into<u32>>(block: *const T) -> Optio
 /// The environment a child left alone gets: the one it was given (wide or ANSI), else
 /// this process's, without PeerParty's variables. None: nothing to take out.
 pub(super) fn scrubbed_env(env: usize, unicode: bool) -> Option<Block> {
-    use windows_sys::Win32::System::Environment::{
-        FreeEnvironmentStringsW, GetEnvironmentStringsW,
-    };
-    if env != 0 {
-        return if unicode {
-            // SAFETY: Non-null caller-provided Unicode environment block for `CreateProcessInternalW`.
-            unsafe { filter_block(env as *const u16) }.map(Block::Wide)
-        } else {
-            // SAFETY: Non-null caller-provided ANSI environment block for `CreateProcessInternalW`.
-            unsafe { filter_block(env as *const u8) }.map(Block::Ansi)
-        };
-    }
-    // SAFETY: `GetEnvironmentStringsW` has no preconditions and returns null on failure.
-    let own = unsafe { GetEnvironmentStringsW() };
-    if own.is_null() {
-        return None;
-    }
-    // SAFETY: `own` is a valid non-null double-NUL-terminated UTF-16 block owned until `FreeEnvironmentStringsW`.
-    let block = unsafe { filter_block(own as *const u16) };
-    // SAFETY: `own` was returned by `GetEnvironmentStringsW` and is freed once here.
-    unsafe { FreeEnvironmentStringsW(own) };
-    block.map(Block::Wide)
+    map_env_block(
+        env,
+        unicode,
+        // SAFETY: Valid non-null double-NUL-terminated UTF-16 environment block.
+        |p| unsafe { filter_block(p) },
+        // SAFETY: Valid non-null double-NUL-terminated ANSI environment block.
+        |p| unsafe { filter_block(p) },
+    )
 }

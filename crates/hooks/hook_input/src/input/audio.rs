@@ -473,6 +473,20 @@ fn container_of_interface(path: &[u16]) -> Option<[u8; 16]> {
 }
 
 /// A property of endpoint `dev` (IMMDevice::OpenPropertyStore, IPropertyStore::GetValue):
+/// Reads a NUL-terminated UTF-16 string up to 512 code units.
+///
+/// # Safety
+/// `s` must be non-null and readable up to the first NUL or 512 `u16` elements.
+unsafe fn read_wide_512(s: *const u16) -> String {
+    let mut n = 0;
+    // SAFETY: Caller guarantees `s` is readable up to the first NUL or 512 code units.
+    while unsafe { *s.add(n) } != 0 && n < 512 {
+        n += 1;
+    }
+    // SAFETY: `s` is readable for `n` `u16` elements verified above.
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(s, n) })
+}
+
 /// a GUID (VT_CLSID) or a string (VT_LPWSTR).
 fn endpoint_prop(dev: usize, key: &Key) -> (Option<[u8; 16]>, Option<String>) {
     let mut store = 0usize;
@@ -496,21 +510,8 @@ fn endpoint_prop(dev: usize, key: &Key) -> (Option<[u8; 16]>, Option<String>) {
     let out = match (ok, v.vt) {
         // SAFETY: `v.vt == 72` (`VT_CLSID`) guarantees `p` points to a valid 16-byte GUID until `PropVariantClear`.
         (true, 72) if p != 0 => (Some(unsafe { *(p as *const [u8; 16]) }), None),
-        (true, 31) if p != 0 => {
-            let s = p as *const u16;
-            let mut n = 0;
-            // SAFETY: `v.vt == 31` (`VT_LPWSTR`) guarantees `s` is a NUL-terminated UTF-16 string; bounded to 512 chars.
-            while unsafe { *s.add(n) } != 0 && n < 512 {
-                n += 1;
-            }
-            (
-                None,
-                // SAFETY: `s` is readable for `n` `u16` elements verified above.
-                Some(String::from_utf16_lossy(unsafe {
-                    std::slice::from_raw_parts(s, n)
-                })),
-            )
-        }
+        // SAFETY: `v.vt == 31` (`VT_LPWSTR`) guarantees `p` points to a NUL-terminated UTF-16 string.
+        (true, 31) if p != 0 => (None, Some(unsafe { read_wide_512(p as *const u16) })),
         _ => (None, None),
     };
     // SAFETY: `v` was initialized and populated by `IPropertyStore::GetValue`.
@@ -569,13 +570,8 @@ fn endpoint_id(dev: usize) -> Option<String> {
     if vcall!(dev, 5, fn(*mut *mut u16) -> i32, &mut p) < 0 || p.is_null() {
         return None;
     }
-    let mut n = 0;
-    // SAFETY: `IMMDevice::GetId` returns a NUL-terminated UTF-16 COM string; bounded to 512 chars.
-    while unsafe { *p.add(n) } != 0 && n < 512 {
-        n += 1;
-    }
-    // SAFETY: `p` is readable for `n` `u16` elements verified above.
-    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+    // SAFETY: `IMMDevice::GetId` returns a NUL-terminated UTF-16 COM string.
+    let s = unsafe { read_wide_512(p) };
     // SAFETY: `p` was allocated by COM task allocator in `IMMDevice::GetId`.
     unsafe { CoTaskMemFree(p.cast()) };
     Some(s)

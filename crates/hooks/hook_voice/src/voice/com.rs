@@ -81,18 +81,27 @@ pub fn enumerator() -> Option<usize> {
 
 const MAX_WIDE_LEN: usize = 32_768;
 
+/// Reads a NUL-terminated UTF-16 string up to `MAX_WIDE_LEN` code units.
+///
+/// # Safety
+/// `p` must be non-null and valid for reads up to the first NUL or `MAX_WIDE_LEN` `u16`s.
+unsafe fn read_wide(p: *const u16) -> String {
+    let mut n = 0;
+    // SAFETY: Caller guarantees `p` is readable up to the first NUL or `MAX_WIDE_LEN`.
+    while n < MAX_WIDE_LEN && unsafe { *p.add(n) } != 0 {
+        n += 1;
+    }
+    // SAFETY: `p` is valid for reads of `n` UTF-16 code units up to the NUL terminator or `MAX_WIDE_LEN`.
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
+}
+
 /// A string COM allocated, freed.
 pub fn take_wide(p: *mut u16) -> Option<String> {
     if p.is_null() {
         return None;
     }
-    let mut n = 0;
-    // SAFETY: `p` is a non-null NUL-terminated UTF-16 string allocated by COM, bounded by `MAX_WIDE_LEN`.
-    while n < MAX_WIDE_LEN && unsafe { *p.add(n) } != 0 {
-        n += 1;
-    }
-    // SAFETY: `p` is valid for reads of `n` UTF-16 code units up to the NUL terminator or `MAX_WIDE_LEN`.
-    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+    // SAFETY: `p` is a non-null NUL-terminated UTF-16 string allocated by COM.
+    let s = unsafe { read_wide(p) };
     // SAFETY: `p` was allocated by COM task memory and is freed exactly once here.
     unsafe { CoTaskMemFree(p as *const c_void) };
     Some(s)
@@ -140,19 +149,8 @@ pub fn device_name(dev: usize) -> Option<String> {
     // VT_LPWSTR
     let name = if ok && v.vt == 31 {
         let p = v.value[0] as usize as *const u16;
-        if !p.is_null() {
-            let mut n = 0;
-            // SAFETY: `v.vt == VT_LPWSTR` and `p` is a non-null NUL-terminated UTF-16 string owned by `v`, bounded by `MAX_WIDE_LEN`.
-            while n < MAX_WIDE_LEN && unsafe { *p.add(n) } != 0 {
-                n += 1;
-            }
-            // SAFETY: `p` is valid for reads of `n` UTF-16 code units up to the NUL terminator or `MAX_WIDE_LEN`.
-            Some(String::from_utf16_lossy(unsafe {
-                std::slice::from_raw_parts(p, n)
-            }))
-        } else {
-            None
-        }
+        // SAFETY: `v.vt == VT_LPWSTR` and `p` is a non-null NUL-terminated UTF-16 string owned by `v`.
+        (!p.is_null()).then(|| unsafe { read_wide(p) })
     } else {
         None
     };

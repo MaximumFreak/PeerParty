@@ -97,17 +97,7 @@ pub(super) fn hook_kbm() -> usize {
 
 /// Pure helper: answers `GetAsyncKeyState(vkey)` from a `Virtual` snapshot.
 pub(crate) fn virtual_async_key_state(vkey: i32, snap: &InputSnapshot) -> i16 {
-    let down = match vkey {
-        0x01 => snap.mouse.active && snap.mouse.is_down(MOUSE_LEFT),
-        0x02 => snap.mouse.active && snap.mouse.is_down(MOUSE_RIGHT),
-        0x04 => snap.mouse.active && snap.mouse.is_down(MOUSE_MIDDLE),
-        0x05 => snap.mouse.active && snap.mouse.is_down(MOUSE_X1),
-        0x06 => snap.mouse.active && snap.mouse.is_down(MOUSE_X2),
-        0x5B | 0x5C => false,
-        0..=255 => snap.keyboard.active && snap.keyboard.is_down(vkey as u8),
-        _ => false,
-    };
-    if down { i16::MIN } else { 0 }
+    virtual_kbm_key_state(vkey, &snap.keyboard, &snap.mouse)
 }
 
 /// Lock-free virtual keyboard/mouse key-transition and last-cursor state for a split-screen copy.
