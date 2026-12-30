@@ -480,15 +480,23 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     return errors
 
 
-_FUZZ_DENY_SECTIONS = ("graph", "advisories", "bans", "sources")
+_FUZZ_DENY_SECTIONS = ("graph", "advisories", "sources")
 _FUZZ_DENY_EXTRA_LICENSES = frozenset({"NCSA"})
+_FUZZ_DENY_EXTRA_BAN_SKIPS = frozenset(
+    {
+        "windows-link@0.2.1",
+        "windows-sys@0.61.2",
+    }
+)
 
 
 def check_fuzz_deny_parity(root: pathlib.Path) -> list[str]:
     """Verify `fuzz/deny.toml` matches root `deny.toml` across all policy sections.
 
     Only `"NCSA"` (for `libfuzzer-sys`) may appear in `fuzz/deny.toml`'s
-    `[licenses].allow` without also appearing in root `deny.toml`.
+    `[licenses].allow` without also appearing in root `deny.toml`, and only the
+    documented fuzz-only duplicate crate skips in `_FUZZ_DENY_EXTRA_BAN_SKIPS`
+    (with non-empty reasons) may appear in `fuzz/deny.toml`'s `[bans].skip`.
     """
     root_path = root / "deny.toml"
     fuzz_path = root / "fuzz" / "deny.toml"
@@ -510,6 +518,59 @@ def check_fuzz_deny_parity(root: pathlib.Path) -> list[str]:
                 f"fuzz/deny.toml [{section}] differs from deny.toml [{section}] "
                 "(keep deny policies in sync)"
             )
+
+    root_bans = root_cfg.get("bans")
+    fuzz_bans = fuzz_cfg.get("bans")
+    if isinstance(root_bans, dict) and isinstance(fuzz_bans, dict):
+        root_bans_other = {k: v for k, v in root_bans.items() if k != "skip"}
+        fuzz_bans_other = {k: v for k, v in fuzz_bans.items() if k != "skip"}
+        if root_bans_other != fuzz_bans_other:
+            errors.append(
+                "fuzz/deny.toml [bans] settings (outside skip) differ from deny.toml [bans]"
+            )
+        root_skip = root_bans.get("skip", [])
+        fuzz_skip = fuzz_bans.get("skip", [])
+        if not isinstance(root_skip, list) or not isinstance(fuzz_skip, list):
+            errors.append("deny.toml / fuzz/deny.toml [bans].skip must be arrays")
+        else:
+            root_skip_map: dict[str, object] = {}
+            for entry in root_skip:
+                if isinstance(entry, dict) and isinstance(entry.get("crate"), str):
+                    root_skip_map[entry["crate"]] = entry
+            fuzz_skip_map: dict[str, object] = {}
+            for entry in fuzz_skip:
+                if isinstance(entry, dict) and isinstance(entry.get("crate"), str):
+                    fuzz_skip_map[entry["crate"]] = entry
+            missing_skips = [c for c in root_skip_map if c not in fuzz_skip_map]
+            if missing_skips:
+                errors.append(
+                    f"fuzz/deny.toml [bans].skip is missing root skip(s): {missing_skips}"
+                )
+            for c, root_entry in root_skip_map.items():
+                if c in fuzz_skip_map and fuzz_skip_map[c] != root_entry:
+                    errors.append(
+                        f"fuzz/deny.toml [bans].skip entry for {c} differs from deny.toml"
+                    )
+            extra_skips = [
+                c
+                for c in fuzz_skip_map
+                if c not in root_skip_map and c not in _FUZZ_DENY_EXTRA_BAN_SKIPS
+            ]
+            if extra_skips:
+                errors.append(
+                    f"fuzz/deny.toml [bans].skip has unauthorized extra skip(s): {extra_skips} "
+                    f"(only {sorted(_FUZZ_DENY_EXTRA_BAN_SKIPS)} allowed)"
+                )
+            for c in sorted(_FUZZ_DENY_EXTRA_BAN_SKIPS):
+                entry = fuzz_skip_map.get(c)
+                if c not in root_skip_map and isinstance(entry, dict):
+                    reason = entry.get("reason")
+                    if not isinstance(reason, str) or not reason.strip():
+                        errors.append(
+                            f"fuzz/deny.toml [bans].skip entry for {c} is missing a non-empty reason"
+                        )
+    elif root_bans != fuzz_bans:
+        errors.append("fuzz/deny.toml [bans] differs from deny.toml [bans]")
 
     root_lic = root_cfg.get("licenses")
     fuzz_lic = fuzz_cfg.get("licenses")

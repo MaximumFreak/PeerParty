@@ -71,34 +71,55 @@ runs:
           if (-not $found) { throw "Embedded $($entry[2]) hook DLL header check failed" }
         }
 
-        # Verify PE32+ DllCharacteristics hardening flags on peerparty.exe.
-        if ($exeBytes.Length -lt 0x40 -or $exeBytes[0] -ne 0x4D -or $exeBytes[1] -ne 0x5A) {
-          throw "PE hardening check failed: $exe is missing MZ header"
-        }
-        $peOffset = [BitConverter]::ToInt32($exeBytes, 0x3C)
-        if ($peOffset -lt 0 -or $peOffset + 24 + 72 -gt $exeBytes.Length) {
-          throw "PE hardening check failed: $exe has invalid PE header offset ($peOffset)"
-        }
-        $peSig = [BitConverter]::ToUInt32($exeBytes, $peOffset)
-        if ($peSig -ne 0x00004550) {
-          throw "PE hardening check failed: $exe has invalid PE signature"
-        }
-        $optMagic = [BitConverter]::ToUInt16($exeBytes, $peOffset + 24)
-        if ($optMagic -ne 0x020B) {
-          throw "PE hardening check failed: expected PE32+ (0x020B) for $exe, got 0x$($optMagic.ToString('X4'))"
-        }
-        $dllChars = [BitConverter]::ToUInt16($exeBytes, $peOffset + 24 + 70)
-        $requiredFlags = @(
-          @("HIGHENTROPYVA", 0x0020),
-          @("DYNAMICBASE",   0x0040),
-          @("NXCOMPAT",      0x0100)
-        )
-        foreach ($item in $requiredFlags) {
-          if (($dllChars -band $item[1]) -eq 0) {
-            throw "PE hardening check failed: $exe is missing /$($item[0]) (DllCharacteristics=0x$($dllChars.ToString('X4')))"
+        # Verify PE DllCharacteristics hardening flags on peerparty.exe and both hook DLLs.
+        function Assert-PeHardening {
+          param(
+            [Parameter(Mandatory = $true)][string]$Path,
+            [Parameter(Mandatory = $true)][byte[]]$Bytes,
+            [Parameter(Mandatory = $true)][UInt16]$ExpectedMagic,
+            [Parameter(Mandatory = $true)][string]$Label
+          )
+          if ($Bytes.Length -lt 0x40 -or $Bytes[0] -ne 0x4D -or $Bytes[1] -ne 0x5A) {
+            throw "PE hardening check failed: $Path is missing MZ header"
           }
+          $peOffset = [BitConverter]::ToInt32($Bytes, 0x3C)
+          if ($peOffset -lt 0 -or $peOffset + 24 + 72 -gt $Bytes.Length) {
+            throw "PE hardening check failed: $Path has invalid PE header offset ($peOffset)"
+          }
+          $peSig = [BitConverter]::ToUInt32($Bytes, $peOffset)
+          if ($peSig -ne 0x00004550) {
+            throw "PE hardening check failed: $Path has invalid PE signature"
+          }
+          $optMagic = [BitConverter]::ToUInt16($Bytes, $peOffset + 24)
+          if ($optMagic -ne $ExpectedMagic) {
+            throw "PE hardening check failed: expected $Label (0x$($ExpectedMagic.ToString('X4'))) for $Path, got 0x$($optMagic.ToString('X4'))"
+          }
+          # DllCharacteristics is at offset 70 (0x46) in both PE32 and PE32+ OptionalHeader.
+          $dllChars = [BitConverter]::ToUInt16($Bytes, $peOffset + 24 + 70)
+          if ($ExpectedMagic -eq 0x020B) {
+            $requiredFlags = @(
+              @("HIGHENTROPYVA", 0x0020),
+              @("DYNAMICBASE",   0x0040),
+              @("NXCOMPAT",      0x0100)
+            )
+          } else {
+            $requiredFlags = @(
+              @("DYNAMICBASE", 0x0040),
+              @("NXCOMPAT",    0x0100)
+            )
+          }
+          foreach ($item in $requiredFlags) {
+            if (($dllChars -band $item[1]) -eq 0) {
+              throw "PE hardening check failed: $Path is missing /$($item[0]) (DllCharacteristics=0x$($dllChars.ToString('X4')))"
+            }
+          }
+          $flagNames = ($requiredFlags | ForEach-Object { $_[0] }) -join ", "
+          Write-Host "Verified $Label DllCharacteristics on $(Split-Path -Leaf $Path): 0x$($dllChars.ToString('X4')) ($flagNames)"
         }
-        Write-Host "Verified PE32+ DllCharacteristics on peerparty.exe: 0x$($dllChars.ToString('X4')) (HIGHENTROPYVA, DYNAMICBASE, NXCOMPAT)"
+
+        Assert-PeHardening -Path $exe -Bytes $exeBytes -ExpectedMagic 0x020B -Label "PE32+"
+        Assert-PeHardening -Path $hook64 -Bytes ([IO.File]::ReadAllBytes($hook64)) -ExpectedMagic 0x020B -Label "PE32+"
+        Assert-PeHardening -Path $hook32 -Bytes ([IO.File]::ReadAllBytes($hook32)) -ExpectedMagic 0x010B -Label "PE32"
 
         powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
         if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
