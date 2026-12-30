@@ -611,15 +611,16 @@ impl ShellUi {
                 );
 
                 if let Some(ip) = &connect_ip {
+                    let addr = peer.connect_addr(ip);
+                    let tip = peer_ip_tooltip(peer);
                     ui.add_space(5.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
                         let is_online = peer.public() || peer.via == "room";
                         let ip_icon = if is_online { Icon::Globe } else { Icon::Link };
-                        let ip_tint = if is_online { Some(ACCENT_HI) } else { None };
-                        if ip_copy_pill(ui, ip_icon, ip, t!("overlay.peer_ip_detail"), ip_tint) {
-                            ui.ctx().copy_text(ip.to_string());
-                            self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
+                        if ip_copy_pill(ui, ip_icon, &addr, &tip, is_online.then_some(ACCENT_HI)) {
+                            ui.ctx().copy_text(addr.clone());
+                            self.show_toast(t!("overlay.copied_ip", ip = addr), GOOD);
                         }
                     });
                 }
@@ -781,8 +782,16 @@ fn peer_connect_ip(
     p.shown_ip().or_else(|| ip_to_type(game, p))
 }
 
-/// Segmented pill displaying a player's IP in monospace alongside a tactile `Copy IP`
-/// action cap, matching `pill_button` height (26px) and radius (7px).
+fn peer_ip_tooltip(peer: &peerparty_rt::game_state::Peer) -> String {
+    let base = t!("overlay.peer_ip_detail");
+    match peer.ports_summary().filter(|_| peer.ports.len() > 1) {
+        Some(summary) => format!("{base}\n{}", t!("overlay.open_ports", ports = summary)),
+        None => base.to_string(),
+    }
+}
+
+/// Segmented pill displaying a player's IP (or `IP:port`) in monospace alongside a
+/// tactile `Copy IP` action cap, matching `pill_button` height (26px) and radius (7px).
 pub(super) fn ip_copy_pill(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -790,21 +799,16 @@ pub(super) fn ip_copy_pill(
     tooltip: &str,
     tint: Option<Color32>,
 ) -> bool {
-    let copy_label = t!("overlay.copy_ip");
-    let ip_gal = ui.painter().layout_no_wrap(
-        ip.to_string(),
-        egui::FontId::monospace(11.5),
-        Color32::PLACEHOLDER,
-    );
-    let copy_gal = ui.painter().layout_no_wrap(
-        copy_label.to_string(),
-        theme::strong(11.5),
-        Color32::PLACEHOLDER,
-    );
+    let p = ui.painter();
+    let lay = |s: &str, f| p.layout_no_wrap(s.into(), f, Color32::PLACEHOLDER);
+    let ip_gal = lay(ip, egui::FontId::monospace(11.5));
+    let copy_gal = lay(t!("overlay.copy_ip"), theme::strong(11.5));
+    let copied_gal = lay(t!("overlay.copied"), theme::strong(11.5));
+    let cap_text_w = copy_gal.size().x.max(copied_gal.size().x);
 
     let icon_sz = 11.5;
     let left_w = 8.0 + icon_sz + 5.0 + ip_gal.size().x + 9.0;
-    let right_w = 8.0 + icon_sz + 5.0 + copy_gal.size().x + 9.0;
+    let right_w = 8.0 + icon_sz + 5.0 + cap_text_w + 9.0;
     let total_w = left_w + 1.0 + right_w;
     let h = 26.0;
 
@@ -923,12 +927,13 @@ pub(super) fn ip_copy_pill(
             icon_sz,
             copy_ic_col,
         );
+        let active_gal = if just_copied { copied_gal } else { copy_gal };
         p.galley(
             pos2(
                 split_x + 1.0 + 8.0 + icon_sz + 5.0,
-                cy - copy_gal.size().y * 0.5 + press_y,
+                cy - active_gal.size().y * 0.5 + press_y,
             ),
-            copy_gal,
+            active_gal,
             copy_fg,
         );
 

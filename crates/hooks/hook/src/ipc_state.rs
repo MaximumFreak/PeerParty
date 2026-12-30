@@ -215,6 +215,41 @@ fn push_lobby_field(
     ));
 }
 
+const PORTS_REFRESH_EVERY: Duration = Duration::from_secs(2);
+
+/// Publishes this process's open listening game ports in peer presence on a throttled
+/// cadence so trusted peers (LAN / Room) can copy a Direct Connect `IP:port`.
+/// `Trust::Public` peers never receive this key (stripped in `lan/policy.rs`).
+fn refresh_listening_ports() {
+    if crate::net::lan_if_started().is_none() {
+        return;
+    }
+    let now = Instant::now();
+    let changed = {
+        let mut cache = crate::sys::lock(&super::STATE.ports_cache);
+        if cache
+            .0
+            .is_some_and(|at| now.saturating_duration_since(at) < PORTS_REFRESH_EVERY)
+        {
+            return;
+        }
+        cache.0 = Some(now);
+        let formatted =
+            peerparty_core::format_listening_ports(&crate::net::ipfwd::listening_ports());
+        if cache.1 == formatted {
+            return;
+        }
+        cache.1.clone_from(&formatted);
+        formatted
+    };
+    let kv = if changed.is_empty() {
+        Vec::new()
+    } else {
+        vec![(peerparty_core::PORTS_PRESENCE_KEY.into(), changed)]
+    };
+    crate::net::set_presence("ipfwd_ports", kv);
+}
+
 fn build_peers_json(
     lan: Option<&peerparty_core::Lan>,
     here: Option<&peerparty_core::Lobby>,
@@ -268,7 +303,7 @@ fn build_peers_json(
                 } else {
                     name
                 };
-                Json::obj(vec![
+                let mut entry = vec![
                     ("id", Json::str(p.hex())),
                     ("name", Json::str(name)),
                     ("server", Json::Bool(server)),
@@ -280,7 +315,23 @@ fn build_peers_json(
                     ("fp", Json::str(fp)),
                     ("same_build", Json::Bool(crate::net::same_build(p))),
                     ("muted", Json::Bool(crate::voice::player_muted(p))),
-                ])
+                ];
+                if matches!(
+                    trust,
+                    Some(peerparty_core::Trust::Lan | peerparty_core::Trust::Room)
+                ) && let Some((_, raw)) = presence
+                    .iter()
+                    .find(|(k, _)| k == peerparty_core::PORTS_PRESENCE_KEY)
+                {
+                    let ports = peerparty_core::parse_listening_ports(raw);
+                    if !ports.is_empty() {
+                        entry.push((
+                            "ports",
+                            Json::str(peerparty_core::format_listening_ports(&ports)),
+                        ));
+                    }
+                }
+                Json::obj(entry)
             })
             .collect()
     } else if vlan_on {
@@ -427,6 +478,9 @@ pub(super) fn state() -> String {
         )]),
     ));
     let lan = crate::net::lan_if_started();
+    if lan.is_some() {
+        refresh_listening_ports();
+    }
     // The overlay's internet switch: whether it's on, and whether there's anything
     // (a room code or public sessions) for it to switch.
     fields.push((

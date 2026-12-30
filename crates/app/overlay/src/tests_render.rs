@@ -485,12 +485,12 @@ fn each_player_is_listed_once_with_the_same_buttons() {
         (alex.main, alex.second, alex.third),
         (Action::Join(1), Action::Invite(1), Action::Profile(1))
     );
-    // Somewhere the game can't invite to: no Invite.
+    // Somewhere the game can't invite to: Copy IP replaces Invite when an address is known.
     o.state.can_invite = false;
     let alex = o.rows().into_iter().find(|r| r.title == "Alex").unwrap();
     assert_eq!(
         (alex.main, alex.second, alex.third),
-        (Action::Join(1), Action::None, Action::Profile(1))
+        (Action::Join(1), Action::CopyPeerIp(1), Action::Profile(1))
     );
     // Nothing to say about inviting when the game just isn't hosting yet.
     o.state.invite_block = Some(InviteBlock::HostFirst);

@@ -257,7 +257,7 @@ fn a_dedicated_server_is_listed_as_a_server() {
     assert_eq!(server.detail, "Dedicated server  \u{b7}  192.168.1.20");
     assert!(
         server.main == Action::Join(0)
-            && server.second_label.is_empty()
+            && server.second == Action::CopyPeerIp(0)
             && server.third_label.is_empty()
     );
     let sam = rows.iter().find(|r| r.title == "Sam").unwrap();
