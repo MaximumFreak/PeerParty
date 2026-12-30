@@ -35,12 +35,14 @@ jobs:
             cache_key: mutants-core-linux-v1
             output_dir: mutants-core.out
             artifact_name: mutants-core-report
-            summary_title: "`peerparty_core`: `wire.rs`, `wire/codec.rs`, `crypto.rs`"
+            summary_title: "`peerparty_core`: `wire.rs`, `wire/codec.rs`, `crypto.rs`, `inet/code.rs`, `mesh/framing.rs`"
             mutants_args: >-
               --package peerparty_core
               --file crates/core/core/src/wire.rs
               --file crates/core/core/src/wire/codec.rs
               --file crates/core/core/src/crypto.rs
+              --file crates/core/core/src/inet/code.rs
+              --file crates/core/core/src/mesh/framing.rs
     defaults:
       run:
         shell: bash

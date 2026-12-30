@@ -77,6 +77,9 @@ skip = [
     # Windows sys bindings split: glutin/region/winit (0.52), rustix 0.38 (0.59), workspace (0.61)
     { crate = "windows-sys@0.52.0", reason = "transitive via glutin / region / winit" },
     { crate = "windows-sys@0.59.0", reason = "transitive via rustix 0.38" },
+    # Fuzz-only duplicates pulled via rustix 1.1.7 (windows-sys 0.101.0 -> windows-link 0.101.0)
+    { crate = "windows-link@0.2.1", reason = "fuzz-only duplicate: workspace uses 0.2.1, rustix 1.1.7 pulls windows-sys 0.101.0 -> windows-link 0.101.0" },
+    { crate = "windows-sys@0.61.2", reason = "fuzz-only duplicate: workspace uses 0.61.2, rustix 1.1.7 pulls windows-sys 0.101.0" },
 ]
 
 [sources]

@@ -46,9 +46,51 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw "$env:HOOK_ARCH $env:HOOK_PROFILE hook build failed" }
 
         $dll = (Resolve-Path "target/$targetTriple/$profileDir/peerparty_hook.dll").Path
-        $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($dll))
+        $dllBytes = [IO.File]::ReadAllBytes($dll)
+        $latin = [Text.Encoding]::GetEncoding(28591).GetString($dllBytes)
         if ($latin -match "vcruntime140\.dll") {
           throw "$outName imports vcruntime140.dll; static CRT flag did not apply"
         }
+
+        # Verify PE DllCharacteristics hardening flags on built hook DLL.
+        if ($dllBytes.Length -lt 0x40 -or $dllBytes[0] -ne 0x4D -or $dllBytes[1] -ne 0x5A) {
+          throw "PE hardening check failed: $outName is missing MZ header"
+        }
+        $peOffset = [BitConverter]::ToInt32($dllBytes, 0x3C)
+        if ($peOffset -lt 0 -or $peOffset + 24 + 72 -gt $dllBytes.Length) {
+          throw "PE hardening check failed: $outName has invalid PE header offset ($peOffset)"
+        }
+        $peSig = [BitConverter]::ToUInt32($dllBytes, $peOffset)
+        if ($peSig -ne 0x00004550) {
+          throw "PE hardening check failed: $outName has invalid PE signature"
+        }
+        $expectedMagic = if ($env:HOOK_ARCH -eq "x64") { [UInt16]0x020B } else { [UInt16]0x010B }
+        $peLabel = if ($env:HOOK_ARCH -eq "x64") { "PE32+" } else { "PE32" }
+        $optMagic = [BitConverter]::ToUInt16($dllBytes, $peOffset + 24)
+        if ($optMagic -ne $expectedMagic) {
+          throw "PE hardening check failed: expected $peLabel (0x$($expectedMagic.ToString('X4'))) for $outName, got 0x$($optMagic.ToString('X4'))"
+        }
+        # DllCharacteristics is at offset 70 (0x46) in both PE32 and PE32+ OptionalHeader.
+        $dllChars = [BitConverter]::ToUInt16($dllBytes, $peOffset + 24 + 70)
+        if ($expectedMagic -eq 0x020B) {
+          $requiredFlags = @(
+            @("HIGHENTROPYVA", 0x0020),
+            @("DYNAMICBASE",   0x0040),
+            @("NXCOMPAT",      0x0100)
+          )
+        } else {
+          $requiredFlags = @(
+            @("DYNAMICBASE", 0x0040),
+            @("NXCOMPAT",    0x0100)
+          )
+        }
+        foreach ($item in $requiredFlags) {
+          if (($dllChars -band $item[1]) -eq 0) {
+            throw "PE hardening check failed: $outName is missing /$($item[0]) (DllCharacteristics=0x$($dllChars.ToString('X4')))"
+          }
+        }
+        $flagNames = ($requiredFlags | ForEach-Object { $_[0] }) -join ", "
+        Write-Host "Verified $peLabel DllCharacteristics on ${outName}: 0x$($dllChars.ToString('X4')) ($flagNames)"
+
         New-Item -ItemType Directory -Force "hook-out" | Out-Null
         Copy-Item $dll "hook-out/$outName"

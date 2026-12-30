@@ -4,7 +4,8 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, labeled]
-    # PR runs execute ASan/TSan for sanitizer-relevant paths and coverage when labeled
+    # PR runs execute ASan/TSan for sanitizer-relevant paths, Tier 0/1 coverage when
+    # touching crates/core/** or crates/hooks/hook_rt/**, and full coverage when labeled
     # `coverage`; tools/workspace_graph/ci_plan.py gates which jobs actually run.
   push:
     branches: [main]
@@ -301,6 +302,7 @@ jobs:
         shell: bash
         env:
           PEERPARTY_LOOPBACK: "1"
+          FULL_COVERAGE: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'coverage') }}
         run: |
           set -euo pipefail
           mkdir -p coverage
@@ -313,35 +315,40 @@ jobs:
           )"
           # shellcheck disable=SC2086
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked $CORE_COV_PKGS
-          APP_COV_PKGS="$(python3 - << 'EOF'
+          if [ "$FULL_COVERAGE" = "true" ]; then
+            APP_COV_PKGS="$(python3 - << 'EOF'
           import sys
           sys.path.insert(0, "tools")
           from workspace_graph import load_workspace, sanitizer_cov_app_pkgs
           print(" ".join(f"-p {pkg}" for pkg in sanitizer_cov_app_pkgs(load_workspace())))
           EOF
           )"
-          if [ -n "$APP_COV_PKGS" ]; then
-            # shellcheck disable=SC2086
-            cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $APP_COV_PKGS
-          fi
-          cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
-            -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
-          HOOK_PKGS="$(python3 - << 'EOF'
+            if [ -n "$APP_COV_PKGS" ]; then
+              # shellcheck disable=SC2086
+              cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $APP_COV_PKGS
+            fi
+            cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
+              -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+            HOOK_PKGS="$(python3 - << 'EOF'
           import sys
           sys.path.insert(0, "tools")
           from workspace_graph import load_workspace, sanitizer_cov_hook_pkgs
           print(" ".join(f"-p {pkg}" for pkg in sanitizer_cov_hook_pkgs(load_workspace())))
           EOF
           )"
-          if [ -n "$HOOK_PKGS" ]; then
-            # shellcheck disable=SC2086
-            cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $HOOK_PKGS
+            if [ -n "$HOOK_PKGS" ]; then
+              # shellcheck disable=SC2086
+              cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $HOOK_PKGS
+            fi
+            SUMMARY_HEADING="## Tier 0/1, Tier 2a & Linux Hook Coverage Summary"
+          else
+            SUMMARY_HEADING="## Tier 0/1 Core Coverage Summary (PR)"
           fi
           cargo +nightly-2026-12-01 llvm-cov report --lcov --output-path coverage/lcov.info
           cargo +nightly-2026-12-01 llvm-cov report --json --output-path coverage/coverage.json
           cargo +nightly-2026-12-01 llvm-cov report --summary-only > coverage/summary.txt
           {
-            echo "## Tier 0/1, Tier 2a & Linux Hook Coverage Summary"
+            echo "$SUMMARY_HEADING"
             echo ""
             echo "_Note: \`vk_layer\` is probed separately in \`ci.yml\`._"
             echo ""
@@ -353,6 +360,7 @@ jobs:
 
       - name: Enforce minimum line coverage floor
         env:
+          FULL_COVERAGE: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'coverage') }}
           # Ratcheted from 60.0% toward 67.43% measured overall workspace line coverage
           # (run 52163496661), covering Tier 0/1 core, Tier 1 `rt`, all 12 Tier 2a crates,
           # and LINUX_HOOK_TEST_MEMBERS.
@@ -364,6 +372,7 @@ jobs:
           python3 - << 'EOF'
           import json, os, pathlib, re, sys
 
+          full_cov = os.environ.get("FULL_COVERAGE", "true").lower() == "true"
           text = pathlib.Path("coverage/summary.txt").read_text(encoding="utf-8")
           lines = text.splitlines()
           header = next((line for line in lines if line.startswith("Filename")), None)
@@ -394,7 +403,7 @@ jobs:
               sys.exit(f"Could not parse line coverage percentage from column {cover_idx}: {total}")
           line_cov = float(m.group(1))
           floor = float(os.environ["MIN_LINE_COVERAGE"])
-          print(f"Line coverage: {line_cov:.2f}% (floor: {floor:.2f}%)")
+          print(f"Line coverage: {line_cov:.2f}% (floor: {floor:.2f}%, full_cov={full_cov})")
 
           # Compute Tier 0/1 (`peerparty_base`, `peerparty_protocol`, `peerparty_vk_proto`, `peerparty_core`) line coverage from JSON.
           cov_json = json.loads(pathlib.Path("coverage/coverage.json").read_text(encoding="utf-8"))
@@ -428,7 +437,8 @@ jobs:
           summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
-                  fh.write(f"\nLine coverage: **{line_cov:.2f}%** (floor: **{floor:.2f}%**)\n")
+                  if full_cov:
+                      fh.write(f"\nLine coverage: **{line_cov:.2f}%** (floor: **{floor:.2f}%**)\n")
                   fh.write("\n### Tier 0/1 Core Line Coverage\n\n")
                   fh.write("| Crate | Covered | Lines | Coverage |\n")
                   fh.write("| --- | ---: | ---: | ---: |\n")
@@ -439,7 +449,7 @@ jobs:
                   fh.write(f"| **Tier 0/1 Total** | **{tier_covered}** | **{tier_count}** | **{tier_cov:.2f}%** (floor: **{tier_floor:.2f}%**) |\n")
 
           failed = False
-          if line_cov < floor:
+          if full_cov and line_cov < floor:
               print(f"ERROR: Line coverage {line_cov:.2f}% dropped below floor {floor:.2f}%", file=sys.stderr)
               failed = True
           if tier_cov < tier_floor:

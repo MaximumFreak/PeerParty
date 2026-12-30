@@ -759,7 +759,10 @@ class HygieneCiTests(unittest.TestCase):
             "confidence-threshold = 0.8\n"
             'allow = ["MIT", "Apache-2.0"]\n\n'
             "[bans]\n"
-            'multiple-versions = "deny"\n\n'
+            'multiple-versions = "deny"\n'
+            "skip = [\n"
+            '    { crate = "windows-sys@0.52.0", reason = "root skip" },\n'
+            "]\n\n"
             "[sources]\n"
             'unknown-registry = "deny"\n'
         )
@@ -769,7 +772,12 @@ class HygieneCiTests(unittest.TestCase):
             fuzz_dir.mkdir()
             (root / "deny.toml").write_text(base_deny, encoding="utf-8")
             (fuzz_dir / "deny.toml").write_text(
-                base_deny.replace('"Apache-2.0"]', '"Apache-2.0", "NCSA"]'),
+                base_deny.replace('"Apache-2.0"]', '"Apache-2.0", "NCSA"]').replace(
+                    '    { crate = "windows-sys@0.52.0", reason = "root skip" },\n',
+                    '    { crate = "windows-sys@0.52.0", reason = "root skip" },\n'
+                    '    { crate = "windows-link@0.2.1", reason = "fuzz-only rustix duplicate" },\n'
+                    '    { crate = "windows-sys@0.61.2", reason = "fuzz-only rustix duplicate" },\n',
+                ),
                 encoding="utf-8",
             )
             self.assertEqual(hc.check_fuzz_deny_parity(root), [])
@@ -777,12 +785,25 @@ class HygieneCiTests(unittest.TestCase):
             drifted = (
                 base_deny.replace('yanked = "deny"', 'yanked = "warn"')
                 .replace('"Apache-2.0"]', '"EPL-2.0"]')
+                .replace('multiple-versions = "deny"', 'multiple-versions = "warn"')
+                .replace(
+                    '    { crate = "windows-sys@0.52.0", reason = "root skip" },\n',
+                    '    { crate = "evil-crate@1.0.0", reason = "unauthorized" },\n',
+                )
                 .replace('unknown-registry = "deny"', 'unknown-registry = "warn"')
             )
             (fuzz_dir / "deny.toml").write_text(drifted, encoding="utf-8")
             errs = hc.check_fuzz_deny_parity(root)
             self.assertTrue(any("[advisories]" in e for e in errs), errs)
             self.assertTrue(any("[sources]" in e for e in errs), errs)
+            self.assertTrue(any("[bans] settings" in e for e in errs), errs)
+            self.assertTrue(
+                any("missing root skip" in e and "windows-sys@0.52.0" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("unauthorized extra skip" in e and "evil-crate@1.0.0" in e for e in errs),
+                errs,
+            )
             self.assertTrue(
                 any("missing root license" in e and "Apache-2.0" in e for e in errs), errs
             )
