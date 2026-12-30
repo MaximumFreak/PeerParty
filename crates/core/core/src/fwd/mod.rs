@@ -383,7 +383,11 @@ impl Forwarder {
     /// Whether a datagram's sender can be one of our aliases: a loopback one always
     /// can, another one only once an alias sits on a LAN address.
     pub fn may_be_alias(&self, from: IpAddr) -> bool {
-        from.is_loopback() || (from.is_ipv4() && self.lan_aliases.load(Ordering::Relaxed))
+        let ip = match from {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(from, IpAddr::V4),
+            v4 => v4,
+        };
+        ip.is_loopback() || (ip.is_ipv4() && self.lan_aliases.load(Ordering::Relaxed))
     }
 
     /// Whether public players are kept off ports the game bound to loopback only. On
@@ -561,6 +565,7 @@ impl Forwarder {
     /// from loopback, so a game server can't tell them from a local client otherwise.
     /// Also answers for datagrams from one of our UDP aliases.
     pub fn forwarded_peer(&self, game_sees: SocketAddr) -> Option<PeerId> {
+        let game_sees = normalize_addr(game_sees);
         // The alias knows its peer: not through its stand-in address, which two peers
         // can share and which `peer_at` reads from a list that may not have it yet.
         if let Some(a) = self.udp_routes.read().by_addr.get(&game_sees) {
@@ -572,6 +577,7 @@ impl Forwarder {
     /// The internet peer behind a TCP connection the game accepted from `game_sees`
     /// (checks only server-side forwarded TCP streams, never UDP aliases).
     pub fn forwarded_tcp_peer(&self, game_sees: SocketAddr) -> Option<PeerId> {
+        let game_sees = normalize_addr(game_sees);
         let mut st = self.st.lock();
         let find_tcp = |st: &St| {
             st.tcp
@@ -600,6 +606,24 @@ impl Forwarder {
                 return None;
             }
         }
+    }
+
+    /// Returns this process's currently open non-loopback-only game ports as `(tcp, port)`
+    /// pairs (excluding PeerParty's own held sockets and infrastructure broadcast ports,
+    /// sorted with TCP listeners first, capped to 8 entries).
+    pub fn listening_ports(&self) -> Vec<(bool, u16)> {
+        {
+            let st = self.st.lock();
+            if let Some((at, owned)) = &st.owned
+                && at.elapsed() < OWNER_CACHE
+            {
+                return owned.listening_ports_from(true);
+            }
+        }
+        let owned = Owned::read();
+        let ports = owned.listening_ports_from(true);
+        self.st.lock().owned = Some((Instant::now(), owned));
+        ports
     }
 
     /// Streams and aliases alive (tests, the overlay).

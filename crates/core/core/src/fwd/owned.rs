@@ -17,6 +17,25 @@ pub fn is_routable(ip: Ipv4Addr) -> bool {
     is_stand_in(ip) || is_vlan_ip(ip)
 }
 
+/// Maximum number of game ports reported by `Forwarder::listening_ports`.
+pub(super) const MAX_LISTENING_PORTS: usize = 8;
+
+/// First dynamic/ephemeral UDP port (IANA / Windows default); client UDP sockets
+/// in this range are skipped by `listening_ports` unless TCP also listens there.
+const EPHEMERAL_PORT_START: u16 = 49_152;
+
+/// Normalizes an IPv4-mapped IPv6 address (e.g. `::ffff:127.0.0.1:P`) to its IPv4
+/// equivalent so socket-table and alias lookups match across dual-stack sockets.
+pub(super) fn normalize_addr(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => SocketAddr::V4(SocketAddrV4::new(v4, v6.port())),
+            None => SocketAddr::V6(v6),
+        },
+        v4 => v4,
+    }
+}
+
 /// Whether `ip` is one of PeerParty's kernel loopback backing addresses for network-exposed
 /// virtual LAN sockets (`127.100.0.1`..`127.100.0.16`). Those sockets were originally bound
 /// to `0.0.0.0` or a virtual LAN IP (never loopback-only), so public sessions may reach
@@ -195,5 +214,40 @@ impl Owned {
             owned.add_row(Proto::Udp, &Row::of(s));
         }
         owned
+    }
+
+    /// Returns this process's open non-infrastructure game ports as `(tcp, port)` pairs,
+    /// excluding PeerParty's own sockets (`own::is_held`), optionally excluding
+    /// loopback-only ports, and excluding high ephemeral UDP ports unless TCP also
+    /// listens on the same port. Sorted with TCP listeners first, ascending by port,
+    /// and capped to `MAX_LISTENING_PORTS`.
+    pub(super) fn listening_ports_from(&self, exclude_loopback_only: bool) -> Vec<(bool, u16)> {
+        if self.all {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (&(proto, port), info) in &self.ports {
+            let tcp = proto == Proto::Tcp;
+            if port == 0 || is_infra_port(port) || crate::own::is_held(tcp, port) {
+                continue;
+            }
+            if exclude_loopback_only {
+                let kept = match proto {
+                    Proto::Udp => info.kept_local(),
+                    Proto::Tcp => info.connect_to(true).is_empty(),
+                };
+                if kept {
+                    continue;
+                }
+            }
+            if !tcp && port >= EPHEMERAL_PORT_START && !self.ports.contains_key(&(Proto::Tcp, port))
+            {
+                continue;
+            }
+            out.push((tcp, port));
+        }
+        out.sort_unstable_by_key(|&(tcp, port)| (!tcp, port));
+        out.truncate(MAX_LISTENING_PORTS);
+        out
     }
 }
