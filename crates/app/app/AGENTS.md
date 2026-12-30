@@ -6,7 +6,7 @@ Top-level `peerparty` / `peerparty.exe` binary composition root: CLI dispatch, g
 - `crates/app/app/build.rs` & `crates/app/app/build_support/`: builds and embeds x64/x86 hook DLLs (`hooks.rs`), workspace rerun tracking (`workspace.rs`), icon generation (`icon.rs`), version/SHA metadata (`version.rs`), and MSVC delay-load flags (`MSVC_DELAY_LOAD_DLLS`).
 - `crates/app/app/src/main.rs` & `cli.rs`: entry point, CLI flags, `only_system_dlls` hardening on Windows.
 - `crates/app/app/src/launch/`: game startup and child environment wiring (`mod.rs`, `child_env.rs`, `tests.rs`).
-- `crates/app/app/src/backend/`: OS-specific process spawning and injection (`windows/` with `launch/`, `packaged.rs`, `tree.rs`, `wow64.rs`, `wrapper.rs`, `invite.rs`; `linux/` with `launch/`).
+- `crates/app/app/src/backend/`: OS-specific process spawning and injection (`windows/` with `launch.rs` + `launch/{env_spec,inject,session,solo,spawn}.rs`, `packaged.rs`, `tree.rs`, `wow64.rs`, `wrapper.rs`, `invite.rs`; `linux/` with `handoff.rs` + `launch/`).
 - `crates/app/app/src/platform/`: OS windowing/system bridge (`windows.rs`, `linux.rs`).
 - `crates/app/app/src/ui/`: host window wiring (`backend_impl.rs` & `backend_impl/`, `covers.rs`, `shell_chrome.rs`, `shell_win/`).
 - `crates/app/app/src/update.rs` & `update/install.rs`: HTTPS update verification and atomic self-replace.

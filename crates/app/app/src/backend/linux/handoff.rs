@@ -56,6 +56,33 @@ fn write_handoff_pid_file(
     f.write_all(format!("{pid}\n").as_bytes())
 }
 
+/// Updates or removes a process environment variable during single-threaded handoff startup.
+///
+/// # Safety
+/// Must only be called before spawning any threads (i.e. inside `run_resume_handoff` startup).
+#[cfg(unix)]
+unsafe fn set_startup_env(key: &str, value: Option<&str>) {
+    // SAFETY: callers execute single-threaded at process startup before spawning threads.
+    unsafe {
+        match value {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
+    }
+}
+
+/// Entrypoint for `peerparty --resume-handoff` invoked by `peerparty-handoff.service`
+/// (or Plasma XDG autostart fallback), supplying the single-threaded startup env updater
+/// so `peerparty_steamos` remains `#![forbid(unsafe_code)]`.
+#[cfg(unix)]
+pub fn run_resume_handoff() -> std::process::ExitCode {
+    peerparty_steamos::handoff::run_resume_handoff_with(|key, value| {
+        // SAFETY: `cli::execute` dispatches `--resume-handoff` at process startup before
+        // spawning background threads or child processes.
+        unsafe { set_startup_env(key, value) };
+    })
+}
+
 /// Consumes any pending Unix startup handoff for a no-arg launch.
 ///
 /// # Safety
