@@ -12,11 +12,11 @@ use peerparty_vk_proto::vk_swapchain::{
 
 use super::{
     BeginInfo, D3D11_TEXTURE, D3D12_FENCE, Dedicated, Done, ExternalImage, Funcs, IGNORED,
-    ImageInfo, Import, ImportSemaphoreWin32, Job, MemAlloc, More, Pfn, PfnCmdCopyImage,
-    PfnCmdCopyImageToBuffer, PfnGetMemoryWin32HandleProperties, PfnImportSemaphoreWin32Handle,
-    PfnInvalidateMappedMemoryRanges, PfnWaitSemaphores, PresentInfo, SEMAPHORE_TYPE_TIMELINE,
-    STATE, SemaphoreTypeInfo, SharedImageDesc, SubmitInfo, TRANSFER_DST, TRANSFER_SRC,
-    TimelineSubmitInfo, Win32Props, dxgi_color_space, made, pixel_format,
+    ImageInfo, Import, ImportImageDesc, ImportSemaphoreWin32, Job, MemAlloc, More, Pfn,
+    PfnCmdCopyImage, PfnCmdCopyImageToBuffer, PfnGetMemoryWin32HandleProperties,
+    PfnImportSemaphoreWin32Handle, PfnInvalidateMappedMemoryRanges, PfnWaitSemaphores, PresentInfo,
+    SEMAPHORE_TYPE_TIMELINE, STATE, SemaphoreTypeInfo, SharedImageDesc, SubmitInfo, TRANSFER_DST,
+    TRANSFER_SRC, TimelineSubmitInfo, Win32Props, dxgi_color_space, made, pixel_format,
 };
 use crate::log;
 use crate::video::capture::{self, Kind};
@@ -373,13 +373,13 @@ enum SubmitOutcome {
     Readback(Done),
 }
 
-fn pick_free_entry(c: &mut super::VkCapture) -> Option<usize> {
-    let e = pick_round_robin_slot(c.entries.len(), c.next, |i| {
-        c.entries
+fn pick_free_entry(entries: &[super::Entry], next: &mut usize) -> Option<usize> {
+    let e = pick_round_robin_slot(entries.len(), *next, |i| {
+        entries
             .get(i)
             .is_some_and(|en| !en.gpu_pending && !en.busy.load(Ordering::Acquire))
     })?;
-    c.next = (e + 1) % c.entries.len();
+    *next = (e + 1) % entries.len();
     Some(e)
 }
 
@@ -522,7 +522,7 @@ fn capture_locked_with(
                 .is_some_and(|a| a.load(Ordering::Acquire) == generation)
         })?
     };
-    let e = pick_free_entry(c)?;
+    let e = pick_free_entry(&c.entries, &mut c.next)?;
     let (cmd, fence) = c.entries.get(e).map(|en| (en.cmd, en.fence))?;
     let dst = c.images.get(slot)?.0;
     let more = c.more.as_ref()?;
@@ -922,7 +922,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
             }
             None
         };
-        let e = pick_free_entry(c)?;
+        let e = pick_free_entry(&c.entries, &mut c.next)?;
         let (cmd, fence) = c.entries.get(e).map(|en| (en.cmd, en.fence))?;
         let (buffer, mem, bits, coherent) = r.buffers.get(e).copied()?;
         let more = c.more.as_ref()?;
