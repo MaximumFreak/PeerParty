@@ -78,10 +78,13 @@ pub(in crate::inet) struct PeerInfo {
 
 impl PeerInfo {
     pub(in crate::inet) fn encode(&self) -> Vec<u8> {
-        let mut b = self.id.0.to_vec();
-        for s in [&self.game, &self.name] {
-            let raw = s.as_bytes();
-            let s = raw.get(..raw.len().min(1024)).unwrap_or(raw);
+        let game = self.game.as_bytes();
+        let game = game.get(..game.len().min(1024)).unwrap_or(game);
+        let name = self.name.as_bytes();
+        let name = name.get(..name.len().min(1024)).unwrap_or(name);
+        let mut b = Vec::with_capacity(16 + 4 + game.len() + name.len());
+        b.extend_from_slice(&self.id.0);
+        for s in [game, name] {
             b.extend_from_slice(&(s.len() as u16).to_le_bytes());
             b.extend_from_slice(s);
         }
@@ -89,18 +92,16 @@ impl PeerInfo {
     }
 
     pub(in crate::inet) fn decode(b: &[u8]) -> Option<PeerInfo> {
-        let (id_bytes, mut rest) = b.split_first_chunk::<16>()?;
+        let (id_bytes, rest) = b.split_first_chunk::<16>()?;
         let id = PeerId(*id_bytes);
-        let mut strs = Vec::new();
-        for _ in 0..2 {
-            let (len_bytes, after_len) = rest.split_first_chunk::<2>()?;
+        fn read_str(input: &[u8]) -> Option<(String, &[u8])> {
+            let (len_bytes, after_len) = input.split_first_chunk::<2>()?;
             let len = u16::from_le_bytes(*len_bytes) as usize;
             let (s_bytes, after_s) = after_len.split_at_checked(len)?;
-            strs.push(String::from_utf8_lossy(s_bytes).into_owned());
-            rest = after_s;
+            Some((String::from_utf8_lossy(s_bytes).into_owned(), after_s))
         }
-        let name = strs.pop()?;
-        let game = strs.pop()?;
+        let (game, rest) = read_str(rest)?;
+        let (name, _rest) = read_str(rest)?;
         Some(PeerInfo { id, game, name })
     }
 }
@@ -304,13 +305,19 @@ pub(in crate::inet) fn usable_v6(a: SocketAddr, allow_private: bool) -> bool {
 }
 
 pub(in crate::inet) fn addrs6_frame(own: &[SocketAddr]) -> Vec<u8> {
-    let own: Vec<&SocketAddr> = own.iter().filter(|a| a.is_ipv6()).take(MAX_ALT).collect();
-    let mut f = vec![F_ADDRS6, own.len() as u8];
-    for a in own {
+    let mut f = Vec::with_capacity(2 + own.len().min(MAX_ALT) * 18);
+    f.push(F_ADDRS6);
+    f.push(0);
+    let mut count = 0u8;
+    for a in own.iter().filter(|a| a.is_ipv6()).take(MAX_ALT) {
         if let SocketAddr::V6(v) = a {
             f.extend_from_slice(&v.ip().octets());
             f.extend_from_slice(&v.port().to_le_bytes());
+            count += 1;
         }
+    }
+    if let Some(slot) = f.get_mut(1) {
+        *slot = count;
     }
     f
 }

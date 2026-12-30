@@ -242,7 +242,9 @@ fn resolve_heroic_wine_version(
 }
 
 fn is_heroic_proton(bin: &Path, kind: &str) -> bool {
-    kind.to_ascii_lowercase().contains("proton")
+    kind.as_bytes()
+        .windows(6)
+        .any(|w| w.eq_ignore_ascii_case(b"proton"))
         || bin
             .file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("proton"))

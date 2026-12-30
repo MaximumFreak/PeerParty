@@ -317,11 +317,17 @@ pub(super) fn registered(l: &Lobby) -> Vec<peerparty_core::PeerId> {
 }
 
 pub(super) fn set_registered(l: &mut Lobby, players: &[peerparty_core::PeerId]) {
-    let v = players
-        .iter()
-        .map(peerparty_core::PeerId::hex)
-        .collect::<Vec<_>>()
-        .join(",");
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut v = String::with_capacity(players.len().saturating_mul(33));
+    for (i, p) in players.iter().enumerate() {
+        if i > 0 {
+            v.push(',');
+        }
+        for b in p.0 {
+            v.push(HEX[usize::from(b >> 4)] as char);
+            v.push(HEX[usize::from(b & 0x0f)] as char);
+        }
+    }
     set_hidden(l, KEY_REGISTERED, v);
 }
 
