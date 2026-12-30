@@ -99,20 +99,20 @@ pub fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
 /// Reads a UTF-8 (with or without BOM) or UTF-16LE/BE (with BOM) XML file.
 pub fn read_xml(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
-    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+    let utf16 = bytes
+        .strip_prefix(&[0xFF, 0xFE])
+        .map(|rest| (rest, u16::from_le_bytes as fn([u8; 2]) -> u16))
+        .or_else(|| {
+            bytes
+                .strip_prefix(&[0xFE, 0xFF])
+                .map(|rest| (rest, u16::from_be_bytes as fn([u8; 2]) -> u16))
+        });
+    if let Some((rest, decode)) = utf16 {
         let (chunks, rem) = rest.as_chunks::<2>();
         if !rem.is_empty() {
             return None;
         }
-        let units: Vec<u16> = chunks.iter().copied().map(u16::from_le_bytes).collect();
-        return String::from_utf16(&units).ok();
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let (chunks, rem) = rest.as_chunks::<2>();
-        if !rem.is_empty() {
-            return None;
-        }
-        let units: Vec<u16> = chunks.iter().copied().map(u16::from_be_bytes).collect();
+        let units: Vec<u16> = chunks.iter().copied().map(decode).collect();
         return String::from_utf16(&units).ok();
     }
     let text = String::from_utf8(bytes).ok()?;

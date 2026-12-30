@@ -10,7 +10,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::linux_audio_map::{
-    self as audio_map, LiveAudioSnapshot, format_snapshot_diagnostics, short_sink_label,
+    self as audio_map, LiveAudioSnapshot, contains_ascii_ci, format_snapshot_diagnostics,
+    short_sink_label,
 };
 
 use super::{AudioSinkOption, SlotAudioTarget};
@@ -504,13 +505,7 @@ impl UnixAudioRouter {
         }
         let saved_default_sink = self.state.0.lock().saved_default_sink.take();
         if let Some(orig) = saved_default_sink {
-            let ok = Command::new("pactl")
-                .args(["set-default-sink", &orig])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
+            let ok = sync::set_default_sink(&orig);
             peerparty_rt::logging::shell_note(&format!(
                 "[audio-route] restored default sink to {:?} (ok={ok})",
                 orig
@@ -520,16 +515,6 @@ impl UnixAudioRouter {
             "[audio-route] worker & pactl subscribe shut down cleanly",
         );
     }
-}
-
-/// Returns whether `hay` contains the ASCII byte sequence `needle`, ignoring ASCII case.
-fn contains_ascii_ci(hay: &str, needle: &[u8]) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    hay.as_bytes()
-        .windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
 /// Classifies one line of `pactl subscribe` output into `(dirty_sinks, dirty_streams)`.

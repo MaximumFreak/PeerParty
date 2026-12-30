@@ -72,19 +72,9 @@ impl SlotSpawnContext {
             env.set_default(penv::VRAM_SHARE, self.count.to_string());
         }
         if self.count >= 2 {
-            // Keep SDL2/SDL3 split-screen instances polling gamepads, staying unminimized
-            // when another pane holds OS focus, accepting focus clicks without swallowing
-            // them, routing controllers through DirectInput/XInput instead of RawInput,
-            // and avoiding OS activation steals when windows are shown.
-            env.set_default("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
-            env.set_default("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
-            env.set_default("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
-            env.set_default("SDL_JOYSTICK_RAWINPUT", "0");
-            env.set_default("SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", "1");
-            // Keep FNA instances using window-local mouse coordinates instead of global
-            // desktop polling and suppress synchronous WM_PAINT redraws during pane moves.
-            env.set_default("FNA_MOUSE_DISABLE_GLOBAL_ACCESS", "1");
-            env.set_default("FNA_WIN32_IGNORE_WM_PAINT", "1");
+            // Keep SDL2/SDL3 split-screen instances polling gamepads, staying unminimized,
+            // accepting focus clicks without swallowing them, and FNA using local mouse coords.
+            crate::launch::set_pane_input_env_defaults(env);
         }
         if let Some(cores) = self.cpu_cores {
             env.set_default(penv::CPU_CORES, cores.to_string());

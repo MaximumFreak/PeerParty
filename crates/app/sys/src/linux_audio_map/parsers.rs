@@ -220,10 +220,7 @@ pub fn parse_pactl_sinks_text(text: &str) -> Vec<AudioSink> {
         }
         if in_ports {
             if let Some((port_name, rest)) = trimmed.split_once(':') {
-                let avail = !rest
-                    .as_bytes()
-                    .windows(13)
-                    .any(|w| w.eq_ignore_ascii_case(b"not available"));
+                let avail = !super::contains_ascii_ci(rest, b"not available");
                 port_avail.push((port_name.trim().to_string(), avail));
             }
             continue;

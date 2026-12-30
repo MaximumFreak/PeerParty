@@ -154,6 +154,16 @@ pub(super) fn resolve_desired_sinks(
     desired
 }
 
+pub(super) fn set_default_sink(sink: &str) -> bool {
+    Command::new("pactl")
+        .args(["set-default-sink", sink])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// Points the system default sink at Player 1's sink during split-audio sessions so
 /// hardware Volume +/- keys adjust Player 1, and restores the original default sink once
 /// split audio is no longer active.
@@ -167,14 +177,7 @@ fn update_default_sink_pin(
     if let Some(p1_sink) = desired_p1_default_pin(slots_cfg, snap, any_routing_active) {
         if snap.default_sink.as_deref() != Some(p1_sink.as_str()) {
             let prev = snap.default_sink.clone();
-            let ok = Command::new("pactl")
-                .args(["set-default-sink", &p1_sink])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-            if ok {
+            if set_default_sink(&p1_sink) {
                 {
                     let mut g = lock.lock();
                     if g.saved_default_sink.is_none() {
@@ -192,14 +195,7 @@ fn update_default_sink_pin(
         }
     } else if let Some(orig) = saved_default_sink {
         if can_restore_default_sink(&orig, snap) {
-            let ok = Command::new("pactl")
-                .args(["set-default-sink", &orig])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-            if ok {
+            if set_default_sink(&orig) {
                 {
                     let mut g = lock.lock();
                     g.saved_default_sink = None;

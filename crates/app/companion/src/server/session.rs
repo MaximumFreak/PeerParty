@@ -275,7 +275,7 @@ pub(super) fn run_ws_session(
     if !admitted {
         let _ = conn.get_ref().shutdown(Shutdown::Both);
         input.clear_all();
-        finish_session(&shared, &source_ack_cv, my_gen);
+        finish_session(&shared, None, &source_ack_cv, my_gen);
         return;
     }
 
@@ -284,7 +284,7 @@ pub(super) fn run_ws_session(
     // immediately rather than risking a half-written WebSocket frame or TLS 1.3 record.
     let Ok((reader, mut writer)) = conn.into_split() else {
         input.clear_all();
-        finish_session(&shared, &source_ack_cv, my_gen);
+        finish_session(&shared, None, &source_ack_cv, my_gen);
         return;
     };
     let _ = reader.get_ref().set_read_timeout(None);
@@ -315,7 +315,7 @@ pub(super) fn run_ws_session(
     if !send_server_state(&mut writer, &st) {
         let _ = writer.get_ref().shutdown(Shutdown::Both);
         input.clear_all();
-        finish_session(&shared, &source_ack_cv, my_gen);
+        finish_session(&shared, None, &source_ack_cv, my_gen);
         return;
     }
 
@@ -332,7 +332,7 @@ pub(super) fn run_ws_session(
     ) else {
         let _ = writer.get_ref().shutdown(Shutdown::Both);
         input.clear_all();
-        finish_session(&shared, &source_ack_cv, my_gen);
+        finish_session(&shared, None, &source_ack_cv, my_gen);
         return;
     };
 
@@ -390,7 +390,7 @@ pub(super) fn run_ws_session(
     let _ = writer.get_ref().shutdown(Shutdown::Both);
     let _ = rx_thread.join();
     input.clear_all();
-    finish_session_with_ack(&shared, &source_ack, &source_ack_cv, my_gen);
+    finish_session(&shared, Some(&source_ack), &source_ack_cv, my_gen);
 }
 
 fn send_server_state(writer: &mut MaybeTlsWriter, st: &SessionLoopState) -> bool {
@@ -721,20 +721,7 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
     true
 }
 
-fn finish_session(shared: &Arc<Mutex<SharedState>>, source_ack_cv: &Condvar, my_gen: u64) {
-    finish_session_inner(shared, None, source_ack_cv, my_gen);
-}
-
-fn finish_session_with_ack(
-    shared: &Arc<Mutex<SharedState>>,
-    source_ack: &AtomicU64,
-    source_ack_cv: &Condvar,
-    my_gen: u64,
-) {
-    finish_session_inner(shared, Some(source_ack), source_ack_cv, my_gen);
-}
-
-fn finish_session_inner(
+fn finish_session(
     shared: &Arc<Mutex<SharedState>>,
     source_ack: Option<&AtomicU64>,
     source_ack_cv: &Condvar,

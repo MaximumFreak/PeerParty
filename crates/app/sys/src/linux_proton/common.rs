@@ -363,3 +363,77 @@ pub(super) fn proton_compat_root(prefix: &Path) -> PathBuf {
     }
     norm
 }
+
+pub(super) fn contains_proton_ascii(bytes: &[u8]) -> bool {
+    bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"proton"))
+}
+
+pub(super) fn build_proton_prefix_args(
+    bin: PathBuf,
+    is_proton: bool,
+    libraries: &[PathBuf],
+    home: &Path,
+    xdg_data_home: Option<&Path>,
+) -> Vec<OsString> {
+    let mut prefix_args: Vec<OsString> = Vec::new();
+    if is_proton && let Some(slr) = find_linux_runtime(libraries, home, xdg_data_home) {
+        prefix_args.push(slr.into_os_string());
+        prefix_args.push("--verb=waitforexitandrun".into());
+        prefix_args.push("--".into());
+    }
+    prefix_args.push(bin.into_os_string());
+    if is_proton {
+        prefix_args.push("waitforexitandrun".into());
+    }
+    prefix_args
+}
+
+pub(super) fn build_proton_env(
+    client_install: &Path,
+    app_id_str: &str,
+    install_path: &Path,
+    compat_data: &Path,
+    home: &Path,
+    libraries: &[PathBuf],
+) -> (Vec<(String, String)>, Vec<String>) {
+    let mut env = vec![
+        (
+            "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
+            client_install.to_string_lossy().into_owned(),
+        ),
+        ("STEAM_COMPAT_APP_ID".into(), app_id_str.to_string()),
+        (
+            "STEAM_COMPAT_INSTALL_PATH".into(),
+            install_path.to_string_lossy().into_owned(),
+        ),
+        (
+            "STEAM_COMPAT_DATA_PATH".into(),
+            compat_data.to_string_lossy().into_owned(),
+        ),
+        (
+            "WINEPREFIX".into(),
+            compat_data.join("pfx").to_string_lossy().into_owned(),
+        ),
+    ];
+    if let Some(lib_paths) = join_library_paths(libraries) {
+        env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
+    }
+    if let Some(mounts) = compat_mounts_for_paths(home, &[install_path, compat_data]) {
+        env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
+    }
+    let mut env_remove = Vec::new();
+    if app_id_str != "0" {
+        env.push(("SteamAppId".into(), app_id_str.to_string()));
+        env.push(("SteamGameId".into(), app_id_str.to_string()));
+    } else {
+        // Zero SteamAppId and unset SteamGameId so PeerParty's own Gaming Mode
+        // shortcut ID never leaks and Proton's steam_helper skips host Steam IPC.
+        env.push(("SteamAppId".into(), "0".into()));
+        env_remove.push("SteamGameId".into());
+    }
+    // Clear SteamOverlayGameId so Gaming Mode's shortcut ID never leaks and
+    // hook::ipc::foreign_overlays() does not mistake PeerParty's direct Proton
+    // launch for an active Steam GameOverlayUI session.
+    env.push(("SteamOverlayGameId".into(), String::new()));
+    (env, env_remove)
+}

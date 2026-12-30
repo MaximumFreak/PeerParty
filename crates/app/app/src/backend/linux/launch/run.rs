@@ -129,22 +129,22 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
             if let Some(rt) = super::container_runtime_mount(&runtime_dir) {
                 host_mounts.push(rt);
             }
+            let merge_compat_mounts_into = |env: &mut ChildEnv, extra: &str| {
+                let merged = {
+                    let existing_os = env.get("STEAM_COMPAT_MOUNTS");
+                    let existing = existing_os.as_deref().map(|s| s.to_string_lossy());
+                    crate::backend::linux::proton::merge_compat_mounts(existing.as_deref(), extra)
+                };
+                if !merged.is_empty() {
+                    env.set("STEAM_COMPAT_MOUNTS", merged);
+                }
+            };
             let merge_host_mounts = |env: &mut ChildEnv| {
                 if let Some(mounts) = crate::backend::linux::proton::compat_mounts_for_paths(
                     home.as_deref().unwrap_or_else(|| Path::new("")),
                     &host_mounts,
                 ) {
-                    let merged = {
-                        let existing_os = env.get("STEAM_COMPAT_MOUNTS");
-                        let existing = existing_os.as_deref().map(|s| s.to_string_lossy());
-                        crate::backend::linux::proton::merge_compat_mounts(
-                            existing.as_deref(),
-                            &mounts,
-                        )
-                    };
-                    if !merged.is_empty() {
-                        env.set("STEAM_COMPAT_MOUNTS", merged);
-                    }
+                    merge_compat_mounts_into(env, &mounts);
                 }
             };
             // Plain `.exe` launch (`game == 0`) with no explicit `PEERPARTY_WINE`: auto-resolve
@@ -163,17 +163,7 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                     launch::shell_note(&format!("auto-resolved runner: {}", runner.label));
                     for (k, v) in runner.env {
                         if k == "STEAM_COMPAT_MOUNTS" {
-                            let merged = {
-                                let existing_os = env.get("STEAM_COMPAT_MOUNTS");
-                                let existing = existing_os.as_deref().map(|s| s.to_string_lossy());
-                                crate::backend::linux::proton::merge_compat_mounts(
-                                    existing.as_deref(),
-                                    &v,
-                                )
-                            };
-                            if !merged.is_empty() {
-                                env.set("STEAM_COMPAT_MOUNTS", merged);
-                            }
+                            merge_compat_mounts_into(env, &v);
                         } else {
                             // Override inherited Steam Gaming Mode shortcut vars while
                             // still respecting explicit `--set` overrides on `ChildEnv`.
@@ -219,13 +209,7 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                 }
                 // Preserve `STEAM_COMPAT_INSTALL_PATH` as the game's directory so
                 // `umu-run` does not infer it from `peerparty.exe`'s parent folder.
-                if env
-                    .get("STEAM_COMPAT_INSTALL_PATH")
-                    .is_none_or(|v| v.is_empty())
-                    && let Some(game_dir) = t.exe.parent().filter(|p| !p.as_os_str().is_empty())
-                {
-                    env.set("STEAM_COMPAT_INSTALL_PATH", game_dir);
-                }
+                super::set_compat_install_path_if_unset(env, &t.exe);
                 let current_desktop_os = env.get("XDG_CURRENT_DESKTOP");
                 let session_desktop_os = env.get("XDG_SESSION_DESKTOP");
                 let current_desktop = current_desktop_os.as_deref().map(|s| s.to_string_lossy());

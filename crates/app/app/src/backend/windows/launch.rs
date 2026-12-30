@@ -404,19 +404,9 @@ fn pane_env_defaults(env: &mut ChildEnv, count: u32, no_vram_budget: bool) {
     if !no_vram_budget && count >= 2 {
         env.set_default(penv::VRAM_SHARE, count.to_string());
     }
-    // Its window never holds the OS focus, even alone: keep SDL2/SDL3 games polling
-    // gamepads, staying unminimized, accepting focus clicks without swallowing them,
-    // routing controllers through DirectInput/XInput instead of RawInput, and avoiding
-    // OS activation steals when windows are shown.
-    env.set_default("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
-    env.set_default("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
-    env.set_default("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
-    env.set_default("SDL_JOYSTICK_RAWINPUT", "0");
-    env.set_default("SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", "1");
-    // Keep FNA games using window-local mouse coordinates instead of global desktop
-    // polling and suppress synchronous WM_PAINT redraws during pane moves.
-    env.set_default("FNA_MOUSE_DISABLE_GLOBAL_ACCESS", "1");
-    env.set_default("FNA_WIN32_IGNORE_WM_PAINT", "1");
+    // Its window never holds the OS focus, even alone: keep SDL2/SDL3 and FNA games
+    // polling gamepads, staying unminimized, and using window-local mouse coords.
+    crate::launch::set_pane_input_env_defaults(env);
 }
 
 pub fn start_session(

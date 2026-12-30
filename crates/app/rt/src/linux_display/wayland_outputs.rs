@@ -307,12 +307,7 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
     let entries = probe()?;
     let mut out_list: Vec<MonitorInfo> = Vec::with_capacity(entries.len());
     for (idx, o) in entries.into_iter().enumerate() {
-        let rotated = matches!(o.transform, 1 | 3 | 5 | 7);
-        let (pw, ph) = if rotated {
-            (o.phys_h, o.phys_w)
-        } else {
-            (o.phys_w, o.phys_h)
-        };
+        let (pw, ph) = o.rotated_phys();
         let (w, h) = if pw > 0 && ph > 0 {
             (pw, ph)
         } else if o.log_w > 0 && o.log_h > 0 {
@@ -359,11 +354,15 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
     if out_list.is_empty() {
         return None;
     }
+    sort_monitors_with_primary(&mut out_list);
+    Some(out_list)
+}
+
+pub(super) fn sort_monitors_with_primary(out_list: &mut [MonitorInfo]) {
     if !out_list.iter().any(|m| m.primary)
         && let Some(first) = out_list.first_mut()
     {
         first.primary = true;
     }
     out_list.sort_by_key(|m| (!m.primary, m.bounds.x, m.bounds.y));
-    Some(out_list)
 }

@@ -371,12 +371,11 @@ fn signal_proc_descendants(root_pid: u32, sig: libc::c_int) {
         }
     }
     let mut stack = vec![root_pid];
-    let mut found = Vec::new();
+    let mut found = std::collections::HashSet::new();
     while let Some(cur) = stack.pop() {
         if let Some(kids) = children.get(&cur) {
             for &kid in kids {
-                if kid > 1 && kid != self_pid && !found.contains(&kid) {
-                    found.push(kid);
+                if kid > 1 && kid != self_pid && found.insert(kid) {
                     stack.push(kid);
                 }
             }
@@ -386,6 +385,18 @@ fn signal_proc_descendants(root_pid: u32, sig: libc::c_int) {
         // SAFETY: `k` is a positive descendant PID (> 1, != `self_pid`) discovered under `/proc`.
         unsafe { libc::kill(k as libc::pid_t, sig) };
     }
+}
+
+/// Sets SDL2/SDL3 and FNA environment defaults needed for split-screen panes that
+/// share the desktop without holding OS focus.
+pub(crate) fn set_pane_input_env_defaults(env: &mut ChildEnv) {
+    env.set_default("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+    env.set_default("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
+    env.set_default("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+    env.set_default("SDL_JOYSTICK_RAWINPUT", "0");
+    env.set_default("SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", "1");
+    env.set_default("FNA_MOUSE_DISABLE_GLOBAL_ACCESS", "1");
+    env.set_default("FNA_WIN32_IGNORE_WM_PAINT", "1");
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]

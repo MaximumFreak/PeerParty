@@ -34,10 +34,7 @@ pub struct Seen {
 impl Seen {
     /// Returns `true` if `exe` (or its canonical target) was already recorded.
     pub fn has_exe(&self, exe: &Path) -> bool {
-        self.exes.contains(&key_of(exe))
-            || fs::canonicalize(exe)
-                .ok()
-                .is_some_and(|real| self.exes.contains(&key_of(&real)))
+        crate::scan::has_path(&self.exes, exe)
     }
 
     /// Records `exe` (and its canonical target, if available) as seen.
@@ -227,6 +224,19 @@ pub fn legendary_installed(text: &str) -> Vec<Installed> {
     out
 }
 
+fn resolve_store_title(
+    app_name: Option<&str>,
+    dir: &Path,
+    titles: &HashMap<String, String>,
+) -> Option<String> {
+    app_name
+        .and_then(|id| titles.get(id))
+        .filter(|t| !t.is_empty())
+        .cloned()
+        .or_else(|| dir.file_name().map(|n| clean_name(&n.to_string_lossy())))
+        .filter(|t| !t.is_empty())
+}
+
 /// Heroic's `gog_store/installed.json`: `{ "installed": [ { "appName", "install_path",
 /// "platform", ... } ] }`, Windows builds only (the ones PeerParty can start). Resolves
 /// canonical titles from `store_cache/gog_library.json` when available, falling back to
@@ -258,13 +268,8 @@ pub fn heroic_gog_installed(text: &str, titles: &HashMap<String, String>) -> Vec
                 .map(str::trim)
                 .filter(|a| !a.is_empty())
                 .map(str::to_string);
-            let title = app_name
-                .as_deref()
-                .and_then(|id| titles.get(id))
-                .filter(|t| !t.is_empty())
-                .cloned()
-                .or_else(|| dir.file_name().map(|n| clean_name(&n.to_string_lossy())))?;
-            (!title.is_empty()).then_some(Installed {
+            let title = resolve_store_title(app_name.as_deref(), &dir, titles)?;
+            Some(Installed {
                 app_name,
                 title,
                 dir,
@@ -296,13 +301,8 @@ pub fn heroic_nile_installed(text: &str, titles: &HashMap<String, String>) -> Ve
                 .map(str::trim)
                 .filter(|a| !a.is_empty())
                 .map(str::to_string);
-            let title = app_name
-                .as_deref()
-                .and_then(|id| titles.get(id))
-                .filter(|t| !t.is_empty())
-                .cloned()
-                .or_else(|| dir.file_name().map(|n| clean_name(&n.to_string_lossy())))?;
-            (!title.is_empty()).then_some(Installed {
+            let title = resolve_store_title(app_name.as_deref(), &dir, titles)?;
+            Some(Installed {
                 app_name,
                 title,
                 dir,
