@@ -40,6 +40,7 @@ def _cargo_env() -> dict[str, str]:
         "PEERPARTY_HOOKS": "none",
         "PEERPARTY_LOOPBACK": "1",
         "PEERPARTY_NO_BUILD_SHA": "1",
+        "PEERPARTY_TEST_TURNS": "10",
     }
 
 

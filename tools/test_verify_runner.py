@@ -799,6 +799,18 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertTrue(any(s["name"] == "hygiene" for s in data["steps"]))
         self.assertTrue(any(s["name"] == "clippy-linux" for s in data["steps"]))
 
+    def test_ci_parity_triggers_and_test_turns_env(self) -> None:
+        from verify import common as vc
+        from verify import plan as vp
+
+        self.assertEqual(vc._cargo_env()["PEERPARTY_TEST_TURNS"], "10")
+        self.assertTrue(vp._needs_shellcheck([".github/workflows/other.yml"]))
+        self.assertTrue(vp._needs_shellcheck([".github/actions/foo/action.yml"]))
+        self.assertFalse(vp._needs_shellcheck(["docs/readme.md"]))
+        self.assertTrue(vp._needs_mypy(["tests/foo.py"]))
+        self.assertTrue(vp._needs_mypy(["pyproject.toml"]))
+        self.assertFalse(vp._needs_mypy(["docs/readme.md"]))
+
 
 if __name__ == "__main__":
     unittest.main()

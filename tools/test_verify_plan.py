@@ -901,6 +901,77 @@ class LinterDiagnosticsTests(unittest.TestCase):
             by_name["check-vendor-retour"]["diagnostics"][0]["code"], "sha256-mismatch"
         )
 
+    def test_parse_test_diagnostics_nextest_and_cargo_test(self) -> None:
+        from verify import diagnostics as vd
+
+        nextest_out = (
+            "    FAIL [   0.012s] (1/2) peerparty_base foo::bar\n"
+            "--- STDERR: peerparty_base foo::bar ---\n"
+            "thread 'foo::bar' panicked at crates/core/base/src/foo.rs:42:9:\n"
+            "assertion failed: x == y\n"
+            "    TIMEOUT [  60.000s] (2/2) peerparty_core baz::qux\n"
+        )
+        ndiags = vd.parse_test_diagnostics(nextest_out)
+        self.assertEqual(len(ndiags), 2)
+        self.assertEqual(ndiags[0]["code"], "fail")
+        self.assertEqual(ndiags[0]["file"], "crates/core/base/src/foo.rs")
+        self.assertEqual(ndiags[0]["line"], 42)
+        self.assertIn("assertion failed: x == y", str(ndiags[0]["message"]))
+        self.assertEqual(ndiags[0]["suggestion"], "Re-run: cargo nextest run foo::bar")
+        self.assertEqual(ndiags[1]["code"], "timeout")
+        self.assertEqual(ndiags[1]["file"], "")
+        self.assertIsNone(ndiags[1]["line"])
+
+        cargo_test_out = (
+            "running 2 tests\n"
+            "test alpha::ok ... ok\n"
+            "test beta::boom ... FAILED\n"
+            "\n"
+            "failures:\n"
+            "\n"
+            "---- beta::boom stdout ----\n"
+            "thread 'beta::boom' panicked at 'boom detail', crates/core/base/src/beta.rs:17:5\n"
+            "\n"
+            "failures:\n"
+            "    beta::boom\n"
+        )
+        cdiags = vd.parse_test_diagnostics(cargo_test_out)
+        self.assertEqual(len(cdiags), 1)
+        self.assertEqual(cdiags[0]["code"], "test-failed")
+        self.assertEqual(cdiags[0]["file"], "crates/core/base/src/beta.rs")
+        self.assertEqual(cdiags[0]["line"], 17)
+        self.assertIn("boom detail", str(cdiags[0]["message"]))
+        self.assertEqual(cdiags[0]["suggestion"], "Re-run: cargo test -- beta::boom")
+
+    def test_run_steps_dispatches_test_diagnostics(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        steps = [
+            vp.Step(
+                "tests",
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys; print('test gamma::bad ... FAILED'); sys.exit(1)",
+                ),
+            )
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = vr.run_steps(
+                steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+                keep_going=True,
+            )
+        self.assertEqual(rc, 1)
+        data = json.loads(buf.getvalue())
+        step = data["steps"][0]
+        self.assertEqual(step["tail"], "")
+        self.assertEqual(step["diagnostics"][0]["code"], "test-failed")
+        self.assertIn("gamma::bad", step["diagnostics"][0]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

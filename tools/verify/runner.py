@@ -27,6 +27,7 @@ from .diagnostics import (
     parse_ruff_format_diagnostics,
     parse_rustfmt_diagnostics,
     parse_shellcheck_diagnostics,
+    parse_test_diagnostics,
     parse_typos_diagnostics,
     parse_unittest_diagnostics,
     parse_vendor_retour_diagnostics,
@@ -149,6 +150,11 @@ def _execute_step(
                 has_error_diag = True
         elif s.name == "check-vendor-retour" and res.returncode != 0:
             parsed = parse_vendor_retour_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name in ("tests", "tests-x86", "doctests") and res.returncode != 0:
+            parsed = parse_test_diagnostics(captured_out, root=root)
             if parsed:
                 diagnostics = parsed
                 has_error_diag = True

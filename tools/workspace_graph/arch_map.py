@@ -48,7 +48,8 @@ def _classify_tiers(
 
 def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
     """Verify no workspace crate depends on a crate in a strictly higher tier
-    (0 -> 1 -> 2a/2b -> 2c -> 3) or across app/hook sibling tracks (2a <-> 2b/2c)."""
+    (0 -> 1 -> 2a/2b -> 2c -> 3), across app/hook sibling tracks (2a <-> 2b/2c),
+    or between Tier 2c SDK stand-ins (2c -> 2c)."""
     t0, t1, t2a, t2b, t2c, t3 = _classify_tiers(graph)
 
     tier_rank: dict[str, int] = {}
@@ -86,6 +87,8 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
                 errors.append(
                     f"{m} (tier {tier_label[m]}) depends on sibling tier {dep} (tier {tier_label[dep]})"
                 )
+            elif tier_label[m] == "2c" and tier_label[dep] == "2c":
+                errors.append(f"{m} (tier 2c) depends on sibling SDK stand-in {dep} (tier 2c)")
     return errors
 
 

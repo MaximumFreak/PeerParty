@@ -73,30 +73,45 @@ def check_py_file_sizes(
 
 
 def check_script_paths(root: pathlib.Path) -> list[str]:
-    """Flag stale `launcher/` path references in `tools/*.ps1`, `tools/*.py`, `tools/hygiene/*.py`, `tools/verify/*.py`, and `tools/workspace_graph/*.py`."""
+    """Flag stale `launcher/` path references in `tools/`, `tests/`, and `.github/` scripts/workflows."""
+    scripts: list[pathlib.Path] = []
     tools_dir = root / "tools"
-    if not tools_dir.is_dir():
-        return []
-    sub_scripts: list[pathlib.Path] = []
-    for subdir_name in ("hygiene", "verify", "workspace_graph"):
-        subdir = tools_dir / subdir_name
-        if subdir.is_dir():
-            sub_scripts.extend(
-                sorted(
-                    f for f in subdir.glob("*.py") if f.is_file() and not f.name.startswith("test_")
+    if tools_dir.is_dir():
+        sub_scripts: list[pathlib.Path] = []
+        for subdir_name in ("hygiene", "verify", "workspace_graph"):
+            subdir = tools_dir / subdir_name
+            if subdir.is_dir():
+                sub_scripts.extend(
+                    sorted(
+                        f
+                        for f in subdir.glob("*.py")
+                        if f.is_file() and not f.name.startswith("test_")
+                    )
                 )
-            )
-    scripts = sorted(
-        [
-            *(
-                f
-                for pattern in ("*.ps1", "*.py")
-                for f in tools_dir.glob(pattern)
-                if f.is_file() and not f.name.startswith("test_")
-            ),
-            *sub_scripts,
-        ]
-    )
+        scripts.extend(
+            f
+            for pattern in ("*.ps1", "*.py")
+            for f in tools_dir.glob(pattern)
+            if f.is_file() and not f.name.startswith("test_")
+        )
+        scripts.extend(sub_scripts)
+    tests_dir = root / "tests"
+    if tests_dir.is_dir():
+        scripts.extend(
+            f
+            for pattern in ("*.ps1", "*.py", "*.sh")
+            for f in tests_dir.rglob(pattern)
+            if f.is_file() and "__pycache__" not in f.parts
+        )
+    github_dir = root / ".github"
+    if github_dir.is_dir():
+        scripts.extend(
+            f
+            for pattern in ("*.yml", "*.yaml", "*.ps1", "*.sh", "*.py")
+            for f in github_dir.rglob(pattern)
+            if f.is_file() and "__pycache__" not in f.parts
+        )
+    scripts = sorted(set(scripts))
     errors: list[str] = []
     for f in scripts:
         rel = f.relative_to(root).as_posix()
