@@ -799,11 +799,17 @@ class HygieneCheckTests(unittest.TestCase):
         self.assertIsNotNone(m)
         assert m is not None
         self.assertEqual(m.group(0), 'r"PEERPARTY_RAW"')
-        self.assertIsNotNone(hc.ENV_LIT_RE.search('std::env::var(r#"PEERPARTY_HASH"#)'))
+        mh = hc.ENV_LIT_RE.search('std::env::var(r#"PEERPARTY_HASH"#)')
+        self.assertIsNotNone(mh)
+        assert mh is not None
+        self.assertEqual(mh.group(0), 'r#"PEERPARTY_HASH"#')
         self.assertIsNone(hc.ENV_LIT_RE.search('env!("PEERPARTY_FOO")'))
         self.assertIsNone(hc.ENV_LIT_RE.search('option_env!("PEERPARTY_FOO")'))
         self.assertIsNone(hc.ENV_LIT_RE.search('option_env!(r"PEERPARTY_FOO")'))
         self.assertIsNone(hc.ENV_LIT_RE.search('env!(r"PEERPARTY_FOO")'))
+        self.assertIsNone(hc.ENV_LIT_RE.search('env!(r#"PEERPARTY_FOO"#)'))
+        self.assertIsNone(hc.ENV_LIT_RE.search('option_env!(r#"PEERPARTY_FOO"#)'))
+        self.assertIsNone(hc.ENV_LIT_RE.search('env!(r##"PEERPARTY_FOO"##)'))
 
 
 if __name__ == "__main__":

@@ -177,8 +177,8 @@ UNTRACED_MUTEX_RE = re.compile(
     r"(?:\bstd::sync|peerparty_(?:core|base)::sync|\bsync)::(?:Mutex\b|\{[^{}]*(?<!traced::)\bMutex\b)"
 )
 ENV_LIT_RE = re.compile(
-    r'(?<!\benv!\()(?<!\boption_env!\()\br"PEERPARTY_[A-Z0-9_]+"'
-    r'|(?<!\benv!\()(?<!\boption_env!\()(?<!\benv!\(r)(?<!\boption_env!\(r)"PEERPARTY_[A-Z0-9_]+"'
+    r'(?<!\benv!\()(?<!\boption_env!\()\br#*"PEERPARTY_[A-Z0-9_]+"#*'
+    r'|(?<!\benv!\()(?<!\boption_env!\()(?<!\benv!\(r)(?<!\boption_env!\(r)(?<!#)"PEERPARTY_[A-Z0-9_]+"'
 )
 RAW_COM_REFCOUNT_RE = re.compile(r"\.(?:AddRef|Release)\s*\(")
 STALE_SCRIPT_PATH_RE = re.compile(
