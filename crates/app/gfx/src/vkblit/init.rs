@@ -68,19 +68,28 @@ pub(super) fn probe_dmabuf_device_exts(vk: &Vk, instance: usize, phys: usize) ->
             ];
             // SAFETY: `props` has length `ec` matching the queried device extension count.
             if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, props.as_mut_ptr()) } == 0 {
-                let has = |target: &CStr| {
-                    props
-                        .iter()
-                        .take(ec as usize)
-                        // SAFETY: Vulkan guarantees `extension_name` is a NUL-terminated C string within `VK_MAX_EXTENSION_NAME_SIZE`.
-                        .any(|p| unsafe { CStr::from_ptr(p.extension_name.as_ptr()) == target })
-                };
-                let has_ext_mem = has(c"VK_KHR_external_memory");
-                let has_ext_mem_fd = has(c"VK_KHR_external_memory_fd");
-                let has_dma_buf = has(c"VK_EXT_external_memory_dma_buf");
-                let has_fmt_list = has(c"VK_KHR_image_format_list");
-                let has_drm_mod = has(c"VK_EXT_image_drm_format_modifier");
-                has_ext_sem_fd = has(c"VK_KHR_external_semaphore_fd");
+                let mut has_ext_mem = false;
+                let mut has_ext_mem_fd = false;
+                let mut has_dma_buf = false;
+                let mut has_fmt_list = false;
+                let mut has_drm_mod = false;
+                for p in props.iter().take(ec as usize) {
+                    // SAFETY: Vulkan guarantees `extension_name` is a NUL-terminated C string within `VK_MAX_EXTENSION_NAME_SIZE`.
+                    let name = unsafe { CStr::from_ptr(p.extension_name.as_ptr()) };
+                    if name == c"VK_KHR_external_memory" {
+                        has_ext_mem = true;
+                    } else if name == c"VK_KHR_external_memory_fd" {
+                        has_ext_mem_fd = true;
+                    } else if name == c"VK_EXT_external_memory_dma_buf" {
+                        has_dma_buf = true;
+                    } else if name == c"VK_KHR_image_format_list" {
+                        has_fmt_list = true;
+                    } else if name == c"VK_EXT_image_drm_format_modifier" {
+                        has_drm_mod = true;
+                    } else if name == c"VK_KHR_external_semaphore_fd" {
+                        has_ext_sem_fd = true;
+                    }
+                }
 
                 if has_ext_mem {
                     extra_exts.push(c"VK_KHR_external_memory");
