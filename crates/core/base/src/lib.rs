@@ -11,7 +11,7 @@
 //! - [`random`] / [`random_array`] / [`mac16`] / [`mac16_ok`]: OS CSPRNG and HMAC-SHA256 helpers
 //! - [`loopback_only`] and [`wide_str`]
 
-#![deny(clippy::undocumented_unsafe_blocks)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![cfg_attr(
     not(test),
     deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
@@ -25,14 +25,29 @@ pub mod hash;
 mod hex;
 pub mod md5;
 pub mod own;
+pub mod pattern;
 mod peer_id;
 pub mod redact;
 pub mod seqlock;
 pub mod sha1;
 pub mod sync;
+#[cfg(windows)]
+pub mod wake;
 
 pub use hex::{hex, unhex};
 pub use peer_id::PeerId;
+#[cfg(windows)]
+pub use wake::WakeHandle;
+
+/// Read-only view over a copy's input shared-memory cursor channels.
+pub trait CursorInputView: Send + Sync {
+    /// Returns the lock-free fast mouse block, if present.
+    fn fast_mouse(&self) -> Option<&peerparty_protocol::input_shm::FastMouseBlock>;
+    /// Returns the bidirectional cursor and coalesced-move channel, if present.
+    fn cursor_channel(&self) -> Option<&peerparty_protocol::input_shm::CursorChannel>;
+    /// Returns the shared BGRA cursor bitmap slot, if present.
+    fn cursor_bitmap(&self) -> Option<&peerparty_protocol::input_shm::CursorBitmapSlot>;
+}
 
 /// Fills `buf` from the OS's secure random source.
 pub fn random(buf: &mut [u8]) {

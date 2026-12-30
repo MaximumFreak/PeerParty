@@ -1,5 +1,5 @@
 use super::*;
-use peerparty_ui_kit::pattern::Pattern;
+use peerparty_base::pattern::Pattern;
 
 const RENDERER_TAGS: &[&str] = &[r"(dx|d3d)(9|10|11|12)", r"vulkan", r"vk"];
 const OLD_RENDERER_TAGS: &[&str] = &[r"(dx|d3d)(9|10|11)"];

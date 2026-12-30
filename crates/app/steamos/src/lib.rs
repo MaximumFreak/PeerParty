@@ -15,6 +15,7 @@
     deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
 )]
 
+pub mod art;
 mod artwork;
 mod error;
 pub mod handoff;

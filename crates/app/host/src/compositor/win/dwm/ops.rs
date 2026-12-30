@@ -457,7 +457,12 @@ impl HostWindow {
                     .map(|s| s.display_pane)
                     .or_else(|| self.display.get(i).map(|&(p, _, _, _, _)| p))
                     .unwrap_or(crate::compositor::HIDDEN);
-                let input = self.pane_inputs.get(i).cloned().flatten();
+                let input = self
+                    .pane_inputs
+                    .get(i)
+                    .cloned()
+                    .flatten()
+                    .map(|m| m as Arc<_>);
                 let accent = peerparty_layout::player_accent_rgba(i);
                 let toast = self.pane_toasts.get(i).cloned().flatten();
                 let hud = self.pane_huds.get(i).cloned().flatten();

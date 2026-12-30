@@ -28,7 +28,6 @@ pub mod linux_vk_layer;
 pub mod pe_icon;
 pub mod qr;
 pub mod release;
-pub mod steamos_art;
 #[cfg(windows)]
 pub mod win_console;
 #[cfg(windows)]

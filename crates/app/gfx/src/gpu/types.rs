@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
 use peerparty_base::sync::Mutex;
+pub use peerparty_base::wake::WakeHandle;
 pub(super) use peerparty_base::wide_str as wide;
-pub use peerparty_input::wake::WakeHandle;
 use peerparty_protocol::frame_ring::SLOTS;
 use peerparty_protocol::ipc::SurfaceMsg;
 use peerparty_protocol::session::PaneRect;
@@ -230,7 +230,7 @@ pub struct PaneDraw {
     pub surface: Option<Arc<SharedSurface>>,
     /// Input shared memory for reading live `FastMouseBlock`, `CursorChannel`, and
     /// `CursorBitmapSlot` when multi-mouse GPU virtual cursors are active.
-    pub input: Option<Arc<peerparty_input::input_hub::InputMapping>>,
+    pub input: Option<Arc<dyn peerparty_base::CursorInputView>>,
     /// RGBA player accent color used for the built-in fallback cursor outline.
     pub accent: [u8; 4],
     /// Optional per-pane corner toast drawn inside this pane in Layer 1 (under Shell UI).
@@ -244,7 +244,7 @@ pub struct PaneDraw {
 
 impl PartialEq for PaneDraw {
     fn eq(&self, o: &PaneDraw) -> bool {
-        fn same<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+        fn same<T: ?Sized>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
             match (a, b) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
