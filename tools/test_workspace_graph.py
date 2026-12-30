@@ -662,6 +662,118 @@ class WorkspaceGraphCliTests(unittest.TestCase):
         self.assertNotIn("'", stripped)
         self.assertIn("use crate::real_mod::E;", stripped)
 
+    def test_cycles_path_attr_extraction_and_resolution(self) -> None:
+        from workspace_graph.cycles import (
+            _extract_path_mod_decls,
+            _resolve_module_map,
+            _resolve_target_module,
+            find_module_cycles,
+        )
+
+        src = textwrap.dedent(
+            """\
+            // #[path = "commented.rs"] mod commented;
+            /* #[path = "block.rs"] mod block; */
+            let s = r#"#[path = "raw_str.rs"] mod raw_str;"#;
+            #[path = "dispatch.rs"]
+            mod dispatch;
+            #[path = "sub/extra.rs"]
+            #[cfg(unix)]
+            pub(super) mod extra;
+            #[path = r"raw_path.rs"] mod raw_path;
+            #[cfg(test)]
+            #[path = "tests.rs"]
+            mod tests;
+            """
+        )
+        self.assertEqual(
+            _extract_path_mod_decls(src),
+            [
+                ("dispatch.rs", "dispatch"),
+                ("sub/extra.rs", "extra"),
+                ("raw_path.rs", "raw_path"),
+            ],
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            session = root / "c" / "src" / "inet" / "session"
+            session.mkdir(parents=True)
+            (root / "c" / "Cargo.toml").write_text('[package]\nname = "c"\n', encoding="utf-8")
+            (root / "c" / "src" / "lib.rs").write_text("mod inet;\n", encoding="utf-8")
+            (root / "c" / "src" / "inet" / "mod.rs").write_text("mod session;\n", encoding="utf-8")
+            (session / "mod.rs").write_text("mod registry;\nmod other;\n", encoding="utf-8")
+            (session / "registry.rs").write_text(
+                '#[path = "dispatch.rs"]\n'
+                "mod dispatch;\n"
+                "pub use dispatch::on_packet;\n"
+                "pub struct SessionRegistry;\n",
+                encoding="utf-8",
+            )
+            (session / "dispatch.rs").write_text(
+                "use super::SessionRegistry;\npub fn on_packet() {}\n", encoding="utf-8"
+            )
+            (session / "other.rs").write_text("pub struct Other;\n", encoding="utf-8")
+
+            # Verify dispatch.rs maps to inet::session::registry::dispatch and super:: hits registry.
+            default_mods = {
+                (root / "c" / "src" / "lib.rs").resolve(): "",
+                (root / "c" / "src" / "inet" / "mod.rs").resolve(): "inet",
+                (session / "mod.rs").resolve(): "inet::session",
+                (session / "registry.rs").resolve(): "inet::session::registry",
+                (session / "dispatch.rs").resolve(): "inet::session::dispatch",
+                (session / "other.rs").resolve(): "inet::session::other",
+            }
+            raw_texts = {p: p.read_text(encoding="utf-8") for p in default_mods}
+            resolved = _resolve_module_map(default_mods, raw_texts)
+            dispatch_key = (session / "dispatch.rs").resolve()
+            self.assertEqual(resolved[dispatch_key], "inet::session::registry::dispatch")
+            known = {m for m in resolved.values() if m}
+            self.assertEqual(
+                _resolve_target_module(
+                    "inet::session::registry::dispatch", "super", "SessionRegistry", known
+                ),
+                "inet::session::registry",
+            )
+            self.assertEqual(
+                _resolve_target_module(
+                    "inet::session::registry::dispatch", "super", "super::other::Other", known
+                ),
+                "inet::session::other",
+            )
+
+            # Standard parent/child #[path] pair with relative `use dispatch::...` stays acyclic.
+            self.assertEqual(find_module_cycles(root, ["c"]), {})
+
+            # Sibling/cross-tree cycle through #[path] module is caught with true module path.
+            (session / "other.rs").write_text(
+                "use crate::inet::session::registry::dispatch::on_packet;\npub struct Other;\n",
+                encoding="utf-8",
+            )
+            (session / "dispatch.rs").write_text(
+                "use super::SessionRegistry;\n"
+                "use super::super::other::Other;\n"
+                "pub fn on_packet() {}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                find_module_cycles(root, ["c"]),
+                {"c": [["inet::session::other", "inet::session::registry::dispatch"]]},
+            )
+
+            # Missing target and test #[path] declarations are ignored gracefully.
+            (session / "registry.rs").write_text(
+                '#[path = "missing.rs"]\nmod missing;\n'
+                '#[path = "dispatch.rs"]\nmod dispatch;\n'
+                "pub struct SessionRegistry;\n",
+                encoding="utf-8",
+            )
+            (session / "dispatch.rs").write_text(
+                "use super::SessionRegistry;\npub fn on_packet() {}\n", encoding="utf-8"
+            )
+            (session / "other.rs").write_text("pub struct Other;\n", encoding="utf-8")
+            self.assertEqual(find_module_cycles(root, ["c"]), {})
+
     def test_fetch_pr_files_counts_raw_objects_before_renames(self) -> None:
         from workspace_graph import cli as wg_cli
 

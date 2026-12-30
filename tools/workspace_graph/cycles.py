@@ -12,6 +12,12 @@ _USE_STMT_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?use\s+(crate|super)::([^;
 _INLINE_CRATE_PATH_RE = re.compile(
     r"\bcrate::([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::"
 )
+_PATH_ATTR_MOD_RE = re.compile(
+    r"#\[\s*path\s*=(?P<lit>[^\]\n]+)\]"
+    r"(?:\s*#\[[^\]]*\])*"
+    r"\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*;"
+)
+_RAW_STR_RE = re.compile(r'r(#*)"(.*)"\1', re.S)
 _TEST_FILE_NAMES = frozenset({"tests.rs"})
 
 
@@ -219,9 +225,10 @@ def _scan_rust_line_masked(
     return "".join(out), opens, closes, block_depth, raw_hashes, in_string
 
 
-def _strip_comments_and_cfg_test(text: str) -> str:
-    """Strip line comments, nested block comments, literals, and inline `#[cfg(test)]` blocks."""
-    out_lines: list[str] = []
+def _filter_non_test_lines(text: str) -> tuple[str, str]:
+    """Strip comments, literals, and `#[cfg(test)]` blocks, returning `(masked, raw)`."""
+    masked_lines: list[str] = []
+    raw_lines: list[str] = []
     skip_cfg_test = False
     pending_cfg_test = False
     brace_depth = 0
@@ -257,8 +264,44 @@ def _strip_comments_and_cfg_test(text: str) -> str:
             if stripped.endswith(";") or (stripped and not stripped.startswith("#[")):
                 pending_cfg_test = False
                 continue
-        out_lines.append(line)
-    return "\n".join(out_lines)
+        if len(line) < len(raw_line):
+            line += " " * (len(raw_line) - len(line))
+        masked_lines.append(line)
+        raw_lines.append(raw_line)
+    return "\n".join(masked_lines), "\n".join(raw_lines)
+
+
+def _strip_comments_and_cfg_test(text: str) -> str:
+    """Strip line comments, nested block comments, literals, and inline `#[cfg(test)]` blocks."""
+    return _filter_non_test_lines(text)[0]
+
+
+def _unquote_rust_string(raw: str) -> str | None:
+    """Extract the inner text of a normal or raw Rust string literal."""
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+        return raw[1:-1]
+    raw_match = _RAW_STR_RE.fullmatch(raw)
+    if raw_match is not None:
+        return raw_match.group(2)
+    return None
+
+
+def _extract_path_mod_decls_from_filtered(masked: str, raw: str) -> list[tuple[str, str]]:
+    """Extract `(path_attr, mod_name)` pairs from pre-filtered `(masked, raw)` source text."""
+    decls: list[tuple[str, str]] = []
+    for match in _PATH_ATTR_MOD_RE.finditer(masked):
+        raw_lit = raw[match.start("lit") : match.end("lit")]
+        path_val = _unquote_rust_string(raw_lit)
+        if path_val:
+            decls.append((path_val, match.group("name")))
+    return decls
+
+
+def _extract_path_mod_decls(text: str) -> list[tuple[str, str]]:
+    """Return `(path_attr, mod_name)` pairs for non-test `#[path = "..."] mod name;` items."""
+    masked, raw = _filter_non_test_lines(text)
+    return _extract_path_mod_decls_from_filtered(masked, raw)
 
 
 def _expand_use_paths(expr: str) -> list[str]:
@@ -352,6 +395,54 @@ def _resolve_target_module(
     return None
 
 
+def _resolve_module_map(
+    default_file_mods: dict[pathlib.Path, str],
+    raw_texts: dict[pathlib.Path, str],
+    filtered_texts: dict[pathlib.Path, tuple[str, str]] | None = None,
+) -> dict[pathlib.Path, str]:
+    """Apply `#[path = "..."] mod name;` declarations to map files to true module paths."""
+    file_to_mod = dict(default_file_mods)
+    decls_cache: dict[pathlib.Path, list[tuple[str, str]]] = {}
+    remapped: set[pathlib.Path] = set()
+    queue: list[pathlib.Path] = [
+        p for p, _ in sorted(file_to_mod.items(), key=lambda kv: (kv[1].count("::"), kv[1]))
+    ]
+    visited: set[tuple[pathlib.Path, str, str, str]] = set()
+    idx = 0
+    while idx < len(queue):
+        decl_path = queue[idx]
+        idx += 1
+        decl_mod = file_to_mod.get(decl_path)
+        if decl_mod is None:
+            continue
+        decls = decls_cache.get(decl_path)
+        if decls is None:
+            if filtered_texts is not None and decl_path in filtered_texts:
+                masked, raw = filtered_texts[decl_path]
+                decls = _extract_path_mod_decls_from_filtered(masked, raw)
+            else:
+                decls = _extract_path_mod_decls(raw_texts[decl_path])
+            decls_cache[decl_path] = decls
+        for path_attr, child_name in decls:
+            if child_name == "tests" or child_name.endswith("_tests"):
+                continue
+            key = (decl_path, decl_mod, path_attr, child_name)
+            if key in visited:
+                continue
+            visited.add(key)
+            target = (decl_path.parent / path_attr).resolve()
+            if target not in raw_texts or target == decl_path:
+                continue
+            child_mod = f"{decl_mod}::{child_name}" if decl_mod else child_name
+            if child_mod.count("::") > 32:
+                continue
+            if target not in remapped or file_to_mod.get(target) != child_mod:
+                file_to_mod[target] = child_mod
+                remapped.add(target)
+                queue.append(target)
+    return file_to_mod
+
+
 def find_module_cycles(
     root: pathlib.Path,
     members: Iterable[str],
@@ -362,21 +453,28 @@ def find_module_cycles(
         src_dir = root / member / "src"
         if not src_dir.is_dir():
             continue
-        mod_files: dict[str, pathlib.Path] = {}
+        default_file_mods: dict[pathlib.Path, str] = {}
+        raw_texts: dict[pathlib.Path, str] = {}
+        filtered_texts: dict[pathlib.Path, tuple[str, str]] = {}
         for rs_path in sorted(src_dir.rglob("*.rs")):
             mod_name = _module_name_for_file(src_dir, rs_path)
             if mod_name is None:
                 continue
-            mod_files[mod_name] = rs_path
+            resolved = rs_path.resolve()
+            raw = rs_path.read_text(encoding="utf-8", errors="ignore")
+            default_file_mods[resolved] = mod_name
+            raw_texts[resolved] = raw
+            filtered_texts[resolved] = _filter_non_test_lines(raw)
+
+        file_to_mod = _resolve_module_map(default_file_mods, raw_texts, filtered_texts)
+        mod_files: dict[str, pathlib.Path] = {m: p for p, m in file_to_mod.items()}
 
         known_mods = {m for m in mod_files if m}
         adj: dict[str, set[str]] = {m: set() for m in known_mods}
         for mod_name, rs_path in mod_files.items():
             if not mod_name:
                 continue
-            text = _strip_comments_and_cfg_test(
-                rs_path.read_text(encoding="utf-8", errors="ignore")
-            )
+            text = filtered_texts[rs_path][0]
             for match in _USE_STMT_RE.finditer(text):
                 anchor = match.group(1)
                 raw_expr = match.group(2)
