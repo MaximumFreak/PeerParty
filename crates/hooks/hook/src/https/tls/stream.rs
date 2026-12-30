@@ -554,6 +554,32 @@ impl Write for TlsStream {
     }
 }
 
+impl crate::service_types::WsTlsStream for TlsStream {
+    fn set_read_timeout(&self, timeout: Option<std::time::Duration>) -> io::Result<()> {
+        TlsStream::set_read_timeout(self, timeout)
+    }
+
+    fn socket(&self) -> &TcpStream {
+        TlsStream::socket(self)
+    }
+
+    fn set_nonblocking(&mut self, nonblocking: bool) -> io::Result<()> {
+        TlsStream::set_nonblocking(self, nonblocking)
+    }
+
+    fn has_buffered_read(&self) -> bool {
+        TlsStream::has_buffered_read(self)
+    }
+
+    fn wants_write(&self) -> bool {
+        TlsStream::wants_write(self)
+    }
+
+    fn flush_write(&mut self) -> io::Result<()> {
+        TlsStream::flush_outgoing(self)
+    }
+}
+
 impl Drop for TlsStream {
     fn drop(&mut self) {
         // SAFETY: `self.ctx` is owned by this `TlsStream` and deleted once on drop.

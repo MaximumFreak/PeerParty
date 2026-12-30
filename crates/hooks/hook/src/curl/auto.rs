@@ -1,25 +1,11 @@
 //! Automatic discovery of statically-linked libcurl / OpenSSL TLS hooks in x64 PE modules.
+//! Discovers and hooks OpenSSL symbols in statically linked libcurl binaries via
+//! `ossl_connect_step1`/`ossl_connect_step2` diagnostic strings:
+//! `SSL_CTX_load_verify_locations`, `SSL_CTX_set_verify`, `SSL_new`, `SSL_ctrl`, `SSL_connect`.
 //!
-//! Many games statically link libcurl with OpenSSL and configure a custom
-//! `CURLOPT_SSL_CTX_FUNCTION` (e.g., custom CA pinning via `SSL_CTX_set_verify`),
-//! bypassing both CryptoAPI (`ROOT`) and `SSL_CERT_FILE`. Even in packed/obfuscated
-//! binaries where `Curl_vsetopt` is virtualized, libcurl's `ossl_connect_step1` and
-//! `ossl_connect_step2` (`lib/vtls/openssl.c`) call five OpenSSL functions right around
-//! well-known diagnostic strings:
-//! - `SSL_CTX_load_verify_locations` before `"error setting certificate verify locations:"`
-//! - `SSL_CTX_set_verify` before `"error signaled by ssl ctx callback"`
-//! - `SSL_new` before `"SSL: couldn't create a context (handle)!"`
-//! - `SSL_ctrl` before `"WARNING: failed to configure server name indication (SNI) TLS extension\n"`
-//! - `SSL_connect` at the top of `ossl_connect_step2` (found via `"SSL certificate problem: %s"`)
-//!
-//! For SNI hosts answered locally by PeerParty (`net::dns::answered_here`), PeerParty:
-//! 1. Loads its per-process session Root CA into `SSL_CTX` via `SSL_CTX_load_verify_locations`.
-//! 2. Wraps any custom `SSL_CTX_set_verify` callback so that during `SSL_connect` for a
-//!    PeerParty-answered host, OpenSSL's real `preverify_ok` result (verified against
-//!    PeerParty's session Root CA + SAN) is returned without running the game's CA pin.
-//!
-//! External hosts are never modified: PeerParty's Root CA is not loaded into their
-//! `SSL_CTX`, and their original `SSL_CTX_set_verify` callback runs untouched.
+//! For PeerParty-answered SNI hosts (`net::dns::answered_here`), loads the per-process Root CA
+//! and wraps custom `SSL_CTX_set_verify` callbacks to return OpenSSL's real `preverify_ok`.
+//! External hosts are untouched.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -596,7 +582,10 @@ fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
         return;
     };
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || !crate::net::dns::answered_here(&host) {
+    let Some(hooks) = super::HOST_HOOKS.get() else {
+        return;
+    };
+    if host.is_empty() || !(hooks.answered_here)(&host) {
         return;
     }
     let copy = match OSSL.copies.get(index) {
@@ -604,7 +593,7 @@ fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
         _ => return,
     };
     let load_addr = copy.load_verify_locations.load(Ordering::Acquire);
-    let Some(pem_path) = crate::https::tls::session_ca_pem_path() else {
+    let Some(pem_path) = (hooks.session_ca_pem_path)() else {
         return;
     };
     // SAFETY: `load_addr` is the discovered `SSL_CTX_load_verify_locations` address.
@@ -648,7 +637,7 @@ fn pin_if_outside_loader(base: usize) -> Option<Option<crate::sys::win::PinnedMo
     if base < 0x1_0000 {
         return None;
     }
-    if crate::watch::in_loader() {
+    if super::HOST_HOOKS.get().is_some_and(|h| (h.in_loader)()) {
         return crate::sys::read::readable(base, 64).then_some(None);
     }
     let mut h = std::ptr::null_mut();

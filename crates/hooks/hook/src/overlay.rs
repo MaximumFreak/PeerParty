@@ -32,12 +32,19 @@ use peerparty_core::{Lobby, PeerId};
 
 use crate::log;
 
-/// An SDK whose game hears PeerParty's overlay as its own (the table: hub/mod.rs
-/// `OVERLAY`): Steam's `GameOverlayActivated_t`, EOS's display settings, Galaxy's
-/// overlay visibility listener.
-pub struct OverlayListener {
-    /// The overlay opened (true) or closed.
-    pub on_overlay_visible: fn(bool),
+pub use crate::service_types::OverlayListener;
+
+pub(crate) struct OverlayIpcHooks {
+    pub send: fn(peerparty_protocol::ipc::HookMsg),
+    pub open: fn(&str, Option<PeerId>) -> bool,
+    pub connected: fn() -> bool,
+}
+
+static IPC_HOOKS: std::sync::OnceLock<OverlayIpcHooks> = std::sync::OnceLock::new();
+
+/// Registers IPC callbacks once from `hub::init_tables`.
+pub(crate) fn register_ipc_hooks(hooks: OverlayIpcHooks) {
+    let _ = IPC_HOOKS.set(hooks);
 }
 
 static LISTENERS: std::sync::OnceLock<&'static [&'static OverlayListener]> =
@@ -243,18 +250,20 @@ fn end_hold() -> bool {
 
 /// Asks the launcher to close the overlay (a game's "hide the friends list").
 pub fn close() {
-    crate::ipc::send(peerparty_protocol::ipc::HookMsg::Close);
+    if let Some(h) = IPC_HOOKS.get() {
+        (h.send)(peerparty_protocol::ipc::HookMsg::Close);
+    }
 }
 
 /// Asks for an overlay page. False when there's no overlay to show it.
 pub fn page(page: &str, peer: Option<PeerId>) -> bool {
-    crate::ipc::open(page, peer)
+    IPC_HOOKS.get().is_some_and(|h| (h.open)(page, peer))
 }
 
 /// The game's own invite dialog: the overlay's invite page, inviting to `connect`
 /// and/or `lobby`.
 pub fn invite_dialog(connect: &str, lobby: Option<Lobby>) -> bool {
-    if !crate::ipc::connected() {
+    if !IPC_HOOKS.get().is_some_and(|h| (h.connected)()) {
         return false;
     }
     *crate::sys::lock(&STATE.dialog) = Some((connect.to_string(), lobby));

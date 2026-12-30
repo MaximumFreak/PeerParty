@@ -126,13 +126,135 @@ pub(crate) static OVERLAY: &[&OverlayListener] = &[
     &crate::discord::OVERLAY,
 ];
 
-/// Registers the static hub tables with the runtime subsystems (idempotent).
+/// The Steam multiplayer methods whose flat function, called on an object that isn't
+/// one of PeerParty's stand-ins, means the game plays on steam_api's own objects:
+/// a lobby made or an invite sent that way never reaches PeerParty.
+const MULTIPLAYER: &[&str] = &[
+    "SteamAPI_ISteamMatchmaking_CreateLobby",
+    "SteamAPI_ISteamMatchmaking_JoinLobby",
+    "SteamAPI_ISteamMatchmaking_RequestLobbyList",
+    "SteamAPI_ISteamMatchmaking_InviteUserToLobby",
+    "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog",
+    "SteamAPI_ISteamNetworking_SendP2PPacket",
+    "SteamAPI_ISteamNetworkingSockets_ConnectP2P",
+    "SteamAPI_ISteamNetworkingMessages_SendMessageToUser",
+];
+
+fn steam_bypassed(name: &str, this: usize) -> Option<String> {
+    if !MULTIPLAYER.contains(&name)
+        || this == 0
+        || !crate::net::enabled()
+        || crate::net::skip("steam")
+        || crate::config::modes::official_now("steam")
+    {
+        return None;
+    }
+    if crate::steam::obj::is_stand_in(this) {
+        return None;
+    }
+    let (iface, method) = name.strip_prefix("SteamAPI_")?.split_once('_')?;
+    Some(format!("{iface} {method}"))
+}
+
+/// Registers the static hub tables and cross-module callbacks with the runtime subsystems (idempotent).
 pub(crate) fn init_tables() {
+    peerparty_hook_rt::sys::set_loader_hooks(crate::watch::starting, crate::watch::in_loader);
+    peerparty_hook_rt::sys::hook::set_call_observer(peerparty_hook_rt::sys::hook::CallObserver {
+        on_call: crate::steam::note_call,
+        check_bypass: steam_bypassed,
+    });
     crate::net::dns::register_services(DNS);
+    crate::net::dns::register_https_hooks(crate::net::dns::DnsHttpsHooks {
+        server: crate::https::server,
+        offline_probe: crate::https::learn::try_offline_probe,
+    });
+    crate::net::ipfwd::register_host_hooks(crate::net::ipfwd::IpfwdHostHooks {
+        install_overlapped: crate::overlapped::install,
+        ipc_handed_over: crate::ipc::handed_over,
+    });
+    crate::net::register_ipfwd_hooks(crate::net::IpfwdNetHooks {
+        rewrap_patched: crate::net::ipfwd::rewrap_patched,
+        connect_rewrapped: crate::net::ipfwd::connect_rewrapped,
+        event: crate::net::ipfwd::event,
+    });
+    crate::net::register_invite_hooks(crate::net::InviteNetHooks {
+        join_requested: crate::invite::join_requested,
+        join_answered: crate::invite::join_answered,
+        code_arrived: crate::invite::code_arrived,
+        arrived: crate::invite::arrived,
+        my_carrier_lobbies: crate::invite::my_carrier_lobbies,
+        is_my_connect: crate::invite::is_my_connect,
+        taker: crate::invite::taker,
+    });
     crate::https::register_services(HTTPS);
     crate::https::register_schannel_services(SCHANNEL);
+    crate::https::client::register_dns_bypass(crate::net::dns::bypass_this_thread);
+    crate::https::learn::register_baas_hooks(crate::https::learn::BaasLearnHooks {
+        official: crate::config::modes::official,
+        is_service_host: crate::net::dns::is_service_host,
+        nakama_detected: crate::nakama::config::sdk_detected,
+        nakama_is_host: crate::nakama::config::is_host,
+        nakama_store_dir: crate::nakama::config::store_dir,
+        nakama_ensure_port_7350: crate::nakama::ensure_port_7350,
+        braincloud_detected: crate::braincloud::config::sdk_detected,
+        braincloud_is_host: crate::braincloud::config::is_host,
+        braincloud_storage_dir: crate::braincloud::config::storage_dir,
+        colyseus_detected: crate::colyseus::config::sdk_detected,
+        colyseus_is_host: crate::colyseus::config::is_host,
+        colyseus_store_dir: crate::colyseus::config::store_dir,
+        accelbyte_detected: crate::accelbyte::config::sdk_detected,
+        accelbyte_is_host: crate::accelbyte::config::is_host,
+        accelbyte_store_dir: crate::accelbyte::config::store_dir,
+        lootlocker_detected: crate::lootlocker::config::sdk_detected,
+        lootlocker_is_host: crate::lootlocker::config::is_host,
+        lootlocker_store_dir: crate::lootlocker::config::store_dir,
+        beamable_detected: crate::beamable::config::sdk_detected,
+        beamable_is_host: crate::beamable::config::is_host,
+        beamable_storage_dir: crate::beamable::config::storage_dir,
+        pragma_detected: crate::pragma::config::sdk_detected,
+        pragma_is_host: crate::pragma::config::is_host,
+        pragma_storage_dir: crate::pragma::config::storage_dir,
+    });
+    crate::config::modes::register_dns_bypass(crate::net::dns::bypass_this_thread);
+    crate::config::modes::register_in_loader(crate::watch::in_loader);
+    crate::net::vlan::register_in_loader(crate::watch::in_loader);
     crate::invite::register_carriers(INVITES, OTHER_LOBBIES);
+    crate::invite::register_host_hooks(crate::invite::InviteHostHooks {
+        dialog_target: crate::overlay::dialog_target,
+        overlay_visible: crate::overlay::visible,
+        ipc_enabled: crate::ipc::enabled,
+        note_notice: crate::ipc::note_notice,
+        official_in_use: crate::config::modes::official_in_use,
+    });
     crate::overlay::register_listeners(OVERLAY);
+    crate::overlay::register_ipc_hooks(crate::overlay::OverlayIpcHooks {
+        send: crate::ipc::send,
+        open: crate::ipc::open,
+        connected: crate::ipc::connected,
+    });
+    crate::curl::register_host_hooks(crate::curl::CurlHostHooks {
+        is_service_host: crate::net::dns::is_service_host,
+        answered_here: crate::net::dns::answered_here,
+        inspect_url: |u| {
+            let _ = crate::https::learn::inspect_url(u);
+        },
+        curl_pin: crate::https::tls::curl_pin,
+        session_ca_pem_path: crate::https::tls::session_ca_pem_path,
+        harvest_active: crate::rallyhere::harvest::active,
+        harvest_watches: crate::rallyhere::harvest::watches,
+        harvest_observed: crate::rallyhere::harvest::observed,
+        xbox_own_xuid_in: crate::xboxlive::own_xuid_in,
+        xbox_learn: crate::xboxlive::learn,
+        xbox_shape: crate::xboxlive::shape,
+        in_loader: crate::watch::in_loader,
+    });
+    crate::sys::swap::register_host_hooks(crate::sys::swap::SwapHostHooks {
+        modules: crate::watch::modules,
+        modules_full: crate::watch::modules_full,
+        looked_up: crate::watch::looked_up,
+        vr_refused: crate::vr::refused,
+        screen_swap_lookup: crate::screen_prefs::swap_lookup,
+    });
 }
 
 #[cfg(test)]

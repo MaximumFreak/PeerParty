@@ -356,6 +356,11 @@ pub enum HttpClientError {
 /// cannot exhaust OS thread limits.
 const MAX_PASS_ON_THREADS: usize = 32;
 static ACTIVE_PASS_ON: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DNS_BYPASS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+pub(crate) fn register_dns_bypass(f: fn()) {
+    let _ = DNS_BYPASS.set(f);
+}
 
 struct PassOnGuard;
 
@@ -392,7 +397,9 @@ pub fn pass_on(
         .name("peerparty-https-pass-on".into())
         .spawn(move || {
             let _guard = guard;
-            crate::net::dns::bypass_this_thread();
+            if let Some(bypass) = DNS_BYPASS.get() {
+                bypass();
+            }
             let _ = tx.send(exchange(host, &raw, waits));
         })
         .map_err(HttpClientError::Spawn)?;
