@@ -154,16 +154,18 @@ def detect_ruff() -> bool:
 
 
 def resolve_mypy() -> str | None:
-    """Return path to `mypy` executable on PATH or in `~/.local/share/mypy-venv/bin/mypy`."""
+    """Return path to `mypy` executable on PATH or in `~/.local/share/mypy-venv/{bin/mypy,Scripts/mypy.exe}`."""
     found = shutil.which("mypy")
     if found:
         return found
     try:
-        candidate = pathlib.Path.home() / ".local" / "share" / "mypy-venv" / "bin" / "mypy"
+        venv_dir = pathlib.Path.home() / ".local" / "share" / "mypy-venv"
     except (NotImplementedError, OSError, RuntimeError):
         return None
-    if candidate.is_file() and os.access(candidate, os.X_OK):
-        return str(candidate)
+    for rel in (("bin", "mypy"), ("Scripts", "mypy.exe")):
+        candidate = venv_dir.joinpath(*rel)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
     return None
 
 

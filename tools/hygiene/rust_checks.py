@@ -15,6 +15,7 @@ if _TOOLS_DIR not in sys.path:
 import workspace_graph as wg  # noqa: E402
 
 from .common import (  # noqa: E402
+    BRITTLE_UNWRAP_METHOD_RE,
     BRITTLE_UNWRAP_RE,
     CROSS_CRATE_REACH_RE,
     DEFAULT_MAX_FILE_LINES,
@@ -34,8 +35,10 @@ from .common import (  # noqa: E402
     TEST_ENV_MUTATION_RE,
     TRACED_GROUP_RE,
     UNSAFE_BLOCK_RE,
+    UNSAFE_IMPL_RE,
     UNSAFE_SAFETY_BASELINE_REL,
     UNTRACED_MUTEX_RE,
+    _extract_balanced_call,
     _iter_prod_lines_with_delims,
     _mask_rust_literals,
     _scan_rust_line,
@@ -452,7 +455,7 @@ def _has_safety_comment(lines: list[str], line_no: int) -> bool:
 
 
 def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> int:
-    """Count production `unsafe {` blocks lacking a preceding `SAFETY:` comment."""
+    """Count production `unsafe {` blocks and `unsafe impl` items lacking a preceding `SAFETY:` comment."""
     rel_posix = rel if rel is not None else path.as_posix()
     if is_test_file(path, rel_posix):
         return 0
@@ -461,7 +464,7 @@ def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> 
     lines = read_cached_lines(path)
     count = 0
     for line_no, _raw, code in iter_prod_lines(path):
-        if UNSAFE_BLOCK_RE.search(code):
+        if UNSAFE_BLOCK_RE.search(code) or UNSAFE_IMPL_RE.search(code):
             if not _has_safety_comment(lines, line_no):
                 count += 1
     return count
@@ -597,6 +600,26 @@ def check_unsafe_policy(root: pathlib.Path, members: list[str]) -> list[str]:
     return errors
 
 
+_UNWRAP_AFTER_CALL_RE = re.compile(r"^\s*\.unwrap\s*\(")
+
+
+def _has_brittle_unwrap(code: str) -> bool:
+    """Return True if `code` calls `.unwrap()` directly on a brittle method result.
+
+    Uses balanced parenthesis matching so nested calls like `map.get(foo()).unwrap()`
+    are detected while zero-arg `ONCE.get().unwrap()` stays allowed.
+    """
+    for m in BRITTLE_UNWRAP_METHOD_RE.finditer(code):
+        method = m.group(1)
+        open_idx = m.end() - 1
+        args, close_end = _extract_balanced_call(code, open_idx)
+        if method == "get" and not args.strip():
+            continue
+        if _UNWRAP_AFTER_CALL_RE.match(code[close_end:]):
+            return True
+    return False
+
+
 def check_brittle_unwraps(root: pathlib.Path, src_dirs: list[str]) -> list[str]:
     """Reject brittle map/option/collection `.unwrap()` calls in production code."""
     hits: list[str] = []
@@ -606,7 +629,7 @@ def check_brittle_unwraps(root: pathlib.Path, src_dirs: list[str]) -> list[str]:
         if ".unwrap" not in read_cached_text(f):
             continue
         for i, line, code in iter_prod_lines(f):
-            if ".unwrap" in code and BRITTLE_UNWRAP_RE.search(code):
+            if ".unwrap" in code and (_has_brittle_unwrap(code) or BRITTLE_UNWRAP_RE.search(code)):
                 hits.append(f"{rel}:{i} {line.strip()}")
     return hits
 

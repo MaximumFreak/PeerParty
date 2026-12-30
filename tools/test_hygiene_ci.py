@@ -721,6 +721,32 @@ class HygieneCiTests(unittest.TestCase):
                 any("empty.yml" in e and "no matching pin was found" in e for e in errs), errs
             )
 
+    def test_ci_image_tag_checks_requirements_mypy_txt_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            gh_dir = root / ".github"
+            gh_dir.mkdir(parents=True)
+            (gh_dir / "tool-versions.toml").write_text(
+                '[tools.mypy]\nversion = "2.5.0"\nlocations = [".github/requirements-mypy.txt"]\n',
+                encoding="utf-8",
+            )
+            req = gh_dir / "requirements-mypy.txt"
+            req.write_text("mypy==2.5.0 \\\n    --hash=sha256:abc\n", encoding="utf-8")
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            req.write_text("mypy==2.4.1 \\\n    --hash=sha256:abc\n", encoding="utf-8")
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any(
+                    "requirements-mypy.txt:1" in e and "mypy 2.4.1" in e and "2.5.0" in e
+                    for e in errs
+                ),
+                errs,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

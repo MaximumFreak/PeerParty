@@ -262,7 +262,7 @@ def _append_windows_steps(
     core_test_runner: tuple[str, ...],
 ) -> None:
     core_hook = [*core_pkgs, *hook_pkgs]
-    doc_pkgs = [*core_pkgs, *hook_pkgs, *app_pkgs]
+    doc_pkgs = [p for p in (*core_pkgs, *hook_pkgs, *app_pkgs) if p not in DOCTEST_EXCLUDE]
     msg_fmt = ("--message-format=json",) if as_json else ()
     if core_hook:
         steps.append(_clippy_step("clippy-x64", core_hook, msg_fmt, cargo_env))
@@ -371,6 +371,7 @@ def _append_linux_steps(
     as_json: bool,
     cargo_env: dict[str, str],
     core_test_runner: tuple[str, ...],
+    python_exe: str = sys.executable,
 ) -> None:
     pkgs = [*core_pkgs, *linux_pkgs]
     doc_crates_linux = linux_doc_crates(graph)
@@ -442,6 +443,25 @@ def _append_linux_steps(
                     "doctests",
                     ("cargo", "test", "--doc", "--locked", *_pkg_args(doctest_pkgs)),
                     cargo_env,
+                )
+            )
+        if "peerparty_vk_layer" in linux_pkgs:
+            steps.append(
+                Step(
+                    "vk-layer-build",
+                    ("cargo", "build", "--locked", "-p", "peerparty_vk_layer"),
+                    {**cargo_env, "RUSTFLAGS": "-C link-arg=-fuse-ld=lld"},
+                )
+            )
+            steps.append(
+                Step(
+                    "vk-layer-probe",
+                    (
+                        python_exe,
+                        "tests/linux_runtime_probe.py",
+                        "--vk-layer",
+                        "target/debug/libpeerparty_vk_layer.so",
+                    ),
                 )
             )
 
@@ -682,6 +702,7 @@ def build_plan(
             as_json=as_json,
             cargo_env=cargo_env,
             core_test_runner=core_test_runner,
+            python_exe=python_exe,
         )
     else:
         warnings.append(

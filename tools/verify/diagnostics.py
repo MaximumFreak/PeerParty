@@ -83,6 +83,7 @@ def _dedup_append(
     code: str,
     message: str,
     suggestion: str,
+    severity: str = "error",
 ) -> None:
     key = (file, line, code, message)
     if key in seen:
@@ -95,6 +96,7 @@ def _dedup_append(
             "code": code,
             "message": message,
             "suggestion": suggestion,
+            "severity": severity,
         }
     )
 
@@ -186,6 +188,7 @@ def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
         if key in seen:
             continue
         seen.add(key)
+        severity = "warning" if level == "warning" else "error"
         diags.append(
             {
                 "file": file_name,
@@ -193,6 +196,7 @@ def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
                 "code": code,
                 "message": text,
                 "suggestion": suggestion,
+                "severity": severity,
             }
         )
     return diags
@@ -286,6 +290,7 @@ def parse_unittest_diagnostics(
                     "code": code,
                     "message": message,
                     "suggestion": suggestion,
+                    "severity": "error",
                 }
             )
         i = j
@@ -395,6 +400,8 @@ def parse_shellcheck_diagnostics(
                         break
         if not message and not code:
             continue
+        raw_level = str(obj.get("level") or "").lower()
+        diag_severity = "warning" if raw_level in ("warning", "info", "style") else "error"
         _dedup_append(
             diags,
             seen,
@@ -403,6 +410,7 @@ def parse_shellcheck_diagnostics(
             code=code,
             message=message,
             suggestion=suggestion,
+            severity=diag_severity,
         )
     return diags
 
@@ -475,6 +483,7 @@ def parse_cargo_deny_diagnostics(
                     suggestion = str(note)
                     break
 
+        diag_severity = "warning" if severity == "warning" else "error"
         _dedup_append(
             diags,
             seen,
@@ -483,6 +492,7 @@ def parse_cargo_deny_diagnostics(
             code=code,
             message=message,
             suggestion=suggestion,
+            severity=diag_severity,
         )
     return diags
 
@@ -554,6 +564,7 @@ def parse_mypy_diagnostics(
         code = m.group(5) or "mypy"
         if not message:
             continue
+        diag_severity = "warning" if severity == "warning" else "error"
         _dedup_append(
             diags,
             seen,
@@ -562,6 +573,7 @@ def parse_mypy_diagnostics(
             code=code,
             message=message,
             suggestion="",
+            severity=diag_severity,
         )
     return diags
 
@@ -767,8 +779,23 @@ def parse_test_diagnostics(
                 panic_line = int(pm.group(4))
                 if pm.group(2):
                     panic_msg = pm.group(2).strip()
-                elif j + 1 < len(lines) and lines[j + 1].strip():
-                    panic_msg = lines[j + 1].strip()
+                else:
+                    msg_lines: list[str] = []
+                    k = j + 1
+                    while k < len(lines):
+                        cand = lines[k]
+                        cand_s = cand.strip()
+                        if (
+                            not cand_s
+                            or cand_s.startswith("note: run with")
+                            or _NEXTEST_SECTION_HDR_RE.match(cand)
+                            or _CARGO_TEST_STDOUT_HDR_RE.match(cand)
+                            or cand.startswith("failures:")
+                        ):
+                            break
+                        msg_lines.append(cand_s)
+                        k += 1
+                    panic_msg = "\n".join(msg_lines)
                 break
             j += 1
 

@@ -141,6 +141,8 @@ class VerifyPlanTests(unittest.TestCase):
         )
         by_name = {s.name: s for s in steps}
         self.assertEqual(by_name["doc-check"].env["RUSTDOCFLAGS"], "-D warnings")
+        self.assertNotIn("peerparty", by_name["doc-check"].cmd)
+        self.assertNotIn("peerparty_hook", by_name["doc-check"].cmd)
         self.assertIn("dead_code", by_name["clippy-lib"].cmd)
         self.assertIn("-D", by_name["clippy-app"].cmd)
         self.assertIn("dead_code", by_name["clippy-app"].cmd)
@@ -187,6 +189,8 @@ class VerifyPlanTests(unittest.TestCase):
                 "feature-check-all-peerparty_core",
                 "tests",
                 "doctests",
+                "vk-layer-build",
+                "vk-layer-probe",
             ],
         )
         self.assertEqual(warnings, [])
@@ -195,6 +199,23 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("peerparty_vk_layer", by_name["tests"].cmd)
         self.assertEqual(by_name["doctests"].cmd[:4], ("cargo", "test", "--doc", "--locked"))
         self.assertIn("peerparty_base", by_name["doctests"].cmd)
+        self.assertEqual(
+            by_name["vk-layer-build"].cmd,
+            ("cargo", "build", "--locked", "-p", "peerparty_vk_layer"),
+        )
+        self.assertEqual(
+            by_name["vk-layer-build"].env["RUSTFLAGS"],
+            "-C link-arg=-fuse-ld=lld",
+        )
+        self.assertEqual(
+            by_name["vk-layer-probe"].cmd,
+            (
+                "python3",
+                "tests/linux_runtime_probe.py",
+                "--vk-layer",
+                "target/debug/libpeerparty_vk_layer.so",
+            ),
+        )
 
     def test_rt_change_schedules_doc_check_on_windows_and_linux(self) -> None:
         _, win_steps, _ = verify.build_plan(
