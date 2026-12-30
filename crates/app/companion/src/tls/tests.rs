@@ -251,3 +251,162 @@ fn build_test_client_hello_with_sig(x25519_pub: &[u8; 32], sig_alg: u16) -> Vec<
     body.extend_from_slice(&exts);
     wrap_handshake(HS_CLIENT_HELLO, &body)
 }
+
+#[test]
+fn tls_reader_bounds_skipped_and_ccs_records_across_calls() {
+    let secret = [0x42u8; 32];
+    let mut c_enc = TrafficCipher::from_secret(&secret).expect("enc");
+    let mut s_dec = TrafficCipher::from_secret(&secret).expect("dec");
+    let mut wire = Vec::new();
+    let mut rec = Vec::new();
+
+    // Alternate 1-byte app-data records with empty app-data records so a per-call
+    // counter would reset on every real byte, while a connection-scoped counter trips.
+    for _ in 0..=MAX_SKIPPED_RECORDS {
+        c_enc
+            .encrypt_record(REC_APP_DATA, &[], &mut rec)
+            .expect("empty");
+        wire.extend_from_slice(&rec);
+        c_enc
+            .encrypt_record(REC_APP_DATA, b"x", &mut rec)
+            .expect("one byte");
+        wire.extend_from_slice(&rec);
+    }
+
+    let mut reader = TlsReader {
+        inner: io::Cursor::new(wire),
+        cipher: s_dec,
+        read_buf: Vec::new(),
+        read_pos: 0,
+        key_update_requested: Arc::new(AtomicBool::new(false)),
+        eof: false,
+        counters: TlsReadCounters::default(),
+    };
+    let mut byte = [0u8; 1];
+    let mut saw_err = false;
+    for _ in 0..=MAX_SKIPPED_RECORDS {
+        match reader.read(&mut byte) {
+            Ok(1) => assert_eq!(byte[0], b'x'),
+            Err(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+                saw_err = true;
+                break;
+            }
+            Ok(other) => panic!("unexpected read len {other}"),
+        }
+    }
+    assert!(saw_err, "connection-scoped skipped record cap must trigger");
+
+    // Verify CCS cap also persists across calls returning real app-data bytes.
+    let mut ccs_wire = Vec::new();
+    c_enc = TrafficCipher::from_secret(&secret).expect("enc2");
+    s_dec = TrafficCipher::from_secret(&secret).expect("dec2");
+    for _ in 0..=MAX_CCS_RECORDS {
+        ccs_wire.extend_from_slice(&[REC_CHANGE_CIPHER_SPEC, 0x03, 0x03, 0x00, 0x01, 0x01]);
+        c_enc
+            .encrypt_record(REC_APP_DATA, b"y", &mut rec)
+            .expect("one byte ccs");
+        ccs_wire.extend_from_slice(&rec);
+    }
+    let mut reader = TlsReader {
+        inner: io::Cursor::new(ccs_wire),
+        cipher: s_dec,
+        read_buf: Vec::new(),
+        read_pos: 0,
+        key_update_requested: Arc::new(AtomicBool::new(false)),
+        eof: false,
+        counters: TlsReadCounters::default(),
+    };
+    let mut saw_ccs_err = false;
+    for _ in 0..=MAX_CCS_RECORDS {
+        match reader.read(&mut byte) {
+            Ok(1) => assert_eq!(byte[0], b'y'),
+            Err(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+                saw_ccs_err = true;
+                break;
+            }
+            Ok(other) => panic!("unexpected read len {other}"),
+        }
+    }
+    assert!(saw_ccs_err, "connection-scoped CCS cap must trigger");
+}
+
+#[test]
+fn tls_writer_write_vectored_coalesces_into_single_record() {
+    let secret = [0x55u8; 32];
+    let mut writer = TlsWriter {
+        inner: Vec::new(),
+        cipher: TrafficCipher::from_secret(&secret).expect("enc"),
+        write_scratch: Vec::new(),
+        key_update_requested: Arc::new(AtomicBool::new(false)),
+    };
+    let slices = [
+        IoSlice::new(b"hello "),
+        IoSlice::new(b""),
+        IoSlice::new(b"vectored "),
+        IoSlice::new(b"tls13"),
+    ];
+    let n = writer.write_vectored(&slices).expect("write_vectored");
+    assert_eq!(n, b"hello vectored tls13".len());
+
+    // Must produce exactly one TLS 1.3 record containing all non-empty slices.
+    let mut wire = writer.inner;
+    assert_eq!(wire.len(), 5 + n + 1 + 16);
+    let hdr: [u8; 5] = wire[..5].try_into().expect("hdr");
+    let mut dec = TrafficCipher::from_secret(&secret).expect("dec");
+    let (inner_type, plain_len) = dec.decrypt_record(&hdr, &mut wire[5..]).expect("decrypt");
+    assert_eq!(inner_type, REC_APP_DATA);
+    assert_eq!(&wire[5..5 + plain_len], b"hello vectored tls13");
+
+    // Must cap a single vectored write at MAX_RECORD_PLAINTEXT.
+    let mut capped = TlsWriter {
+        inner: Vec::new(),
+        cipher: TrafficCipher::from_secret(&secret).expect("enc2"),
+        write_scratch: Vec::new(),
+        key_update_requested: Arc::new(AtomicBool::new(false)),
+    };
+    let a = vec![b'A'; MAX_RECORD_PLAINTEXT - 10];
+    let b = vec![b'B'; 64];
+    let big_slices = [IoSlice::new(&a), IoSlice::new(&b)];
+    let written = capped.write_vectored(&big_slices).expect("capped write");
+    assert_eq!(written, MAX_RECORD_PLAINTEXT);
+    assert_eq!(capped.inner.len(), 5 + MAX_RECORD_PLAINTEXT + 1 + 16);
+}
+
+#[test]
+fn tls_reader_allows_many_key_updates_across_reads() {
+    let secret = [0x77u8; 32];
+    let mut c_enc = TrafficCipher::from_secret(&secret).expect("enc");
+    let s_dec = TrafficCipher::from_secret(&secret).expect("dec");
+    let mut wire = Vec::new();
+    let mut rec = Vec::new();
+    let ku = [HS_KEY_UPDATE, 0x00, 0x00, 0x01, 0x00];
+    let total = MAX_SKIPPED_RECORDS + 4;
+    for _ in 0..total {
+        c_enc
+            .encrypt_record(REC_HANDSHAKE, &ku, &mut rec)
+            .expect("ku");
+        wire.extend_from_slice(&rec);
+        c_enc.advance_key_update().expect("rotate");
+        c_enc
+            .encrypt_record(REC_APP_DATA, b"k", &mut rec)
+            .expect("app");
+        wire.extend_from_slice(&rec);
+    }
+    let mut reader = TlsReader {
+        inner: io::Cursor::new(wire),
+        cipher: s_dec,
+        read_buf: Vec::new(),
+        read_pos: 0,
+        key_update_requested: Arc::new(AtomicBool::new(false)),
+        eof: false,
+        counters: TlsReadCounters::default(),
+    };
+    let mut byte = [0u8; 1];
+    for _ in 0..total {
+        assert_eq!(reader.read(&mut byte).expect("read"), 1);
+        assert_eq!(byte[0], b'k');
+    }
+    assert_eq!(reader.counters.skipped, 0);
+}

@@ -148,12 +148,15 @@ pub struct Blitter {
     slot: usize,
     mem_types: Vec<u32>,
     panes: Vec<Option<PaneImage>>,
+    retired_panes: Vec<PaneImage>,
     #[cfg(unix)]
     dmabuf_ext: DmabufExt,
     #[cfg(unix)]
     host_dmabuf_caps: Option<peerparty_vk_proto::dmabuf::DmabufHostCaps>,
     #[cfg(unix)]
     dmabuf_panes: Vec<Option<DmabufPane>>,
+    #[cfg(unix)]
+    retired_dmabuf_panes: Vec<DmabufPane>,
     #[cfg(unix)]
     dmabuf_failed: Vec<Option<(usize, u64)>>,
     #[cfg(unix)]
@@ -388,12 +391,15 @@ impl Blitter {
             slot: 0,
             mem_types,
             panes: Vec::new(),
+            retired_panes: Vec::new(),
             #[cfg(unix)]
             dmabuf_ext,
             #[cfg(unix)]
             host_dmabuf_caps,
             #[cfg(unix)]
             dmabuf_panes: Vec::new(),
+            #[cfg(unix)]
+            retired_dmabuf_panes: Vec::new(),
             #[cfg(unix)]
             dmabuf_failed: Vec::new(),
             #[cfg(unix)]
@@ -656,6 +662,16 @@ impl Blitter {
         }
     }
 
+    fn drain_retired_panes(&mut self) {
+        for p in std::mem::take(&mut self.retired_panes) {
+            self.drop_pane(p);
+        }
+        #[cfg(unix)]
+        for dp in std::mem::take(&mut self.retired_dmabuf_panes) {
+            self.drop_dmabuf_pane(dp);
+        }
+    }
+
     /// Waits for every in-flight submission; if a fence times out, falls back to
     /// `vkDeviceWaitIdle` so callers can tell whether GPU handles are safe to destroy.
     pub fn wait_all_idle(&mut self) -> bool {
@@ -675,7 +691,11 @@ impl Blitter {
                 }
             }
         }
-        !self.in_flight.iter().any(|&f| f)
+        let idle = !self.in_flight.iter().any(|&f| f);
+        if idle {
+            self.drain_retired_panes();
+        }
+        idle
     }
 
     /// Pane `i`'s images go (its copy left, or it's shown another way).
@@ -687,16 +707,20 @@ impl Blitter {
         let has_dma = false;
         if has_px || has_dma {
             let idle = self.wait_all_idle();
-            if let Some(p) = self.panes.get_mut(i).and_then(Option::take)
-                && idle
-            {
-                self.drop_pane(p);
+            if let Some(p) = self.panes.get_mut(i).and_then(Option::take) {
+                if idle {
+                    self.drop_pane(p);
+                } else {
+                    self.retired_panes.push(p);
+                }
             }
             #[cfg(unix)]
-            if let Some(dp) = self.dmabuf_panes.get_mut(i).and_then(Option::take)
-                && idle
-            {
-                self.drop_dmabuf_pane(dp);
+            if let Some(dp) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
+                if idle {
+                    self.drop_dmabuf_pane(dp);
+                } else {
+                    self.retired_dmabuf_panes.push(dp);
+                }
             }
         }
         #[cfg(unix)]
@@ -763,10 +787,12 @@ impl Drop for Blitter {
             self.drop_pane(p);
         }
         #[cfg(unix)]
+        for dp in std::mem::take(&mut self.dmabuf_panes).into_iter().flatten() {
+            self.drop_dmabuf_pane(dp);
+        }
+        self.drain_retired_panes();
+        #[cfg(unix)]
         {
-            for dp in std::mem::take(&mut self.dmabuf_panes).into_iter().flatten() {
-                self.drop_dmabuf_pane(dp);
-            }
             self.pending_wait_sems.clear();
             for s in 0..FRAMES {
                 self.finish_slot_dmabuf(s);

@@ -2,9 +2,10 @@
 
 use peerparty_protocol::frame_ring;
 use peerparty_vk_proto::dmabuf::{
-    DmabufFormatModifiers, DmabufFrame, DmabufHello, DmabufHostCaps, DmabufMsg, DmabufPlane,
-    DmabufRelease, DmabufSurface, DmabufSurfaceReject, MAGIC, MAX_DIMENSION, MAX_HOST_FORMATS,
-    MAX_MODIFIERS_PER_FORMAT, MAX_MSG_BYTES, MAX_PLANES, RAW_VK_FORMATS, VERSION,
+    DRM_FORMAT_MOD_LINEAR, DmabufFormatModifiers, DmabufFrame, DmabufHello, DmabufHostCaps,
+    DmabufMsg, DmabufPlane, DmabufRelease, DmabufSurface, DmabufSurfaceReject, MAGIC,
+    MAX_DIMENSION, MAX_HOST_FORMATS, MAX_MODIFIERS_PER_FORMAT, MAX_MSG_BYTES, MAX_PLANES,
+    RAW_VK_FORMATS, VERSION, vk_format_dxgi_and_bpp,
 };
 
 const CASES: usize = if cfg!(miri) { 64 } else { 1_500 };
@@ -56,21 +57,32 @@ impl Rng {
             1 => {
                 let plane_count = (self.range_usize(MAX_PLANES) + 1) as u8;
                 let slot_count = (self.range_usize(frame_ring::SLOTS) + 1) as u8;
-                let dxgi_choices = [28u32, 29, 87, 88, 91, 93, 24, 10];
-                let dxgi_format = dxgi_choices[self.range_usize(dxgi_choices.len())];
+                let vk_format = RAW_VK_FORMATS[self.range_usize(RAW_VK_FORMATS.len())];
+                let (dxgi_format, bpp) = vk_format_dxgi_and_bpp(vk_format).unwrap_or((87, 4));
+                let width = (self.next_u32() % MAX_DIMENSION) + 1;
+                let drm_modifier = if self.next_bool() {
+                    DRM_FORMAT_MOD_LINEAR
+                } else {
+                    self.next_u64()
+                };
                 let mut planes = [DmabufPlane::default(); MAX_PLANES];
-                for p in &mut planes[..usize::from(plane_count)] {
+                for (i, p) in planes[..usize::from(plane_count)].iter_mut().enumerate() {
                     p.offset = self.next_u32();
-                    p.stride = self.next_u32().max(1);
+                    let min_stride = if i == 0 && drm_modifier == DRM_FORMAT_MOD_LINEAR {
+                        width.saturating_mul(bpp)
+                    } else {
+                        1
+                    };
+                    p.stride = self.next_u32().max(min_stride);
                 }
                 DmabufMsg::Surface(DmabufSurface {
                     generation: self.next_u32().max(1),
-                    width: (self.next_u32() % MAX_DIMENSION) + 1,
+                    width,
                     height: (self.next_u32() % MAX_DIMENSION) + 1,
-                    vk_format: RAW_VK_FORMATS[self.range_usize(RAW_VK_FORMATS.len())],
+                    vk_format,
                     dxgi_format,
                     color_space: self.next_u32() % 4,
-                    drm_modifier: self.next_u64(),
+                    drm_modifier,
                     plane_count,
                     slot_count,
                     planes,
