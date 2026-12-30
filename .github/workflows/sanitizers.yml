@@ -264,7 +264,7 @@ jobs:
     runs-on: ubuntu-latest
     # Prebaked Ubuntu 22.04 image with GUI/X11/Wayland/Vulkan dev libs needed by Tier 2a crates.
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
