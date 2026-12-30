@@ -534,13 +534,30 @@ def check_fuzz_deny_parity(root: pathlib.Path) -> list[str]:
             errors.append("deny.toml / fuzz/deny.toml [bans].skip must be arrays")
         else:
             root_skip_map: dict[str, object] = {}
+            root_skip_other: list[object] = []
             for entry in root_skip:
                 if isinstance(entry, dict) and isinstance(entry.get("crate"), str):
-                    root_skip_map[entry["crate"]] = entry
+                    crate = entry["crate"]
+                    if crate in root_skip_map:
+                        errors.append(f"deny.toml [bans].skip has duplicate entry for {crate}")
+                    root_skip_map[crate] = entry
+                else:
+                    root_skip_other.append(entry)
             fuzz_skip_map: dict[str, object] = {}
+            fuzz_skip_other: list[object] = []
             for entry in fuzz_skip:
                 if isinstance(entry, dict) and isinstance(entry.get("crate"), str):
-                    fuzz_skip_map[entry["crate"]] = entry
+                    crate = entry["crate"]
+                    if crate in fuzz_skip_map:
+                        errors.append(f"fuzz/deny.toml [bans].skip has duplicate entry for {crate}")
+                    fuzz_skip_map[crate] = entry
+                else:
+                    fuzz_skip_other.append(entry)
+            if root_skip_other != fuzz_skip_other:
+                errors.append(
+                    "fuzz/deny.toml [bans].skip has unmatched non-crate skip entry(ies) "
+                    "compared to deny.toml"
+                )
             missing_skips = [c for c in root_skip_map if c not in fuzz_skip_map]
             if missing_skips:
                 errors.append(
