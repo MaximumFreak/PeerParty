@@ -476,7 +476,120 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
                     )
 
     errors.extend(_check_tool_versions_toml(root, df_text, scan_files))
+    errors.extend(check_signing_steps(root))
 
+    return errors
+
+
+_STEP_NAME_RE = re.compile(r"^(\s*)-\s+name:\s*(.+)$")
+_STEP_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)")
+_SIGN_WORD_RE = re.compile(r"\bsign\b", re.IGNORECASE)
+_COSIGN_RE = re.compile(r"\bcosign\b", re.IGNORECASE)
+_LOCAL_ACTION_USES_RE = re.compile(r"^\./\.github/actions/([^/\s@]+)")
+
+
+def _iter_yaml_steps(text: str) -> list[tuple[int, str, str]]:
+    """Parse YAML step blocks into `(line_number, step_name, block_text)` tuples."""
+    lines = text.splitlines()
+    steps: list[tuple[int, str, str]] = []
+    idx = 0
+    while idx < len(lines):
+        m = _STEP_NAME_RE.match(lines[idx])
+        if not m:
+            idx += 1
+            continue
+        indent = len(m.group(1))
+        name = m.group(2).strip().strip("\"'")
+        start_ln = idx + 1
+        end = idx + 1
+        while end < len(lines):
+            raw = lines[end]
+            stripped = raw.lstrip()
+            if not stripped or stripped.startswith("#"):
+                end += 1
+                continue
+            cur_indent = len(raw) - len(stripped)
+            if cur_indent <= indent and re.match(r"^-\s+", stripped):
+                break
+            if cur_indent < indent:
+                break
+            end += 1
+        steps.append((start_ln, name, "\n".join(lines[idx:end])))
+        idx = end
+    return steps
+
+
+def check_signing_steps(root: pathlib.Path) -> list[str]:
+    """Assert any workflow/action step claiming signing actually invokes Cosign or a signing action."""
+    actions_dir = root / ".github" / "actions"
+    workflows_dir = root / ".github" / "workflows"
+    scan_files: list[pathlib.Path] = []
+    if workflows_dir.is_dir():
+        scan_files.extend(sorted(workflows_dir.glob("*.yml")))
+    if actions_dir.is_dir():
+        scan_files.extend(sorted(actions_dir.glob("*/action.yml")))
+    if not scan_files:
+        return []
+
+    signing_actions: set[str] = {"sign-release-assets"}
+    action_texts: dict[str, str] = {}
+    if actions_dir.is_dir():
+        for act_file in sorted(actions_dir.glob("*/action.yml")):
+            action_texts[act_file.parent.name] = act_file.read_text(encoding="utf-8")
+
+    # Compute transitive closure of composite actions that invoke cosign or sign-release-assets.
+    changed = True
+    while changed:
+        changed = False
+        for act_name, text in action_texts.items():
+            if act_name in signing_actions:
+                continue
+            invokes_cosign = any(
+                _COSIGN_RE.search(line)
+                for line in text.splitlines()
+                if not line.lstrip().startswith("#")
+                and "cosign-installer" not in line
+                and not _STEP_NAME_RE.match(line)
+            )
+            calls_signing_action = False
+            for line in text.splitlines():
+                um = _STEP_USES_RE.match(line)
+                if not um:
+                    continue
+                lm = _LOCAL_ACTION_USES_RE.match(um.group(1))
+                if lm and lm.group(1) in signing_actions:
+                    calls_signing_action = True
+                    break
+            if invokes_cosign or calls_signing_action:
+                signing_actions.add(act_name)
+                changed = True
+
+    errors: list[str] = []
+    for path in scan_files:
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for ln, name, block in _iter_yaml_steps(text):
+            if not _SIGN_WORD_RE.search(name):
+                continue
+            has_cosign = any(
+                _COSIGN_RE.search(line)
+                for line in block.splitlines()[1:]
+                if not line.lstrip().startswith("#") and "cosign-installer" not in line
+            )
+            has_signing_action = False
+            for line in block.splitlines()[1:]:
+                um = _STEP_USES_RE.match(line)
+                if not um:
+                    continue
+                lm = _LOCAL_ACTION_USES_RE.match(um.group(1))
+                if lm and lm.group(1) in signing_actions:
+                    has_signing_action = True
+                    break
+            if not (has_cosign or has_signing_action):
+                errors.append(
+                    f"{rel}:{ln} step '{name}' claims signing but does not invoke "
+                    "cosign or a signing composite action (e.g. ./.github/actions/sign-release-assets)"
+                )
     return errors
 
 

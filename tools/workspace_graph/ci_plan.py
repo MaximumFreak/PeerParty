@@ -86,6 +86,7 @@ SUPPLY_CHAIN_FILES = frozenset(
         "Cargo.toml",
         "Cargo.lock",
         "deny.toml",
+        "fuzz/deny.toml",
         "THIRD-PARTY-NOTICES.md",
         "tools/check_notices.py",
         "rust-toolchain.toml",

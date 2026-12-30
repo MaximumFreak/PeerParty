@@ -823,6 +823,63 @@ class HygieneCiTests(unittest.TestCase):
             self.assertTrue(any("duplicate entry" in e for e in errs), errs)
             self.assertTrue(any("unmatched non-crate skip" in e for e in errs), errs)
 
+    def test_check_signing_steps_enforces_cosign_or_signing_action(self) -> None:
+        from hygiene.ci_checks import check_signing_steps
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            sign_act = root / ".github" / "actions" / "sign-release-assets"
+            sign_act.mkdir(parents=True)
+            (sign_act / "action.yml").write_text(
+                "name: Sign Release Assets\n"
+                "runs:\n"
+                "  using: composite\n"
+                "  steps:\n"
+                "    - name: Sign blobs\n"
+                "      shell: bash\n"
+                "      run: cosign sign-blob --yes --bundle foo.bundle foo\n",
+                encoding="utf-8",
+            )
+            wrap_act = root / ".github" / "actions" / "publish-nightly"
+            wrap_act.mkdir(parents=True)
+            (wrap_act / "action.yml").write_text(
+                "name: Publish Nightly\n"
+                "runs:\n"
+                "  using: composite\n"
+                "  steps:\n"
+                "    - name: Sign nightly\n"
+                "      uses: ./.github/actions/sign-release-assets\n",
+                encoding="utf-8",
+            )
+            (wf / "ok.yml").write_text(
+                "jobs:\n"
+                "  pub:\n"
+                "    steps:\n"
+                "      - name: Stage assets for signing\n"
+                "        run: cp a b\n"
+                "      - name: Sign via wrapper\n"
+                "        uses: ./.github/actions/publish-nightly\n"
+                "      - name: Sign directly\n"
+                "        run: cosign sign --yes img\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_signing_steps(root), [])
+
+            (wf / "bad.yml").write_text(
+                "jobs:\n"
+                "  pub:\n"
+                "    steps:\n"
+                "      - name: Package, attest, sign, and publish\n"
+                "        run: echo nope\n",
+                encoding="utf-8",
+            )
+            errs = check_signing_steps(root)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("bad.yml:4", errs[0])
+            self.assertIn("claims signing", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

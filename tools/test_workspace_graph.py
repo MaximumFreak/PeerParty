@@ -355,6 +355,11 @@ class LiveWorkspaceTests(unittest.TestCase):
                 f"Editing {changed} did not include {expected_pkg} in {bucket}",
             )
 
+        fuzz_deny_plan = wg.compute_ci_plan(
+            g, event_name="pull_request", changed_files=["fuzz/deny.toml"], pr_labels=set()
+        )
+        self.assertTrue(fuzz_deny_plan["run_deny"], "Editing fuzz/deny.toml must set run_deny=True")
+
     def test_vk_shaders_paths_and_markers(self) -> None:
         self.assertTrue(vk_shaders.GLSL.is_dir(), f"Missing GLSL dir: {vk_shaders.GLSL}")
         self.assertTrue(

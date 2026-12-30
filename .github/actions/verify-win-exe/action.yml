@@ -72,11 +72,11 @@ runs:
         }
 
         # Verify PE DllCharacteristics hardening flags on peerparty.exe and both hook DLLs.
-        & ./tools/pe_hardening.ps1 -Path $exe -Format PE32+
+        & ./tools/pe_hardening.ps1 -Path $exe -Format PE32+ -RequireCfg
         & ./tools/pe_hardening.ps1 -Path $hook64 -Format PE32+
         & ./tools/pe_hardening.ps1 -Path $hook32 -Format PE32
 
-        powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
+        pwsh -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
         if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
 
         $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
