@@ -388,3 +388,39 @@ fn capture_slot_tracks_failed_keys_and_pitch_validation() {
         Some(16)
     );
 }
+
+#[test]
+fn redirecting_guard_closes_has_early_redirect_window() {
+    let _turn = ct::scoped_capture_test();
+    let prev_done = STATE.early_done.swap(false, Ordering::AcqRel);
+    let armed = HOOKS.create9.is_armed() || HOOKS.create9ex.is_armed();
+    if !armed {
+        assert!(!has_early_redirect());
+    }
+    let g1 = RedirectingGuard::enter();
+    assert!(has_early_redirect());
+    let g2 = RedirectingGuard::enter();
+    drop(g1);
+    assert!(
+        has_early_redirect(),
+        "nested redirecting guard stays active until the last exits"
+    );
+    drop(g2);
+    if !armed {
+        assert!(!has_early_redirect());
+    }
+    STATE.early_done.store(prev_done, Ordering::Release);
+}
+
+#[test]
+fn module_unloaded_clears_only_matching_system_d3d9() {
+    let _turn = ct::scoped_capture_test();
+    let prev = STATE.system_d3d9.swap(0x1234_0000, Ordering::AcqRel);
+    module_unloaded(0);
+    assert_eq!(STATE.system_d3d9.load(Ordering::Acquire), 0x1234_0000);
+    module_unloaded(0xDEAD_0000);
+    assert_eq!(STATE.system_d3d9.load(Ordering::Acquire), 0x1234_0000);
+    module_unloaded(0x1234_0000);
+    assert_eq!(STATE.system_d3d9.load(Ordering::Acquire), 0);
+    STATE.system_d3d9.store(prev, Ordering::Release);
+}

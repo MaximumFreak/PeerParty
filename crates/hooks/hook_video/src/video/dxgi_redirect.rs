@@ -161,7 +161,7 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
             let before = count();
             crate::sys::detour::batch(|| {
                 if let Some(a) = a0 {
-                    let _ = HOOKS.create_factory.try_arm_at(
+                    let _ = HOOKS.create_factory.try_arm_at_batched(
                         a,
                         create_factory_hook as CreateFactory,
                         "video",
@@ -170,7 +170,7 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
                     );
                 }
                 if let Some(a) = a1 {
-                    let _ = HOOKS.create_factory1.try_arm_at(
+                    let _ = HOOKS.create_factory1.try_arm_at_batched(
                         a,
                         create_factory1_hook as CreateFactory,
                         "video",
@@ -179,7 +179,7 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
                     );
                 }
                 if let Some(a) = a2 {
-                    let _ = HOOKS.create_factory2.try_arm_at(
+                    let _ = HOOKS.create_factory2.try_arm_at_batched(
                         a,
                         create_factory2_hook as CreateFactory2,
                         "video",
@@ -205,7 +205,7 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
             let before = count();
             crate::sys::detour::batch(|| {
                 if let Some(a) = a0 {
-                    let _ = HOOKS.d3d11_create_dev.try_arm_at(
+                    let _ = HOOKS.d3d11_create_dev.try_arm_at_batched(
                         a,
                         d3d11_create_device_hook as CreateDevice11,
                         "video",
@@ -214,7 +214,7 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
                     );
                 }
                 if let Some(a) = a1 {
-                    let _ = HOOKS.d3d11_create_dev_swap.try_arm_at(
+                    let _ = HOOKS.d3d11_create_dev_swap.try_arm_at_batched(
                         a,
                         d3d11_create_device_and_swap_hook as CreateDeviceAndSwap11,
                         "video",
@@ -230,7 +230,7 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
             let before = usize::from(HOOKS.d3d12_create_dev.get().is_some_and(|h| h.is_enabled()));
             crate::sys::detour::batch(|| {
                 if let Some(a) = a0 {
-                    let _ = HOOKS.d3d12_create_dev.try_arm_at(
+                    let _ = HOOKS.d3d12_create_dev.try_arm_at_batched(
                         a,
                         d3d12_create_device_hook as CreateDevice12,
                         "video",

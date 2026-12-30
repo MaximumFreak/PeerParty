@@ -147,7 +147,9 @@ pub(super) fn install(want_split: bool, mut arm_fn: impl FnMut(usize, &str) -> u
             "video: Direct3D 9's display-mode and adapter calls hooked ({modes}): in a split-screen pane they answer the pane's size and single monitor"
         );
     }
-    d3d9capture::mark_early_done();
+    if n > 0 {
+        d3d9capture::mark_early_done();
+    }
     n > 0
 }
 

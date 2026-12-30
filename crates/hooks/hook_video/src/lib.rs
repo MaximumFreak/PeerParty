@@ -42,7 +42,7 @@ mod video;
 pub use peerparty_hook_rt::host::{HostServices as VideoHost, set_host};
 pub use video::{
     api, attach, attach_split_screen, ensure_viewport_hooks, is_graphics_module, module_loaded,
-    pane_resized, prefer_ingame, set_capture, window_destroyed,
+    module_unloaded, pane_resized, prefer_ingame, set_capture, window_destroyed,
 };
 
 /// Split-screen frame capture controls.

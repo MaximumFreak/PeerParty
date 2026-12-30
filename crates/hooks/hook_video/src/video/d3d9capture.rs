@@ -599,6 +599,9 @@ struct D3d9CaptureState {
     /// Where DXVK's d3d9.dll is, and the game's own d3d9.dll (set by `redirect`).
     dxvk_path: OnceLock<(std::path::PathBuf, usize)>,
     dxvk: OnceLock<Option<(usize, usize)>>,
+    /// Number of threads currently inside `redirect()`, closing the window before
+    /// `HOOKS.create9`/`create9ex` become armed so `ensure_hooks()` does not race in.
+    redirecting: AtomicUsize,
     early_done: AtomicBool,
     told_on12_missing: AtomicBool,
     told_on12_active: AtomicBool,
@@ -615,6 +618,7 @@ impl D3d9CaptureState {
             system_d3d9: AtomicUsize::new(0),
             dxvk_path: OnceLock::new(),
             dxvk: OnceLock::new(),
+            redirecting: AtomicUsize::new(0),
             early_done: AtomicBool::new(false),
             told_on12_missing: AtomicBool::new(false),
             told_on12_active: AtomicBool::new(false),
@@ -778,75 +782,37 @@ pub(super) fn lower_layer_took_over() {
 
 type Create9 = unsafe extern "system" fn(u32) -> usize;
 type Create9Ex = unsafe extern "system" fn(u32, *mut usize) -> i32;
-type Create9On12 = unsafe extern "system" fn(u32, *const D3d9On12Args, u32) -> usize;
-
-/// `D3D9ON12_ARGS` (`d3d9on12.h`).
-#[repr(C)]
-struct D3d9On12Args {
-    enable_9on12: i32,
-    d3d12_device: usize,
-    queues: [usize; 2],
-    num_queues: u32,
-    node_mask: u32,
-}
-
-/// Whether plain `Direct3DCreate9` should be upgraded to Windows' built-in Direct3D 9On12
-/// for zero-copy GPU capture in split screen.
-fn want_d3d9on12() -> bool {
-    !crate::sys::wine::is_wine()
-        && !super::super::capture::pixels()
-        && STATE.dxvk_path.get().is_none()
-        && peerparty_protocol::env::env_bool(peerparty_protocol::env::D3D9ON12) != Some(false)
-}
-
-fn create9_on12(version: u32) -> usize {
-    if !want_d3d9on12() {
-        return 0;
-    }
-    let m = STATE.system_d3d9.load(Ordering::Acquire) as windows_sys::Win32::Foundation::HMODULE;
-    if m.is_null() {
-        return 0;
-    }
-    let Some(p) = com::proc(m, c"Direct3DCreate9On12") else {
-        if !STATE.told_on12_missing.swap(true, Ordering::Relaxed) {
-            log!(
-                "video: Direct3DCreate9On12 not exported by d3d9.dll; falling back to plain Direct3D 9"
-            );
-        }
-        return 0;
-    };
-    // SAFETY: `Direct3DCreate9On12` export from system `d3d9.dll` matches `Create9On12`.
-    let f: Create9On12 = unsafe { std::mem::transmute(p) };
-    let args = D3d9On12Args {
-        enable_9on12: 1,
-        d3d12_device: 0,
-        queues: [0, 0],
-        num_queues: 0,
-        node_mask: 0,
-    };
-    // SAFETY: `args` is a valid initialized `D3D9ON12_ARGS` struct of length 1 for the call.
-    let d3d = unsafe { f(version, &args, 1) };
-    if d3d != 0 {
-        if !STATE.told_on12_active.swap(true, Ordering::Relaxed) {
-            log!(
-                "video: plain Direct3D 9 uses Windows' built-in Direct3D 9On12 for zero-copy split-screen frames (set PEERPARTY_D3D9ON12=0 to disable)"
-            );
-        }
-    } else if !STATE.told_on12_failed.swap(true, Ordering::Relaxed) {
-        log!("video: Direct3DCreate9On12 returned NULL; falling back to plain Direct3D 9");
-    }
-    d3d
-}
 
 #[path = "d3d9capture_dxvk.rs"]
 mod d3d9capture_dxvk;
+#[path = "d3d9capture_redirect.rs"]
+mod d3d9capture_redirect;
 use d3d9capture_dxvk::{dxvk_dll, load_dxvk};
+pub(in crate::video) use d3d9capture_redirect::module_unloaded;
+#[cfg(test)]
+use d3d9capture_redirect::{Create9On12, D3d9On12Args};
+use d3d9capture_redirect::{RedirectingGuard, create9_on12};
 
 pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
     if !crate::window::compositor_capture() || STATE.early_done.load(Ordering::Acquire) {
         return false;
     }
+    let _redirecting = RedirectingGuard::enter();
     if HOOKS.create9.is_armed() || HOOKS.create9ex.is_armed() {
+        let new_base = system as usize;
+        let prev_base = STATE.system_d3d9.swap(new_base, Ordering::AcqRel);
+        if prev_base != new_base {
+            if prev_base == 0 {
+                log!(
+                    "video: d3d9.dll reloaded at {new_base:#x} after unload; early entry-point slots are write-once and cannot be re-armed"
+                );
+            } else {
+                log!(
+                    "video: d3d9.dll mapped at a different base ({prev_base:#x} -> {new_base:#x}); early entry-point slots are write-once and cannot be re-armed"
+                );
+            }
+            return false;
+        }
         return true;
     }
     STATE.system_d3d9.store(system as usize, Ordering::Release);
@@ -874,12 +840,16 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
     let a9ex = com::proc(system, c"Direct3DCreate9Ex");
     crate::sys::detour::batch(|| {
         if let Some(a) = a9 {
-            HOOKS
-                .create9
-                .try_arm_at(a, create9 as Create9, "video", "Direct3DCreate9", true);
+            HOOKS.create9.try_arm_at_batched(
+                a,
+                create9 as Create9,
+                "video",
+                "Direct3DCreate9",
+                true,
+            );
         }
         if let Some(a) = a9ex {
-            HOOKS.create9ex.try_arm_at(
+            HOOKS.create9ex.try_arm_at_batched(
                 a,
                 create9ex as Create9Ex,
                 "video",
@@ -910,10 +880,13 @@ pub(super) fn mark_early_done() {
     STATE.early_done.store(true, Ordering::Release);
 }
 
-/// Whether early Direct3D 9 entry-point detours are armed and still waiting to install
-/// the full Direct3D 9 hooks synchronously on the game's first `Direct3DCreate9(Ex)` call.
+/// Whether early Direct3D 9 entry-point detours are armed (or currently being armed) and
+/// still waiting to install the full Direct3D 9 hooks synchronously on the game's first
+/// `Direct3DCreate9(Ex)` call.
 pub(in crate::video) fn has_early_redirect() -> bool {
-    (HOOKS.create9.is_armed() || HOOKS.create9ex.is_armed())
+    (STATE.redirecting.load(Ordering::Acquire) > 0
+        || HOOKS.create9.is_armed()
+        || HOOKS.create9ex.is_armed())
         && !STATE.early_done.load(Ordering::Acquire)
 }
 

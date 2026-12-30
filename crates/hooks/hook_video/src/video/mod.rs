@@ -663,6 +663,13 @@ pub fn window_destroyed(hwnd: usize) {
     }
 }
 
+/// Clears cached module handles when a watched DLL unloads.
+pub fn module_unloaded(base: usize) {
+    if !skipped() {
+        d3d9::module_unloaded(base);
+    }
+}
+
 /// Ensures graphics present/resize hooks are installed so a split-screen session receives
 /// exact backbuffer dimensions (`HookMsg::Viewport`) on startup and resolution changes.
 pub fn ensure_viewport_hooks() {

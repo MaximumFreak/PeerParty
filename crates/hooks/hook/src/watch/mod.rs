@@ -725,6 +725,7 @@ fn on_module_unloaded(base: usize) {
     crate::sys::lock(&STATE.packed).retain(|(b, _, _, _)| *b != base);
     crate::sys::lock(&STATE.wrapped).remove(&base);
     crate::sys::swap::on_unload(base);
+    crate::video::module_unloaded(base);
 }
 
 #[cfg(test)]
