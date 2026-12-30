@@ -166,6 +166,7 @@ mod win {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    use windows_sys::Win32::Foundation::FreeLibrary;
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
@@ -235,14 +236,27 @@ mod win {
             if m.is_null() {
                 return None;
             }
-            // SAFETY: `m` is a valid module handle from `LoadLibraryExW` and `name` is NUL-terminated.
-            let sym = |name: &std::ffi::CStr| unsafe { GetProcAddress(m, name.as_ptr().cast()) };
-            let init_p = sym(c"RoInitialize")?;
-            let uninit_p = sym(c"RoUninitialize")?;
-            let create_p = sym(c"WindowsCreateString")?;
-            let delete_p = sym(c"WindowsDeleteString")?;
-            let raw_buf_p = sym(c"WindowsGetStringRawBuffer")?;
-            let factory_p = sym(c"RoGetActivationFactory")?;
+            let load_syms = || {
+                let sym = |name: &std::ffi::CStr| {
+                    // SAFETY: `m` is a valid module handle from `LoadLibraryExW` and `name` is NUL-terminated.
+                    unsafe { GetProcAddress(m, name.as_ptr().cast()) }
+                };
+                let init_p = sym(c"RoInitialize")?;
+                let uninit_p = sym(c"RoUninitialize")?;
+                let create_p = sym(c"WindowsCreateString")?;
+                let delete_p = sym(c"WindowsDeleteString")?;
+                let raw_buf_p = sym(c"WindowsGetStringRawBuffer")?;
+                let factory_p = sym(c"RoGetActivationFactory")?;
+                Some((init_p, uninit_p, create_p, delete_p, raw_buf_p, factory_p))
+            };
+            let Some((init_p, uninit_p, create_p, delete_p, raw_buf_p, factory_p)) = load_syms()
+            else {
+                // SAFETY: `m` was loaded above and symbol lookup failed, so release the handle.
+                unsafe {
+                    FreeLibrary(m);
+                }
+                return None;
+            };
             Some(ComBase {
                 // SAFETY: `RoInitialize` matches the `RoInit` ABI.
                 init: unsafe {

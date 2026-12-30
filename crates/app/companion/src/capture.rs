@@ -723,18 +723,6 @@ mod win_d3d {
                 let copy_fn: CopyFn = std::mem::transmute::<usize, CopyFn>(*vtbl.add(47));
                 copy_fn(self.ctx.as_raw(), o.staging.as_raw(), src_tex.as_raw());
             }
-            let rel_val = if signal_release {
-                let completed = o.release.completed_value();
-                if completed != u64::MAX {
-                    self.release_val = self.release_val.max(completed);
-                }
-                self.release_val = self.release_val.wrapping_add(1);
-                self.ctx4.signal(&o.release, self.release_val);
-                self.release_val
-            } else {
-                0
-            };
-
             // Map staging texture (ID3D11DeviceContext::Map = slot 14, Unmap = slot 15).
             #[repr(C)]
             struct MappedSubresource {
@@ -766,6 +754,19 @@ mod win_d3d {
             if hr < 0 || mapped.data.is_null() {
                 return None;
             }
+            // Signal the release fence only after `Map` succeeds so a failed map
+            // never desynchronizes `hdr.release(...)` from `hdr.stop_reading()`.
+            let rel_val = if signal_release {
+                let completed = o.release.completed_value();
+                if completed != u64::MAX {
+                    self.release_val = self.release_val.max(completed);
+                }
+                self.release_val = self.release_val.wrapping_add(1);
+                self.ctx4.signal(&o.release, self.release_val);
+                self.release_val
+            } else {
+                0
+            };
             struct UnmapGuard {
                 ctx: usize,
                 staging: usize,
