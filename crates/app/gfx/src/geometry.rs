@@ -474,6 +474,20 @@ pub fn clamp_rect_to_bounds(rect: PaneRect, bounds: (u32, u32)) -> Option<[u32; 
     (x1 > x0 && y1 > y0).then_some([x0 as u32, y0 as u32, x1 as u32, y1 as u32])
 }
 
+/// Returns `true` when the compositor can safely skip clearing the render target before
+/// drawing opaque panes: only on an opaque target (`opaque_target == true`), with no
+/// underlay layer, no active zoom-out stage transform, and opaque drawn panes covering
+/// every pixel of `size`.
+pub fn should_skip_clear(
+    opaque_target: bool,
+    has_underlay: bool,
+    has_stage: bool,
+    rects: impl IntoIterator<Item = PaneRect>,
+    size: (u32, u32),
+) -> bool {
+    opaque_target && !has_underlay && !has_stage && panes_cover_viewport(rects, size)
+}
+
 /// Returns `true` when D3D11 `draw_layered` can safely skip `ClearRenderTargetView`:
 /// only on an opaque HWND flip swap chain (`!dcomp_active`, never on DirectComposition
 /// where transparent alpha clears are needed for fallback DWM thumbnails / GDI labels),
@@ -486,7 +500,7 @@ pub fn should_skip_d3d11_clear(
     rects: impl IntoIterator<Item = PaneRect>,
     size: (u32, u32),
 ) -> bool {
-    crate::frame_plan::should_skip_clear(!dcomp_active, has_underlay, has_stage, rects, size)
+    should_skip_clear(!dcomp_active, has_underlay, has_stage, rects, size)
 }
 
 #[cfg(test)]

@@ -21,7 +21,6 @@ use crate::{
 use peerparty_gfx::render;
 use peerparty_layout::{LayoutStudio, StudioPad};
 use peerparty_rt::store::Prefs;
-use peerparty_rt::t;
 use peerparty_ui_kit::theme;
 
 impl<S> Drop for ShellUi<S> {
@@ -554,10 +553,4 @@ impl ShellUi {
     }
 }
 
-pub(crate) fn assign_toast_msg(label: &str, target: usize, moved: bool) -> String {
-    if moved {
-        t!("shell.inputs_toast_moved", dev = label, n = target + 1)
-    } else {
-        t!("shell.inputs_toast_assigned", dev = label, n = target + 1)
-    }
-}
+pub(crate) use crate::inputs::assign_toast_msg;

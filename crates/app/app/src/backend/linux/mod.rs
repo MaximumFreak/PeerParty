@@ -24,7 +24,7 @@
 )]
 
 pub use peerparty_rt::linux_display as display;
-pub use peerparty_steamos::handoff;
+pub mod handoff;
 pub use peerparty_sys::linux_audio_map as audio_map;
 #[cfg(unix)]
 pub use peerparty_sys::linux_console as console;

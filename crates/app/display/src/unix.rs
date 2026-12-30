@@ -10,11 +10,26 @@
 /// Thread-safe event queue and live key-state bitmap for Unix overlay/shell input.
 pub mod input {
     use peerparty_base::sync::Mutex;
+    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
     pub use peerparty_input::Input;
 
     static CAPTURED: AtomicBool = AtomicBool::new(false);
+    /// Hook registered by `x11::input` to discard queued forwarded X11 events without
+    /// introducing a `unix <-> x11` module cycle.
+    static DISCARD_HOOK: OnceLock<fn(Option<usize>)> = OnceLock::new();
+
+    /// Registers the X11 forwarded-input discard hook.
+    pub(crate) fn set_discard_hook(f: fn(Option<usize>)) {
+        let _ = DISCARD_HOOK.set(f);
+    }
+
+    fn discard_forwarded(mon: Option<usize>) {
+        if let Some(f) = DISCARD_HOOK.get() {
+            f(mon);
+        }
+    }
     /// Monitor index currently owning captured input (`usize::MAX` = any monitor).
     static CAPTURE_MONITOR: AtomicUsize = AtomicUsize::new(usize::MAX);
     /// Last desktop-space cursor coordinates observed from X11/Wayland pointer events,
@@ -48,7 +63,7 @@ pub mod input {
         let next = mon.unwrap_or(usize::MAX);
         let prev = CAPTURE_MONITOR.swap(next, Ordering::AcqRel);
         if prev != next && is_captured() {
-            crate::x11::discard_input_for_monitor(mon);
+            discard_forwarded(mon);
         }
     }
 
@@ -72,7 +87,7 @@ pub mod input {
             // keys/buttons when capture is unscoped (monitor-scoped callers release
             // fallback state only when the focused game pane itself is blocked).
             let target = capture_monitor();
-            crate::x11::discard_input_for_monitor(target);
+            discard_forwarded(target);
             if target.is_none() {
                 peerparty_input::input_hub::linux_raw::release_x11_fallback();
             }
@@ -299,7 +314,7 @@ pub mod window {
 
 /// Stub Windows Game Bar module on Unix.
 pub mod gamebar {
-    use crate::desktop::Rect;
+    use crate::rect::Rect;
 
     /// No-op placeholder for Windows Game Bar integration on Unix.
     #[derive(Default)]
