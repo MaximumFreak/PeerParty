@@ -267,7 +267,8 @@ pub fn decode_hello(data: &[u8]) -> Option<HelloMsg> {
         return None;
     }
     let (ud_bytes, rest) = rest.split_at_checked(ud_len)?;
-    let (&[x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3], tail) = rest.split_first_chunk::<12>()?;
+    let (&[x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3], tail) =
+        rest.split_first_chunk::<12>()?;
     let user_data = ud_bytes.to_vec();
     let x = f32::from_le_bytes([x0, x1, x2, x3]);
     let y = f32::from_le_bytes([y0, y1, y2, y3]);

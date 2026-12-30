@@ -238,7 +238,8 @@ fn same_or_under_bs(path: &str, base: &str) -> bool {
 fn same_or_under_bs_ascii_ci(path: &str, base: &str) -> bool {
     let pb = path.as_bytes();
     let bb = base.as_bytes();
-    pb.get(..bb.len()).is_some_and(|p| p.eq_ignore_ascii_case(bb))
+    pb.get(..bb.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(bb))
         && (pb.len() == bb.len() || pb.get(bb.len()) == Some(&b'\\'))
 }
 

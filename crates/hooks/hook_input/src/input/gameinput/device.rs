@@ -286,7 +286,10 @@ pub(super) fn controller_has_input(reading: usize) -> bool {
         // SAFETY: `switches` is writable for `sw_cnt <= 8` `u32` values.
         let got =
             (unsafe { get_sw_state(r, sw_cnt as u32, switches.as_mut_ptr()) } as usize).min(sw_cnt);
-        if switches.get(..got).is_some_and(|s| s.iter().any(|&sw| sw != 0)) {
+        if switches
+            .get(..got)
+            .is_some_and(|s| s.iter().any(|&sw| sw != 0))
+        {
             release(r);
             return true;
         }

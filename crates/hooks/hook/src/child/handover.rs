@@ -94,8 +94,10 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
             let mut handles: [HANDLE; 2] = [std::ptr::null_mut(); 2];
             let mut n = 0usize;
             for h in [event, child] {
-                if h != 0 {
-                    handles[n] = h as HANDLE;
+                if h != 0
+                    && let Some(slot) = handles.get_mut(n)
+                {
+                    *slot = h as HANDLE;
                     n += 1;
                 }
             }
@@ -126,8 +128,9 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
                     }
                 }
             }
-            for h in handles[..n]
+            for h in handles
                 .iter()
+                .take(n)
                 .copied()
                 .chain(grant.map(|g| g as HANDLE))
             {

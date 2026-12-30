@@ -431,7 +431,9 @@ fn handle_room_data(
             let Some(room) = s.rooms.get_mut(&handle) else {
                 return;
             };
-            let payload = bytes.get(1..bytes.len().min(1 + MAX_MSG_LEN)).unwrap_or(&[]);
+            let payload = bytes
+                .get(1..bytes.len().min(1 + MAX_MSG_LEN))
+                .unwrap_or(&[]);
             room.stats.udp_rx_datagrams = room.stats.udp_rx_datagrams.saturating_add(1);
             room.stats.udp_rx_bytes = room.stats.udp_rx_bytes.saturating_add(payload.len() as u64);
             if let Some(cb) = room.callback {

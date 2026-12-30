@@ -21,7 +21,10 @@ pub(super) unsafe fn parse_sa(sa: *const u8, len: i32) -> Option<(SocketAddrV4, 
     };
     let port = u16::from_be_bytes([b2, b3]);
     match u16::from_le_bytes([b0, b1]) {
-        AF_INET => Some((SocketAddrV4::new(Ipv4Addr::new(b4, b5, b6, b7), port), false)),
+        AF_INET => Some((
+            SocketAddrV4::new(Ipv4Addr::new(b4, b5, b6, b7), port),
+            false,
+        )),
         AF_INET6 => {
             let a: [u8; 16] = b.get(8..24)?.try_into().ok()?;
             let ip6 = std::net::Ipv6Addr::from(a);

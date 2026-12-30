@@ -452,8 +452,7 @@ impl CpuFrames {
                 };
                 // SAFETY: `bits` is valid for `kind.height` rows of `pitch_u32` bytes per caller contract.
                 unsafe {
-                    r.ctx
-                        .update_subresource(tex, 0, bits.cast(), pitch_u32, 0);
+                    r.ctx.update_subresource(tex, 0, bits.cast(), pitch_u32, 0);
                 }
                 r.finish(slot);
                 true
@@ -544,10 +543,7 @@ fn format_token_hex(bytes: &[u8]) -> [u8; 8] {
         .iter_mut()
         .zip(bytes.iter().take(4))
     {
-        *hi = HEX_LOWER
-            .get(usize::from(b >> 4))
-            .copied()
-            .unwrap_or(b'0');
+        *hi = HEX_LOWER.get(usize::from(b >> 4)).copied().unwrap_or(b'0');
         *lo = HEX_LOWER
             .get(usize::from(b & 0x0F))
             .copied()

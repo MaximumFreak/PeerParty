@@ -134,7 +134,10 @@ fn extract_json_string_pairs(line: &str) -> Vec<(&str, &str)> {
     let bytes = line.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        let Some(k_open) = bytes.get(i..).and_then(|s| s.iter().position(|&b| b == b'"')) else {
+        let Some(k_open) = bytes
+            .get(i..)
+            .and_then(|s| s.iter().position(|&b| b == b'"'))
+        else {
             break;
         };
         let k_start = i + k_open + 1;

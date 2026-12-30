@@ -264,7 +264,10 @@ fn handle_cache_get(h: usize) -> Option<HandleKind> {
     }
     let key = h as u64;
     let base = handle_cache_bucket(h);
-    let bucket = STATE.handle_cache.slots.get(base..base + HANDLE_CACHE_WAYS)?;
+    let bucket = STATE
+        .handle_cache
+        .slots
+        .get(base..base + HANDLE_CACHE_WAYS)?;
     for slot in bucket {
         let entry = slot.load(Ordering::Acquire);
         if entry != 0 && (entry >> 2) == key {
@@ -375,7 +378,11 @@ fn verdict_cache_has_handle_or_writer(h: usize) -> bool {
         return false;
     }
     let base = (handle_hash(h) & (VERDICT_CACHE_BUCKETS - 1)) * VERDICT_CACHE_WAYS;
-    let Some(bucket) = STATE.verdict_cache.slots.get(base..base + VERDICT_CACHE_WAYS) else {
+    let Some(bucket) = STATE
+        .verdict_cache
+        .slots
+        .get(base..base + VERDICT_CACHE_WAYS)
+    else {
         return false;
     };
     for slot in bucket {
@@ -462,7 +469,10 @@ fn verdict_cache_get(h: usize, epoch: u32, stamp: u64) -> Option<(Read, u64)> {
         return None;
     }
     let base = (handle_hash(h) & (VERDICT_CACHE_BUCKETS - 1)) * VERDICT_CACHE_WAYS;
-    let bucket = STATE.verdict_cache.slots.get(base..base + VERDICT_CACHE_WAYS)?;
+    let bucket = STATE
+        .verdict_cache
+        .slots
+        .get(base..base + VERDICT_CACHE_WAYS)?;
     for slot in bucket {
         if let Some((v, own_key)) = SeqLock::new(&slot.seq).try_read_once(true, |_| {
             if slot.handle.load(Ordering::Relaxed) != h
@@ -487,7 +497,11 @@ fn verdict_cache_put(h: usize, epoch: u32, hc_epoch: u32, stamp: u64, r: Read, o
         return;
     }
     let base = (handle_hash(h) & (VERDICT_CACHE_BUCKETS - 1)) * VERDICT_CACHE_WAYS;
-    let Some(bucket) = STATE.verdict_cache.slots.get(base..base + VERDICT_CACHE_WAYS) else {
+    let Some(bucket) = STATE
+        .verdict_cache
+        .slots
+        .get(base..base + VERDICT_CACHE_WAYS)
+    else {
         return;
     };
     let mut target = None;

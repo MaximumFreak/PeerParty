@@ -225,7 +225,10 @@ pub(super) fn numbers(t: &[u8]) -> Vec<Num> {
             i += 1;
             continue;
         }
-        let prev = i.checked_sub(1).and_then(|p| t.get(p).copied()).unwrap_or(b'\n');
+        let prev = i
+            .checked_sub(1)
+            .and_then(|p| t.get(p).copied())
+            .unwrap_or(b'\n');
         let glued =
             prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'.' | b'-' | b'+' | b'#');
         let mut e = i;

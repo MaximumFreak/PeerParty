@@ -549,8 +549,31 @@ pub(super) fn unpack_v2_audio_datagram(bytes: &[u8]) -> Option<UnpackedV2Datagra
     let pos_count = header[18] as usize;
     let mut positions = BTreeMap::new();
     for _ in 0..pos_count {
-        let (&[m0, m1, m2, m3, m4, m5, m6, m7, x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3],
-            tail) = rest.split_first_chunk::<20>()?;
+        let (
+            &[
+                m0,
+                m1,
+                m2,
+                m3,
+                m4,
+                m5,
+                m6,
+                m7,
+                x0,
+                x1,
+                x2,
+                x3,
+                y0,
+                y1,
+                y2,
+                y3,
+                z0,
+                z1,
+                z2,
+                z3,
+            ],
+            tail,
+        ) = rest.split_first_chunk::<20>()?;
         rest = tail;
         let mask = u64::from_le_bytes([m0, m1, m2, m3, m4, m5, m6, m7]);
         let x = f32::from_le_bytes([x0, x1, x2, x3]);

@@ -399,7 +399,10 @@ fn game_dir_tracked(rel: &str, any_noted: bool, any_own: bool, any_white: bool) 
         for (dst, src) in buf.iter_mut().zip(rel.as_bytes()) {
             *dst = src.to_ascii_lowercase();
         }
-        if let Some(key) = buf.get(..rel.len()).and_then(|b| std::str::from_utf8(b).ok()) {
+        if let Some(key) = buf
+            .get(..rel.len())
+            .and_then(|b| std::str::from_utf8(b).ok())
+        {
             return check(key);
         }
     }

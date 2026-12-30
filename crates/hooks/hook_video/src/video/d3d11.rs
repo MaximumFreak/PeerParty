@@ -159,7 +159,12 @@ impl<'a> StateGuard<'a> {
 
 fn uav_span<T>(uavs: &[Option<T>]) -> Option<(usize, usize)> {
     let first = uavs.iter().position(Option::is_some)?;
-    let last = first + uavs.get(first..)?.iter().rposition(Option::is_some).unwrap_or(0);
+    let last = first
+        + uavs
+            .get(first..)?
+            .iter()
+            .rposition(Option::is_some)
+            .unwrap_or(0);
     Some((first, last))
 }
 

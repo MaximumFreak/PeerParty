@@ -121,7 +121,9 @@ pub fn decode_mute_audio(payload: &[u8]) -> Option<(u32, bool)> {
 }
 
 pub fn encode_stream_msg(stream_id: i32, sent_ts: u64, data: &[u8]) -> Vec<u8> {
-    let capped = data.get(..data.len().min(MAX_STREAM_MSG_LEN)).unwrap_or(data);
+    let capped = data
+        .get(..data.len().min(MAX_STREAM_MSG_LEN))
+        .unwrap_or(data);
     let mut out = Vec::with_capacity(1 + 4 + 8 + capped.len());
     out.push(wire::STREAM_MSG);
     out.extend_from_slice(&stream_id.to_le_bytes());
@@ -135,7 +137,8 @@ pub fn decode_stream_msg(payload: &[u8]) -> Option<(i32, u64, &[u8])> {
     if tag != wire::STREAM_MSG {
         return None;
     }
-    let (&[s0, s1, s2, s3, t0, t1, t2, t3, t4, t5, t6, t7], body) = rest.split_first_chunk::<12>()?;
+    let (&[s0, s1, s2, s3, t0, t1, t2, t3, t4, t5, t6, t7], body) =
+        rest.split_first_chunk::<12>()?;
     let stream_id = i32::from_le_bytes([s0, s1, s2, s3]);
     let sent_ts = u64::from_le_bytes([t0, t1, t2, t3, t4, t5, t6, t7]);
     Some((stream_id, sent_ts, body))

@@ -151,7 +151,11 @@ pub(super) fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
         (raw_vp.xinput_slot.is_none() && own_hid_read(raw_vp.hid_key))
             || (raw_vp.hid_key != 0 && has_other_own_joystick_for_key(d.this, raw_vp.hid_key))
     });
-    match bound_port(d.this, eligible.get(..eligible_len).unwrap_or(&[]), real_down) {
+    match bound_port(
+        d.this,
+        eligible.get(..eligible_len).unwrap_or(&[]),
+        real_down,
+    ) {
         Some(pad) => Joy::Pad(pad),
         None => Joy::Rest,
     }
