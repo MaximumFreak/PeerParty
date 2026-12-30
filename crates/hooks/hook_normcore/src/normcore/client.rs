@@ -22,7 +22,7 @@ use peerparty_core::sync::traced::Mutex;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::json::Json;
 
-use super::{DATA_SOCK, room, ws};
+use super::{DATA_SOCK, hub, room};
 
 mod wire;
 use wire::{
@@ -299,7 +299,8 @@ pub fn is_managed_handle(handle: usize) -> bool {
 
 /// Allocates a new managed Normcore client handle.
 pub fn create() -> usize {
-    ws::ensure_pump();
+    hub::register_data_handler(on_lan_packet);
+    hub::ensure_pump();
     let id = next_handle_id();
     let evicted_room = {
         let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
@@ -350,7 +351,8 @@ pub fn connect(handle: usize, server_answer: &str) -> bool {
     let Some(tok) = decode_server_answer(server_answer) else {
         return false;
     };
-    ws::ensure_pump();
+    hub::register_data_handler(on_lan_packet);
+    hub::ensure_pump();
 
     let is_remote_join = if let Some(lan) = crate::net::lan() {
         !tok.lan_id.is_empty() && !lan.is_owner(&tok.lan_id)

@@ -17,7 +17,7 @@ use crate::util::json::Json;
 use crate::util::time::unix_now as unix_secs;
 
 use super::auth::{error_json, local_identity};
-use super::{ROOM_NS, WORLD_NS, rs, ws};
+use super::{ROOM_NS, WORLD_NS, hub as ws, rs};
 
 /// Default region advertised to coherence clients. Avoid `"local"` because some SDK
 /// code paths special-case `"local"` for WebGL/local-RS ports.

@@ -9,7 +9,7 @@ use super::super::auth::{
     REASON_BAD_REQUEST, REASON_NOT_FOUND, err_response, local_cx_id, local_player_name,
     local_profile_id, now_ms, ok_response, profile_id_of, truncate_utf8,
 };
-use super::super::{SIGNAL_SOCK, ws};
+use super::super::{SIGNAL_SOCK, hub as ws};
 use super::{
     LobbyRecord, MAX_LOBBIES, MAX_MEMBERS_PER_LOBBY, MAX_SIGNAL_BYTES, fetch_remote_lobbies,
     join_or_publish_lobby, lobby_to_json, local_member_from_data, merge_remote_lobbies, next_id,

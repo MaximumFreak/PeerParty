@@ -16,7 +16,7 @@ use crate::util::time::unix_now as unix_secs;
 
 use super::auth::{error_json, local_identity, player_id_of};
 use super::rooms::{DEFAULT_REGION, RoomRecord, room_to_json};
-use super::{CHAT_SOCK, INVITE_SOCK, LOBBY_NS, SIG_SOCK, ws};
+use super::{CHAT_SOCK, INVITE_SOCK, LOBBY_NS, SIG_SOCK, hub as ws};
 
 /// Alphabet for 6-character lobby join codes.
 const JOIN_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";

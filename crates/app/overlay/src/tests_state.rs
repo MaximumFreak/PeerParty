@@ -1,12 +1,52 @@
-use super::tests_render::draw;
 use super::*;
-use peerparty_gfx::raster::Textures;
+use egui::{self, Color32, Pos2, Rect, Vec2};
+use peerparty_gfx::raster::{Canvas, Textures};
 use peerparty_protocol::ipc::HostMsg;
 use peerparty_rt::store::Prefs;
 use peerparty_rt::t;
 use peerparty_ui_kit::theme;
 
 mod more;
+
+/// Draws one frame and returns its pixels.
+pub(super) fn draw(
+    ctx: &egui::Context,
+    tex: &mut Textures,
+    o: &mut Overlay,
+    prefs: &mut Prefs,
+    nav: Nav,
+) -> Canvas {
+    let (w, h) = (1600usize, 900usize);
+    let mut canvas = Canvas::new(w, h);
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(w as f32, h as f32),
+        )),
+        ..Default::default()
+    };
+    let mut cmds = Vec::new();
+    let out = ctx.run_ui(input, |ui| o.frame(ui, nav, prefs, &mut cmds));
+    tex.apply(out.textures_delta);
+    let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+    canvas.clear(Color32::from_black_alpha(150));
+    tex.draw(&mut canvas, &prims, out.pixels_per_point, (0.0, 0.0));
+    canvas
+}
+
+pub(super) fn two_seats() -> Seats {
+    let seat = |d: &str| PlayerSeat {
+        detail: d.into(),
+        can_swap: true,
+        can_free: true,
+        can_add_pad: true,
+    };
+    Seats {
+        players: vec![seat("Xbox controller"), seat("Xbox controller")],
+        me: 0,
+        keyboard: Some(0),
+    }
+}
 
 pub(super) fn preview_dir() -> Option<std::ffi::OsString> {
     std::env::var_os("PEERPARTY_PREVIEW_DIR")

@@ -4,20 +4,14 @@
 //! Notification frames use Beamable's standard JSON envelope:
 //! `{"context": "<topic>", "messageFull": "<json-encoded payload>"}`.
 
-use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Event, Lan};
 
 use crate::https::Request;
 use crate::net::Front;
-use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::json::Json;
 use crate::util::ws::{
     FrameAction, OP_BINARY, OP_CLOSE, OP_TEXT, frame, handshake_response, serve_frames,
@@ -25,85 +19,15 @@ use crate::util::ws::{
 };
 
 use super::auth::gamer_tag_of;
+use super::hub;
 use super::{CHAT_SOCK, INVITE_SOCK, SIG_SOCK, social};
+
+pub use super::hub::{broadcast_notification, format_notification, register_search_waiter};
 
 /// Read timeout poll interval for Beamable WebSocket streams.
 pub const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 const MESSAGE_MAX: usize = 1 << 20;
-const MAX_SOCKETS: usize = 32;
-const SOCKET_QUEUE_CAP: usize = 128;
-
-#[derive(Default)]
-struct WsState {
-    sockets: HashMap<u64, SyncSender<Arc<str>>>,
-}
-
-fn state() -> &'static Mutex<WsState> {
-    static STATE: OnceLock<Mutex<WsState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new("beamable.ws", WsState::default()))
-}
-
-fn searches() -> &'static SearchHub {
-    static HUB: OnceLock<SearchHub> = OnceLock::new();
-    HUB.get_or_init(|| SearchHub::new("beamable.ws.search"))
-}
-
-fn next_conn_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-/// Formats a Beamable notification WebSocket text frame.
-pub fn format_notification(context: &str, message_full: &str) -> String {
-    Json::obj(vec![
-        ("context", Json::str(context)),
-        ("messageFull", Json::str(message_full)),
-    ])
-    .to_string()
-}
-
-fn broadcast_to_sockets(
-    txs: &[(u64, SyncSender<Arc<str>>)],
-    context: &str,
-    message_full: &str,
-) -> Vec<u64> {
-    if txs.is_empty() {
-        return Vec::new();
-    }
-    let text: Arc<str> = Arc::from(format_notification(context, message_full));
-    let mut dead = Vec::new();
-    for (id, tx) in txs {
-        match tx.try_send(Arc::clone(&text)) {
-            Ok(()) | Err(TrySendError::Full(_)) => {}
-            Err(TrySendError::Disconnected(_)) => dead.push(*id),
-        }
-    }
-    dead
-}
-
-/// Broadcasts a Beamable notification event to all connected local WebSocket clients.
-pub fn broadcast_notification(context: &str, message_full: &str) {
-    let txs: Vec<(u64, SyncSender<Arc<str>>)> = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
-        st.sockets
-            .iter()
-            .map(|(&id, tx)| (id, tx.clone()))
-            .collect()
-    };
-    let dead = broadcast_to_sockets(&txs, context, message_full);
-    if !dead.is_empty() {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
-        for id in dead {
-            st.sockets.remove(&id);
-        }
-    }
-}
-
-/// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
-pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
-    searches().register(search_id)
-}
 
 /// Starts the background `Front::Beamable` LAN event/packet pump once.
 pub fn ensure_pump() {
@@ -148,7 +72,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::SearchDone { search, results } => {
-            searches().complete(search, results);
+            hub::complete_search(search, results);
         }
         Event::PeerJoined(peer_id) | Event::PresenceChanged(peer_id) => {
             social::on_lan_peer_presence(gamer_tag_of(peer_id), true);
@@ -267,23 +191,11 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
         return;
     }
 
-    let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::sync_channel::<Arc<str>>(SOCKET_QUEUE_CAP);
-
-    let registered = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
-        if st.sockets.len() >= MAX_SOCKETS {
-            false
-        } else {
-            st.sockets.insert(conn_id, tx.clone());
-            true
-        }
-    };
-    if !registered {
+    let Some((conn_id, tx, rx)) = hub::register_socket() else {
         let _ = tls.write_all(&frame(OP_CLOSE, &1013u16.to_be_bytes()));
         let _ = tls.flush();
         return;
-    }
+    };
 
     serve_frames(
         &mut tls,
@@ -302,14 +214,14 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
         },
     );
 
-    lock_ordered(state(), LockLevel::SdkState, "beamable.ws")
-        .sockets
-        .remove(&conn_id);
+    hub::remove_socket(conn_id);
 }
 
 #[cfg(test)]
 mod tests {
+    use super::hub::{MAX_SOCKETS, SOCKET_QUEUE_CAP, broadcast_to_sockets};
     use super::*;
+    use std::sync::mpsc;
 
     #[test]
     fn formats_beamable_notification_envelope() {

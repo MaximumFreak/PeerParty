@@ -8,100 +8,30 @@
 //!   - Server pushes use `id: 0`, `requestId: "<topic path>"` (e.g. `/lobbies/play`),
 //!     `code: 200`, and a strictly monotonic numeric `resume_id` string.
 
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::mpsc::TrySendError;
 use std::time::Duration;
 
-use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Event, Lan, PeerId};
 
 use crate::https::Request;
 use crate::net::Front;
-use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::json::Json;
-use crate::util::time::unix_ms;
 use crate::util::ws::{
     FrameAction, OP_BINARY, OP_CLOSE, OP_TEXT, frame, handshake_response, serve_frames,
     write_text_frame,
 };
 
+use super::hub;
 use super::{CHAT_SOCK, INVITE_SOCK, RS_SOCK, SIG_SOCK, dispatch_play_request, lobbies, rs};
+
+pub use super::hub::{broadcast_push, format_ws_frame, register_search_waiter};
 
 /// Poll interval for coherence Cloud WebSocket event checks.
 pub const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 const MESSAGE_MAX: usize = 1 << 20;
-const MAX_SOCKETS: usize = 32;
-const OUT_QUEUE_CAP: usize = 256;
-
-#[derive(Default)]
-struct WsState {
-    sockets: HashMap<u64, SyncSender<String>>,
-}
-
-fn state() -> &'static Mutex<WsState> {
-    static STATE: OnceLock<Mutex<WsState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new("coherence.ws", WsState::default()))
-}
-
-fn searches() -> &'static SearchHub {
-    static HUB: OnceLock<SearchHub> = OnceLock::new();
-    HUB.get_or_init(|| SearchHub::new("coherence.ws.search"))
-}
-
-fn next_conn_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-fn next_resume_id() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed).to_string()
-}
-
-/// Formats a coherence Cloud WebSocket text frame (`<ResponseMeta>\n<body>`).
-pub fn format_ws_frame(id: i64, request_id: &str, code: u16, body: &str) -> String {
-    let mut meta = Json::obj(vec![
-        ("id", Json::int(id)),
-        ("requestId", Json::str(request_id)),
-        ("code", Json::int(i64::from(code))),
-        ("ts", Json::int(unix_ms())),
-        ("resume_id", Json::str(next_resume_id())),
-    ])
-    .to_string();
-    meta.reserve(1 + body.len());
-    meta.push('\n');
-    meta.push_str(body);
-    meta
-}
-
-/// Broadcasts a server push notification (`id: 0`, `requestId: topic`) to all connected
-/// coherence Cloud WebSocket sessions.
-pub fn broadcast_push(topic: &str, body_json: &str) {
-    let text = format_ws_frame(0, topic, 200, body_json);
-    let dropped = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.ws");
-        let mut dropped = 0usize;
-        for tx in st.sockets.values() {
-            if let Err(TrySendError::Full(_)) = tx.try_send(text.clone()) {
-                dropped += 1;
-            }
-        }
-        dropped
-    };
-    for _ in 0..dropped {
-        crate::log!("coherence ws: outbound queue full, dropping push");
-    }
-}
-
-/// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
-pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
-    searches().register(search_id)
-}
 
 /// Ensures the background `Front::Coherence` LAN event/packet pump thread is running.
 pub fn ensure_pump() {
@@ -145,7 +75,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::SearchDone { search, results } => {
-            searches().complete(search, results);
+            hub::complete_search(search, results);
         }
         Event::PeerJoined(peer) | Event::PresenceChanged(peer) => {
             lobbies::notify_peer_presence(peer, true);
@@ -286,23 +216,11 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
         return;
     }
 
-    let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::sync_channel::<String>(OUT_QUEUE_CAP);
-
-    let registered = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.ws");
-        if st.sockets.len() >= MAX_SOCKETS {
-            false
-        } else {
-            st.sockets.insert(conn_id, tx.clone());
-            true
-        }
-    };
-    if !registered {
+    let Some((conn_id, tx, rx)) = hub::register_socket() else {
         let _ = tls.write_all(&frame(OP_CLOSE, &1013u16.to_be_bytes()));
         let _ = tls.flush();
         return;
-    }
+    };
 
     serve_frames(
         &mut tls,
@@ -322,13 +240,12 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
         },
     );
 
-    lock_ordered(state(), LockLevel::SdkState, "coherence.ws")
-        .sockets
-        .remove(&conn_id);
+    hub::remove_socket(conn_id);
 }
 
 #[cfg(test)]
 mod tests {
+    use super::hub::next_resume_id;
     use super::*;
     use crate::util::ws::OP_PING;
 
@@ -453,8 +370,8 @@ mod tests {
     #[test]
     fn search_waiter_removes_entry_on_drop() {
         let waiter = register_search_waiter(888_002);
-        assert!(searches().has_waiter(888_002));
+        assert!(hub::has_search_waiter(888_002));
         drop(waiter);
-        assert!(!searches().has_waiter(888_002));
+        assert!(!hub::has_search_waiter(888_002));
     }
 }

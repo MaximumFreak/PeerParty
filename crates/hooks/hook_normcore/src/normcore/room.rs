@@ -16,7 +16,7 @@ use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::{random_text, uuid};
 use crate::util::json::Json;
 
-use super::{ROOM_NS, ws};
+use super::{ROOM_NS, hub};
 
 const MAX_ROOMS: usize = 128;
 const MAX_ROOM_NAME_LEN: usize = 511;
@@ -299,7 +299,7 @@ pub fn discover_rooms() -> Vec<RoomRec> {
 
     if let Some(lan) = crate::net::lan() {
         let sid = lan.search(Query::new(ROOM_NS));
-        let waiter = ws::register_search_waiter(sid);
+        let waiter = hub::register_search_waiter(sid);
         if let Ok(found) = waiter.recv_timeout(SEARCH_TIMEOUT) {
             let mut live_ids: HashSet<String> = HashSet::with_capacity(found.len());
             let mut refreshed = Vec::new();

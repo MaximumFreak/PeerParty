@@ -14,7 +14,7 @@ use crate::util::encoding::uuid;
 use crate::util::json::Json;
 
 use super::auth::{error_json, gamer_tag_of, iso_utc, local_identity, unix_secs};
-use super::{LOBBY_NS, MATCH_NS, ws};
+use super::{LOBBY_NS, MATCH_NS, hub as ws};
 
 const PASSCODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const MAX_LOBBIES: usize = 128;

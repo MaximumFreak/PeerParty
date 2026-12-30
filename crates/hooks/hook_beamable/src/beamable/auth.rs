@@ -794,7 +794,7 @@ pub fn handle_notification(method: &str, path: &str, body: &str) -> (u16, String
                     .get_str("messageFull")
                     .or_else(|| parsed.get_str("payload"))
                     .unwrap_or("{}");
-                super::ws::broadcast_notification(ctx, msg);
+                super::hub::broadcast_notification(ctx, msg);
             }
             (
                 200,
