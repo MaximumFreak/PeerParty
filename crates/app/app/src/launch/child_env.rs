@@ -311,6 +311,98 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
     }
 }
 
+/// Variables stripped from a companion dedicated server's environment so it runs headless
+/// without inheriting overlay IPC, split-screen viewport/input, or player-save isolation.
+const COMPANION_STRIP_VARS: &[&str] = &[
+    penv::PIPE,
+    penv::IPC,
+    penv::FRAME,
+    penv::DRAW,
+    penv::VOICE,
+    penv::VOICE_AEC,
+    penv::INSTANCE,
+    penv::INPUT_SHM,
+    penv::PLAYER_SLOT,
+    penv::MULTI_INSTANCE,
+    penv::COPY_SAVES,
+    penv::SAVE_WATCH,
+    penv::SAVE_GAME,
+    penv::SAVE_SEED,
+    penv::SEPARATE_SAVES,
+    penv::SAVE_PATHS,
+    penv::SHARED_SAVE_PATHS,
+    penv::VRAM_SHARE,
+    penv::CPU_CORES,
+    penv::SCREEN_OFF,
+    penv::COMPOSITOR,
+    penv::DMABUF_SOCK,
+    penv::VK_LAYER,
+    penv::GL_LAYER,
+    penv::GL_SKIP_SWAP,
+    penv::VK_VIRTUAL_SWAPCHAIN,
+    penv::DXGI_VIRTUAL_SWAPCHAIN,
+    penv::PAD_STANDBY,
+    penv::FOLLOW,
+    penv::GAME_ROOT,
+    penv::PUBLIC_PORT,
+    penv::INET_PORT,
+    penv::COMPANION_OF,
+];
+
+/// Resolves the `PEERPARTY_GAME` key shared between a game and its companion server.
+/// Prefers an explicit `PEERPARTY_GAME` already set in `parent_env`, then `game.game_key`,
+/// then the game executable's file stem (without `.exe`, lowercased).
+pub(super) fn companion_game_key(
+    game_exe: &Path,
+    game: &store::GameOptions,
+    parent_env: &ChildEnv,
+) -> Option<String> {
+    if let Some(raw) = parent_env.get(penv::GAME) {
+        let s = raw.to_string_lossy();
+        let trimmed = s.trim().trim_end_matches(".exe").to_ascii_lowercase();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    let configured = game.game_key.trim().trim_end_matches(".exe");
+    if !configured.is_empty() {
+        return Some(configured.to_ascii_lowercase());
+    }
+    game_exe
+        .file_stem()
+        .map(|s| s.to_string_lossy().trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+/// Derives the `ChildEnv` for a user-configured companion dedicated server launched
+/// alongside `game_exe`. Returns `None` when the launch should not spawn a companion
+/// server (hosted inner launch, already dedicated, official servers, or empty path).
+pub(super) fn companion_server_env(
+    game_exe: &Path,
+    game: &store::GameOptions,
+    parent_env: &ChildEnv,
+    hosted: bool,
+) -> Option<ChildEnv> {
+    if hosted || official_servers(parent_env, game) || parent_env.is_set(penv::DEDICATED) {
+        return None;
+    }
+    game.companion_server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let mut env = parent_env.clone();
+    for key in COMPANION_STRIP_VARS {
+        env.remove(key);
+    }
+    env.set(penv::DEDICATED, "1");
+    if let Some(key) = companion_game_key(game_exe, game, parent_env) {
+        env.set(penv::GAME, key);
+    }
+    env.set(penv::VOICE, "0");
+    env.set(penv::ACTIVE, "1");
+    Some(env)
+}
+
 /// `s` in quotes as the C runtime reads them back: a `"` inside is `\"`, and the
 /// backslashes before a quote (the closing one too) are doubled.
 pub fn crt_quote(s: &str) -> String {

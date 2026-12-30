@@ -123,6 +123,10 @@ pub struct GameOptions {
     pub official_servers: bool,
     /// The key players meet under (`PEERPARTY_GAME`); empty is the exe's name.
     pub game_key: String,
+    /// Optional path to a dedicated server executable started alongside the game in the
+    /// same room/game key so friends can connect without port forwarding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion_server: Option<String>,
     /// Players 2–16's saves: "" (each player's own, the default) or "shared" (player
     /// 1's, `PEERPARTY_SEPARATE_SAVES=0`).
     pub save_mode: String,
@@ -404,6 +408,7 @@ impl Default for GameOptions {
             screen_off: Vec::new(),
             official_servers: false,
             game_key: String::new(),
+            companion_server: None,
             save_mode: String::new(),
             seed_saves: false,
             save_paths: Vec::new(),

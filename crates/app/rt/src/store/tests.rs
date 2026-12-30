@@ -499,3 +499,28 @@ fn recent_handles_empty_input_and_preserves_key_of_semantics() {
         key_of(Path::new("/Games/One/App.EXE"))
     );
 }
+
+#[test]
+fn companion_server_option_serde_omits_none_and_round_trips_some() {
+    let default = GameOptions::default();
+    assert_eq!(default.companion_server, None);
+    let json_default = serde_json::to_string(&default).unwrap();
+    assert!(
+        !json_default.contains("companion_server"),
+        "None should be omitted: {json_default}"
+    );
+    let parsed_missing: GameOptions = serde_json::from_str(r#"{"players": 1}"#).unwrap();
+    assert_eq!(parsed_missing.companion_server, None);
+
+    let with_srv = GameOptions {
+        companion_server: Some("C:\\Games\\Server\\AppServer.exe".into()),
+        ..GameOptions::default()
+    };
+    let json_with = serde_json::to_string(&with_srv).unwrap();
+    assert!(json_with.contains("companion_server"), "{json_with}");
+    let round_trip: GameOptions = serde_json::from_str(&json_with).unwrap();
+    assert_eq!(
+        round_trip.companion_server.as_deref(),
+        Some("C:\\Games\\Server\\AppServer.exe")
+    );
+}

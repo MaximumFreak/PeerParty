@@ -256,6 +256,8 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         Some(held)
     };
 
+    let _companion = spawn_companion_server(&exe, &game, &env, &log_dir, l.hosted);
+
     if let Some(split) = &l.split {
         // The first player's id is on disk before any copy looks for it (core's
         // `Identity::ensure_first`). Under Proton the copies keep theirs inside Wine.
@@ -283,6 +285,84 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     }
     backend::start(target, env, pipe, prefs, &log_dir, root.as_deref())
         .map_err(|e| log_failure(&log_dir, &exe, e))
+}
+
+/// Keeps a companion dedicated server child running for the duration of the game session
+/// and terminates it cleanly when `start()` returns.
+struct CompanionGuard(std::process::Child);
+
+impl Drop for CompanionGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Spawns the game's configured companion dedicated server (if set and present on disk)
+/// through PeerParty's own executable so it gets `PEERPARTY_DEDICATED=1`, claims a
+/// dedicated server identity slot, and joins the same game key and room.
+fn spawn_companion_server(
+    game_exe: &Path,
+    game: &store::GameOptions,
+    parent_env: &ChildEnv,
+    log_dir: &Path,
+    hosted: bool,
+) -> Option<CompanionGuard> {
+    let raw_path = game
+        .companion_server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let comp_env = companion_server_env(game_exe, game, parent_env, hosted)?;
+    let server_exe = PathBuf::from(raw_path);
+    if !server_exe.is_file() {
+        shell_note(&format!(
+            "companion server not started (file not found): {}",
+            server_exe.display()
+        ));
+        return None;
+    }
+    let me = env::current_exe().ok()?;
+    let mut cmd = std::process::Command::new(&me);
+    cmd.arg("--set")
+        .arg("overlay=off")
+        .arg("--set")
+        .arg("voice=off")
+        .arg("--log-dir")
+        .arg(log_dir)
+        .arg(&server_exe);
+    cmd.env_clear();
+    for (k, v) in comp_env.vars() {
+        cmd.env(k, v);
+    }
+    if let Some(dir) = server_exe.parent().filter(|p| !p.as_os_str().is_empty()) {
+        cmd.current_dir(dir);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    match cmd.spawn() {
+        Ok(child) => {
+            let game_key = comp_env
+                .get(penv::GAME)
+                .map(|v| v.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            shell_note(&format!(
+                "started companion dedicated server {} (pid {}, game={}, dedicated=1)",
+                server_exe.display(),
+                child.id(),
+                game_key
+            ));
+            Some(CompanionGuard(child))
+        }
+        Err(e) => {
+            shell_note(&format!(
+                "companion server {} failed to start: {e}",
+                server_exe.display()
+            ));
+            None
+        }
+    }
 }
 
 /// The one-copy session `GameOptions::solo_compositor` asks of a start outside split screen

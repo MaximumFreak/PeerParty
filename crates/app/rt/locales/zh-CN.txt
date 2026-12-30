@@ -1194,3 +1194,9 @@ unit.sec_short = {n} 秒
 unit.min_short = {n} 分钟
 unit.hour_short = {n} 小时
 unit.day_short = {n} 天
+
+game.adv_companion_server = 配套专用服务器
+game.adv_companion_server_none = 无
+game.adv_companion_server_browse = 浏览…
+game.adv_companion_server_clear = 清除
+game.adv_companion_server_sub = 与游戏在同一房间中启动此专用服务器，让好友无需端口转发即可连接。

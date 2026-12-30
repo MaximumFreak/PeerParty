@@ -1235,3 +1235,9 @@ unit.sec_short = {n} с
 unit.min_short = {n} мин
 unit.hour_short = {n} ч
 unit.day_short = {n} дн.
+
+game.adv_companion_server = Сопутствующий выделенный сервер
+game.adv_companion_server_none = Нет
+game.adv_companion_server_browse = Обзор…
+game.adv_companion_server_clear = Очистить
+game.adv_companion_server_sub = Запускает этот выделенный сервер вместе с игрой в той же комнате, чтобы друзья могли подключаться без проброса портов.

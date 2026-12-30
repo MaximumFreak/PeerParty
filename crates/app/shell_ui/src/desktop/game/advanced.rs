@@ -156,6 +156,74 @@ impl App {
             120,
         )
         .on_hover_text(t!("game.adv_game_key_tip"));
+        self.advanced_companion_server(ui, g, o);
+    }
+
+    fn advanced_companion_server(&mut self, ui: &mut egui::Ui, g: &Game, o: &mut GameOptions) {
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new(t!("game.adv_companion_server"))
+                .size(13.0)
+                .color(TEXT2),
+        );
+        let display_name = match o
+            .companion_server
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(path) => std::path::Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string()),
+            None => t!("game.adv_companion_server_none").to_string(),
+        };
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.add(
+                egui::Label::new(
+                    egui::RichText::new(display_name)
+                        .monospace()
+                        .size(12.0)
+                        .color(if o.companion_server.is_some() {
+                            TEXT2
+                        } else {
+                            TEXT3
+                        }),
+                )
+                .wrap(),
+            );
+            if let Some(full) = o.companion_server.as_deref() {
+                label.on_hover_text(full);
+            }
+            if widgets::button(
+                ui,
+                None,
+                t!("game.adv_companion_server_browse"),
+                Kind::Secondary,
+            )
+            .clicked()
+            {
+                if self.shell.embedded_live_session {
+                    self.say(t!("shell.file_dialogs_desktop"), false);
+                } else if let Some(p) = self.backend.pick_exe(Some(&g.dir), t!("dialog.programs")) {
+                    o.companion_server = Some(p.to_string_lossy().into_owned());
+                }
+            }
+            if o.companion_server.is_some()
+                && widgets::button(ui, None, t!("game.adv_companion_server_clear"), Kind::Ghost)
+                    .clicked()
+            {
+                o.companion_server = None;
+            }
+        });
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(t!("game.adv_companion_server_sub"))
+                    .size(12.0)
+                    .color(TEXT3),
+            )
+            .wrap(),
+        );
     }
 
     fn advanced_command(
@@ -577,6 +645,7 @@ pub(super) fn advanced_changed(o: &GameOptions) -> bool {
         || !o.skip.is_empty()
         || !o.screen_off.is_empty()
         || !o.game_key.is_empty()
+        || o.companion_server.is_some()
         || o.exe.is_some()
         || !o.args.trim().is_empty()
         || !o.compositor.is_empty()

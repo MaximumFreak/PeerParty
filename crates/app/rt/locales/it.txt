@@ -1212,3 +1212,9 @@ unit.sec_short = {n} s
 unit.min_short = {n} min
 unit.hour_short = {n} h
 unit.day_short = {n} g
+
+game.adv_companion_server = Server dedicato complementare
+game.adv_companion_server_none = Nessuno
+game.adv_companion_server_browse = Sfoglia…
+game.adv_companion_server_clear = Rimuovi
+game.adv_companion_server_sub = Avvia questo server dedicato insieme al gioco nella stessa stanza così gli amici possono connettersi senza port forwarding.
