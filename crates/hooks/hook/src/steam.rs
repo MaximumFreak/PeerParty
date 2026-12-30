@@ -31,8 +31,11 @@ pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteC
             .or_else(gs::server_invite)
     },
     in_our_session: |peer| {
-        crate::demonware::active()
-            && crate::demonware::mm::together(lan::my_steam_id(), lan::steam_id(peer))
+        peerparty_hook_rt::host::sdk::demonware_active()
+            && peerparty_hook_rt::host::sdk::demonware_mm_together(
+                lan::my_steam_id(),
+                lan::steam_id(peer),
+            )
     },
     accept_invite: |connect, ns| {
         let server = gs::is_server_invite(connect);

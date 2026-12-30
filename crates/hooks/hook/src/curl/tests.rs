@@ -148,6 +148,7 @@ fn splits_urls() {
 /// pin on), reaches PeerParty's server; with another key pinned it doesn't connect.
 #[test]
 fn a_real_curl_takes_peerpartys_server_by_its_pin_alone() {
+    crate::register_host_services();
     let curl = std::path::Path::new(&std::env::var("SystemRoot").unwrap_or_default())
         .join(r"System32\curl.exe");
     if !curl.is_file() {
@@ -207,6 +208,7 @@ fn a_real_curl_takes_peerpartys_server_by_its_pin_alone() {
 
 #[test]
 fn the_trace_keeps_to_known_services() {
+    crate::register_host_services();
     assert!(traced(Kind::XCurl, "https://social.xboxlive.com/x"));
     assert!(
         !traced(Kind::XCurl, "https://a1b2.playfabapi.com/Client/Login"),

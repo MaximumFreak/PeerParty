@@ -62,16 +62,35 @@ pub struct SchannelService {
     pub is_active_host: fn(&str) -> bool,
 }
 
+static SERVICES: std::sync::OnceLock<&'static [&'static HttpsService]> = std::sync::OnceLock::new();
+static SCHANNEL_SERVICES: std::sync::OnceLock<&'static [&'static SchannelService]> =
+    std::sync::OnceLock::new();
+
+/// Registers the static HTTPS service table once from `hub::init_tables`.
+pub(crate) fn register_services(services: &'static [&'static HttpsService]) {
+    let _ = SERVICES.set(services);
+}
+
+/// Registers the static SChannel service table once from `hub::init_tables`.
+pub(crate) fn register_schannel_services(services: &'static [&'static SchannelService]) {
+    let _ = SCHANNEL_SERVICES.set(services);
+}
+
+/// The registered SChannel services.
+pub(crate) fn schannel_services() -> &'static [&'static SchannelService] {
+    SCHANNEL_SERVICES.get().copied().unwrap_or(&[])
+}
+
 /// The services, in the order requests are matched; the last answers any request whose
 /// Host none of the others claims.
 pub fn services() -> &'static [&'static HttpsService] {
-    crate::hub::HTTPS
+    SERVICES.get().copied().unwrap_or(&[])
 }
 
 /// The service a request's `Host` header names.
 #[expect(
     clippy::expect_used,
-    reason = "crate::hub::HTTPS is a statically non-empty slice"
+    reason = "registered HTTPS service list is statically non-empty"
 )]
 pub fn service_for(host: Option<&str>) -> &'static HttpsService {
     let all = services();
@@ -249,6 +268,7 @@ mod tests {
 
     #[test]
     fn requests_go_to_the_service_their_host_names() {
+        crate::register_host_services();
         assert_eq!(
             service_for(Some("Lobby.Services.Api.Unity.Com:443")).name,
             "ugs"
@@ -359,6 +379,7 @@ mod tests {
     /// deterministically without shelling out to PowerShell.
     #[test]
     fn answers_playfab_over_local_tls_and_http_in_process() {
+        crate::register_host_services();
         use std::io::{Read, Write};
         use std::net::TcpStream;
         use std::time::Duration;

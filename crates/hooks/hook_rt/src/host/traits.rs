@@ -320,6 +320,11 @@ pub trait UgsSdkHost: Send + Sync {
 pub trait DemonwareSdkHost: Send + Sync {
     /// Returns whether the Demonware stand-in is currently active.
     fn demonware_active(&self) -> bool;
+    /// Returns whether two Steam IDs are in the same Demonware matchmaking session.
+    fn demonware_mm_together(&self, my_steam_id: u64, other_steam_id: u64) -> bool {
+        let _ = (my_steam_id, other_steam_id);
+        false
+    }
     /// Generates or retrieves a Demonware auth app ticket for the given Steam ID and payload.
     fn demonware_app_ticket(&self, steam_id: u64, included: &[u8]) -> Vec<u8>;
     /// Returns whether Demonware LPC storage harvesting is currently requested.

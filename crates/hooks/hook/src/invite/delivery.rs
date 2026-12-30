@@ -7,8 +7,26 @@ use super::types::{CODE_PREFIX, InviteCarrier, JoinRequests, pick_connect};
 use crate::log;
 use crate::net;
 
+static CARRIERS: std::sync::OnceLock<&'static [&'static InviteCarrier]> =
+    std::sync::OnceLock::new();
+static OTHER_LOBBIES: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
+
+/// Registers the static invite carrier and non-invite lobby namespace tables once from
+/// `hub::init_tables`.
+pub(crate) fn register_carriers(
+    carriers: &'static [&'static InviteCarrier],
+    other_lobbies: &'static [&'static str],
+) {
+    let _ = CARRIERS.set(carriers);
+    let _ = OTHER_LOBBIES.set(other_lobbies);
+}
+
 pub(super) fn carriers() -> &'static [&'static InviteCarrier] {
-    crate::hub::INVITES
+    CARRIERS.get().copied().unwrap_or(&[])
+}
+
+fn other_lobbies() -> &'static [&'static str] {
+    OTHER_LOBBIES.get().copied().unwrap_or(&[])
 }
 
 /// The carrier whose join request `connect` is.
@@ -60,7 +78,7 @@ pub fn current_lobby() -> Option<Lobby> {
     carriers()
         .iter()
         .flat_map(|c| c.namespaces.iter())
-        .chain(crate::hub::OTHER_LOBBIES)
+        .chain(other_lobbies())
         .find_map(|ns| lan.my_lobbies(ns).into_iter().next())
         .or_else(room_lobby)
 }

@@ -438,6 +438,10 @@ impl DemonwareSdkHost for NoopHost {
         false
     }
 
+    fn demonware_mm_together(&self, _: u64, _: u64) -> bool {
+        false
+    }
+
     fn demonware_app_ticket(&self, _: u64, _: &[u8]) -> Vec<u8> {
         Vec::new()
     }

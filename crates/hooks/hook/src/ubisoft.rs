@@ -52,6 +52,7 @@ mod tests {
     /// Only the game can accept one, so the overlay has nothing to offer; the layer still gets it.
     #[test]
     fn an_invite_is_left_to_the_game() {
+        crate::register_host_services();
         use crate::net::Front;
         use peerparty_core::{Event, PeerId};
         let from = PeerId([0x6B; 16]);

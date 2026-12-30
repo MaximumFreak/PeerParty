@@ -67,25 +67,15 @@
     [
       "accelbyte",
       "beamable",
-      "bethesda",
-      "blaze",
       "braincloud",
-      "coherence",
       "colyseus",
       "config::modes",
       "cpu",
       "curl",
       "curl::auto",
-      "demonware",
-      "discord",
-      "eos",
-      "galaxy",
-      "gamespy",
       "https",
       "https::learn",
       "https::tls",
-      "hub",
-      "hydra",
       "invite",
       "invite::typing",
       "ipc",
@@ -95,22 +85,15 @@
       "net::dns",
       "net::ipfwd",
       "net::vlan",
-      "normcore",
       "overlapped",
       "overlay",
-      "photon",
-      "playfab",
       "pragma",
-      "pros",
       "rallyhere",
       "screen_prefs",
       "sdk_shim",
-      "shift",
       "steam",
       "sys",
       "sys::swap",
-      "ubisoft",
-      "ugs",
       "vr",
       "watch",
       "xboxlive"
@@ -122,12 +105,6 @@
       "playfab::api",
       "playfab::mp",
       "playfab::party"
-    ]
-  ],
-  "crates/hooks/hook_rt": [
-    [
-      "util::crypto",
-      "util::encoding"
     ]
   ],
   "crates/hooks/hook_steam": [

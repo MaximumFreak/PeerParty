@@ -97,6 +97,7 @@ fn curls_pin_is_the_certificates_key() {
 
 #[test]
 fn makes_a_certificate_that_only_the_hook_trusts() {
+    crate::register_host_services();
     let cert = cert().expect("certificate");
     assert!(!cert.encoded.is_empty());
     assert_eq!(is_ours(cert.context), Some(cert.engine));

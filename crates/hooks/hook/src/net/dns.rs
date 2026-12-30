@@ -236,7 +236,18 @@ pub struct DnsService {
     pub redirect: fn(&str) -> Option<String>,
 }
 
-/// Where a lookup of `host` goes instead: the first service in hub/mod.rs `DNS` whose
+static SERVICES: OnceLock<&'static [&'static DnsService]> = OnceLock::new();
+
+/// Registers the static DNS service table once from `hub::init_tables`.
+pub(crate) fn register_services(services: &'static [&'static DnsService]) {
+    let _ = SERVICES.set(services);
+}
+
+fn services() -> &'static [&'static DnsService] {
+    SERVICES.get().copied().unwrap_or(&[])
+}
+
+/// Where a lookup of `host` goes instead: the first service in `services()` whose
 /// host it is and that redirects it (PeerParty's web stand-ins on its HTTPS server, or
 /// the copy of PeerParty on the LAN that hosts Photon's servers), or this slot's virtual
 /// LAN IP when a split-screen copy looks up its own hostname.
@@ -251,16 +262,13 @@ fn redirect(host: &str) -> Option<String> {
         return None;
     }
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    crate::hub::DNS
-        .iter()
-        .filter(|s| (s.is_host)(&h))
-        .find_map(|s| {
-            // A service the player turned off for this game: the overlay says what that costs.
-            if crate::net::enabled() {
-                crate::net::needed_but_off(s.layer);
-            }
-            (s.redirect)(host)
-        })
+    services().iter().filter(|s| (s.is_host)(&h)).find_map(|s| {
+        // A service the player turned off for this game: the overlay says what that costs.
+        if crate::net::enabled() {
+            crate::net::needed_but_off(s.layer);
+        }
+        (s.redirect)(host)
+    })
 }
 
 /// Whether a lookup of `host` comes to PeerParty's own HTTPS server (https/), so a
@@ -295,7 +303,7 @@ pub fn rewrap_patched() -> usize {
 /// Whether `host` is one of a service PeerParty stands in for, answered here or not.
 pub fn is_service_host(host: &str) -> bool {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    crate::hub::DNS.iter().any(|s| (s.is_host)(&h))
+    services().iter().any(|s| (s.is_host)(&h))
 }
 
 thread_local! {

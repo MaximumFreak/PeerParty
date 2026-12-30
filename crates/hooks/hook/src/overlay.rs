@@ -40,6 +40,18 @@ pub struct OverlayListener {
     pub on_overlay_visible: fn(bool),
 }
 
+static LISTENERS: std::sync::OnceLock<&'static [&'static OverlayListener]> =
+    std::sync::OnceLock::new();
+
+/// Registers the static overlay listener table once from `hub::init_tables`.
+pub(crate) fn register_listeners(listeners: &'static [&'static OverlayListener]) {
+    let _ = LISTENERS.set(listeners);
+}
+
+fn listeners() -> &'static [&'static OverlayListener] {
+    LISTENERS.get().copied().unwrap_or(&[])
+}
+
 /// Consolidated runtime state for the game-side overlay bridge.
 ///
 /// Lock discipline: `hold`, `fresh`, and `dialog` are independent leaf mutexes
@@ -204,7 +216,7 @@ pub fn set_visible_holding(on: bool, pads_held: bool) {
             crate::input::hidden();
         }
     }
-    for l in crate::hub::OVERLAY {
+    for l in listeners() {
         (l.on_overlay_visible)(on);
     }
 }
