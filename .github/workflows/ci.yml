@@ -318,6 +318,7 @@ jobs:
           fi
           if [ "$RUN_DENY" = "true" ]; then
             start "Supply chain (cargo-deny)" cargo-deny --log-level warn --manifest-path ./Cargo.toml --locked check licenses bans sources advisories
+            # Keep `licenses` off for fuzz/: libfuzzer-sys 0.4.13 uses `(MIT OR Apache-2.0) AND NCSA`, and NCSA is not in deny.toml.
             start "Supply chain (cargo-deny fuzz)" cargo-deny --log-level warn --manifest-path fuzz/Cargo.toml --config deny.toml --locked check advisories sources
             start "THIRD-PARTY-NOTICES.md freshness" python3 tools/check_notices.py
           fi
@@ -1266,10 +1267,11 @@ jobs:
             echo "should_publish=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # Credentials remain persisted here because ./.github/actions/publish-nightly runs `git push -f origin refs/tags/nightly`.
       - name: Check out repository
         if: steps.guard.outputs.should_publish == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download Windows CI binary
         if: steps.guard.outputs.should_publish == 'true'
@@ -1299,36 +1301,9 @@ jobs:
           name: peerparty-linux-icon
           path: linux-bin
 
-      - name: Compute Windows checksum
-        id: win_sha
-        if: steps.guard.outputs.should_publish == 'true'
-        run: |
-          WIN_SHA="$(sha256sum release-assets/peerparty.exe | awk '{print $1}')"
-          printf "%s  peerparty.exe\n" "$WIN_SHA" > release-assets/peerparty.exe.sha256
-          echo "sha256=$WIN_SHA" >> "$GITHUB_OUTPUT"
-
-      - name: Package Linux AppImage (peerparty + Proton peerparty.exe)
-        id: package
-        if: steps.guard.outputs.should_publish == 'true'
-        uses: ./.github/actions/package-appimage
-
-      - name: Generate build provenance attestations
-        if: steps.guard.outputs.should_publish == 'true'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
-        with:
-          subject-path: |
-            release-assets/peerparty.exe
-            release-assets/PeerParty-Linux-SteamOS.AppImage
-
-      - name: Generate SHA256SUMS and sign nightly assets with Cosign (keyless)
-        if: steps.guard.outputs.should_publish == 'true'
-        uses: ./.github/actions/sign-release-assets
-
-      - name: Update rolling nightly tag and pre-release
+      - name: Package, attest, sign, and update rolling nightly pre-release
         if: steps.guard.outputs.should_publish == 'true'
         uses: ./.github/actions/publish-nightly
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          win-sha: ${{ steps.win_sha.outputs.sha256 }}
-          linux-sha: ${{ steps.package.outputs.sha256 }}
           target-sha: ${{ github.sha }}

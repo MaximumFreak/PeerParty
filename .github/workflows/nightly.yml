@@ -275,9 +275,10 @@ jobs:
       attestations: write
 
     steps:
-      # Credentials remain persisted here because ./.github/actions/publish-nightly runs `git push -f origin refs/tags/nightly`.
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download Windows artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -291,24 +292,9 @@ jobs:
           name: nightly-linux-bin
           path: linux-bin
 
-      - name: Package Linux AppImage (peerparty + Proton peerparty.exe)
-        id: package
-        uses: ./.github/actions/package-appimage
-
-      - name: Generate build provenance attestations
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
-        with:
-          subject-path: |
-            release-assets/peerparty.exe
-            release-assets/PeerParty-Linux-SteamOS.AppImage
-
-      - name: Generate SHA256SUMS and sign nightly assets with Cosign (keyless)
-        uses: ./.github/actions/sign-release-assets
-
-      - name: Update rolling nightly tag and pre-release
+      - name: Package, attest, sign, and update rolling nightly pre-release
         uses: ./.github/actions/publish-nightly
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           win-sha: ${{ needs.build-windows.outputs.sha256 }}
-          linux-sha: ${{ steps.package.outputs.sha256 }}
           target-sha: ${{ github.sha }}

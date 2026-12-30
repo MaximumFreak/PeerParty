@@ -51,38 +51,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve pinned Rust channel
-        id: rust
-        run: |
-          set -euo pipefail
-          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
-          if [ -z "$channel" ]; then
-            echo "Failed to read channel from rust-toolchain.toml" >&2
-            exit 1
-          fi
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
-          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
-
-      - name: Restore pinned Linux Rust toolchain
-        id: toolchain_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Setup pinned Linux Rust toolchain
+        uses: ./.github/actions/setup-rust-linux
         with:
-          path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
-
-      - name: Install pinned Linux Rust toolchain
-        if: steps.toolchain_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-toolchain
-        with:
-          channel: ${{ steps.rust.outputs.channel }}
-
-      - name: Save pinned Linux Rust toolchain
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.toolchain_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
-          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -90,26 +62,11 @@ jobs:
           shared-key: ${{ matrix.cache_key }}
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
-      - name: Restore cargo-mutants
-        id: mutants_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-mutants
-          key: tool-cargo-mutants-27.1.0-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install cargo-mutants
-        if: steps.mutants_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: cargo-mutants@27.1.0
-
-      - name: Save cargo-mutants
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.mutants_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-mutants
-          key: tool-cargo-mutants-27.1.0-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Run cargo-mutants
         env:

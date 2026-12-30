@@ -1,16 +1,14 @@
 name: Publish Rolling Nightly Pre-release
-description: Force-updates the rolling nightly tag and GitHub Pre-release assets with retry logic.
+description: Packages, attests, signs, generates SBOM for, and force-updates the rolling nightly tag and GitHub Pre-release.
 
 inputs:
   token:
     description: GitHub token with contents:write permission
     required: true
   win-sha:
-    description: SHA-256 digest of peerparty.exe
-    required: true
-  linux-sha:
-    description: SHA-256 digest of PeerParty-Linux-SteamOS.AppImage
-    required: true
+    description: Optional SHA-256 digest of peerparty.exe (computed from release-assets/peerparty.exe when omitted)
+    required: false
+    default: ""
   target-sha:
     description: Git commit SHA to tag and release
     required: true
@@ -18,6 +16,35 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Resolve Windows checksum
+      id: win_sha
+      shell: bash
+      env:
+        INPUT_WIN_SHA: ${{ inputs.win-sha }}
+      run: |
+        set -euo pipefail
+        if [ -n "$INPUT_WIN_SHA" ]; then
+          echo "sha256=$INPUT_WIN_SHA" >> "$GITHUB_OUTPUT"
+        else
+          WIN_SHA="$(sha256sum release-assets/peerparty.exe | awk '{print $1}')"
+          printf "%s  peerparty.exe\n" "$WIN_SHA" > release-assets/peerparty.exe.sha256
+          echo "sha256=$WIN_SHA" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Package Linux AppImage (peerparty + Proton peerparty.exe)
+      id: package
+      uses: ./.github/actions/package-appimage
+
+    - name: Generate build provenance attestations
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+      with:
+        subject-path: |
+          release-assets/peerparty.exe
+          release-assets/PeerParty-Linux-SteamOS.AppImage
+
+    - name: Generate SHA256SUMS and sign nightly assets with Cosign (keyless)
+      uses: ./.github/actions/sign-release-assets
+
     - name: Generate nightly CycloneDX SBOM
       uses: ./.github/actions/generate-sbom
       with:
@@ -26,16 +53,17 @@ runs:
         target: windows+linux
         profile: testexe
         artifacts: |
-          peerparty.exe=${{ inputs.win-sha }}
-          PeerParty-Linux-SteamOS.AppImage=${{ inputs.linux-sha }}
+          peerparty.exe=${{ steps.win_sha.outputs.sha256 }}
+          PeerParty-Linux-SteamOS.AppImage=${{ steps.package.outputs.sha256 }}
         extra-artifacts-dir: linux-bin
 
     - name: Update rolling nightly tag and pre-release
       shell: bash
       env:
+        REPO: ${{ github.repository }}
         GH_TOKEN: ${{ inputs.token }}
-        WIN_SHA: ${{ inputs.win-sha }}
-        LINUX_SHA: ${{ inputs.linux-sha }}
+        WIN_SHA: ${{ steps.win_sha.outputs.sha256 }}
+        LINUX_SHA: ${{ steps.package.outputs.sha256 }}
         TARGET_SHA: ${{ inputs.target-sha }}
       run: |
         set -euo pipefail
@@ -64,7 +92,12 @@ runs:
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
         git tag -f nightly "$TARGET_SHA"
-        retry git push -f origin refs/tags/nightly
+        AUTH_B64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+        echo "::add-mask::${AUTH_B64}"
+        push_nightly_tag() {
+          git -c "http.https://github.com/${REPO}.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push -f origin refs/tags/nightly
+        }
+        retry push_nightly_tag
         # Brief settle pause after force-updating the tag before mutating the linked release.
         sleep 2
 
