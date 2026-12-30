@@ -5,7 +5,6 @@ OS/system services, split-screen audio routing, Windows Firewall policy checks, 
 ## Key Modules
 - `crates/app/sys/src/anticheat.rs`, `diagnostics.rs`, `firewall.rs`, `gameroot.rs`, `release.rs`: anti-cheat checks, post-run log diagnostics, firewall policy checks, game root discovery, and release verification.
 - `crates/app/sys/src/audio.rs`, `linux_audio_map.rs`: split-screen audio routing and Linux PipeWire sink mapping.
-- `crates/app/sys/src/desktop_os.rs`, `pe_icon.rs`, `qr.rs`, `steamos_art.rs`: OS helpers, PE icon extraction, QR code rendering, and procedural SteamOS grid artwork.
 - `crates/app/sys/src/linux_console.rs`, `linux_control.rs`, `linux_fs.rs`, `linux_http.rs`, `linux_proton.rs`, `linux_vk_layer.rs`: Unix/Linux platform services and Proton/Vulkan layer discovery.
 - `crates/app/sys/src/win_console.rs`, `win_cpu.rs`, `win_http.rs`, `win_reg.rs`, `win_shell.rs`: Windows platform services (`#[cfg(windows)]`).
 
