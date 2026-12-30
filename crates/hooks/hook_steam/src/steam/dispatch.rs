@@ -31,6 +31,9 @@ pub fn attach(sdk: SteamSdk, exports: &[Export]) -> Typed {
     };
     match sdk {
         SteamSdk::SteamApi => {
+            // Repair a dead foreign ActiveProcess entry before the game loads
+            // steamclient{,64}.dll via exports called ahead of *Init*.
+            super::active::ensure();
             // A patched prologue stays out of the generic pass. If the detour was
             // never written, the generic pass logs the call instead.
             try_typed(
