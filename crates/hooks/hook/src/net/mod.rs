@@ -216,7 +216,7 @@ pub fn lan() -> Option<&'static Lan> {
                         for wait in [0, 1, 3, 10] {
                             std::thread::sleep(std::time::Duration::from_secs(wait));
                             let rewrapped = crate::sys::detour::batch(|| {
-                                ipfwd::rewrap_patched()
+                                IPFWD_HOOKS.get().map_or(0, |h| (h.rewrap_patched)())
                                     + dns::rewrap_patched()
                                     + winhttp_guard::rewrap_patched()
                             });
@@ -226,7 +226,7 @@ pub fn lan() -> Option<&'static Lan> {
                                 );
                             }
                             if !gap_logged
-                                && !ipfwd::connect_rewrapped()
+                                && !IPFWD_HOOKS.get().is_some_and(|h| (h.connect_rewrapped)())
                                 && connect_patched_by().is_some()
                             {
                                 gap_logged = true;
@@ -431,7 +431,9 @@ fn poll_events(lan: &Lan) -> Vec<Event> {
     let fresh = lan.poll();
     let mut out = Vec::with_capacity(fresh.len());
     for ev in fresh {
-        crate::net::ipfwd::event(&ev);
+        if let Some(h) = IPFWD_HOOKS.get() {
+            (h.event)(&ev);
+        }
         if let Event::PresenceChanged(peer) = &ev {
             check_version(lan, *peer);
         }
@@ -441,17 +443,25 @@ fn poll_events(lan: &Lan) -> Vec<Event> {
             lobby,
         } = &ev
         {
-            if connect == crate::invite::JOIN_REQUEST {
-                crate::invite::join_requested(*from);
+            if connect == crate::service_types::JOIN_REQUEST {
+                if let Some(h) = INVITE_HOOKS.get() {
+                    (h.join_requested)(*from);
+                }
                 continue;
             }
-            if connect == crate::invite::JOIN_TOGETHER || connect == crate::invite::JOIN_NOWHERE {
-                crate::invite::join_answered(*from, connect);
+            if connect == crate::service_types::JOIN_TOGETHER
+                || connect == crate::service_types::JOIN_NOWHERE
+            {
+                if let Some(h) = INVITE_HOOKS.get() {
+                    (h.join_answered)(*from, connect);
+                }
                 continue;
             }
-            if let Some(code) = connect.strip_prefix(crate::invite::CODE_PREFIX) {
+            if let Some(code) = connect.strip_prefix(crate::service_types::CODE_PREFIX) {
                 if lobby.is_none() {
-                    crate::invite::code_arrived(*from, code);
+                    if let Some(h) = INVITE_HOOKS.get() {
+                        (h.code_arrived)(*from, code);
+                    }
                     continue;
                 }
                 // An older copy sent a Photon room code alongside a real lobby: strip
@@ -464,18 +474,50 @@ fn poll_events(lan: &Lan) -> Vec<Event> {
                 if already_there("", lobby.as_ref()) {
                     continue;
                 }
-                crate::invite::arrived(&ev);
+                if let Some(h) = INVITE_HOOKS.get() {
+                    (h.arrived)(&ev);
+                }
                 out.push(ev);
                 continue;
             }
             if already_there(connect, lobby.as_ref()) {
                 continue;
             }
-            crate::invite::arrived(&ev);
+            if let Some(h) = INVITE_HOOKS.get() {
+                (h.arrived)(&ev);
+            }
         }
         out.push(ev);
     }
     out
+}
+
+pub(crate) struct InviteNetHooks {
+    pub join_requested: fn(peerparty_core::PeerId),
+    pub join_answered: fn(peerparty_core::PeerId, &str),
+    pub code_arrived: fn(peerparty_core::PeerId, &str),
+    pub arrived: fn(&Event),
+    pub my_carrier_lobbies: fn(&peerparty_core::Lan) -> Vec<peerparty_core::Lobby>,
+    pub is_my_connect: fn(&str) -> bool,
+    pub taker: fn(&str, Option<&str>, &[Front]) -> Option<Front>,
+}
+
+static INVITE_HOOKS: std::sync::OnceLock<InviteNetHooks> = std::sync::OnceLock::new();
+
+pub(crate) fn register_invite_hooks(hooks: InviteNetHooks) {
+    let _ = INVITE_HOOKS.set(hooks);
+}
+
+pub(crate) struct IpfwdNetHooks {
+    pub rewrap_patched: fn() -> usize,
+    pub connect_rewrapped: fn() -> bool,
+    pub event: fn(&Event),
+}
+
+static IPFWD_HOOKS: std::sync::OnceLock<IpfwdNetHooks> = std::sync::OnceLock::new();
+
+pub(crate) fn register_ipfwd_hooks(hooks: IpfwdNetHooks) {
+    let _ = IPFWD_HOOKS.set(hooks);
 }
 
 fn enqueue(q: &mut HashMap<Front, VecDeque<Event>>, target: Target, ev: Event) {
@@ -535,10 +577,13 @@ fn already_there(connect: &str, lobby: Option<&peerparty_core::Lobby>) -> bool {
     let Some(lan) = STATE.lan.get().and_then(|l| l.as_ref()) else {
         return false;
     };
-    let mine = crate::invite::my_carrier_lobbies(lan);
+    let Some(h) = INVITE_HOOKS.get() else {
+        return false;
+    };
+    let mine = (h.my_carrier_lobbies)(lan);
     let in_lobby = lobby.is_some_and(|l| mine.iter().any(|m| m.id == l.id));
-    let in_connect = !connect.is_empty()
-        && (crate::invite::is_my_connect(connect) || mine.iter().any(|m| m.id == connect));
+    let in_connect =
+        !connect.is_empty() && ((h.is_my_connect)(connect) || mine.iter().any(|m| m.id == connect));
     if in_lobby || in_connect {
         log!("invite ignored: already there ({connect})");
     }
@@ -556,7 +601,7 @@ fn resolve_target(ev: &Event, fronts: &[Front]) -> Option<Target> {
     // Multiplayer library's; else Steam for a Steam lobby or a connect string the game
     // listens for, then Galaxy's join requests, then EOS's lobbies, sessions and presence.
     let ns = lobby.as_ref().map(|l| l.namespace.as_str());
-    crate::invite::taker(connect, ns, fronts).map(Target::One)
+    (INVITE_HOOKS.get()?.taker)(connect, ns, fronts).map(Target::One)
 }
 
 #[cfg(test)]

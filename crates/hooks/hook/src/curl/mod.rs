@@ -1,37 +1,19 @@
-//! The game's libcurl, wherever it is: XCurl.dll (the GDK's), a DLL that exports
-//! `curl_easy_setopt` (libcurl.dll and the like), or a copy linked into one of the game's
-//! own modules, found by the patterns the player lists in its hooks file
-//! (config/hooks.rs). `curl_easy_setopt`, `curl_easy_cleanup` and `curl_easy_reset` are
-//! hooked, for two things:
+//! Hooks `curl_easy_setopt`, `curl_easy_cleanup`, and `curl_easy_reset` in libcurl DLLs
+//! or statically linked game modules (via config/hooks.rs patterns).
 //!
-//! - tls.rs: a request to a host PeerParty answers itself accepts PeerParty's
-//!   certificate, and only it. A curl with its own TLS never asks crypt32, so without
-//!   this a lookup redirected to PeerParty's HTTPS server ends in a failed certificate
-//!   check. XCurl runs on WinHTTP, whose check crypt32 makes: it needs none of this.
-//! - The trace, with `PEERPARTY_HTTP_TRACE=1` (or `PEERPARTY_XBL_TRACE=1`): each request
-//!   to a service PeerParty stands in for (net/dns.rs `is_service_host`, and every
-//!   `*.xboxlive.com` host) is logged once it's done, with its full URL and its request
-//!   and response bodies (up to 4 KB each). Other hosts are never logged: their bodies
-//!   are the game's business (sign-in tokens, analytics) and would bury the rest. The
-//!   bodies flow through the read and write callbacks the game sets
-//!   (CURLOPT_READFUNCTION / WRITEFUNCTION), so those are wrapped: once a handle has
-//!   both a callback and its data pointer, curl is given our wrapper and a slot of ours
-//!   that names the game's pair. Headers (tokens) are never logged.
-//!
-//! XCurl is hooked only for the trace: a game failed to load its first map with those
-//! hooks (and xboxlive/winhttp.rs's) always on. Any other curl is hooked whenever
-//! PeerParty runs (`PEERPARTY_SKIP=curl` turns that off), its bodies only wrapped for
-//! the trace. A path to an Xbox Live host may name the player making it
-//! (xboxlive/mod.rs `own_xuid_in`).
-//! With the RallyHere layer in official mode (rallyhere/harvest.rs), the bodies are also
-//! wrapped without the trace, and the answer of a call to one of the title's routes that
-//! hold title data is kept (up to `harvest::MAX_BODY`, other calls' bodies not at all) and
-//! handed to the harvest once the call is over: at `curl_easy_cleanup`, at
-//! `curl_easy_reset`, or when the handle, used again, is given its next URL or method.
-//! curl's status code isn't read; the harvest goes by the body's shape.
+//! - tls.rs: pins PeerParty's certificate for redirected hosts (XCurl uses WinHTTP/crypt32).
+//! - Trace (`PEERPARTY_HTTP_TRACE=1` / `PEERPARTY_XBL_TRACE=1`): logs URLs and bodies (<=4 KB)
+//!   for service hosts and `*.xboxlive.com` by wrapping READ/WRITE callbacks.
+//! - RallyHere official harvest: wraps bodies without trace and keeps responses up to
+//!   `harvest::MAX_BODY` until cleanup, reset, or URL/method reuse.
+//!   `PEERPARTY_SKIP=curl` disables non-XCurl hooking.
 
 pub mod auto;
+mod hooks;
 pub mod tls;
+
+use hooks::HOST_HOOKS;
+pub(crate) use hooks::{CurlHostHooks, register_host_hooks};
 
 use peerparty_core::sync::traced;
 use std::collections::{HashMap, VecDeque};
@@ -67,7 +49,7 @@ const BAD_ARGUMENT: u32 = 43;
 const BODY_MAX: usize = 4096;
 /// The most of an answer kept for the harvest: one byte over its bound, so a longer one is
 /// seen as too long rather than cut.
-const HARVEST_MAX: usize = crate::rallyhere::harvest::MAX_BODY + 1;
+const HARVEST_MAX: usize = peerparty_hook_rallyhere::harvest::MAX_BODY + 1;
 /// The longest URL read from the game.
 const URL_MAX: usize = 8192;
 /// Requests remembered at most, for a curl whose cleanup isn't hooked.
@@ -575,7 +557,7 @@ pub(super) fn is_xbox(url: &str) -> bool {
 fn traced(kind: Kind, url: &str) -> bool {
     let host = host_of(url);
     host.ends_with(".xboxlive.com")
-        || (kind != Kind::XCurl && crate::net::dns::is_service_host(&host))
+        || (kind != Kind::XCurl && HOST_HOOKS.get().is_some_and(|h| (h.is_service_host)(&host)))
 }
 
 fn new_slot(h: usize) -> &'static Slot {
@@ -662,18 +644,23 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
     let mut text_value = None;
     let url = (option == OPT_URL && value != 0)
         .then(|| crate::sys::read::utf8(value, URL_MAX).unwrap_or_default());
-    if let Some(u) = &url {
-        crate::https::learn::inspect_url(u);
+    if let Some(u) = &url
+        && let Some(h) = HOST_HOOKS.get()
+    {
+        (h.inspect_url)(u);
     }
     let body_opt = matches!(
         option,
         OPT_READFUNCTION | OPT_WRITEFUNCTION | OPT_READDATA | OPT_WRITEDATA
     );
-    let harvesting = (url.is_some() || body_opt) && crate::rallyhere::harvest::active();
+    let harvesting =
+        (url.is_some() || body_opt) && HOST_HOOKS.get().is_some_and(|h| (h.harvest_active)());
     let watched = harvesting
-        && url
-            .as_deref()
-            .is_some_and(|u| crate::rallyhere::harvest::watches(&host_of(u), split_url(u).1));
+        && url.as_deref().is_some_and(|u| {
+            HOST_HOOKS
+                .get()
+                .is_some_and(|h| (h.harvest_watches)(&host_of(u), split_url(u).1))
+        });
     if kind != Kind::XCurl {
         if let Some(url) = &url {
             certificates(copy, h, url);
@@ -683,13 +670,8 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
             let text = (option == tls::OPT_PINNEDPUBLICKEY && value != 0)
                 .then(|| crate::sys::read::utf8(value, URL_MAX).and_then(|t| CString::new(t).ok()))
                 .flatten();
-            if let Some(v) = crate::sys::lock(&STATE.tls).set(
-                h,
-                option,
-                value,
-                text,
-                crate::https::tls::curl_pin,
-            ) {
+            let pin_fn = HOST_HOOKS.get().map(|h| h.curl_pin).unwrap_or(|| None);
+            if let Some(v) = crate::sys::lock(&STATE.tls).set(h, option, value, text, pin_fn) {
                 value = v.arg();
                 text_value = Some(v);
             }
@@ -778,7 +760,7 @@ fn certificates(copy: &Copy, h: usize, url: &str) {
     let host = tls::https_host(url);
     let local = host.as_deref().is_some_and(answered_here);
     let plan = if local {
-        let Some(pin) = crate::https::tls::curl_pin() else {
+        let Some(pin) = HOST_HOOKS.get().and_then(|h| (h.curl_pin)()) else {
             return;
         };
         crate::sys::lock(&STATE.tls).url(h, true, Some(pin))
@@ -822,7 +804,7 @@ fn answered_here(host: &str) -> bool {
     if crate::sys::lock(&tests::LOCAL_HOST).as_deref() == Some(host) {
         return true;
     }
-    crate::net::dns::answered_here(host)
+    HOST_HOOKS.get().is_some_and(|h| (h.answered_here)(host))
 }
 
 /// The handle, and the game's callback and data, behind a wrapper's data pointer:
@@ -967,8 +949,10 @@ fn finish(copy: &Copy, kind: Kind, call: Call) {
     let (host, path) = split_url(&call.url);
     let method = call.method();
     if traced(kind, &call.url) {
-        if let Some(x) = crate::xboxlive::own_xuid_in(host, path) {
-            crate::xboxlive::learn(x);
+        if let Some(hooks) = HOST_HOOKS.get()
+            && let Some(x) = (hooks.xbox_own_xuid_in)(host, path)
+        {
+            (hooks.xbox_learn)(x);
         }
         if trace() {
             log!(
@@ -981,7 +965,10 @@ fn finish(copy: &Copy, kind: Kind, call: Call) {
             );
         } else {
             let host = host_of(&call.url);
-            let shape = crate::xboxlive::shape(path);
+            let shape = HOST_HOOKS
+                .get()
+                .map(|h| (h.xbox_shape)(path))
+                .unwrap_or_else(|| path.to_string());
             crate::log::throttled_key(("curl", copy.label(), method, &host, &shape), 2, |n| {
                 log!(
                     "curl {} {} https://{host}{shape} n={n}",
@@ -991,8 +978,10 @@ fn finish(copy: &Copy, kind: Kind, call: Call) {
             });
         }
     }
-    if call.harvest {
-        crate::rallyhere::harvest::observed(method, path, &call.got);
+    if call.harvest
+        && let Some(hooks) = HOST_HOOKS.get()
+    {
+        (hooks.harvest_observed)(method, path, &call.got);
     }
 }
 

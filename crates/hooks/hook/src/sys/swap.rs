@@ -182,6 +182,48 @@ pub fn leave_alone(base: usize) {
     crate::sys::lock(&STATE.leave_alone).insert(base);
 }
 
+pub(crate) struct SwapHostHooks {
+    pub modules: fn() -> Vec<(usize, String)>,
+    pub modules_full: fn() -> Vec<(usize, String)>,
+    pub looked_up: fn(usize),
+    pub vr_refused: fn(*const u8) -> bool,
+    pub screen_swap_lookup: fn(*const u8, usize) -> usize,
+}
+
+static HOST_HOOKS: std::sync::OnceLock<SwapHostHooks> = std::sync::OnceLock::new();
+
+pub(crate) fn register_host_hooks(hooks: SwapHostHooks) {
+    let _ = HOST_HOOKS.set(hooks);
+}
+
+fn watch_modules() -> Vec<(usize, String)> {
+    HOST_HOOKS.get().map(|h| (h.modules)()).unwrap_or_default()
+}
+
+fn watch_modules_full() -> Vec<(usize, String)> {
+    HOST_HOOKS
+        .get()
+        .map(|h| (h.modules_full)())
+        .unwrap_or_default()
+}
+
+fn watch_looked_up(module: usize) {
+    if let Some(h) = HOST_HOOKS.get() {
+        (h.looked_up)(module);
+    }
+}
+
+fn vr_refused(name: *const u8) -> bool {
+    HOST_HOOKS.get().is_some_and(|h| (h.vr_refused)(name))
+}
+
+fn screen_swap_lookup(name: *const u8, addr: usize) -> usize {
+    HOST_HOOKS
+        .get()
+        .map(|h| (h.screen_swap_lookup)(name, addr))
+        .unwrap_or(addr)
+}
+
 /// Points the GetProcAddress imports of every loaded game module here. Modules whose
 /// imports aren't bound yet are tried again on the next pass.
 pub fn patch_get_proc_imports() {
@@ -198,7 +240,7 @@ pub fn patch_get_proc_imports() {
             .to_ascii_lowercase()
     });
     let mut pending = false;
-    for (base, full) in crate::watch::modules_full() {
+    for (base, full) in watch_modules_full() {
         if crate::sys::lock(&STATE.iat_done).contains(&base)
             || crate::sys::lock(&STATE.leave_alone).contains(&base)
         {
@@ -291,7 +333,7 @@ fn loader_dll(dll: &str) -> bool {
 }
 
 fn module_name(base: usize) -> String {
-    crate::watch::modules_full()
+    watch_modules_full()
         .into_iter()
         .find(|(b, _)| *b == base)
         .map(|(_, f)| f)
@@ -326,7 +368,7 @@ fn is_loader_module(module: usize) -> bool {
             && b.get(b.len() - suffix.len()..)
                 .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
     };
-    crate::watch::modules_full().iter().any(|(b, full)| {
+    watch_modules_full().iter().any(|(b, full)| {
         *b == module && (ends_ci(full, br"\kernel32.dll") || ends_ci(full, br"\kernelbase.dll"))
     })
 }
@@ -503,7 +545,7 @@ unsafe extern "system" fn chained_get_proc<const N: usize>(
 /// must be a valid `GetProcAddressFn` address.
 unsafe fn get_proc(module: usize, name: *const u8, next: usize) -> usize {
     // SAFETY: Preconditions are forwarded from `get_proc`.
-    crate::screen_prefs::swap_lookup(name, unsafe { lookup(module, name, next) })
+    screen_swap_lookup(name, unsafe { lookup(module, name, next) })
 }
 
 /// Performs the inner `GetProcAddress` lookup for `get_proc`.
@@ -515,12 +557,12 @@ unsafe fn get_proc(module: usize, name: *const u8, next: usize) -> usize {
 unsafe fn lookup(module: usize, name: *const u8, next: usize) -> usize {
     {
         let _err = LastErrorGuard::new();
-        crate::watch::looked_up(module);
+        watch_looked_up(module);
         crate::voice::vivox::looked_up(module);
         crate::voice::odin::looked_up(module);
         crate::voice::agora::looked_up(module);
     }
-    if crate::vr::refused(name) {
+    if vr_refused(name) {
         return not_found();
     }
     if let Some(f) = {
@@ -572,12 +614,12 @@ crate::sys::ffi::ffi_fn! {
     ) -> usize {
         {
             let _err = LastErrorGuard::new();
-            crate::watch::looked_up(module);
+            watch_looked_up(module);
             crate::voice::vivox::looked_up(module);
             crate::voice::odin::looked_up(module);
             crate::voice::agora::looked_up(module);
         }
-        if crate::vr::refused(name) {
+        if vr_refused(name) {
             return not_found();
         }
         if let Some(f) = {
@@ -590,7 +632,7 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         };
         // SAFETY: Forwarding `module`, `name`, and `caller` to the original `GetProcAddressForCaller`.
-        crate::screen_prefs::swap_lookup(name, unsafe { hook.call(module, name, caller) })
+        screen_swap_lookup(name, unsafe { hook.call(module, name, caller) })
     }
 }
 
@@ -621,7 +663,7 @@ pub fn patch_imports() {
     if sdks.is_empty() {
         return;
     }
-    for (module, _) in crate::watch::modules() {
+    for (module, _) in watch_modules() {
         if crate::sys::lock(&STATE.leave_alone).contains(&module) {
             continue;
         }

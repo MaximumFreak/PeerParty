@@ -103,7 +103,7 @@ pub fn join_requested(from: PeerId) {
             if connect.is_empty() && lobby.is_none() {
                 let why = why_not_with(&net::fronts());
                 log!("join: nothing to invite {from} to yet: {}", why.english());
-                crate::ipc::note_notice(Notice::join_asked(why));
+                super::note_notice(Notice::join_asked(why));
                 answer(JOIN_NOWHERE);
                 return;
             }
@@ -121,10 +121,10 @@ pub fn join_answered(from: PeerId, what: &str) {
     let name = name_of(from);
     if what == JOIN_TOGETHER {
         log!("join: {from} says we're with them already");
-        crate::ipc::note_notice(Notice::already_together(&name));
+        super::note_notice(Notice::already_together(&name));
     } else {
         log!("join: {from} isn't anywhere we can join yet");
-        crate::ipc::note_notice(Notice::cant_join(&name));
+        super::note_notice(Notice::cant_join(&name));
     }
 }
 
@@ -151,7 +151,7 @@ pub fn why_not() -> Option<InviteBlock> {
 pub(super) fn why_not_with(fronts: &[net::Front]) -> InviteBlock {
     why_not_for(
         fronts,
-        &crate::config::modes::official_in_use(),
+        &super::official_in_use(),
         &net::services_off(),
         crate::photon::local_room(),
         current_lobby().is_some(),

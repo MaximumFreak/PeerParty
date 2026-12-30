@@ -256,7 +256,7 @@ pub fn type_code(code: String) {
         .spawn(move || {
             let until = Instant::now() + Duration::from_secs(5);
             let ready = || {
-                !crate::overlay::visible()
+                !super::overlay_visible()
                     && if spoofed {
                         crate::window::game_window() != 0
                     } else {

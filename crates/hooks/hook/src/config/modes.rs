@@ -102,6 +102,16 @@ impl ModesState {
 }
 
 static STATE: ModesState = ModesState::new();
+static DNS_BYPASS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+static IN_LOADER: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
+pub(crate) fn register_dns_bypass(f: fn()) {
+    let _ = DNS_BYPASS.set(f);
+}
+
+pub(crate) fn register_in_loader(f: fn() -> bool) {
+    let _ = IN_LOADER.set(f);
+}
 
 pub fn mode(sdk: &str) -> Mode {
     mode_in(super::HookConfig::global(), sdk)
@@ -129,7 +139,9 @@ pub fn start() {
         .name("peerparty-modes".into())
         .spawn(move || {
             // This thread's own lookups must reach the real hosts.
-            crate::net::dns::bypass_this_thread();
+            if let Some(bypass) = DNS_BYPASS.get() {
+                bypass();
+            }
             for s in auto {
                 let up = match s.auto_probe {
                     AutoProbe::Tcp { host, port } => reachable(host, port),
@@ -254,7 +266,8 @@ fn decide(sdk: &'static str, wait: bool) -> bool {
             } else {
                 // Under the loader lock the check's thread can't load what it needs, so
                 // waiting for it would only stall the game.
-                let timeout = if wait && !crate::watch::in_loader() {
+                let in_loader = IN_LOADER.get().is_some_and(|f| f());
+                let timeout = if wait && !in_loader {
                     WAIT
                 } else {
                     Duration::ZERO

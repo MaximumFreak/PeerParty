@@ -16,6 +16,7 @@ mod host;
 mod https;
 mod hub;
 mod sdk_shim;
+mod service_types;
 mod sys;
 
 // The process: module watching, the host's pipe, the overlay, the LAN engine.

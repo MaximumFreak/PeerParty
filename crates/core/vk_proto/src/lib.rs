@@ -22,8 +22,8 @@
 
 #![deny(
     missing_docs,
-    clippy::undocumented_unsafe_blocks,
-    clippy::missing_safety_doc
+    clippy::missing_safety_doc,
+    clippy::undocumented_unsafe_blocks
 )]
 #![cfg_attr(
     not(test),

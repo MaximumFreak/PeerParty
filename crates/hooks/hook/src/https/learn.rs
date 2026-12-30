@@ -182,56 +182,85 @@ impl Service {
 
     fn enabled(self) -> bool {
         let name = self.name();
-        if !crate::net::enabled() || crate::net::skip(name) || crate::config::modes::official(name)
-        {
+        let Some(hooks) = BAAS_HOOKS.get() else {
+            return false;
+        };
+        if !crate::net::enabled() || crate::net::skip(name) || (hooks.official)(name) {
             return false;
         }
         let sdk = &HookConfig::global().sdk;
         match self {
-            Service::Nakama => sdk.nakama != Some(false) && crate::nakama::config::sdk_detected(),
-            Service::BrainCloud => {
-                sdk.braincloud != Some(false) && crate::braincloud::config::sdk_detected()
-            }
-            Service::Colyseus => {
-                sdk.colyseus != Some(false) && crate::colyseus::config::sdk_detected()
-            }
-            Service::AccelByte => {
-                sdk.accelbyte != Some(false) && crate::accelbyte::config::sdk_detected()
-            }
-            Service::LootLocker => {
-                sdk.lootlocker != Some(false) && crate::lootlocker::config::sdk_detected()
-            }
-            Service::Beamable => {
-                sdk.beamable != Some(false) && crate::beamable::config::sdk_detected()
-            }
-            Service::Pragma => sdk.pragma != Some(false) && crate::pragma::config::sdk_detected(),
+            Service::Nakama => sdk.nakama != Some(false) && (hooks.nakama_detected)(),
+            Service::BrainCloud => sdk.braincloud != Some(false) && (hooks.braincloud_detected)(),
+            Service::Colyseus => sdk.colyseus != Some(false) && (hooks.colyseus_detected)(),
+            Service::AccelByte => sdk.accelbyte != Some(false) && (hooks.accelbyte_detected)(),
+            Service::LootLocker => sdk.lootlocker != Some(false) && (hooks.lootlocker_detected)(),
+            Service::Beamable => sdk.beamable != Some(false) && (hooks.beamable_detected)(),
+            Service::Pragma => sdk.pragma != Some(false) && (hooks.pragma_detected)(),
         }
     }
 
     fn is_known_host(self, host: &str) -> bool {
+        let Some(hooks) = BAAS_HOOKS.get() else {
+            return false;
+        };
         match self {
-            Service::Nakama => crate::nakama::config::is_host(host),
-            Service::BrainCloud => crate::braincloud::config::is_host(host),
-            Service::Colyseus => crate::colyseus::config::is_host(host),
-            Service::AccelByte => crate::accelbyte::config::is_host(host),
-            Service::LootLocker => crate::lootlocker::config::is_host(host),
-            Service::Beamable => crate::beamable::config::is_host(host),
-            Service::Pragma => crate::pragma::config::is_host(host),
+            Service::Nakama => (hooks.nakama_is_host)(host),
+            Service::BrainCloud => (hooks.braincloud_is_host)(host),
+            Service::Colyseus => (hooks.colyseus_is_host)(host),
+            Service::AccelByte => (hooks.accelbyte_is_host)(host),
+            Service::LootLocker => (hooks.lootlocker_is_host)(host),
+            Service::Beamable => (hooks.beamable_is_host)(host),
+            Service::Pragma => (hooks.pragma_is_host)(host),
         }
     }
 
     fn config_path(self) -> Option<PathBuf> {
+        let hooks = BAAS_HOOKS.get()?;
         let dir = match self {
-            Service::Nakama => crate::nakama::config::store_dir()?,
-            Service::BrainCloud => crate::braincloud::config::storage_dir(),
-            Service::Colyseus => crate::colyseus::config::store_dir()?,
-            Service::AccelByte => crate::accelbyte::config::store_dir()?,
-            Service::LootLocker => crate::lootlocker::config::store_dir()?,
-            Service::Beamable => crate::beamable::config::storage_dir(),
-            Service::Pragma => crate::pragma::config::storage_dir(),
+            Service::Nakama => (hooks.nakama_store_dir)()?,
+            Service::BrainCloud => (hooks.braincloud_storage_dir)(),
+            Service::Colyseus => (hooks.colyseus_store_dir)()?,
+            Service::AccelByte => (hooks.accelbyte_store_dir)()?,
+            Service::LootLocker => (hooks.lootlocker_store_dir)()?,
+            Service::Beamable => (hooks.beamable_storage_dir)(),
+            Service::Pragma => (hooks.pragma_storage_dir)(),
         };
         Some(dir.join("config.json"))
     }
+}
+
+pub(crate) struct BaasLearnHooks {
+    pub official: fn(&'static str) -> bool,
+    pub is_service_host: fn(&str) -> bool,
+    pub nakama_detected: fn() -> bool,
+    pub nakama_is_host: fn(&str) -> bool,
+    pub nakama_store_dir: fn() -> Option<PathBuf>,
+    pub nakama_ensure_port_7350: fn(std::net::Ipv4Addr),
+    pub braincloud_detected: fn() -> bool,
+    pub braincloud_is_host: fn(&str) -> bool,
+    pub braincloud_storage_dir: fn() -> PathBuf,
+    pub colyseus_detected: fn() -> bool,
+    pub colyseus_is_host: fn(&str) -> bool,
+    pub colyseus_store_dir: fn() -> Option<PathBuf>,
+    pub accelbyte_detected: fn() -> bool,
+    pub accelbyte_is_host: fn(&str) -> bool,
+    pub accelbyte_store_dir: fn() -> Option<PathBuf>,
+    pub lootlocker_detected: fn() -> bool,
+    pub lootlocker_is_host: fn(&str) -> bool,
+    pub lootlocker_store_dir: fn() -> Option<PathBuf>,
+    pub beamable_detected: fn() -> bool,
+    pub beamable_is_host: fn(&str) -> bool,
+    pub beamable_storage_dir: fn() -> PathBuf,
+    pub pragma_detected: fn() -> bool,
+    pub pragma_is_host: fn(&str) -> bool,
+    pub pragma_storage_dir: fn() -> PathBuf,
+}
+
+static BAAS_HOOKS: std::sync::OnceLock<BaasLearnHooks> = std::sync::OnceLock::new();
+
+pub(crate) fn register_baas_hooks(hooks: BaasLearnHooks) {
+    let _ = BAAS_HOOKS.set(hooks);
 }
 
 /// Whether at least one self-hostable BaaS SDK is detected and active for auto-discovery.
@@ -588,8 +617,9 @@ pub fn try_offline_probe(raw_host: &str) -> Option<String> {
     if !wanted() {
         return None;
     }
+    let hooks = BAAS_HOOKS.get()?;
     let host = sanitize_learned_host(raw_host)?;
-    if crate::net::dns::is_service_host(&host) {
+    if (hooks.is_service_host)(&host) {
         return None;
     }
     if crate::sys::lock(&STATE.rejected_probes).contains(&host) {
@@ -607,7 +637,7 @@ pub fn try_offline_probe(raw_host: &str) -> Option<String> {
     }
     let ip = crate::https::server()?;
     if Service::Nakama.enabled() {
-        crate::nakama::ensure_port_7350(ip);
+        (hooks.nakama_ensure_port_7350)(ip);
     }
     crate::log::throttled_key(("https-learn-probe", &host), 1, |_| {
         log!("https-learn: offline DNS failed for {host}; probing locally on {ip}");

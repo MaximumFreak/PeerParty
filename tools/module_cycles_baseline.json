@@ -28,42 +28,6 @@
       "portable"
     ]
   ],
-  "crates/hooks/hook": [
-    [
-      "accelbyte",
-      "beamable",
-      "braincloud",
-      "colyseus",
-      "config::modes",
-      "cpu",
-      "curl",
-      "curl::auto",
-      "https",
-      "https::learn",
-      "https::tls",
-      "invite",
-      "invite::typing",
-      "ipc",
-      "lootlocker",
-      "nakama",
-      "net",
-      "net::dns",
-      "net::ipfwd",
-      "net::vlan",
-      "overlapped",
-      "overlay",
-      "pragma",
-      "rallyhere",
-      "screen_prefs",
-      "sdk_shim",
-      "steam",
-      "sys",
-      "sys::swap",
-      "vr",
-      "watch",
-      "xboxlive"
-    ]
-  ],
   "crates/hooks/hook_playfab": [
     [
       "playfab",
