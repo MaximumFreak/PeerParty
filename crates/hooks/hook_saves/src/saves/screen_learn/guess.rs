@@ -338,11 +338,12 @@ pub(crate) fn guess_reg_side(n: &str) -> Option<bool> {
 /// Whether registry key `key` (and `sub`) is a program's own under the user's or the
 /// machine's `Software`, not Windows' or a driver's.
 pub(super) fn games_own_key(key: isize, sub: Option<&str>) -> bool {
-    let mut p = key_path(key).unwrap_or_default().to_ascii_lowercase();
+    let mut p = key_path(key).unwrap_or_default();
     if let Some(s) = sub.filter(|s| !s.is_empty()) {
         p.push('\\');
-        p.push_str(&s.to_ascii_lowercase());
+        p.push_str(s);
     }
+    p.make_ascii_lowercase();
     p.starts_with("\\registry\\")
         && p.contains("\\software\\")
         && ![

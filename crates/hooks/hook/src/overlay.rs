@@ -267,15 +267,15 @@ pub fn steam_dialog(dialog: &str, peer: Option<PeerId>) -> bool {
 /// gets the players page with a word that there's nothing to add: everyone playing
 /// through PeerParty is a friend already.
 fn steam_page(dialog: &str, peer: bool) -> &'static str {
+    if peer {
+        return "profile";
+    }
     let d = dialog.to_ascii_lowercase();
-    match (d.as_str(), peer) {
-        (_, true) => "profile",
-        ("friends" | "players" | "community" | "chat" | "officialgamegroup", false) => "friends",
-        ("friendadd" | "friendrequestaccept" | "friendrequestignore" | "friendremove", false) => {
-            "friendadd"
-        }
-        ("lobbyinvite", false) => "invite",
-        ("settings", false) => "settings",
+    match d.as_str() {
+        "friends" | "players" | "community" | "chat" | "officialgamegroup" => "friends",
+        "friendadd" | "friendrequestaccept" | "friendrequestignore" | "friendremove" => "friendadd",
+        "lobbyinvite" => "invite",
+        "settings" => "settings",
         _ => "home",
     }
 }

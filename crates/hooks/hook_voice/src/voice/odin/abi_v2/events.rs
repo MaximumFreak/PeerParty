@@ -147,7 +147,8 @@ fn handle_room_data(
             }
         }
         wire::PEER_USER_DATA => {
-            let payload: Vec<u8> = bytes[1..].iter().copied().take(MAX_USER_DATA).collect();
+            let tail = &bytes[1..];
+            let payload = &tail[..tail.len().min(MAX_USER_DATA)];
             if let Some(r) = s.rooms.get(&rid)
                 && let Some(rp) = r.peers.get(&peer)
             {
@@ -161,7 +162,7 @@ fn handle_room_data(
                             "PeerUserDataChanged",
                             json::Json::obj(vec![
                                 ("peer_id", json::Json::u64(u64::from(odin_id))),
-                                ("user_data", json::Json::str(encoding::base64(&payload))),
+                                ("user_data", json::Json::str(encoding::base64(payload))),
                             ]),
                         ),
                     });
@@ -169,9 +170,10 @@ fn handle_room_data(
             }
         }
         wire::ROOM_USER_DATA => {
-            let payload: Vec<u8> = bytes[1..].iter().copied().take(MAX_USER_DATA).collect();
+            let tail = &bytes[1..];
+            let payload = &tail[..tail.len().min(MAX_USER_DATA)];
             if let Some(r) = s.rooms.get_mut(&rid) {
-                r.room_user_data = payload.clone();
+                r.room_user_data = payload.to_vec();
                 if let Some(on_rpc) = r.callbacks.on_rpc {
                     calls.push(PendingV2Call::Rpc {
                         room_ptr: r.ptr,
@@ -181,7 +183,7 @@ fn handle_room_data(
                             "RoomUserDataChanged",
                             json::Json::obj(vec![(
                                 "user_data",
-                                json::Json::str(encoding::base64(&payload)),
+                                json::Json::str(encoding::base64(payload)),
                             )]),
                         ),
                     });
@@ -192,7 +194,8 @@ fn handle_room_data(
             let _ = decode_position(bytes);
         }
         wire::MESSAGE => {
-            let payload: Vec<u8> = bytes[1..].iter().copied().take(MAX_MSG_LEN).collect();
+            let tail = &bytes[1..];
+            let payload = &tail[..tail.len().min(MAX_MSG_LEN)];
             if let Some(r) = s.rooms.get_mut(&rid) {
                 let odin_id = r
                     .peers
@@ -207,7 +210,7 @@ fn handle_room_data(
                             "MessageReceived",
                             json::Json::obj(vec![
                                 ("sender_peer_id", json::Json::u64(u64::from(odin_id))),
-                                ("message", json::Json::str(encoding::base64(&payload))),
+                                ("message", json::Json::str(encoding::base64(payload))),
                             ]),
                         ),
                     });
