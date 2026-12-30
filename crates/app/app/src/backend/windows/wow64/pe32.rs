@@ -281,7 +281,10 @@ pub(super) unsafe fn hide_import(
             let Some(desc) = imp_base.checked_add(i * 20) else {
                 break;
             };
-            let name_rva = read_u32(h, desc + 12)?;
+            let Some(name_rva_addr) = desc.checked_add(12) else {
+                break;
+            };
+            let name_rva = read_u32(h, name_rva_addr)?;
             if name_rva == 0 {
                 end = Some(i);
                 break;
