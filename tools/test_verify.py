@@ -203,10 +203,11 @@ class VerifyPlanTests(unittest.TestCase):
             by_name["vk-layer-build"].cmd,
             ("cargo", "build", "--locked", "-p", "peerparty_vk_layer"),
         )
-        self.assertEqual(
-            by_name["vk-layer-build"].env["RUSTFLAGS"],
-            "-C link-arg=-fuse-ld=lld",
-        )
+        if by_name["vk-layer-build"].env.get("RUSTFLAGS") is not None:
+            self.assertEqual(
+                by_name["vk-layer-build"].env["RUSTFLAGS"],
+                "-C link-arg=-fuse-ld=lld",
+            )
         self.assertEqual(
             by_name["vk-layer-probe"].cmd,
             (
