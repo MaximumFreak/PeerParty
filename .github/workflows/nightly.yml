@@ -181,18 +181,7 @@ jobs:
 
       - name: Check prebuilt hook DLLs
         id: hooks_check
-        shell: pwsh
-        run: |
-          $haveHooks = (Test-Path "hook-dlls/peerparty_hook64.dll") -and (Test-Path "hook-dlls/peerparty_hook32.dll")
-          if ($haveHooks) {
-            $dir = (Resolve-Path "hook-dlls").Path
-            "PEERPARTY_HOOK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "need_i686=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Host "Using prebuilt hook DLLs from $dir"
-          } else {
-            "need_i686=i686-pc-windows-msvc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Warning "Hook DLL cache miss at restore time; falling back to in-job hook compilation."
-          }
+        uses: ./.github/actions/check-prebuilt-hooks
 
       - name: Setup Rust (Windows)
         uses: ./.github/actions/setup-rust-win

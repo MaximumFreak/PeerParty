@@ -259,35 +259,13 @@ jobs:
           dist-dir: dist-win
 
       - name: Summarize and check Windows binary sizes
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $files = @(
-            @{ Label = "peerparty.exe"; Path = "target/release/peerparty.exe"; MaxBytes = 83886080 },
-            @{ Label = "peerparty_hook64.dll"; Path = "hook-dlls/peerparty_hook64.dll"; MaxBytes = 33554432 },
-            @{ Label = "peerparty_hook32.dll"; Path = "hook-dlls/peerparty_hook32.dll"; MaxBytes = 25165824 }
-          )
-          $lines = @("### Windows Binary Sizes (Release)", "", "| Artifact | Bytes | MiB | Budget MiB |", "| --- | ---: | ---: | ---: |")
-          $failures = @()
-          foreach ($f in $files) {
-            $budgetMib = [Math]::Round($f.MaxBytes / 1MB, 2)
-            if (Test-Path -LiteralPath $f.Path) {
-              $bytes = (Get-Item -LiteralPath $f.Path).Length
-              $mib = [Math]::Round($bytes / 1MB, 2)
-              $lines += "| ``$($f.Label)`` | $bytes | $mib | $budgetMib |"
-              if ($bytes -gt $f.MaxBytes) {
-                $failures += "$($f.Label) exceeded budget: $bytes > $($f.MaxBytes) bytes ($mib > $budgetMib MiB)"
-              }
-            } else {
-              $lines += "| ``$($f.Label)`` | _(not found)_ | - | $budgetMib |"
-              $failures += "$($f.Label) not found at $($f.Path)"
-            }
-          }
-          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          $lines | ForEach-Object { Write-Host $_ }
-          if ($failures.Count -gt 0) {
-            throw ("Binary size budget exceeded:`n" + ($failures -join "`n"))
-          }
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Windows Binary Sizes (Release)"
+          entries: |
+            peerparty.exe|target/release/peerparty.exe|83886080
+            peerparty_hook64.dll|hook-dlls/peerparty_hook64.dll|33554432
+            peerparty_hook32.dll|hook-dlls/peerparty_hook32.dll|25165824
 
       - name: Run headless Windows runtime probes on shipping binary
         uses: ./.github/actions/run-win-probes
@@ -401,36 +379,13 @@ jobs:
           copy-app-to: linux-out/peerparty
 
       - name: Summarize and check Linux binary sizes
-        run: |
-          python3 - << 'EOF'
-          import os, pathlib, sys
-          items = [
-              ("peerparty", pathlib.Path("linux-out/peerparty"), 64 * 1024 * 1024),
-              ("libpeerparty_vk_layer.so", pathlib.Path("linux-out/libpeerparty_vk_layer.so"), 10 * 1024 * 1024),
-              ("libpeerparty_vk_layer32.so", pathlib.Path("linux-out/libpeerparty_vk_layer32.so"), 10 * 1024 * 1024),
-          ]
-          lines = ["### Linux Binary Sizes (Release)", "", "| Artifact | Bytes | MiB | Budget MiB |", "| --- | ---: | ---: | ---: |"]
-          failures = []
-          for label, p, max_bytes in items:
-              budget_mib = max_bytes / (1024 * 1024)
-              if p.is_file():
-                  size = p.stat().st_size
-                  mib = size / (1024 * 1024)
-                  lines.append(f"| `{label}` | {size} | {mib:.2f} | {budget_mib:.2f} |")
-                  if size > max_bytes:
-                      failures.append(f"{label} exceeded budget: {size} > {max_bytes} bytes ({mib:.2f} > {budget_mib:.2f} MiB)")
-              else:
-                  lines.append(f"| `{label}` | _(not found)_ | - | {budget_mib:.2f} |")
-                  failures.append(f"{label} not found at {p}")
-          text = "\n".join(lines) + "\n"
-          print(text)
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as fh:
-                  fh.write(text)
-          if failures:
-              sys.exit("Binary size budget exceeded:\n" + "\n".join(failures))
-          EOF
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Linux Binary Sizes (Release)"
+          entries: |
+            peerparty|linux-out/peerparty|67108864
+            libpeerparty_vk_layer.so|linux-out/libpeerparty_vk_layer.so|10485760
+            libpeerparty_vk_layer32.so|linux-out/libpeerparty_vk_layer32.so|10485760
 
       - name: Run headless Linux runtime and Vulkan layer probes on shipping binary
         shell: bash
@@ -456,6 +411,7 @@ jobs:
           target: x86_64-unknown-linux-gnu
           profile: release
           artifacts: peerparty=${{ steps.linux_sha.outputs.sha256 }}
+          extra-artifacts-dir: linux-out
 
       - name: Upload Linux release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -499,30 +455,11 @@ jobs:
         uses: ./.github/actions/package-appimage
 
       - name: Check Linux AppImage size budget
-        run: |
-          python3 - << 'EOF'
-          import os, pathlib, sys
-          p = pathlib.Path("release-assets/PeerParty-Linux-SteamOS.AppImage")
-          max_bytes = 128 * 1024 * 1024
-          budget_mib = max_bytes / (1024 * 1024)
-          if not p.is_file():
-              sys.exit(f"AppImage not found at {p}")
-          size = p.stat().st_size
-          mib = size / (1024 * 1024)
-          text = (
-              "### Linux AppImage Size (Release)\n\n"
-              "| Artifact | Bytes | MiB | Budget MiB |\n"
-              "| --- | ---: | ---: | ---: |\n"
-              f"| `{p.name}` | {size} | {mib:.2f} | {budget_mib:.2f} |\n"
-          )
-          print(text)
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as fh:
-                  fh.write(text)
-          if size > max_bytes:
-              sys.exit(f"{p.name} exceeded budget: {size} > {max_bytes} bytes ({mib:.2f} > {budget_mib:.2f} MiB)")
-          EOF
+        uses: ./.github/actions/check-binary-sizes
+        with:
+          title: "Linux AppImage Size (Release)"
+          entries: |
+            PeerParty-Linux-SteamOS.AppImage|release-assets/PeerParty-Linux-SteamOS.AppImage|134217728
 
       - name: Generate build provenance attestations
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4

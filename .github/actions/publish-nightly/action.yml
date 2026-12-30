@@ -28,6 +28,7 @@ runs:
         artifacts: |
           peerparty.exe=${{ inputs.win-sha }}
           PeerParty-Linux-SteamOS.AppImage=${{ inputs.linux-sha }}
+        extra-artifacts-dir: linux-bin
 
     - name: Update rolling nightly tag and pre-release
       shell: bash
