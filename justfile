@@ -57,7 +57,7 @@ install-hooks:
 # Fast workspace unit and loopback tests without building/embedding hook DLLs
 [unix]
 unit *args:
-    PEERPARTY_HOOKS=none PEERPARTY_LOOPBACK=1 PEERPARTY_TEST_TURNS=10 sh -c 'set -eu; pkgs=$(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args); if command -v cargo-nextest >/dev/null 2>&1; then threads=""; case " $pkgs " in *" peerparty_core "*|*" peerparty_base "*|*" peerparty_protocol "*|*" peerparty_vk_proto "*) threads="--test-threads 6";; esac; exec cargo nextest run --profile ci $threads --locked $pkgs "$@"; else exec cargo test --locked $pkgs "$@"; fi' -- {{args}}
+    PEERPARTY_HOOKS=none PEERPARTY_LOOPBACK=1 PEERPARTY_TEST_TURNS=10 sh -c 'set -eu; pkgs=$(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args); if command -v cargo-nextest >/dev/null 2>&1; then has_core=0; other=""; prev=""; for tok in $pkgs; do if [ "$prev" = "-p" ]; then if [ "$tok" = "peerparty_core" ]; then has_core=1; else other="$other -p $tok"; fi; prev=""; elif [ "$tok" = "-p" ]; then prev="-p"; else other="$other $tok"; fi; done; if [ "$has_core" = "1" ]; then cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_core "$@"; if [ -n "$other" ]; then exec cargo nextest run --profile ci --locked $other "$@"; fi; else exec cargo nextest run --profile ci --locked $pkgs "$@"; fi; else exec cargo test --locked $pkgs "$@"; fi' -- {{args}}
 
 [windows]
 unit *args:

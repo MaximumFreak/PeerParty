@@ -90,7 +90,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertNotIn("cargo-deny", names)
         self.assertNotIn("cargo-deny-fuzz", names)
         self.assertNotIn("check-notices", names)
-        self.assertNotIn("check-vendor-retour", names)
+        self.assertIn("check-vendor-retour", names)
         self.assertEqual(warnings, [])
 
     def test_skip_deny_still_runs_check_notices(self) -> None:
@@ -178,6 +178,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
             )
         by_name_present = {s.name: s for s in steps_present}
         expected_icd = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
+        self.assertEqual(by_name_present["tests-core"].env.get("VK_ICD_FILENAMES"), expected_icd)
         self.assertEqual(by_name_present["tests"].env.get("VK_ICD_FILENAMES"), expected_icd)
         self.assertEqual(by_name_present["doctests"].env.get("VK_ICD_FILENAMES"), expected_icd)
         self.assertEqual(
@@ -200,6 +201,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
                 python_exe="python3",
             )
         by_name_absent = {s.name: s for s in steps_absent}
+        self.assertNotIn("VK_ICD_FILENAMES", by_name_absent["tests-core"].env)
         self.assertNotIn("VK_ICD_FILENAMES", by_name_absent["tests"].env)
         self.assertNotIn("VK_ICD_FILENAMES", by_name_absent["doctests"].env)
         self.assertNotIn("VK_ICD_FILENAMES", by_name_absent["vk-layer-probe"].env)
@@ -396,11 +398,11 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
 
     def test_docs_only_pr_skips_rustfmt_and_supply_chain(self) -> None:
         names, _ = self._plan(["docs/architecture.md"])
-        self.assertEqual(names, ["hygiene", "tools-tests"])
+        self.assertEqual(names, ["hygiene", "tools-tests", "check-vendor-retour"])
 
     def test_readme_only_pr_runs_only_hygiene(self) -> None:
         names, _ = self._plan(["README.md"])
-        self.assertEqual(names, ["hygiene"])
+        self.assertEqual(names, ["hygiene", "check-vendor-retour"])
 
     def test_windows_backslash_and_dot_slash_normalized(self) -> None:
         names, _ = self._plan([r".\tools\verify\plan.py"])

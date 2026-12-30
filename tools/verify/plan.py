@@ -93,11 +93,6 @@ def _needs_supply_chain(changed_files: list[str]) -> bool:
     return any(is_supply_chain_path(wg.normalize_path(raw)) for raw in changed_files)
 
 
-def _needs_vendor_retour(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect `check_vendor_retour.py`."""
-    return any(wg.normalize_path(raw).startswith("vendor/") for raw in changed_files)
-
-
 _SHADER_PREFIXES = (
     "crates/hooks/hook_video/src/video/glsl/",
     "crates/app/gfx/src/glsl/",
@@ -253,6 +248,62 @@ def _append_linter_steps(
         )
 
 
+def _append_test_steps(
+    steps: list[Step],
+    pkgs: list[str],
+    *,
+    has_nextest: bool,
+    env: dict[str, str],
+) -> None:
+    if not pkgs:
+        return
+    if has_nextest and "peerparty_core" in pkgs:
+        # Cap nextest concurrency for peerparty_core only to avoid port/timing contention
+        # in loopback and socket tests while letting other packages run at full parallelism.
+        other_pkgs = [p for p in pkgs if p != "peerparty_core"]
+        steps.append(
+            Step(
+                "tests-core",
+                (
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--profile",
+                    "ci",
+                    "--test-threads",
+                    "6",
+                    "--locked",
+                    "-p",
+                    "peerparty_core",
+                ),
+                env,
+            )
+        )
+        if other_pkgs:
+            steps.append(
+                Step(
+                    "tests",
+                    (
+                        "cargo",
+                        "nextest",
+                        "run",
+                        "--profile",
+                        "ci",
+                        "--locked",
+                        *_pkg_args(other_pkgs),
+                    ),
+                    env,
+                )
+            )
+        return
+    runner = (
+        ("cargo", "nextest", "run", "--profile", "ci", "--locked")
+        if has_nextest
+        else ("cargo", "test", "--locked")
+    )
+    steps.append(Step("tests", (*runner, *_pkg_args(pkgs)), env))
+
+
 def _append_windows_steps(
     graph: wg.WorkspaceGraph,
     steps: list[Step],
@@ -264,11 +315,11 @@ def _append_windows_steps(
     app_pkgs: list[str],
     include_x86: bool,
     skip_tests: bool,
+    has_nextest: bool,
     has_i686_target: bool,
     as_json: bool,
     cargo_env: dict[str, str],
     test_runner: tuple[str, ...],
-    core_test_runner: tuple[str, ...],
 ) -> None:
     core_hook = [*core_pkgs, *hook_pkgs]
     doc_pkgs = [p for p in (*core_pkgs, *hook_pkgs, *app_pkgs) if p not in DOCTEST_EXCLUDE]
@@ -326,23 +377,14 @@ def _append_windows_steps(
                         *msg_fmt,
                         "--",
                         "-D",
-                        "dead_code",
-                        "-D",
-                        "unused_imports",
+                        "warnings",
                     ),
                     cargo_env,
                 )
             )
     if not skip_tests:
         test_pkgs = [*core_pkgs, *hook_pkgs, *app_pkgs]
-        if test_pkgs:
-            steps.append(
-                Step(
-                    "tests",
-                    (*core_test_runner, *_pkg_args(test_pkgs)),
-                    cargo_env,
-                )
-            )
+        _append_test_steps(steps, test_pkgs, has_nextest=has_nextest, env=cargo_env)
         if hook_x86_pkgs and include_x86 and has_i686_target:
             steps.append(
                 Step(
@@ -378,9 +420,9 @@ def _append_linux_steps(
     core_pkgs: list[str],
     linux_pkgs: list[str],
     skip_tests: bool,
+    has_nextest: bool,
     as_json: bool,
     cargo_env: dict[str, str],
-    core_test_runner: tuple[str, ...],
     python_exe: str = sys.executable,
 ) -> None:
     pkgs = [*core_pkgs, *linux_pkgs]
@@ -414,9 +456,7 @@ def _append_linux_steps(
                     *msg_fmt,
                     "--",
                     "-D",
-                    "dead_code",
-                    "-D",
-                    "unused_imports",
+                    "warnings",
                 ),
                 cargo_env,
             )
@@ -442,13 +482,7 @@ def _append_linux_steps(
         has_lvp_icd = pathlib.Path(_LINUX_LVP_ICD_PATH).is_file()
         if has_lvp_icd:
             test_env["VK_ICD_FILENAMES"] = _LINUX_LVP_ICD_PATH
-        steps.append(
-            Step(
-                "tests",
-                (*core_test_runner, *_pkg_args(pkgs)),
-                test_env,
-            )
-        )
+        _append_test_steps(steps, pkgs, has_nextest=has_nextest, env=test_env)
         doctest_pkgs = wg.filter_doctest_crates(
             graph,
             [p for p in pkgs if p in doc_crates_linux],
@@ -546,9 +580,6 @@ def build_plan(
     run_rustfmt = True if not gate_steps else _needs_rustfmt_workspace(norm_changed)
     run_rustfmt_fuzz = True if not gate_steps else _needs_rustfmt_fuzz(norm_changed)
     run_supply_chain = True if not gate_steps else _needs_supply_chain(norm_changed)
-    run_vendor_retour = (
-        True if not gate_steps else (run_supply_chain or _needs_vendor_retour(norm_changed))
-    )
     run_shaders = True if not gate_steps else _needs_shaders(norm_changed)
     has_rs = True if not gate_steps else any(p.endswith(".rs") for p in norm_changed)
     run_machete = True if not gate_steps else (run_supply_chain or has_rs)
@@ -572,10 +603,11 @@ def build_plan(
                 (python_exe, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py", "-v"),
             )
         )
-    if run_vendor_retour:
-        steps.append(Step("check-vendor-retour", (python_exe, "tools/check_vendor_retour.py")))
+    # Matches ci.yml, which always runs vendor/retour patch verification.
+    steps.append(Step("check-vendor-retour", (python_exe, "tools/check_vendor_retour.py")))
     warnings: list[str] = []
     if run_shaders:
+        # CI does not run `naga`, so keep strict=False to match CI behavior.
         _add_optional_tool(
             steps,
             warnings,
@@ -706,13 +738,6 @@ def build_plan(
         if has_nextest
         else ("cargo", "test", "--locked")
     )
-    # Cap nextest concurrency when core_pkgs is in the combined local test step
-    # to avoid port/timing contention in core loopback and socket tests.
-    core_test_runner = (
-        ("cargo", "nextest", "run", "--profile", "ci", "--test-threads", "6", "--locked")
-        if has_nextest and core_pkgs
-        else test_runner
-    )
 
     if is_windows:
         _append_windows_steps(
@@ -725,11 +750,11 @@ def build_plan(
             app_pkgs=app_pkgs,
             include_x86=include_x86,
             skip_tests=skip_tests,
+            has_nextest=has_nextest,
             has_i686_target=has_i686_target,
             as_json=as_json,
             cargo_env=cargo_env,
             test_runner=test_runner,
-            core_test_runner=core_test_runner,
         )
     elif is_linux:
         _append_linux_steps(
@@ -738,9 +763,9 @@ def build_plan(
             core_pkgs=core_pkgs,
             linux_pkgs=linux_pkgs,
             skip_tests=skip_tests,
+            has_nextest=has_nextest,
             as_json=as_json,
             cargo_env=cargo_env,
-            core_test_runner=core_test_runner,
             python_exe=python_exe,
         )
     else:

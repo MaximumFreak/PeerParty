@@ -37,7 +37,7 @@ class VerifyPlanTests(unittest.TestCase):
             check_linters=False,
             python_exe="python",
         )
-        self.assertEqual([s.name for s in steps], ["hygiene"])
+        self.assertEqual([s.name for s in steps], ["hygiene", "check-vendor-retour"])
         self.assertEqual(warnings, [])
 
     def test_windows_hook_change_plans_x64_x86_and_nextest(self) -> None:
@@ -60,6 +60,7 @@ class VerifyPlanTests(unittest.TestCase):
             names,
             [
                 "hygiene",
+                "check-vendor-retour",
                 "rustfmt",
                 "clippy-x64",
                 "doc-check",
@@ -185,6 +186,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "feature-check-all-peerparty_vk_proto",
                 "feature-check-no-default-peerparty_core",
                 "feature-check-all-peerparty_core",
+                "tests-core",
                 "tests",
                 "doctests",
                 "vk-layer-build",
@@ -193,8 +195,26 @@ class VerifyPlanTests(unittest.TestCase):
         )
         self.assertTrue(all("naga" in w for w in warnings), warnings)
         by_name = {s.name: s for s in steps}
+        self.assertEqual(
+            by_name["tests-core"].cmd,
+            (
+                "cargo",
+                "nextest",
+                "run",
+                "--profile",
+                "ci",
+                "--test-threads",
+                "6",
+                "--locked",
+                "-p",
+                "peerparty_core",
+            ),
+        )
+        self.assertNotIn("peerparty_core", by_name["tests"].cmd)
+        self.assertNotIn("--test-threads", by_name["tests"].cmd)
         self.assertNotIn("peerparty_hook", by_name["tests"].cmd)
         self.assertIn("peerparty_vk_layer", by_name["tests"].cmd)
+        self.assertEqual(by_name["bin-check"].cmd[-2:], ("-D", "warnings"))
         self.assertEqual(by_name["doctests"].cmd[:4], ("cargo", "test", "--doc", "--locked"))
         self.assertIn("peerparty_base", by_name["doctests"].cmd)
         self.assertEqual(
@@ -434,7 +454,7 @@ class VerifyPlanTests(unittest.TestCase):
             check_linters=False,
             python_exe="python3",
         )
-        self.assertEqual([s.name for s in steps_gated], ["hygiene"])
+        self.assertEqual([s.name for s in steps_gated], ["hygiene", "check-vendor-retour"])
         self.assertEqual(warnings_gated, [])
 
     def test_doc_crates_linux_includes_hook_rt(self) -> None:
@@ -481,9 +501,26 @@ class VerifyPlanTests(unittest.TestCase):
         )
         by_name = {s.name: s for s in steps}
         self.assertEqual(
-            by_name["tests"].cmd[:8],
-            ("cargo", "nextest", "run", "--profile", "ci", "--test-threads", "6", "--locked"),
+            by_name["tests-core"].cmd,
+            (
+                "cargo",
+                "nextest",
+                "run",
+                "--profile",
+                "ci",
+                "--test-threads",
+                "6",
+                "--locked",
+                "-p",
+                "peerparty_core",
+            ),
         )
+        self.assertEqual(
+            by_name["tests"].cmd[:6],
+            ("cargo", "nextest", "run", "--profile", "ci", "--locked"),
+        )
+        self.assertNotIn("--test-threads", by_name["tests"].cmd)
+        self.assertNotIn("peerparty_core", by_name["tests"].cmd)
 
     def test_build_plan_json_passes_json_to_hygiene(self) -> None:
         _, steps_json, _ = verify.build_plan(

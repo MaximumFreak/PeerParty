@@ -365,7 +365,7 @@ function Start-SuiteJob($job) {
     $runner = Join-Path $PSScriptRoot 'sdk\run_job.ps1'
     $arg = "-NoProfile -ExecutionPolicy Bypass -File `"$runner`" -Spec `"$spec`""
     $job.Started = Get-Date
-    $job.Proc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $arg -PassThru -NoNewWindow `
+    $job.Proc = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $arg -PassThru -NoNewWindow `
         -RedirectStandardOutput $job.OutFile -RedirectStandardError $job.ErrFile
     if (-not $job.Proc) { throw "couldn't start $($job.Name)" }
     $script:LiveProcs.Add($job.Proc)
@@ -476,10 +476,10 @@ function Restore-Hooks {
 function Invoke-CargoTests([string]$name, [string[]]$cargoArgs) {
     $t = Get-Date
     if ($nextest) {
-        cargo nextest run @cargoArgs 2>&1 | Select-String '^\s*Summary|^\s*(FAIL|TIMEOUT|SLOW|SIGSEGV|ABORT|LEAK)\b|panicked|error(\[|:)' | ForEach-Object Line
+        cargo nextest run --profile ci --locked @cargoArgs 2>&1 | Select-String '^\s*Summary|^\s*(FAIL|TIMEOUT|SLOW|SIGSEGV|ABORT|LEAK)\b|panicked|error(\[|:)' | ForEach-Object Line
     }
     else {
-        cargo test @cargoArgs 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
+        cargo test --locked @cargoArgs 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
     }
     $secs = ((Get-Date) - $t).TotalSeconds
     if ($LASTEXITCODE -eq 0) { Note $name 'pass' '' $secs } else { Note $name 'FAIL' 'see output above' $secs }
@@ -490,8 +490,16 @@ try {
     if (Want 'cargo') {
         # App unit tests never inject: no hook DLLs to build or embed.
         $env:PEERPARTY_HOOKS = 'none'
+        if (-not $env:PEERPARTY_TEST_TURNS) { $env:PEERPARTY_TEST_TURNS = '10' }
         $runner = if ($nextest) { 'cargo nextest' } else { 'cargo test' }
-        Invoke-CargoTests $runner @('--workspace', '--no-fail-fast')
+        if ($nextest) {
+            # Cap nextest concurrency for peerparty_core only so other packages run at full parallelism.
+            Invoke-CargoTests "$runner (core)" @('--test-threads', '6', '-p', 'peerparty_core', '--no-fail-fast')
+            Invoke-CargoTests $runner @('--workspace', '--exclude', 'peerparty_core', '--no-fail-fast')
+        }
+        else {
+            Invoke-CargoTests $runner @('--workspace', '--no-fail-fast')
+        }
         $py = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
         $plan = & $py (Join-Path $root 'tools\workspace_graph.py') ci-plan --event push --dry-run | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0) {
