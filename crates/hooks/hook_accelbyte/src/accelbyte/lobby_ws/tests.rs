@@ -531,3 +531,29 @@ fn party_member_notif_kind_does_not_emit_leave_on_promoted() {
     assert_eq!(party_member_notif_kind(MemberStatus::Promoted), None);
     assert_eq!(party_member_notif_kind(MemberStatus::Closed), None);
 }
+
+#[test]
+fn party_chat_checks_ws_party_id_and_joined_parties() {
+    use super::pump::{party_ids_for_chat, peer_in_any_party};
+
+    let empty = HashSet::new();
+    let ids_empty = party_ids_for_chat(None, &empty);
+    assert!(ids_empty.is_empty());
+    assert!(!peer_in_any_party(&ids_empty, |_| true));
+
+    let mut joined = HashSet::new();
+    joined.insert("rest-party-1".to_string());
+    let ids_rest = party_ids_for_chat(None, &joined);
+    assert_eq!(ids_rest, vec!["rest-party-1".to_string()]);
+    assert!(peer_in_any_party(&ids_rest, |pid| pid == "rest-party-1"));
+    assert!(!peer_in_any_party(&ids_rest, |pid| pid == "other-party"));
+
+    joined.insert("ws-party-1".to_string());
+    let ids_both = party_ids_for_chat(Some("ws-party-1"), &joined);
+    assert_eq!(ids_both.len(), 2);
+    assert_eq!(ids_both[0], "ws-party-1");
+    assert!(ids_both.iter().any(|p| p == "rest-party-1"));
+    assert!(peer_in_any_party(&ids_both, |pid| pid == "rest-party-1"));
+    assert!(peer_in_any_party(&ids_both, |pid| pid == "ws-party-1"));
+    assert!(!peer_in_any_party(&ids_both, |_| false));
+}

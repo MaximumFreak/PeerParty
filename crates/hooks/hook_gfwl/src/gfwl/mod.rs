@@ -50,8 +50,10 @@ static DETOUR_GPA: DetourSlot<GetProcAddressFn> = DetourSlot::new();
 pub(crate) use crate::sys::lock_order::lock_sdk;
 
 /// Returns whether the synthetic GFWL (`xlive.dll`) shim is enabled.
+///
+/// The synthetic `xlive.dll` ABI writes 32-bit pointers, so it only activates on 32-bit targets.
 pub fn wanted() -> bool {
-    net::enabled() && !net::skip("gfwl")
+    cfg!(target_pointer_width = "32") && net::enabled() && !net::skip("gfwl")
 }
 
 /// Returns whether the synthetic `xlive.dll` module is currently active.
@@ -698,5 +700,11 @@ mod tests {
             state::E_INVALIDARG
         );
         assert!(pb.is_null());
+    }
+
+    #[test]
+    fn wanted_returns_false_on_64_bit() {
+        #[cfg(target_pointer_width = "64")]
+        assert!(!wanted());
     }
 }

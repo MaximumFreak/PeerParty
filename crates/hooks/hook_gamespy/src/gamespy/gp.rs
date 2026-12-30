@@ -110,7 +110,9 @@ impl GpStore {
             && let Some(mut old) = self.profiles.remove(&evict_id)
         {
             old.uniquenick.make_ascii_lowercase();
-            self.by_nick.remove(&old.uniquenick);
+            if self.by_nick.get(&old.uniquenick).copied() == Some(evict_id) {
+                self.by_nick.remove(&old.uniquenick);
+            }
             self.buddies.remove(&evict_id);
         }
         if is_new {

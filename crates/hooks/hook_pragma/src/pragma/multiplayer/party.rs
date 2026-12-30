@@ -211,17 +211,26 @@ fn party_send_invite(
     (200, rpc_response(request_id, resp_type, body))
 }
 
-fn mutate_current_party(f: impl FnOnce(&mut PartyRec)) -> Option<PartyRec> {
+fn mutate_current_party_if(f: impl FnOnce(&mut PartyRec) -> bool) -> Option<PartyRec> {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
     let inner = &mut *st;
     let pid = inner.current_party_id.as_deref()?;
     let party = inner.parties.get_mut(pid)?;
-    f(party);
+    if !f(party) {
+        return None;
+    }
     let mut party = party.clone();
     drop(st);
     sync_party_to_lan(&mut party);
     broadcast_party_update(&party);
     Some(party)
+}
+
+fn mutate_current_party(f: impl FnOnce(&mut PartyRec)) -> Option<PartyRec> {
+    mutate_current_party_if(|party| {
+        f(party);
+        true
+    })
 }
 
 fn party_update(
@@ -322,20 +331,23 @@ fn party_update(
         "PartyRpc.AssignLeaderV1Request" => {
             let new_leader = payload.get_str("playerId").unwrap_or("").trim();
             let mut authorized = true;
-            mutate_current_party(|party| {
+            mutate_current_party_if(|party| {
                 let caller_is_leader = party
                     .players
                     .iter()
                     .any(|p| p.player_id == local_player_id && p.is_leader);
                 if !caller_is_leader {
                     authorized = false;
-                    return;
+                    return false;
                 }
                 if party.players.iter().any(|p| p.player_id == new_leader) {
                     for pl in &mut party.players {
                         pl.is_leader = pl.player_id == new_leader;
                     }
                     party.version += 1;
+                    true
+                } else {
+                    false
                 }
             });
             if !authorized {
