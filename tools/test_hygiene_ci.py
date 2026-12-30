@@ -812,6 +812,17 @@ class HygieneCiTests(unittest.TestCase):
                 errs,
             )
 
+            non_crate_skip = base_deny.replace(
+                '    { crate = "windows-sys@0.52.0", reason = "root skip" },\n',
+                '    { crate = "windows-sys@0.52.0", reason = "root skip" },\n'
+                '    { crate = "windows-sys@0.52.0", reason = "duplicate" },\n'
+                '    { name = "evil-crate", version = "1.0.0" },\n',
+            )
+            (fuzz_dir / "deny.toml").write_text(non_crate_skip, encoding="utf-8")
+            errs = hc.check_fuzz_deny_parity(root)
+            self.assertTrue(any("duplicate entry" in e for e in errs), errs)
+            self.assertTrue(any("unmatched non-crate skip" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()
