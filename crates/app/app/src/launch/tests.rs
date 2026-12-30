@@ -878,6 +878,9 @@ fn companion_server_env_sets_dedicated_and_shares_game_and_room() {
     parent.set(penv::PLAYER_SLOT, "1");
     parent.set(penv::VOICE, "1");
     parent.set(penv::SAVE_WATCH, "1");
+    parent.set(penv::PUBLIC, "1");
+    parent.set(penv::DXVK, "1");
+    parent.set(penv::D3D9ON12, "1");
 
     let game_exe = Path::new("/games/alpha/MyClient.exe");
     let game = store::GameOptions {
@@ -902,12 +905,22 @@ fn companion_server_env_sets_dedicated_and_shares_game_and_room() {
     assert_eq!(comp.get(penv::MULTI_INSTANCE), None);
     assert_eq!(comp.get(penv::PLAYER_SLOT), None);
     assert_eq!(comp.get(penv::SAVE_WATCH), None);
+    assert_eq!(comp.get(penv::PUBLIC), None);
+    assert_eq!(comp.get(penv::DXVK), None);
+    assert_eq!(comp.get(penv::D3D9ON12), None);
 
-    // Explicit PEERPARTY_GAME on parent wins over game exe stem.
+    // Explicit PEERPARTY_GAME on parent wins over game exe stem (case-insensitive `.exe`).
     let mut with_key = parent.clone();
-    with_key.set(penv::GAME, "CustomKey.exe");
+    with_key.set(penv::GAME, "CustomKey.EXE");
     let comp_key = companion_server_env(game_exe, &game, &with_key, false).expect("companion env");
     assert_eq!(comp_key.get(penv::GAME).as_deref(), Some(os("customkey")));
+
+    // Configured game_key also strips uppercase `.EXE`.
+    let mut with_cfg_key = game.clone();
+    with_cfg_key.game_key = "MyKey.EXE".into();
+    let comp_cfg =
+        companion_server_env(game_exe, &with_cfg_key, &parent, false).expect("companion env");
+    assert_eq!(comp_cfg.get(penv::GAME).as_deref(), Some(os("mykey")));
 
     // Skipped for hosted inner launches, official servers, or already-dedicated runs.
     assert!(companion_server_env(game_exe, &game, &parent, true).is_none());
