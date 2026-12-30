@@ -7,6 +7,9 @@
 
 use std::fmt;
 
+/// Maximum parenthesis nesting depth accepted by [`Pattern::try_new`].
+const MAX_DEPTH: usize = 64;
+
 /// One parsed pattern.
 #[derive(Debug)]
 pub struct Pattern(Node);
@@ -51,6 +54,8 @@ pub enum PatternError {
         /// The unsupported quantifier character.
         found: char,
     },
+    /// Parenthesis nesting exceeded the maximum depth (64).
+    TooDeep,
 }
 
 impl fmt::Display for PatternError {
@@ -63,6 +68,7 @@ impl fmt::Display for PatternError {
             Self::TrailingEscape => f.write_str("trailing escape '\\'"),
             Self::NothingToRepeat { found } => write!(f, "nothing to repeat before '{found}'"),
             Self::UnsupportedRepeat { found } => write!(f, "unsupported repeat '{found}'"),
+            Self::TooDeep => write!(f, "pattern nesting exceeds maximum depth of {MAX_DEPTH}"),
         }
     }
 }
@@ -74,7 +80,7 @@ impl Pattern {
     pub fn try_new(src: &str) -> Result<Pattern, PatternError> {
         let src = src.strip_prefix("(?i)").unwrap_or(src).as_bytes();
         let mut at = 0;
-        let node = alt(src, &mut at)?;
+        let node = alt(src, &mut at, 0)?;
         if at != src.len() {
             return Err(PatternError::UnexpectedCloseParen { at });
         }
@@ -113,20 +119,26 @@ impl Pattern {
     }
 }
 
-fn alt(p: &[u8], at: &mut usize) -> Result<Node, PatternError> {
-    let first = seq(p, at)?;
+fn alt(p: &[u8], at: &mut usize, depth: usize) -> Result<Node, PatternError> {
+    if depth > MAX_DEPTH {
+        return Err(PatternError::TooDeep);
+    }
+    let first = seq(p, at, depth)?;
     if p.get(*at) != Some(&b'|') {
         return Ok(first);
     }
     let mut options = vec![first];
     while p.get(*at) == Some(&b'|') {
         *at += 1;
-        options.push(seq(p, at)?);
+        options.push(seq(p, at, depth)?);
     }
     Ok(Node::Alt(options))
 }
 
-fn seq(p: &[u8], at: &mut usize) -> Result<Node, PatternError> {
+fn seq(p: &[u8], at: &mut usize, depth: usize) -> Result<Node, PatternError> {
+    if depth > MAX_DEPTH {
+        return Err(PatternError::TooDeep);
+    }
     let mut items = Vec::new();
     while let Some(&c) = p.get(*at) {
         let atom = match c {
@@ -141,7 +153,7 @@ fn seq(p: &[u8], at: &mut usize) -> Result<Node, PatternError> {
                         .ok_or(PatternError::UnclosedNamedGroup)?;
                     *at += close + 1;
                 }
-                let inner = alt(p, at)?;
+                let inner = alt(p, at, depth + 1)?;
                 if p.get(*at) != Some(&b')') {
                     return Err(PatternError::UnclosedGroup);
                 }
@@ -312,5 +324,18 @@ mod tests {
             Pattern::try_new("a{2}").unwrap_err(),
             PatternError::UnsupportedRepeat { found: '{' }
         );
+    }
+
+    #[test]
+    fn try_new_rejects_deeply_nested_groups_without_overflowing_stack() {
+        let depth = MAX_DEPTH + 100;
+        let mut src = "(".repeat(depth);
+        src.push('a');
+        src.push_str(&")".repeat(depth));
+        let handle = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || Pattern::try_new(&src))
+            .unwrap();
+        assert_eq!(handle.join().unwrap().unwrap_err(), PatternError::TooDeep);
     }
 }

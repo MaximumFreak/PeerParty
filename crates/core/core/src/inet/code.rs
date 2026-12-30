@@ -234,7 +234,7 @@ impl RoomCode {
         }
         m.push(0);
         m.extend_from_slice(&slot.to_be_bytes());
-        crate::sha1::sha1(&m)
+        peerparty_base::sha1::sha1(&m)
     }
 }
 

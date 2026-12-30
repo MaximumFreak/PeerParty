@@ -230,7 +230,7 @@ pub struct PaneDraw {
     pub surface: Option<Arc<SharedSurface>>,
     /// Input shared memory for reading live `FastMouseBlock`, `CursorChannel`, and
     /// `CursorBitmapSlot` when multi-mouse GPU virtual cursors are active.
-    pub input: Option<Arc<dyn peerparty_base::CursorInputView>>,
+    pub input: Option<Arc<dyn peerparty_protocol::input_shm::CursorInputView>>,
     /// RGBA player accent color used for the built-in fallback cursor outline.
     pub accent: [u8; 4],
     /// Optional per-pane corner toast drawn inside this pane in Layer 1 (under Shell UI).

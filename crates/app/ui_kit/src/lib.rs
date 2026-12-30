@@ -14,7 +14,6 @@ pub mod input_stage;
 pub mod nav;
 pub mod padgate;
 pub mod pads;
-pub mod pattern;
 pub mod shared;
 pub mod shell_chrome;
 pub mod sys_fonts;

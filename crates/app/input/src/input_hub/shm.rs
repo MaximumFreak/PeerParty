@@ -70,7 +70,7 @@ impl InputMapping {
     }
 }
 
-impl peerparty_base::CursorInputView for InputMapping {
+impl peerparty_protocol::input_shm::CursorInputView for InputMapping {
     fn fast_mouse(&self) -> Option<&FastMouseBlock> {
         InputMapping::fast_mouse(self)
     }
