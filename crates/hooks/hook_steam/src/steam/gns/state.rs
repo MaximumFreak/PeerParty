@@ -305,12 +305,11 @@ pub(super) fn info_of(c: &Conn) -> ConnInfo {
         reserved: [0; 63],
     };
     text_into(&mut info.end_debug, &c.end_debug);
-    let desc = if c.name.is_empty() {
-        format!("LAN {}", c.socket)
+    if c.name.is_empty() {
+        text_into(&mut info.description, &format!("LAN {}", c.socket));
     } else {
-        c.name.clone()
-    };
-    text_into(&mut info.description, &desc);
+        text_into(&mut info.description, &c.name);
+    }
     info
 }
 

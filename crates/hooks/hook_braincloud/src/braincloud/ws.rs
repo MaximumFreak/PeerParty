@@ -169,40 +169,37 @@ pub fn handle_rtt_text_frame(text: &str) -> Option<String> {
     }
     let msg = Json::parse(text)?;
     let svc = msg.get_str("service").unwrap_or("");
-    let op = msg.get_str("operation").unwrap_or("").to_ascii_uppercase();
-
-    if svc.eq_ignore_ascii_case("rtt") {
-        match op.as_str() {
-            "CONNECT" => {
-                let cx_id = local_cx_id();
-                return Some(
+    if !svc.eq_ignore_ascii_case("rtt") {
+        return None;
+    }
+    let op = msg.get_str("operation").unwrap_or("");
+    if op.eq_ignore_ascii_case("CONNECT") {
+        let cx_id = local_cx_id();
+        return Some(
+            Json::obj(vec![
+                ("service", Json::str("rtt")),
+                ("operation", Json::str("CONNECT")),
+                (
+                    "data",
                     Json::obj(vec![
-                        ("service", Json::str("rtt")),
-                        ("operation", Json::str("CONNECT")),
-                        (
-                            "data",
-                            Json::obj(vec![
-                                ("cxId", Json::str(&cx_id)),
-                                ("heartbeatSeconds", Json::int(30)),
-                                ("maxKillCount", Json::int(5)),
-                            ]),
-                        ),
-                    ])
-                    .to_string(),
-                );
-            }
-            "HEARTBEAT" => {
-                return Some(
-                    Json::obj(vec![
-                        ("service", Json::str("rtt")),
-                        ("operation", Json::str("HEARTBEAT")),
-                        ("data", Json::Null),
-                    ])
-                    .to_string(),
-                );
-            }
-            _ => return None,
-        }
+                        ("cxId", Json::str(&cx_id)),
+                        ("heartbeatSeconds", Json::int(30)),
+                        ("maxKillCount", Json::int(5)),
+                    ]),
+                ),
+            ])
+            .to_string(),
+        );
+    }
+    if op.eq_ignore_ascii_case("HEARTBEAT") {
+        return Some(
+            Json::obj(vec![
+                ("service", Json::str("rtt")),
+                ("operation", Json::str("HEARTBEAT")),
+                ("data", Json::Null),
+            ])
+            .to_string(),
+        );
     }
     None
 }
