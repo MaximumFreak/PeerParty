@@ -38,76 +38,7 @@ pub(super) use crate::log;
 pub(super) use crate::sys::pe::Export;
 pub(super) use crate::sys::vtable::{self, Names, exec_block, vmethod};
 
-/// Invokes a C++ virtual method pointer `f` on `this` (x86 `thiscall`, x64 `C`).
-macro_rules! call_vmethod {
-    ($f:expr, $this:expr, fn($($t:ty),* $(,)?) $(-> $r:ty)? $(, $arg:expr)* $(,)?) => {{
-        #[cfg(target_arch = "x86")]
-        let f: unsafe extern "thiscall" fn(usize $(, $t)*) $(-> $r)? =
-            // SAFETY: caller supplies a valid C++ vtable method pointer matching this signature.
-            unsafe { std::mem::transmute($f) };
-        #[cfg(not(target_arch = "x86"))]
-        let f: unsafe extern "C" fn(usize $(, $t)*) $(-> $r)? =
-            // SAFETY: caller supplies a valid C++ vtable method pointer matching this signature.
-            unsafe { std::mem::transmute($f) };
-        // SAFETY: caller supplies a valid `this` object pointer and ABI-compatible arguments.
-        unsafe { f($this $(, $arg)*) }
-    }};
-}
-pub(crate) use call_vmethod;
-
-/// Calls the real object's method `name` for a stand-in `this`, or gives `default`
-/// when this version has no such method.
-macro_rules! call_real {
-    ($this:expr, $name:expr, fn($($t:ty),*) -> $r:ty, $default:expr $(, $arg:expr)* $(,)?) => {{
-        // SAFETY: caller passes a valid stand-in `this` pointer from a Steam interface call.
-        match unsafe { $crate::steam::obj::real_method($this, $name) } {
-            Some((real, f)) => $crate::steam::obj::call_vmethod!(f, real, fn($($t),*) -> $r $(, $arg)*),
-            None => $default,
-        }
-    }};
-}
-pub(crate) use call_real;
-
-/// Defines a `$vis fn $group() -> Vec<(&'static str, usize)>` registration table alongside
-/// its `vmethod!` definitions, preserving literal `-> bool` for `vmethod!`'s ABI arm.
-macro_rules! vtable_group {
-    ($vis:vis fn $group:ident() { $($body:tt)* }) => {
-        $crate::steam::obj::vtable_group!(@parse [$vis] $group [] $($body)*);
-    };
-    (@parse [$vis:vis] $group:ident [$($entry:expr,)*]) => {
-        $vis fn $group() -> Vec<(&'static str, usize)> {
-            vec![$($entry,)*]
-        }
-    };
-    (@parse [$vis:vis] $group:ident [$($entry:expr,)*]
-        $slot:literal => $target:ident; $($rest:tt)*
-    ) => {
-        $crate::steam::obj::vtable_group!(@parse [$vis] $group [$($entry,)* ($slot, $target as *const () as usize),] $($rest)*);
-    };
-    (@parse [$vis:vis] $group:ident [$($entry:expr,)*]
-        $(#[$m:meta])*
-        $slot:literal $(| $alias:literal)* $mvis:vis fn $name:ident($($a:ident: $t:ty),* $(,)?) -> bool $body:block
-        $($rest:tt)*
-    ) => {
-        $crate::sys::vtable::vmethod! { $(#[$m])* $mvis fn $name($($a: $t),*) -> bool $body }
-        $crate::steam::obj::vtable_group!(@parse [$vis] $group
-            [$($entry,)* ($slot, $name as *const () as usize), $(($alias, $name as *const () as usize),)*]
-            $($rest)*
-        );
-    };
-    (@parse [$vis:vis] $group:ident [$($entry:expr,)*]
-        $(#[$m:meta])*
-        $slot:literal $(| $alias:literal)* $mvis:vis fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block
-        $($rest:tt)*
-    ) => {
-        $crate::sys::vtable::vmethod! { $(#[$m])* $mvis fn $name($($a: $t),*) $(-> $r)? $body }
-        $crate::steam::obj::vtable_group!(@parse [$vis] $group
-            [$($entry,)* ($slot, $name as *const () as usize), $(($alias, $name as *const () as usize),)*]
-            $($rest)*
-        );
-    };
-}
-pub(crate) use vtable_group;
+pub(crate) use crate::steam::abi::{call_real, call_vmethod, vtable_group};
 
 /// Calls steam_api's flat function `$f` that returns a CSteamID, the way this build's
 /// flat API returns one (`flat_id`): through a hidden pointer before `self`, or as a
@@ -404,6 +335,10 @@ pub(super) fn wrap_as_if(real: usize, version: &str, server: bool, active: bool)
     if real == 0 || !active {
         return real;
     }
+    crate::steam::abi::set_real_method(real_method);
+    crate::steam::abi::set_unwrap(unwrap);
+    crate::steam::abi::set_seen(seen);
+    crate::steam::abi::set_flat_id(flat_id);
     if STATE.reals.read().contains_key(&real) {
         return real;
     }

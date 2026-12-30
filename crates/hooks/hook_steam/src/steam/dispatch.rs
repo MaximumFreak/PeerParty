@@ -290,7 +290,7 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: forwarding `pipe` to the detoured Steam `RunFrame`.
             unsafe { hook.call(pipe) };
         }
-        let _ = std::panic::catch_unwind(crate::steam::lan::pump);
+        let _ = std::panic::catch_unwind(crate::steam::pump::pump);
     }
 }
 
@@ -312,7 +312,7 @@ fn run_steam_dispatch(run: impl FnOnce()) {
 /// the callbacks and call results waiting for the game (and its game server's, when
 /// SteamGameServer_RunCallbacks has no hook of its own).
 fn after_run_callbacks() {
-    let _ = std::panic::catch_unwind(crate::steam::lan::pump);
+    let _ = std::panic::catch_unwind(crate::steam::pump::pump);
     if !STATE.atomics.manual.load(Ordering::Relaxed) {
         STATE.dispatched();
         deliver_registered(false);
@@ -421,7 +421,7 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: invoking the resolved `SteamGameServer_RunCallbacks` export.
             unsafe { real() };
         }
-        let _ = std::panic::catch_unwind(crate::steam::lan::pump);
+        let _ = std::panic::catch_unwind(crate::steam::pump::pump);
         deliver_server();
     }
 }

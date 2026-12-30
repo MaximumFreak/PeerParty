@@ -660,7 +660,7 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: Forwards to the original `SteamGameServer_RunCallbacks`.
             unsafe { h.call() };
         }
-        let _ = std::panic::catch_unwind(crate::steam::lan::pump);
+        let _ = std::panic::catch_unwind(crate::steam::abi::pump);
         crate::steam::deliver_server();
     }
 }

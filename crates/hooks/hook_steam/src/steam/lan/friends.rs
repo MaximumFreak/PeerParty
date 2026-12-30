@@ -13,7 +13,7 @@ use super::{
 };
 use crate::log;
 use crate::net;
-use crate::steam::obj::{call_flat_id, call_real, unwrap};
+use crate::steam::abi::{call_flat_id, call_real, unwrap};
 use crate::sys::vtable::vmethod;
 
 /// The real ISteamFriends's friend `index`: the flat function where there is one, else

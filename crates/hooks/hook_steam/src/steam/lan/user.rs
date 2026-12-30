@@ -9,7 +9,7 @@ use super::{
 };
 use crate::log;
 use crate::net;
-use crate::steam::obj::{call_real, unwrap};
+use crate::steam::abi::{call_real, unwrap};
 
 // ---- ISteamUser ----
 

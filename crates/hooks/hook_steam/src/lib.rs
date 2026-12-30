@@ -85,8 +85,9 @@ pub mod ids {
 /// Steam LAN stand-in integration helpers.
 pub mod lan {
     pub use crate::steam::lan::{
-        attach, my_connect, my_steam_id, on, overlay_activated, peer_of, steam_id, takes_joins,
+        my_connect, my_steam_id, on, overlay_activated, peer_of, steam_id, takes_joins,
     };
+    pub use crate::steam::pump::attach;
 }
 
 /// Steam matchmaking namespace and lobby helpers.

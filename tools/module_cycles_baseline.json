@@ -1,14 +1,1 @@
-{
-  "crates/hooks/hook_steam": [
-    [
-      "steam::gns",
-      "steam::gs",
-      "steam::lan",
-      "steam::mm",
-      "steam::obj",
-      "steam::own",
-      "steam::p2p",
-      "steam::remote"
-    ]
-  ]
-}
+{}
