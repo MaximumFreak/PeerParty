@@ -382,6 +382,34 @@ pub fn steam_shortcut_rungameid(appid: u32) -> u64 {
     (u64::from(appid) << 32) | 0x0200_0000
 }
 
+fn shortcut_appid_and_allow_desktop(fields: &[VdfEntry]) -> (u32, Option<u32>) {
+    let mut appid: Option<u32> = None;
+    let mut exe: &str = "";
+    let mut appname: &str = "";
+    let mut allow_desktop: Option<u32> = None;
+    for f in fields {
+        if f.key.eq_ignore_ascii_case("appid")
+            && let VdfValue::U32(v) = f.value
+        {
+            appid = Some(v);
+        } else if f.key.eq_ignore_ascii_case("exe")
+            && let VdfValue::Str(v) = &f.value
+        {
+            exe = v.as_str();
+        } else if f.key.eq_ignore_ascii_case("appname")
+            && let VdfValue::Str(v) = &f.value
+        {
+            appname = v.as_str();
+        } else if f.key.eq_ignore_ascii_case("allowdesktopconfig")
+            && let VdfValue::U32(v) = f.value
+        {
+            allow_desktop = Some(v);
+        }
+    }
+    let id = appid.unwrap_or_else(|| steam_shortcut_appid(exe, appname));
+    (id, allow_desktop)
+}
+
 /// Looks up PeerParty's Non-Steam shortcut in raw `shortcuts.vdf` bytes, returning
 /// `(appid, AllowDesktopConfig)`.
 pub fn find_peerparty_shortcut_in_vdf(raw: &[u8]) -> Option<(u32, Option<u32>)> {
@@ -398,31 +426,7 @@ pub fn find_peerparty_shortcut_in_vdf(raw: &[u8]) -> Option<(u32, Option<u32>)> 
                 if let VdfValue::Map(fields) = &s.value
                     && is_peerparty_shortcut(fields)
                 {
-                    let mut appid: Option<u32> = None;
-                    let mut exe: &str = "";
-                    let mut appname: &str = "";
-                    let mut allow_desktop: Option<u32> = None;
-                    for f in fields {
-                        if f.key.eq_ignore_ascii_case("appid")
-                            && let VdfValue::U32(v) = f.value
-                        {
-                            appid = Some(v);
-                        } else if f.key.eq_ignore_ascii_case("exe")
-                            && let VdfValue::Str(v) = &f.value
-                        {
-                            exe = v.as_str();
-                        } else if f.key.eq_ignore_ascii_case("appname")
-                            && let VdfValue::Str(v) = &f.value
-                        {
-                            appname = v.as_str();
-                        } else if f.key.eq_ignore_ascii_case("allowdesktopconfig")
-                            && let VdfValue::U32(v) = f.value
-                        {
-                            allow_desktop = Some(v);
-                        }
-                    }
-                    let id = appid.unwrap_or_else(|| steam_shortcut_appid(exe, appname));
-                    return Some((id, allow_desktop));
+                    return Some(shortcut_appid_and_allow_desktop(fields));
                 }
             }
         }
@@ -452,24 +456,10 @@ pub fn set_peerparty_allow_desktop_config(
                 if let VdfValue::Map(fields) = &mut s.value
                     && is_peerparty_shortcut(fields)
                 {
-                    let mut appid: Option<u32> = None;
-                    let mut exe = String::new();
-                    let mut appname = String::new();
+                    let (id, _) = shortcut_appid_and_allow_desktop(fields);
                     let mut saw_allow = false;
                     for f in fields.iter_mut() {
-                        if f.key.eq_ignore_ascii_case("appid")
-                            && let VdfValue::U32(v) = f.value
-                        {
-                            appid = Some(v);
-                        } else if f.key.eq_ignore_ascii_case("exe")
-                            && let VdfValue::Str(v) = &f.value
-                        {
-                            exe = v.clone();
-                        } else if f.key.eq_ignore_ascii_case("appname")
-                            && let VdfValue::Str(v) = &f.value
-                        {
-                            appname = v.clone();
-                        } else if f.key.eq_ignore_ascii_case("allowdesktopconfig") {
+                        if f.key.eq_ignore_ascii_case("allowdesktopconfig") {
                             saw_allow = true;
                             if f.value != VdfValue::U32(allow) {
                                 f.value = VdfValue::U32(allow);
@@ -485,8 +475,7 @@ pub fn set_peerparty_allow_desktop_config(
                         changed = true;
                     }
                     if found_appid.is_none() {
-                        found_appid =
-                            Some(appid.unwrap_or_else(|| steam_shortcut_appid(&exe, &appname)));
+                        found_appid = Some(id);
                     }
                 }
             }

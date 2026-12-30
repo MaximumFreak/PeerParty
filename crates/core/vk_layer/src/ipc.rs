@@ -577,14 +577,6 @@ impl DmabufClient {
         }
         Ok(())
     }
-
-    #[cfg(test)]
-    pub(crate) fn try_recv_releases(
-        &mut self,
-        on_release: impl FnMut(DmabufRelease),
-    ) -> io::Result<()> {
-        self.try_recv_messages(on_release, |_| {})
-    }
 }
 
 #[cfg(test)]

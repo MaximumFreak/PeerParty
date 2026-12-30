@@ -138,31 +138,10 @@ fn close_fds_deduplicates_identical_raw_fds() {
 }
 
 fn dummy_capture(queue_family: u32, cmd_pool: vk::VkCommandPool) -> SwapchainCapture {
-    let slots = (0..SLOTS)
-        .map(|i| CaptureSlot {
-            image: (i + 1) as vk::VkImage,
-            memory: (i + 10) as vk::VkDeviceMemory,
-            cmd: (0x1000 + i) as vk::VkCommandBuffer,
-            done_semaphore: (i + 20) as vk::VkSemaphore,
-            export_fence: (i + 30) as vk::VkFence,
-            sync: SlotSync::Ready,
-            host_busy: false,
-        })
-        .collect();
-    SwapchainCapture {
-        generation: 1,
-        width: 1280,
-        height: 720,
-        capture_vk_format: 44,
-        queue_family,
-        can_drm_mod: false,
-        negotiated_with_caps: true,
-        pending_linear_rebuild: false,
-        has_external_fence_fd: false,
-        cmd_pool,
-        slots,
-        seq: 0,
-    }
+    let mut cap = SwapchainCapture::dummy_for_test(1);
+    cap.queue_family = queue_family;
+    cap.cmd_pool = cmd_pool;
+    cap
 }
 
 #[test]

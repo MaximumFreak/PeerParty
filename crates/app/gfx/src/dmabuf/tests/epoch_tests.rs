@@ -114,22 +114,60 @@ fn early_connect_before_host_caps_receives_push_when_caps_arrive() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn send_queue_preserves_framing_across_wouldblock() {
-    use std::io::Read;
-
-    let (tx, mut rx) = UnixStream::pair().expect("socketpair");
+fn set_small_sndbuf(fd: std::os::unix::io::RawFd) {
     let sndbuf: libc::c_int = 4096;
-    // SAFETY: `tx` is an open socket fd and `sndbuf` is a valid `c_int` buffer matching `size_of::<libc::c_int>()`.
+    // SAFETY: `fd` is an open socket fd and `sndbuf` is a valid `c_int` buffer matching `size_of::<libc::c_int>()`.
     unsafe {
         libc::setsockopt(
-            tx.as_raw_fd(),
+            fd,
             libc::SOL_SOCKET,
             libc::SO_SNDBUF,
             (&sndbuf as *const libc::c_int).cast(),
             std::mem::size_of::<libc::c_int>() as libc::socklen_t,
         );
     }
+}
+
+fn drain_nonblocking(rx: &mut UnixStream, raw: &mut Vec<u8>) {
+    use std::io::Read;
+    let mut tmp = [0u8; 4096];
+    loop {
+        match rx.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&tmp[..n]),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) => panic!("rx read error: {e}"),
+        }
+    }
+}
+
+fn decode_release_generations(raw: &[u8]) -> Vec<u32> {
+    let mut off = 0usize;
+    let mut decoded = Vec::new();
+    while off < raw.len() {
+        let Some(len_bytes) = raw
+            .get(off..off + 4)
+            .and_then(|s| <[u8; 4]>::try_from(s).ok())
+        else {
+            panic!("truncated frame length prefix at offset {off}");
+        };
+        let len = u32::from_le_bytes(len_bytes) as usize;
+        let Some(payload) = raw.get(off + 4..off + 4 + len) else {
+            panic!("truncated frame payload at offset {off} (len={len})");
+        };
+        match DmabufMsg::decode(payload) {
+            Some(DmabufMsg::Release(r)) => decoded.push(r.generation),
+            other => panic!("unexpected or corrupt message: {other:?}"),
+        }
+        off += 4 + len;
+    }
+    decoded
+}
+
+#[test]
+fn send_queue_preserves_framing_across_wouldblock() {
+    let (tx, mut rx) = UnixStream::pair().expect("socketpair");
+    set_small_sndbuf(tx.as_raw_fd());
 
     let mut queue = SendQueue::new();
     queue.set_active_peer(1);
@@ -153,15 +191,7 @@ fn send_queue_preserves_framing_across_wouldblock() {
 
     rx.set_nonblocking(true).expect("rx nonblocking");
     let mut raw = Vec::new();
-    let mut tmp = [0u8; 4096];
-    loop {
-        match rx.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => raw.extend_from_slice(&tmp[..n]),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(e) => panic!("rx read error: {e}"),
-        }
-    }
+    drain_nonblocking(&mut rx, &mut raw);
 
     let final_gen = 9999u32;
     queue
@@ -177,48 +207,17 @@ fn send_queue_preserves_framing_across_wouldblock() {
         .expect("send after drain");
     accepted.push(final_gen);
 
-    loop {
-        match rx.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => raw.extend_from_slice(&tmp[..n]),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(e) => panic!("rx read error: {e}"),
-        }
-    }
-
-    let mut off = 0usize;
-    let mut decoded = Vec::new();
-    while off < raw.len() {
-        let len = u32::from_le_bytes(raw[off..off + 4].try_into().unwrap()) as usize;
-        let payload = &raw[off + 4..off + 4 + len];
-        match DmabufMsg::decode(payload) {
-            Some(DmabufMsg::Release(r)) => decoded.push(r.generation),
-            other => panic!("unexpected or corrupt message: {other:?}"),
-        }
-        off += 4 + len;
-    }
-    assert_eq!(decoded, accepted);
+    drain_nonblocking(&mut rx, &mut raw);
+    assert_eq!(decode_release_generations(&raw), accepted);
 }
 
 #[test]
 fn send_queue_rejects_stale_peer_without_corrupting_active_pending() {
-    use std::io::Read;
-
     let (tx1, rx1) = UnixStream::pair().expect("socketpair 1");
     drop(rx1); // Closed peer 1 would return EPIPE if written.
 
     let (tx2, mut rx2) = UnixStream::pair().expect("socketpair 2");
-    let sndbuf: libc::c_int = 4096;
-    // SAFETY: `tx2` is an open socket fd and `sndbuf` is a valid `c_int` buffer matching `size_of::<libc::c_int>()`.
-    unsafe {
-        libc::setsockopt(
-            tx2.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_SNDBUF,
-            (&sndbuf as *const libc::c_int).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        );
-    }
+    set_small_sndbuf(tx2.as_raw_fd());
 
     let mut queue = SendQueue::new();
     queue.set_active_peer(1);
@@ -267,15 +266,7 @@ fn send_queue_rejects_stale_peer_without_corrupting_active_pending() {
 
     rx2.set_nonblocking(true).expect("rx2 nonblocking");
     let mut raw = Vec::new();
-    let mut tmp = [0u8; 4096];
-    loop {
-        match rx2.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => raw.extend_from_slice(&tmp[..n]),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(e) => panic!("rx2 read error: {e}"),
-        }
-    }
+    drain_nonblocking(&mut rx2, &mut raw);
 
     queue
         .send_msg(
@@ -290,27 +281,8 @@ fn send_queue_rejects_stale_peer_without_corrupting_active_pending() {
         .expect("peer 2 send after drain");
     accepted.push(8888);
 
-    loop {
-        match rx2.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => raw.extend_from_slice(&tmp[..n]),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(e) => panic!("rx2 read error: {e}"),
-        }
-    }
-
-    let mut off = 0usize;
-    let mut decoded = Vec::new();
-    while off < raw.len() {
-        let len = u32::from_le_bytes(raw[off..off + 4].try_into().unwrap()) as usize;
-        let payload = &raw[off + 4..off + 4 + len];
-        match DmabufMsg::decode(payload) {
-            Some(DmabufMsg::Release(r)) => decoded.push(r.generation),
-            other => panic!("unexpected or corrupt message: {other:?}"),
-        }
-        off += 4 + len;
-    }
-    assert_eq!(decoded, accepted);
+    drain_nonblocking(&mut rx2, &mut raw);
+    assert_eq!(decode_release_generations(&raw), accepted);
 }
 
 #[test]

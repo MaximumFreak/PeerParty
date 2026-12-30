@@ -22,7 +22,7 @@ use crate::vk;
 
 #[path = "capture_alloc.rs"]
 mod alloc;
-pub(crate) use alloc::allocate_dmabuf_slot_set;
+pub(crate) use alloc::allocate_dmabuf_slots_with_fallback;
 
 /// Producer-side physical device identity and exportable DRM format modifiers queried once
 /// at `vkCreateDevice`.
@@ -313,7 +313,7 @@ pub(crate) fn poll_sync_fd_signaled(fd: RawFd) -> bool {
     })
 }
 
-unsafe fn create_capture_cmd_pool(
+pub(crate) unsafe fn create_capture_cmd_pool(
     device: vk::VkDevice,
     funcs: &CaptureFuncs,
     queue_family: u32,
@@ -468,36 +468,18 @@ impl SwapchainCapture {
         };
 
         // Try negotiated tiled/compressed modifiers first; fall back to linear seamlessly.
-        let built = if !negotiated.is_empty() {
-            // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
-            unsafe {
-                allocate_dmabuf_slot_set(
-                    device,
-                    funcs,
-                    mem_props,
-                    &spec,
-                    can_drm_mod,
-                    use_fence_fd,
-                    &negotiated,
-                )
-            }
-        } else {
-            None
-        }
-        .or_else(|| {
-            // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
-            unsafe {
-                allocate_dmabuf_slot_set(
-                    device,
-                    funcs,
-                    mem_props,
-                    &spec,
-                    can_drm_mod,
-                    use_fence_fd,
-                    &[],
-                )
-            }
-        });
+        // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
+        let built = unsafe {
+            allocate_dmabuf_slots_with_fallback(
+                device,
+                funcs,
+                mem_props,
+                &spec,
+                can_drm_mod,
+                use_fence_fd,
+                &negotiated,
+            )
+        };
 
         let Some((res_slots, export_fds, surface_modifier, surface_plane_count, surface_planes)) =
             built

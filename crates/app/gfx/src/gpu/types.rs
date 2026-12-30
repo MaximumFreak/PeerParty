@@ -244,31 +244,13 @@ pub struct PaneDraw {
 
 impl PartialEq for PaneDraw {
     fn eq(&self, o: &PaneDraw) -> bool {
-        let same = |a: &Option<Arc<RingBlock>>, b: &Option<Arc<RingBlock>>| match (a, b) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        let same_surface = match (&self.surface, &o.surface) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        let same_input = match (&self.input, &o.input) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        let same_toast = match (&self.toast, &o.toast) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        let same_hud = match (&self.hud, &o.hud) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
+        fn same<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+        }
         self.dest == o.dest
             && self.pane == o.pane
             && self.uv == o.uv
@@ -278,10 +260,10 @@ impl PartialEq for PaneDraw {
             && self.accent == o.accent
             && self.preview == o.preview
             && same(&self.ring, &o.ring)
-            && same_surface
-            && same_input
-            && same_toast
-            && same_hud
+            && same(&self.surface, &o.surface)
+            && same(&self.input, &o.input)
+            && same(&self.toast, &o.toast)
+            && same(&self.hud, &o.hud)
     }
 }
 

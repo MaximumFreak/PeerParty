@@ -32,8 +32,8 @@ pub(crate) use peerparty_vk_proto::vk_swapchain::{
 
 use crate::capture::{
     CaptureFuncs, DmabufImageSpec, ExportedSlotResources, LocalModifierSupport, SlotSync,
-    allocate_dmabuf_slot_set, close_fds, destroy_exported_slot, export_fence_sync_fd,
-    negotiate_modifiers, should_upgrade_on_host_caps,
+    allocate_dmabuf_slots_with_fallback, close_fds, create_capture_cmd_pool, destroy_exported_slot,
+    export_fence_sync_fd, negotiate_modifiers, should_upgrade_on_host_caps,
 };
 use crate::ipc::DmabufClient;
 use crate::vk;
@@ -104,39 +104,8 @@ impl CommandPoolBackend for LinuxCmdPoolBackend<'_> {
         queue_family: u32,
         slot_count: usize,
     ) -> Option<(Self::Pool, Vec<Self::Entry>)> {
-        let pool_info = vk::VkCommandPoolCreateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: vk::VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-            queue_family_index: queue_family,
-        };
-        let mut cmd_pool: vk::VkCommandPool = 0;
-        // SAFETY: `self.device` is live and `pool_info` is properly initialized.
-        if unsafe {
-            (self.funcs.create_command_pool)(self.device, &pool_info, ptr::null(), &mut cmd_pool)
-        } != vk::VK_SUCCESS
-            || cmd_pool == 0
-        {
-            return None;
-        }
-        let alloc_info = vk::VkCommandBufferAllocateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            p_next: ptr::null(),
-            command_pool: cmd_pool,
-            level: vk::VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-            command_buffer_count: slot_count as u32,
-        };
-        let mut cmds = vec![ptr::null_mut(); slot_count];
-        // SAFETY: `cmd_pool` belongs to `self.device` and `cmds` has capacity for `slot_count`.
-        if unsafe {
-            (self.funcs.allocate_command_buffers)(self.device, &alloc_info, cmds.as_mut_ptr())
-        } != vk::VK_SUCCESS
-        {
-            // SAFETY: Allocation failed; destroying newly created `cmd_pool`.
-            unsafe { (self.funcs.destroy_command_pool)(self.device, cmd_pool, ptr::null()) };
-            return None;
-        }
-        Some((cmd_pool, cmds))
+        // SAFETY: `self.device` is live and `self.funcs` matches `self.device`.
+        unsafe { create_capture_cmd_pool(self.device, self.funcs, queue_family, slot_count) }
     }
 
     fn destroy_pool(
@@ -287,36 +256,18 @@ impl VirtualSwapchain {
         };
 
         // Try negotiated tiled/compressed modifiers first; fall back to linear seamlessly.
-        let built = if !negotiated.is_empty() {
-            // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
-            unsafe {
-                allocate_dmabuf_slot_set(
-                    device,
-                    funcs,
-                    mem_props,
-                    &spec,
-                    can_drm_mod,
-                    use_fence_fd,
-                    &negotiated,
-                )
-            }
-        } else {
-            None
-        }
-        .or_else(|| {
-            // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
-            unsafe {
-                allocate_dmabuf_slot_set(
-                    device,
-                    funcs,
-                    mem_props,
-                    &spec,
-                    can_drm_mod,
-                    use_fence_fd,
-                    &[],
-                )
-            }
-        });
+        // SAFETY: Caller guarantees `device`, `funcs`, and `mem_props` are valid.
+        let built = unsafe {
+            allocate_dmabuf_slots_with_fallback(
+                device,
+                funcs,
+                mem_props,
+                &spec,
+                can_drm_mod,
+                use_fence_fd,
+                &negotiated,
+            )
+        };
 
         let (res_slots, export_fds, surface_modifier, surface_plane_count, surface_planes) = built?;
         let slots: Vec<VirtualSlot> = res_slots
