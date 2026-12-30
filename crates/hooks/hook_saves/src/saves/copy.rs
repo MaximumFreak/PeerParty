@@ -47,19 +47,14 @@ pub(super) fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
     Ok(1)
 }
 
-/// Bytes under `p`, stopping once past `cap`. Follows `p` itself (matching `copy_newer`),
-/// while skipping symlinks/junctions encountered inside the tree.
+/// Bytes under `p`, stopping once past `cap`. Skips symlinks/junctions (including `p`
+/// itself), matching `copy_newer`.
 pub(super) fn size_of_tree(p: &Path, cap: u64) -> u64 {
-    fn walk(p: &Path, cap: u64, follow_root: bool) -> u64 {
-        let meta = if follow_root {
-            std::fs::metadata(p)
-        } else {
-            std::fs::symlink_metadata(p)
-        };
-        let Ok(meta) = meta else {
+    fn walk(p: &Path, cap: u64) -> u64 {
+        let Ok(meta) = std::fs::symlink_metadata(p) else {
             return 0;
         };
-        if !follow_root && meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() {
             return 0;
         }
         if !meta.is_dir() {
@@ -67,14 +62,14 @@ pub(super) fn size_of_tree(p: &Path, cap: u64) -> u64 {
         }
         let mut total = 0;
         for entry in std::fs::read_dir(p).into_iter().flatten().flatten() {
-            total += walk(&entry.path(), cap.saturating_sub(total), false);
+            total += walk(&entry.path(), cap.saturating_sub(total));
             if total > cap {
                 break;
             }
         }
         total
     }
-    walk(p, cap, true)
+    walk(p, cap)
 }
 
 /// Copies `from` to `to`, which doesn't exist: into a temporary name beside it first, so
@@ -332,6 +327,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let dest = base.join("dest.dat");
         assert_eq!(copy_newer(&link, &dest).unwrap(), 0);
+        assert_eq!(size_of_tree(&link, u64::MAX), 0);
         assert!(!dest.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
