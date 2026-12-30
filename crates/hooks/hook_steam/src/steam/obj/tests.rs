@@ -393,6 +393,20 @@ fn flat_ids_are_read_the_way_each_flat_api_returns_them() {
     // SAFETY: `p` is a valid local `&mut u64` pointer.
     assert_eq!(unsafe { flat_lobby_by_index_old(p, 0, 2) }, p);
     assert_eq!(out, 0);
+    // On non-x86, the decoy stub must not dereference `rdx` (it may not be an sret pointer).
+    #[cfg(not(target_arch = "x86"))]
+    {
+        let vt = decoy_vtable(0).expect("decoy vtable");
+        // SAFETY: `vt` points to a leaked array of executable decoy stub addresses.
+        let stub: unsafe extern "C" fn(usize, usize, usize) -> usize =
+            unsafe { std::mem::transmute(*(vt as *const usize)) };
+        STATE.flat.decoy_called.store(0, Ordering::Relaxed);
+        // Pass an unmapped sentinel in both arg 2 (Win64 rdx) and arg 3 (SysV rdx).
+        // SAFETY: the stub only sets `decoy_called` and returns 0 without dereferencing args.
+        let ret = unsafe { stub(0, 0xDEAD_BEEF, 0xDEAD_BEEF) };
+        assert_eq!(ret, 0);
+        assert_eq!(STATE.flat.decoy_called.swap(0, Ordering::Relaxed), 1);
+    }
 }
 
 #[test]

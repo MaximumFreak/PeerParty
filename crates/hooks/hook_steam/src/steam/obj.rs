@@ -33,10 +33,8 @@ pub(super) use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 pub(super) use std::sync::{LazyLock, OnceLock};
 
 pub(super) use crate::sys::detour::DetourSlot;
-pub(super) use retour::GenericDetour;
 
 pub(super) use crate::log;
-pub(super) use crate::sys::hook::with_lock;
 pub(super) use crate::sys::pe::Export;
 pub(super) use crate::sys::vtable::{self, Names, exec_block, vmethod};
 

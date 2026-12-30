@@ -512,25 +512,15 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
     ] {
         let Some(a) = find(export) else { continue };
         let named = image.iter().filter_map(|s| newest_named(s, fam)).max();
-        // SAFETY: `a` is the resolved address of the legacy Steam accessor export.
-        let target: LegacyFn = unsafe { std::mem::transmute(a) };
-        let hooked = if unique(export, a) {
-            // SAFETY: detour creation and enablement are serialized under `with_lock`.
-            with_lock(|| unsafe {
-                let h = GenericDetour::new(target, f).ok()?;
-                h.enable().ok()?;
-                Some(h)
-            })
-        } else {
-            None
-        };
-        if hooked.is_some() {
+        let hook = DetourSlot::new();
+        let hooked = unique(export, a) && arm(&hook, a, f);
+        if hooked {
             patched.push(a);
         }
         // Not hooked (too short or shared with other exports): the by-name swap still reaches it.
         legacy.push(Legacy {
             export,
-            hook: hooked,
+            hook,
             addr: a,
             family: fam,
             named,
@@ -548,7 +538,7 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
                     .named
                     .clone()
                     .unwrap_or_else(|| "version told from its object".into());
-                let how = if l.hook.is_some() {
+                let how = if l.hook.is_armed() {
                     ""
                 } else {
                     ", not hooked: only by name"
