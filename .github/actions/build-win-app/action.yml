@@ -15,7 +15,7 @@ inputs:
     required: false
     default: ""
   strict-warnings:
-    description: When 'true', builds with cargo rustc and -D dead_code -D unused_imports
+    description: When 'true', builds with cargo rustc and -D warnings
     required: false
     default: "false"
 
@@ -41,7 +41,7 @@ runs:
         Remove-Item Env:PEERPARTY_HOOKS -ErrorAction SilentlyContinue
 
         if ($env:STRICT_WARNINGS -eq "true") {
-          cargo rustc --profile $env:APP_PROFILE --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+          cargo rustc --profile $env:APP_PROFILE --locked -p peerparty --bin peerparty -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw "cargo rustc --profile $env:APP_PROFILE failed" }
         } else {
           cargo build --profile $env:APP_PROFILE --locked -p peerparty

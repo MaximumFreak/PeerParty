@@ -86,13 +86,21 @@ def _iter_src_rs_files(
             yield f, f.relative_to(root).as_posix()
 
 
+_CATCH_FFI_CALL_RE = re.compile(r"\bcatch_ffi\s*\(")
+
+
 def check_bare_ffi(
     root: pathlib.Path,
     src_dirs: list[str],
     *,
     ffi_allowlist: frozenset[tuple[str, str]] = FFI_ALLOWLIST,
 ) -> list[str]:
-    """Find production extern FFI entry points outside ffi_fn! (including below #[cfg(test)])."""
+    """Find production extern FFI entry points outside ffi_fn! (including below #[cfg(test)]).
+
+    Also verifies that every const-generic hook detour in `ffi_allowlist` (entries under
+    `crates/hooks/` other than `DllMain`) explicitly calls `catch_ffi(...)` in its body so
+    a refactor cannot silently drop the panic boundary.
+    """
     bare_ffi: list[str] = []
     pat = r'(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
     for f, rel in _iter_src_rs_files(root, src_dirs):
@@ -116,6 +124,25 @@ def check_bare_ffi(
             if brace != -1 and (semi == -1 or brace < semi):
                 ln = prod[: m.start()].count("\n") + 1
                 bare_ffi.append(f"{rel}:{ln} {m.group(1)}")
+
+    for rel, fn_name in sorted(ffi_allowlist):
+        if not rel.startswith("crates/hooks/") or fn_name == "DllMain":
+            continue
+        p = root / rel
+        if not p.is_file():
+            continue
+        fn_scopes, _ = iter_fn_scopes(p, mask_literals=True)
+        matched = [scope for scope in fn_scopes if scope[0] == fn_name]
+        if not matched:
+            continue
+        for _, start_line, _, fn_lines in matched:
+            body = "\n".join(code for _, code in fn_lines)
+            if not _CATCH_FFI_CALL_RE.search(body):
+                bare_ffi.append(
+                    f"{rel}:{start_line} {fn_name} "
+                    "(FFI_ALLOWLIST hook detour missing catch_ffi call)"
+                )
+
     return bare_ffi
 
 
