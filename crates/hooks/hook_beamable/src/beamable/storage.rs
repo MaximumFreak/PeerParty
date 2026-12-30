@@ -596,34 +596,7 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                 let my_rev = st.saves_rev;
                 let manifest_bytes = manifest_json(&st, tag).to_string();
                 drop(st);
-                if let Err(e) = write_manifest_snapshot(my_rev, &manifest_bytes) {
-                    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
-                    if st.saves_rev == my_rev {
-                        st.saves_rev = prev_rev;
-                        for (k, old) in prev_entries.into_iter().rev() {
-                            match old {
-                                Some(entry) => {
-                                    st.saves.insert(k, entry);
-                                }
-                                None => {
-                                    st.saves.remove(&k);
-                                }
-                            }
-                        }
-                    }
-                    return (
-                        500,
-                        error_json(
-                            500,
-                            "ERR_STORAGE_IO",
-                            &format!("manifest persist failed: {e}"),
-                        ),
-                    );
-                }
-                for p in to_remove {
-                    let _ = std::fs::remove_file(p);
-                }
-                (200, manifest_bytes)
+                finish_manifest_mutation(my_rev, prev_rev, prev_entries, manifest_bytes, to_remove)
             } else {
                 (200, manifest_json(&st, tag).to_string())
             }
@@ -648,29 +621,7 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                 let my_rev = st.saves_rev;
                 let manifest_bytes = manifest_json(&st, tag).to_string();
                 drop(st);
-                if let Err(e) = write_manifest_snapshot(my_rev, &manifest_bytes) {
-                    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
-                    if st.saves_rev == my_rev {
-                        st.saves_rev = prev_rev;
-                        for (k, old) in prev_entries.into_iter().rev() {
-                            if let Some(entry) = old {
-                                st.saves.insert(k, entry);
-                            }
-                        }
-                    }
-                    return (
-                        500,
-                        error_json(
-                            500,
-                            "ERR_STORAGE_IO",
-                            &format!("manifest persist failed: {e}"),
-                        ),
-                    );
-                }
-                for p in to_remove {
-                    let _ = std::fs::remove_file(p);
-                }
-                (200, manifest_bytes)
+                finish_manifest_mutation(my_rev, prev_rev, prev_entries, manifest_bytes, to_remove)
             } else {
                 (200, manifest_json(&st, tag).to_string())
             }
@@ -684,6 +635,43 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
             error_json(404, "ERR_NOT_FOUND", "cloudsaving endpoint not found"),
         ),
     }
+}
+
+fn finish_manifest_mutation(
+    my_rev: u64,
+    prev_rev: u64,
+    prev_entries: Vec<(String, Option<SaveEntry>)>,
+    manifest_bytes: String,
+    to_remove: Vec<std::path::PathBuf>,
+) -> (u16, String) {
+    if let Err(e) = write_manifest_snapshot(my_rev, &manifest_bytes) {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
+        if st.saves_rev == my_rev {
+            st.saves_rev = prev_rev;
+            for (k, old) in prev_entries.into_iter().rev() {
+                match old {
+                    Some(entry) => {
+                        st.saves.insert(k, entry);
+                    }
+                    None => {
+                        st.saves.remove(&k);
+                    }
+                }
+            }
+        }
+        return (
+            500,
+            error_json(
+                500,
+                "ERR_STORAGE_IO",
+                &format!("manifest persist failed: {e}"),
+            ),
+        );
+    }
+    for p in to_remove {
+        let _ = std::fs::remove_file(p);
+    }
+    (200, manifest_bytes)
 }
 
 /// Handles local presigned blob uploads (`PUT /pp-cloudsave/{key}`) and downloads

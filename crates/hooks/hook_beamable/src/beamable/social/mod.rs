@@ -289,6 +289,45 @@ fn emit_party_event(event: &str, party_id: &str) {
     ws::broadcast_notification("party.update", &payload);
 }
 
+fn mutate_party_as_leader(
+    id: &str,
+    local_pid: &str,
+    forbidden_msg: &str,
+    event: &str,
+    mutate: impl FnOnce(&mut PartyRec),
+) -> (u16, String) {
+    let (mut prev_snap, mut snap) = (None, None);
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        if let Some(p) = st.parties.get_mut(id) {
+            if p.leader != local_pid {
+                return (403, error_json(403, "ERR_FORBIDDEN", forbidden_msg));
+            }
+            prev_snap = Some(p.clone());
+            mutate(p);
+            snap = Some(p.clone());
+        }
+    }
+    let Some(mut s) = snap else {
+        return (404, error_json(404, "ERR_PARTY_NOT_FOUND", "not found"));
+    };
+    if let Err(err) = publish_party_to_lan(&mut s) {
+        if let Some(prev) = prev_snap {
+            let evicted = lock_ordered(state(), LockLevel::SdkState, "beamable.social")
+                .insert_party(id.to_string(), prev);
+            party::leave_lan_parties(evicted);
+        }
+        return (
+            500,
+            error_json(500, "ERR_LAN_SYNC_FAILED", &err.to_string()),
+        );
+    }
+    sync_party_lan_id(id, s.lan_id.as_deref());
+    let resp = s.to_json().to_string();
+    emit_party_event(event, id);
+    (200, resp)
+}
+
 /// Records an incoming LAN party invite packet and notifies local WebSocket listeners.
 pub fn on_lan_party_invite(peer: peerparty_core::PeerId, payload: &[u8]) {
     if let Some(lan) = crate::net::lan_if_started()
@@ -455,79 +494,33 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             emit_party_event("PlayerJoined", id);
             (200, resp)
         }
-        ("PUT", ["api", "parties", id, "metadata"]) => {
-            let (mut prev_snap, mut snap) = (None, None);
-            {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                if let Some(p) = st.parties.get_mut(*id) {
-                    if p.leader != local_pid {
-                        let msg = "only party leader can update metadata";
-                        return (403, error_json(403, "ERR_FORBIDDEN", msg));
-                    }
-                    prev_snap = Some(p.clone());
-                    if let Some(r) = parsed.get_str("restriction") {
-                        p.restriction = r.chars().take(64).collect();
-                    }
-                    if let Some(ms) = parsed.get("maxSize").as_i64() {
-                        p.max_size = ms.clamp(1, 64) as i32;
-                    }
-                    snap = Some(p.clone());
+        ("PUT", ["api", "parties", id, "metadata"]) => mutate_party_as_leader(
+            id,
+            &local_pid,
+            "only party leader can update metadata",
+            "PartyUpdated",
+            |p| {
+                if let Some(r) = parsed.get_str("restriction") {
+                    p.restriction = r.chars().take(64).collect();
                 }
-            }
-            let Some(mut s) = snap else {
-                return (404, error_json(404, "ERR_PARTY_NOT_FOUND", "not found"));
-            };
-            if let Err(err) = publish_party_to_lan(&mut s) {
-                if let Some(prev) = prev_snap {
-                    let evicted = lock_ordered(state(), LockLevel::SdkState, "beamable.social")
-                        .insert_party((*id).to_string(), prev);
-                    party::leave_lan_parties(evicted);
+                if let Some(ms) = parsed.get("maxSize").as_i64() {
+                    p.max_size = ms.clamp(1, 64) as i32;
                 }
-                return (
-                    500,
-                    error_json(500, "ERR_LAN_SYNC_FAILED", &err.to_string()),
-                );
-            }
-            sync_party_lan_id(id, s.lan_id.as_deref());
-            let resp = s.to_json().to_string();
-            emit_party_event("PartyUpdated", id);
-            (200, resp)
-        }
+            },
+        ),
         ("PUT", ["api", "parties", id, "promote"]) => {
             let target = parsed.get_str("playerId").unwrap_or("").to_string();
-            let (mut prev_snap, mut snap) = (None, None);
-            {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                if let Some(p) = st.parties.get_mut(*id) {
-                    if p.leader != local_pid {
-                        let msg = "only party leader can promote";
-                        return (403, error_json(403, "ERR_FORBIDDEN", msg));
-                    }
-                    prev_snap = Some(p.clone());
+            mutate_party_as_leader(
+                id,
+                &local_pid,
+                "only party leader can promote",
+                "PlayerPromotedToLeader",
+                |p| {
                     if !target.is_empty() && p.members.iter().any(|m| m == &target) {
                         p.leader = target;
                     }
-                    snap = Some(p.clone());
-                }
-            }
-            let Some(mut s) = snap else {
-                return (404, error_json(404, "ERR_PARTY_NOT_FOUND", "not found"));
-            };
-            if let Err(err) = publish_party_to_lan(&mut s) {
-                if let Some(prev) = prev_snap {
-                    let evicted = lock_ordered(state(), LockLevel::SdkState, "beamable.social")
-                        .insert_party((*id).to_string(), prev);
-                    party::leave_lan_parties(evicted);
-                }
-                return (
-                    500,
-                    error_json(500, "ERR_LAN_SYNC_FAILED", &err.to_string()),
-                );
-            }
-            sync_party_lan_id(id, s.lan_id.as_deref());
-            let resp = s.to_json().to_string();
-            emit_party_event("PlayerPromotedToLeader", id);
-            (200, resp)
+                },
+            )
         }
         ("POST", ["api", "parties", id, "invite"]) => {
             let target = parsed.get_str("playerId").unwrap_or("").to_string();

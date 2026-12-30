@@ -282,25 +282,9 @@ fn handle_oob(
             let ack_hdr = if let Some(cid) = existing_client_id
                 && let Some(c) = st.clients.get_mut(&cid)
             {
-                c.last_seen = Instant::now();
-                if tend.is_reliable {
-                    c.record_incoming_reliable(tend.packet_id);
-                    c.next_reliable_header()
-                } else {
-                    TendHeader {
-                        is_reliable: false,
-                        packet_id: 0,
-                        received_id: 0,
-                        receive_mask: 0,
-                    }
-                }
+                ack_for_client(c, tend)
             } else {
-                TendHeader {
-                    is_reliable: false,
-                    packet_id: 0,
-                    received_id: 0,
-                    receive_mask: 0,
-                }
+                zero_tend_header()
             };
             let udp = st.udp_socket.clone();
             drop(st);
@@ -329,25 +313,9 @@ fn handle_oob(
                 {
                     c.send_freq = freq;
                 }
-                c.last_seen = Instant::now();
-                if tend.is_reliable {
-                    c.record_incoming_reliable(tend.packet_id);
-                    c.next_reliable_header()
-                } else {
-                    TendHeader {
-                        is_reliable: false,
-                        packet_id: 0,
-                        received_id: 0,
-                        receive_mask: 0,
-                    }
-                }
+                ack_for_client(c, tend)
             } else {
-                TendHeader {
-                    is_reliable: false,
-                    packet_id: 0,
-                    received_id: 0,
-                    receive_mask: 0,
-                }
+                zero_tend_header()
             };
             let udp = st.udp_socket.clone();
             drop(st);
@@ -392,6 +360,25 @@ fn handle_oob(
         }
         OOB_VALIDATE_REQ | OOB_VALIDATE_RESP | OOB_SHUTDOWN_NOTICE => existing_client_id,
         _ => existing_client_id,
+    }
+}
+
+fn zero_tend_header() -> TendHeader {
+    TendHeader {
+        is_reliable: false,
+        packet_id: 0,
+        received_id: 0,
+        receive_mask: 0,
+    }
+}
+
+fn ack_for_client(c: &mut RsClient, tend: TendHeader) -> TendHeader {
+    c.last_seen = Instant::now();
+    if tend.is_reliable {
+        c.record_incoming_reliable(tend.packet_id);
+        c.next_reliable_header()
+    } else {
+        zero_tend_header()
     }
 }
 

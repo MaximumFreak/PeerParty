@@ -51,28 +51,11 @@ pub(super) fn upsert_handle_in_list(list: &mut VecDeque<Json>, handle_json: &Jso
     list.push_back(handle_json.clone());
 }
 
-/// Error returned when syncing MPSD handle lists with the LAN lobby.
-#[derive(Debug, Clone)]
-enum HandleSyncError {
-    /// Updating the backing LAN lobby or member attributes failed.
-    LanUpdate(String),
-}
-
-impl std::fmt::Display for HandleSyncError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::LanUpdate(detail) => write!(f, "{detail}"),
-        }
-    }
-}
-
-impl std::error::Error for HandleSyncError {}
-
 fn update_handle_list(
     lobby_id: &str,
     update_both: bool,
     mut f: impl FnMut(&mut VecDeque<Json>) -> bool,
-) -> Result<(), HandleSyncError> {
+) -> Result<(), String> {
     let Some(lan) = net::lan() else {
         return Ok(());
     };
@@ -89,7 +72,7 @@ fn update_handle_list(
             );
             if let Err(e) = lan.update(lobby_id, Some(&lobby), &[], &[]) {
                 log!("xboxlive mpsd: handle list lan.update failed for {lobby_id}: {e:?}");
-                return Err(HandleSyncError::LanUpdate(format!("{e:?}")));
+                return Err(format!("{e:?}"));
             }
         }
     }
@@ -106,13 +89,13 @@ fn update_handle_list(
             )
         {
             log!("xboxlive mpsd: member handle lan.update failed for {lobby_id}: {e:?}");
-            return Err(HandleSyncError::LanUpdate(format!("{e:?}")));
+            return Err(format!("{e:?}"));
         }
     }
     Ok(())
 }
 
-fn attach_handle_to_lobby(lobby_id: &str, handle_json: &Json) -> Result<(), HandleSyncError> {
+fn attach_handle_to_lobby(lobby_id: &str, handle_json: &Json) -> Result<(), String> {
     update_handle_list(lobby_id, false, |list| {
         upsert_handle_in_list(list, handle_json);
         true

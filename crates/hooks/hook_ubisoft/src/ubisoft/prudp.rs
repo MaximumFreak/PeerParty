@@ -676,8 +676,8 @@ impl PrudpPacket {
         out
     }
 
-    fn encode_v0_classic(&self, checksum_key: u8, csum4: bool) -> Vec<u8> {
-        let mut out = Vec::with_capacity(24 + self.payload.len());
+    fn encode_v0_inner(&self, checksum_key: u8, nex: bool, csum4: bool) -> Vec<u8> {
+        let mut out = Vec::with_capacity(if nex { 21 } else { 24 } + self.payload.len());
         out.push(self.src.to_byte());
         out.push(self.dst.to_byte());
         let flags = if self.payload.is_empty() {
@@ -685,8 +685,13 @@ impl PrudpPacket {
         } else {
             self.flags | FLAG_HAS_SIZE
         };
-        let tf = (((flags as u8) & 0x1F) << 3) | (self.pkt_type & 0x07);
-        out.push(tf);
+        if nex {
+            let tf = (flags << 4) | ((self.pkt_type & 0x0F) as u16);
+            out.extend_from_slice(&tf.to_le_bytes());
+        } else {
+            let tf = (((flags as u8) & 0x1F) << 3) | (self.pkt_type & 0x07);
+            out.push(tf);
+        }
         out.push(self.session_id);
         let mut sig = [0u8; 4];
         let copy_len = self.signature.len().min(4);
@@ -709,7 +714,7 @@ impl PrudpPacket {
             out.extend_from_slice(&(self.payload.len() as u16).to_le_bytes());
         }
         out.extend_from_slice(&self.payload);
-        if csum4 {
+        if !nex && csum4 {
             out.extend_from_slice(&checksum_v0_u32(checksum_key, &out).to_le_bytes());
         } else {
             out.push(checksum_v0_u8(checksum_key, &out));
@@ -717,41 +722,12 @@ impl PrudpPacket {
         out
     }
 
+    fn encode_v0_classic(&self, checksum_key: u8, csum4: bool) -> Vec<u8> {
+        self.encode_v0_inner(checksum_key, false, csum4)
+    }
+
     fn encode_v0_nex(&self, checksum_key: u8) -> Vec<u8> {
-        let mut out = Vec::with_capacity(21 + self.payload.len());
-        out.push(self.src.to_byte());
-        out.push(self.dst.to_byte());
-        let flags = if self.payload.is_empty() {
-            self.flags & !FLAG_HAS_SIZE
-        } else {
-            self.flags | FLAG_HAS_SIZE
-        };
-        let tf = (flags << 4) | ((self.pkt_type & 0x0F) as u16);
-        out.extend_from_slice(&tf.to_le_bytes());
-        out.push(self.session_id);
-        let mut sig = [0u8; 4];
-        let copy_len = self.signature.len().min(4);
-        if let (Some(dst), Some(src)) = (sig.get_mut(..copy_len), self.signature.get(..copy_len)) {
-            dst.copy_from_slice(src);
-        }
-        out.extend_from_slice(&sig);
-        out.extend_from_slice(&self.seq_id.to_le_bytes());
-        if self.pkt_type == TYPE_SYN || self.pkt_type == TYPE_CONNECT {
-            let mut cs = [0u8; 4];
-            let n = self.conn_sig.len().min(4);
-            if let (Some(dst), Some(src)) = (cs.get_mut(..n), self.conn_sig.get(..n)) {
-                dst.copy_from_slice(src);
-            }
-            out.extend_from_slice(&cs);
-        } else if self.pkt_type == TYPE_DATA {
-            out.push(self.fragment_id);
-        }
-        if (flags & FLAG_HAS_SIZE) != 0 {
-            out.extend_from_slice(&(self.payload.len() as u16).to_le_bytes());
-        }
-        out.extend_from_slice(&self.payload);
-        out.push(checksum_v0_u8(checksum_key, &out));
-        out
+        self.encode_v0_inner(checksum_key, true, false)
     }
 }
 

@@ -31,9 +31,7 @@ use std::time::Instant;
 use crate::util::crypto::{Aes, hmac_sha256, random_bytes, sha256};
 use crate::util::encoding::hex;
 
-pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
+pub(super) use crate::util::crypto::ct_eq;
 
 const CT_CCS: u8 = 20;
 const CT_ALERT: u8 = 21;

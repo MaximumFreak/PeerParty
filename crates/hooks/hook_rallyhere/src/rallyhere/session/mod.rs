@@ -558,11 +558,7 @@ pub(super) fn bound_instance(j: Json) -> Json {
 
 /// `s` cut to at most `max` bytes, on a character boundary.
 pub(super) fn short(s: &str, max: usize) -> String {
-    let mut end = s.len().min(max);
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
+    s[..s.floor_char_boundary(max)].to_string()
 }
 
 /// A text field of a request: a string, or a number written out.

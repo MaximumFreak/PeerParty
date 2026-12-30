@@ -10,6 +10,8 @@
 
 // ---------------------------------------------------------------- randomness
 
+pub use peerparty_protocol::transport::ct_eq;
+
 /// Random bytes from the OS's secure random source.
 pub fn random_bytes(n: usize) -> Vec<u8> {
     let mut out = vec![0u8; n];

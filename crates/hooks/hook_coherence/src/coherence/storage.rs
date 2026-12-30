@@ -237,20 +237,13 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
             (st.rev, snapshot_json(&st))
         });
         drop(st);
-        if let Some((my_rev, doc)) = pending
-            && let Err(e) = persist_snapshot(&player_id, my_rev, &doc)
-        {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
-            if st.rev == my_rev && st.loaded_for.as_deref() == Some(player_id.as_str()) {
-                st.rev = prev_rev;
-                for (k, v) in removed {
-                    st.objects.insert(k, v);
-                }
+        if let Some(err) = persist_or_rollback(&player_id, pending, |st| {
+            st.rev = prev_rev;
+            for (k, v) in removed {
+                st.objects.insert(k, v);
             }
-            return (
-                500,
-                error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
-            );
+        }) {
+            return err;
         }
         return (200, "{}".to_string());
     }
@@ -316,18 +309,11 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
             (st.rev, snapshot_json(&st))
         });
         drop(st);
-        if let Some((my_rev, doc)) = pending
-            && let Err(e) = persist_snapshot(&player_id, my_rev, &doc)
-        {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
-            if st.rev == my_rev && st.loaded_for.as_deref() == Some(player_id.as_str()) {
-                st.rev = prev_rev;
-                st.objects = prev_objects;
-            }
-            return (
-                500,
-                error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
-            );
+        if let Some(err) = persist_or_rollback(&player_id, pending, |st| {
+            st.rev = prev_rev;
+            st.objects = prev_objects;
+        }) {
+            return err;
         }
         return (200, "{}".to_string());
     }
@@ -379,20 +365,32 @@ pub fn handle_kv(body: &str) -> (u16, String) {
         .map(|(k, v)| Json::obj(vec![("key", Json::str(k)), ("value", Json::str(v))]))
         .collect();
     drop(st);
-    if let Some((my_rev, doc)) = pending
-        && let Err(e) = persist_snapshot(&player_id, my_rev, &doc)
-    {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
-        if st.rev == my_rev && st.loaded_for.as_deref() == Some(player_id.as_str()) {
-            st.rev = prev_rev;
-            st.kv = prev_kv;
-        }
-        return (
-            500,
-            error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
-        );
+    if let Some(err) = persist_or_rollback(&player_id, pending, |st| {
+        st.rev = prev_rev;
+        st.kv = prev_kv;
+    }) {
+        return err;
     }
     (200, Json::obj(vec![("kv", Json::Arr(pairs))]).to_string())
+}
+
+fn persist_or_rollback(
+    player_id: &str,
+    pending: Option<(u64, String)>,
+    rollback: impl FnOnce(&mut StorageState),
+) -> Option<(u16, String)> {
+    let (my_rev, doc) = pending?;
+    let Err(e) = persist_snapshot(player_id, my_rev, &doc) else {
+        return None;
+    };
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
+    if st.rev == my_rev && st.loaded_for.as_deref() == Some(player_id) {
+        rollback(&mut st);
+    }
+    Some((
+        500,
+        error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
+    ))
 }
 
 /// Handles `POST /reports` player reporting stub (no external telemetry).

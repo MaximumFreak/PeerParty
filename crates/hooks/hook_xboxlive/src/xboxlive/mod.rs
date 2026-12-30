@@ -44,7 +44,7 @@ pub mod state;
 pub mod ui;
 pub mod winhttp;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use peerparty_core::{Event, JoinResult, Lobby, PeerId};
 
@@ -551,37 +551,15 @@ pub(crate) fn search(query: peerparty_core::Query, wait: Duration) -> Vec<Lobby>
     };
     start_pump();
     let id = lan.search(query);
-    let (m, cv) = &state().waits;
-    let deadline = Instant::now() + wait;
-    let mut w = m.lock();
-    loop {
-        if let Some(r) = w.take_search(id) {
-            return r;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            log!("xboxlive: LAN search timed out");
-            return Vec::new();
-        }
-        w = w.wait_timeout(cv, left);
-    }
+    crate::util::baas::LanWaits::wait_search(&state().waits, id, wait).unwrap_or_else(|| {
+        log!("xboxlive: LAN search timed out");
+        Vec::new()
+    })
 }
 
 /// Waits for a LAN join to finish.
 pub(crate) fn wait_join(lobby: &str, wait: Duration) -> JoinResult {
-    let (m, cv) = &state().waits;
-    let deadline = Instant::now() + wait;
-    let mut w = m.lock();
-    loop {
-        if let Some(r) = w.take_join(lobby) {
-            return r;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return JoinResult::TimedOut;
-        }
-        w = w.wait_timeout(cv, left);
-    }
+    crate::util::baas::LanWaits::wait_join(&state().waits, lobby, wait)
 }
 
 /// Forgets a stale join result before starting a new join.

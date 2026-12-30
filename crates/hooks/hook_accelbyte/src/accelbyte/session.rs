@@ -131,12 +131,14 @@ fn configuration_json(lobby: &Lobby, kind: &str) -> Json {
     ])
 }
 
-/// Serializes a PeerParty `Lobby` into AccelByte's `ApimodelsGameSessionResponse`.
-pub fn lobby_to_game_session_json(ns: &str, lobby: &Lobby) -> Json {
+fn base_session_fields(
+    ns: &str,
+    lobby: &Lobby,
+    config_type: &str,
+) -> (String, Vec<(&'static str, Json)>) {
     let now = now_iso();
     let leader = peer_user_id(lobby.owner);
     let code = lobby_attr_str(lobby, "code");
-    let match_pool = lobby_attr_str(lobby, "match_pool");
     let version = lobby_attr_str(lobby, "version")
         .as_deref()
         .and_then(|s| s.parse::<i64>().ok())
@@ -148,66 +150,48 @@ pub fn lobby_to_game_session_json(ns: &str, lobby: &Lobby) -> Json {
         .unwrap_or_else(|| Json::obj(vec![]));
     let is_full = lobby.members.len() as u32 >= lobby.max_members;
 
+    let fields = vec![
+        ("id", Json::str(&lobby.id)),
+        ("namespace", Json::str(ns)),
+        ("createdAt", Json::str(&now)),
+        ("updatedAt", Json::str(&now)),
+        ("createdBy", Json::str(&leader)),
+        ("leaderID", Json::str(&leader)),
+        ("isActive", Json::Bool(true)),
+        ("isFull", Json::Bool(is_full)),
+        ("code", Json::str(code.as_deref().unwrap_or(""))),
+        ("version", Json::int(version)),
+        ("attributes", attributes),
+        ("configuration", configuration_json(lobby, config_type)),
+        ("members", Json::Arr(members_json(lobby, &now))),
+    ];
+    (now, fields)
+}
+
+/// Serializes a PeerParty `Lobby` into AccelByte's `ApimodelsGameSessionResponse`.
+pub fn lobby_to_game_session_json(ns: &str, lobby: &Lobby) -> Json {
+    let match_pool = lobby_attr_str(lobby, "match_pool");
+    let (now, mut fields) = base_session_fields(ns, lobby, "GAME");
     let ds_info = Json::obj(vec![
         ("CreatedAt", Json::str(&now)),
         ("RequestedAt", Json::str(&now)),
         ("Status", Json::str("AVAILABLE")),
         ("StatusV2", Json::str("AVAILABLE")),
     ]);
-
-    Json::obj(vec![
-        ("id", Json::str(&lobby.id)),
-        ("namespace", Json::str(ns)),
-        ("createdAt", Json::str(&now)),
-        ("updatedAt", Json::str(&now)),
-        ("createdBy", Json::str(&leader)),
-        ("leaderID", Json::str(&leader)),
-        ("isActive", Json::Bool(true)),
-        ("isFull", Json::Bool(is_full)),
-        ("code", Json::str(code.as_deref().unwrap_or(""))),
-        ("version", Json::int(version)),
+    fields.extend([
         ("matchPool", Json::str(match_pool.as_deref().unwrap_or(""))),
         ("backfillTicketID", Json::str("")),
-        ("attributes", attributes),
-        ("configuration", configuration_json(lobby, "GAME")),
-        ("members", Json::Arr(members_json(lobby, &now))),
         ("teams", Json::Arr(vec![])),
         ("ticketIDs", Json::Arr(vec![])),
         ("DSInformation", ds_info),
-    ])
+    ]);
+    Json::obj(fields)
 }
 
 /// Serializes a PeerParty `Lobby` into AccelByte's `ApimodelsPartySessionResponse`.
 pub fn lobby_to_party_json(ns: &str, lobby: &Lobby) -> Json {
-    let now = now_iso();
-    let leader = peer_user_id(lobby.owner);
-    let code = lobby_attr_str(lobby, "code");
-    let version = lobby_attr_str(lobby, "version")
-        .as_deref()
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(1);
-    let attrs_raw = lobby_attr_str(lobby, "attributes_json");
-    let attributes = attrs_raw
-        .as_deref()
-        .and_then(Json::parse)
-        .unwrap_or_else(|| Json::obj(vec![]));
-    let is_full = lobby.members.len() as u32 >= lobby.max_members;
-
-    Json::obj(vec![
-        ("id", Json::str(&lobby.id)),
-        ("namespace", Json::str(ns)),
-        ("createdAt", Json::str(&now)),
-        ("updatedAt", Json::str(&now)),
-        ("createdBy", Json::str(&leader)),
-        ("leaderID", Json::str(&leader)),
-        ("isActive", Json::Bool(true)),
-        ("isFull", Json::Bool(is_full)),
-        ("code", Json::str(code.as_deref().unwrap_or(""))),
-        ("version", Json::int(version)),
-        ("attributes", attributes),
-        ("configuration", configuration_json(lobby, "PARTY")),
-        ("members", Json::Arr(members_json(lobby, &now))),
-    ])
+    let (_, fields) = base_session_fields(ns, lobby, "PARTY");
+    Json::obj(fields)
 }
 
 fn search_lan_sync(ns: &str) -> Vec<Lobby> {
