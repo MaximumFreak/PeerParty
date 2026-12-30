@@ -102,7 +102,11 @@ def validate_json_schema(
 
     if "type" in schema:
         raw_type = schema["type"]
-        allowed_types = [raw_type] if isinstance(raw_type, str) else list(raw_type)
+        if isinstance(raw_type, str):
+            allowed_types = [raw_type]
+        else:
+            assert isinstance(raw_type, list)
+            allowed_types = raw_type
         if not any(_matches_type(instance, str(t)) for t in allowed_types):
             errors.append(
                 f"{path}: expected type {raw_type!r}, got {type(instance).__name__} ({instance!r})"
@@ -110,10 +114,16 @@ def validate_json_schema(
             return errors
 
     if isinstance(instance, str):
-        if "minLength" in schema and len(instance) < int(schema["minLength"]):  # type: ignore[arg-type]
-            errors.append(f"{path}: length {len(instance)} < minLength {schema['minLength']}")
-        if "maxLength" in schema and len(instance) > int(schema["maxLength"]):  # type: ignore[arg-type]
-            errors.append(f"{path}: length {len(instance)} > maxLength {schema['maxLength']}")
+        if "minLength" in schema:
+            min_len = schema["minLength"]
+            assert isinstance(min_len, int)
+            if len(instance) < min_len:
+                errors.append(f"{path}: length {len(instance)} < minLength {min_len}")
+        if "maxLength" in schema:
+            max_len = schema["maxLength"]
+            assert isinstance(max_len, int)
+            if len(instance) > max_len:
+                errors.append(f"{path}: length {len(instance)} > maxLength {max_len}")
         if "pattern" in schema and re.search(str(schema["pattern"]), instance) is None:
             errors.append(f"{path}: {instance!r} does not match pattern {schema['pattern']!r}")
 
@@ -124,10 +134,16 @@ def validate_json_schema(
             errors.append(f"{path}: {instance!r} > maximum {schema['maximum']}")
 
     if isinstance(instance, list):
-        if "minItems" in schema and len(instance) < int(schema["minItems"]):  # type: ignore[arg-type]
-            errors.append(f"{path}: len {len(instance)} < minItems {schema['minItems']}")
-        if "maxItems" in schema and len(instance) > int(schema["maxItems"]):  # type: ignore[arg-type]
-            errors.append(f"{path}: len {len(instance)} > maxItems {schema['maxItems']}")
+        if "minItems" in schema:
+            min_items = schema["minItems"]
+            assert isinstance(min_items, int)
+            if len(instance) < min_items:
+                errors.append(f"{path}: len {len(instance)} < minItems {min_items}")
+        if "maxItems" in schema:
+            max_items = schema["maxItems"]
+            assert isinstance(max_items, int)
+            if len(instance) > max_items:
+                errors.append(f"{path}: len {len(instance)} > maxItems {max_items}")
         if "items" in schema and isinstance(schema["items"], dict):
             item_schema = schema["items"]
             for idx, item in enumerate(instance):
@@ -141,18 +157,17 @@ def validate_json_schema(
             for key in required:
                 if key not in instance:
                     errors.append(f"{path}: missing required key {key!r}")
-        props = schema.get("properties", {}) if isinstance(schema.get("properties"), dict) else {}
-        pat_props = (
-            schema.get("patternProperties", {})
-            if isinstance(schema.get("patternProperties"), dict)
-            else {}
-        )
+        raw_props = schema.get("properties")
+        props: dict[str, object] = raw_props if isinstance(raw_props, dict) else {}
+        raw_pat_props = schema.get("patternProperties")
+        pat_props: dict[str, object] = raw_pat_props if isinstance(raw_pat_props, dict) else {}
         additional = schema.get("additionalProperties", True)
         for k, v in instance.items():
             matched_schema = False
-            if k in props and isinstance(props[k], dict):
+            prop_schema = props.get(k)
+            if isinstance(prop_schema, dict):
                 matched_schema = True
-                errors.extend(validate_json_schema(v, props[k], root_schema, f"{path}.{k}"))
+                errors.extend(validate_json_schema(v, prop_schema, root_schema, f"{path}.{k}"))
             for pat, sub in pat_props.items():
                 if re.search(str(pat), k) and isinstance(sub, dict):
                     matched_schema = True
@@ -217,7 +232,10 @@ def _audit_schema_node(node: object, root_schema: dict[str, object], path: str =
 
 def _extract_const_values(def_obj: dict[str, object], prop_name: str) -> set[str]:
     values: set[str] = set()
-    for branch in def_obj.get("oneOf", []):  # type: ignore[union-attr]
+    one_of = def_obj.get("oneOf")
+    if not isinstance(one_of, list):
+        return values
+    for branch in one_of:
         if not isinstance(branch, dict):
             continue
         props = branch.get("properties", {})

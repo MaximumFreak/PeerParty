@@ -14,6 +14,8 @@ import workspace_graph as wg
 
 
 class CiPlanTriggerTests(unittest.TestCase):
+    graph: wg.WorkspaceGraph
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.graph = wg.load_workspace()

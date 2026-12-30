@@ -527,23 +527,8 @@ jobs:
             release-assets/peerparty.exe
             release-assets/PeerParty-Linux-SteamOS.AppImage
 
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-
       - name: Generate SHA256SUMS and sign release assets with Cosign (keyless)
-        shell: bash
-        run: |
-          set -euo pipefail
-          cat release-assets/peerparty.exe.sha256 release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 > release-assets/SHA256SUMS
-          cosign sign-blob --yes \
-            --bundle release-assets/peerparty.exe.bundle \
-            release-assets/peerparty.exe
-          cosign sign-blob --yes \
-            --bundle release-assets/PeerParty-Linux-SteamOS.AppImage.bundle \
-            release-assets/PeerParty-Linux-SteamOS.AppImage
-          cosign sign-blob --yes \
-            --bundle release-assets/SHA256SUMS.bundle \
-            release-assets/SHA256SUMS
+        uses: ./.github/actions/sign-release-assets
 
       - name: Publish GitHub Release
         env:

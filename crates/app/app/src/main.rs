@@ -50,7 +50,7 @@ fn main() -> ExitCode {
     launch::install_crash_handlers();
     // No arguments: the window. `--updated`: the window, started by the update that
     // put this exe in place (update.rs); `--moved`: by the window that moved
-    // PeerParty's files (portable.rs).
+    // PeerParty's files (crates/app/rt/src/portable.rs).
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     // SAFETY: Called early in `main` before spawning any background threads or child
     // processes, satisfying `handle_startup_handoff`'s single-threaded precondition.

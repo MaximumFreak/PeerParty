@@ -17,3 +17,12 @@ Extracting dozens of SDK stand-ins into independent Tier 2b crates (`crates/hook
 - Tier 2b SDK crates depend only on Tier 0/1 crates (`base`, `protocol`, `core`, `hook_rt`), preserving strict four-tier acyclicity (`0 -> 1 -> 2a/2b -> 3`).
 - Unit tests across hook crates run safely in parallel without mutating process-wide `OnceLock` state.
 - Adding a new host capability requires updating the trait in `hook_rt::host`, `NoopHost`, the facade, and the zero-sized adapter in `peerparty_hook`.
+
+## Evolution / Amendment
+
+The original `TypeId`/`dyn Any` `BridgeHost` lookup has since been replaced with explicit compile-time capability traits (`CrossSdkHost`, `WindowStateHost`, `InputStateHost`) alongside `host::has_host()`, eliminating runtime type-erased downcasting in `crates/hooks/hook_rt/src/host/mod.rs` and its `facade`/`traits`/`noop` modules. In addition, the hook layer terminology originally grouped under Tier 2b was split into two ordered sub-tiers matching [ADR 0001](0001-four-tier-workspace.md):
+
+- **Tier 2b — Hook Primitives:** shared interception crates (`hook_input`, `hook_video`, `hook_window`, `hook_voice`, `hook_saves`).
+- **Tier 2c — SDK Stand-Ins:** per-SDK/service BaaS and platform hook crates (which depend on Tier 0/1 and may depend on Tier 2b primitives, never vice versa).
+
+The original ADR text above is preserved as historical context.

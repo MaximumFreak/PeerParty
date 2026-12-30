@@ -178,12 +178,11 @@ class LiveWorkspaceTests(unittest.TestCase):
 
         # Full CI plan must schedule every workspace member in at least one test job.
         full_plan = wg.compute_ci_plan(g, event_name="push", changed_files=None, pr_labels=set())
-        scheduled_full = (
-            set(full_plan["core_pkgs"])
-            | set(full_plan["hook_pkgs"])
-            | set(full_plan["app_pkgs"])
-            | set(full_plan["linux_pkgs"])
-        )
+        scheduled_full: set[str] = set()
+        for bucket in ("core_pkgs", "hook_pkgs", "app_pkgs", "linux_pkgs"):
+            pkgs = full_plan[bucket]
+            assert isinstance(pkgs, list)
+            scheduled_full.update(pkgs)
         self.assertEqual(scheduled_full, set(g.pkgs_for(g.members)))
 
         # Every workspace member must trigger a CI test job covering its package when modified.
@@ -195,12 +194,11 @@ class LiveWorkspaceTests(unittest.TestCase):
                 changed_files=[sample_rs],
                 pr_labels=set(),
             )
-            scheduled = (
-                set(plan["core_pkgs"])
-                | set(plan["hook_pkgs"])
-                | set(plan["app_pkgs"])
-                | set(plan["linux_pkgs"])
-            )
+            scheduled: set[str] = set()
+            for bucket in ("core_pkgs", "hook_pkgs", "app_pkgs", "linux_pkgs"):
+                pkgs = plan[bucket]
+                assert isinstance(pkgs, list)
+                scheduled.update(pkgs)
             self.assertIn(
                 g.pkg_name[member],
                 scheduled,
@@ -349,9 +347,11 @@ class LiveWorkspaceTests(unittest.TestCase):
             plan = wg.compute_ci_plan(
                 g, event_name="pull_request", changed_files=[changed], pr_labels=set()
             )
+            bucket_pkgs = plan[bucket]
+            assert isinstance(bucket_pkgs, list)
             self.assertIn(
                 expected_pkg,
-                plan[bucket],
+                bucket_pkgs,
                 f"Editing {changed} did not include {expected_pkg} in {bucket}",
             )
 
