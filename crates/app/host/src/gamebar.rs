@@ -130,11 +130,7 @@ fn covered(r: RECT, names: &mut HashMap<u32, bool>) -> bool {
     hits >= 4
 }
 
-fn is_gamebar_exe(name: &str) -> bool {
-    name.eq_ignore_ascii_case("gamebar.exe")
-        || name.eq_ignore_ascii_case("xboxgamebarwidgets.exe")
-        || name.eq_ignore_ascii_case("gamebarftserver.exe")
-}
+use crate::helpers::is_gamebar_exe;
 
 /// A process's exe file name.
 fn image_name(pid: u32) -> Option<String> {

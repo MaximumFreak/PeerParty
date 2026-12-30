@@ -31,19 +31,19 @@ const fn ior(nr: u32, size: u32) -> libc::c_ulong {
 }
 
 /// `EVIOCGID`: bus, vendor, product, version.
-pub(super) const EVIOCGID: libc::c_ulong = ior(0x02, 8);
+pub(crate) const EVIOCGID: libc::c_ulong = ior(0x02, 8);
 /// `EVIOCGNAME(128)`: the device's name.
-pub(super) const EVIOCGNAME: libc::c_ulong = ior(0x06, 128);
+pub(crate) const EVIOCGNAME: libc::c_ulong = ior(0x06, 128);
 /// `EVIOCGPHYS(128)`: physical USB/Bluetooth topology path (for `inst_key`).
-pub(super) const EVIOCGPHYS: libc::c_ulong = ior(0x07, 128);
+pub(crate) const EVIOCGPHYS: libc::c_ulong = ior(0x07, 128);
 /// `EVIOCGUNIQ(128)`: unique hardware serial / MAC address (for `serial_key`).
-pub(super) const EVIOCGUNIQ: libc::c_ulong = ior(0x08, 128);
+pub(crate) const EVIOCGUNIQ: libc::c_ulong = ior(0x08, 128);
 /// `EVIOCGKEY(96)`: current live key/button state bitmap on open.
 pub(super) const EVIOCGKEY: libc::c_ulong = ior(0x18, 96);
 /// `EVIOCGBIT(0, 4)`: supported event types (`EV_KEY`, `EV_REL`, `EV_ABS`).
-pub(super) const EVIOCGBIT_EV: libc::c_ulong = ior(0x20, 4);
+pub(crate) const EVIOCGBIT_EV: libc::c_ulong = ior(0x20, 4);
 /// `EVIOCGBIT(EV_KEY, 96)`: which keys and buttons it has (KEY_MAX is 0x2ff).
-pub(super) const EVIOCGBIT_KEY: libc::c_ulong = ior(0x21, 96);
+pub(crate) const EVIOCGBIT_KEY: libc::c_ulong = ior(0x21, 96);
 /// `EVIOCGBIT(EV_FF, 16)`: supported force-feedback effects (`FF_RUMBLE` = 0x50).
 #[cfg(target_os = "linux")]
 pub(super) const EVIOCGBIT_FF: libc::c_ulong = ior(0x35, 16);
@@ -158,7 +158,7 @@ impl FfHandle {
     }
 }
 
-pub(super) fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
+pub(crate) fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
     let mut buf = [0u8; 128];
     // SAFETY: `fd` is an open evdev descriptor and `req` writes at most 128 bytes into `buf`.
     let n = unsafe { libc::ioctl(fd, req, buf.as_mut_ptr()) };
@@ -313,19 +313,11 @@ fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
     out
 }
 
-#[derive(Default)]
-struct KbmListCache {
-    entries: Vec<KbmDeviceInfo>,
-    cached_gen: u64,
-    updated_at: Option<std::time::Instant>,
-    in_flight: bool,
-    wake: Option<Box<dyn FnOnce() + Send>>,
-}
-
 /// Enumerates physical keyboards and mice visible in `/dev/input/event*` for Input Stage
 /// without blocking the caller: returns the cached snapshot immediately and refreshes on
 /// a background thread when uninitialized, stale, or after an evdev hotplug event.
 pub fn list_kbm_devices_with_wake(wake: Option<Box<dyn FnOnce() + Send>>) -> Vec<KbmDeviceInfo> {
+    use crate::input_hub::routing::{KbmListCache, refresh_kbm_list_cache};
     static CACHE: std::sync::OnceLock<Mutex<KbmListCache>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(KbmListCache::default()));
     let cur_gen = crate::input_hub::linux_raw::hotplug_gen();
@@ -334,67 +326,14 @@ pub fn list_kbm_devices_with_wake(wake: Option<Box<dyn FnOnce() + Send>>) -> Vec
     } else {
         std::time::Duration::from_secs(4)
     };
-    let (mut out, spawn) = {
-        let mut guard = cache.lock();
-        let stale = guard
-            .updated_at
-            .is_none_or(|at| guard.cached_gen != cur_gen || at.elapsed() >= ttl);
-        let mut should_spawn = false;
-        if stale {
-            if wake.is_some() && guard.wake.is_none() {
-                guard.wake = wake;
-            }
-            if !guard.in_flight {
-                guard.in_flight = true;
-                should_spawn = true;
-            }
-        }
-        (guard.entries.clone(), should_spawn)
-    };
-    if spawn
-        && std::thread::Builder::new()
-            .name("peerparty-kbm-enum".into())
-            .spawn(move || {
-                let mut any_changed = false;
-                for attempt in 0..4 {
-                    let gen_before = crate::input_hub::linux_raw::hotplug_gen();
-                    let fresh = enumerate_kbm_devices();
-                    let gen_after = crate::input_hub::linux_raw::hotplug_gen();
-                    let (done, wake_cb) = {
-                        let mut guard = cache.lock();
-                        let changed = guard.entries != fresh || guard.updated_at.is_none();
-                        any_changed |= changed;
-                        guard.entries = fresh;
-                        guard.cached_gen = gen_before;
-                        guard.updated_at = Some(std::time::Instant::now());
-                        if gen_after != gen_before && attempt < 3 {
-                            (false, None)
-                        } else {
-                            guard.in_flight = false;
-                            let cb = if any_changed || gen_after != gen_before {
-                                guard.wake.take()
-                            } else {
-                                None
-                            };
-                            guard.wake = None;
-                            (true, cb)
-                        }
-                    };
-                    if done {
-                        if let Some(w) = wake_cb {
-                            w();
-                        }
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-            })
-            .is_err()
-    {
-        let mut guard = cache.lock();
-        guard.in_flight = false;
-        guard.wake = None;
-    }
+    let mut out = refresh_kbm_list_cache(
+        cache,
+        cur_gen,
+        ttl,
+        wake,
+        crate::input_hub::linux_raw::hotplug_gen,
+        enumerate_kbm_devices,
+    );
     for d in &mut out {
         let (active, last_activity) = crate::input_hub::linux_raw::activity_for(d.key);
         d.active = active;

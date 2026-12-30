@@ -9,7 +9,7 @@ pub mod linux_raw;
 mod overlay;
 mod publish;
 mod raw;
-mod routing;
+pub(crate) mod routing;
 mod session;
 mod shm;
 #[cfg(test)]

@@ -14,7 +14,7 @@ pub(super) use raw_win::*;
 pub(crate) mod raw_win {
     use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::ops::{Deref, DerefMut};
+    use std::ops::Deref;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::Instant;
@@ -122,19 +122,6 @@ pub(crate) mod raw_win {
         pub(crate) engine: DirectEngine,
         mouse_move_posted: HashMap<u64, (u32, Instant)>,
         high_priority: bool,
-    }
-
-    impl Deref for ThreadState {
-        type Target = DirectEngine;
-        fn deref(&self) -> &Self::Target {
-            &self.engine
-        }
-    }
-
-    impl DerefMut for ThreadState {
-        fn deref_mut(&mut self) -> &mut Self::Target {
-            &mut self.engine
-        }
     }
 
     thread_local! {

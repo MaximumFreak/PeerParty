@@ -2,7 +2,7 @@
 
 use peerparty_protocol::input_shm::{
     INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_STANDBY, InputMode, InputSnapshot, PaneProjection,
-    VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel,
+    VirtualPad, VirtualWheel,
 };
 use peerparty_protocol::session::{ANY_KEYBOARD, InputAssignment};
 use peerparty_rt::launch_types::{InstanceInputMode, InstanceInputs, KbmDeviceBinding};
@@ -11,22 +11,17 @@ use super::overlay::{apply_pad_held, merge_overlay_kbm, merge_overlay_pad, pane_
 #[cfg(any(windows, unix))]
 use super::raw_kbm;
 use super::routing::{
-    Kbm, RouteCtx, RouteDevices, assign_non_xinput_slots, combined_excluding, compute_pad_standby,
+    Kbm, RouteCtx, RouteDevices, apply_kbm_profile, assign_non_xinput_slots, compute_pad_standby,
     reading_pad, reading_wheel, route, route_profile_from,
 };
 use super::{FocusTarget, InputHub, InputInstance, pad};
 
 impl InputHub {
-    /// Fast mouse/keyboard publish for composable `InstanceInputs` profiles (runs between
-    /// full ticks when only mouse/keyboard moved).
-    pub fn publish_kbm_profiles<I: InputInstance>(
+    fn collect_pinned_kbm<I: InputInstance>(
         &mut self,
-        instances: &mut [I],
+        instances: &[I],
         profiles: &[InstanceInputs],
-        multi_mouse: bool,
-        (focus, focus_cursor, focus_pane, pane_hwnds): FocusTarget<'_>,
     ) {
-        self.kbm_focus = focus;
         self.scratch_pinned_kbs.clear();
         self.scratch_pinned_mice.clear();
         for (i, p) in profiles.iter().enumerate() {
@@ -42,6 +37,19 @@ impl InputHub {
                 self.scratch_pinned_mice.push(m);
             }
         }
+    }
+
+    /// Fast mouse/keyboard publish for composable `InstanceInputs` profiles (runs between
+    /// full ticks when only mouse/keyboard moved).
+    pub fn publish_kbm_profiles<I: InputInstance>(
+        &mut self,
+        instances: &mut [I],
+        profiles: &[InstanceInputs],
+        multi_mouse: bool,
+        (focus, focus_cursor, focus_pane, pane_hwnds): FocusTarget<'_>,
+    ) {
+        self.kbm_focus = focus;
+        self.collect_pinned_kbm(instances, profiles);
         #[cfg(any(windows, unix))]
         let kbm_guard = raw_kbm().lock();
         #[cfg(any(windows, unix))]
@@ -74,56 +82,14 @@ impl InputHub {
                 ..focus_pane
             };
             s.pane = idle_pane;
-            let shared_kbm = if is_focus
-                && (prof.keyboard == KbmDeviceBinding::Shared
-                    || prof.mouse == KbmDeviceBinding::Shared)
-            {
-                Some(combined_excluding(
-                    &k.keyboards,
-                    &k.mice,
-                    focus_cursor,
-                    pinned_kbs,
-                    pinned_mice,
-                ))
-            } else {
-                None
-            };
-            match prof.keyboard {
-                KbmDeviceBinding::None => s.keyboard = VirtualKeyboard::default(),
-                KbmDeviceBinding::Shared => {
-                    s.keyboard = shared_kbm.map_or_else(VirtualKeyboard::default, |(kb, _)| kb);
-                }
-                KbmDeviceBinding::Pinned(kb_key) => {
-                    let mut kb = k.keyboards.get(&kb_key).copied().unwrap_or_default();
-                    kb.active = true;
-                    kb.device_key = kb_key;
-                    s.keyboard = kb;
-                }
-            }
-            match prof.mouse {
-                KbmDeviceBinding::None => s.mouse = VirtualMouse::default(),
-                KbmDeviceBinding::Shared => {
-                    if let Some((_, mut ms)) = shared_kbm {
-                        ms.virtual_cursor = multi_mouse;
-                        s.mouse = ms;
-                        if !multi_mouse {
-                            s.pane = active_focus_pane;
-                        }
-                    } else {
-                        s.mouse = VirtualMouse::default();
-                    }
-                }
-                KbmDeviceBinding::Pinned(ms_key) => {
-                    let mut ms = k.mice.get(&ms_key).copied().unwrap_or_default();
-                    ms.active = true;
-                    ms.device_key = ms_key;
-                    ms.virtual_cursor = multi_mouse;
-                    s.mouse = ms;
-                    if !multi_mouse && is_focus {
-                        s.pane = active_focus_pane;
-                    }
-                }
-            }
+            apply_kbm_profile(
+                &mut s,
+                prof,
+                &k.keyboards,
+                &k.mice,
+                (pinned_kbs, pinned_mice),
+                (is_focus, multi_mouse, focus_cursor, active_focus_pane),
+            );
             let (mut rm, mut rk) = (false, false);
             if let Some(ov) = self.remote_overlay
                 && ov.instance == idx
@@ -313,21 +279,7 @@ impl InputHub {
         let is_open = |i: usize| open.get(i).copied().unwrap_or(false);
         let is_held = |i: usize| pads_held.get(i).copied().unwrap_or(false);
         self.kbm_focus = focus.filter(|&f| !is_open(f));
-        self.scratch_pinned_kbs.clear();
-        self.scratch_pinned_mice.clear();
-        for (i, p) in profiles.iter().enumerate() {
-            if p.mode == InstanceInputMode::WatchOnly
-                || !instances.get(i).is_some_and(|inst| !inst.is_gone())
-            {
-                continue;
-            }
-            if let KbmDeviceBinding::Pinned(k) = p.keyboard {
-                self.scratch_pinned_kbs.push(k);
-            }
-            if let KbmDeviceBinding::Pinned(m) = p.mouse {
-                self.scratch_pinned_mice.push(m);
-            }
-        }
+        self.collect_pinned_kbm(instances, profiles);
         let mut pad_notes_needed: Vec<(usize, InputSnapshot)> = Vec::new();
         {
             #[cfg(any(windows, unix))]

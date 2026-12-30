@@ -284,13 +284,11 @@ impl CompanionHostState {
                     peerparty_rt::logging::shell_note(&format!(
                         "companion: device '{device}' connected ({width}x{height} @{refresh_hz}Hz)"
                     ));
-                    if let Some(c) = compositor.as_deref_mut()
-                        && c.update_companion_monitor(
+                    if let Some(c) = compositor.as_deref_mut() {
+                        panes_stale |= c.update_companion_monitor(
                             companion_virtual_bounds(width, height),
                             refresh_hz,
-                        )
-                    {
-                        panes_stale = true;
+                        );
                     }
                 }
                 CompanionEvent::Resized {
@@ -298,13 +296,11 @@ impl CompanionHostState {
                     height,
                     refresh_hz,
                 } => {
-                    if let Some(c) = compositor.as_deref_mut()
-                        && c.update_companion_monitor(
+                    if let Some(c) = compositor.as_deref_mut() {
+                        panes_stale |= c.update_companion_monitor(
                             companion_virtual_bounds(width, height),
                             refresh_hz,
-                        )
-                    {
-                        panes_stale = true;
+                        );
                     }
                 }
                 CompanionEvent::Disconnected => {

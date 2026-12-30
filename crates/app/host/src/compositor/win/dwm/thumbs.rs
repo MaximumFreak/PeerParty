@@ -8,6 +8,41 @@ use super::super::state::{HostWindow, client_size};
 use super::{Thumbnail, ThumbnailProperties, dwm, dwm_source_size};
 use crate::compositor::{PaneRect, compute_fit_rotated_aspect, effective_source_size};
 
+fn update_dwm_thumbnail(
+    dwm: Option<&peerparty_display::win_dwm::DwmThumbnails>,
+    hwnd: HWND,
+    source: u64,
+    thumbnail: &mut Thumbnail,
+    dest: PaneRect,
+    visible: bool,
+) {
+    let Some(dwm) = dwm else { return };
+    if visible && *thumbnail == 0 {
+        let mut thumb: Thumbnail = 0;
+        // SAFETY: `hwnd` is a live compositor HWND, `source` is its source window, and `&mut thumb` is valid.
+        if unsafe { (dwm.register)(hwnd, source as HWND, &mut thumb) } >= 0 {
+            *thumbnail = thumb;
+        }
+    }
+    if *thumbnail != 0 {
+        let (w, h) = (
+            i32::try_from(dest.width).unwrap_or(i32::MAX),
+            i32::try_from(dest.height).unwrap_or(i32::MAX),
+        );
+        let props = ThumbnailProperties::new(
+            RECT {
+                left: dest.x,
+                top: dest.y,
+                right: dest.x.saturating_add(w),
+                bottom: dest.y.saturating_add(h),
+            },
+            visible,
+        );
+        // SAFETY: `*thumbnail` is a registered non-zero DWM thumbnail handle and `&props` is valid.
+        unsafe { (dwm.update)(*thumbnail, &props) };
+    }
+}
+
 impl HostWindow {
     pub(in super::super) fn update(
         &mut self,
@@ -105,33 +140,7 @@ impl HostWindow {
             self.stage_transform.is_some(),
             dest,
         );
-        if visible
-            && s.thumbnail == 0
-            && let Some(dwm) = dwm
-        {
-            let mut thumb: Thumbnail = 0;
-            // SAFETY: `self.hwnd` is a live compositor HWND, `s.source` is its source window, and `&mut thumb` is valid.
-            if unsafe { (dwm.register)(self.hwnd, s.source as HWND, &mut thumb) } >= 0 {
-                s.thumbnail = thumb;
-            }
-        }
-        let (w, h) = (
-            i32::try_from(dest.width).unwrap_or(i32::MAX),
-            i32::try_from(dest.height).unwrap_or(i32::MAX),
-        );
-        let props = ThumbnailProperties::new(
-            RECT {
-                left: dest.x,
-                top: dest.y,
-                right: dest.x.saturating_add(w),
-                bottom: dest.y.saturating_add(h),
-            },
-            visible,
-        );
-        if let Some(dwm) = dwm.filter(|_| s.thumbnail != 0) {
-            // SAFETY: `s.thumbnail` is a registered non-zero DWM thumbnail handle and `&props` is valid.
-            unsafe { (dwm.update)(s.thumbnail, &props) };
-        }
+        update_dwm_thumbnail(dwm, self.hwnd, s.source, &mut s.thumbnail, dest, visible);
     }
 
     /// Updates local stage state and DWM thumbnail suppression without waking `Gpu`
@@ -171,30 +180,14 @@ impl HostWindow {
                 stage.is_some(),
                 s.dest,
             );
-            if visible && s.thumbnail == 0 {
-                let mut thumb: Thumbnail = 0;
-                // SAFETY: `self.hwnd` is a live compositor HWND, `s.source` is its source window, and `&mut thumb` is valid.
-                if unsafe { (dwm.register)(self.hwnd, s.source as HWND, &mut thumb) } >= 0 {
-                    s.thumbnail = thumb;
-                }
-            }
-            if s.thumbnail != 0 {
-                let (w, h) = (
-                    i32::try_from(s.dest.width).unwrap_or(i32::MAX),
-                    i32::try_from(s.dest.height).unwrap_or(i32::MAX),
-                );
-                let props = ThumbnailProperties::new(
-                    RECT {
-                        left: s.dest.x,
-                        top: s.dest.y,
-                        right: s.dest.x.saturating_add(w),
-                        bottom: s.dest.y.saturating_add(h),
-                    },
-                    visible,
-                );
-                // SAFETY: `s.thumbnail` is a registered non-zero DWM thumbnail handle and `&props` is valid.
-                unsafe { (dwm.update)(s.thumbnail, &props) };
-            }
+            update_dwm_thumbnail(
+                Some(dwm),
+                self.hwnd,
+                s.source,
+                &mut s.thumbnail,
+                s.dest,
+                visible,
+            );
         }
     }
 

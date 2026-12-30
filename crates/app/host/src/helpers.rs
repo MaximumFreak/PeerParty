@@ -6,6 +6,12 @@ use peerparty_ui_kit::shared::{EdgeLatch, KeyEdges};
 
 use peerparty_input::pad;
 
+pub(crate) fn is_gamebar_exe(name: &str) -> bool {
+    name.eq_ignore_ascii_case("gamebar.exe")
+        || name.eq_ignore_ascii_case("xboxgamebarwidgets.exe")
+        || name.eq_ignore_ascii_case("gamebarftserver.exe")
+}
+
 /// Whether `pid` belongs to Xbox Game Bar (which can momentarily take focus or overlay
 /// the screen when the Xbox Guide button is pressed).
 pub(crate) fn is_gamebar_pid(pid: u32) -> bool {
@@ -18,9 +24,7 @@ pub(crate) fn is_gamebar_pid(pid: u32) -> bool {
     let Some(name) = exe.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    name.eq_ignore_ascii_case("gamebar.exe")
-        || name.eq_ignore_ascii_case("xboxgamebarwidgets.exe")
-        || name.eq_ignore_ascii_case("gamebarftserver.exe")
+    is_gamebar_exe(name)
 }
 
 pub(crate) fn fg_process_label(pid: u32, none: bool) -> String {

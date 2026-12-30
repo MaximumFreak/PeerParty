@@ -314,44 +314,7 @@ pub(super) fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: 
     let state = Arc::new(Mutex::new(init_t.state()));
     let alive = Arc::new(AtomicBool::new(true));
     #[cfg(target_os = "linux")]
-    let ff = {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut ev_bits = [0u8; 4];
-        // SAFETY: `fd` is an open evdev descriptor and `ev_bits` matches `EVIOCGBIT_EV` (4 bytes).
-        let ev_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) };
-        let has_ev_ff = ev_rc >= 0
-            && ev_bits
-                .get(usize::from(EV_FF / 8))
-                .is_some_and(|b| b & (1 << (EV_FF % 8)) != 0);
-        let mut ff_bits = [0u8; 16];
-        let ff_rc = if has_ev_ff {
-            // SAFETY: `fd` is an open evdev descriptor and `ff_bits` matches `EVIOCGBIT_FF` (16 bytes).
-            unsafe { libc::ioctl(fd, EVIOCGBIT_FF, ff_bits.as_mut_ptr()) }
-        } else {
-            -1
-        };
-        let has_rumble = ff_rc >= 0
-            && ff_bits
-                .get(usize::from(FF_RUMBLE / 8))
-                .is_some_and(|b| b & (1 << (FF_RUMBLE % 8)) != 0);
-        if has_rumble {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&path)
-                .ok()
-                .map(|f| {
-                    Arc::new(Mutex::new(Box::new(FfHandle {
-                        file: f,
-                        effect_id: -1,
-                        last_at: None,
-                        disabled: false,
-                    }) as Box<dyn RumbleSink>))
-                })
-        } else {
-            None
-        }
-    };
+    let ff = open_ff_rumble_handle(fd, &path);
     {
         let mut guard = list.lock();
         guard.push(Hid {
@@ -436,8 +399,6 @@ pub(super) fn attach_deck_steam_companion(
     threads: &Arc<Threads>,
     probed: ProbedPad,
 ) {
-    use std::os::unix::fs::OpenOptionsExt;
-
     let ProbedPad {
         mut file,
         path,
@@ -472,41 +433,7 @@ pub(super) fn attach_deck_steam_companion(
         rz: range(ABS_RZ).unwrap_or(default.rz),
     };
 
-    let mut ev_bits = [0u8; 4];
-    // SAFETY: `fd` is an open evdev descriptor and `ev_bits` matches `EVIOCGBIT_EV` (4 bytes).
-    let ev_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) };
-    let has_ev_ff = ev_rc >= 0
-        && ev_bits
-            .get(usize::from(EV_FF / 8))
-            .is_some_and(|b| b & (1 << (EV_FF % 8)) != 0);
-    let mut ff_bits = [0u8; 16];
-    let ff_rc = if has_ev_ff {
-        // SAFETY: `fd` is an open evdev descriptor and `ff_bits` matches `EVIOCGBIT_FF` (16 bytes).
-        unsafe { libc::ioctl(fd, EVIOCGBIT_FF, ff_bits.as_mut_ptr()) }
-    } else {
-        -1
-    };
-    let has_rumble = ff_rc >= 0
-        && ff_bits
-            .get(usize::from(FF_RUMBLE / 8))
-            .is_some_and(|b| b & (1 << (FF_RUMBLE % 8)) != 0);
-    let ff = if has_rumble {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&path)
-            .ok()
-            .map(|f| {
-                Arc::new(Mutex::new(Box::new(FfHandle {
-                    file: f,
-                    effect_id: -1,
-                    last_at: None,
-                    disabled: false,
-                }) as Box<dyn RumbleSink>))
-            })
-    } else {
-        None
-    };
+    let ff = open_ff_rumble_handle(fd, &path);
     let has_ff = ff.is_some();
     // Attach FF_RUMBLE before spawning the reader thread so an immediate exit
     // (and its release_steam_companion call) cannot race ahead and leave a
@@ -569,4 +496,43 @@ pub(super) fn attach_deck_steam_companion(
     peerparty_rt::logging::shell_note(&format!(
         "steamdeck_hid: attached Steam Input companion {path} ({product:?}, rumble={has_ff})"
     ));
+}
+
+#[cfg(target_os = "linux")]
+fn open_ff_rumble_handle(fd: libc::c_int, path: &str) -> Option<Arc<Mutex<Box<dyn RumbleSink>>>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut ev_bits = [0u8; 4];
+    // SAFETY: `fd` is an open evdev descriptor and `ev_bits` matches `EVIOCGBIT_EV` (4 bytes).
+    let ev_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) };
+    let has_ev_ff = ev_rc >= 0
+        && ev_bits
+            .get(usize::from(EV_FF / 8))
+            .is_some_and(|b| b & (1 << (EV_FF % 8)) != 0);
+    let mut ff_bits = [0u8; 16];
+    let ff_rc = if has_ev_ff {
+        // SAFETY: `fd` is an open evdev descriptor and `ff_bits` matches `EVIOCGBIT_FF` (16 bytes).
+        unsafe { libc::ioctl(fd, EVIOCGBIT_FF, ff_bits.as_mut_ptr()) }
+    } else {
+        -1
+    };
+    let has_rumble = ff_rc >= 0
+        && ff_bits
+            .get(usize::from(FF_RUMBLE / 8))
+            .is_some_and(|b| b & (1 << (FF_RUMBLE % 8)) != 0);
+    if !has_rumble {
+        return None;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()
+        .map(|f| {
+            Arc::new(Mutex::new(Box::new(FfHandle {
+                file: f,
+                effect_id: -1,
+                last_at: None,
+                disabled: false,
+            }) as Box<dyn RumbleSink>))
+        })
 }

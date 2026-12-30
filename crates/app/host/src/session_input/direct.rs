@@ -336,55 +336,52 @@ impl InputRoutingState {
                     "Updated from Full Menu",
                 ));
             }
-            ShellAction::AssignInputDevice { target, device } => {
-                let total = stagger_total.max(instances.len()).max(target + 1);
+            ShellAction::AssignInputDevice { target, ref device }
+            | ShellAction::UnassignInputDevice { target, ref device } => {
+                let is_assign = matches!(act, ShellAction::AssignInputDevice { .. });
+                let total =
+                    stagger_total
+                        .max(instances.len())
+                        .max(if is_assign { target + 1 } else { 0 });
                 let mut profiles: Vec<InstanceInputs> =
                     self.inputs.iter().map(SlotInput::to_profile).collect();
                 profiles.resize_with(total, InstanceInputs::auto);
-                peerparty_input::stage::assign_device_to_instance(&mut profiles, target, &device);
+                if is_assign {
+                    peerparty_input::stage::assign_device_to_instance(
+                        &mut profiles,
+                        target,
+                        device,
+                    );
+                } else {
+                    peerparty_input::stage::unassign_device_from_instance(
+                        &mut profiles,
+                        target,
+                        device,
+                    );
+                }
                 self.inputs.set(
                     profiles
                         .into_iter()
                         .map(InstanceInputs::into_slot_input)
                         .collect(),
                 );
-                if matches!(
-                    device,
-                    peerparty_input::stage::StageDevice::Keyboard { .. }
-                        | peerparty_input::stage::StageDevice::Mouse { .. }
-                ) {
+                if is_assign
+                    && matches!(
+                        device,
+                        peerparty_input::stage::StageDevice::Keyboard { .. }
+                            | peerparty_input::stage::StageDevice::Mouse { .. }
+                    )
+                {
                     self.kbm_off.set(false);
                 }
                 self.rebuild_seat_map(stagger_total, instances.len(), input, pads);
                 out.sync_direct = true;
                 out.update_capture = true;
                 let (_, label) = device.name_entry();
+                let verb = if is_assign { "assigned" } else { "unassigned" };
+                let prep = if is_assign { "to" } else { "from" };
                 cur.send(&HostMsg::Note {
-                    text: format!("input: assigned {label} to player {}", target + 1),
-                });
-            }
-            ShellAction::UnassignInputDevice { target, device } => {
-                let total = stagger_total.max(instances.len());
-                let mut profiles: Vec<InstanceInputs> =
-                    self.inputs.iter().map(SlotInput::to_profile).collect();
-                profiles.resize_with(total, InstanceInputs::auto);
-                peerparty_input::stage::unassign_device_from_instance(
-                    &mut profiles,
-                    target,
-                    &device,
-                );
-                self.inputs.set(
-                    profiles
-                        .into_iter()
-                        .map(InstanceInputs::into_slot_input)
-                        .collect(),
-                );
-                self.rebuild_seat_map(stagger_total, instances.len(), input, pads);
-                out.sync_direct = true;
-                out.update_capture = true;
-                let (_, label) = device.name_entry();
-                cur.send(&HostMsg::Note {
-                    text: format!("input: unassigned {label} from player {}", target + 1),
+                    text: format!("input: {verb} {label} {prep} player {}", target + 1),
                 });
             }
             ShellAction::SetLiveProfile { target, profile } => {
