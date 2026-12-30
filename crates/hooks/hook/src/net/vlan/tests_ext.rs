@@ -559,3 +559,15 @@ fn ipv6_only_socket_detection_matches_winsock_bind_behavior() {
         0
     );
 }
+
+#[test]
+fn ephemeral_localhost_binds_stay_native_while_fixed_and_bridge_loopback_isolate() {
+    assert!(!should_isolate_loopback_bind(Ipv4Addr::LOCALHOST, 0));
+    assert!(should_isolate_loopback_bind(Ipv4Addr::LOCALHOST, 8080));
+    assert!(should_isolate_loopback_bind(Ipv4Addr::new(127, 0, 1, 1), 0));
+    assert!(should_isolate_loopback_bind(Ipv4Addr::new(127, 3, 1, 2), 0));
+    assert!(should_isolate_loopback_bind(
+        Ipv4Addr::new(127, 3, 1, 2),
+        12345
+    ));
+}

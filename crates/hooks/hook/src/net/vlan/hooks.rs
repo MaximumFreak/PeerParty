@@ -155,7 +155,28 @@ crate::sys::ffi::ffi_fn! {
 
         // 2. Explicit loopback bind (`127.0..span.x.y`): namespace per slot so hardcoded
         //    loopback bridges (`127.0.1.x`, `127.3.1.x`, `127.3.2.x`, `127.0.0.1:fixed`)
-        //    never collide across copies!
+        //    never collide across copies! Ephemeral `127.0.0.1:0` binds stay native.
+        if !should_isolate_loopback_bind(ip, port) {
+            // SAFETY: Forwarding original `bind` arguments to the hooked real function.
+            let rc = unsafe { real.call(s, name, len) };
+            if rc == 0 {
+                let _err = LastErrorGuard::new();
+                // SAFETY: `s` is a valid bound socket handle.
+                let bound_port = unsafe { real_sockname(s) }
+                    .map(|(a, _)| a.port())
+                    .unwrap_or(0);
+                RUNTIME.sockets.write().insert(
+                    s,
+                    SockKind::LoopbackBound {
+                        is_udp,
+                        orig_ip: ip,
+                        port: bound_port,
+                    },
+                );
+                crate::net::ipfwd::note_local_port(s, bound_port);
+            }
+            return rc;
+        }
         if let Some(ns) = to_slot_loopback(ip, st.loopback_base, st.loopback_span) {
             let rc = if ns != ip {
                 // SAFETY: `parse_sa` succeeded so `name` is readable for `len.min(28)` bytes matching `v6`.
