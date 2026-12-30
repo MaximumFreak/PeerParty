@@ -140,15 +140,6 @@ class DeviceInfo(C.Structure):
     ]
 
 
-def text_id(p):
-    buf = C.create_string_buffer(64)
-    n = C.c_int32(64)
-    fn("EOS_ProductUserId_ToString", C.c_int32, C.c_void_p, C.c_char_p, C.POINTER(C.c_int32))(
-        p, buf, C.byref(n)
-    )
-    return buf.value
-
-
 add = lambda name: fn(name, C.c_uint64, C.c_void_p, C.c_void_p, C.c_void_p, CB)
 ro = RoomOpts(1, me, ROOM)
 ev = {"status": [], "speaking": [], "frames": [], "data": []}

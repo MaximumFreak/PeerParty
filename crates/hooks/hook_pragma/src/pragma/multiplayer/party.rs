@@ -5,7 +5,7 @@ use crate::util::encoding::{random_text, uuid};
 use crate::util::json::Json;
 
 use super::super::auth::{
-    local_identity, peer_from_pragma_id, player_id_of, response_type_for, rpc_error, rpc_response,
+    local_identity, response_type_for, rpc_error, rpc_response, social_id_of,
 };
 use super::game_instance::create_or_join_match_game_instance;
 use super::{
@@ -188,7 +188,7 @@ fn party_send_invite(
             st.invites.insert(invite.invite_id.clone(), invite.clone());
         }
     }
-    if let Some(target_peer) = peer_from_pragma_id(&invitee_id)
+    if let Some(target_peer) = crate::util::encoding::peer_from_hex(&invitee_id)
         && let Some(lan) = crate::net::lan_if_started()
     {
         if target_peer == lan.me() {
@@ -413,7 +413,7 @@ fn party_leave_or_kick(
             );
         } else {
             if let Some(lan_id) = party.lan_id.as_deref()
-                && let Some(target_peer) = peer_from_pragma_id(target)
+                && let Some(target_peer) = crate::util::encoding::peer_from_hex(target)
                 && let Some(lan) = crate::net::lan_if_started()
             {
                 let _ = lan.kick(lan_id, target_peer);
@@ -427,7 +427,7 @@ fn party_leave_or_kick(
 
 pub(super) fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, String) {
     let (local_peer, local_social_id, local_name, local_disc) = local_identity();
-    let local_player_id = player_id_of(local_peer);
+    let local_player_id = social_id_of(local_peer);
     let resp_type = response_type_for(rpc_type);
 
     match rpc_type {

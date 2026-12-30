@@ -129,13 +129,21 @@ def _skip_rust_char_literal(line: str, i: int) -> int | None:
     return None
 
 
-def _scan_rust_line_masked(
+def _scan_rust_line_core(
     line: str,
     block_depth: int = 0,
     raw_hashes: int | None = None,
     in_string: bool = False,
-) -> tuple[str, int, int, int, int | None, bool]:
-    """Strip comments and mask string/raw-string/char literal interiors with spaces."""
+    *,
+    mask_literals: bool = True,
+    collect_delims: bool = False,
+) -> tuple[str, int, int, str, int, int | None, bool]:
+    """Scan one Rust line, stripping comments and tracking block comments and raw strings.
+
+    When ``mask_literals=True``, string/raw-string/char literals are replaced with spaces and
+    unclosed normal strings carry ``in_string=True`` to the next line. When
+    ``mask_literals=False``, literals are kept verbatim in the returned code string.
+    """
     n = len(line)
     if (
         block_depth == 0
@@ -145,17 +153,19 @@ def _scan_rust_line_masked(
         and '"' not in line
         and "'" not in line
     ):
-        return line, line.count("{"), line.count("}"), 0, None, False
+        delims = "".join(ch for ch in line if ch in "()[]{};") if collect_delims else ""
+        return line, line.count("{"), line.count("}"), delims, 0, None, False
 
     i = 0
     opens = 0
     closes = 0
+    delim_chars: list[str] = []
     out: list[str] = []
 
-    if in_string:
+    if mask_literals and in_string:
         end, closed = _skip_normal_string(line, 0)
         if not closed:
-            return " " * n, 0, 0, 0, None, True
+            return " " * n, 0, 0, "", 0, None, True
         out.append(" " * end)
         i = end
         in_string = False
@@ -164,7 +174,9 @@ def _scan_rust_line_masked(
         end_tok = '"' + ("#" * raw_hashes)
         k = line.find(end_tok)
         if k == -1:
-            return " " * n, 0, 0, 0, raw_hashes, False
+            if not mask_literals and line.endswith("\n"):
+                return " " * (n - 1) + "\n", 0, 0, "", 0, raw_hashes, False
+            return " " * n, 0, 0, "", 0, raw_hashes, False
         i = k + len(end_tok)
         out.append(" " * i)
         raw_hashes = None
@@ -190,16 +202,16 @@ def _scan_rust_line_masked(
             k = line.find(end_tok, content_start)
             if k != -1:
                 end = k + len(end_tok)
-                out.append(" " * (end - i))
+                out.append(" " * (end - i) if mask_literals else line[i:end])
                 i = end
                 continue
-            out.append(" " * (n - i))
+            out.append(" " * (n - i) if mask_literals else line[i:])
             raw_hashes = hashes
             break
         if ch == '"':
             end, closed = _skip_normal_string(line, i + 1)
-            out.append(" " * (end - i))
-            if not closed:
+            out.append(" " * (end - i) if mask_literals else line[i:end])
+            if not closed and mask_literals:
                 in_string = True
                 break
             i = end
@@ -207,16 +219,36 @@ def _scan_rust_line_masked(
         if ch == "'":
             lit_end = _skip_rust_char_literal(line, i)
             if lit_end is not None:
-                out.append(" " * (lit_end - i))
+                out.append(" " * (lit_end - i) if mask_literals else line[i:lit_end])
                 i = lit_end
                 continue
         if ch == "{":
             opens += 1
         elif ch == "}":
             closes += 1
+        if collect_delims and ch in "()[]{};":
+            delim_chars.append(ch)
         out.append(ch)
         i += 1
-    return "".join(out), opens, closes, block_depth, raw_hashes, in_string
+    return "".join(out), opens, closes, "".join(delim_chars), block_depth, raw_hashes, in_string
+
+
+def _scan_rust_line_masked(
+    line: str,
+    block_depth: int = 0,
+    raw_hashes: int | None = None,
+    in_string: bool = False,
+) -> tuple[str, int, int, int, int | None, bool]:
+    """Strip comments and mask string/raw-string/char literal interiors with spaces."""
+    code, opens, closes, _, block_depth, raw_hashes, in_string = _scan_rust_line_core(
+        line,
+        block_depth,
+        raw_hashes,
+        in_string,
+        mask_literals=True,
+        collect_delims=False,
+    )
+    return code, opens, closes, block_depth, raw_hashes, in_string
 
 
 def _strip_comments_and_cfg_test(text: str) -> str:

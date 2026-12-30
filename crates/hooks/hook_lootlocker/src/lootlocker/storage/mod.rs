@@ -118,9 +118,7 @@ fn remove_file_blob(dir: &Path, player_ulid: &str, id: u64) {
     let _ = std::fs::remove_file(file_blob_path(dir, player_ulid, id));
 }
 
-fn clamp_key(s: &str) -> String {
-    crate::util::baas::clamp_trimmed_chars(s, MAX_KEY_LEN)
-}
+use crate::util::baas::clamp_trimmed_chars;
 
 fn ensure_loaded(st: &mut StoreState, player_ulid: &str) {
     if st.loaded_for.as_deref() == Some(player_ulid) {
@@ -227,19 +225,19 @@ fn load_from_dir(st: &mut StoreState, dir: &Path, player_ulid: &str) {
         };
         let name = item
             .get_str("name")
-            .map(clamp_key)
+            .map(|s| clamp_trimmed_chars(s, MAX_KEY_LEN))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("file_{id}.bin"));
         let purpose = item
             .get_str("purpose")
-            .map(clamp_key)
+            .map(|s| clamp_trimmed_chars(s, MAX_KEY_LEN))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "save_game".to_string());
         let public = item.get_bool("public").unwrap_or(false);
         let revision = item.get_u64("revision").unwrap_or(1).max(1);
         let revision_id = item
             .get_str("revision_id")
-            .map(clamp_key)
+            .map(|s| clamp_trimmed_chars(s, MAX_KEY_LEN))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("rev-{id}-{revision}"));
         max_file_id = max_file_id.max(id);
@@ -463,7 +461,7 @@ fn apply_kv_batch(
         let Some(raw_k) = item.get_str("key") else {
             continue;
         };
-        let k = clamp_key(raw_k);
+        let k = clamp_trimmed_chars(raw_k, MAX_KEY_LEN);
         if k.is_empty() {
             continue;
         }
@@ -514,7 +512,7 @@ pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, 
         "GET" => {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
             ensure_loaded(&mut st, &me.player_ulid);
-            let key = query_param(raw_path, "key").map(|k| clamp_key(&k));
+            let key = query_param(raw_path, "key").map(|k| clamp_trimmed_chars(&k, MAX_KEY_LEN));
             (200, kv_payload_json(&st, key.as_deref()))
         }
         "POST" | "PUT" => {
@@ -559,7 +557,7 @@ pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, 
         }
         "DELETE" => {
             let Some(key) = query_param(raw_path, "key")
-                .map(|k| clamp_key(&k))
+                .map(|k| clamp_trimmed_chars(&k, MAX_KEY_LEN))
                 .filter(|k| !k.is_empty())
             else {
                 return (400, error_json("missing key query parameter"));
@@ -700,13 +698,13 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
                 let name = parsed
                     .as_ref()
                     .and_then(|j| j.get_str("name"))
-                    .map(clamp_key)
+                    .map(|s| clamp_trimmed_chars(s, MAX_KEY_LEN))
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| format!("file_{id}.bin"));
                 let purpose = parsed
                     .as_ref()
                     .and_then(|j| j.get_str("purpose"))
-                    .map(clamp_key)
+                    .map(|s| clamp_trimmed_chars(s, MAX_KEY_LEN))
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| "save_game".to_string());
                 let public = parsed

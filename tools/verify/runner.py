@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 
+from collections.abc import Callable
+
 from .common import Step, _emit_error, _format_cmd
 from .diagnostics import (
     _extract_hygiene_violations,
@@ -58,6 +60,41 @@ _PARALLEL_PRE_CARGO_STEPS = frozenset(
 )
 
 
+_DiagParser = Callable[[str, pathlib.Path], list[dict[str, object]]]
+_DIAG_PARSERS: dict[str, tuple[_DiagParser, Callable[[str], bool] | None]] = {
+    "tools-tests": (lambda out, root: parse_unittest_diagnostics(out, root=root), None),
+    "ruff": (lambda out, root: parse_ruff_diagnostics(out, root=root), None),
+    "ruff-format": (lambda out, root: parse_ruff_format_diagnostics(out, root=root), None),
+    "mypy": (lambda out, root: parse_mypy_diagnostics(out, root=root), None),
+    "typos": (lambda out, root: parse_typos_diagnostics(out, root=root), None),
+    "shellcheck": (lambda out, root: parse_shellcheck_diagnostics(out, root=root), None),
+    "actionlint": (lambda out, root: parse_actionlint_diagnostics(out, root=root), None),
+    "cargo-deny": (
+        lambda out, root: parse_cargo_deny_diagnostics(out, root=root),
+        _has_cargo_deny_error_diagnostic,
+    ),
+    "cargo-deny-fuzz": (
+        lambda out, root: parse_cargo_deny_diagnostics(out, root=root),
+        _has_cargo_deny_error_diagnostic,
+    ),
+    "cargo-machete": (lambda out, root: parse_cargo_machete_diagnostics(out, root=root), None),
+    "rustfmt": (lambda out, root: parse_rustfmt_diagnostics(out, root=root, is_fuzz=False), None),
+    "rustfmt-fuzz": (
+        lambda out, root: parse_rustfmt_diagnostics(out, root=root, is_fuzz=True),
+        None,
+    ),
+    "check-notices": (lambda out, root: parse_notices_diagnostics(out, root=root), None),
+    "check-vendor-retour": (
+        lambda out, root: parse_vendor_retour_diagnostics(out, root=root),
+        None,
+    ),
+    "tests": (lambda out, root: parse_test_diagnostics(out, root=root), None),
+    "tests-x86": (lambda out, root: parse_test_diagnostics(out, root=root), None),
+    "doctests": (lambda out, root: parse_test_diagnostics(out, root=root), None),
+    "vk-layer-probe": (lambda out, root: parse_vk_layer_probe_diagnostics(out, root=root), None),
+}
+
+
 def _execute_step(
     s: Step,
     *,
@@ -93,78 +130,12 @@ def _execute_step(
             if parsed:
                 diagnostics = parsed
                 has_error_diag = _has_error_diagnostic(captured_out)
-        elif s.name == "tools-tests" and res.returncode != 0:
-            parsed = parse_unittest_diagnostics(captured_out, root=root)
+        elif res.returncode != 0 and (spec := _DIAG_PARSERS.get(s.name)) is not None:
+            parser_fn, err_check = spec
+            parsed = parser_fn(captured_out, root)
             if parsed:
                 diagnostics = parsed
-                has_error_diag = True
-        elif s.name == "ruff" and res.returncode != 0:
-            parsed = parse_ruff_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
-        elif s.name == "ruff-format" and res.returncode != 0:
-            parsed = parse_ruff_format_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
-        elif s.name == "mypy" and res.returncode != 0:
-            parsed = parse_mypy_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
-        elif s.name == "typos" and res.returncode != 0:
-            parsed = parse_typos_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
-        elif s.name == "shellcheck" and res.returncode != 0:
-            parsed = parse_shellcheck_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
-        elif s.name == "actionlint" and res.returncode != 0:
-            parsed = parse_actionlint_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
-        elif s.name in ("cargo-deny", "cargo-deny-fuzz") and res.returncode != 0:
-            parsed = parse_cargo_deny_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = _has_cargo_deny_error_diagnostic(captured_out)
-        elif s.name == "cargo-machete" and res.returncode != 0:
-            parsed = parse_cargo_machete_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
-        elif s.name in ("rustfmt", "rustfmt-fuzz") and res.returncode != 0:
-            parsed = parse_rustfmt_diagnostics(
-                captured_out, root=root, is_fuzz=(s.name == "rustfmt-fuzz")
-            )
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
-        elif s.name == "check-notices" and res.returncode != 0:
-            parsed = parse_notices_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
-        elif s.name == "check-vendor-retour" and res.returncode != 0:
-            parsed = parse_vendor_retour_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
-        elif s.name in ("tests", "tests-x86", "doctests") and res.returncode != 0:
-            parsed = parse_test_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
-        elif s.name == "vk-layer-probe" and res.returncode != 0:
-            parsed = parse_vk_layer_probe_diagnostics(captured_out, root=root)
-            if parsed:
-                diagnostics = parsed
-                has_error_diag = True
+                has_error_diag = err_check(captured_out) if err_check is not None else True
         if res.returncode == 0 or violations is not None or has_error_diag:
             tail = ""
         else:

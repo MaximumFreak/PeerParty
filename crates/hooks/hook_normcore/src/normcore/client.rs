@@ -565,11 +565,6 @@ pub fn take_persistence_data_if_fits(
     take_staged_if_fits(handle, cap, buf_non_null, |c| &mut c.staged_persistence)
 }
 
-#[cfg(test)]
-pub fn take_persistence_data(handle: usize) -> Option<Vec<u8>> {
-    take_persistence_data_if_fits(handle, usize::MAX, true)
-}
-
 /// Handles `ClientSendRPCMessage`: broadcasts over LAN to other room members.
 pub fn send_rpc(handle: usize, data: &[u8], reliable: bool) -> bool {
     if data.len() > MAX_MSG_BYTES {
@@ -609,11 +604,6 @@ pub fn poll_rpc(handle: usize) -> Option<(i32, usize, bool)> {
 /// only when they fit in `cap` (and `buf_non_null` is true whenever the payload is non-empty).
 pub fn take_rpc_data_if_fits(handle: usize, cap: usize, buf_non_null: bool) -> Option<Vec<u8>> {
     take_staged_if_fits(handle, cap, buf_non_null, |c| &mut c.staged_rpc)
-}
-
-#[cfg(test)]
-pub fn take_rpc_data(handle: usize) -> Option<Vec<u8>> {
-    take_rpc_data_if_fits(handle, usize::MAX, true)
 }
 
 /// Dispatches an incoming PeerParty LAN packet received on `DATA_SOCK`.

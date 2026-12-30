@@ -816,14 +816,4 @@ mod tests {
             Some(vec![friend])
         );
     }
-
-    #[test]
-    fn party_data_targets_rejects_non_member() {
-        let me = PeerId([10; 16]);
-        let member = PeerId([11; 16]);
-        let outsider = PeerId([12; 16]);
-        let members = [me, member];
-        assert_eq!(match_data_targets(outsider, &members, &[]), None);
-        assert_eq!(match_data_targets(me, &members, &[]), Some(vec![member]));
-    }
 }

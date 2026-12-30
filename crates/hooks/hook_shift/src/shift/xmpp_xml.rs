@@ -317,45 +317,40 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     crate::util::encoding::base64_decode(input)
 }
 
-pub(super) fn stamp_from(xml: &str, from: &str) -> String {
+fn rewrite_attrs(xml: &str, attrs: &[(&str, &str)]) -> String {
     let Some(open_end) = find_tag_end(xml.as_bytes(), 0) else {
         return xml.to_string();
     };
     let (Some(head), Some(tail)) = (xml.get(..open_end), xml.get(open_end..)) else {
         return xml.to_string();
     };
-    let stripped = strip_attr(head, "from");
+    let names: Vec<&str> = attrs.iter().map(|(k, _)| *k).collect();
+    let stripped = strip_attrs(head, &names);
     let insert_at = stripped
         .strip_suffix('/')
         .map_or(stripped.len(), |s| s.len());
-    format!(
-        "{} from='{}'{}{tail}",
-        stripped.get(..insert_at).unwrap_or(&stripped),
-        xml_escape(from),
-        stripped.get(insert_at..).unwrap_or("")
-    )
+    let mut out = String::from(stripped.get(..insert_at).unwrap_or(&stripped));
+    for (k, v) in attrs {
+        out.push(' ');
+        out.push_str(k);
+        out.push_str("='");
+        out.push_str(&xml_escape(v));
+        out.push('\'');
+    }
+    out.push_str(stripped.get(insert_at..).unwrap_or(""));
+    out.push_str(tail);
+    out
+}
+
+pub(super) fn stamp_from(xml: &str, from: &str) -> String {
+    rewrite_attrs(xml, &[("from", from)])
 }
 
 pub(super) fn rewrite_from_and_to(xml: &str, from: &str, to: &str) -> String {
-    let Some(open_end) = find_tag_end(xml.as_bytes(), 0) else {
-        return xml.to_string();
-    };
-    let (Some(head), Some(tail)) = (xml.get(..open_end), xml.get(open_end..)) else {
-        return xml.to_string();
-    };
-    let stripped = strip_attrs(head, &["from", "to"]);
-    let insert_at = stripped
-        .strip_suffix('/')
-        .map_or(stripped.len(), |s| s.len());
-    format!(
-        "{} from='{}' to='{}'{}{tail}",
-        stripped.get(..insert_at).unwrap_or(&stripped),
-        xml_escape(from),
-        xml_escape(to),
-        stripped.get(insert_at..).unwrap_or("")
-    )
+    rewrite_attrs(xml, &[("from", from), ("to", to)])
 }
 
+#[cfg(test)]
 pub(super) fn strip_attr(head: &str, name: &str) -> String {
     strip_attrs(head, &[name])
 }

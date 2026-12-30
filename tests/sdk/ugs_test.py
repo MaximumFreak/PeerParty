@@ -13,7 +13,7 @@ MbedTLS), so this passes only if the hook lists PeerParty's certificate in the R
 this process sees. Set PPTEST_UNVERIFIED=1 to skip that check."""
 
 import base64, http.client, json, os, socket, ssl, struct, sys, time
-from _common import Harness
+from _common import Harness, put_file as _put_file, read_file as _read_file, wait_for
 
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
@@ -53,19 +53,14 @@ RELAY, SOCIAL, WIRE = (
 
 def wait_file(name, secs=60):
     p = os.path.join(DIR, name)
-    end = time.time() + secs
-    while time.time() < end:
-        if os.path.exists(p):
-            time.sleep(0.1)
-            return open(p).read()
-        time.sleep(0.2)
-    return None
+    if wait_for(lambda: os.path.exists(p), secs=secs, interval=0.2) is None:
+        return None
+    time.sleep(0.1)
+    return _read_file(DIR, name)
 
 
 def put_file(name, text):
-    p = os.path.join(DIR, name)
-    open(p + ".tmp", "w").write(text)
-    os.replace(p + ".tmp", p)
+    _put_file(DIR, name, text)
 
 
 # ---- Wire: a minimal WebSocket client (RFC 6455) speaking Centrifuge JSON.

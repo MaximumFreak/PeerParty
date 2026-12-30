@@ -180,17 +180,13 @@ fn user_file_path_in(dw: Option<&Path>, owner: u64, name: &str) -> Option<PathBu
     Some(user_dir_in(dw, owner)?.join(local_store::file_name(name)?))
 }
 
-fn write_atomic(dir: &Path, safe: &str, data: &[u8]) -> bool {
-    write_atomic_seq(dir, safe, data)
-}
-
 fn write_user_file_in(dw: Option<&Path>, owner: u64, name: &str, data: &[u8]) -> Option<PathBuf> {
     if data.len() > MAX_FILE_SIZE {
         return None;
     }
     let dir = user_dir_in(dw, owner)?;
     let safe = local_store::file_name(name)?;
-    if !write_atomic(&dir, &safe, data) {
+    if !write_atomic_seq(&dir, &safe, data) {
         return None;
     }
     Some(dir.join(&safe))
