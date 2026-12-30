@@ -109,27 +109,16 @@ const THREADING: [u8; 16] = guid(
     0x4030,
     [0x94, 0xbe, 0xe3, 0xc9, 0xeb, 0x62, 0x34, 0x28],
 );
-/// XUserImpl's class and base interface share one GUID; newer IXUserImpl interfaces extend it.
+/// XUserImpl's class and base interface share one GUID.
+/// Only hook the base IID because sibling XUser interfaces (e.g. `{CEF4FAC0-...}`)
+/// have distinct vtable layouts whose slots 20..28 point to unrelated functions inside
+/// `xgameruntime.dll`.
 const CLSID_XUSER: [u8; 16] = guid(
     0x01acd177,
     0x91f9,
     0x4763,
     [0xa3, 0x8e, 0xcc, 0xbb, 0x55, 0xce, 0x32, 0xe0],
 );
-const IID_XUSER_EXT: [[u8; 16]; 2] = [
-    guid(
-        0x26f3c674,
-        0xa2fe,
-        0x44fa,
-        [0xb6, 0xc4, 0xa3, 0x23, 0xbc, 0x94, 0xff, 0x53],
-    ),
-    guid(
-        0xcef4fac0,
-        0x7676,
-        0x4a94,
-        [0xa1, 0x19, 0x4c, 0x43, 0xf9, 0xeb, 0x5b, 0x74],
-    ),
-];
 
 // IXGameUiImpl: IUnknown's 3, then ShowMessageDialog Async/Result (3, 4), ShowSendGameInvite
 // Async/Result (5, 6), ... 27 methods in all; IXGameUiImpl2 starts at 30.
@@ -434,7 +423,7 @@ crate::sys::ffi::ffi_fn! {
             if clsid_val == CLSID_XUSER
                 && obj != 0
                 && !super::gdk_user::xuser_armed()
-                && (iid_val == CLSID_XUSER || IID_XUSER_EXT.contains(&iid_val))
+                && iid_val == CLSID_XUSER
                 && crate::xboxlive::wanted()
             {
                 // SAFETY: `obj` is a valid `IXUserImpl*` interface returned by `QueryApiImpl`.
