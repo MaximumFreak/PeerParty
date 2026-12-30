@@ -17,7 +17,10 @@
 
 #![windows_subsystem = "windows"]
 #![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 // The Windows exe injects 32-bit games from its own 64-bit process (wow64.rs).
 #[cfg(all(windows, not(target_arch = "x86_64")))]

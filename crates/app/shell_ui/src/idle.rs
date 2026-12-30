@@ -98,6 +98,10 @@ impl IdleShellUi {
     /// # Panics
     ///
     /// Panics if the slot is empty or unexpectedly shared.
+    #[expect(
+        clippy::panic,
+        reason = "documented panicking accessor; callers should use try_desktop for fallible access"
+    )]
     pub fn desktop(&self) -> &DesktopState {
         match &self.desktop {
             DesktopSlot::Owned(d) => d,
@@ -121,6 +125,10 @@ impl IdleShellUi {
     /// # Panics
     ///
     /// Panics if the slot is unexpectedly shared.
+    #[expect(
+        clippy::panic,
+        reason = "documented panicking accessor; callers should use try_desktop_mut for fallible access"
+    )]
     pub fn desktop_mut(&mut self) -> &mut DesktopState {
         if matches!(self.desktop, DesktopSlot::Empty) {
             self.desktop = DesktopSlot::Owned(Box::new(DesktopState::new_embedded(

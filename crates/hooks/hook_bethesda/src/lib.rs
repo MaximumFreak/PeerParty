@@ -7,7 +7,10 @@
 //! and DLC checks remain with the store (`LEGAL.md`).
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 
