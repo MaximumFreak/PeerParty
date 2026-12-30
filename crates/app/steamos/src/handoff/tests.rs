@@ -121,7 +121,7 @@ fn kscreen_doctor_args_and_handoff_predicates() {
             height: 1080,
         },
     ];
-    let args = build_kscreen_doctor_args(&targets);
+    let args = build_kscreen_doctor_args_with_modes(&targets, &[]);
     assert_eq!(
         args,
         vec![

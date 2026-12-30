@@ -364,19 +364,6 @@ impl D3d11Egui {
     }
 
     /// Draws one tessellated `EguiLayer` into the currently bound D3D11 render target.
-    #[cfg(test)]
-    pub fn draw(
-        &mut self,
-        dc: D3d11DrawContext,
-        cache: &EguiTextureCache,
-        layer: &EguiLayer,
-        target: D3d11DrawTarget,
-        state: D3d11PipelineState,
-    ) {
-        self.draw_rev(dc, cache, layer, 0, target, state);
-    }
-
-    /// Draws one tessellated `EguiLayer` into the currently bound D3D11 render target.
     /// When `layer_rev != 0` matches the cached revision & `target_size`, skips all CPU
     /// vertex rebuilding and GPU VB/IB uploads (zero allocations on static UI frames).
     pub fn draw_rev(
@@ -717,7 +704,7 @@ mod tests {
         let clear = [0.0f32, 0.0, 0.0, 0.0];
         ctx.clear_render_target_view(&rtv, &clear);
         ctx.om_set_render_target(&rtv);
-        egui_gpu.draw(
+        egui_gpu.draw_rev(
             D3d11DrawContext {
                 dev: dev.as_raw(),
                 ctx: ctx.as_raw(),
@@ -725,6 +712,7 @@ mod tests {
             },
             &cache,
             &layer,
+            0,
             D3d11DrawTarget {
                 target_size: (128, 128),
                 hdr: false,
@@ -760,7 +748,7 @@ mod tests {
             .expect("hdr stg");
         ctx.clear_render_target_view(&hrtv, &clear);
         ctx.om_set_render_target(&hrtv);
-        egui_gpu.draw(
+        egui_gpu.draw_rev(
             D3d11DrawContext {
                 dev: dev.as_raw(),
                 ctx: ctx.as_raw(),
@@ -768,6 +756,7 @@ mod tests {
             },
             &cache,
             &layer,
+            0,
             D3d11DrawTarget {
                 target_size: (128, 128),
                 hdr: true,

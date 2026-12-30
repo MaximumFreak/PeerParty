@@ -117,22 +117,11 @@ fn send_msg_with_fds_round_trip_over_unix_pair() {
 fn try_recv_releases_drains_nonblocking_and_coalesced_frames() {
     let (client_stream, host_stream) = UnixStream::pair().expect("unix stream pair");
     client_stream.set_nonblocking(true).expect("nonblocking");
-    let mut client = DmabufClient {
-        stream: client_stream,
-        recv_buf: Vec::new(),
-        pending_fds: VecDeque::new(),
-        pending_releases: VecDeque::new(),
-        pending_rejects: VecDeque::new(),
-        send_buf: Vec::new(),
-        pending_send: Vec::new(),
-        pending_off: 0,
-        state: ClientState::Connecting,
-        pace_ring: None,
-    };
+    let mut client = DmabufClient::from_stream(client_stream);
 
     let mut got = Vec::new();
     client
-        .try_recv_releases(|r| got.push(r))
+        .try_recv_messages(|r| got.push(r), |_| {})
         .expect("empty recv");
     assert!(got.is_empty());
 
@@ -190,7 +179,9 @@ fn try_recv_releases_drains_nonblocking_and_coalesced_frames() {
     assert_eq!(got, vec![r0, r1]);
     assert_eq!(rejects, vec![rej]);
     got.clear();
-    client.try_recv_releases(|r| got.push(r)).expect("drained");
+    client
+        .try_recv_messages(|r| got.push(r), |_| {})
+        .expect("drained");
     assert!(got.is_empty());
 }
 
@@ -214,18 +205,7 @@ fn send_msg_preserves_framing_across_wouldblock_and_pending_flush() {
         );
     }
 
-    let mut client = DmabufClient {
-        stream: client_stream,
-        recv_buf: Vec::new(),
-        pending_fds: VecDeque::new(),
-        pending_releases: VecDeque::new(),
-        pending_rejects: VecDeque::new(),
-        send_buf: Vec::new(),
-        pending_send: Vec::new(),
-        pending_off: 0,
-        state: ClientState::Connecting,
-        pace_ring: None,
-    };
+    let mut client = DmabufClient::from_stream(client_stream);
 
     let mut sent_seqs = Vec::new();
     let mut hit_wouldblock = false;
@@ -299,21 +279,10 @@ fn send_msg_preserves_framing_across_wouldblock_and_pending_flush() {
 fn detects_dead_socket_on_eof_and_send_error() {
     let (client_stream, host_stream) = UnixStream::pair().expect("unix stream pair");
     client_stream.set_nonblocking(true).expect("nonblocking");
-    let mut client = DmabufClient {
-        stream: client_stream,
-        recv_buf: Vec::new(),
-        pending_fds: VecDeque::new(),
-        pending_releases: VecDeque::new(),
-        pending_rejects: VecDeque::new(),
-        send_buf: Vec::new(),
-        pending_send: Vec::new(),
-        pending_off: 0,
-        state: ClientState::Connecting,
-        pace_ring: None,
-    };
+    let mut client = DmabufClient::from_stream(client_stream);
 
     drop(host_stream);
-    assert!(client.try_recv_releases(|_| {}).is_err());
+    assert!(client.try_recv_messages(|_| {}, |_| {}).is_err());
     assert!(client.is_dead());
     assert!(
         client
@@ -323,18 +292,7 @@ fn detects_dead_socket_on_eof_and_send_error() {
 
     let (client_stream2, host_stream2) = UnixStream::pair().expect("unix stream pair");
     client_stream2.set_nonblocking(true).expect("nonblocking");
-    let mut client2 = DmabufClient {
-        stream: client_stream2,
-        recv_buf: Vec::new(),
-        pending_fds: VecDeque::new(),
-        pending_releases: VecDeque::new(),
-        pending_rejects: VecDeque::new(),
-        send_buf: Vec::new(),
-        pending_send: Vec::new(),
-        pending_off: 0,
-        state: ClientState::Connecting,
-        pace_ring: None,
-    };
+    let mut client2 = DmabufClient::from_stream(client_stream2);
     drop(host_stream2);
     assert!(
         client2
@@ -350,18 +308,7 @@ fn try_recv_messages_drains_burst_exceeding_recv_buf_without_truncation() {
 
     let (client_stream, mut host_stream) = UnixStream::pair().expect("unix stream pair");
     client_stream.set_nonblocking(true).expect("nonblocking");
-    let mut client = DmabufClient {
-        stream: client_stream,
-        recv_buf: Vec::new(),
-        pending_fds: VecDeque::new(),
-        pending_releases: VecDeque::new(),
-        pending_rejects: VecDeque::new(),
-        send_buf: Vec::new(),
-        pending_send: Vec::new(),
-        pending_off: 0,
-        state: ClientState::Connecting,
-        pace_ring: None,
-    };
+    let mut client = DmabufClient::from_stream(client_stream);
 
     // 300 Release frames (~6.3 KiB) exceed MAX_RECV_BUF (4096) and must all arrive intact.
     let expected: Vec<DmabufRelease> = (0..300u32)
@@ -381,7 +328,7 @@ fn try_recv_messages_drains_burst_exceeding_recv_buf_without_truncation() {
 
     let mut got = Vec::new();
     client
-        .try_recv_releases(|r| got.push(r))
+        .try_recv_messages(|r| got.push(r), |_| {})
         .expect("drain burst");
     assert_eq!(got, expected);
     assert!(!client.is_dead());
@@ -393,24 +340,13 @@ fn try_recv_messages_marks_dead_on_invalid_frame_length() {
 
     let (client_stream, mut host_stream) = UnixStream::pair().expect("unix stream pair");
     client_stream.set_nonblocking(true).expect("nonblocking");
-    let mut client = DmabufClient {
-        stream: client_stream,
-        recv_buf: Vec::new(),
-        pending_fds: VecDeque::new(),
-        pending_releases: VecDeque::new(),
-        pending_rejects: VecDeque::new(),
-        send_buf: Vec::new(),
-        pending_send: Vec::new(),
-        pending_off: 0,
-        state: ClientState::Connecting,
-        pace_ring: None,
-    };
+    let mut client = DmabufClient::from_stream(client_stream);
 
     host_stream
         .write_all(&0u32.to_le_bytes())
         .expect("write zero length");
     let err = client
-        .try_recv_releases(|_| {})
+        .try_recv_messages(|_| {}, |_| {})
         .expect_err("zero length must error");
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert!(client.is_dead());
@@ -450,18 +386,7 @@ fn try_recv_messages_maps_pace_ring_over_scm_rights() {
 
     let (client_stream, host_stream) = UnixStream::pair().expect("unix stream pair");
     client_stream.set_nonblocking(true).expect("nonblocking");
-    let mut client = DmabufClient {
-        stream: client_stream,
-        recv_buf: Vec::new(),
-        pending_fds: VecDeque::new(),
-        pending_releases: VecDeque::new(),
-        pending_rejects: VecDeque::new(),
-        send_buf: Vec::new(),
-        pending_send: Vec::new(),
-        pending_off: 0,
-        state: ClientState::Connecting,
-        pace_ring: None,
-    };
+    let mut client = DmabufClient::from_stream(client_stream);
 
     send_msg_with_fds(
         host_stream.as_raw_fd(),
@@ -651,7 +576,7 @@ fn try_recv_messages_fails_closed_on_excess_missing_fd_or_corrupt_payload() {
         libc::close(pipe_fds[1]);
     }
     let err = client
-        .try_recv_releases(|_| {})
+        .try_recv_messages(|_| {}, |_| {})
         .expect_err("excess fd must fail closed");
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert!(client.is_dead());
@@ -663,7 +588,7 @@ fn try_recv_messages_fails_closed_on_excess_missing_fd_or_corrupt_payload() {
     send_msg_with_fds(host_stream.as_raw_fd(), &DmabufMsg::PaceRing.encode(), &[])
         .expect("send pace ring without fd");
     let err = client
-        .try_recv_releases(|_| {})
+        .try_recv_messages(|_| {}, |_| {})
         .expect_err("pace ring missing fd must fail closed");
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert!(client.is_dead());
@@ -678,7 +603,7 @@ fn try_recv_messages_fails_closed_on_excess_missing_fd_or_corrupt_payload() {
         .expect("write len");
     host_stream.write_all(&garbage).expect("write garbage");
     let err = client
-        .try_recv_releases(|_| {})
+        .try_recv_messages(|_| {}, |_| {})
         .expect_err("corrupt payload must fail closed");
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert!(client.is_dead());

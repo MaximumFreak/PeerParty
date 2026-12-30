@@ -196,79 +196,12 @@ impl VulkanEgui {
     }
 
     fn alloc_tex_set(&self, dev: usize, g: &Gfx, image: u64, linear: bool) -> Option<(u64, u64)> {
-        let vi = ViewInfo {
-            s_type: 15,
-            next: 0,
-            flags: 0,
-            image,
-            view_type: 1,
-            format: R8G8B8A8_UNORM,
-            components: [0; 4],
-            range: [1, 0, 1, 0, 1],
-        };
-        let mut view = 0u64;
-        // SAFETY: `dev` and `image` are valid Vulkan handles and `vi` lives on the stack for this call.
-        if unsafe { (g.f.create_view)(dev, &vi, 0, &mut view) } != 0 {
-            return None;
-        }
-        let ai = SetAllocInfo {
-            s_type: 34,
-            next: 0,
-            pool: self.desc_pool,
-            count: 1,
-            layouts: &g.set_layout,
-        };
-        let mut set = 0u64;
-        // SAFETY: `dev`, `self.desc_pool`, and `g.set_layout` are valid Vulkan handles for this call.
-        if unsafe { (g.f.alloc_sets)(dev, &ai, &mut set) } != 0 {
-            // SAFETY: `view` was just created on `dev` and is unused.
-            unsafe { (g.f.destroy_view)(dev, view, 0) };
-            return None;
-        }
         let sampler = if linear {
             self.linear_sampler
         } else {
             self.nearest_sampler
         };
-        let img_desc = ImageDesc {
-            sampler: 0,
-            view,
-            layout: SHADER_READ,
-        };
-        let samp_desc = ImageDesc {
-            sampler,
-            view: 0,
-            layout: 0,
-        };
-        let writes = [
-            WriteSet {
-                s_type: 35,
-                next: 0,
-                set,
-                binding: 0,
-                elem: 0,
-                count: 1,
-                desc_type: 2,
-                image: &img_desc,
-                buffer: 0,
-                texel: 0,
-            },
-            WriteSet {
-                s_type: 35,
-                next: 0,
-                set,
-                binding: 1,
-                elem: 0,
-                count: 1,
-                desc_type: 0,
-                image: &samp_desc,
-                buffer: 0,
-                texel: 0,
-            },
-        ];
-        // SAFETY: `dev`, `set`, `view`, `sampler`, and both `ImageDesc` entries remain valid for this call.
-        unsafe { (g.f.update_sets)(dev, 2, writes.as_ptr(), 0, 0) };
-        Some((view, set))
+        g.alloc_image_set_with(dev, self.desc_pool, image, R8G8B8A8_UNORM, sampler)
     }
 
     fn pipeline_for(&mut self, dev: usize, g: &Gfx, format: u32, pass: u64) -> Option<u64> {

@@ -40,7 +40,7 @@ mod tests;
 mod ticket;
 
 #[cfg(test)]
-pub use kscreen::{KscreenModeOverride, build_kscreen_doctor_args, is_safe_connector_name};
+pub use kscreen::{KscreenModeOverride, is_safe_connector_name};
 pub use kscreen::{build_kscreen_doctor_args_with_modes, select_preferred_60hz_modes};
 #[cfg(any(unix, test))]
 use steam::*;

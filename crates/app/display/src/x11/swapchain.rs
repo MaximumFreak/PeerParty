@@ -145,11 +145,6 @@ pub(super) fn choose_present_mode_for(
     VK_PRESENT_MODE_FIFO_KHR
 }
 
-#[cfg(test)]
-pub(super) fn choose_present_mode(sync_interval: u8, supported: &[u32]) -> u32 {
-    choose_present_mode_for(sync_interval, supported, false)
-}
-
 /// Minimum spacing before submitting the next present when software VSync pacing is active:
 /// - `sync_interval == 0` (unsynced): always `None`.
 /// - `mailbox == false` (`FIFO`): `None` for `sync_interval == 1` (hardware `FIFO` already
@@ -175,12 +170,6 @@ pub fn vsync_divisor_interval_for(
         (half_vblanks * 1_000_000) / (2 * hz)
     };
     Some(Duration::from_micros(micros))
-}
-
-/// FIFO-mode fractional VSync divisor spacing (used by the X11 compositor path).
-#[cfg(test)]
-pub(super) fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Option<Duration> {
-    vsync_divisor_interval_for(sync_interval, refresh_hz, false)
 }
 
 /// A swap chain for `surface` at `size` (the surface's own size where it says), after

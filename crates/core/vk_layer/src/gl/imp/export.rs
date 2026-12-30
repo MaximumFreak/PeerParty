@@ -137,13 +137,19 @@ unsafe fn create_egl_slot(ctx: &EglSlotExportCtx<'_>) -> Option<EglSlotExport> {
             0,
         );
     }
-    // SAFETY: Draw framebuffer was just bound with a valid GL context.
-    if unsafe { (gl.check_framebuffer_status)(GL_DRAW_FRAMEBUFFER) } != GL_FRAMEBUFFER_COMPLETE {
-        // SAFETY: `fbo` and `tex` were allocated above and are not used again.
+    let cleanup_egl_slot = |egl_img: *mut c_void| {
+        // SAFETY: Cleaning up failed EGLImage, FBO, and texture before returning `None`.
         unsafe {
+            if !egl_img.is_null() {
+                destroy_image(egl_dpy, egl_img);
+            }
             (gl.delete_framebuffers)(1, &fbo);
             (gl.delete_textures)(1, &tex);
         }
+    };
+    // SAFETY: Draw framebuffer was just bound on the active GL context.
+    if unsafe { (gl.check_framebuffer_status)(GL_DRAW_FRAMEBUFFER) } != GL_FRAMEBUFFER_COMPLETE {
+        cleanup_egl_slot(ptr::null_mut());
         return None;
     }
     // SAFETY: `egl_dpy`/`egl_ctx` are live, `tex` is a valid 2D texture, and `img_attribs` is `EGL_NONE`-terminated.
@@ -157,11 +163,7 @@ unsafe fn create_egl_slot(ctx: &EglSlotExportCtx<'_>) -> Option<EglSlotExport> {
         )
     };
     if egl_img.is_null() {
-        // SAFETY: `fbo` and `tex` were allocated above and are not used again.
-        unsafe {
-            (gl.delete_framebuffers)(1, &fbo);
-            (gl.delete_textures)(1, &tex);
-        }
+        cleanup_egl_slot(ptr::null_mut());
         return None;
     }
 
@@ -185,12 +187,7 @@ unsafe fn create_egl_slot(ctx: &EglSlotExportCtx<'_>) -> Option<EglSlotExport> {
         })
         .flatten()
     else {
-        // SAFETY: Cleaning up failed EGLImage, FBO, and texture before returning `None`.
-        unsafe {
-            destroy_image(egl_dpy, egl_img);
-            (gl.delete_framebuffers)(1, &fbo);
-            (gl.delete_textures)(1, &tex);
-        }
+        cleanup_egl_slot(egl_img);
         return None;
     };
 
@@ -220,23 +217,13 @@ unsafe fn create_egl_slot(ctx: &EglSlotExportCtx<'_>) -> Option<EglSlotExport> {
         .flatten();
     let Some((pc, planes)) = validated else {
         close_fds(&raw_fds);
-        // SAFETY: Cleaning up failed EGLImage, FBO, and texture before returning `None`.
-        unsafe {
-            destroy_image(egl_dpy, egl_img);
-            (gl.delete_framebuffers)(1, &fbo);
-            (gl.delete_textures)(1, &tex);
-        }
+        cleanup_egl_slot(egl_img);
         return None;
     };
     // SAFETY: `raw_fds[..pc]` were populated by `eglExportDMABUFImageMESA` with `pc <= MAX_PLANES`.
     let Some(single_fd) = (unsafe { collapse_single_bo_fds(&raw_fds, pc) }) else {
         close_fds(&raw_fds);
-        // SAFETY: Cleaning up failed EGLImage, FBO, and texture before returning `None`.
-        unsafe {
-            destroy_image(egl_dpy, egl_img);
-            (gl.delete_framebuffers)(1, &fbo);
-            (gl.delete_textures)(1, &tex);
-        }
+        cleanup_egl_slot(egl_img);
         return None;
     };
 
@@ -485,17 +472,26 @@ unsafe fn build_vk_mem_slots(ctx: &VkMemSlotBuildCtx<'_>) -> Option<VkMemSlotBui
         let mut tex = 0u32;
         let mut fbo = 0u32;
         let dedicated_val = 1i32;
+        let drain_gl_errors = || {
+            // Clear any prior GL error before checking import failure (bounded so
+            // `GL_CONTEXT_LOST` can never spin forever).
+            // SAFETY: Active GL context.
+            unsafe {
+                for _ in 0..16 {
+                    if (gl.get_error)() == 0 {
+                        break;
+                    }
+                }
+            }
+        };
         // SAFETY: Active GL context with `GL_EXT_memory_object_fd` verified by caller.
         unsafe {
             create_mem_objs(1, &mut mem_obj);
             mem_obj_param(mem_obj, GL_DEDICATED_MEMORY_OBJECT_EXT, &dedicated_val);
-            // Clear any prior GL error before checking import failure (bounded so
-            // `GL_CONTEXT_LOST` can never spin forever).
-            for _ in 0..16 {
-                if (gl.get_error)() == 0 {
-                    break;
-                }
-            }
+        }
+        drain_gl_errors();
+        // SAFETY: Active GL context.
+        unsafe {
             import_mem_fd(
                 mem_obj,
                 allocated.alloc_size,
@@ -584,11 +580,10 @@ unsafe fn build_vk_mem_slots(ctx: &VkMemSlotBuildCtx<'_>) -> Option<VkMemSlotBui
             // SAFETY: Active GL context with `GL_EXT_semaphore_fd` enabled.
             unsafe {
                 gen_sems(1, &mut gl_sem);
-                for _ in 0..16 {
-                    if (gl.get_error)() == 0 {
-                        break;
-                    }
-                }
+            }
+            drain_gl_errors();
+            // SAFETY: Active GL context with `GL_EXT_semaphore_fd` enabled.
+            unsafe {
                 import_sem_fd(gl_sem, GL_HANDLE_TYPE_OPAQUE_FD_EXT, opaque_sem_fd);
             }
             // SAFETY: Active GL context.
