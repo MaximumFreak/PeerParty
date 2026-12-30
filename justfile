@@ -53,8 +53,8 @@ install-hooks:
 # Fast workspace unit and loopback tests without building/embedding hook DLLs
 [unix]
 unit *args:
-    PEERPARTY_HOOKS=none PEERPARTY_LOOPBACK=1 sh -c 'set -eu; pkgs=$(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args); if command -v cargo-nextest >/dev/null 2>&1; then exec cargo nextest run --locked $pkgs "$@"; else exec cargo test --locked $pkgs "$@"; fi' -- {{args}}
+    PEERPARTY_HOOKS=none PEERPARTY_LOOPBACK=1 PEERPARTY_TEST_TURNS=10 sh -c 'set -eu; pkgs=$(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args); if command -v cargo-nextest >/dev/null 2>&1; then exec cargo nextest run --profile ci --locked $pkgs "$@"; else exec cargo test --locked $pkgs "$@"; fi' -- {{args}}
 
 [windows]
 unit *args:
-    @pwsh -NoProfile -Command "$env:PEERPARTY_HOOKS='none'; $env:PEERPARTY_LOOPBACK='1'; if (Get-Command cargo-nextest -ErrorAction SilentlyContinue) { cargo nextest run --workspace --locked {{args}} } else { cargo test --workspace --locked {{args}} }; exit $LASTEXITCODE"
+    @pwsh -NoProfile -Command "$env:PEERPARTY_HOOKS='none'; $env:PEERPARTY_LOOPBACK='1'; $env:PEERPARTY_TEST_TURNS='10'; if (Get-Command cargo-nextest -ErrorAction SilentlyContinue) { cargo nextest run --profile ci --workspace --locked {{args}} } else { cargo test --workspace --locked {{args}} }; exit $LASTEXITCODE"

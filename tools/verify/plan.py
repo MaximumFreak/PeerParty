@@ -58,7 +58,7 @@ def _needs_ruff(changed_files: list[str]) -> bool:
         if (
             p.endswith(".py")
             or p.startswith(("tools/", "tests/"))
-            or p in (".github/workflows/ci.yml", "ruff.toml")
+            or p in (".github/workflows/ci.yml", "ruff.toml", "pyproject.toml")
         ):
             return True
     return False
@@ -196,6 +196,7 @@ def _append_linter_steps(
     shellcheck_files: tuple[str, ...],
     strict: bool,
     as_json: bool = False,
+    mypy_exe: str = "mypy",
 ) -> None:
     if run_actionlint:
         actionlint_cmd = ("actionlint", "-format", "{{json .}}") if as_json else ("actionlint",)
@@ -235,7 +236,7 @@ def _append_linter_steps(
             tool="mypy",
             available=has_mypy,
             strict=strict,
-            tool_steps=[Step("mypy", ("mypy", "tools"))],
+            tool_steps=[Step("mypy", (mypy_exe, "tools"))],
         )
     if run_typos:
         typos_fmt = ("--format", "json") if as_json else ()
@@ -477,6 +478,7 @@ def build_plan(
     has_typos: bool = False,
     shellcheck_files: tuple[str, ...] = (),
     check_linters: bool = True,
+    mypy_exe: str = "mypy",
 ) -> tuple[dict[str, object], list[Step], list[str]]:
     """Build the ordered CI-parity verification step list without executing anything.
 
@@ -554,6 +556,7 @@ def build_plan(
                 shellcheck_files=shellcheck_files,
                 strict=strict,
                 as_json=as_json,
+                mypy_exe=mypy_exe,
             )
         return plan, steps, warnings
 
@@ -640,6 +643,7 @@ def build_plan(
             shellcheck_files=shellcheck_files,
             strict=strict,
             as_json=as_json,
+            mypy_exe=mypy_exe,
         )
 
     is_windows = platform_name.startswith("win")

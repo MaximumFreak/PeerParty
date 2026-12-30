@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -151,8 +152,22 @@ def detect_ruff() -> bool:
     return detect_tool("ruff")
 
 
+def resolve_mypy() -> str | None:
+    """Return path to `mypy` executable on PATH or in `~/.local/share/mypy-venv/bin/mypy`."""
+    found = shutil.which("mypy")
+    if found:
+        return found
+    try:
+        candidate = pathlib.Path.home() / ".local" / "share" / "mypy-venv" / "bin" / "mypy"
+    except (NotImplementedError, OSError, RuntimeError):
+        return None
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return None
+
+
 def detect_mypy() -> bool:
-    return detect_tool("mypy")
+    return resolve_mypy() is not None
 
 
 def detect_typos() -> bool:
