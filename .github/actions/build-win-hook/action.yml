@@ -8,10 +8,6 @@ inputs:
   profile:
     description: Cargo build profile ('testexe' or 'release')
     required: true
-  use-sccache:
-    description: Whether to wrap rustc with sccache ('true' or 'false')
-    required: false
-    default: "false"
 
 runs:
   using: composite
@@ -21,7 +17,6 @@ runs:
       env:
         HOOK_ARCH: ${{ inputs.arch }}
         HOOK_PROFILE: ${{ inputs.profile }}
-        USE_SCCACHE: ${{ inputs.use-sccache }}
       run: |
         $ErrorActionPreference = "Stop"
         if ($env:HOOK_ARCH -eq "x64") {
@@ -32,10 +27,6 @@ runs:
           $outName = "peerparty_hook32.dll"
         } else {
           throw "Unsupported arch '$env:HOOK_ARCH' (expected 'x64' or 'x86')"
-        }
-
-        if ($env:USE_SCCACHE -eq "true") {
-          $env:RUSTC_WRAPPER = "sccache"
         }
 
         $flags = @(

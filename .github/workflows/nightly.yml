@@ -19,15 +19,15 @@ concurrency:
   group: nightly-release
   cancel-in-progress: false
 
-permissions:
-  contents: read
-  packages: read
+permissions: {}
 
 jobs:
   check:
     name: Check if Nightly Needs Update
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
       hook_hash: ${{ steps.meta.outputs.hook_hash }}
@@ -71,6 +71,8 @@ jobs:
       - name: Check out repository
         if: steps.check.outputs.should_build == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Compute hook cache key
         id: meta
@@ -93,6 +95,8 @@ jobs:
     if: needs.check.outputs.should_build == 'true' && needs.check.outputs.hooks_cached != 'true'
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -101,6 +105,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust (Windows, ${{ matrix.arch }})
         uses: ./.github/actions/setup-rust-win
@@ -137,12 +143,16 @@ jobs:
       !contains(fromJSON('["failure", "cancelled"]'), needs.build-hook.result)
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     outputs:
       sha256: ${{ steps.verify.outputs.sha256 }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Restore cached nightly hook DLLs
         if: needs.check.outputs.hooks_cached == 'true'
@@ -161,7 +171,7 @@ jobs:
           path: hook-dlls
 
       - name: Save nightly hook DLLs to cache
-        if: needs.check.outputs.hooks_cached != 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && needs.check.outputs.hooks_cached != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -222,6 +232,9 @@ jobs:
     needs: check
     if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     container:
       image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:fd8f06adbb7e8133a0823a10707bc88b8f19ef777033ca31f008b9843f5ba138
       credentials:
@@ -232,6 +245,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -271,6 +286,7 @@ jobs:
       attestations: write
 
     steps:
+      # Credentials remain persisted here because ./.github/actions/publish-nightly runs `git push -f origin refs/tags/nightly`.
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
