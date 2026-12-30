@@ -1,4 +1,8 @@
-use super::*;
+use peerparty_protocol::session::LayoutPreset;
+use peerparty_rt::display::{MonitorBounds, MonitorInfo};
+
+use super::surface::{CompositorOutput, OutputOpenConfig};
+use super::types::CompositorWindow;
 
 impl CompositorWindow {
     /// Seeds stable connector/device names and refresh rates for the currently tracked
