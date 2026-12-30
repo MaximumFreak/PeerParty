@@ -166,7 +166,7 @@ jobs:
           else
             echo "run_shellcheck=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '(\.py$|^tools/|^tests/|^\.github/workflows/ci\.yml$|^ruff\.toml$)' <<< "$changed"; then
+          if grep -qE '(\.py$|^tools/|^tests/|^\.github/workflows/ci\.yml$|^(ruff|pyproject)\.toml$)' <<< "$changed"; then
             echo "run_ruff=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_ruff=false" >> "$GITHUB_OUTPUT"
@@ -449,26 +449,10 @@ jobs:
           shared-key: ci-win-dev-core
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Restore cargo-nextest
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install cargo-nextest
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-nextest
         with:
-          tool: nextest@0.9.154
-
-      - name: Save cargo-nextest
-        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run core & shared Clippy and tests
         shell: pwsh
@@ -511,26 +495,10 @@ jobs:
           shared-key: ci-win-dev-hook-x64-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Restore cargo-nextest
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install cargo-nextest
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-nextest
         with:
-          tool: nextest@0.9.154
-
-      - name: Save cargo-nextest
-        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run x64 hook Clippy, rustdoc, and tests
         shell: pwsh
@@ -616,26 +584,10 @@ jobs:
           shared-key: ci-win-dev-hook-x86-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Restore cargo-nextest
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install cargo-nextest
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-nextest
         with:
-          tool: nextest@0.9.154
-
-      - name: Save cargo-nextest
-        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run 32-bit (i686) hook Clippy and unit tests
         shell: pwsh
@@ -677,26 +629,10 @@ jobs:
           shared-key: ci-win-dev-app
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Restore cargo-nextest
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install cargo-nextest
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-nextest
         with:
-          tool: nextest@0.9.154
-
-      - name: Save cargo-nextest
-        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run app Clippy, non-test warning check, and tests
         shell: pwsh
@@ -820,7 +756,7 @@ jobs:
           path: hook-dlls
 
       - name: Save hook DLLs to content-addressed cache
-        if: needs.changes.outputs.hooks_cached != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.hooks_cached != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -965,26 +901,10 @@ jobs:
           shared-key: ci-linux-dev-core-hooks-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Restore cargo-nextest
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install cargo-nextest
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-nextest
         with:
-          tool: nextest@0.9.154
-
-      - name: Save cargo-nextest
-        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest
-          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run Linux core & pure hook Clippy, docs, and tests
         shell: bash

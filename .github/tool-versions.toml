@@ -12,8 +12,7 @@ url_linux_x86_64 = "https://get.nexte.st/0.9.154/linux"
 installer = "taiki-e/install-action (nextest@0.9.154) / curl in Dockerfile.linux"
 locations = [
   ".github/ci/Dockerfile.linux",
-  ".github/workflows/ci.yml",
-  ".github/workflows/release.yml",
+  ".github/actions/install-nextest/action.yml",
 ]
 
 [tools.cargo-deny]
