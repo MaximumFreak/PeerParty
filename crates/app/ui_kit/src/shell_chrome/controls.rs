@@ -181,15 +181,7 @@ pub fn danger_button_resp(ui: &mut egui::Ui, label: &str, armed: bool) -> Respon
                 0.16 * press,
             );
             p.rect_filled(rect, r, fill);
-            let top_hi = Rect::from_min_size(
-                rect.min + vec2(4.0, 1.0),
-                vec2((rect.width() - 8.0).max(0.0), 1.0),
-            );
-            p.rect_filled(
-                top_hi,
-                0.5,
-                Color32::from_white_alpha((64.0 * (1.0 - 0.45 * press)) as u8),
-            );
+            fx::paint_top_hairline(p, rect, 4.0, (64.0 * (1.0 - 0.45 * press)) as u8);
             Color32::WHITE
         } else {
             p.rect_filled(

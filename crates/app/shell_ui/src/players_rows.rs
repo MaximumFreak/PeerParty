@@ -239,16 +239,7 @@ impl ShellUi {
                 });
             } else {
                 let sub = if let Some(l) = copy_photon {
-                    if l.max > 0 {
-                        t!(
-                            "overlay.in_room_max",
-                            code = l.id,
-                            n = l.members.len(),
-                            max = l.max
-                        )
-                    } else {
-                        t!("overlay.in_room", code = l.id, n = l.members.len())
-                    }
+                    super::players::photon_room_label(l)
                 } else if let Some(l) = copy_state
                     .lobby
                     .as_ref()

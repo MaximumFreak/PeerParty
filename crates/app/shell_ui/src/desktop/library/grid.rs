@@ -303,36 +303,84 @@ impl App {
         };
         resp.context_menu(|ui| self.menu(ui, g, &key, actions));
     }
+}
 
-    fn card_badges(&self, p: &egui::Painter, g: &Game, key: &str, rect: Rect, running: bool) {
+pub(super) enum StatusBadge {
+    Live(&'static str, f32),
+    Anticheat(&'static str, f32),
+    Players(String, f32),
+    None,
+}
+
+impl StatusBadge {
+    pub(super) fn width(&self) -> f32 {
+        match self {
+            Self::Live(_, w) | Self::Anticheat(_, w) | Self::Players(_, w) => *w,
+            Self::None => 0.0,
+        }
+    }
+
+    pub(super) fn paint(&self, p: &egui::Painter, pos: egui::Pos2, max_w: f32) {
+        match self {
+            Self::Live(lbl, w) => paint_live_badge(p, pos, *w, lbl),
+            Self::Anticheat(lbl, _) => {
+                widgets::badge_capped(p, pos, lbl, theme::WARN, false, max_w);
+            }
+            Self::Players(lbl, _) => {
+                widgets::badge(p, pos, lbl, ACCENT, false);
+            }
+            Self::None => {}
+        }
+    }
+}
+
+impl App {
+    pub(super) fn resolve_status_badge(
+        &self,
+        p: &egui::Painter,
+        key: &str,
+        running: bool,
+        max_w: f32,
+    ) -> StatusBadge {
         let players = self.settings.options(key).players;
         let anticheat = self
             .lib
             .compat
             .get(key)
             .is_some_and(|c| c.anticheat.is_some());
-        let live_lbl = t!("library.live");
-        let ac_lbl = t!("library.anticheat");
-        let players_lbl = (!running && !anticheat && players > 1).then(|| format!("{players}P"));
-        let right_badge_w = if running {
-            p.layout_no_wrap(live_lbl.into(), theme::strong(10.5), theme::GOOD)
+        if running {
+            let lbl = t!("library.live");
+            let w = p
+                .layout_no_wrap(lbl.into(), theme::strong(10.5), theme::GOOD)
                 .size()
                 .x
-                + 22.0
+                + 22.0;
+            StatusBadge::Live(lbl, w)
         } else if anticheat {
-            (p.layout_no_wrap(ac_lbl.into(), theme::strong(11.0), theme::WARN)
+            let lbl = t!("library.anticheat");
+            let w = (p
+                .layout_no_wrap(lbl.into(), theme::strong(11.0), theme::WARN)
                 .size()
                 .x
                 + 14.0)
-                .min(88.0)
-        } else if let Some(lbl) = players_lbl.as_deref() {
-            p.layout_no_wrap(lbl.into(), theme::strong(11.0), Color32::WHITE)
+                .min(max_w);
+            StatusBadge::Anticheat(lbl, w)
+        } else if players > 1 {
+            let lbl = format!("{players}P");
+            let w = p
+                .layout_no_wrap(lbl.clone(), theme::strong(11.0), Color32::WHITE)
                 .size()
                 .x
-                + 14.0
+                + 14.0;
+            StatusBadge::Players(lbl, w)
         } else {
-            0.0
-        };
+            StatusBadge::None
+        }
+    }
+
+    fn card_badges(&self, p: &egui::Painter, g: &Game, key: &str, rect: Rect, running: bool) {
+        let badge = self.resolve_status_badge(p, key, running, 88.0);
+        let right_badge_w = badge.width();
         let origin_max_w = (rect.width()
             - 20.0
             - if right_badge_w > 0.0 {
@@ -350,13 +398,7 @@ impl App {
             origin_max_w,
         );
         let right_pos = pos2(rect.right() - 10.0 - right_badge_w, rect.top() + 10.0);
-        if running {
-            paint_live_badge(p, right_pos, right_badge_w, live_lbl);
-        } else if anticheat {
-            widgets::badge_capped(p, right_pos, ac_lbl, theme::WARN, false, 88.0);
-        } else if let Some(lbl) = players_lbl.as_deref() {
-            widgets::badge(p, right_pos, lbl, ACCENT, false);
-        }
+        badge.paint(p, right_pos, 88.0);
     }
 
     fn card_lighting_and_focus(

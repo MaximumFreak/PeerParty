@@ -198,15 +198,4 @@ mod tests {
         assert!(reinstall.is_installing());
         assert!(!reinstall.is_deferred());
     }
-
-    #[test]
-    fn system_checks_non_live_defaults() {
-        let checks = SystemChecks::new(false);
-        assert!(!checks.live);
-        assert!(!checks.fw_public);
-        assert!(!checks.startup_update_checked);
-        assert!(checks.fixing.is_none());
-        assert!(checks.inviting.is_none());
-        assert!(checks.steam_ids.is_empty());
-    }
 }

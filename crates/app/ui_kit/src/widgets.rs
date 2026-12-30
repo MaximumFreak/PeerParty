@@ -20,15 +20,7 @@ use super::nav;
 use super::theme::{self, ACCENT, ACCENT_HI, CARD, CARD_HI, TEXT, TEXT2, TEXT3, VIOLET};
 use peerparty_input::pad;
 
-/// The keyboard or a controller is what's in use for `ctx` (focus rings show).
-pub fn nav_mode(ctx: &egui::Context) -> bool {
-    nav::nav_mode(ctx)
-}
-
-/// Enables or disables keyboard/controller navigation mode for `ctx` (controls focus-ring visibility).
-pub fn set_nav_mode(ctx: &egui::Context, on: bool) {
-    nav::set_nav_mode(ctx, on);
-}
+pub use super::nav::{nav_mode, set_nav_mode};
 
 const PAD_MODE_KEY: &str = "peerparty-nav-pad-mode";
 

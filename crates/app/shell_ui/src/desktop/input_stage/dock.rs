@@ -152,36 +152,22 @@ pub(super) fn draw_hardware_dock_column(ui: &mut egui::Ui, args: HardwareDockArg
                                             let Some(sd) = stage_device_for_pad(dev) else {
                                                 continue;
                                             };
-                                            let owner = owner_of_device(profiles, &sd);
-                                            if let Some(assign_to) = draw_dock_device(
+                                            draw_dock_device_item(
                                                 ui,
-                                                DockDeviceArgs {
+                                                DockDeviceItemArgs {
                                                     icon: Icon::Gamepad,
                                                     label: &dev.label,
                                                     badge: &dev.badge,
                                                     active: dev.active,
-                                                    owner,
-                                                    selected: stage.selected.as_ref() == Some(&sd),
-                                                    player_count: count,
-                                                    payload: &sd,
+                                                    sd,
+                                                    name_entry: (&dev.id, &dev.label),
+                                                    stage,
+                                                    o,
+                                                    count,
+                                                    profiles,
+                                                    changed,
                                                 },
-                                            ) {
-                                                if let Some(target) = assign_to {
-                                                    assign_device_to_instance(
-                                                        profiles, target, &sd,
-                                                    );
-                                                    o.remember_input_name(&dev.id, &dev.label);
-                                                    stage.selected = None;
-                                                    *changed = true;
-                                                } else {
-                                                    stage.selected =
-                                                        if stage.selected.as_ref() == Some(&sd) {
-                                                            None
-                                                        } else {
-                                                            Some(sd)
-                                                        };
-                                                }
-                                            }
+                                            );
                                         }
                                     }
                                 });
@@ -189,6 +175,63 @@ pub(super) fn draw_hardware_dock_column(ui: &mut egui::Ui, args: HardwareDockArg
                 });
         },
     );
+}
+
+struct DockDeviceItemArgs<'a> {
+    icon: Icon,
+    label: &'a str,
+    badge: &'a str,
+    active: bool,
+    sd: StageDevice,
+    name_entry: (&'a str, &'a str),
+    stage: &'a mut InputStage,
+    o: &'a mut peerparty_rt::store::GameOptions,
+    count: usize,
+    profiles: &'a mut [InstanceInputs],
+    changed: &'a mut bool,
+}
+
+fn draw_dock_device_item(ui: &mut egui::Ui, args: DockDeviceItemArgs<'_>) {
+    let DockDeviceItemArgs {
+        icon,
+        label,
+        badge,
+        active,
+        sd,
+        name_entry: (tok, lbl),
+        stage,
+        o,
+        count,
+        profiles,
+        changed,
+    } = args;
+    let owner = owner_of_device(profiles, &sd);
+    if let Some(assign_to) = draw_dock_device(
+        ui,
+        DockDeviceArgs {
+            icon,
+            label,
+            badge,
+            active,
+            owner,
+            selected: stage.selected.as_ref() == Some(&sd),
+            player_count: count,
+            payload: &sd,
+        },
+    ) {
+        if let Some(target) = assign_to {
+            assign_device_to_instance(profiles, target, &sd);
+            o.remember_input_name(tok, lbl);
+            stage.selected = None;
+            *changed = true;
+        } else {
+            stage.selected = if stage.selected.as_ref() == Some(&sd) {
+                None
+            } else {
+                Some(sd)
+            };
+        }
+    }
 }
 
 fn draw_dock_kbm_section(ui: &mut egui::Ui, args: DockKbmArgs<'_>) {
@@ -207,35 +250,24 @@ fn draw_dock_kbm_section(ui: &mut egui::Ui, args: DockKbmArgs<'_>) {
     for dev in kbm.iter().filter(|d| d.kind == kind) {
         any = true;
         let sd = stage_device_for_kbm(dev);
-        let owner = owner_of_device(profiles, &sd);
         let sub_badge = kbm_activity_sub_badge(dev);
-        if let Some(assign_to) = draw_dock_device(
+        let (tok, lbl) = sd.name_entry();
+        draw_dock_device_item(
             ui,
-            DockDeviceArgs {
+            DockDeviceItemArgs {
                 icon,
                 label: &dev.label,
                 badge: &sub_badge,
                 active: dev.active,
-                owner,
-                selected: stage.selected.as_ref() == Some(&sd),
-                player_count: count,
-                payload: &sd,
+                sd,
+                name_entry: (&tok, &lbl),
+                stage,
+                o,
+                count,
+                profiles,
+                changed,
             },
-        ) {
-            if let Some(target) = assign_to {
-                assign_device_to_instance(profiles, target, &sd);
-                let (tok, lbl) = sd.name_entry();
-                o.remember_input_name(&tok, &lbl);
-                stage.selected = None;
-                *changed = true;
-            } else {
-                stage.selected = if stage.selected.as_ref() == Some(&sd) {
-                    None
-                } else {
-                    Some(sd)
-                };
-            }
-        }
+        );
     }
     if !any {
         ui.label(
