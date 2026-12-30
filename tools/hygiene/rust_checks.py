@@ -600,6 +600,42 @@ def check_unsafe_policy(root: pathlib.Path, members: list[str]) -> list[str]:
     return errors
 
 
+_INDEXING_SLICING_DENY_RE = re.compile(
+    r"#!\[\s*cfg_attr\(\s*not\(\s*test\s*\)\s*,\s*deny\([^)]*\bclippy::indexing_slicing\b[^)]*\)\s*\)\s*\]",
+    re.DOTALL,
+)
+
+
+def check_indexing_slicing_policy(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Verify every workspace crate root declares `#![cfg_attr(not(test), deny(clippy::indexing_slicing...))]`."""
+    errors: list[str] = []
+    for member in sorted(members):
+        found_root = False
+        has_attr = False
+        for name in ("lib.rs", "main.rs"):
+            entry = root / member / "src" / name
+            if not entry.is_file():
+                continue
+            found_root = True
+            code_lines: list[str] = []
+            block_depth = 0
+            raw_hashes: int | None = None
+            for line in read_cached_lines(entry):
+                code, _, _, _, block_depth, raw_hashes = _scan_rust_line(
+                    line, block_depth, raw_hashes
+                )
+                code_lines.append(code)
+            if _INDEXING_SLICING_DENY_RE.search("".join(code_lines)):
+                has_attr = True
+                break
+        if found_root and not has_attr:
+            errors.append(
+                f"{member}: crate root missing "
+                "`#![cfg_attr(not(test), deny(clippy::indexing_slicing))]`"
+            )
+    return errors
+
+
 _UNWRAP_AFTER_CALL_RE = re.compile(r"^\s*\.unwrap\s*\(")
 
 

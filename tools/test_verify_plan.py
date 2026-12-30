@@ -382,9 +382,13 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         steps_with_ruff = vp.build_fix_steps("python3", has_ruff=True)
         self.assertEqual(
             [s.name for s in steps_with_ruff],
-            ["fix-fmt", "fix-ruff-check", "fix-ruff-fmt", "fix-map"],
+            ["fix-fmt", "fix-fmt-fuzz", "fix-ruff-check", "fix-ruff-fmt", "fix-map"],
         )
         by_name = {s.name: s for s in steps_with_ruff}
+        self.assertEqual(
+            by_name["fix-fmt-fuzz"].cmd,
+            ("cargo", "fmt", "--manifest-path", "fuzz/Cargo.toml"),
+        )
         self.assertEqual(
             by_name["fix-ruff-check"].cmd, ("ruff", "check", "--fix", "tools", "tests")
         )
@@ -397,7 +401,9 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         )
 
         steps_without_ruff = vp.build_fix_steps("python3", has_ruff=False)
-        self.assertEqual([s.name for s in steps_without_ruff], ["fix-fmt", "fix-map"])
+        self.assertEqual(
+            [s.name for s in steps_without_ruff], ["fix-fmt", "fix-fmt-fuzz", "fix-map"]
+        )
 
     def test_build_plan_json_flags_for_optional_linters_and_cargo_deny(self) -> None:
         _, json_steps, _ = vp.build_plan(

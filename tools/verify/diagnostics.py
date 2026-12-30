@@ -6,6 +6,11 @@ import json
 import pathlib
 import re
 
+from .diagnostics_probes import (
+    parse_rustc_text_diagnostics as _parse_rustc_text_diagnostics,
+    parse_vk_layer_probe_diagnostics as _parse_vk_layer_probe_diagnostics,
+)
+
 _UNITTEST_DIVIDER_RE = re.compile(r"-{70}|={70}")
 _UNITTEST_HEADER_RE = re.compile(r"^(FAIL|ERROR):\s+(.+)$")
 _UNITTEST_FRAME_RE = re.compile(r'^\s*File\s+"([^"]+)",\s+line\s+(\d+),\s+in\s+(.+)$')
@@ -846,4 +851,26 @@ def parse_test_diagnostics(
                 suggestion=suggestion,
             )
 
+    if not diags:
+        _parse_rustc_text_diagnostics(
+            lines,
+            root=root,
+            normalize_path=_normalize_diag_path,
+            dedup_append=_dedup_append,
+            diags=diags,
+            seen=seen,
+        )
+
     return diags
+
+
+def parse_vk_layer_probe_diagnostics(
+    stdout: str, root: pathlib.Path | None = None
+) -> list[dict[str, object]]:
+    """Parse `tests/linux_runtime_probe.py --vk-layer ...` FAIL output into diagnostics."""
+    return _parse_vk_layer_probe_diagnostics(
+        stdout,
+        root=root,
+        normalize_path=_normalize_diag_path,
+        dedup_append=_dedup_append,
+    )

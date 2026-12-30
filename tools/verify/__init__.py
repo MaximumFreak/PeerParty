@@ -54,8 +54,10 @@ from .diagnostics import (  # noqa: E402, F401
     parse_notices_diagnostics,
     parse_ruff_format_diagnostics,
     parse_rustfmt_diagnostics,
+    parse_test_diagnostics,
     parse_unittest_diagnostics,
     parse_vendor_retour_diagnostics,
+    parse_vk_layer_probe_diagnostics,
 )
 from .plan import build_fix_steps, build_plan  # noqa: E402, F401
 from .runner import (  # noqa: E402, F401
@@ -229,7 +231,14 @@ def main(argv: list[str] | None = None) -> int:
                 warnings=warnings,
             )
     if args.fix:
-        steps = [*build_fix_steps(no_cargo=args.no_cargo, has_ruff=has_ruff), *steps]
+        steps = [
+            *build_fix_steps(
+                no_cargo=args.no_cargo,
+                has_ruff=has_ruff,
+                changed_files=changed_files,
+            ),
+            *steps,
+        ]
 
     if args.dry_run:
         if args.as_json:
@@ -311,8 +320,10 @@ __all__ = [
     "parse_notices_diagnostics",
     "parse_ruff_format_diagnostics",
     "parse_rustfmt_diagnostics",
+    "parse_test_diagnostics",
     "parse_unittest_diagnostics",
     "parse_vendor_retour_diagnostics",
+    "parse_vk_layer_probe_diagnostics",
     "resolve_mypy",
     "resolve_target_platform",
     "run_steps",

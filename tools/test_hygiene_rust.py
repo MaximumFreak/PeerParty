@@ -392,6 +392,29 @@ class HygieneRustTests(unittest.TestCase):
             self.assertEqual(len(errs), 1, errs)
             self.assertIn("c_confined", errs[0])
 
+    def test_check_indexing_slicing_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cases = {
+                "c_single": "#![cfg_attr(not(test), deny(clippy::indexing_slicing))]\n",
+                "c_multi": (
+                    "#![cfg_attr(\n"
+                    "    not(test),\n"
+                    "    deny(clippy::indexing_slicing, clippy::panic)\n"
+                    ")]\n"
+                ),
+                "c_commented": "// #![cfg_attr(not(test), deny(clippy::indexing_slicing))]\n",
+                "c_missing": "pub fn f() {}\n",
+            }
+            for name, content in cases.items():
+                src = root / name / "src"
+                src.mkdir(parents=True)
+                (src / "lib.rs").write_text(content, encoding="utf-8")
+            errs = hc.check_indexing_slicing_policy(root, list(cases.keys()))
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any("c_commented" in e for e in errs), errs)
+            self.assertTrue(any("c_missing" in e for e in errs), errs)
+
     def test_scan_long_fns_handles_multiline_arrays_and_decls(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

@@ -1,1 +1,145 @@
-{}
+{
+  "crates/app/app": [
+    [
+      "backend",
+      "cli",
+      "launch",
+      "log_upload",
+      "ui",
+      "update"
+    ]
+  ],
+  "crates/app/display": [
+    [
+      "desktop",
+      "unix",
+      "x11"
+    ]
+  ],
+  "crates/app/gfx": [
+    [
+      "frame_plan",
+      "geometry"
+    ]
+  ],
+  "crates/app/host": [
+    [
+      "compositor::win",
+      "shell_bridge"
+    ]
+  ],
+  "crates/app/input": [
+    [
+      "input_hub",
+      "linux_pads",
+      "pad",
+      "steamdeck_hid"
+    ]
+  ],
+  "crates/app/rt": [
+    [
+      "display",
+      "linux_display"
+    ],
+    [
+      "launch_types",
+      "logging",
+      "store"
+    ],
+    [
+      "os",
+      "portable"
+    ]
+  ],
+  "crates/app/scan": [
+    [
+      "mainexe",
+      "scan"
+    ]
+  ],
+  "crates/app/shell_ui": [
+    [
+      "inputs",
+      "shell_impl"
+    ]
+  ],
+  "crates/hooks/hook": [
+    [
+      "accelbyte",
+      "beamable",
+      "bethesda",
+      "blaze",
+      "braincloud",
+      "coherence",
+      "colyseus",
+      "config::modes",
+      "cpu",
+      "curl",
+      "curl::auto",
+      "demonware",
+      "discord",
+      "eos",
+      "galaxy",
+      "gamespy",
+      "https",
+      "https::learn",
+      "https::tls",
+      "hub",
+      "hydra",
+      "invite",
+      "invite::typing",
+      "ipc",
+      "lootlocker",
+      "nakama",
+      "net",
+      "net::dns",
+      "net::ipfwd",
+      "net::vlan",
+      "normcore",
+      "overlapped",
+      "overlay",
+      "photon",
+      "playfab",
+      "pragma",
+      "pros",
+      "rallyhere",
+      "screen_prefs",
+      "sdk_shim",
+      "shift",
+      "steam",
+      "sys",
+      "sys::swap",
+      "ubisoft",
+      "ugs",
+      "vr",
+      "watch",
+      "xboxlive"
+    ]
+  ],
+  "crates/hooks/hook_playfab": [
+    [
+      "playfab",
+      "playfab::api",
+      "playfab::mp",
+      "playfab::party"
+    ]
+  ],
+  "crates/hooks/hook_rt": [
+    [
+      "util::crypto",
+      "util::encoding"
+    ]
+  ],
+  "crates/hooks/hook_steam": [
+    [
+      "steam::gns",
+      "steam::gs",
+      "steam::lan",
+      "steam::mm",
+      "steam::obj",
+      "steam::own",
+      "steam::p2p",
+      "steam::remote"
+    ]
+  ]
+}
