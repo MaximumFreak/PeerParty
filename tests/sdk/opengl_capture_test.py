@@ -58,7 +58,9 @@ PFD_TYPE_RGBA = 0
 PFD_MAIN_PLANE = 0
 
 GL_COLOR_BUFFER_BIT = 0x00004000
-DXGI_FORMAT_B8G8R8A8_TYPELESS = 90
+DXGI_FORMAT_B8G8R8A8_UNORM = 87  # hardware WGL/DX interop path
+DXGI_FORMAT_B8G8R8A8_TYPELESS = 90  # software GDI readback fallback path
+OPENGL_CAPTURE_FORMATS = (DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_TYPELESS)
 
 INIT_W, INIT_H = 320, 240
 RESIZE_W, RESIZE_H = 480, 360
@@ -487,15 +489,21 @@ for s in (0, 1):
     )
     check(
         f"player {s + 1} reported {init_w}x{init_h} OpenGL capture ring",
-        f"video: frames for the session's window in {init_w}x{init_h} textures (format {DXGI_FORMAT_B8G8R8A8_TYPELESS},"
-        in own
+        any(
+            f"video: frames for the session's window in {init_w}x{init_h} textures (format {fmt},"
+            in own
+            for fmt in OPENGL_CAPTURE_FORMATS
+        )
         and "opengl" in own,
         f"pid={pid}",
     )
     check(
         f"player {s + 1} reported {res_w}x{res_h} OpenGL capture ring after resize",
-        f"video: frames for the session's window in {res_w}x{res_h} textures (format {DXGI_FORMAT_B8G8R8A8_TYPELESS},"
-        in own,
+        any(
+            f"video: frames for the session's window in {res_w}x{res_h} textures (format {fmt},"
+            in own
+            for fmt in OPENGL_CAPTURE_FORMATS
+        ),
         f"pid={pid}",
     )
     check(

@@ -46,4 +46,4 @@ $code = $LASTEXITCODE
 $log = Get-ChildItem $logs -Recurse -Filter 'PhotonTest-*' | Sort-Object LastWriteTime | Select-Object -Last 1
 if ($log) { Get-Content $log.FullName | Select-String 'photon' | ForEach-Object Line }
 if (-not $env:PPTEST_DIR) { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
-if ($code -eq 0) { 'PHOTON_TEST_OK' } else { "PHOTON_TEST_FAIL (exit $code)"; exit 1 }
+if ($code -eq 0) { 'PHOTON_TEST_OK'; exit 0 } else { "PHOTON_TEST_FAIL (exit $code)"; exit 1 }

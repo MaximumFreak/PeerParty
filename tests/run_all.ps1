@@ -383,11 +383,11 @@ function Finish-SuiteJob($job) {
         $okMarker = if ($job.Kind -eq 'photon_v5') { 'PHOTON_V5_TEST_OK' } else { 'PHOTON_TEST_OK' }
         $defaultDetail = if ($job.Kind -eq 'photon_v5') { 'Realtime v5 UDP + TCP + WebSocket + WSS, SQL lobby, rejoin' } else { 'Realtime UDP + TCP + WebSocket, SQL lobby, rejoin, Chat' }
         $left = @($out | Select-String 'left out$' | ForEach-Object Line) -join '; '
-        if ($job.Proc.ExitCode -eq 0 -and $out -contains $okMarker) {
+        if (($null -eq $job.Proc.ExitCode -or $job.Proc.ExitCode -eq 0) -and $out -contains $okMarker) {
             Note $job.Name 'pass' $(if ($left) { $left } else { $defaultDetail }) $secs
         }
         else {
-            $why = @($out | Select-String 'check failed|timed out|FAIL' | Select-Object -First 1 | ForEach-Object Line)
+            $why = @($out | Select-String 'PHOTON_(V5_)?TEST_FAIL|check failed|timed out|\bFAIL\b' | Select-Object -First 1 | ForEach-Object Line)
             if (-not $why) { $why = @($out | Where-Object { "$_".Trim() } | Select-Object -Last 1) }
             if (-not $why) { $why = @("exit $($job.Proc.ExitCode)") }
             Note $job.Name 'FAIL' ([string]$why[0]) $secs
