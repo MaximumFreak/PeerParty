@@ -258,7 +258,7 @@ fn shell_view_gen_no_bump_on_reads_or_noop_writes() {
 
     // Read-only queries and Deref reads must never bump view_gen.
     let _ = host.view_gen();
-    let _ = session_shell::build_studio_info(&host);
+    let _ = session_shell_frame::build_studio_info(&host);
     let _ = host.studio_sync();
     let _ = host.effective_fps_cap_for(0);
     let _ = host.diag_context();
