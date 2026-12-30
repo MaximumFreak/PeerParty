@@ -44,7 +44,9 @@ pub use lobby::JoinCheck;
 use lobby::*;
 use policy::*;
 pub use policy::{
-    ChannelKind, PUBLIC_VALUE_BYTES, PUBLIC_VALUE_BYTES_LONG, Trust, allow_longer_public_values,
+    ChannelKind, MAX_PUBLISHED_PORTS, PORTS_PRESENCE_KEY, PUBLIC_VALUE_BYTES,
+    PUBLIC_VALUE_BYTES_LONG, Trust, allow_longer_public_values, format_listening_ports,
+    parse_listening_ports,
 };
 use session::*;
 pub(crate) use types::check_auth_ticket_bytes;

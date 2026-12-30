@@ -85,9 +85,7 @@ pub fn active() -> bool {
 }
 
 /// Returns the hooked process's currently open listening game ports as `(tcp, port)`
-/// pairs (empty if the forwarder is not active). Exposed for the upcoming Direct Connect
-/// presence/IPC integration.
-#[expect(dead_code, reason = "used by Wave 2 Direct Connect presence/IPC")]
+/// pairs (empty if the forwarder is not active).
 pub fn listening_ports() -> Vec<(bool, u16)> {
     STATE.fwd().map_or_else(Vec::new, |f| f.listening_ports())
 }

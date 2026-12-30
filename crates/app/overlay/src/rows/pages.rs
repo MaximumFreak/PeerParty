@@ -252,12 +252,23 @@ impl Overlay {
             );
         }
         if !p.with_me
-            && let Some(ip) = self.peer_connect_ip(p)
+            && let Some(addr) = self.peer_connect_addr(p)
         {
+            let detail = if p.ports.len() > 1
+                && let Some(summary) = p.ports_summary()
+            {
+                format!(
+                    "{} · {}",
+                    t!("overlay.peer_ip_detail"),
+                    t!("overlay.open_ports", ports = summary)
+                )
+            } else {
+                t!("overlay.peer_ip_detail").to_string()
+            };
             rows.push(
                 Row::action(
-                    t!("overlay.peer_ip", ip = ip),
-                    t!("overlay.peer_ip_detail"),
+                    t!("overlay.peer_ip", ip = addr),
+                    detail,
                     Action::CopyPeerIp(i),
                     t!("overlay.copy_ip"),
                 )
@@ -330,7 +341,7 @@ impl Overlay {
                 }
             }
             Action::CopyPeerIp(i) => {
-                if let Some(ip) = st.peers.get(i).and_then(|p| self.peer_connect_ip(p)) {
+                if let Some(ip) = st.peers.get(i).and_then(|p| self.peer_connect_addr(p)) {
                     out.push(msg(HostMsg::Copy { text: ip.clone() }));
                     self.notice = Some((
                         t!("overlay.copied_ip", ip = ip),

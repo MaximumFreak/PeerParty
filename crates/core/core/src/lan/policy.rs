@@ -122,6 +122,61 @@ pub(super) fn msg_socket(m: &Msg) -> Option<&str> {
     }
 }
 
+/// Presence key carrying a peer's open listening game ports (`t:30814,u:30814`).
+/// Stripped from `Msg::Presence` for `Trust::Public` peers in both directions.
+pub const PORTS_PRESENCE_KEY: &str = "peerparty:ports";
+/// Maximum number of listening ports published in presence.
+pub const MAX_PUBLISHED_PORTS: usize = 8;
+
+/// Formats open listening ports as compact `"t:<port>,u:<port>"` entries, sorted
+/// TCP-first then ascending port, deduplicated, zero-ports dropped, and bounded to
+/// [`MAX_PUBLISHED_PORTS`].
+pub fn format_listening_ports(ports: &[(bool, u16)]) -> String {
+    let mut normalized: Vec<(bool, u16)> = ports.iter().copied().filter(|(_, p)| *p != 0).collect();
+    normalized.sort_unstable_by_key(|&(tcp, port)| (!tcp, port));
+    normalized.dedup();
+    normalized.truncate(MAX_PUBLISHED_PORTS);
+    let mut out = String::new();
+    for (i, (tcp, port)) in normalized.into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push(if tcp { 't' } else { 'u' });
+        out.push(':');
+        out.push_str(&port.to_string());
+    }
+    out
+}
+
+/// Strictly parses a [`PORTS_PRESENCE_KEY`] value (`"t:30814,u:30814"`), ignoring
+/// malformed or zero-port entries, sorting TCP-first then ascending port, deduplicating,
+/// and bounding to [`MAX_PUBLISHED_PORTS`].
+pub fn parse_listening_ports(s: &str) -> Vec<(bool, u16)> {
+    let mut out = Vec::new();
+    for item in s.split(',') {
+        let item = item.trim();
+        let (tcp, rest) = if let Some(rest) = item.strip_prefix("t:") {
+            (true, rest)
+        } else if let Some(rest) = item.strip_prefix("u:") {
+            (false, rest)
+        } else {
+            continue;
+        };
+        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(port) = rest.parse::<u16>()
+            && port != 0
+        {
+            out.push((tcp, port));
+        }
+    }
+    out.sort_unstable_by_key(|&(tcp, port)| (!tcp, port));
+    out.dedup();
+    out.truncate(MAX_PUBLISHED_PORTS);
+    out
+}
+
 /// What a public player's presence may hold.
 pub(super) const PUBLIC_PRESENCE_KEYS: usize = 32;
 pub(super) const PUBLIC_PRESENCE_BYTES: usize = 4096;
@@ -321,6 +376,7 @@ pub(super) fn scrub_outbound(msg: &Msg, with: std::net::Ipv4Addr) -> Option<Msg>
 pub(super) fn scrub_public(msg: &mut Msg, with: std::net::Ipv4Addr) {
     match msg {
         Msg::Presence { kv } => {
+            kv.retain(|(k, _)| k != PORTS_PRESENCE_KEY);
             for (k, v) in kv {
                 if let Some(clean) = crate::redact::scrub(k, v, with) {
                     *v = clean;

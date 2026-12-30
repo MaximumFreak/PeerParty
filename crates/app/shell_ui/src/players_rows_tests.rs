@@ -14,6 +14,7 @@ fn test_peer(name: &str, via: &str) -> Peer {
         via: via.to_string(),
         fp: String::new(),
         muted: false,
+        ports: Vec::new(),
     }
 }
 

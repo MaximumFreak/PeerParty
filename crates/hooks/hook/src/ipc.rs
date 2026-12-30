@@ -74,6 +74,7 @@ struct IpcState {
     blocked: Mutex<Vec<(PeerId, String)>>,
     said: Mutex<Vec<&'static str>>,
     lan_ip_cache: Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>>,
+    ports_cache: Mutex<(Option<Instant>, String)>,
     seen_on_pc: Mutex<Vec<(peerparty_core::PeerId, bool)>>,
 }
 
@@ -86,6 +87,7 @@ impl IpcState {
             blocked: Mutex::new("ipc.blocked", Vec::new()),
             said: Mutex::new("ipc.said", Vec::new()),
             lan_ip_cache: Mutex::new("ipc.lan_ip_cache", None),
+            ports_cache: Mutex::new("ipc.ports_cache", (None, String::new())),
             seen_on_pc: Mutex::new("ipc.seen_on_pc", Vec::new()),
         }
     }
@@ -474,8 +476,12 @@ fn command(cmd: HostMsg) {
         HostMsg::Copy { text } => {
             let valid = crate::invite::typing::clean_code(&text).or_else(|| {
                 let t = text.trim();
-                let ip: std::net::IpAddr = t.parse().ok()?;
-                peerparty_core::inet::redact::is_local(ip).then(|| ip.to_string())
+                if let Ok(ip) = t.parse::<std::net::IpAddr>() {
+                    return peerparty_core::inet::redact::is_local(ip).then(|| ip.to_string());
+                }
+                let addr: std::net::SocketAddr = t.parse().ok()?;
+                (addr.port() != 0 && peerparty_core::inet::redact::is_local(addr.ip()))
+                    .then(|| addr.to_string())
             });
             if let Some(text) = valid {
                 crate::invite::typing::set_clipboard(&text);
