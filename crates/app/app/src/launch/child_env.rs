@@ -266,6 +266,18 @@ pub(super) fn official_env(
     Ok(())
 }
 
+/// Keeps `prefs.auto_accept` aligned with the effective `PEERPARTY_INVITES` value that the
+/// child hook starts with, so `SessionHost::send_settings` does not overwrite an env override
+/// (e.g. `PEERPARTY_INVITES=auto` in tests or user launch scripts) on first IPC connect.
+pub(super) fn sync_auto_accept_from_env(prefs: &mut Prefs, env: &ChildEnv) {
+    if let Some(v) = env.get(penv::INVITES) {
+        prefs.auto_accept = matches!(
+            v.to_string_lossy().trim().to_ascii_lowercase().as_str(),
+            "auto" | "accept" | "on" | "1" | "lan"
+        );
+    }
+}
+
 /// `--set key=value`: one setting for this run (`auto_accept=on`, `overlay=off`,
 /// `voice=off`, `steam_saves=off`, `public_voice=off`, `internet=off`,
 /// `language=de`, `effects=off`, `mode.photon=official`, ...).
