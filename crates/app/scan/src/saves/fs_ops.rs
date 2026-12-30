@@ -154,12 +154,15 @@ pub(super) fn wine_prefix_roots(
         return Roots::default();
     };
     let users = pfx.join("drive_c").join("users");
-    let mut cands = vec![users.join("steamuser")];
-    if let Some(u) = user.filter(|u| !u.is_empty()) {
-        cands.push(users.join(u));
-    }
-    cands.push(users.join("Public"));
-    let Some(home) = cands.into_iter().find(|p| p.is_dir()) else {
+    let Some(home) = [
+        Some("steamuser"),
+        user.filter(|u| !u.is_empty()),
+        Some("Public"),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|name| users.join(name))
+    .find(|p| p.is_dir()) else {
         return Roots::default();
     };
     let dir = |p: PathBuf| p.is_dir().then(|| p.to_string_lossy().into_owned());
@@ -325,13 +328,14 @@ pub(super) fn rename_tokens(
         if e.file_type().is_ok_and(|t| t.is_dir()) {
             n += rename_tokens(&path, from, to)?;
         }
-        let name = e.file_name().to_string_lossy().into_owned();
+        let os_name = e.file_name();
+        let name = os_name.to_string_lossy();
         if let Some(new) = layout::remap_name(&name, from, to) {
             let dest = path.with_file_name(&new);
             // On case-insensitive filesystems (Windows), removing `dest` when only case
             // differs would delete `path` itself before the rename. On case-sensitive
             // filesystems, remove any distinct existing `dest` before renaming.
-            if name != new && (!cfg!(windows) || !name.eq_ignore_ascii_case(&new)) {
+            if name != new.as_str() && (!cfg!(windows) || !name.eq_ignore_ascii_case(&new)) {
                 remove_any(&dest).map_err(|e| io("replacing", &dest, e))?;
             }
             std::fs::rename(&path, &dest).map_err(|e| io("renaming", &path, e))?;
