@@ -105,7 +105,8 @@
         "run_fmt_fuzz",
         "run_deny",
         "run_machete",
-        "run_tools_tests"
+        "run_tools_tests",
+        "run_ruff"
       ],
       "properties": {
         "run_all": { "type": "boolean" },
@@ -129,7 +130,8 @@
         "run_fmt_fuzz": { "type": "boolean" },
         "run_deny": { "type": "boolean" },
         "run_machete": { "type": "boolean" },
-        "run_tools_tests": { "type": "boolean" }
+        "run_tools_tests": { "type": "boolean" },
+        "run_ruff": { "type": "boolean" }
       },
       "additionalProperties": false
     },
