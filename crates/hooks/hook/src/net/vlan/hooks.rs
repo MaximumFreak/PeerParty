@@ -167,9 +167,8 @@ crate::sys::ffi::ffi_fn! {
                     .unwrap_or(0);
                 RUNTIME.sockets.write().insert(
                     s,
-                    SockKind::LoopbackBound {
+                    SockKind::NativeLoopback {
                         is_udp,
-                        orig_ip: ip,
                         port: bound_port,
                     },
                 );

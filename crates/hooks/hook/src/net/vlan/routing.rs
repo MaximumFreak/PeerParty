@@ -363,6 +363,14 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
             return ConnectAction::Pass;
         }
         if ip == Ipv4Addr::LOCALHOST {
+            // Native ephemeral `127.0.0.1:0` binds are not registered on the board, so
+            // keep traffic to them native instead of misrouting to another slot's virtual
+            // LAN port or this slot's namespaced loopback address.
+            if has_native_loopback(is_udp, port) {
+                // SAFETY: Caller guarantees `s` is a valid socket handle.
+                unsafe { flush_deferred_tcp_external(s) };
+                return ConnectAction::Pass;
+            }
             // 3-way rule for 127.0.0.1:P:
             // (a) Own slot bound 127.0.0.1:P -> own namespaced loopback (internal IPC).
             let (own_has, host_backing) = with_snapshot(st, false, |snap| {
@@ -650,6 +658,9 @@ unsafe fn plan_udp_send_body(st: &State, s: usize, to: *const u8, len: i32) -> U
             return UdpSendAction::Pass;
         }
         if ip == Ipv4Addr::LOCALHOST {
+            if has_native_loopback(true, port) {
+                return UdpSendAction::Pass;
+            }
             let (own_has, host) = with_snapshot(st, false, |snap| {
                 let own_has = snap
                     .iter()

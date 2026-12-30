@@ -164,6 +164,8 @@ pub(super) enum SockKind {
         orig_ip: Ipv4Addr,
         port: u16,
     },
+    /// Socket bound natively to ephemeral `127.0.0.1:0` (not isolated or on the board).
+    NativeLoopback { is_udp: bool, port: u16 },
 }
 
 pub(super) struct ExtAlias {
@@ -560,6 +562,16 @@ pub(crate) fn slot_loopback_range(slot: u32) -> (u8, u8) {
 /// wakeup pipes) and preserving entries in the fixed per-slot loopback port table.
 pub(crate) fn should_isolate_loopback_bind(ip: Ipv4Addr, port: u16) -> bool {
     !(ip == Ipv4Addr::LOCALHOST && port == 0)
+}
+
+/// Whether this process holds an open native ephemeral `127.0.0.1:0` bind on `(is_udp, port)`.
+pub(super) fn has_native_loopback(is_udp: bool, port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    RUNTIME.sockets.read().values().any(|v| {
+        matches!(v, SockKind::NativeLoopback { is_udp: u, port: p } if *u == is_udp && *p == port)
+    })
 }
 
 /// Translates a game loopback IP (`127.a.b.c`, `a < span`) into slot `slot`'s kernel
