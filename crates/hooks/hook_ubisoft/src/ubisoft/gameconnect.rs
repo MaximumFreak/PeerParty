@@ -59,7 +59,11 @@ fn serve(mut conn: TcpStream, ip: Ipv4Addr, auth_port: u16) {
     let mut buf = [0u8; 1024];
     while request.len() < MAX_REQUEST && !request.windows(4).any(|w| w == b"\r\n\r\n") {
         match conn.read(&mut buf) {
-            Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+            Ok(n) if n > 0 => {
+                if let Some(chunk) = buf.get(..n) {
+                    request.extend_from_slice(chunk);
+                }
+            }
             _ => break,
         }
     }

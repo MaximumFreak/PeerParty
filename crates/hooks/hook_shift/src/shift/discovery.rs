@@ -32,33 +32,30 @@ pub struct ClientRoute {
 pub fn parse_client_route(path: &str) -> Option<ClientRoute> {
     let base = path.split('?').next().unwrap_or(path);
     let segs: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).take(8).collect();
-    if segs.len() < 5 {
+    let (raw_version, raw_client, platform, store, title, endpoint) = match segs.as_slice() {
+        [v, c, p, s, t, rest @ ..] if !rest.is_empty() => {
+            let mut ep = rest.join("/");
+            ep.make_ascii_lowercase();
+            (*v, *c, *p, *s, *t, ep)
+        }
+        [v, c, p, t, ep] => (*v, *c, *p, "", *t, clamp_lower(ep)),
+        _ => return None,
+    };
+    let version = raw_version.to_ascii_lowercase();
+    if (version != "v1" && version != "v2") || !raw_client.eq_ignore_ascii_case("client") {
         return None;
     }
-    let version = segs[0].to_ascii_lowercase();
-    if (version != "v1" && version != "v2") || !segs[1].eq_ignore_ascii_case("client") {
-        return None;
-    }
-    let clamp = |s: &str| s.chars().take(64).collect::<String>().to_ascii_lowercase();
-    if segs.len() >= 6 {
-        let mut endpoint = segs[5..].join("/");
-        endpoint.make_ascii_lowercase();
-        Some(ClientRoute {
-            version,
-            platform: clamp(segs[2]),
-            store: clamp(segs[3]),
-            title: clamp(segs[4]),
-            endpoint,
-        })
-    } else {
-        Some(ClientRoute {
-            version,
-            platform: clamp(segs[2]),
-            store: String::new(),
-            title: clamp(segs[3]),
-            endpoint: clamp(segs[4]),
-        })
-    }
+    Some(ClientRoute {
+        version,
+        platform: clamp_lower(platform),
+        store: clamp_lower(store),
+        title: clamp_lower(title),
+        endpoint,
+    })
+}
+
+fn clamp_lower(s: &str) -> String {
+    s.chars().take(64).collect::<String>().to_ascii_lowercase()
 }
 
 /// Handles discovery, verification, service directory, and hotfix/CDN config requests.
@@ -754,7 +751,10 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
         let len16 = chunk_len as u16;
         out.extend_from_slice(&len16.to_le_bytes());
         out.extend_from_slice(&(!len16).to_le_bytes());
-        out.extend_from_slice(&data[pos..pos + chunk_len]);
+        let Some(chunk) = data.get(pos..pos + chunk_len) else {
+            break;
+        };
+        out.extend_from_slice(chunk);
         pos += chunk_len;
         if is_final {
             break;

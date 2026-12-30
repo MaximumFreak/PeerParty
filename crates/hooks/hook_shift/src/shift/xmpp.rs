@@ -102,7 +102,8 @@ fn start_stun_on(ip: Ipv4Addr) -> Option<u16> {
                     std::thread::sleep(Duration::from_millis(20));
                     continue;
                 };
-                if let Some(resp) = stun_binding_response(&buf[..n], from) {
+                let packet = buf.get(..n).unwrap_or(&[]);
+                if let Some(resp) = stun_binding_response(packet, from) {
                     let sent = sock.send_to(&resp, from);
                     if trace::enabled() {
                         log!(
@@ -115,7 +116,7 @@ fn start_stun_on(ip: Ipv4Addr) -> Option<u16> {
                     log!(
                         "shift stun: ignored udp packet ({n}B) from port {} head={:02x?}",
                         from.port(),
-                        &buf[..n.min(8)]
+                        buf.get(..n.min(8)).unwrap_or(&[])
                     );
                 }
             }
@@ -133,12 +134,12 @@ fn start_stun_on(ip: Ipv4Addr) -> Option<u16> {
 /// `MAPPED-ADDRESS` for an IPv4 STUN Binding Request (`0x0001`).
 pub fn stun_binding_response(req: &[u8], from: SocketAddr) -> Option<Vec<u8>> {
     const MAGIC: u32 = 0x2112_A442;
-    if req.len() < 20 || req[0] != 0x00 || req[1] != 0x01 {
+    let hdr = req.first_chunk::<20>()?;
+    let &[t0, t1, _, _, m0, m1, m2, m3, ..] = hdr;
+    if t0 != 0x00 || t1 != 0x01 || u32::from_be_bytes([m0, m1, m2, m3]) != MAGIC {
         return None;
     }
-    if u32::from_be_bytes([req[4], req[5], req[6], req[7]]) != MAGIC {
-        return None;
-    }
+    let magic_and_tx = req.get(4..20)?;
     let SocketAddr::V4(v4) = from else {
         return None;
     };
@@ -156,7 +157,7 @@ pub fn stun_binding_response(req: &[u8], from: SocketAddr) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(44);
     out.extend_from_slice(&[0x01, 0x01]); // Binding Success Response
     out.extend_from_slice(&24u16.to_be_bytes()); // payload length
-    out.extend_from_slice(&req[4..20]); // magic cookie + 12-byte transaction ID
+    out.extend_from_slice(magic_and_tx); // magic cookie + 12-byte transaction ID
     // XOR-MAPPED-ADDRESS (0x0020)
     out.extend_from_slice(&[0x00, 0x20, 0x00, 0x08, 0x00, 0x01]);
     out.extend_from_slice(&xport.to_be_bytes());
@@ -455,7 +456,11 @@ fn serve_tcp(sock: TcpStream) {
         transport.set_read_timeout(Some(READ_POLL));
         match transport.read(&mut chunk) {
             Ok(0) => return,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                if let Some(data) = chunk.get(..n) {
+                    buf.extend_from_slice(data);
+                }
+            }
             Err(e)
                 if matches!(
                     e.kind(),

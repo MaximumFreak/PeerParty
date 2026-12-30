@@ -144,7 +144,7 @@ pub(in crate::rallyhere::session) fn join_check(
         return Some(JoinResult::NotAllowed);
     }
     let want = match secret.trim() {
-        "" => s.teams[0].id,
+        "" => s.teams.first().map_or(0, |t| t.id),
         t => match t.parse::<i64>() {
             Ok(t) => t,
             Err(_) => return Some(JoinResult::WrongSecret),
@@ -286,7 +286,8 @@ pub fn join(world: &World, state: &Mutex<State>, id: &str, body: &Json) -> Reply
     }
     let team = requested_team.unwrap_or_else(|| {
         lan.lobby(&lobby_id)
-            .map_or(0, |l| Session::from_lobby(&l).teams[0].id)
+            .and_then(|l| Session::from_lobby(&l).teams.first().map(|t| t.id))
+            .unwrap_or(0)
     });
     let platform = crate::rallyhere::lock_sdk(state, "rallyhere.state").platform_name();
     let mine = PlayerFields {

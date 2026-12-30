@@ -63,46 +63,52 @@ pub enum RmcResponse {
     },
 }
 
+fn read_u16_le(data: &[u8], pos: usize) -> Option<u16> {
+    let bytes: [u8; 2] = data.get(pos..pos.checked_add(2)?)?.try_into().ok()?;
+    Some(u16::from_le_bytes(bytes))
+}
+
+fn read_u32_le(data: &[u8], pos: usize) -> Option<u32> {
+    let bytes: [u8; 4] = data.get(pos..pos.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
+fn read_u64_le(data: &[u8], pos: usize) -> Option<u64> {
+    let bytes: [u8; 8] = data.get(pos..pos.checked_add(8)?)?.try_into().ok()?;
+    Some(u64::from_le_bytes(bytes))
+}
+
 /// Parses a single Quazal RMC request and returns the number of bytes consumed.
 fn parse_rmc_request_one(data: &[u8]) -> Option<(RmcRequest, usize)> {
     if data.len() < 13 || data.len() > MAX_RMC_SIZE + 4 {
         return None;
     }
-    let declared_size = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+    let declared_size = read_u32_le(data, 0)? as usize;
     if declared_size == 0 || declared_size > MAX_RMC_SIZE {
         return None;
     }
     let body_end = 4usize.checked_add(declared_size)?;
-    if body_end > data.len() {
-        return None;
-    }
-    let body = &data[4..body_end];
+    let body = data.get(4..body_end)?;
     let first = *body.first()?;
     if (first & 0x80) == 0 {
         return None;
     }
     let raw_proto = first & 0x7F;
     let (protocol_id, mut pos) = if raw_proto == 0x7F {
-        if body.len() < 3 {
-            return None;
-        }
-        (u16::from_le_bytes([body[1], body[2]]), 3usize)
+        (read_u16_le(body, 1)?, 3usize)
     } else {
         (raw_proto as u16, 1usize)
     };
-    if pos + 8 > body.len() {
-        return None;
-    }
-    let call_id = u32::from_le_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]]);
+    let call_id = read_u32_le(body, pos)?;
     pos += 4;
-    let method_id = u32::from_le_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]]);
+    let method_id = read_u32_le(body, pos)?;
     pos += 4;
     Some((
         RmcRequest {
             protocol_id,
             call_id,
             method_id,
-            params: body[pos..].to_vec(),
+            params: body.get(pos..)?.to_vec(),
         },
         body_end,
     ))
@@ -118,8 +124,11 @@ pub fn parse_rmc_requests(data: &[u8]) -> Vec<RmcRequest> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     const MAX_BATCH: usize = 32;
-    while pos < data.len() && out.len() < MAX_BATCH {
-        let Some((req, consumed)) = parse_rmc_request_one(&data[pos..]) else {
+    while let Some(rest) = data.get(pos..)
+        && !rest.is_empty()
+        && out.len() < MAX_BATCH
+    {
+        let Some((req, consumed)) = parse_rmc_request_one(rest) else {
             break;
         };
         out.push(req);
@@ -277,25 +286,23 @@ impl<'a> DdlReader<'a> {
 
     /// Reads a little-endian `u16`.
     pub fn read_u16(&mut self) -> Option<u16> {
-        let slice = self.buf.get(self.pos..self.pos + 2)?;
+        let v = read_u16_le(self.buf, self.pos)?;
         self.pos += 2;
-        Some(u16::from_le_bytes([slice[0], slice[1]]))
+        Some(v)
     }
 
     /// Reads a little-endian `u32`.
     pub fn read_u32(&mut self) -> Option<u32> {
-        let slice = self.buf.get(self.pos..self.pos + 4)?;
+        let v = read_u32_le(self.buf, self.pos)?;
         self.pos += 4;
-        Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+        Some(v)
     }
 
     /// Reads a little-endian `u64`.
     pub fn read_u64(&mut self) -> Option<u64> {
-        let slice = self.buf.get(self.pos..self.pos + 8)?;
+        let v = read_u64_le(self.buf, self.pos)?;
         self.pos += 8;
-        Some(u64::from_le_bytes([
-            slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
-        ]))
+        Some(v)
     }
 
     /// Reads a `u16 LE` length-prefixed NUL-terminated DDL string.
@@ -376,7 +383,9 @@ impl DdlWriter {
         }
         let wire_len = (take + 1) as u16;
         self.write_u16(wire_len);
-        self.buf.extend_from_slice(&s.as_bytes()[..take]);
+        if let Some(prefix) = s.as_bytes().get(..take) {
+            self.buf.extend_from_slice(prefix);
+        }
         self.buf.push(0u8);
     }
 
@@ -384,7 +393,9 @@ impl DdlWriter {
     pub fn write_buffer(&mut self, data: &[u8]) {
         let take = data.len().min(MAX_DDL_BUFFER);
         self.write_u32(take as u32);
-        self.buf.extend_from_slice(&data[..take]);
+        if let Some(prefix) = data.get(..take) {
+            self.buf.extend_from_slice(prefix);
+        }
     }
 
     /// Consumes the writer and returns the encoded DDL bytes.

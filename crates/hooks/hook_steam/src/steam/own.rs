@@ -137,9 +137,9 @@ pub fn rewrite(data: &mut [u8]) -> usize {
     let (from, to) = (steam.to_le_bytes(), own.to_le_bytes());
     let mut n = 0;
     let mut i = 0;
-    while i + 8 <= data.len() {
-        if data[i..i + 8] == from {
-            data[i..i + 8].copy_from_slice(&to);
+    while let Some(chunk) = data.get_mut(i..i + 8) {
+        if chunk == from {
+            chunk.copy_from_slice(&to);
             n += 1;
             i += 8;
         } else {
@@ -259,8 +259,12 @@ fn copy_vtable(vtable: usize) -> Option<usize> {
     }
     // MSVC puts the two Run overloads in reverse declaration order: the call result's
     // first, then the callback's (steam.rs `deliver_registered`).
-    v[2] = run_result as *const () as usize;
-    v[3] = run as *const () as usize;
+    if let Some(s0) = v.get_mut(2) {
+        *s0 = run_result as *const () as usize;
+    }
+    if let Some(s1) = v.get_mut(3) {
+        *s1 = run as *const () as usize;
+    }
     let leaked: &'static mut [usize] = Box::leak(v.into_boxed_slice());
     Some(leaked.as_ptr() as usize + 2 * W)
 }

@@ -463,7 +463,10 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
         };
         log!(
             "steam-lan: {n}'s code is other exports' too ({}{more}): not hooked, since its hook would take their calls for its own",
-            others[..others.len().min(4)].join(", ")
+            others
+                .get(..others.len().min(4))
+                .unwrap_or(&others)
+                .join(", ")
         );
         false
     };

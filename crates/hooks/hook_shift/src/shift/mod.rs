@@ -300,9 +300,11 @@ pub(crate) fn http_date_now() -> String {
     ];
     format!(
         "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-        DOW[dow],
+        DOW.get(dow).copied().unwrap_or("Thu"),
         d,
-        MON[(m as usize).saturating_sub(1).min(11)],
+        MON.get((m as usize).saturating_sub(1).min(11))
+            .copied()
+            .unwrap_or("Jan"),
         year,
         hour,
         min,

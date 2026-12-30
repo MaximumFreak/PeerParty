@@ -268,8 +268,9 @@ fn utf16_digit(data: &[u8], i: usize) -> bool {
 /// big-endian patterns): true for little-endian. A game writes one packet one way round.
 fn byte_order(data: &[u8], bin: &[([u8; 8], [u8; 8])]) -> Option<bool> {
     (0..data.len()).find_map(|i| {
+        let rest = data.get(i..)?;
         bin.iter()
-            .position(|(a, _)| data[i..].starts_with(a))
+            .position(|(a, _)| rest.starts_with(a))
             .map(|k| k % 2 == 0)
     })
 }
@@ -339,9 +340,14 @@ pub fn rewrite(data: &mut [u8], swaps: &[(u64, u64)], accounts: bool) -> Swapped
     let order = byte_order(data, &bin);
     let mut i = 0;
     'at: while i < data.len() {
+        let Some(rest) = data.get_mut(i..) else {
+            break;
+        };
         for (a, b) in &bin {
-            if data[i..].starts_with(a) {
-                data[i..i + 8].copy_from_slice(b);
+            if rest.starts_with(a)
+                && let Some(dst) = rest.get_mut(..8)
+            {
+                dst.copy_from_slice(b);
                 i += 8;
                 n.ids += 1;
                 continue 'at;
@@ -350,8 +356,11 @@ pub fn rewrite(data: &mut [u8], swaps: &[(u64, u64)], accounts: bool) -> Swapped
         if !(i >= 2 && utf16_digit(data, i - 2)) {
             for (a, b) in &wide {
                 let end = i + a.len();
-                if data[i..].starts_with(a) && !utf16_digit(data, end) {
-                    data[i..end].copy_from_slice(b);
+                if data.get(i..).is_some_and(|rest| rest.starts_with(a))
+                    && !utf16_digit(data, end)
+                    && let Some(dst) = data.get_mut(i..end)
+                {
+                    dst.copy_from_slice(b);
                     i = end;
                     n.ids += 1;
                     continue 'at;
@@ -359,21 +368,26 @@ pub fn rewrite(data: &mut [u8], swaps: &[(u64, u64)], accounts: bool) -> Swapped
             }
         }
         for (k, (a, b)) in acc.iter().enumerate() {
-            if data[i..].starts_with(a) {
+            if data.get(i..).is_some_and(|rest| rest.starts_with(a)) {
                 if read_across(data, &acc, i, k % 2 == 0, order) {
                     continue;
                 }
-                data[i..i + 4].copy_from_slice(b);
+                if let Some(dst) = data.get_mut(i..i + 4) {
+                    dst.copy_from_slice(b);
+                }
                 i += 4;
                 n.accounts += 1;
                 continue 'at;
             }
         }
-        if i == 0 || !data[i - 1].is_ascii_digit() {
+        if i == 0 || !data.get(i - 1).is_some_and(u8::is_ascii_digit) {
             for (a, b) in &txt {
                 let end = i + a.len();
-                if data[i..].starts_with(a) && data.get(end).is_none_or(|c| !c.is_ascii_digit()) {
-                    data[i..end].copy_from_slice(b);
+                if data.get(i..).is_some_and(|rest| rest.starts_with(a))
+                    && data.get(end).is_none_or(|c| !c.is_ascii_digit())
+                    && let Some(dst) = data.get_mut(i..end)
+                {
+                    dst.copy_from_slice(b);
                     i = end;
                     n.ids += 1;
                     continue 'at;
@@ -394,7 +408,7 @@ pub fn find_ids(data: &[u8], ids: &[u64]) -> Vec<String> {
             return;
         }
         for i in 0..=data.len() - pat.len() {
-            if data[i..].starts_with(pat) {
+            if data.get(i..).is_some_and(|rest| rest.starts_with(pat)) {
                 out.push(format!("{what}@{i}"));
             }
         }
@@ -442,12 +456,16 @@ pub fn hex_head(data: &[u8], max: usize) -> String {
         .saturating_mul(3)
         .saturating_add(if truncated { 3 } else { 0 });
     let mut s = String::with_capacity(cap);
-    for (i, &b) in data[..take].iter().enumerate() {
+    for (i, &b) in data.get(..take).unwrap_or(data).iter().enumerate() {
         if i > 0 {
             s.push(' ');
         }
-        s.push(HEX_LOWER[(b >> 4) as usize] as char);
-        s.push(HEX_LOWER[(b & 0x0f) as usize] as char);
+        if let Some(&hi) = HEX_LOWER.get((b >> 4) as usize) {
+            s.push(hi as char);
+        }
+        if let Some(&lo) = HEX_LOWER.get((b & 0x0f) as usize) {
+            s.push(lo as char);
+        }
     }
     if truncated {
         s.push_str(" ..");
@@ -540,7 +558,9 @@ impl Book {
             .collect();
         let (seen, clash, newly) = work_out(self.mine, lan.me(), &told, &self.aliased);
         for p in newly {
-            let s = seen[&p];
+            let Some(s) = seen.get(&p) else {
+                continue;
+            };
             let name = lan.peer_name(p).unwrap_or_default();
             let who = if self.mine != 0 && s.net == self.mine {
                 "we".to_string()

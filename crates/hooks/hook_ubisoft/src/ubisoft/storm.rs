@@ -147,7 +147,10 @@ fn serve_storm_udp(sock: UdpSocket) {
                 continue;
             }
         };
-        for (target, payload) in handle_storm_udp_relay(&buf[..n], peer) {
+        let Some(packet) = buf.get(..n) else {
+            continue;
+        };
+        for (target, payload) in handle_storm_udp_relay(packet, peer) {
             let _ = sock.send_to(&payload, target);
         }
     }
@@ -236,7 +239,7 @@ pub fn serve_ws<S: Read + Write>(
 
     loop {
         let mut cursor = 0;
-        while let Some((fin, opcode, payload, consumed)) = parse_frame(&buf[cursor..]) {
+        while let Some((fin, opcode, payload, consumed)) = buf.get(cursor..).and_then(parse_frame) {
             cursor += consumed;
             last_activity = Instant::now();
             match opcode {
@@ -296,7 +299,9 @@ pub fn serve_ws<S: Read + Write>(
                     send_ws_close(&mut stream, Some(1009));
                     return;
                 }
-                buf.extend_from_slice(&tmp[..n]);
+                if let Some(chunk) = tmp.get(..n) {
+                    buf.extend_from_slice(chunk);
+                }
                 last_activity = Instant::now();
             }
             Err(e)

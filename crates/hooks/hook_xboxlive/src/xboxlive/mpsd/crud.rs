@@ -52,7 +52,7 @@ pub(super) fn search_scid(scid: Option<&str>) -> Vec<Lobby> {
 pub(super) fn is_canonical_u64(raw: &str) -> Option<u64> {
     if raw.is_empty()
         || !raw.bytes().all(|b| b.is_ascii_digit())
-        || (raw.len() > 1 && raw.as_bytes()[0] == b'0')
+        || (raw.len() > 1 && raw.starts_with('0'))
     {
         return None;
     }

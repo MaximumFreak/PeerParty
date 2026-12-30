@@ -362,7 +362,9 @@ pub fn resolve_session_uuid(uuid: &str) -> Option<u32> {
         for (dst, &src) in buf.iter_mut().zip(uuid.as_bytes()) {
             *dst = src.to_ascii_lowercase();
         }
-        let key = std::str::from_utf8(&buf[..uuid.len()]).ok()?;
+        let key = buf
+            .get(..uuid.len())
+            .and_then(|s| std::str::from_utf8(s).ok())?;
         return store().lock().uuid_index.get(key).copied();
     }
     let key = uuid.to_ascii_lowercase();

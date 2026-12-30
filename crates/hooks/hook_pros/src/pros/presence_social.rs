@@ -148,8 +148,12 @@ pub fn ingest_lan_chat(from: PeerId, raw: &[u8]) {
     let Some(sep) = raw.iter().position(|&b| b == 0) else {
         return;
     };
-    let channel = String::from_utf8_lossy(&raw[..sep]).into_owned();
-    let text = String::from_utf8_lossy(&raw[sep + 1..]).into_owned();
+    let Some((ch_bytes, rest)) = raw.split_at_checked(sep) else {
+        return;
+    };
+    let text_bytes = rest.get(1..).unwrap_or(&[]);
+    let channel = String::from_utf8_lossy(ch_bytes).into_owned();
+    let text = String::from_utf8_lossy(text_bytes).into_owned();
     if channel.is_empty() || channel.len() > MAX_CHANNEL_NAME_LEN || text.len() > MAX_CHAT_TEXT_LEN
     {
         return;

@@ -757,7 +757,10 @@ pub fn attach(exports: &[Export]) -> Vec<usize> {
             };
             log!(
                 "steam-gs: {name}'s code is other exports' too ({}{more}): not hooked, since its hook would take their calls for its own; a game server it starts goes unseen by PeerParty",
-                others[..others.len().min(4)].join(", ")
+                others
+                    .get(..others.len().min(4))
+                    .unwrap_or(&others)
+                    .join(", ")
             );
         }
     }
