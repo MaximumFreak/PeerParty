@@ -4,7 +4,10 @@
 //! and Unix overlay input/window shims.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 pub mod desktop;
 pub mod lifecycle;

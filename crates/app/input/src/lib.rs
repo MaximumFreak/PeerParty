@@ -2,7 +2,10 @@
 //! keyboard/mouse hooks, and multi-instance Raw Input / SHM routing modularized from `app`.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 #[cfg(windows)]
 pub mod input;

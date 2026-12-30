@@ -8,7 +8,10 @@
 //! and optional `libnvidia-ml.so.1`.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 pub mod hud;
 #[cfg(any(unix, test))]

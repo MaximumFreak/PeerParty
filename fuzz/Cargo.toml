@@ -9,6 +9,7 @@ license = "MIT"
 [lints.rust] # missing_docs omitted: fuzz targets are [[bin]] with doc = false.
 unsafe_op_in_unsafe_fn = "deny"
 unused_lifetimes = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 
 [lints.clippy]
 # Enforce explicit Src/Dst type annotations on all mem::transmute calls.
@@ -28,6 +29,8 @@ semicolon_if_nothing_returned = "deny"
 redundant_else = "deny"
 match_bool = "deny"
 inefficient_to_string = "deny"
+panic = "deny"
+unreachable = "deny"
 
 [package.metadata]
 cargo-fuzz = true

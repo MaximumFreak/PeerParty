@@ -269,17 +269,14 @@ impl U256 {
         lo
     }
 
-    fn mul_mod(self, other: Self, m: Self) -> Self {
-        if m == P {
-            return Self::reduce_p256(self.mul_wide(other));
+    fn mul_mod(self, other: Self, m: Modulus) -> Self {
+        match m {
+            Modulus::P => Self::reduce_p256(self.mul_wide(other)),
+            Modulus::N => Self::reduce_n(self.mul_wide(other)),
         }
-        if m == N {
-            return Self::reduce_n(self.mul_wide(other));
-        }
-        unreachable!("p256::mul_mod only supports curve moduli P and N")
     }
 
-    fn pow_mod(self, exp: Self, m: Self) -> Self {
+    fn pow_mod(self, exp: Self, m: Modulus) -> Self {
         let mut result = ONE;
         let mut base = self;
         for i in 0..256 {
@@ -290,6 +287,12 @@ impl U256 {
         }
         result
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Modulus {
+    P,
+    N,
 }
 
 /// Jacobian projective point `(X : Y : Z)` representing affine `(X / Z^2, Y / Z^3)`.
@@ -323,31 +326,31 @@ impl JacobianPoint {
         if self.infinity || self.y.is_zero() {
             return Self::INFINITY;
         }
-        let delta = self.z.mul_mod(self.z, P);
-        let gamma = self.y.mul_mod(self.y, P);
-        let beta = self.x.mul_mod(gamma, P);
+        let delta = self.z.mul_mod(self.z, Modulus::P);
+        let gamma = self.y.mul_mod(self.y, Modulus::P);
+        let beta = self.x.mul_mod(gamma, Modulus::P);
 
         let x_minus_d = self.x.sub_mod(delta, P);
         let x_plus_d = self.x.add_mod(delta, P);
-        let t = x_minus_d.mul_mod(x_plus_d, P);
+        let t = x_minus_d.mul_mod(x_plus_d, Modulus::P);
         let alpha = t.add_mod(t, P).add_mod(t, P); // 3 * (X - Z^2) * (X + Z^2)
 
         let b2 = beta.add_mod(beta, P);
         let b4 = b2.add_mod(b2, P);
         let b8 = b4.add_mod(b4, P);
-        let x3 = alpha.mul_mod(alpha, P).sub_mod(b8, P);
+        let x3 = alpha.mul_mod(alpha, Modulus::P).sub_mod(b8, P);
 
         let y_plus_z = self.y.add_mod(self.z, P);
         let z3 = y_plus_z
-            .mul_mod(y_plus_z, P)
+            .mul_mod(y_plus_z, Modulus::P)
             .sub_mod(gamma, P)
             .sub_mod(delta, P);
 
-        let g_sq = gamma.mul_mod(gamma, P);
+        let g_sq = gamma.mul_mod(gamma, Modulus::P);
         let g2 = g_sq.add_mod(g_sq, P);
         let g4 = g2.add_mod(g2, P);
         let g8 = g4.add_mod(g4, P);
-        let y3 = alpha.mul_mod(b4.sub_mod(x3, P), P).sub_mod(g8, P);
+        let y3 = alpha.mul_mod(b4.sub_mod(x3, P), Modulus::P).sub_mod(g8, P);
 
         Self {
             x: x3,
@@ -364,12 +367,18 @@ impl JacobianPoint {
         if other.infinity {
             return self;
         }
-        let z1z1 = self.z.mul_mod(self.z, P);
-        let z2z2 = other.z.mul_mod(other.z, P);
-        let u1 = self.x.mul_mod(z2z2, P);
-        let u2 = other.x.mul_mod(z1z1, P);
-        let s1 = self.y.mul_mod(other.z, P).mul_mod(z2z2, P);
-        let s2 = other.y.mul_mod(self.z, P).mul_mod(z1z1, P);
+        let z1z1 = self.z.mul_mod(self.z, Modulus::P);
+        let z2z2 = other.z.mul_mod(other.z, Modulus::P);
+        let u1 = self.x.mul_mod(z2z2, Modulus::P);
+        let u2 = other.x.mul_mod(z1z1, Modulus::P);
+        let s1 = self
+            .y
+            .mul_mod(other.z, Modulus::P)
+            .mul_mod(z2z2, Modulus::P);
+        let s2 = other
+            .y
+            .mul_mod(self.z, Modulus::P)
+            .mul_mod(z1z1, Modulus::P);
 
         if u1 == u2 {
             if s1 == s2 {
@@ -380,23 +389,23 @@ impl JacobianPoint {
 
         let h = u2.sub_mod(u1, P);
         let i = h.add_mod(h, P);
-        let i = i.mul_mod(i, P);
-        let j = h.mul_mod(i, P);
+        let i = i.mul_mod(i, Modulus::P);
+        let j = h.mul_mod(i, Modulus::P);
         let r = s2.sub_mod(s1, P);
         let r = r.add_mod(r, P);
-        let v = u1.mul_mod(i, P);
+        let v = u1.mul_mod(i, Modulus::P);
 
         let v2 = v.add_mod(v, P);
-        let x3 = r.mul_mod(r, P).sub_mod(j, P).sub_mod(v2, P);
-        let s1j = s1.mul_mod(j, P);
+        let x3 = r.mul_mod(r, Modulus::P).sub_mod(j, P).sub_mod(v2, P);
+        let s1j = s1.mul_mod(j, Modulus::P);
         let s1j2 = s1j.add_mod(s1j, P);
-        let y3 = r.mul_mod(v.sub_mod(x3, P), P).sub_mod(s1j2, P);
+        let y3 = r.mul_mod(v.sub_mod(x3, P), Modulus::P).sub_mod(s1j2, P);
         let z1_plus_z2 = self.z.add_mod(other.z, P);
         let z3 = z1_plus_z2
-            .mul_mod(z1_plus_z2, P)
+            .mul_mod(z1_plus_z2, Modulus::P)
             .sub_mod(z1z1, P)
             .sub_mod(z2z2, P)
-            .mul_mod(h, P);
+            .mul_mod(h, Modulus::P);
 
         Self {
             x: x3,
@@ -410,10 +419,13 @@ impl JacobianPoint {
         if self.infinity || self.z.is_zero() {
             return None;
         }
-        let z_inv = self.z.pow_mod(P_MINUS_2, P);
-        let z_inv2 = z_inv.mul_mod(z_inv, P);
-        let z_inv3 = z_inv2.mul_mod(z_inv, P);
-        Some((self.x.mul_mod(z_inv2, P), self.y.mul_mod(z_inv3, P)))
+        let z_inv = self.z.pow_mod(P_MINUS_2, Modulus::P);
+        let z_inv2 = z_inv.mul_mod(z_inv, Modulus::P);
+        let z_inv3 = z_inv2.mul_mod(z_inv, Modulus::P);
+        Some((
+            self.x.mul_mod(z_inv2, Modulus::P),
+            self.y.mul_mod(z_inv3, Modulus::P),
+        ))
     }
 }
 
@@ -509,9 +521,9 @@ impl P256SigningKey {
             {
                 let r = reduce_mod_n(rx);
                 if !r.is_zero() {
-                    let k_inv = k.pow_mod(N_MINUS_2, N);
-                    let rd = r.mul_mod(d, N);
-                    let mut s = k_inv.mul_mod(z.add_mod(rd, N), N);
+                    let k_inv = k.pow_mod(N_MINUS_2, Modulus::N);
+                    let rd = r.mul_mod(d, Modulus::N);
+                    let mut s = k_inv.mul_mod(z.add_mod(rd, N), Modulus::N);
                     if !s.is_zero() {
                         if normalize_low_s && !N_HALF.cmp_ge(s) {
                             s = N.sub_mod(s, N);
@@ -592,9 +604,9 @@ mod tests {
 
         let hash: [u8; 32] = Sha256::digest(message).into();
         let z = reduce_mod_n(U256::from_be_bytes(&hash));
-        let w = s.pow_mod(N_MINUS_2, N);
-        let u1 = z.mul_mod(w, N);
-        let u2 = r.mul_mod(w, N);
+        let w = s.pow_mod(N_MINUS_2, Modulus::N);
+        let u1 = z.mul_mod(w, Modulus::N);
+        let u2 = r.mul_mod(w, Modulus::N);
         let pt = scalar_mul(u1, generator()).add(scalar_mul(u2, q));
         let Some((x, _)) = pt.to_affine() else {
             return false;
@@ -694,18 +706,18 @@ mod tests {
         let p_minus_1 = P.sub_raw(ONE).0;
         let max_u256 = U256([u64::MAX; 4]);
 
-        assert_eq!(ZERO.mul_mod(GX, P), ZERO);
-        assert_eq!(GX.mul_mod(ZERO, P), ZERO);
-        assert_eq!(ONE.mul_mod(GX, P), GX);
-        assert_eq!(GY.mul_mod(ONE, P), GY);
-        assert_eq!(p_minus_1.mul_mod(p_minus_1, P), ONE);
-        assert_eq!(p_minus_1.mul_mod(two, P), P.sub_raw(two).0);
+        assert_eq!(ZERO.mul_mod(GX, Modulus::P), ZERO);
+        assert_eq!(GX.mul_mod(ZERO, Modulus::P), ZERO);
+        assert_eq!(ONE.mul_mod(GX, Modulus::P), GX);
+        assert_eq!(GY.mul_mod(ONE, Modulus::P), GY);
+        assert_eq!(p_minus_1.mul_mod(p_minus_1, Modulus::P), ONE);
+        assert_eq!(p_minus_1.mul_mod(two, Modulus::P), P.sub_raw(two).0);
         let max_red = max_u256.sub_raw(P).0;
         assert_eq!(
-            max_u256.mul_mod(max_u256, P),
+            max_u256.mul_mod(max_u256, Modulus::P),
             mul_mod_ref(max_red, max_red, P)
         );
-        assert_eq!(GX.mul_mod(GY, P), mul_mod_ref(GX, GY, P));
+        assert_eq!(GX.mul_mod(GY, Modulus::P), mul_mod_ref(GX, GY, P));
     }
 
     #[test]
@@ -716,7 +728,7 @@ mod tests {
             let b = next_u256(&mut seed);
             let a_red = if a.cmp_ge(P) { a.sub_raw(P).0 } else { a };
             let b_red = if b.cmp_ge(P) { b.sub_raw(P).0 } else { b };
-            let got = a_red.mul_mod(b_red, P);
+            let got = a_red.mul_mod(b_red, Modulus::P);
             let want = mul_mod_ref(a_red, b_red, P);
             assert_eq!(got, want);
             assert!(!got.cmp_ge(P));
@@ -732,17 +744,17 @@ mod tests {
         let gx_red = reduce_mod_n(GX);
         let gy_red = reduce_mod_n(GY);
 
-        assert_eq!(ZERO.mul_mod(gx_red, N), ZERO);
-        assert_eq!(gx_red.mul_mod(ZERO, N), ZERO);
-        assert_eq!(ONE.mul_mod(gx_red, N), gx_red);
-        assert_eq!(gy_red.mul_mod(ONE, N), gy_red);
-        assert_eq!(n_minus_1.mul_mod(n_minus_1, N), ONE);
-        assert_eq!(n_minus_1.mul_mod(two, N), N.sub_raw(two).0);
+        assert_eq!(ZERO.mul_mod(gx_red, Modulus::N), ZERO);
+        assert_eq!(gx_red.mul_mod(ZERO, Modulus::N), ZERO);
+        assert_eq!(ONE.mul_mod(gx_red, Modulus::N), gx_red);
+        assert_eq!(gy_red.mul_mod(ONE, Modulus::N), gy_red);
+        assert_eq!(n_minus_1.mul_mod(n_minus_1, Modulus::N), ONE);
+        assert_eq!(n_minus_1.mul_mod(two, Modulus::N), N.sub_raw(two).0);
         assert_eq!(
-            max_u256.mul_mod(max_u256, N),
+            max_u256.mul_mod(max_u256, Modulus::N),
             mul_mod_ref(max_red_n, max_red_n, N)
         );
-        assert_eq!(GX.mul_mod(GY, N), mul_mod_ref(gx_red, gy_red, N));
+        assert_eq!(GX.mul_mod(GY, Modulus::N), mul_mod_ref(gx_red, gy_red, N));
     }
 
     #[test]
@@ -753,7 +765,7 @@ mod tests {
             let b = next_u256(&mut seed);
             let a_red = reduce_mod_n(a);
             let b_red = reduce_mod_n(b);
-            let got = a_red.mul_mod(b_red, N);
+            let got = a_red.mul_mod(b_red, Modulus::N);
             let want = mul_mod_ref(a_red, b_red, N);
             assert_eq!(got, want);
             assert!(!got.cmp_ge(N));
