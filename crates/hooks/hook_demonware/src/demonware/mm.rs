@@ -52,7 +52,9 @@ impl Session {
 
     /// The find result: address, id, the two u32s, the player count, the game's fields.
     pub fn result(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(
+            self.addr.len() + self.id.len() + self.head.len() + self.game.len() + 32,
+        );
         blob(&mut out, &self.addr);
         blob(&mut out, &self.id);
         out.extend_from_slice(&self.head);
@@ -275,14 +277,15 @@ impl MmState {
                     .iter()
                     .filter(|s| s.ids().iter().any(|i| wanted.contains(i)))
                     .collect();
+                let theirs_len = theirs.len();
                 let found: Vec<&Session> = if theirs.is_empty() {
                     all.iter().collect()
                 } else {
-                    theirs.clone()
+                    theirs
                 };
                 log!(
                     "demonware mm: sessions of players {wanted:x?}: {} of theirs, answering {} of {} on the LAN",
-                    theirs.len(),
+                    theirs_len,
                     found.len(),
                     all.len()
                 );
