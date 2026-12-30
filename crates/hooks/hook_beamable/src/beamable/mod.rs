@@ -9,6 +9,7 @@
 
 pub(crate) mod auth;
 pub mod config;
+pub(crate) mod hub;
 pub(crate) mod lobbies;
 pub(crate) mod social;
 pub(crate) mod storage;

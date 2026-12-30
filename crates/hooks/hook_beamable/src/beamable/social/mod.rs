@@ -10,14 +10,14 @@ use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Lobby, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::{attr_string as attr_str, pub_attr};
 use crate::util::encoding::uuid;
 use crate::util::json::Json;
 
 use super::auth::{
     error_json, gamer_tag_of, iso_utc, local_identity, peer_from_gamer_tag, unix_ms, unix_secs,
 };
-use super::lobbies::{attr_str, pub_attr};
-use super::{CHAT_SOCK, INVITE_SOCK, PARTY_NS, ws};
+use super::{CHAT_SOCK, INVITE_SOCK, PARTY_NS, hub as ws};
 
 const MAX_PARTIES: usize = 64;
 const MAX_CHAT_ROOMS: usize = 64;

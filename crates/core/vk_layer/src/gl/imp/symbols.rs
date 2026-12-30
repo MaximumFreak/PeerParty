@@ -7,10 +7,6 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use super::super::gl_version_at_least;
-use super::hooks::{
-    eglDestroyContext, eglGetProcAddress, eglSwapBuffers, glXDestroyContext, glXGetProcAddress,
-    glXGetProcAddressARB, glXSwapBuffers,
-};
 use super::sys::*;
 
 // --- Dynamic symbol resolution -------------------------------------------------------
@@ -64,7 +60,7 @@ unsafe fn dlsym_next_or_lib(
 /// Resolves and caches a non-null symbol pointer without permanently caching `None`,
 /// so a library `dlopen`'d later in the process (e.g. `libEGL.so.1` after GLX init)
 /// is still discovered on subsequent calls.
-unsafe fn resolve_cached_next(
+pub(super) unsafe fn resolve_cached_next(
     slot: &AtomicPtr<c_void>,
     name: &CStr,
     self_addr: *const (),
@@ -82,68 +78,57 @@ unsafe fn resolve_cached_next(
     p
 }
 
-macro_rules! cached_next_symbol {
-    ($fn_name:ident, $ty:ty, $sym:literal, $self_fn:ident, $libs:expr) => {
+static SELF_GLX_GET_PROC: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static SELF_GLX_GET_PROC_ARB: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static SELF_EGL_GET_PROC: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+/// Records the addresses of exported `getProcAddress` hooks so `symbols` can skip
+/// its own wrappers in `dlsym` without importing `super::hooks`.
+pub(super) fn register_hook_addrs(
+    glx_get_proc: *const (),
+    glx_get_proc_arb: *const (),
+    egl_get_proc: *const (),
+) {
+    SELF_GLX_GET_PROC.store(glx_get_proc as *mut c_void, Ordering::Release);
+    SELF_GLX_GET_PROC_ARB.store(glx_get_proc_arb as *mut c_void, Ordering::Release);
+    SELF_EGL_GET_PROC.store(egl_get_proc as *mut c_void, Ordering::Release);
+}
+
+macro_rules! cached_next_symbol_addr {
+    ($fn_name:ident, $ty:ty, $sym:literal, $self_slot:ident, $libs:expr) => {
         pub(super) fn $fn_name() -> Option<$ty> {
             static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+            let self_addr = $self_slot.load(Ordering::Acquire) as *const ();
             // SAFETY: Static C string literals are NUL-terminated and live for `'static`.
-            let p = unsafe { resolve_cached_next(&FN, $sym, $self_fn as *const (), $libs) };
+            let p = unsafe { resolve_cached_next(&FN, $sym, self_addr, $libs) };
             // SAFETY: Resolved symbol matches the requested GLX/EGL ABI function pointer type.
             (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, $ty>(p) })
         }
     };
 }
 
-const GLX_LIBS: &[&CStr] = &[c"libGLX.so.0", c"libGL.so.1"];
-const EGL_LIBS: &[&CStr] = &[c"libEGL.so.1"];
+pub(super) const GLX_LIBS: &[&CStr] = &[c"libGLX.so.0", c"libGL.so.1"];
+pub(super) const EGL_LIBS: &[&CStr] = &[c"libEGL.so.1"];
 
-cached_next_symbol!(
-    next_glx_swap,
-    PfnGlxSwapBuffers,
-    c"glXSwapBuffers",
-    glXSwapBuffers,
-    GLX_LIBS
-);
-cached_next_symbol!(
-    next_glx_destroy_context,
-    PfnGlxDestroyContext,
-    c"glXDestroyContext",
-    glXDestroyContext,
-    GLX_LIBS
-);
-cached_next_symbol!(
+cached_next_symbol_addr!(
     next_glx_get_proc,
     PfnGlxGetProcAddress,
     c"glXGetProcAddress",
-    glXGetProcAddress,
+    SELF_GLX_GET_PROC,
     GLX_LIBS
 );
-cached_next_symbol!(
+cached_next_symbol_addr!(
     next_glx_get_proc_arb,
     PfnGlxGetProcAddress,
     c"glXGetProcAddressARB",
-    glXGetProcAddressARB,
+    SELF_GLX_GET_PROC_ARB,
     GLX_LIBS
 );
-cached_next_symbol!(
-    next_egl_swap,
-    PfnEglSwapBuffers,
-    c"eglSwapBuffers",
-    eglSwapBuffers,
-    EGL_LIBS
-);
-cached_next_symbol!(
-    next_egl_destroy_context,
-    PfnEglDestroyContext,
-    c"eglDestroyContext",
-    eglDestroyContext,
-    EGL_LIBS
-);
-cached_next_symbol!(
+cached_next_symbol_addr!(
     next_egl_get_proc,
     PfnEglGetProcAddress,
     c"eglGetProcAddress",
-    eglGetProcAddress,
+    SELF_EGL_GET_PROC,
     EGL_LIBS
 );
 

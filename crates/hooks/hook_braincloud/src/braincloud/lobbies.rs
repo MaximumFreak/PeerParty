@@ -17,7 +17,7 @@ use super::auth::{
     now_ms, ok_response, profile_id_of, truncate_utf8,
 };
 use super::errors::LobbySyncError;
-use super::{LOBBY_NS, ws};
+use super::{LOBBY_NS, hub as ws};
 
 mod ops;
 #[cfg(test)]

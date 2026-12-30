@@ -12,6 +12,7 @@
 
 pub(crate) mod client;
 pub mod config;
+pub(crate) mod hub;
 pub(crate) mod matcher;
 pub(crate) mod native;
 pub(crate) mod room;
@@ -99,7 +100,7 @@ pub fn redirect(host: &str) -> Option<String> {
     }
     let ip = crate::https::server()?;
     ensure_port_3000(ip);
-    ws::ensure_pump();
+    hub::ensure_pump();
     Some(ip.to_string())
 }
 
@@ -121,7 +122,7 @@ pub fn dispatch(method: &str, path: &str, body: &str, host: &str) -> (u16, Strin
 
 /// Top-level HTTPS handler registered on PeerParty's local TLS server.
 pub fn handle(req: &Request) -> (u16, String) {
-    ws::ensure_pump();
+    hub::ensure_pump();
     if req.body.len() > MAX_HTTP_BODY {
         return (
             413,

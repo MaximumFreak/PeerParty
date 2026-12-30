@@ -11,8 +11,8 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
-use crate::id::PeerId;
 use crate::{hex, unhex};
+use peerparty_base::PeerId;
 
 /// Length in bytes of an Ed25519 public key.
 pub const KEY_LEN: usize = 32;

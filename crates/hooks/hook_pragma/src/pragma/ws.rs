@@ -1,58 +1,31 @@
 //! Pragma Engine WebSocket JSON-RPC gateway (`GET /v1/ws`, `GET /v1/rpc`, or any WS
 //! upgrade on a Pragma host) and background `Front::Pragma` LAN event/packet pump.
 
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Event, Lan};
 
 use crate::https::Request;
 use crate::net::Front;
-use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::http::write_http_error;
 use crate::util::json::Json;
 use crate::util::ws::{
     FrameAction, OP_BINARY, OP_TEXT, handshake_response, serve_frames, write_text_frame,
 };
 
-use super::auth::{
-    extract_rpc_envelope, is_refused_http_path, rpc_error, rpc_notification, social_id_of,
-};
+use super::auth::{extract_rpc_envelope, is_refused_http_path, rpc_error, social_id_of};
+use super::hub;
 use super::{INVITE_SOCK, multiplayer, social};
+
+pub use super::hub::{broadcast_notification, register_search_waiter};
 
 const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 /// Maximum accepted WebSocket text frame payload size in bytes.
 pub const MESSAGE_MAX: usize = 1 << 20;
-const MAX_SOCKETS: usize = 32;
-const OUT_QUEUE_CAP: usize = 256;
-
-#[derive(Default)]
-struct WsState {
-    sockets: HashMap<u64, SyncSender<Arc<str>>>,
-}
-
-fn state() -> &'static Mutex<WsState> {
-    static STATE: OnceLock<Mutex<WsState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new("pragma.ws", WsState::default()))
-}
-
-fn searches() -> &'static SearchHub {
-    static HUB: OnceLock<SearchHub> = OnceLock::new();
-    HUB.get_or_init(|| SearchHub::new("pragma.ws.search"))
-}
-
-fn next_conn_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
 
 /// Extracts an optional bearer token from `Authorization: Bearer <token>` or `?token=`.
 pub fn extract_ws_token(req: &Request) -> Option<String> {
@@ -70,30 +43,6 @@ pub fn extract_ws_token(req: &Request) -> Option<String> {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string)
-}
-
-fn broadcast_to_sockets(txs: &[SyncSender<Arc<str>>], notif_type: &str, payload: Json) {
-    if txs.is_empty() {
-        return;
-    }
-    let text: Arc<str> = Arc::from(rpc_notification(notif_type, payload));
-    for tx in txs {
-        let _ = tx.try_send(Arc::clone(&text));
-    }
-}
-
-/// Broadcasts a Pragma JSON-RPC notification to all connected local WebSocket clients.
-pub fn broadcast_notification(notif_type: &str, payload: Json) {
-    let txs: Vec<SyncSender<Arc<str>>> = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
-        st.sockets.values().cloned().collect()
-    };
-    broadcast_to_sockets(&txs, notif_type, payload);
-}
-
-/// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
-pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
-    searches().register(search_id)
 }
 
 /// Starts the background `Front::Pragma` LAN event/packet pump once.
@@ -139,7 +88,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::SearchDone { search, results } => {
-            searches().complete(search, results);
+            hub::complete_search(search, results);
         }
         Event::PeerJoined(peer_id) | Event::PresenceChanged(peer_id) => {
             social::on_lan_peer_presence(social_id_of(peer_id), true);
@@ -200,31 +149,17 @@ pub fn serve_stream<S: Read + Write>(
     };
     let host = req.header("host").unwrap_or("api.pragma.gg").to_string();
 
-    let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::sync_channel::<Arc<str>>(OUT_QUEUE_CAP);
-
-    let registered = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
-        if st.sockets.len() >= MAX_SOCKETS {
-            false
-        } else {
-            st.sockets.insert(conn_id, tx.clone());
-            true
-        }
-    };
-    if !registered {
+    let Some((conn_id, tx, rx)) = hub::register_socket() else {
         write_http_error(
             &mut stream,
             "503 Service Unavailable",
             r#"{"error":"too many websocket connections"}"#,
         );
         return;
-    }
+    };
 
     if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
-        lock_ordered(state(), LockLevel::SdkState, "pragma.ws")
-            .sockets
-            .remove(&conn_id);
+        hub::remove_socket(conn_id);
         return;
     }
 
@@ -247,9 +182,7 @@ pub fn serve_stream<S: Read + Write>(
         },
     );
 
-    lock_ordered(state(), LockLevel::SdkState, "pragma.ws")
-        .sockets
-        .remove(&conn_id);
+    hub::remove_socket(conn_id);
 }
 
 /// Upgrades a cleartext HTTP request (e.g. `ws://<host>:10000/v1/ws`) to a Pragma WebSocket.
@@ -261,7 +194,10 @@ pub fn serve_plain(conn: TcpStream, req: &Request, initial: Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
+    use super::hub::{MAX_SOCKETS, OUT_QUEUE_CAP, broadcast_to_sockets};
     use super::*;
+    use std::collections::HashMap;
+    use std::sync::mpsc::{self, SyncSender};
 
     #[test]
     fn parses_ws_rpc_frame_and_rejects_malformed_or_oversized() {

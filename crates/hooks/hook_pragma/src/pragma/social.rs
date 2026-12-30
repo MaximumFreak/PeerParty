@@ -13,7 +13,7 @@ use super::auth::{
     DEFAULT_GAME_SHARD_ID, discriminator_of, local_identity, peer_from_pragma_id,
     resolve_display_name, response_type_for, rpc_response, social_id_of,
 };
-use super::ws;
+use super::hub as ws;
 
 const MAX_FRIENDS: usize = 256;
 const MAX_BLOCKED: usize = 256;

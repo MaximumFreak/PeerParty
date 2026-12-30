@@ -1,157 +1,21 @@
-//! Normcore Matcher WebSocket gateway (`wss://<host>/...`) and background
-//! `Front::Normcore` LAN event/packet pump.
+//! Normcore Matcher WebSocket gateway (`wss://<host>/...`).
 
-use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Event, Lan, PeerId};
-
 use crate::https::Request;
-use crate::net::Front;
-use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::baas::{SearchHub, SearchWaiter};
-use crate::util::json::Json;
 use crate::util::ws::{
     FrameAction, OP_BINARY, OP_TEXT, handshake_response, serve_frames, write_text_frame,
 };
 
+use super::hub::{self, MESSAGE_MAX};
 use super::matcher::{error_json, handle_matcher_message, is_commerce_or_billing_path};
-use super::{AUDIO_SOCK, DATA_SOCK, SIG_SOCK};
+
+pub use super::hub::{broadcast, ensure_pump, register_search_waiter};
 
 /// Read-timeout polling interval for Normcore Matcher WebSocket connections.
 pub const POLL: Duration = Duration::from_millis(25);
-const PUMP_POLL: Duration = Duration::from_millis(20);
-const MESSAGE_MAX: usize = 1 << 20;
-const MAX_SOCKETS: usize = 32;
-const OUT_QUEUE_CAP: usize = 256;
-
-#[derive(Default)]
-struct WsState {
-    sockets: BTreeMap<u64, SyncSender<Arc<str>>>,
-}
-
-fn state() -> &'static Mutex<WsState> {
-    static STATE: OnceLock<Mutex<WsState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new("normcore.ws", WsState::default()))
-}
-
-fn searches() -> &'static SearchHub {
-    static HUB: OnceLock<SearchHub> = OnceLock::new();
-    HUB.get_or_init(|| SearchHub::new("normcore.ws.search"))
-}
-
-fn next_conn_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-fn broadcast_to_sockets(senders: &[SyncSender<Arc<str>>], text: &str) {
-    if senders.is_empty() {
-        return;
-    }
-    let payload: Arc<str> = Arc::from(text);
-    for tx in senders {
-        if let Err(TrySendError::Full(_)) = tx.try_send(Arc::clone(&payload)) {
-            crate::log!("normcore ws: outbound queue full, dropping frame");
-        }
-    }
-}
-
-/// Broadcasts a text frame to all active Normcore Matcher WebSocket connections.
-pub fn broadcast(text: &str) {
-    let senders: Vec<SyncSender<Arc<str>>> = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-        st.sockets.values().cloned().collect()
-    };
-    broadcast_to_sockets(&senders, text);
-}
-
-/// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
-pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
-    searches().register(search_id)
-}
-
-/// Ensures the background `Front::Normcore` LAN event/packet pump thread is running.
-pub fn ensure_pump() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        if let Err(e) = std::thread::Builder::new()
-            .name("peerparty-normcore-pump".into())
-            .spawn(pump_loop)
-        {
-            crate::log!("normcore: failed to spawn pump thread: {e}");
-        }
-    });
-}
-
-fn pump_loop() {
-    crate::net::subscribe(Front::Normcore);
-    loop {
-        let mut had_work = false;
-        if let Some(lan) = crate::net::lan() {
-            for ev in crate::net::take(Front::Normcore) {
-                had_work = true;
-                handle_lan_event(lan, ev);
-            }
-            while let Some(pkt) =
-                lan.receive_where(None, |s| s == SIG_SOCK || s == DATA_SOCK || s == AUDIO_SOCK)
-            {
-                had_work = true;
-                let known_peer = lan.peers().iter().any(|(p, _)| *p == pkt.peer);
-                handle_lan_packet(pkt.peer, known_peer, &pkt.socket, &pkt.data);
-            }
-        }
-        if !had_work {
-            crate::net::wait_events(Front::Normcore, PUMP_POLL);
-        }
-    }
-}
-
-fn handle_lan_event(lan: &Lan, ev: Event) {
-    match ev {
-        Event::ChanRequest { peer, socket } => {
-            if socket == SIG_SOCK || socket == DATA_SOCK || socket == AUDIO_SOCK {
-                lan.accept(peer, &socket);
-            }
-        }
-        Event::SearchDone { search, results } => {
-            searches().complete(search, results);
-        }
-        Event::LobbyUpdated { lobby: lobby_id } => {
-            if let Some(lobby) = lan.lobby(&lobby_id)
-                && lobby.namespace == super::ROOM_NS
-            {
-                let msg = Json::obj(vec![
-                    ("event", Json::str("RoomUpdated")),
-                    ("lanId", Json::str(&lobby.id)),
-                ])
-                .to_string();
-                broadcast(&msg);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn handle_lan_packet(from: PeerId, known_peer: bool, socket: &str, data: &[u8]) {
-    if socket == DATA_SOCK {
-        super::client::on_lan_packet(from, data);
-    } else if socket == SIG_SOCK
-        && known_peer
-        && !data.is_empty()
-        && data.len() <= MESSAGE_MAX
-        && let Ok(text) = std::str::from_utf8(data)
-        && Json::parse(text).is_some()
-    {
-        broadcast(text);
-    }
-}
 
 /// Upgrades a plain HTTP/1.1 connection (port 80 or 3000) into a Normcore Matcher WebSocket.
 pub fn serve_plain(conn: TcpStream, req: &Request, initial: Vec<u8>) {
@@ -190,15 +54,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
     }
     crate::log!("normcore ws: upgraded ({host}{})", req.path);
 
-    let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::sync_channel::<Arc<str>>(OUT_QUEUE_CAP);
-    {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-        if st.sockets.len() >= MAX_SOCKETS {
-            st.sockets.pop_first();
-        }
-        st.sockets.insert(conn_id, tx);
-    }
+    let (conn_id, rx) = hub::register_socket();
 
     serve_frames(
         &mut stream,
@@ -218,14 +74,16 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
         },
     );
 
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-    st.sockets.remove(&conn_id);
+    hub::remove_socket(conn_id);
 }
 
 #[cfg(test)]
 mod tests {
+    use super::hub::{MAX_SOCKETS, OUT_QUEUE_CAP, broadcast_to_sockets};
     use super::*;
+    use crate::util::json::Json;
     use crate::util::ws::{DuplexMock, OP_CLOSE, parse_frame};
+    use std::sync::{Arc, mpsc};
 
     fn mock_stream(incoming: Vec<u8>) -> DuplexMock {
         DuplexMock {

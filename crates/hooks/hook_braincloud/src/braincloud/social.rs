@@ -13,7 +13,7 @@ use super::auth::{
     REASON_BAD_REQUEST, REASON_NOT_FOUND, err_response, local_player_name, local_profile_id,
     now_ms, ok_response, profile_id_of, truncate_utf8,
 };
-use super::{CHAT_SOCK, ws};
+use super::{CHAT_SOCK, hub as ws};
 
 const MAX_FRIENDS: usize = 256;
 const MAX_CHANNELS: usize = 32;

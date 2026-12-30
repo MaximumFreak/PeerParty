@@ -3,6 +3,8 @@
 use std::cell::Cell;
 use std::ffi::{c_char, c_void};
 use std::ptr;
+use std::sync::Once;
+use std::sync::atomic::AtomicPtr;
 
 use peerparty_vk_proto::dmabuf::MAX_DIMENSION;
 
@@ -15,11 +17,62 @@ use super::capture::{
 };
 use super::gl_layer_enabled;
 use super::symbols::{
-    GlxFuncs, egl_funcs, glx_funcs, next_egl_destroy_context, next_egl_get_proc, next_egl_swap,
-    next_glx_destroy_context, next_glx_get_proc, next_glx_get_proc_arb, next_glx_swap,
-    resolve_gl_symbol,
+    EGL_LIBS, GLX_LIBS, GlxFuncs, egl_funcs, glx_funcs, next_egl_get_proc, next_glx_get_proc,
+    next_glx_get_proc_arb, register_hook_addrs, resolve_cached_next, resolve_gl_symbol,
 };
 use super::sys::*;
+
+fn init_hook_addrs() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        register_hook_addrs(
+            glXGetProcAddress as *const (),
+            glXGetProcAddressARB as *const (),
+            eglGetProcAddress as *const (),
+        );
+    });
+}
+
+macro_rules! cached_next_symbol {
+    ($fn_name:ident, $ty:ty, $sym:literal, $self_fn:ident, $libs:expr) => {
+        fn $fn_name() -> Option<$ty> {
+            static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+            // SAFETY: Static C string literals are NUL-terminated and live for `'static`.
+            let p = unsafe { resolve_cached_next(&FN, $sym, $self_fn as *const (), $libs) };
+            // SAFETY: Resolved symbol matches the requested GLX/EGL ABI function pointer type.
+            (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, $ty>(p) })
+        }
+    };
+}
+
+cached_next_symbol!(
+    next_glx_swap,
+    PfnGlxSwapBuffers,
+    c"glXSwapBuffers",
+    glXSwapBuffers,
+    GLX_LIBS
+);
+cached_next_symbol!(
+    next_glx_destroy_context,
+    PfnGlxDestroyContext,
+    c"glXDestroyContext",
+    glXDestroyContext,
+    GLX_LIBS
+);
+cached_next_symbol!(
+    next_egl_swap,
+    PfnEglSwapBuffers,
+    c"eglSwapBuffers",
+    eglSwapBuffers,
+    EGL_LIBS
+);
+cached_next_symbol!(
+    next_egl_destroy_context,
+    PfnEglDestroyContext,
+    c"eglDestroyContext",
+    eglDestroyContext,
+    EGL_LIBS
+);
 
 unsafe fn query_glx_size(dpy: *mut c_void, drawable: usize, glx: &GlxFuncs) -> Option<(u32, u32)> {
     if let Some(query) = glx.query_drawable {
@@ -92,6 +145,7 @@ ffi_fn! {
     /// Intercepts `glXSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn glXSwapBuffers(dpy: *mut c_void, drawable: usize) {
+        init_hook_addrs();
         // SAFETY: Caller satisfies the `glXSwapBuffers` C ABI contract.
         unsafe {
             let outer = !IN_GL_SWAP.with(|f| f.replace(true));
@@ -161,6 +215,7 @@ ffi_fn! {
 }
 
 unsafe fn resolve_glx_hook(proc_name: *const c_char, arb_first: bool) -> *mut c_void {
+    init_hook_addrs();
     // SAFETY: Caller satisfies the `glXGetProcAddress*` C ABI contract; `proc_name` is read with `bounded_cstr`.
     unsafe {
         if gl_layer_enabled()
@@ -215,6 +270,7 @@ ffi_fn! {
     /// Intercepts `eglSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn eglSwapBuffers(dpy: *mut c_void, surface: *mut c_void) -> u32 {
+        init_hook_addrs();
         // SAFETY: Caller satisfies the `eglSwapBuffers` C ABI contract.
         unsafe {
             let outer = !IN_GL_SWAP.with(|f| f.replace(true));
@@ -291,6 +347,7 @@ ffi_fn! {
     /// `eglDestroyContext` pointers route through PeerParty's capture hooks when enabled.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn eglGetProcAddress(proc_name: *const c_char) -> *mut c_void {
+        init_hook_addrs();
         // SAFETY: Caller satisfies the `eglGetProcAddress` C ABI contract; `proc_name` is read with `bounded_cstr`.
         unsafe {
             if gl_layer_enabled()

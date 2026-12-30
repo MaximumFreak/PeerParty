@@ -16,7 +16,7 @@ use crate::util::json::Json;
 use super::auth::{
     DEFAULT_GAME_SHARD_ID, discriminator_of, local_identity, player_id_of, resolve_display_name,
 };
-use super::{GAME_NS, INVITE_SOCK, PARTY_NS, ws};
+use super::{GAME_NS, INVITE_SOCK, PARTY_NS, hub as ws};
 
 const INVITE_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const INVITE_CODE_LEN: usize = 6;
