@@ -328,6 +328,7 @@ pub fn desktop_dpi() -> u32 {
 #[cfg(unix)]
 static WAYLAND_ENUMERATE_HOOK: std::sync::OnceLock<fn() -> Option<Vec<MonitorInfo>>> =
     std::sync::OnceLock::new();
+#[cfg(unix)]
 type WaylandScaleMapHook = fn() -> Vec<(String, f32)>;
 #[cfg(unix)]
 static WAYLAND_SCALE_MAP_HOOK: std::sync::OnceLock<WaylandScaleMapHook> =
