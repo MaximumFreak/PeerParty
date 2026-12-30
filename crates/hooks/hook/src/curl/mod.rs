@@ -25,19 +25,20 @@
 //! (xboxlive/mod.rs `own_xuid_in`).
 //! With the RallyHere layer in official mode (rallyhere/harvest.rs), the bodies are also
 //! wrapped without the trace, and the answer of a call to one of the title's routes that
-//! hold title data is kept (up to `harvest::MAX_BODY`, other calls' bodies not at all) and
-//! handed to the harvest once the call is over: at `curl_easy_cleanup`, at
-//! `curl_easy_reset`, or when the handle, used again, is given its next URL or method.
+//! hold title data is kept (up to `CurlHostHooks::harvest_max_body`, other calls' bodies
+//! not at all) and handed to the harvest once the call is over: at `curl_easy_cleanup`,
+//! at `curl_easy_reset`, or when the handle, used again, is given its next URL or method.
 //! curl's status code isn't read; the harvest goes by the body's shape.
 
 pub mod auto;
 mod hooks;
 pub mod tls;
+mod trace;
 
 pub(crate) use hooks::{CurlHostHooks, register_host_hooks};
+pub(crate) use trace::split_url;
 
 use peerparty_core::sync::traced;
-use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
@@ -47,6 +48,9 @@ use crate::log;
 use crate::sys::detour::{Armed, DetourSlot};
 use crate::sys::pe::Export;
 use crate::sys::scan::{self, Found};
+#[cfg(test)]
+use trace::{Call, checked_slice_len, original, traced, write_wrap};
+use trace::{Calls, KEEP, Slot, body_option, custom_method, finish, host_of, new_calls, new_slot};
 
 // curl/curl.h option numbers: LONG = 0, OBJECTPOINT = 10000, FUNCTIONPOINT = 20000.
 const OPT_WRITEDATA: u32 = 10001;
@@ -67,14 +71,8 @@ const OPT_CURLU: u32 = 10282;
 /// CURLE_BAD_FUNCTION_ARGUMENT.
 const BAD_ARGUMENT: u32 = 43;
 
-const BODY_MAX: usize = 4096;
-/// The most of an answer kept for the harvest: one byte over its bound, so a longer one is
-/// seen as too long rather than cut.
-const HARVEST_MAX: usize = peerparty_hook_rallyhere::harvest::MAX_BODY + 1;
 /// The longest URL read from the game.
 const URL_MAX: usize = 8192;
-/// Requests remembered at most, for a curl whose cleanup isn't hooked.
-const KEEP: usize = 4096;
 
 /// `curl_easy_setopt(handle, option, ...)`: one argument after the option. It is taken
 /// and passed on as two pointer-sized ones: a `curl_off_t` option (30000 and up) passes
@@ -129,129 +127,6 @@ const COPIES_MAX: usize = 4;
 const SETOPTS: [SetOpt; COPIES_MAX] = [setopt::<0>, setopt::<1>, setopt::<2>, setopt::<3>];
 const CLEANUPS: [Cleanup; COPIES_MAX] = [cleanup::<0>, cleanup::<1>, cleanup::<2>, cleanup::<3>];
 const RESETS: [Cleanup; COPIES_MAX] = [reset::<0>, reset::<1>, reset::<2>, reset::<3>];
-
-#[derive(Default)]
-struct Call {
-    url: String,
-    /// The method the request options make: the last of `CURLOPT_POST`, `_POSTFIELDS`,
-    /// `_COPYPOSTFIELDS`, `_UPLOAD`, `_NOBODY` set (`HTTPGET`, or the same one turned off,
-    /// goes back to GET); empty for GET.
-    base: &'static str,
-    /// `CURLOPT_CUSTOMREQUEST`, which wins over `base`.
-    custom: Option<&'static str>,
-    sent: Vec<u8>,
-    got: Vec<u8>,
-    /// Its answer goes to the RallyHere harvest (`harvest::watches`).
-    harvest: bool,
-}
-
-impl Call {
-    fn method(&self) -> &'static str {
-        self.custom.unwrap_or(if self.base.is_empty() {
-            "GET"
-        } else {
-            self.base
-        })
-    }
-
-    /// Whether the call went out: a body was sent or received.
-    fn done(&self) -> bool {
-        !self.sent.is_empty() || !self.got.is_empty()
-    }
-
-    /// A handle used again: once its call went out, the next option set is for the next
-    /// call, which starts with the handle's options (its URL and method stay). The call
-    /// that is over.
-    fn next(&mut self) -> Option<Call> {
-        if !self.done() {
-            return None;
-        }
-        let next = Call {
-            url: self.url.clone(),
-            base: self.base,
-            custom: self.custom,
-            harvest: self.harvest,
-            ..Call::default()
-        };
-        Some(std::mem::replace(self, next))
-    }
-}
-
-/// A `CURLOPT_CUSTOMREQUEST` method, as the trace names it.
-fn custom_method(value: usize) -> &'static str {
-    match crate::sys::read::cstr(value)
-        .unwrap_or_default()
-        .to_ascii_uppercase()
-        .as_str()
-    {
-        "GET" => "GET",
-        "DELETE" => "DELETE",
-        "PUT" => "PUT",
-        "PATCH" => "PATCH",
-        "POST" => "POST",
-        "HEAD" => "HEAD",
-        _ => "OTHER",
-    }
-}
-
-/// One direction (read or write) of a handle's body callback: what the game set.
-#[derive(Default, Clone, Copy)]
-struct Side {
-    func: usize,
-    data: usize,
-    data_set: bool,
-}
-
-impl Side {
-    /// The game's callback is wrapped only once both it and its data pointer are known:
-    /// the wrapper is passed a slot of ours as its data, and curl's own default callback
-    /// (no function set) must never be handed that slot.
-    fn wrapped(&self) -> bool {
-        self.func != 0 && self.data_set
-    }
-}
-
-/// What the wrappers get as their data pointer: one per handle address, never freed,
-/// so a handle copied by `curl_easy_duphandle` (which copies our slot along) still
-/// finds the callback the game set.
-struct Slot {
-    handle: usize,
-    read: traced::Mutex<Side>,
-    write: traced::Mutex<Side>,
-}
-
-#[derive(Default)]
-struct Calls {
-    by_handle: HashMap<usize, Call>,
-    handle_order: VecDeque<usize>,
-    slots: HashMap<usize, &'static Slot>,
-}
-
-impl Calls {
-    fn entry_bounded(&mut self, handle: usize) -> &mut Call {
-        use std::collections::hash_map::Entry;
-        if self.by_handle.len() >= KEEP && !self.by_handle.contains_key(&handle) {
-            while self.by_handle.len() >= KEEP {
-                if let Some(old) = self.handle_order.pop_front() {
-                    self.by_handle.remove(&old);
-                } else {
-                    break;
-                }
-            }
-        }
-        match self.by_handle.entry(handle) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                self.handle_order.push_back(handle);
-                entry.insert(Call::default())
-            }
-        }
-    }
-}
-
-fn new_calls() -> traced::Mutex<Calls> {
-    traced::Mutex::new("curl.calls", Default::default())
-}
 
 fn new_tls() -> traced::Mutex<tls::Handles> {
     traced::Mutex::new("curl.tls", Default::default())
@@ -547,97 +422,9 @@ fn install(
     n
 }
 
-/// The host and path of an `https://host/path?query` URL.
-pub(crate) fn split_url(url: &str) -> (&str, &str) {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    match rest.find(['/', '?', '#']) {
-        Some(i) if rest.as_bytes().get(i) == Some(&b'/') => (&rest[..i], &rest[i..]),
-        Some(i) => (&rest[..i], "/"),
-        None => (rest, "/"),
-    }
-}
-
-fn host_of(url: &str) -> String {
-    split_url(url)
-        .0
-        .rsplit('@')
-        .next()
-        .unwrap_or_default()
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-}
-
 #[cfg(test)]
 pub(super) fn is_xbox(url: &str) -> bool {
     host_of(url).ends_with(".xboxlive.com")
-}
-
-/// Whether a request to `url` is logged by the trace.
-fn traced(kind: Kind, url: &str) -> bool {
-    let host = host_of(url);
-    host.ends_with(".xboxlive.com") || (kind != Kind::XCurl && hooks::is_service_host(&host))
-}
-
-fn new_slot(h: usize) -> &'static Slot {
-    Box::leak(Box::new(Slot {
-        handle: h,
-        read: traced::Mutex::new("curl.slot.read", Side::default()),
-        write: traced::Mutex::new("curl.slot.write", Side::default()),
-    }))
-}
-
-/// A body option set on a handle (`func`: its callback, else its data pointer): what
-/// curl is given instead, and the other option of the pair to set too when this one
-/// starts or ends the wrapping (`after`: whether the paired option must be set after
-/// this option so curl never transiently holds `(wrapper, game_data)`).
-fn body_option(
-    slot: &'static Slot,
-    write: bool,
-    func: bool,
-    value: usize,
-) -> (usize, Option<(u32, usize, bool)>) {
-    let (side, wrapper, func_opt, data_opt) = if write {
-        (
-            &slot.write,
-            write_wrap as DataFn as usize,
-            OPT_WRITEFUNCTION,
-            OPT_WRITEDATA,
-        )
-    } else {
-        (
-            &slot.read,
-            read_wrap as DataFn as usize,
-            OPT_READFUNCTION,
-            OPT_READDATA,
-        )
-    };
-    let mut s = crate::sys::lock(side);
-    let was = s.wrapped();
-    if func {
-        s.func = value;
-    } else {
-        s.data = value;
-        s.data_set = true;
-    }
-    let now = s.wrapped();
-    let ours = slot as *const Slot as usize;
-    let value = match (now, func) {
-        (true, true) => wrapper,
-        (true, false) => ours,
-        (false, _) => value,
-    };
-    let other = match (was, now, func) {
-        // Set our data pointer before installing our wrapper callback.
-        (false, true, true) => Some((data_opt, ours, false)),
-        // This call sets our data pointer; install our wrapper callback after it.
-        (false, true, false) => Some((func_opt, wrapper, true)),
-        // Clear our wrapper callback first, then restore the game's data pointer.
-        (true, false, true) => Some((data_opt, s.data, true)),
-        _ => None,
-    };
-    (value, other)
 }
 
 unsafe extern "C" fn setopt<const I: usize>(
@@ -822,88 +609,6 @@ fn answered_here(host: &str) -> bool {
     hooks::answered_here(host)
 }
 
-/// The handle, and the game's callback and data, behind a wrapper's data pointer:
-/// always one of our slots (the wrapper is only ever set together with one), which are
-/// never freed.
-fn original(data: usize, write: bool) -> Option<(usize, DataFn, usize)> {
-    if data == 0 {
-        return None;
-    }
-    // SAFETY: `data` is always a leaked `&'static Slot` installed alongside our wrapper callback.
-    let slot = unsafe { &*(data as *const Slot) };
-    let s = *crate::sys::lock(if write { &slot.write } else { &slot.read });
-    (s.func != 0).then(|| {
-        (
-            slot.handle,
-            // SAFETY: `s.func` is the non-null `DataFn` callback registered by the game for this handle.
-            unsafe { std::mem::transmute::<usize, DataFn>(s.func) },
-            s.data,
-        )
-    })
-}
-
-fn keep(h: usize, bytes: &[u8], write: bool) {
-    let mut calls = crate::sys::lock(&STATE.calls);
-    if let Some(call) = calls.by_handle.get_mut(&h) {
-        // The harvest takes answers only; without the trace nothing else is kept.
-        let max = if call.harvest && write {
-            HARVEST_MAX
-        } else if trace() {
-            BODY_MAX
-        } else {
-            0
-        };
-        let buf = if write { &mut call.got } else { &mut call.sent };
-        let room = max.saturating_sub(buf.len());
-        buf.extend_from_slice(bytes.get(..bytes.len().min(room)).unwrap_or(bytes));
-    }
-}
-
-/// CURL_READFUNC_ABORT.
-const READ_ABORT: usize = 0x1000_0000;
-
-/// Computes `size * n` for libcurl read/write callbacks, returning `None` if it
-/// overflows `usize` or exceeds `isize::MAX` (required by `slice::from_raw_parts`).
-fn checked_slice_len(size: usize, n: usize) -> Option<usize> {
-    size.checked_mul(n)
-        .filter(|&len| len <= isize::MAX as usize)
-}
-
-unsafe extern "C" fn read_wrap(buf: *mut u8, size: usize, n: usize, data: usize) -> usize {
-    crate::sys::ffi::catch_ffi(READ_ABORT, || {
-        let Some((h, f, game_data)) = original(data, false) else {
-            return READ_ABORT;
-        };
-        // SAFETY: `f` is the game's original `CURLOPT_READFUNCTION` callback and receives the caller-supplied buffer, size, count, and `game_data`.
-        let got = unsafe { f(buf, size, n, game_data) };
-        // CURL_READFUNC_ABORT / PAUSE are large sentinels, not lengths.
-        if !buf.is_null()
-            && let Some(cap) = checked_slice_len(size, n)
-            && got <= cap
-        {
-            // SAFETY: `buf` is non-null, `f` reported writing `got` bytes within `size * n`, and `checked_slice_len` verified `got <= isize::MAX`.
-            keep(h, unsafe { std::slice::from_raw_parts(buf, got) }, false);
-        }
-        got
-    })
-}
-
-unsafe extern "C" fn write_wrap(buf: *mut u8, size: usize, n: usize, data: usize) -> usize {
-    crate::sys::ffi::catch_ffi(0, || {
-        let Some((h, f, game_data)) = original(data, true) else {
-            return 0;
-        };
-        if !buf.is_null()
-            && let Some(len) = checked_slice_len(size, n)
-        {
-            // SAFETY: `buf` is non-null and libcurl guarantees `size * n` readable bytes; `checked_slice_len` verified no overflow and `len <= isize::MAX`.
-            keep(h, unsafe { std::slice::from_raw_parts(buf, len) }, true);
-        }
-        // SAFETY: `f` is the game's original `CURLOPT_WRITEFUNCTION` callback and receives the caller-supplied buffer, size, count, and `game_data`.
-        unsafe { f(buf, size, n, game_data) }
-    })
-}
-
 /// `curl_easy_reset`: every option back to curl's default, so nothing is wrapped or
 /// pinned, and the handle's last call is over.
 unsafe extern "C" fn reset<const I: usize>(h: usize) {
@@ -915,7 +620,7 @@ unsafe extern "C" fn reset<const I: usize>(h: usize) {
         };
         crate::sys::lock(&STATE.tls).forget(h);
         if let Some(copy) = STATE.copies.get(I) {
-            if let Some(call) = call.filter(Call::done) {
+            if let Some(call) = call.filter(trace::Call::done) {
                 finish(copy, copy.kind().unwrap_or(Kind::XCurl), call);
             }
             if let Some(hook) = copy.reset.get() {
@@ -924,15 +629,6 @@ unsafe extern "C" fn reset<const I: usize>(h: usize) {
             }
         }
     });
-}
-
-fn text(bytes: &[u8]) -> String {
-    let mut s = String::from_utf8_lossy(bytes.get(..bytes.len().min(BODY_MAX)).unwrap_or(bytes))
-        .replace(['\r', '\n'], " ");
-    if bytes.len() >= BODY_MAX {
-        s.push_str("...");
-    }
-    s
 }
 
 unsafe extern "C" fn cleanup<const I: usize>(h: usize) {
@@ -957,38 +653,6 @@ unsafe extern "C" fn cleanup<const I: usize>(h: usize) {
             }
         }
     });
-}
-
-/// A call that is over: logged when traced, its answer handed to the harvest when held for it.
-fn finish(copy: &Copy, kind: Kind, call: Call) {
-    let (host, path) = split_url(&call.url);
-    let method = call.method();
-    if traced(kind, &call.url) {
-        hooks::xbox_learn_from(host, path);
-        if trace() {
-            log!(
-                "http-trace {} {} {} sent {} got {}",
-                copy.label(),
-                method,
-                call.url,
-                text(&call.sent),
-                text(&call.got)
-            );
-        } else {
-            let host = host_of(&call.url);
-            let shape = hooks::xbox_shape(path);
-            crate::log::throttled_key(("curl", copy.label(), method, &host, &shape), 2, |n| {
-                log!(
-                    "curl {} {} https://{host}{shape} n={n}",
-                    copy.label(),
-                    method
-                );
-            });
-        }
-    }
-    if call.harvest {
-        hooks::harvest_observed(method, path, &call.got);
-    }
 }
 
 #[cfg(test)]

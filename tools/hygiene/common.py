@@ -86,14 +86,13 @@ BANNED_EXTENSIONS = frozenset(
 
 FFI_ALLOWLIST = frozenset(
     {
+        # Windows DLL entry point (must remain a raw exported `extern "system"` symbol).
         ("crates/hooks/hook/src/lib.rs", "DllMain"),
+        # Const-generic detours (`<const I: usize>` / `<const N: usize>`) cannot be expressed in `ffi_fn!`; each body explicitly calls `catch_ffi`.
         ("crates/hooks/hook/src/curl/mod.rs", "setopt"),
-        ("crates/hooks/hook/src/curl/mod.rs", "read_wrap"),
-        ("crates/hooks/hook/src/curl/mod.rs", "write_wrap"),
         ("crates/hooks/hook/src/curl/mod.rs", "reset"),
         ("crates/hooks/hook/src/curl/mod.rs", "cleanup"),
         ("crates/hooks/hook/src/sys/swap.rs", "chained_get_proc"),
-        ("crates/hooks/hook_rt/src/sys/hook/mod.rs", "on_enter"),
         # Non-hook/non-vk OS callbacks (Win32 wndprocs, EnumWindows, hooks, X11 error & signal handlers).
         ("crates/app/app/src/backend/windows/tree.rs", "each"),
         ("crates/app/app/src/platform/windows.rs", "each"),

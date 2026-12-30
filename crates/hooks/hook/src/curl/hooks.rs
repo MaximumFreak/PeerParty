@@ -12,6 +12,7 @@ pub(crate) struct CurlHostHooks {
     pub harvest_active: fn() -> bool,
     pub harvest_watches: fn(&str, &str) -> bool,
     pub harvest_observed: fn(&str, &str, &[u8]),
+    pub harvest_max_body: usize,
     pub xbox_own_xuid_in: fn(&str, &str) -> Option<u64>,
     pub xbox_learn: fn(u64),
     pub xbox_shape: fn(&str) -> String,
@@ -56,6 +57,12 @@ pub(super) fn harvest_observed(method: &str, path: &str, body: &[u8]) {
     if let Some(h) = HOST_HOOKS.get() {
         (h.harvest_observed)(method, path, body);
     }
+}
+pub(super) fn harvest_max_body() -> usize {
+    // One byte over the harvest bound so an oversized body is seen as too long rather than cut.
+    HOST_HOOKS
+        .get()
+        .map_or(0, |h| h.harvest_max_body.saturating_add(1))
 }
 pub(super) fn xbox_learn_from(host: &str, path: &str) {
     if let Some(h) = HOST_HOOKS.get()
