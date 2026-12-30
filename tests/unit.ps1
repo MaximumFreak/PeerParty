@@ -75,9 +75,15 @@ try {
     if ($useNextest) {
         if ($targetsCore -and -not $hasManifestPath -and $hasWorkspace -and $explicitPkgs.Count -eq 0) {
             # Cap nextest concurrency for peerparty_core only so other packages run at full parallelism.
+            # Tolerate exit code 4 (NO_TESTS_RUN) on one half when a user filter matches only the other half.
             & cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_core @restArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $coreRc = $LASTEXITCODE
+            if ($coreRc -ne 0 -and $coreRc -ne 4) { exit $coreRc }
             & cargo nextest run --profile ci --locked --workspace --exclude peerparty_core @restArgs
+            $otherRc = $LASTEXITCODE
+            if ($otherRc -ne 0 -and $otherRc -ne 4) { exit $otherRc }
+            if ($coreRc -eq 4 -and $otherRc -eq 4) { exit 4 }
+            exit 0
         }
         elseif ($targetsCore -and -not $hasManifestPath -and $explicitPkgs.Count -gt 1) {
             $nonCoreArgs = @()
@@ -85,10 +91,16 @@ try {
                 if ($pkg -ne 'peerparty_core') { $nonCoreArgs += @('-p', $pkg) }
             }
             & cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_core @restArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $coreRc = $LASTEXITCODE
             if ($nonCoreArgs.Count -gt 0) {
+                if ($coreRc -ne 0 -and $coreRc -ne 4) { exit $coreRc }
                 & cargo nextest run --profile ci --locked @nonCoreArgs @restArgs
+                $otherRc = $LASTEXITCODE
+                if ($otherRc -ne 0 -and $otherRc -ne 4) { exit $otherRc }
+                if ($coreRc -eq 4 -and $otherRc -eq 4) { exit 4 }
+                exit 0
             }
+            exit $coreRc
         }
         else {
             $nextestArgs = @('run', '--profile', 'ci')
