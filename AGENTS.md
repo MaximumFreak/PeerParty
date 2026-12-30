@@ -63,7 +63,7 @@ over broad grep/read loops when starting cold:
   on Windows when not `--dry-run`), `--fix` to format and regenerate
   `docs/architecture-map.md` first, `--strict` to fail if optional tools (`cargo-deny`,
   `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`) are missing, `--no-linters`
-  to skip those optional linters (install pinned `mypy` locally with `pip install mypy==2.5.0`), or `--json` for structured step results. See
+  to skip those optional linters (install pinned `mypy` locally with `pip install --require-hashes -r .github/requirements-mypy.txt`), or `--json` for structured step results. See
   [CONTRIBUTING.md](CONTRIBUTING.md#development--verification) for the full 17-flag
   reference.
 - On non-Cargo environments, run `python3 tools/verify.py --no-cargo` for fast local hygiene checks.
@@ -71,6 +71,7 @@ over broad grep/read loops when starting cold:
   `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
   pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `crates/app/app/build.rs`
   rebuilding the x64 and x86 hook DLLs during unit tests (app tests never inject).
+  `cargo nextest` skips doctests; run `cargo test --doc --locked` (or `python3 tools/verify.py`) to check them.
   `tests\run_all.ps1` also runs the two-copy SDK tests; those need SDK DLLs copied from
   games you have installed, named by `PPTEST_*` variables (docs/testing.md), and skip themselves
   without them. Never commit a game's or SDK's files, or paths to them.

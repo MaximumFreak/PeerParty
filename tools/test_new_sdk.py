@@ -140,6 +140,9 @@ class NewSdkTests(unittest.TestCase):
             mod_rs = (crate / "src/acme_cloud/mod.rs").read_text(encoding="utf-8")
             self.assertIn('pub const SESSION_NS: &str = "acme_cloud.session";', mod_rs)
 
+            config_rs = (crate / "src/acme_cloud/config.rs").read_text(encoding="utf-8")
+            self.assertIn("peerparty_protocol::env::ACME_CLOUD_HOSTS", config_rs)
+
             http_rs = (crate / "src/acme_cloud/http.rs").read_text(encoding="utf-8")
             self.assertIn("Json::u64(", http_rs)
             self.assertNotIn("Json::num(", http_rs)

@@ -20,27 +20,47 @@ $savedLoopback = [Environment]::GetEnvironmentVariable('PEERPARTY_LOOPBACK', 'Pr
 $savedTestTurns = [Environment]::GetEnvironmentVariable('PEERPARTY_TEST_TURNS', 'Process')
 
 $hasTarget = $false
+$hasWorkspace = $false
+$hasManifestPath = $false
 $targetsCore = $false
+$explicitPkgs = [System.Collections.Generic.List[string]]::new()
+$restArgs = [System.Collections.Generic.List[string]]::new()
 for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
     $a = $CargoArgs[$i]
-    if ($a -eq '-p' -or $a -eq '--package' -or $a -eq '--workspace' -or $a -eq '--manifest-path') {
+    if ($a -eq '-p' -or $a -eq '--package') {
         $hasTarget = $true
-        if ($a -eq '--workspace') {
-            $targetsCore = $true
-        }
-        elseif (($a -eq '-p' -or $a -eq '--package') -and ($i + 1 -lt $CargoArgs.Count) -and $CargoArgs[$i + 1] -eq 'peerparty_core') {
-            $targetsCore = $true
+        if ($i + 1 -lt $CargoArgs.Count) {
+            $pkg = $CargoArgs[$i + 1]
+            $explicitPkgs.Add($pkg)
+            if ($pkg -eq 'peerparty_core') { $targetsCore = $true }
+            $i++
         }
     }
-    elseif ($a -eq '-p=peerparty_core' -or $a -eq '--package=peerparty_core') {
+    elseif ($a -like '-p=*' -or $a -like '--package=*') {
         $hasTarget = $true
+        $pkg = $a.Substring($a.IndexOf('=') + 1)
+        $explicitPkgs.Add($pkg)
+        if ($pkg -eq 'peerparty_core') { $targetsCore = $true }
+    }
+    elseif ($a -eq '--workspace') {
+        $hasTarget = $true
+        $hasWorkspace = $true
         $targetsCore = $true
+    }
+    elseif ($a -eq '--manifest-path') {
+        $hasTarget = $true
+        $hasManifestPath = $true
+        $restArgs.Add($a)
+    }
+    else {
+        $restArgs.Add($a)
     }
 }
 
 $argsList = @('--locked')
 if (-not $hasTarget) {
     $argsList += '--workspace'
+    $hasWorkspace = $true
     $targetsCore = $true
 }
 if ($CargoArgs.Count -gt 0) { $argsList += $CargoArgs }
@@ -53,10 +73,29 @@ try {
     $env:PEERPARTY_LOOPBACK = '1'
     $env:PEERPARTY_TEST_TURNS = '10'
     if ($useNextest) {
-        $nextestArgs = @('run', '--profile', 'ci')
-        if ($targetsCore) { $nextestArgs += @('--test-threads', '6') }
-        $nextestArgs += $argsList
-        & cargo nextest @nextestArgs
+        if ($targetsCore -and -not $hasManifestPath -and $hasWorkspace -and $explicitPkgs.Count -eq 0) {
+            # Cap nextest concurrency for peerparty_core only so other packages run at full parallelism.
+            & cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_core @restArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & cargo nextest run --profile ci --locked --workspace --exclude peerparty_core @restArgs
+        }
+        elseif ($targetsCore -and -not $hasManifestPath -and $explicitPkgs.Count -gt 1) {
+            $nonCoreArgs = @()
+            foreach ($pkg in $explicitPkgs) {
+                if ($pkg -ne 'peerparty_core') { $nonCoreArgs += @('-p', $pkg) }
+            }
+            & cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_core @restArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($nonCoreArgs.Count -gt 0) {
+                & cargo nextest run --profile ci --locked @nonCoreArgs @restArgs
+            }
+        }
+        else {
+            $nextestArgs = @('run', '--profile', 'ci')
+            if ($targetsCore) { $nextestArgs += @('--test-threads', '6') }
+            $nextestArgs += $argsList
+            & cargo nextest @nextestArgs
+        }
     }
     else {
         & cargo test @argsList

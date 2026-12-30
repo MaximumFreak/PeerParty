@@ -29,7 +29,7 @@ runs:
 
         $expectedProbes = @("split_screen", "warp_capture", "warp_d3d12_capture", "window_input_probe", "opengl_capture", "saves_isolation", "pf_rest", "ugs", "ipfwd", "party_chat", "starter", "starter_menu")
         $probeLog = Join-Path $env:RUNNER_TEMP "win-runtime-probes.log"
-        powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Exe $exe -Only ($expectedProbes -join ",") -Jobs 4 | Tee-Object -FilePath $probeLog
+        pwsh -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Exe $exe -Only ($expectedProbes -join ",") -Jobs 4 | Tee-Object -FilePath $probeLog
         $probeRc = $LASTEXITCODE
         $probeText = if (Test-Path $probeLog) { Get-Content -LiteralPath $probeLog -Raw } else { "" }
         $missing = @($expectedProbes | Where-Object { $probeText -notmatch "(?m)^$([regex]::Escape($_))\s+pass\b" })

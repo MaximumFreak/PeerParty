@@ -23,7 +23,7 @@ tooling (`tools/verify.py`, `tools/hygiene_check.py`, `tools/check_notices.py`)
 requires **Python 3.11+** (stdlib `tomllib`). The `tools/workspace_graph.py` CI
 planners (`ci-plan`, `sanitizer-plan`, `miri-plan`) keep a minimal stdlib-only
 fallback for Python 3.10 runners (e.g., Ubuntu 22.04). To match CI type checking
-locally, install the pinned `mypy` version (`pip install mypy==2.5.0`).
+locally, install the pinned `mypy` version (`pip install --require-hashes -r .github/requirements-mypy.txt`).
 
 Run the CI-parity verifier before opening a PR:
 
@@ -63,6 +63,8 @@ If your environment has a local **CodeGraph** index (`.codegraph/` outside cloud
 
 For faster Windows unit tests without rebuilding embedded x64/x86 hook DLLs, run
 `tests\unit.ps1` (or set `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`).
+`cargo nextest` skips doctests; run `cargo test --doc --locked` (or `python3 tools/verify.py`)
+to check them.
 See [README.md](README.md#build-from-source) for Windows and Linux / SteamOS build
 commands, and [docs/testing.md](docs/testing.md) for full test instructions.
 

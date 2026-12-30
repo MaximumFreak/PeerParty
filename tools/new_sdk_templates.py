@@ -11,6 +11,7 @@ def render_files(slug: str, display: str) -> dict[str, str]:
     """Return mapping of repo-relative file path -> generated content."""
     crate_dir = f"crates/hooks/hook_{slug}"
     pascal = to_pascal_case(slug)
+    upper = slug.upper()
     domain = f"{slug.replace('_', '-')}.example.test"
 
     cargo_toml = f"""[package]
@@ -125,6 +126,7 @@ pub fn custom_hosts() -> &'static [String] {{
     static HOSTS: OnceLock<Vec<String>> = OnceLock::new();
     HOSTS.get_or_init(|| {{
         let dir = store_dir();
+        // Wire `peerparty_protocol::env::{upper}_HOSTS` here once added to `protocol/src/env.rs`.
         baas::load_custom_hosts(&[], dir.as_deref())
     }})
 }}
