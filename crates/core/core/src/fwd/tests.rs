@@ -480,3 +480,84 @@ fn tcp_key_borrows_without_string_allocation() {
     assert!(set.remove(tcp_key(&(p, "peerparty-ip:t:7777:1"))));
     assert!(set.is_empty());
 }
+
+#[test]
+fn normalize_addr_maps_ipv4_mapped_ipv6_to_v4() {
+    let mapped_lo = SocketAddr::new(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()), 55435);
+    assert_eq!(
+        normalize_addr(mapped_lo),
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 55435))
+    );
+    let native_v6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 55435);
+    assert_eq!(normalize_addr(native_v6), native_v6);
+    let v4 = SocketAddr::from((Ipv4Addr::new(192, 168, 1, 5), 7777));
+    assert_eq!(normalize_addr(v4), v4);
+}
+
+#[test]
+fn listening_ports_filters_own_infra_loopback_and_ephemeral_udp() {
+    let _held_tcp = crate::own::tcp(31001);
+    let _held_udp = crate::own::udp(31002);
+    let mut owned = Owned::default();
+    let any4 = |port: u16| Row::of(SocketAddr::from(([0, 0, 0, 0], port)));
+    let any6 = |port: u16| Row::of(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port));
+    let lo4 = |port: u16| Row::of(SocketAddr::from(([127, 0, 0, 1], port)));
+
+    owned.add(
+        Proto::Tcp,
+        &[
+            any4(55435),
+            any6(55435),
+            any4(27015),
+            any4(31001), // own held TCP port -> excluded
+            any4(5353),  // infra port -> excluded
+            lo4(12345),  // loopback-only -> excluded when requested
+        ],
+    );
+    owned.add(
+        Proto::Udp,
+        &[
+            any4(55435), // high port, but TCP also listens here -> kept
+            any6(55435),
+            any4(51000), // ephemeral UDP without TCP listener -> excluded
+            any4(7777),
+            any4(31002), // own held UDP port -> excluded
+            any4(1900),  // SSDP -> excluded
+            any4(5355),  // LLMNR -> excluded
+            lo4(9999),   // loopback-only -> excluded when requested
+        ],
+    );
+
+    assert_eq!(
+        owned.listening_ports_from(true),
+        vec![(true, 27015), (true, 55435), (false, 7777), (false, 55435)]
+    );
+    assert_eq!(
+        owned.listening_ports_from(false),
+        vec![
+            (true, 12345),
+            (true, 27015),
+            (true, 55435),
+            (false, 7777),
+            (false, 9999),
+            (false, 55435),
+        ]
+    );
+
+    // Unreadable socket tables yield an empty list.
+    let unreadable = Owned {
+        ports: HashMap::new(),
+        all: true,
+    };
+    assert!(unreadable.listening_ports_from(true).is_empty());
+
+    // Cap at MAX_LISTENING_PORTS (8), keeping TCP listeners ahead of UDP.
+    let mut many = Owned::default();
+    for p in 20000..20012 {
+        many.add(Proto::Udp, &[any4(p)]);
+    }
+    many.add(Proto::Tcp, &[any4(55435)]);
+    let capped = many.listening_ports_from(true);
+    assert_eq!(capped.len(), MAX_LISTENING_PORTS);
+    assert_eq!(capped.first(), Some(&(true, 55435)));
+}

@@ -65,7 +65,10 @@ pub(super) fn drain_udp_alias(
         };
         if let Ok((n, from)) = sock.recv_from(body)
             && from.port() == local_port
-            && (from.ip() == target_ip || from.ip().is_loopback())
+            && {
+                let ip = normalize_addr(from).ip();
+                ip == target_ip || ip.is_loopback()
+            }
             && let Some(pkt) = bufs.frame.get(..n + 4)
         {
             on_frame(pkt);
@@ -75,7 +78,8 @@ pub(super) fn drain_udp_alias(
     }
     let mut forwarded = false;
     for &(idx, len, from) in &bufs.batch {
-        if from.port() != local_port || (from.ip() != target_ip && !from.ip().is_loopback()) {
+        let ip = normalize_addr(from).ip();
+        if from.port() != local_port || (ip != target_ip && !ip.is_loopback()) {
             continue;
         }
         let Some(src) = bufs.extra.get(idx).and_then(|b| b.get(..len)) else {
@@ -111,14 +115,20 @@ pub fn parse_udp_frame(data: &[u8]) -> Option<(u16, u16, &[u8])> {
     Some((dst, src, rest))
 }
 
-/// Infrastructure broadcast/multicast traffic that never belongs to a game's LAN browser.
-pub fn is_excluded_broadcast(dest: SocketAddrV4) -> bool {
-    let port = dest.port();
-    if port == 0 || port == crate::mesh::DISCOVERY_PORT || crate::own::is_held(false, port) {
+/// Infrastructure broadcast/multicast ports that never belong to a game's LAN browser
+/// or Direct Connect port list.
+pub(super) fn is_infra_port(port: u16) -> bool {
+    if port == 0 || port == crate::mesh::DISCOVERY_PORT {
         return true;
     }
     // SSDP (1900), mDNS (5353), LLMNR (5355), NetBIOS (137/138), DHCP (67/68), WS-Discovery (3702).
     matches!(port, 67 | 68 | 137 | 138 | 1900 | 3702 | 5353 | 5355)
+}
+
+/// Infrastructure broadcast/multicast traffic that never belongs to a game's LAN browser.
+pub fn is_excluded_broadcast(dest: SocketAddrV4) -> bool {
+    let port = dest.port();
+    is_infra_port(port) || crate::own::is_held(false, port)
 }
 
 pub(super) struct Alias {
@@ -696,6 +706,7 @@ impl Forwarder {
     /// What our game should see as the sender of a datagram from `from`: the peer's
     /// stand-in and port, when `from` is one of our aliases.
     pub fn udp_from(&self, from: SocketAddr) -> Option<SocketAddrV4> {
+        let from = normalize_addr(from);
         let routes = self.udp_routes.read();
         let a = routes.by_addr.get(&from)?;
         Some(SocketAddrV4::new(a.shown, a.remote))

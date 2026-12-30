@@ -238,6 +238,37 @@ fn parse_addr_and_rewritten_addr_handle_ipv6_loopback() {
 }
 
 #[test]
+fn parse_addr_and_put_rewrite_ipv4_mapped_loopback_and_clear_scope() {
+    let mut v6 = [0u8; 28];
+    v6[0..2].copy_from_slice(&AF_INET6.to_le_bytes());
+    v6[2..4].copy_from_slice(&55435u16.to_be_bytes());
+    v6[8..24].copy_from_slice(&Ipv4Addr::LOCALHOST.to_ipv6_mapped().octets());
+    // Seed a non-zero sin6_scope_id to ensure `put` clears it.
+    v6[24..28].copy_from_slice(&7u32.to_ne_bytes());
+
+    // SAFETY: `v6` is a valid 28-byte sockaddr_in6 buffer.
+    let parsed = unsafe { parse_addr(v6.as_ptr(), 28) };
+    assert_eq!(
+        parsed,
+        Some((
+            std::net::SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 55435)),
+            true
+        ))
+    );
+
+    let shown = SocketAddrV4::new(Ipv4Addr::new(198, 18, 12, 34), 55435);
+    // SAFETY: `v6` is a valid 28-byte writable sockaddr_in6 buffer.
+    unsafe { super::addr::put(v6.as_mut_ptr(), shown, true, 28) };
+    assert_eq!(&v6[0..2], &AF_INET6.to_le_bytes());
+    assert_eq!(u16::from_be_bytes([v6[2], v6[3]]), 55435);
+    assert_eq!(
+        &v6[8..24],
+        &Ipv4Addr::new(198, 18, 12, 34).to_ipv6_mapped().octets()
+    );
+    assert_eq!(&v6[24..28], &0u32.to_ne_bytes());
+}
+
+#[test]
 fn gather_wsabufs_combines_slices_and_enforces_limit() {
     let a = b"hello ";
     let b = b"world";
