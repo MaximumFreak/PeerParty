@@ -476,12 +476,15 @@ jobs:
           subject-path: |
             release-assets/peerparty.exe
             release-assets/PeerParty-Linux-SteamOS.AppImage
-            release-assets/peerparty-windows-sbom.cdx.json
-            release-assets/peerparty-linux-sbom.cdx.json
-            release-assets/THIRD-PARTY-NOTICES.md
 
-      - name: Generate SHA256SUMS and sign release assets with Cosign (keyless)
-        uses: ./.github/actions/sign-release-assets
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            sha256sum peerparty.exe PeerParty-Linux-SteamOS.AppImage
+          ) > release-assets/SHA256SUMS
 
       - name: Publish GitHub Release
         env:
@@ -519,19 +522,8 @@ jobs:
           ARGS=(
             release create "$TAG"
             release-assets/peerparty.exe
-            release-assets/peerparty.exe.sha256
-            release-assets/peerparty.exe.bundle
-            release-assets/peerparty-windows-sbom.cdx.json
-            release-assets/peerparty-windows-sbom.cdx.json.bundle
             release-assets/PeerParty-Linux-SteamOS.AppImage
-            release-assets/PeerParty-Linux-SteamOS.AppImage.sha256
-            release-assets/PeerParty-Linux-SteamOS.AppImage.bundle
             release-assets/SHA256SUMS
-            release-assets/SHA256SUMS.bundle
-            release-assets/peerparty-linux-sbom.cdx.json
-            release-assets/peerparty-linux-sbom.cdx.json.bundle
-            release-assets/THIRD-PARTY-NOTICES.md
-            release-assets/THIRD-PARTY-NOTICES.md.bundle
             --target "$TARGET_SHA"
             --title "$TITLE"
             --notes-file "$NOTES_FILE"
