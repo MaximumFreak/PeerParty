@@ -377,10 +377,11 @@ impl Peer {
             .map(|(_, p)| *p)
     }
 
-    /// Formats a Direct Connect address as `ip:port` when a trusted listening port is
-    /// known, otherwise `ip`.
+    /// Formats a Direct Connect address as `ip:port` (or `[ip]:port` for IPv6) when a
+    /// trusted listening port is known, otherwise `ip`.
     pub fn connect_addr(&self, ip: &str) -> String {
         match self.primary_port() {
+            Some(port) if ip.contains(':') && !ip.starts_with('[') => format!("[{ip}]:{port}"),
             Some(port) => format!("{ip}:{port}"),
             None => ip.to_string(),
         }
@@ -855,6 +856,8 @@ mod tests {
         let back_full: Peer = serde_json::from_str(&json_full).expect("deserialize full ports");
         assert_eq!(back_full.ports, vec![(true, 30814), (false, 27015)]);
         assert_eq!(back_full.connect_addr("198.18.0.2"), "198.18.0.2:30814");
+        assert_eq!(back_full.connect_addr("fd00::1"), "[fd00::1]:30814");
+        assert_eq!(back_full.connect_addr("[fd00::1]"), "[fd00::1]:30814");
         assert_eq!(
             back_full.ports_summary().as_deref(),
             Some("TCP 30814, UDP 27015")
