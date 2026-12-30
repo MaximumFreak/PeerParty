@@ -800,7 +800,7 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
     let _redirecting = RedirectingGuard::enter();
     if HOOKS.create9.is_armed() || HOOKS.create9ex.is_armed() {
         let new_base = system as usize;
-        let prev_base = STATE.system_d3d9.swap(new_base, Ordering::AcqRel);
+        let prev_base = STATE.system_d3d9.load(Ordering::Acquire);
         if prev_base != new_base {
             if prev_base == 0 {
                 log!(
@@ -880,14 +880,27 @@ pub(super) fn mark_early_done() {
     STATE.early_done.store(true, Ordering::Release);
 }
 
-/// Whether early Direct3D 9 entry-point detours are armed (or currently being armed) and
-/// still waiting to install the full Direct3D 9 hooks synchronously on the game's first
-/// `Direct3DCreate9(Ex)` call.
+fn early_redirect_active(
+    redirecting: usize,
+    any_enabled: bool,
+    system_d3d9: usize,
+    early_done: bool,
+) -> bool {
+    (redirecting > 0 || (any_enabled && system_d3d9 != 0)) && !early_done
+}
+
+/// Whether early Direct3D 9 entry-point detours are enabled on the currently loaded
+/// `d3d9.dll` (or currently being armed) and still waiting to install the full Direct3D 9
+/// hooks synchronously on the game's first `Direct3DCreate9(Ex)` call.
 pub(in crate::video) fn has_early_redirect() -> bool {
-    (STATE.redirecting.load(Ordering::Acquire) > 0
-        || HOOKS.create9.is_armed()
-        || HOOKS.create9ex.is_armed())
-        && !STATE.early_done.load(Ordering::Acquire)
+    let any_enabled = HOOKS.create9.get().is_some_and(|h| h.is_enabled())
+        || HOOKS.create9ex.get().is_some_and(|h| h.is_enabled());
+    early_redirect_active(
+        STATE.redirecting.load(Ordering::Acquire),
+        any_enabled,
+        STATE.system_d3d9.load(Ordering::Acquire),
+        STATE.early_done.load(Ordering::Acquire),
+    )
 }
 
 /// The game made its first Direct3D 9 object: the present, reset and device-creation
