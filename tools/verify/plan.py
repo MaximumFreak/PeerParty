@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 
 import workspace_graph as wg
@@ -446,11 +447,14 @@ def _append_linux_steps(
                 )
             )
         if "peerparty_vk_layer" in linux_pkgs:
+            vk_env = dict(cargo_env)
+            if shutil.which("ld.lld"):
+                vk_env["RUSTFLAGS"] = "-C link-arg=-fuse-ld=lld"
             steps.append(
                 Step(
                     "vk-layer-build",
                     ("cargo", "build", "--locked", "-p", "peerparty_vk_layer"),
-                    {**cargo_env, "RUSTFLAGS": "-C link-arg=-fuse-ld=lld"},
+                    vk_env,
                 )
             )
             steps.append(
