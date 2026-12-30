@@ -5,6 +5,33 @@ use peerparty_layout::{StudioPad, StudioSync};
 use peerparty_protocol::session::PaneSlot;
 type ShellUi = crate::ShellUi;
 
+#[cfg(unix)]
+struct UnixInputGuard(
+    #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
+    std::sync::MutexGuard<'static, ()>,
+);
+#[cfg(unix)]
+impl Drop for UnixInputGuard {
+    fn drop(&mut self) {
+        input::capture(false);
+        input::set_capture_monitor(None);
+        input::clear_keys();
+        let _ = input::take();
+    }
+}
+
+pub(super) struct CleanupGuard(
+    #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
+    pub(super)  std::sync::MutexGuard<'static, ()>,
+);
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        input::capture(false);
+        let _ = input::take();
+    }
+}
+
 #[test]
 fn open_launching_warmup_passes_produce_deltas_and_final_layer() {
     let _input_guard = input::TEST_LOCK.lock();
@@ -126,19 +153,6 @@ fn stage_rect_for_aspect_preserves_target_monitor_aspect_ratio() {
 #[cfg(unix)]
 #[test]
 fn off_monitor_esc_does_not_dismiss_shell_ui() {
-    struct UnixInputGuard(
-        #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
-        std::sync::MutexGuard<'static, ()>,
-    );
-    impl Drop for UnixInputGuard {
-        fn drop(&mut self) {
-            input::capture(false);
-            input::set_capture_monitor(None);
-            input::clear_keys();
-            let _ = input::take();
-        }
-    }
-
     let _guard = UnixInputGuard(input::TEST_LOCK.lock());
     input::clear_keys();
     input::set_capture_monitor(Some(1));
@@ -260,19 +274,6 @@ fn off_monitor_esc_does_not_dismiss_shell_ui() {
 #[cfg(unix)]
 #[test]
 fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
-    struct UnixInputGuard(
-        #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
-        std::sync::MutexGuard<'static, ()>,
-    );
-    impl Drop for UnixInputGuard {
-        fn drop(&mut self) {
-            input::capture(false);
-            input::set_capture_monitor(None);
-            input::clear_keys();
-            let _ = input::take();
-        }
-    }
-
     let _guard = UnixInputGuard(input::TEST_LOCK.lock());
     input::clear_keys();
     input::set_capture_monitor(Some(1));
@@ -478,17 +479,6 @@ fn shift_from_os_self_heals_while_hook_shift_persists() {
 
 #[test]
 fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
-    struct CleanupGuard(
-        #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
-        std::sync::MutexGuard<'static, ()>,
-    );
-    impl Drop for CleanupGuard {
-        fn drop(&mut self) {
-            #[cfg(unix)]
-            input::capture(false);
-            let _ = input::take();
-        }
-    }
     let _lock = CleanupGuard(input::TEST_LOCK.lock());
     let _ = input::take();
     let mut shell = ShellUi::new();
@@ -616,17 +606,6 @@ fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
 
 #[test]
 fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter() {
-    struct CleanupGuard(
-        #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
-        std::sync::MutexGuard<'static, ()>,
-    );
-    impl Drop for CleanupGuard {
-        fn drop(&mut self) {
-            #[cfg(unix)]
-            input::capture(false);
-            let _ = input::take();
-        }
-    }
     let _lock = CleanupGuard(input::TEST_LOCK.lock());
     let _ = input::take();
     let mut shell = ShellUi::new();

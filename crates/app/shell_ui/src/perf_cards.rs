@@ -16,6 +16,16 @@ const COL_GPU: Color32 = Color32::from_rgb(245, 182, 72);
 const COL_VRAM: Color32 = Color32::from_rgb(80, 212, 232);
 const COL_CPU: Color32 = Color32::from_rgb(112, 178, 255);
 
+pub(super) const RENDER_SCALE_PRESETS: [(u8, &str); 7] = [
+    (100, "100%"),
+    (85, "85%"),
+    (75, "75%"),
+    (67, "67%"),
+    (50, "50%"),
+    (40, "40%"),
+    (33, "33%"),
+];
+
 pub(super) fn draw_perf_system_card(ui: &mut egui::Ui, perf: &PerfSnapshot) {
     let sys = &perf.system;
     ui.push_id("perf-system", |ui| {
@@ -160,15 +170,7 @@ pub(super) fn draw_perf_player_tune_controls(
                     scale: None,
                 });
             }
-            for (pct, lbl) in [
-                (100u8, "100%"),
-                (85, "85%"),
-                (75, "75%"),
-                (67, "67%"),
-                (50, "50%"),
-                (40, "40%"),
-                (33, "33%"),
-            ] {
+            for (pct, lbl) in RENDER_SCALE_PRESETS {
                 if shell_chrome::pill_button(ui, lbl, scale_ov == Some(pct)) {
                     actions.push(ShellAction::SetPaneRenderScale {
                         index: c.index,
