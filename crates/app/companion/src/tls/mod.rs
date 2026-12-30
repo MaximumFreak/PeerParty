@@ -421,6 +421,35 @@ pub struct TlsWriter<W> {
     key_update_requested: Arc<AtomicBool>,
 }
 
+fn copy_read_buf(read_buf: &[u8], read_pos: &mut usize, buf: &mut [u8]) -> usize {
+    let avail = read_buf.get(*read_pos..).unwrap_or(&[]);
+    let n = avail.len().min(buf.len());
+    if let (Some(dst), Some(src)) = (buf.get_mut(..n), avail.get(..n)) {
+        dst.copy_from_slice(src);
+    }
+    *read_pos += n;
+    n
+}
+
+fn tls_write<W: Write>(
+    inner: &mut W,
+    cipher: &mut TrafficCipher,
+    scratch: &mut Vec<u8>,
+    key_update_requested: &AtomicBool,
+    buf: &[u8],
+) -> io::Result<usize> {
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    maybe_send_reciprocal_key_update(inner, cipher, scratch, key_update_requested)?;
+    let chunk = buf
+        .get(..buf.len().min(MAX_RECORD_PLAINTEXT))
+        .unwrap_or(buf);
+    cipher.encrypt_record(REC_APP_DATA, chunk, scratch)?;
+    inner.write_all(scratch)?;
+    Ok(chunk.len())
+}
+
 impl<R: Read> Read for TlsReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
@@ -439,35 +468,19 @@ impl<R: Read> Read for TlsReader<R> {
         {
             return Ok(0);
         }
-        let Some(avail) = self.read_buf.get(self.read_pos..) else {
-            return Ok(0);
-        };
-        let n = avail.len().min(buf.len());
-        if let (Some(dst), Some(src)) = (buf.get_mut(..n), avail.get(..n)) {
-            dst.copy_from_slice(src);
-        }
-        self.read_pos += n;
-        Ok(n)
+        Ok(copy_read_buf(&self.read_buf, &mut self.read_pos, buf))
     }
 }
 
 impl<W: Write> Write for TlsWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        maybe_send_reciprocal_key_update(
+        tls_write(
             &mut self.inner,
             &mut self.cipher,
             &mut self.write_scratch,
             &self.key_update_requested,
-        )?;
-        let chunk_len = buf.len().min(MAX_RECORD_PLAINTEXT);
-        let chunk = buf.get(..chunk_len).unwrap_or(buf);
-        self.cipher
-            .encrypt_record(REC_APP_DATA, chunk, &mut self.write_scratch)?;
-        self.inner.write_all(&self.write_scratch)?;
-        Ok(chunk_len)
+            buf,
+        )
     }
 
     fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
@@ -737,35 +750,19 @@ impl<S: Read + Write> Read for TlsServerStream<S> {
         {
             return Ok(0);
         }
-        let Some(avail) = self.read_buf.get(self.read_pos..) else {
-            return Ok(0);
-        };
-        let n = avail.len().min(buf.len());
-        if let (Some(dst), Some(src)) = (buf.get_mut(..n), avail.get(..n)) {
-            dst.copy_from_slice(src);
-        }
-        self.read_pos += n;
-        Ok(n)
+        Ok(copy_read_buf(&self.read_buf, &mut self.read_pos, buf))
     }
 }
 
 impl<S: Read + Write> Write for TlsServerStream<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        maybe_send_reciprocal_key_update(
+        tls_write(
             &mut self.inner,
             &mut self.write_cipher,
             &mut self.write_scratch,
             &self.key_update_requested,
-        )?;
-        let chunk_len = buf.len().min(MAX_RECORD_PLAINTEXT);
-        let chunk = buf.get(..chunk_len).unwrap_or(buf);
-        self.write_cipher
-            .encrypt_record(REC_APP_DATA, chunk, &mut self.write_scratch)?;
-        self.inner.write_all(&self.write_scratch)?;
-        Ok(chunk_len)
+            buf,
+        )
     }
 
     fn flush(&mut self) -> io::Result<()> {

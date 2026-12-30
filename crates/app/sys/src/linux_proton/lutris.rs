@@ -1,13 +1,12 @@
 //! Lutris YAML manifest and Wine/Proton runner resolution.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::common::{
-    ResolvedRunner, compat_mounts_for_paths, expand_tilde, find_linux_runtime,
-    find_proton_in_roots, is_single_normal_component, join_library_paths, normalize_tool_name,
+    ResolvedRunner, build_proton_env, build_proton_prefix_args, contains_proton_ascii,
+    expand_tilde, find_proton_in_roots, is_single_normal_component, normalize_tool_name,
     path_matches_exe, prefix_slug, proton_compat_root, tool_score,
 };
 
@@ -276,10 +275,6 @@ fn is_proton_binary(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "proton")
 }
 
-fn contains_proton_ascii(bytes: &[u8]) -> bool {
-    bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"proton"))
-}
-
 pub(super) fn find_lutris_wine_in_dir(
     wine_dir: &Path,
     version: &str,
@@ -530,20 +525,9 @@ pub(super) fn resolve_lutris(
                 .as_deref()
                 .map(|p| expand_lutris_path(p, home));
 
-            let mut prefix_args: Vec<OsString> = Vec::new();
-            if is_proton && let Some(slr) = find_linux_runtime(libraries, home, xdg_data_home) {
-                prefix_args.push(slr.into_os_string());
-                prefix_args.push("--verb=waitforexitandrun".into());
-                prefix_args.push("--".into());
-            }
-            prefix_args.push(bin.into_os_string());
-            if is_proton {
-                prefix_args.push("waitforexitandrun".into());
-            }
-
-            let mut env = Vec::new();
-            let mut env_remove = Vec::new();
-            let compat_data = if is_proton {
+            let prefix_args =
+                build_proton_prefix_args(bin, is_proton, libraries, home, xdg_data_home);
+            let (mut env, env_remove, compat_data) = if is_proton {
                 let client_install = steam_roots
                     .first()
                     .cloned()
@@ -554,40 +538,21 @@ pub(super) fn resolve_lutris(
                     .map(proton_compat_root)
                     .unwrap_or_else(|| data_dir.join("prefixes").join(prefix_slug(exe)));
                 let _ = fs::create_dir_all(&compat);
-                env.push((
-                    "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
-                    client_install.to_string_lossy().into_owned(),
-                ));
-                env.push(("STEAM_COMPAT_APP_ID".into(), "0".into()));
-                env.push((
-                    "STEAM_COMPAT_INSTALL_PATH".into(),
-                    install_path.to_string_lossy().into_owned(),
-                ));
-                if let Some(lib_paths) = join_library_paths(libraries) {
-                    env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
-                }
-                env.push((
-                    "STEAM_COMPAT_DATA_PATH".into(),
-                    compat.to_string_lossy().into_owned(),
-                ));
-                env.push((
-                    "WINEPREFIX".into(),
-                    compat.join("pfx").to_string_lossy().into_owned(),
-                ));
-                if let Some(mounts) =
-                    compat_mounts_for_paths(home, &[install_path.as_path(), compat.as_path()])
-                {
-                    env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
-                }
-                env.push(("SteamAppId".into(), "0".into()));
-                env_remove.push("SteamGameId".into());
-                env.push(("SteamOverlayGameId".into(), String::new()));
-                Some(compat)
+                let (env, env_remove) = build_proton_env(
+                    &client_install,
+                    "0",
+                    &install_path,
+                    &compat,
+                    home,
+                    libraries,
+                );
+                (env, env_remove, Some(compat))
             } else {
+                let mut env = Vec::new();
                 if let Some(p) = &prefix {
                     env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
                 }
-                prefix
+                (env, Vec::new(), prefix)
             };
 
             if let Some(arch) = merged.arch.as_deref()

@@ -158,6 +158,7 @@ fn any_library(exe: &Path) -> Option<String> {
 }
 
 /// Case-insensitive ASCII prefix match on raw encoded filename bytes.
+#[cfg(test)]
 fn starts_ci(name: &[u8], prefix: &[u8]) -> bool {
     name.get(..prefix.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
@@ -175,6 +176,7 @@ fn is_steam_api_dll(name: &[u8]) -> bool {
     name.eq_ignore_ascii_case(b"steam_api.dll") || name.eq_ignore_ascii_case(b"steam_api64.dll")
 }
 
+#[cfg(test)]
 fn is_manifest_name(name: &[u8]) -> bool {
     starts_ci(name, b"appmanifest_") && ends_ci(name, b".acf")
 }
@@ -185,10 +187,7 @@ fn manifests(steamapps: &Path) -> Vec<String> {
         return Vec::new();
     };
     dir.flatten()
-        .filter(|e| {
-            let name = e.file_name();
-            is_manifest_name(name.as_encoded_bytes())
-        })
+        .filter(|e| crate::scan::is_appmanifest_acf(&e.file_name()))
         .filter_map(|e| fs::read_to_string(e.path()).ok())
         .collect()
 }

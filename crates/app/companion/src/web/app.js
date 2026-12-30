@@ -59,7 +59,6 @@
   let qualityPreset = 'balanced';
   let virtualW = 1280, virtualH = 720;
   let ws = null;
-  let wakeLock = null;
   let connected = false;
   let httpsUrl = '';
   let activeCodecLabel = 'Adaptive Tiles';
@@ -594,7 +593,7 @@
 
   async function requestWakeLock() {
     if (navigator.wakeLock?.request) {
-      try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
+      try { await navigator.wakeLock.request('screen'); } catch (_) {}
     }
   }
   document.addEventListener('visibilitychange', () => {

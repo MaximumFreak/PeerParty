@@ -18,6 +18,21 @@ use peerparty_rt::t;
 #[cfg(windows)]
 use peerparty_ui_kit::{fx, icons::Icon, widgets};
 
+/// Extracts the value of `--flag val` or `--flag=val` from `args`.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "used only on Windows targets")
+)]
+pub(crate) fn cli_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let eq = format!("{flag}=");
+    args.windows(2)
+        .find_map(|w| match w {
+            [f, val] if f == flag => Some(val.as_str()),
+            _ => None,
+        })
+        .or_else(|| args.iter().find_map(|a| a.strip_prefix(&eq)))
+}
+
 /// Maps `--layout` in `args` to the split-screen pane slots, falling back
 /// to the default split-screen preset for `player_count`.
 #[cfg_attr(
@@ -29,13 +44,7 @@ pub fn launching_slots_from_args(
     player_count: usize,
 ) -> Vec<peerparty_protocol::session::PaneSlot> {
     let count = player_count.max(1);
-    let layout_arg = args
-        .windows(2)
-        .find_map(|w| match w {
-            [flag, val] if flag == "--layout" => Some(val.as_str()),
-            _ => None,
-        })
-        .or_else(|| args.iter().find_map(|a| a.strip_prefix("--layout=")));
+    let layout_arg = cli_flag_value(args, "--layout");
     let preset = layout_arg
         .and_then(crate::launch::SplitScreen::layout_named)
         .unwrap_or(match count {
@@ -66,13 +75,7 @@ pub fn launching_is_staggered(args: &[String], player_count: usize) -> bool {
     if player_count <= 1 {
         return false;
     }
-    let stagger_arg = args
-        .windows(2)
-        .find_map(|w| match w {
-            [flag, val] if flag == "--stagger" => Some(val.as_str()),
-            _ => None,
-        })
-        .or_else(|| args.iter().find_map(|a| a.strip_prefix("--stagger=")));
+    let stagger_arg = cli_flag_value(args, "--stagger");
     !matches!(stagger_arg.map(str::trim), Some("0"))
 }
 

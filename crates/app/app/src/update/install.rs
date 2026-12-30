@@ -146,9 +146,6 @@ fn linux_install_target() -> Result<PathBuf, UpdateError> {
 #[cfg(target_os = "linux")]
 fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
     use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::atomic::AtomicU64;
-
-    static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
     verify(r, file)?;
     let target = linux_install_target()?;
@@ -164,11 +161,7 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
         ))
     };
 
-    let staged = dir.join(format!(
-        ".peerparty-update-{}-{}",
-        std::process::id(),
-        STAGE_SEQ.fetch_add(1, AtomicOrdering::Relaxed)
-    ));
+    let staged = peerparty_rt::store::unique_tmp_path(&target);
     let copy_res = (|| -> std::io::Result<()> {
         let mut src = std::fs::File::open(file)?;
         let mut dst = std::fs::OpenOptions::new()

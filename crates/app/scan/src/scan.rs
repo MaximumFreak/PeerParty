@@ -319,7 +319,7 @@ fn steam_art(steam: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
     (cover, header)
 }
 
-fn is_appmanifest_acf(name: &OsStr) -> bool {
+pub(crate) fn is_appmanifest_acf(name: &OsStr) -> bool {
     const PREFIX: &[u8] = b"appmanifest_";
     const SUFFIX: &[u8] = b".acf";
     let bytes = name.as_encoded_bytes();
@@ -396,7 +396,7 @@ fn record_path(set: &mut HashSet<String>, path: &Path) {
     }
 }
 
-fn has_path(set: &HashSet<String>, path: &Path) -> bool {
+pub(crate) fn has_path(set: &HashSet<String>, path: &Path) -> bool {
     set.contains(&peerparty_rt::store::key_of(path))
         || fs::canonicalize(path)
             .ok()

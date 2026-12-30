@@ -1,12 +1,12 @@
 //! Heroic Games Launcher (Legendary, GOG, Nile, Sideload) runner resolution.
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::common::{
-    ResolvedRunner, compat_mounts_for_paths, exe_is_in_dir, expand_tilde, find_linux_runtime,
-    join_library_paths, lexical_normalize, path_matches_exe, prefix_slug, proton_compat_root,
+    ResolvedRunner, build_proton_env, build_proton_prefix_args, contains_proton_ascii,
+    exe_is_in_dir, expand_tilde, lexical_normalize, path_matches_exe, prefix_slug,
+    proton_compat_root,
 };
 
 pub(super) fn is_safe_heroic_app_name(app_name: &str) -> bool {
@@ -242,9 +242,7 @@ fn resolve_heroic_wine_version(
 }
 
 fn is_heroic_proton(bin: &Path, kind: &str) -> bool {
-    kind.as_bytes()
-        .windows(6)
-        .any(|w| w.eq_ignore_ascii_case(b"proton"))
+    contains_proton_ascii(kind.as_bytes())
         || bin
             .file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("proton"))
@@ -313,19 +311,8 @@ pub(super) fn resolve_heroic(
         };
 
         let is_proton = is_heroic_proton(&bin, &kind);
-        let mut prefix_args: Vec<OsString> = Vec::new();
-        if is_proton && let Some(slr) = find_linux_runtime(libraries, home, xdg_data_home) {
-            prefix_args.push(slr.into_os_string());
-            prefix_args.push("--verb=waitforexitandrun".into());
-            prefix_args.push("--".into());
-        }
-        prefix_args.push(bin.into_os_string());
-        if is_proton {
-            prefix_args.push("waitforexitandrun".into());
-        }
-        let mut env = Vec::new();
-        let mut env_remove = Vec::new();
-        let compat_data = if is_proton {
+        let prefix_args = build_proton_prefix_args(bin, is_proton, libraries, home, xdg_data_home);
+        let (env, env_remove, compat_data) = if is_proton {
             let client_install = steam_roots
                 .first()
                 .cloned()
@@ -338,40 +325,21 @@ pub(super) fn resolve_heroic(
                 .map(proton_compat_root)
                 .unwrap_or_else(|| data_dir.join("prefixes").join(prefix_slug(exe)));
             let _ = fs::create_dir_all(&compat);
-            env.push((
-                "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
-                client_install.to_string_lossy().into_owned(),
-            ));
-            env.push(("STEAM_COMPAT_APP_ID".into(), "0".into()));
-            env.push((
-                "STEAM_COMPAT_INSTALL_PATH".into(),
-                install_path.to_string_lossy().into_owned(),
-            ));
-            if let Some(lib_paths) = join_library_paths(libraries) {
-                env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
-            }
-            env.push((
-                "STEAM_COMPAT_DATA_PATH".into(),
-                compat.to_string_lossy().into_owned(),
-            ));
-            env.push((
-                "WINEPREFIX".into(),
-                compat.join("pfx").to_string_lossy().into_owned(),
-            ));
-            if let Some(mounts) =
-                compat_mounts_for_paths(home, &[install_path.as_path(), compat.as_path()])
-            {
-                env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
-            }
-            env.push(("SteamAppId".into(), "0".into()));
-            env_remove.push("SteamGameId".into());
-            env.push(("SteamOverlayGameId".into(), String::new()));
-            Some(compat)
+            let (env, env_remove) = build_proton_env(
+                &client_install,
+                "0",
+                &install_path,
+                &compat,
+                home,
+                libraries,
+            );
+            (env, env_remove, Some(compat))
         } else {
+            let mut env = Vec::new();
             if let Some(p) = &prefix {
                 env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
             }
-            prefix
+            (env, Vec::new(), prefix)
         };
         return Some(ResolvedRunner {
             prefix_args,

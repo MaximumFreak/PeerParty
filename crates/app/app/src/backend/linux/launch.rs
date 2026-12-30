@@ -518,6 +518,20 @@ fn append_wine_dll_overrides(existing: Option<&str>, extra: &[&str]) -> String {
     all(not(unix), not(test)),
     expect(dead_code, reason = "used only on Unix targets")
 )]
+fn set_compat_install_path_if_unset(env: &mut crate::launch::ChildEnv, game_exe: &Path) {
+    if env
+        .get("STEAM_COMPAT_INSTALL_PATH")
+        .is_none_or(|v| v.is_empty())
+        && let Some(game_dir) = game_exe.parent().filter(|p| !p.as_os_str().is_empty())
+    {
+        env.set("STEAM_COMPAT_INSTALL_PATH", game_dir);
+    }
+}
+
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn apply_umu_env(
     env: &mut crate::launch::ChildEnv,
     game_exe: &Path,
@@ -531,13 +545,7 @@ fn apply_umu_env(
             env.set("PROTON_VERB", "run");
         }
     }
-    if env
-        .get("STEAM_COMPAT_INSTALL_PATH")
-        .is_none_or(|v| v.is_empty())
-        && let Some(game_dir) = game_exe.parent().filter(|p| !p.as_os_str().is_empty())
-    {
-        env.set("STEAM_COMPAT_INSTALL_PATH", game_dir);
-    }
+    set_compat_install_path_if_unset(env, game_exe);
 }
 
 /// Returns the `WINEPREFIX` path for an isolated split-screen slot: `<slot_compat>` under

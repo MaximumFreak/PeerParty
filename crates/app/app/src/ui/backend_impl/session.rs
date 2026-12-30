@@ -6,10 +6,6 @@ use peerparty_sys::diagnostics::RunDiagnosis;
 
 const MAX_SESSION_STDERR_BYTES: usize = 256 * 1024;
 
-pub(super) fn crt_quote(arg: &str) -> String {
-    crate::crt_quote(arg)
-}
-
 pub(super) fn spawn_session(
     args: Vec<String>,
     on_exit: Box<dyn FnOnce(Option<i32>, String) + Send>,
