@@ -4,9 +4,10 @@ use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
-use super::{
-    MonitorBounds, MonitorInfo, dedupe_mirrored_monitors, filter_phantom_monitors,
-    record_output_dpi_source, scale_to_dpi, wayland_fractional_scale,
+use peerparty_rt::display::{MonitorBounds, MonitorInfo};
+use peerparty_rt::linux_display::{
+    dedupe_mirrored_monitors, filter_phantom_monitors, record_output_dpi_source, scale_to_dpi,
+    wayland_fractional_scale,
 };
 
 /// State accumulated for a single Wayland output across `wl_output` and `zxdg_output_v1` events.
@@ -358,7 +359,12 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
     Some(out_list)
 }
 
-pub(super) fn sort_monitors_with_primary(out_list: &mut [MonitorInfo]) {
+/// Registers Wayland output enumeration and scale-map hooks with `peerparty_rt`.
+pub fn register_rt_hooks() {
+    peerparty_rt::linux_display::register_wayland_output_hooks(enumerate, scale_map);
+}
+
+fn sort_monitors_with_primary(out_list: &mut [MonitorInfo]) {
     if !out_list.iter().any(|m| m.primary)
         && let Some(first) = out_list.first_mut()
     {

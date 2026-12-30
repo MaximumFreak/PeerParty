@@ -928,6 +928,43 @@ class HygieneRustTests(unittest.TestCase):
                 1,
             )
 
+    def test_build_rs_and_build_support_covered_by_ratchets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            member = root / "crates" / "app" / "demo"
+            (member / "src").mkdir(parents=True)
+            (member / "build_support").mkdir(parents=True)
+            (member / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (member / "build.rs").write_text(
+                "fn main() {\n" + ("    let _ = 1;\n" * 11) + "}\n",
+                encoding="utf-8",
+            )
+            (member / "build_support" / "gen.rs").write_text(
+                "pub fn helper() { unsafe {} }\n",
+                encoding="utf-8",
+            )
+            bp_file = root / "tools" / "file_size_baseline.json"
+            bp_fn = root / "tools" / "fn_size_baseline.json"
+            bp_unsafe = root / "tools" / "unsafe_safety_baseline.json"
+            bp_file.parent.mkdir(parents=True)
+            bp_file.write_text("{}\n", encoding="utf-8")
+            bp_fn.write_text("{}\n", encoding="utf-8")
+            bp_unsafe.write_text("{}\n", encoding="utf-8")
+
+            file_errs = hc.check_file_sizes(
+                root, ["crates/app/demo"], max_lines=10, baseline_path=bp_file
+            )
+            fn_errs = hc.check_fn_sizes(
+                root, ["crates/app/demo"], max_lines=10, baseline_path=bp_fn
+            )
+            unsafe_errs = hc.check_unsafe_safety(root, ["crates/app/demo"], baseline_path=bp_unsafe)
+            self.assertTrue(any("crates/app/demo/build.rs" in e for e in file_errs), file_errs)
+            self.assertTrue(any("crates/app/demo/build.rs::main" in e for e in fn_errs), fn_errs)
+            self.assertTrue(
+                any("crates/app/demo/build_support/gen.rs" in e for e in unsafe_errs),
+                unsafe_errs,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

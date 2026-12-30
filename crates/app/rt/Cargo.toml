@@ -29,8 +29,6 @@ windows-sys = { workspace = true, features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-wayland-client = { workspace = true }
-wayland-protocols = { workspace = true }
 
 [dev-dependencies]
 regex = { workspace = true }

@@ -500,7 +500,7 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
     let wl_scales = if super::in_gamescope() {
         Vec::new()
     } else {
-        super::wayland_outputs::scale_map()
+        super::probe_wayland_scale_map()
     };
     let (qt_scales, kwin_scales) = super::read_kde_scale_maps();
     with_display(x11, |dpy| {
@@ -634,7 +634,7 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
         let out_list = super::filter_phantom_monitors(out_list);
         let mut out_list = super::dedupe_mirrored_monitors(out_list);
         if !out_list.is_empty() {
-            super::wayland_outputs::sort_monitors_with_primary(&mut out_list);
+            super::sort_monitors_with_primary(&mut out_list);
         }
         Ok(Some(out_list))
     })

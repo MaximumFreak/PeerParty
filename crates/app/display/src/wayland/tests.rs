@@ -223,7 +223,7 @@ fn sync_wayland_scale_updates_dpi_and_flags_resize_only_on_change() {
 #[cfg(unix)]
 #[test]
 fn remove_output_global_clears_target_output_and_stale_dimensions() {
-    use peerparty_rt::linux_display::wayland_outputs::WaylandOutputInfo;
+    use crate::wayland_outputs::WaylandOutputInfo;
 
     let mut outputs = vec![
         WaylandOutputInfo {
@@ -286,7 +286,7 @@ fn remove_output_global_clears_target_output_and_stale_dimensions() {
 #[cfg(unix)]
 #[test]
 fn select_live_target_output_skips_tombstoned_entries_and_preserves_original_index() {
-    use peerparty_rt::linux_display::wayland_outputs::WaylandOutputInfo;
+    use crate::wayland_outputs::WaylandOutputInfo;
 
     let mut outputs = vec![
         WaylandOutputInfo {

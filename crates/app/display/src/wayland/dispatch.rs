@@ -29,13 +29,13 @@ use super::{
     physical_extent_for_fractional_scale, select_target_output_index, swapchain_scale_120,
     wayland_axis_to_wheel, wayland_button_to_mouse,
 };
+use crate::wayland_outputs::WaylandOutputInfo;
 use crate::x11::{
     ForwardedInput, Shared, lock, push_forwarded, set_wayland_focus, should_hide_x11_cursor,
     wayland_any_focused,
 };
 use peerparty_rt::display::MonitorBounds;
 use peerparty_rt::linux_display::scale_to_dpi;
-use peerparty_rt::linux_display::wayland_outputs::WaylandOutputInfo;
 
 pub(super) type OutputModes = (Option<(u32, u32)>, Option<(u32, u32)>);
 pub(super) type SwapchainExtent = ((u32, u32), (u32, u32), (u32, u32), bool, bool);
