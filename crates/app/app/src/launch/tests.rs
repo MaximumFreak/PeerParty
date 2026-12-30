@@ -978,3 +978,6 @@ fn invites_env_syncs_auto_accept_for_session_host() {
     assert_eq!(env_off.get(penv::INVITES).as_deref(), Some(os("ask")));
     assert!(!prefs_off.auto_accept);
 }
+
+#[path = "tests_env.rs"]
+mod tests_env;

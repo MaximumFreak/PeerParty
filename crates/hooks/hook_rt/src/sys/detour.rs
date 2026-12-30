@@ -994,3 +994,6 @@ mod tests {
         assert_eq!(REWRAP_INNER_HITS.load(Ordering::Relaxed), inner_before);
     }
 }
+#[cfg(test)]
+#[path = "detour_tests.rs"]
+mod detour_tests;

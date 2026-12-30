@@ -420,10 +420,8 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `obj` is a valid `IXNetworkingImpl*` interface returned by `QueryApiImpl`.
                 unsafe { super::gdk_net::hook_networking(obj) };
             }
-            if clsid_val == CLSID_XUSER
-                && obj != 0
+            if should_hook_xuser(clsid_val, iid_val, obj)
                 && !super::gdk_user::xuser_armed()
-                && iid_val == CLSID_XUSER
                 && crate::xboxlive::wanted()
             {
                 // SAFETY: `obj` is a valid `IXUserImpl*` interface returned by `QueryApiImpl`.
@@ -720,9 +718,38 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Only hook `XUserImpl` on its base IID (`CLSID_XUSER`) with a non-null interface pointer.
+/// Sibling XUser interfaces have different vtable layouts whose slots 20..28 point to
+/// unrelated functions in `xgameruntime.dll`.
+fn should_hook_xuser(clsid_val: [u8; 16], iid_val: [u8; 16], obj: usize) -> bool {
+    clsid_val == CLSID_XUSER && iid_val == CLSID_XUSER && obj != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_hook_xuser_allows_only_base_clsid_iid_and_nonzero_obj() {
+        let sibling_ext_1 = guid(
+            0x26f3c674,
+            0xa2fe,
+            0x44fa,
+            [0xb6, 0xc4, 0xa3, 0x23, 0xbc, 0x94, 0xff, 0x53],
+        );
+        let sibling_ext_2 = guid(
+            0xcef4fac0,
+            0x7676,
+            0x4a94,
+            [0xa1, 0x19, 0x4c, 0x43, 0xf9, 0xeb, 0x5b, 0x74],
+        );
+        assert!(should_hook_xuser(CLSID_XUSER, CLSID_XUSER, 0x1234));
+        assert!(!should_hook_xuser(CLSID_XUSER, sibling_ext_1, 0x1234));
+        assert!(!should_hook_xuser(CLSID_XUSER, sibling_ext_2, 0x1234));
+        assert!(!should_hook_xuser(CLSID_XUSER, XNETWORKING, 0x1234));
+        assert!(!should_hook_xuser(XNETWORKING, CLSID_XUSER, 0x1234));
+        assert!(!should_hook_xuser(CLSID_XUSER, CLSID_XUSER, 0));
+    }
 
     #[test]
     fn sec_info_and_token_sig_evict_oldest_not_all() {
