@@ -15,7 +15,7 @@ fn log_exit_lines_writes_crash_detail_and_single_gap_summary() {
         "game exited after 6.0 s with exit code 3221226505 (0xC0000409), crash: fail fast / stack buffer overrun (__fastfail)",
         r"crash details (Windows Event Log): module=ExampleLib.dll+0x1234 (path=C:\Users\Alice\Games\ExampleLib.dll)",
     ];
-    log_exit_lines(&dir, exe, pid, &lines);
+    log_exit_lines(&dir, exe, pid, None, &lines);
 
     let text = fs::read_to_string(&existing).expect("read log");
     assert!(text.contains("0xC0000409"));
@@ -157,6 +157,74 @@ fn find_log_matches_exact_pid_suffix() -> std::io::Result<()> {
     assert_eq!(find_log(&dir, 1234), Some(target));
     assert_eq!(find_log(&dir, 123), None);
     assert_eq!(find_log(&dir, 12345), Some(other));
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn find_log_for_slot_isolates_shared_pid_and_falls_back_to_legacy() -> std::io::Result<()> {
+    let dir = temp_test_dir("find-slot")?;
+    let s0 = dir.join("game-20260101-120000-s0-344.log");
+    let s1 = dir.join("game-20260101-120000-s1-344.log");
+    let s10 = dir.join("game-20260101-120000-s10-344.log");
+    let s01 = dir.join("game-20260101-120000-s01-344.log");
+    fs::write(&s0, "slot0")?;
+    fs::write(&s1, "slot1")?;
+    fs::write(&s10, "slot10")?;
+    fs::write(&s01, "slot01")?;
+
+    assert_eq!(find_log_for_slot(&dir, 344, Some(0)), Some(s0.clone()));
+    assert_eq!(find_log_for_slot(&dir, 344, Some(1)), Some(s1.clone()));
+    assert_eq!(find_log_for_slot(&dir, 344, Some(10)), Some(s10));
+    // Never silently return another slot's log when the requested slot is missing.
+    assert_eq!(find_log_for_slot(&dir, 344, Some(2)), None);
+    // Unscoped lookup still finds a log for the PID.
+    assert!(find_log(&dir, 344).is_some());
+
+    // When a legacy unslotted log exists, a missing slot falls back to it,
+    // while a present slot still prefers its own slotted log.
+    let legacy = dir.join("game-s1-20260101-120001-344.log");
+    fs::write(&legacy, "legacy")?;
+    assert_eq!(find_log_for_slot(&dir, 344, Some(0)), Some(s0));
+    assert_eq!(find_log_for_slot(&dir, 344, Some(1)), Some(s1));
+    assert_eq!(find_log_for_slot(&dir, 344, Some(2)), Some(legacy));
+
+    // A filename containing `-s1-` in the exe stem before the timestamp is not a slot tag.
+    assert!(has_slot_tag("game-20260101-120000-s0"));
+    assert!(has_slot_tag("game-1798649288-s12"));
+    assert!(!has_slot_tag("game-s1-20260101-120001"));
+    assert!(!has_slot_tag("game-20260101-120000"));
+    assert!(!has_slot_tag("game-20260101-s"));
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn log_exit_for_slot_targets_matching_log_and_creates_slotted_file() -> std::io::Result<()> {
+    let dir = temp_test_dir("exit-slot")?;
+    let pid = 344;
+    let s0 = dir.join(format!("game-20260101-120000-s0-{pid}.log"));
+    let s1 = dir.join(format!("game-20260101-120000-s1-{pid}.log"));
+    fs::write(&s0, "s0\r\n")?;
+    fs::write(&s1, "s1\r\n")?;
+
+    log_exit_for_slot(&dir, Path::new("game.exe"), pid, Some(0), "slot0 exit");
+    assert!(fs::read_to_string(&s0)?.contains("slot0 exit"));
+    assert!(!fs::read_to_string(&s1)?.contains("slot0 exit"));
+
+    let new_pid = 777;
+    log_exit_for_slot(&dir, Path::new("game.exe"), new_pid, Some(2), "slot2 start");
+    let created = find_log_for_slot(&dir, new_pid, Some(2));
+    assert!(
+        created
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n.to_string_lossy().ends_with(&format!("-s2-{new_pid}.log"))),
+        "unexpected created path: {created:?}"
+    );
+    assert_eq!(find_log_for_slot(&dir, new_pid, Some(3)), None);
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

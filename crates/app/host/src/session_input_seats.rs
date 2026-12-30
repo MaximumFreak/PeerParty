@@ -149,7 +149,7 @@ impl InputRoutingState {
             );
             if let Some(inst) = instances.get(to) {
                 if inst.first_state {
-                    peerparty_rt::logging::note(inst.pid, &text);
+                    peerparty_rt::logging::note_for_slot(inst.pid, Some(inst.spec.slot), &text);
                 } else {
                     inst.send(&HostMsg::Note { text });
                 }
@@ -165,7 +165,7 @@ impl InputRoutingState {
                         inst_idx + 1
                     );
                     if inst.first_state {
-                        peerparty_rt::logging::note(inst.pid, &text);
+                        peerparty_rt::logging::note_for_slot(inst.pid, Some(inst.spec.slot), &text);
                     } else {
                         inst.send(&HostMsg::Note { text });
                     }
@@ -180,7 +180,7 @@ impl InputRoutingState {
         if let Some(cur) = instances.get(focus) {
             for text in notes {
                 if cur.first_state {
-                    peerparty_rt::logging::note(cur.pid, &text);
+                    peerparty_rt::logging::note_for_slot(cur.pid, Some(cur.spec.slot), &text);
                 } else {
                     cur.send(&HostMsg::Note { text });
                 }

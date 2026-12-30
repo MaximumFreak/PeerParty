@@ -170,7 +170,7 @@ pub(super) fn poll_session_focus_and_hotkeys(
                         .get(compositor.focused())
                         .or_else(|| instances.get(focus))
                     {
-                        peerparty_rt::logging::note(inst.pid, &text);
+                        peerparty_rt::logging::note_for_slot(inst.pid, Some(inst.spec.slot), &text);
                     }
                     actions.panes_stale = true;
                 }
@@ -224,7 +224,7 @@ pub(super) fn maintain_compositor_and_notes(
         // started yet: player 1's).
         for (i, line) in c.take_notes() {
             if let Some(inst) = instances.get(i).or(instances.first()) {
-                peerparty_rt::logging::note(inst.pid, &line);
+                peerparty_rt::logging::note_for_slot(inst.pid, Some(inst.spec.slot), &line);
             }
         }
     }

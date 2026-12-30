@@ -180,7 +180,7 @@ pub(super) fn handle_message(i: usize, msg: HookMsg, ctx: IpcMessageCtx<'_>) -> 
                             m.generation
                         )
                     };
-                    peerparty_rt::logging::note(inst.pid, &line);
+                    peerparty_rt::logging::note_for_slot(inst.pid, Some(inst.spec.slot), &line);
                 }
             }
             inst.surface.set(Some(s));

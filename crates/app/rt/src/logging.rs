@@ -211,15 +211,28 @@ pub fn report_exit(
     code: Option<u32>,
     ran: Option<std::time::Duration>,
 ) -> Exited {
+    report_exit_for_slot(log_dir, exe, pid, None, code, ran)
+}
+
+/// Slot-aware variant of [`report_exit`] so split-screen slots sharing a Wine/Proton PID
+/// record their exit line in the matching `-s<slot>-<pid>.log` file.
+pub fn report_exit_for_slot(
+    log_dir: &Path,
+    exe: &Path,
+    pid: u32,
+    slot: Option<u32>,
+    code: Option<u32>,
+    ran: Option<std::time::Duration>,
+) -> Exited {
     let line = exit_line(code, ran);
     eprintln!("peerparty: {line}");
     let detail = code.and_then(|c| crate::crash_report::lookup_crash_detail(exe, pid, c));
     if let Some(detail) = detail.as_deref() {
         let redacted = peerparty_base::redact::log_line(detail);
         eprintln!("peerparty: {redacted}");
-        log_exit_lines(log_dir, exe, pid, &[&line, detail]);
+        log_exit_lines(log_dir, exe, pid, slot, &[&line, detail]);
     } else {
-        log_exit_lines(log_dir, exe, pid, &[&line]);
+        log_exit_lines(log_dir, exe, pid, slot, &[&line]);
     }
     Exited(code)
 }
@@ -228,20 +241,30 @@ pub fn report_exit(
 /// the log folder). If the hook never opened one (the game died before it loaded),
 /// a log of that name is started for the line alone.
 pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
-    log_exit_lines(log_dir, exe, pid, &[line]);
+    log_exit_lines(log_dir, exe, pid, None, &[line]);
 }
 
-fn log_exit_lines(log_dir: &Path, exe: &Path, pid: u32, lines: &[&str]) {
+/// Slot-aware variant of [`log_exit`].
+pub fn log_exit_for_slot(log_dir: &Path, exe: &Path, pid: u32, slot: Option<u32>, line: &str) {
+    log_exit_lines(log_dir, exe, pid, slot, &[line]);
+}
+
+fn log_exit_lines(log_dir: &Path, exe: &Path, pid: u32, slot: Option<u32>, lines: &[&str]) {
     use std::io::Write;
     let [year, month, day, hour, minute, second] = platform::local_time();
-    let path = find_log(log_dir, pid).unwrap_or_else(|| {
+    let path = find_log_for_slot(log_dir, pid, slot).unwrap_or_else(|| {
         let stem = exe
             .file_stem()
             .map(|s| s.to_string_lossy())
             .unwrap_or_default();
-        log_dir.join(format!(
-            "{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log"
-        ))
+        match slot {
+            Some(s) => log_dir.join(format!(
+                "{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-s{s}-{pid}.log"
+            )),
+            None => log_dir.join(format!(
+                "{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log"
+            )),
+        }
     });
     let clock = format!("{hour:02}:{minute:02}:{second:02}");
     // What PeerParty didn't answer this run (the hook's `gap:` lines), in one place.
@@ -416,9 +439,15 @@ pub fn shell_note(line: &str) {
 /// copy `pid`'s hook log, beside the hook's own: one place to read what happened. Left
 /// out when that log isn't there yet.
 pub fn note(pid: u32, line: &str) {
+    note_for_slot(pid, None, line);
+}
+
+/// Slot-aware variant of [`note`] so split-screen slots sharing a Wine/Proton PID write
+/// diagnostics into the matching `-s<slot>-<pid>.log` file instead of another slot's log.
+pub fn note_for_slot(pid: u32, slot: Option<u32>, line: &str) {
     use std::io::Write;
     let dir = LOG_DIR.read().clone();
-    let Some(path) = dir.and_then(|d| find_log(&d, pid)) else {
+    let Some(path) = dir.and_then(|d| find_log_for_slot(&d, pid, slot)) else {
         return;
     };
     let [_, _, _, hour, minute, second] = platform::local_time();
@@ -429,16 +458,57 @@ pub fn note(pid: u32, line: &str) {
     }
 }
 
+/// Returns `true` when `prefix` (the filename before `-<pid>.log`) ends with a
+/// split-screen slot tag `-s<digits>` as emitted by `hook_rt::log::format_log_name`.
+fn has_slot_tag(prefix: &str) -> bool {
+    prefix.rsplit_once('-').is_some_and(|(_, tag)| {
+        tag.strip_prefix('s')
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
 /// The newest log in `dir` written by process `pid` (the hook names its log after the
-/// exe and ends it with `-<pid>.log`).
+/// exe and ends it with `-<pid>.log`, or `-s<slot>-<pid>.log` for split-screen slots).
 pub fn find_log(dir: &Path, pid: u32) -> Option<PathBuf> {
-    let suffix = format!("-{pid}.log");
-    fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(&suffix))
-        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
-        .map(|e| e.path())
+    find_log_for_slot(dir, pid, None)
+}
+
+/// Slot-aware variant of [`find_log`]. When `slot` is `Some(s)`, prefers the newest
+/// `-s<s>-<pid>.log` file and falls back to the newest legacy unslotted `-<pid>.log`
+/// file, without silently returning a log belonging to a different `-s<other>-<pid>.log`
+/// slot (which can collide across separate Wine/Proton PID namespaces).
+pub fn find_log_for_slot(dir: &Path, pid: u32, slot: Option<u32>) -> Option<PathBuf> {
+    let pid_suffix = format!("-{pid}.log");
+    let slot_suffix = slot.map(|s| format!("-s{s}-{pid}.log"));
+    let mut best_slot: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut best_legacy: Option<(std::time::SystemTime, PathBuf)> = None;
+
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let Some(prefix) = name_str.strip_suffix(&pid_suffix) else {
+            continue;
+        };
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let candidate = (modified, entry.path());
+        if let Some(target) = slot_suffix.as_deref() {
+            if name_str.ends_with(target) && best_slot.as_ref().is_none_or(|b| candidate > *b) {
+                best_slot = Some(candidate);
+            } else if !name_str.ends_with(target)
+                && !has_slot_tag(prefix)
+                && best_legacy.as_ref().is_none_or(|b| candidate > *b)
+            {
+                best_legacy = Some(candidate);
+            }
+        } else if best_legacy.as_ref().is_none_or(|b| candidate > *b) {
+            best_legacy = Some(candidate);
+        }
+    }
+
+    best_slot.or(best_legacy).map(|(_, path)| path)
 }
 
 /// Notes the game in `recent.tsv` in PeerParty's folder (`platform::data_dir`: time,

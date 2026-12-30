@@ -161,8 +161,9 @@ impl HostWindow {
                 };
             } else {
                 for inst in instances.iter().filter(|inst| !inst.is_gone()) {
-                    peerparty_rt::logging::note(
+                    peerparty_rt::logging::note_for_slot(
                         inst.pid,
+                        Some(inst.spec.slot),
                         if minimized {
                             "session: the window was minimized: the games' windows are hidden and keep their panes"
                         } else {

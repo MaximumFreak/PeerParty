@@ -21,8 +21,9 @@ impl CompositorWindow {
                     usize::from(known != 0)
                 }
             };
-            peerparty_rt::logging::note(
+            peerparty_rt::logging::note_for_slot(
                 inst.pid,
+                Some(inst.spec.slot),
                 &format!(
                     "session: closing ({why}): player {}'s game was asked to close ({asked} window(s))",
                     i + 1
@@ -38,8 +39,9 @@ impl CompositorWindow {
             .enumerate()
             .filter(|(_, inst)| !inst.is_gone())
         {
-            peerparty_rt::logging::note(
+            peerparty_rt::logging::note_for_slot(
                 inst.pid,
+                Some(inst.spec.slot),
                 &format!("session: player {}'s game is ended ({why})", i + 1),
             );
             eprintln!(
