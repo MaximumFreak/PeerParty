@@ -25,7 +25,10 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
     $a = $CargoArgs[$i]
     if ($a -eq '-p' -or $a -eq '--package' -or $a -eq '--workspace' -or $a -eq '--manifest-path') {
         $hasTarget = $true
-        if (($a -eq '-p' -or $a -eq '--package') -and ($i + 1 -lt $CargoArgs.Count) -and $CargoArgs[$i + 1] -eq 'peerparty_core') {
+        if ($a -eq '--workspace') {
+            $targetsCore = $true
+        }
+        elseif (($a -eq '-p' -or $a -eq '--package') -and ($i + 1 -lt $CargoArgs.Count) -and $CargoArgs[$i + 1] -eq 'peerparty_core') {
             $targetsCore = $true
         }
     }
@@ -36,7 +39,10 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
 }
 
 $argsList = @('--locked')
-if (-not $hasTarget) { $argsList += '--workspace' }
+if (-not $hasTarget) {
+    $argsList += '--workspace'
+    $targetsCore = $true
+}
 if ($CargoArgs.Count -gt 0) { $argsList += $CargoArgs }
 
 $useNextest = (-not $NoNextest) -and [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)

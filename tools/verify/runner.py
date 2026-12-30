@@ -46,6 +46,7 @@ _PARALLEL_PRE_CARGO_STEPS = frozenset(
         "cargo-deny-fuzz",
         "check-notices",
         "check-vendor-retour",
+        "shaders-check",
         "cargo-machete",
         "actionlint",
         "shellcheck",

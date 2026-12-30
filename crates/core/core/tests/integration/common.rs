@@ -19,7 +19,7 @@ macro_rules! define_base_port {
     ($fn_name:ident) => {
         fn $fn_name(offset: u16) -> u16 {
             // This module's own block of ports, claimed for this process from every other
-            // test on this PC (core/src/test_ports.rs).
+            // test on this PC (crates/core/core/src/test_ports.rs).
             static BASE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
             assert!(
                 offset < peerparty_core::test_ports::BLOCK,

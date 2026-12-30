@@ -128,7 +128,7 @@ class NewSdkTests(unittest.TestCase):
                 "#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]",
                 lib_rs,
             )
-            self.assertNotIn("#![deny(missing_docs)]", lib_rs)
+            self.assertIn("#![deny(missing_docs)]", lib_rs)
             self.assertIn("peerparty_hook_rt::baas_hook_prelude!(log, sys, util);", lib_rs)
             self.assertIn("mod acme_cloud;", lib_rs)
             self.assertNotIn("\npub mod config;", lib_rs)
@@ -147,9 +147,14 @@ class NewSdkTests(unittest.TestCase):
             state_rs = (crate / "src/acme_cloud/state.rs").read_text(encoding="utf-8")
             self.assertIn("peerparty_base::sync::traced::Mutex", state_rs)
             self.assertIn("lock_ordered(", state_rs)
+            self.assertIn("pub(crate) fn reset_for_test()", state_rs)
             self.assertNotIn("STATE.lock().map(", state_rs)
             self.assertNotIn("if let Ok(mut s) = STATE.lock()", state_rs)
             self.assertNotIn("std::sync::Mutex", state_rs)
+
+            tests_rs = (crate / "src/acme_cloud/tests.rs").read_text(encoding="utf-8")
+            self.assertIn("static TEST_LOCK: Mutex<()>", tests_rs)
+            self.assertIn("state::reset_for_test();", tests_rs)
 
             # Refuse overwriting existing files unless --force is passed.
             err_buf = io.StringIO()

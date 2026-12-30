@@ -1,11 +1,11 @@
 //! core's integration tests, one binary: its tests run side by side (seven binaries ran
 //! one after another, and linked seven times). Each module claims its own block of ports
-//! (core/src/test_ports.rs) and uses game keys of its own, so they don't meet.
+//! (crates/core/core/src/test_ports.rs) and uses game keys of its own, so they don't meet.
 //!
 //! One module: `cargo test -p peerparty_core --test integration public::`.
 //!
 //! Each test takes one of this PC's turns for heavy tests before its engines start
-//! (`take_turn`, core/src/test_ports.rs), so two runs side by side, or cargo test beside
+//! (`take_turn`, crates/core/core/src/test_ports.rs), so two runs side by side, or cargo test beside
 //! nextest, don't crowd each other into missed deadlines.
 
 #![expect(

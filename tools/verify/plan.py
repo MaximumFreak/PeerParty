@@ -108,6 +108,28 @@ def _needs_vendor_retour(changed_files: list[str]) -> bool:
     return any(wg.normalize_path(raw).startswith("vendor/") for raw in changed_files)
 
 
+_SHADER_PREFIXES = (
+    "crates/hooks/hook_video/src/video/glsl/",
+    "crates/app/gfx/src/glsl/",
+)
+_SHADER_FILES = frozenset(
+    {
+        "tools/vk_shaders.py",
+        "crates/hooks/hook_video/src/video/vkshaders.rs",
+        "crates/app/gfx/src/vkblit_shaders.rs",
+    }
+)
+
+
+def _needs_shaders(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect `tools/vk_shaders.py --check`."""
+    for raw in changed_files:
+        p = wg.normalize_path(raw)
+        if p.startswith(_SHADER_PREFIXES) or p in _SHADER_FILES:
+            return True
+    return False
+
+
 def _missing_tool_warning(tool: str, *, strict: bool) -> str:
     return (
         f"Missing required optional tool `{tool}` (--strict)."
@@ -267,7 +289,6 @@ def _append_windows_steps(
     msg_fmt = ("--message-format=json",) if as_json else ()
     if core_hook:
         steps.append(_clippy_step("clippy-x64", core_hook, msg_fmt, cargo_env))
-        steps.append(_clippy_step("clippy-lib", core_hook, msg_fmt, cargo_env, lib_only=True))
         if doc_pkgs:
             steps.append(
                 Step(
@@ -536,6 +557,7 @@ def build_plan(
     run_vendor_retour = (
         True if not gate_steps else (run_supply_chain or _needs_vendor_retour(norm_changed))
     )
+    run_shaders = True if not gate_steps else _needs_shaders(norm_changed)
     has_rs = True if not gate_steps else any(p.endswith(".rs") for p in norm_changed)
     run_machete = True if not gate_steps else (run_supply_chain or has_rs)
     run_actionlint = True if not gate_steps else _needs_actionlint(norm_changed)
@@ -558,6 +580,10 @@ def build_plan(
                 (python_exe, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py", "-v"),
             )
         )
+    if run_vendor_retour:
+        steps.append(Step("check-vendor-retour", (python_exe, "tools/check_vendor_retour.py")))
+    if run_shaders and shutil.which("naga"):
+        steps.append(Step("shaders-check", (python_exe, "tools/vk_shaders.py", "--check")))
     warnings: list[str] = []
 
     if no_cargo:
@@ -630,10 +656,11 @@ def build_plan(
                         "--manifest-path",
                         "fuzz/Cargo.toml",
                         "--config",
-                        "deny.toml",
+                        "fuzz/deny.toml",
                         "--locked",
                         "check",
                         "advisories",
+                        "licenses",
                         "sources",
                     ),
                 ),
@@ -641,8 +668,6 @@ def build_plan(
         )
     if run_supply_chain:
         steps.append(Step("check-notices", (python_exe, "tools/check_notices.py")))
-    if run_vendor_retour:
-        steps.append(Step("check-vendor-retour", (python_exe, "tools/check_vendor_retour.py")))
 
     if run_machete and not skip_machete:
         _add_optional_tool(
