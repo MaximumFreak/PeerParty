@@ -776,7 +776,7 @@ class HygieneCiTests(unittest.TestCase):
 
             drifted = (
                 base_deny.replace('yanked = "deny"', 'yanked = "warn"')
-                .replace('"Apache-2.0"]', '"GPL-3.0-only"]')
+                .replace('"Apache-2.0"]', '"EPL-2.0"]')
                 .replace('unknown-registry = "deny"', 'unknown-registry = "warn"')
             )
             (fuzz_dir / "deny.toml").write_text(drifted, encoding="utf-8")
@@ -787,7 +787,7 @@ class HygieneCiTests(unittest.TestCase):
                 any("missing root license" in e and "Apache-2.0" in e for e in errs), errs
             )
             self.assertTrue(
-                any("unauthorized extra license" in e and "GPL-3.0-only" in e for e in errs),
+                any("unauthorized extra license" in e and "EPL-2.0" in e for e in errs),
                 errs,
             )
 

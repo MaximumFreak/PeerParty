@@ -247,7 +247,9 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     }
     n += hook_completion_and_waits(exports);
     // GetOverlappedResult(Ex): shared dispatcher in `overlapped` notifies both ipfwd and input::hid.
-    n += crate::overlapped::install();
+    if let Some(hooks) = HOST_HOOKS.get() {
+        n += (hooks.install_overlapped)();
+    }
     if n > 0 && ipfwd_on {
         spawn_forwarder();
     }
@@ -412,13 +414,24 @@ const STARTER_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(30)
 /// hands the game to a program it started never starts one: it would take this PC's
 /// first player slot (its name, its saves), and the game would be the second player,
 /// "Name (2)". Whatever starts it first meanwhile (a game SDK) is used.
+pub(crate) struct IpfwdHostHooks {
+    pub install_overlapped: fn() -> usize,
+    pub ipc_handed_over: fn() -> bool,
+}
+
+static HOST_HOOKS: std::sync::OnceLock<IpfwdHostHooks> = std::sync::OnceLock::new();
+
+pub(crate) fn register_host_hooks(hooks: IpfwdHostHooks) {
+    let _ = HOST_HOOKS.set(hooks);
+}
+
 fn lan_once_the_game() -> Option<&'static peerparty_core::Lan> {
     let since = std::time::Instant::now();
     loop {
         if let Some(l) = crate::net::lan_if_started() {
             return Some(l);
         }
-        if crate::ipc::handed_over() {
+        if HOST_HOOKS.get().is_some_and(|h| (h.ipc_handed_over)()) {
             log!("ipfwd: a program this one started is the game; no LAN in this one");
             return None;
         }

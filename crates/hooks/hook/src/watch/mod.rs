@@ -108,7 +108,6 @@ thread_local! {
 }
 
 pub fn init(module: *mut core::ffi::c_void) {
-    crate::sys::register_runtime_hooks();
     crate::register_host_services();
     STARTING.with(|s| s.set(true));
     struct Started;

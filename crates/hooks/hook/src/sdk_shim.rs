@@ -18,7 +18,7 @@ macro_rules! https_dns_service {
         })? $(,)?
     ) => {
         /// Local HTTPS/HTTP service registration for this SDK layer.
-        pub(crate) static HTTPS: $crate::https::HttpsService = $crate::https::HttpsService {
+        pub(crate) static HTTPS: $crate::service_types::HttpsService = $crate::service_types::HttpsService {
             name: $name,
             cert_names: $cert_names,
             is_host: $is_host,
@@ -29,7 +29,7 @@ macro_rules! https_dns_service {
         };
 
         /// DNS redirection registration for this SDK layer.
-        pub(crate) static DNS: $crate::net::dns::DnsService = $crate::net::dns::DnsService {
+        pub(crate) static DNS: $crate::service_types::DnsService = $crate::service_types::DnsService {
             layer: $name,
             is_host: $is_host,
             redirect: $redirect,
@@ -37,7 +37,7 @@ macro_rules! https_dns_service {
 
         $(
             /// Windows SChannel TLS registration for this SDK layer.
-            pub(crate) static SCHANNEL: $crate::https::SchannelService = $crate::https::SchannelService {
+            pub(crate) static SCHANNEL: $crate::service_types::SchannelService = $crate::service_types::SchannelService {
                 name: $name,
                 active_or_wanted: $active_or_wanted,
                 is_active_host: $is_active_host,
@@ -57,14 +57,18 @@ pub(crate) use https_dns_service;
 ///   delegating to a 3-argument `$serve(tls, req, pending)` handler.
 macro_rules! tls_ws {
     ($serve:path) => {
-        |tls: $crate::https::tls::TlsStream, req: &$crate::https::Request, pending: Vec<u8>| {
+        |tls: Box<dyn $crate::service_types::WsTlsStream>,
+         req: &$crate::service_types::Request,
+         pending: Vec<u8>| {
             $serve(tls, req, pending, |s, d| {
                 let _ = s.set_read_timeout(d);
             });
         }
     };
     ($poll:expr, $serve:path) => {
-        |tls: $crate::https::tls::TlsStream, req: &$crate::https::Request, pending: Vec<u8>| {
+        |tls: Box<dyn $crate::service_types::WsTlsStream>,
+         req: &$crate::service_types::Request,
+         pending: Vec<u8>| {
             let _ = tls.set_read_timeout(Some($poll));
             $serve(tls, req, pending);
         }

@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use super::tls::TlsStream;
 use crate::log;
+#[cfg(test)]
+use crate::util::http::HttpResponse;
+pub(crate) use crate::util::http::Request;
 use crate::util::http::{Dechunk, find, reason};
-pub(crate) use crate::util::http::{HttpResponse, Request};
 
 fn connection_closes(req: &Request) -> bool {
     req.headers
@@ -33,7 +35,7 @@ pub(crate) fn serve(conn: TcpStream) {
     };
     serve_loop(tls, "https", |service, stream, req, pending| {
         if let Some(upgrade) = service.upgrade {
-            upgrade(stream, req, pending);
+            upgrade(Box::new(stream), req, pending);
             None
         } else {
             Some((stream, pending))
@@ -77,7 +79,12 @@ fn serve_loop<S: Read + Write>(
             );
             return;
         }
-        let service = super::service_for(req.header("Host"));
+        let Some(service) = super::service_for(req.header("Host")) else {
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        };
         if req
             .header("Upgrade")
             .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
@@ -614,8 +621,8 @@ mod tests {
     fn serve_plain_routes_photon_cleartext_websocket_upgrade() {
         crate::register_host_services();
         assert_eq!(
-            super::super::service_for(Some("ns.photonengine.io:80")).name,
-            "photon"
+            super::super::service_for(Some("ns.photonengine.io:80")).map(|s| s.name),
+            Some("photon")
         );
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().expect("local addr");

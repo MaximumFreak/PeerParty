@@ -45,14 +45,53 @@ pub use delivery::current_lobby;
 pub(crate) use delivery::register_carriers;
 pub use join::{can_invite, in_our_session, join_answered, join_requested, request_join, why_not};
 pub use queue::{accept, arrived, code_arrived, decision, decline, pending, type_clipboard};
-pub use types::{
-    CODE_PREFIX, Claim, InviteCarrier, JOIN_NOWHERE, JOIN_REQUEST, JOIN_TOGETHER, JoinRequests,
-};
+pub use types::{Claim, InviteCarrier, JoinRequests};
+
+use std::sync::OnceLock;
 
 use delivery::{beep, carriers, deliver_to, here, my_connect, name_of, real_connect};
 use learned::learn;
 #[cfg(test)]
 use types::pick_connect;
+
+pub(crate) struct InviteHostHooks {
+    pub dialog_target: fn() -> Option<(String, Option<Lobby>)>,
+    pub overlay_visible: fn() -> bool,
+    pub ipc_enabled: fn() -> bool,
+    pub note_notice: fn(Notice),
+    pub official_in_use: fn() -> Vec<&'static str>,
+}
+
+static HOST_HOOKS: OnceLock<InviteHostHooks> = OnceLock::new();
+
+pub(crate) fn register_host_hooks(hooks: InviteHostHooks) {
+    let _ = HOST_HOOKS.set(hooks);
+}
+
+fn dialog_target() -> Option<(String, Option<Lobby>)> {
+    HOST_HOOKS.get().and_then(|h| (h.dialog_target)())
+}
+
+pub(super) fn overlay_visible() -> bool {
+    HOST_HOOKS.get().is_some_and(|h| (h.overlay_visible)())
+}
+
+pub(super) fn ipc_enabled() -> bool {
+    HOST_HOOKS.get().is_some_and(|h| (h.ipc_enabled)())
+}
+
+pub(super) fn note_notice(notice: Notice) {
+    if let Some(h) = HOST_HOOKS.get() {
+        (h.note_notice)(notice);
+    }
+}
+
+pub(super) fn official_in_use() -> Vec<&'static str> {
+    HOST_HOOKS
+        .get()
+        .map(|h| (h.official_in_use)())
+        .unwrap_or_default()
+}
 
 /// Starts the OS invite trigger thread.
 pub(crate) fn start() {
@@ -143,8 +182,7 @@ pub fn everyone() -> usize {
 /// Invites one player (or everyone) to wherever we are, with a chime: an error chime
 /// when we aren't anywhere yet.
 pub fn to(target: Option<PeerId>) -> usize {
-    let (connect, lobby) =
-        crate::overlay::dialog_target().unwrap_or_else(|| (my_connect(), here()));
+    let (connect, lobby) = dialog_target().unwrap_or_else(|| (my_connect(), here()));
     if connect.is_empty() && lobby.is_none() {
         let fronts = net::fronts();
         let why = join::why_not_with(&fronts);
@@ -156,7 +194,7 @@ pub fn to(target: Option<PeerId>) -> usize {
         {
             log!("invite: {d}");
         }
-        crate::ipc::note_notice(Notice::cant_invite(why));
+        note_notice(Notice::cant_invite(why));
         beep(false);
         return 0;
     }
@@ -164,9 +202,9 @@ pub fn to(target: Option<PeerId>) -> usize {
     let n = reached.len();
     if n > 0 {
         let names: Vec<String> = reached.iter().map(|p| name_of(*p)).collect();
-        crate::ipc::note_notice(Notice::invite_sent(&names));
+        note_notice(Notice::invite_sent(&names));
     } else {
-        crate::ipc::note_notice(Notice::nobody_to_invite());
+        note_notice(Notice::nobody_to_invite());
     }
     beep(n > 0);
     n
