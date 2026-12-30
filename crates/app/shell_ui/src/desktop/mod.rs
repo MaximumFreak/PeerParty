@@ -313,6 +313,7 @@ impl DesktopState {
         let _ = (w, h, native_milli, zoom);
         if couch || self.steamos.on_steamos {
             self.nav.pad_mode = true;
+            widgets::set_nav_mode(&self.ctx, true);
         }
     }
 

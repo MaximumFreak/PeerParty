@@ -590,7 +590,7 @@ impl App {
             self.together.prompt = InlinePrompt::None;
         }
         self.save_settings();
-        if self.nav.pad_mode {
+        if self.nav.pad_mode || widgets::nav_mode(&self.ctx) {
             self.together.focus_target = Some(CardFocus::Room);
         }
     }
@@ -607,7 +607,7 @@ impl App {
             Err(_) => false,
         };
         self.together.refresh(&*self.backend);
-        if self.nav.pad_mode {
+        if self.nav.pad_mode || widgets::nav_mode(&self.ctx) {
             self.together.focus_target = Some(CardFocus::PublicBlocked);
         }
         // The list is a file; if it couldn't be written, they are still blocked.
