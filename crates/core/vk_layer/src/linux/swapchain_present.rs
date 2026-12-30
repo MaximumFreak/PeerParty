@@ -1,6 +1,5 @@
 //! Presentation path helpers and `vkQueuePresentKHR` hook for Linux swapchains.
 
-use std::os::fd::RawFd;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -15,8 +14,8 @@ use peerparty_vk_proto::vk_swapchain::{
 };
 
 use crate::capture::{
-    CaptureFuncs, CaptureInit, CaptureInitError, PresentAction, PresentCaptureParams,
-    SwapchainCapture, SwapchainMeta, close_fds,
+    CaptureFrameSubmit, CaptureFuncs, CaptureInit, CaptureInitError, PresentAction,
+    PresentCaptureParams, SwapchainCapture, SwapchainMeta, close_fds,
 };
 use crate::ffi::ffi_fn;
 use crate::ipc::DmabufClient;
@@ -120,6 +119,28 @@ pub(in crate::linux) enum RealCheckout {
         swap_img: vk::VkImage,
         host_caps: Option<DmabufHostCaps>,
     },
+}
+
+/// Applies buffered host events before marking a sent slot busy; always keeps `done_semaphore`.
+pub(in crate::linux) fn commit_frame_submit_locked(
+    inner: &mut DeviceInner,
+    sc: vk::VkSwapchainKHR,
+    cap: &mut SwapchainCapture,
+    frame_submit: Option<&CaptureFrameSubmit>,
+) -> Option<vk::VkSemaphore> {
+    if let Some(SwapchainEntry::Real(entry)) = inner.swapchains.get_mut(&sc) {
+        entry.apply_pending_events(cap);
+    }
+    let frame = frame_submit?;
+    if let (Some(client), Some(SwapchainEntry::Real(_))) =
+        (inner.client.as_mut(), inner.swapchains.get(&sc))
+    {
+        let fds = frame.has_sync_fd.then_some(frame.sync_fd);
+        if client.send_msg(&frame.frame_msg, fds.as_slice()).is_ok() {
+            cap.mark_slot_host_busy(frame.slot_idx);
+        }
+    }
+    Some(frame.done_semaphore)
 }
 
 fn disconnect_client_and_drain_real(
@@ -354,28 +375,10 @@ unsafe fn execute_real_checkout(
     }
 
     let mut inner = state.inner.lock();
-    {
-        let DeviceInner {
-            client, swapchains, ..
-        } = &mut *inner;
-        if let Some(frame) = frame_submit.as_ref()
-            && let Some(client) = client.as_mut()
-            && matches!(swapchains.get(&sc), Some(SwapchainEntry::Real(_)))
-        {
-            let fds: &[RawFd] = if frame.has_sync_fd {
-                std::slice::from_ref(&frame.sync_fd)
-            } else {
-                &[]
-            };
-            if client.send_msg(&frame.frame_msg, fds).is_ok() {
-                cap.mark_slot_host_busy(frame.slot_idx);
-            }
-            result.done_semaphore = Some(frame.done_semaphore);
-        }
-    }
+    result.done_semaphore =
+        commit_frame_submit_locked(&mut inner, sc, &mut cap, frame_submit.as_ref());
     let socket_dead = inner.client.as_ref().is_none_or(DmabufClient::is_dead);
     if let Some(SwapchainEntry::Real(entry)) = inner.swapchains.get_mut(&sc) {
-        entry.apply_pending_events(&mut cap);
         entry.clear_checkout();
         if socket_dead {
             result.dead_captures.push(cap);

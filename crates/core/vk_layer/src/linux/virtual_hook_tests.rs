@@ -867,3 +867,74 @@ fn real_swapchain_checkout_skips_when_already_in_flight() {
     assert!(matches!(checkout, RealCheckout::Done(_)));
     assert_eq!(inner.next_generation, 4);
 }
+
+#[test]
+fn commit_frame_submit_applies_pending_events_before_busy_and_keeps_semaphore() {
+    use crate::capture::CaptureFrameSubmit;
+    use peerparty_vk_proto::dmabuf::DmabufFrame;
+
+    let (_host_stream, layer_stream) = UnixStream::pair().expect("socketpair");
+    layer_stream.set_nonblocking(true).expect("nonblocking");
+    let client = DmabufClient::from_stream(layer_stream);
+
+    let sc: vk::VkSwapchainKHR = 0xD00D;
+    let mut entry = RealSwapchainEntry::new(
+        SwapchainMeta {
+            width: 64,
+            height: 64,
+            vk_format: vk::VK_FORMAT_B8G8R8A8_UNORM,
+            color_space: 0,
+            images: vec![0x3001],
+        },
+        false,
+    );
+    entry.in_flight_generation = Some(5);
+    entry.record_pending_release(1);
+
+    let mut inner = DeviceInner {
+        queue_families: HashMap::new(),
+        default_queue: None,
+        swapchains: HashMap::from([(sc, SwapchainEntry::Real(entry))]),
+        surface_force_linear: HashMap::new(),
+        client: Some(client),
+        client_attempted: true,
+        next_generation: 6,
+        next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
+    };
+
+    let mut cap = SwapchainCapture::dummy_for_test(5);
+    let submit = CaptureFrameSubmit {
+        done_semaphore: 0xABCD,
+        slot_idx: 1,
+        sync_fd: -1,
+        has_sync_fd: false,
+        frame_msg: DmabufMsg::Frame(DmabufFrame {
+            generation: 5,
+            slot: 1,
+            has_sync_fd: false,
+            seq: 0,
+        }),
+    };
+
+    // Pending release for slot 1 arrived before the new frame was sent, so slot 1 must stay busy.
+    assert_eq!(
+        commit_frame_submit_locked(&mut inner, sc, &mut cap, Some(&submit)),
+        Some(0xABCD)
+    );
+    assert!(cap.is_slot_host_busy(1));
+
+    // Even after IPC disconnects mid-frame, the submitted copy already consumed app wait
+    // semaphores, so `done_semaphore` must still be returned to `vkQueuePresentKHR`.
+    inner.client = None;
+    assert_eq!(
+        commit_frame_submit_locked(&mut inner, sc, &mut cap, Some(&submit)),
+        Some(0xABCD)
+    );
+
+    // Same when the swapchain entry was concurrently removed.
+    inner.swapchains.remove(&sc);
+    assert_eq!(
+        commit_frame_submit_locked(&mut inner, sc, &mut cap, Some(&submit)),
+        Some(0xABCD)
+    );
+}
