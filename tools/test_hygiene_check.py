@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -687,6 +688,85 @@ class HygieneCheckTests(unittest.TestCase):
                     "docs/README.md: unindexed usage guide `docs/usage/missing.md`",
                 ],
             )
+
+    def test_check_doc_index_completeness_recursive_and_top_level(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "design" / "front-ends").mkdir(parents=True)
+            (root / "docs" / "usage" / "nested").mkdir(parents=True)
+            (root / "docs" / "top-linked.md").write_text("# Top linked\n", encoding="utf-8")
+            (root / "docs" / "top-missing.md").write_text("# Top missing\n", encoding="utf-8")
+            (root / "docs" / "design" / "front-ends" / "linked.md").write_text(
+                "# Linked\n", encoding="utf-8"
+            )
+            (root / "docs" / "design" / "front-ends" / "missing.md").write_text(
+                "# Missing\n", encoding="utf-8"
+            )
+            (root / "docs" / "usage" / "nested" / "sub.md").write_text("# Sub\n", encoding="utf-8")
+            (root / "docs" / "README.md").write_text(
+                "- [top-linked.md](top-linked.md)\n- [linked.md](design/front-ends/linked.md)\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_index_completeness(root)
+            self.assertEqual(
+                errs,
+                [
+                    "docs/README.md: unindexed doc `docs/top-missing.md`",
+                    "docs/README.md: unindexed design doc `docs/design/front-ends/missing.md`",
+                    "docs/README.md: unindexed usage guide `docs/usage/nested/sub.md`",
+                ],
+            )
+
+    def test_log_or_note_re_matches_throttled_gap_and_log_module_calls(self) -> None:
+        for line in (
+            'log_throttled!("peer {}", addr);',
+            'log_gap!("missing {}", addr);',
+            'log::line(format_args!("peer {}", addr));',
+            'log::gap(format_args!("missing {}", addr));',
+        ):
+            self.assertIsNotNone(hc.LOG_OR_NOTE_RE.search(line), line)
+
+    def test_check_last_error_guard_multiline_and_typed_discard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "hooks" / "hook_demo" / "src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "fn bad_multiline() {\n"
+                "    let _ =\n"
+                "        LastErrorGuard::new();\n"
+                "}\n"
+                "fn bad_typed() {\n"
+                "    let _: LastErrorGuard = LastErrorGuard::new();\n"
+                "}\n"
+                "fn ok_bound() {\n"
+                "    let _g =\n"
+                "        LastErrorGuard::new();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_last_error_guard(root, ["crates/hooks/hook_demo"])
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any(":3:" in e for e in errs), errs)
+            self.assertTrue(any(":6:" in e for e in errs), errs)
+
+    def test_stale_script_path_and_doc_path_ext_regexes(self) -> None:
+        for bad in (
+            "launcher/src/main.rs",
+            "launcher_ui/build.rs",
+            "app/src/main.rs",
+        ):
+            self.assertIsNotNone(hc.STALE_SCRIPT_PATH_RE.search(bad), bad)
+        for ext in ("bat", "cmd", "spv", "mjs"):
+            self.assertIsNotNone(re.search(hc.DOC_PATH_EXT_RE, f"tools/demo.{ext}"), ext)
+
+    def test_workspace_checks_reexports_ci_checks(self) -> None:
+        from hygiene import ci_checks, workspace_checks
+
+        self.assertIs(workspace_checks.check_ci_image_tags, ci_checks.check_ci_image_tags)
+        self.assertIs(workspace_checks.check_nightly_pins, ci_checks.check_nightly_pins)
+        self.assertEqual(workspace_checks.NIGHTLY_PIN_WORKFLOWS, ci_checks.NIGHTLY_PIN_WORKFLOWS)
+        self.assertIs(workspace_checks.NIGHTLY_PIN_RE, ci_checks.NIGHTLY_PIN_RE)
 
 
 if __name__ == "__main__":

@@ -66,11 +66,13 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
             has_actionlint=True,
             has_shellcheck=True,
             has_ruff=True,
+            has_mypy=True,
             has_typos=True,
             python_exe="python3",
         )
         names = [s.name for s in steps]
         self.assertIn("ruff", names)
+        self.assertIn("mypy", names)
         self.assertIn("typos", names)
         self.assertEqual(warnings, [])
 
@@ -136,6 +138,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
             has_actionlint=True,
             has_shellcheck=True,
             has_ruff=True,
+            has_mypy=True,
             has_typos=True,
             shellcheck_files=(".githooks/pre-push",),
             check_linters=True,
@@ -143,6 +146,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         )
         names_py = [s.name for s in steps_py]
         self.assertIn("ruff", names_py)
+        self.assertIn("mypy", names_py)
         self.assertIn("typos", names_py)
         self.assertNotIn("actionlint", names_py)
         self.assertNotIn("shellcheck", names_py)
@@ -151,6 +155,8 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertEqual(ruff_step.cmd, ("ruff", "check", "tools", "tests"))
         ruff_fmt_step = next(s for s in steps_py if s.name == "ruff-format")
         self.assertEqual(ruff_fmt_step.cmd, ("ruff", "format", "--check", "tools", "tests"))
+        mypy_step = next(s for s in steps_py if s.name == "mypy")
+        self.assertEqual(mypy_step.cmd, ("mypy", "tools"))
 
         _, steps_wf, warnings_wf = vp.build_plan(
             self.graph,
@@ -164,13 +170,14 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
             has_actionlint=False,
             has_shellcheck=False,
             has_ruff=False,
+            has_mypy=False,
             has_typos=False,
             strict=True,
             check_linters=True,
             python_exe="python3",
         )
-        self.assertEqual(len(warnings_wf), 4)
-        for tool in ("actionlint", "shellcheck", "ruff", "typos"):
+        self.assertEqual(len(warnings_wf), 5)
+        for tool in ("actionlint", "shellcheck", "ruff", "mypy", "typos"):
             self.assertTrue(
                 any(tool in w and "(--strict)" in w for w in warnings_wf),
                 tool,
@@ -646,6 +653,93 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertIn("fatal config error", by_name["cargo-deny"]["tail"])
         self.assertNotIn("diagnostics", by_name["typos"])
         self.assertIn("not json failure", by_name["typos"]["tail"])
+
+    def test_parse_mypy_diagnostics(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        raw = (
+            f"{root / 'tools' / 'demo.py'}:12: error: Incompatible return value type "
+            "[return-value]\n"
+            "tools/other.py:5:8: note: Revealed type is 'builtins.int'\n"
+            "Found 1 error in 1 file (checked 10 source files)\n"
+        )
+        diags = vd.parse_mypy_diagnostics(raw, root=root)
+        self.assertEqual(len(diags), 1)
+        self.assertEqual(
+            diags[0],
+            {
+                "file": "tools/demo.py",
+                "line": 12,
+                "code": "return-value",
+                "message": "Incompatible return value type",
+                "suggestion": "",
+            },
+        )
+
+    def test_parse_ruff_format_diagnostics(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        raw = (
+            f"Would reformat: {root / 'tools' / 'a.py'}\n"
+            "Would reformat: tests/b.py\n"
+            "2 files would be reformatted, 10 files already formatted\n"
+        )
+        diags = vd.parse_ruff_format_diagnostics(raw, root=root)
+        self.assertEqual(
+            diags,
+            [
+                {
+                    "file": "tools/a.py",
+                    "line": None,
+                    "code": "format",
+                    "message": "Would reformat: tools/a.py",
+                    "suggestion": "Run: ruff format tools tests",
+                },
+                {
+                    "file": "tests/b.py",
+                    "line": None,
+                    "code": "format",
+                    "message": "Would reformat: tests/b.py",
+                    "suggestion": "Run: ruff format tools tests",
+                },
+            ],
+        )
+
+    def test_run_steps_dispatches_mypy_and_ruff_format_diagnostics(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        steps = [
+            vp.Step(
+                "mypy",
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys; print('tools/a.py:3: error: bad type [assignment]'); sys.exit(1)",
+                ),
+            ),
+            vp.Step(
+                "ruff-format",
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys; print('Would reformat: tools/b.py'); sys.exit(1)",
+                ),
+            ),
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = vr.run_steps(
+                steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+                keep_going=True,
+            )
+        self.assertEqual(rc, 1)
+        data = json.loads(buf.getvalue())
+        by_name = {s["name"]: s for s in data["steps"]}
+        self.assertEqual(len(by_name["mypy"]["diagnostics"]), 1)
+        self.assertEqual(by_name["mypy"]["diagnostics"][0]["code"], "assignment")
+        self.assertEqual(len(by_name["ruff-format"]["diagnostics"]), 1)
+        self.assertEqual(by_name["ruff-format"]["diagnostics"][0]["file"], "tools/b.py")
 
 
 if __name__ == "__main__":

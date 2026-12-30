@@ -140,9 +140,11 @@ def check_raw_com_refcount(
 
 _DROPPED_LAST_ERROR_GUARD_RE = re.compile(
     r"(?:"
-    r"(?:^|\blet\s+_\s*=\s*)(?:[A-Za-z_][A-Za-z0-9_]*::)*LastErrorGuard::(?:new|default)\s*\(\s*\)\s*;"
+    r"\blet\s+_(?:\s*:\s*[^=;]+)?\s*=\s*(?P<guard_let>(?:[A-Za-z_][A-Za-z0-9_]*::)*LastErrorGuard::(?:new|default)\s*\(\s*\)\s*;)"
     r"|"
-    r"\bdrop\s*\(\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*LastErrorGuard::(?:new|default)\s*\(\s*\)\s*\)"
+    r"(?:^|[;{}])\s*(?P<guard_bare>(?:[A-Za-z_][A-Za-z0-9_]*::)*LastErrorGuard::(?:new|default)\s*\(\s*\)\s*;)"
+    r"|"
+    r"(?P<guard_drop>\bdrop\s*\(\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*LastErrorGuard::(?:new|default)\s*\(\s*\)\s*\))"
     r")"
 )
 
@@ -151,21 +153,30 @@ def check_last_error_guard(
     root: pathlib.Path,
     hook_src_dirs: list[str],
 ) -> list[str]:
-    """Flag `LastErrorGuard::new()`/`default()` dropped immediately (`let _ = ...;`, `drop(...)`, or bare statement)."""
+    """Flag `LastErrorGuard::new()`/`default()` dropped immediately (`let _ = ...;`, `let _: ... = ...;`, `drop(...)`, or bare statement)."""
     hits: list[str] = []
     for f, rel in _iter_src_rs_files(root, hook_src_dirs):
         if is_test_file(f, rel):
             continue
         if "LastErrorGuard" not in read_cached_text(f):
             continue
-        for line_no, line, code in iter_prod_lines(f):
-            if "LastErrorGuard" not in code:
-                continue
-            masked = _mask_rust_literals(code).strip()
-            if _DROPPED_LAST_ERROR_GUARD_RE.search(masked):
-                hits.append(
-                    f"{rel}:{line_no}: LastErrorGuard dropped immediately (bind to a named guard like `let _g = LastErrorGuard::new();`): {line.strip()}"
-                )
+        raw_lines = read_cached_lines(f)
+        prod_lines = [""] * len(raw_lines)
+        for line_no, _, code in iter_prod_lines(f):
+            prod_lines[line_no - 1] = code
+        prod = "\n".join(prod_lines)
+        masked = _mask_rust_literals(prod)
+        for m in _DROPPED_LAST_ERROR_GUARD_RE.finditer(masked):
+            guard_start = m.start("guard_let")
+            if guard_start == -1:
+                guard_start = m.start("guard_bare")
+            if guard_start == -1:
+                guard_start = m.start("guard_drop")
+            line_no = prod[:guard_start].count("\n") + 1
+            snippet = raw_lines[line_no - 1].strip()
+            hits.append(
+                f"{rel}:{line_no}: LastErrorGuard dropped immediately (bind to a named guard like `let _g = LastErrorGuard::new();`): {snippet}"
+            )
     return hits
 
 

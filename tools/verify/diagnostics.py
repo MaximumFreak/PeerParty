@@ -12,6 +12,10 @@ _UNITTEST_FRAME_RE = re.compile(r'^\s*File\s+"([^"]+)",\s+line\s+(\d+),\s+in\s+(
 _UNITTEST_EXC_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning)?):\s*(.*)$")
 _MACHETE_HEADER_RE = re.compile(r"^([^\s]+)\s+--\s+(.+?):?\s*$")
 _MACHETE_DEP_RE = re.compile(r"^\s+([A-Za-z0-9_-]+)\s*$")
+_MYPY_DIAG_RE = re.compile(
+    r"^(.+?):(\d+)(?::\d+)?:\s+(error|warning|note):\s+(.*?)(?:\s+\[([A-Za-z0-9_-]+)\])?\s*$"
+)
+_RUFF_FORMAT_RE = re.compile(r"^Would reformat:\s+(.+?)\s*$")
 
 
 def _normalize_diag_path(raw_path: str, root: pathlib.Path | None = None) -> str:
@@ -515,4 +519,60 @@ def parse_cargo_machete_diagnostics(
                         "or add it to [package.metadata.cargo-machete].ignored"
                     ),
                 )
+    return diags
+
+
+def parse_mypy_diagnostics(
+    stdout: str, root: pathlib.Path | None = None
+) -> list[dict[str, object]]:
+    """Parse `mypy` text output (`path:line: error: ...`) into structured diagnostics."""
+    diags: list[dict[str, object]] = []
+    seen: set[tuple[str, int | None, str, str]] = set()
+    for raw_line in (stdout or "").splitlines():
+        m = _MYPY_DIAG_RE.match(raw_line.strip())
+        if not m:
+            continue
+        severity = m.group(3)
+        if severity == "note":
+            continue
+        filename = _normalize_diag_path(m.group(1), root=root)
+        line_no = int(m.group(2))
+        message = m.group(4).strip()
+        code = m.group(5) or "mypy"
+        if not message:
+            continue
+        _dedup_append(
+            diags,
+            seen,
+            file=filename,
+            line=line_no,
+            code=code,
+            message=message,
+            suggestion="",
+        )
+    return diags
+
+
+def parse_ruff_format_diagnostics(
+    stdout: str, root: pathlib.Path | None = None
+) -> list[dict[str, object]]:
+    """Parse `ruff format --check` output (`Would reformat: <path>`) into structured diagnostics."""
+    diags: list[dict[str, object]] = []
+    seen: set[tuple[str, int | None, str, str]] = set()
+    for raw_line in (stdout or "").splitlines():
+        m = _RUFF_FORMAT_RE.match(raw_line.strip())
+        if not m:
+            continue
+        filename = _normalize_diag_path(m.group(1), root=root)
+        if not filename:
+            continue
+        _dedup_append(
+            diags,
+            seen,
+            file=filename,
+            line=None,
+            code="format",
+            message=f"Would reformat: {filename}",
+            suggestion="Run: ruff format tools tests",
+        )
     return diags

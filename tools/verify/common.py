@@ -151,6 +151,10 @@ def detect_ruff() -> bool:
     return detect_tool("ruff")
 
 
+def detect_mypy() -> bool:
+    return detect_tool("mypy")
+
+
 def detect_typos() -> bool:
     return detect_tool("typos")
 

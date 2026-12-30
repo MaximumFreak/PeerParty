@@ -37,7 +37,9 @@ ROOT_DOC_FILES = (
     "CHANGELOG.md",
     "THIRD-PARTY-NOTICES.md",
 )
-DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|sh|json|txt|glsl|vert|frag|toml|yml|yaml|lock|md)"
+DOC_PATH_EXT_RE = (
+    r"\.(?:rs|py|ps1|sh|bat|cmd|json|txt|glsl|vert|frag|spv|toml|yml|yaml|lock|md|mjs)"
+)
 UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
 FN_START_RE = re.compile(
     r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b'
@@ -150,7 +152,7 @@ RAW_BIND_RE = re.compile(r"\b(TcpListener|UdpSocket)::bind\s*\(")
 OWN_REG_TCP_RE = re.compile(r"\bown::tcp\s*\(")
 OWN_REG_UDP_RE = re.compile(r"\bown::udp\s*\(")
 LOG_OR_NOTE_RE = re.compile(
-    r"(?:\b(?:log|print|eprint|println|eprintln|write|writeln|dbg|info|warn|error|debug|trace)!\s*[\(\[\{]|\btracing::[A-Za-z_][A-Za-z0-9_]*!\s*[\(\[\{]|\bnote\s*\()"
+    r"(?:\b(?:log|log_throttled|log_gap|print|eprint|println|eprintln|write|writeln|dbg|info|warn|error|debug|trace)!\s*[\(\[\{]|\btracing::[A-Za-z_][A-Za-z0-9_]*!\s*[\(\[\{]|\blog::(?:line|gap)\s*\(|\bnote\s*\()"
 )
 SENSITIVE_ADDR_VAR_NAMES = (
     r"(?:peer_addr|remote_addr|src_addr|dst_addr|from_addr|client_addr|socket_addr|"
@@ -176,7 +178,9 @@ UNTRACED_MUTEX_RE = re.compile(
 )
 ENV_LIT_RE = re.compile(r'(?<!\benv!\()(?<!\boption_env!\()"PEERPARTY_[A-Z0-9_]+"')
 RAW_COM_REFCOUNT_RE = re.compile(r"\.(?:AddRef|Release)\s*\(")
-STALE_SCRIPT_PATH_RE = re.compile(r"(?<![A-Za-z0-9_./\\-])launcher[\\/][A-Za-z0-9_.]")
+STALE_SCRIPT_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_./\\-])(?:launcher(?:_[a-z]+)?[\\/][A-Za-z0-9_.]|app[\\/]src[\\/])"
+)
 CI_IMAGE_TAG_RE = re.compile(
     r'ghcr\.io/maximumfreak/peerparty-ci-linux:([^\s"\'@]+)(?:@([^\s"\']+))?'
 )

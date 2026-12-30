@@ -61,8 +61,8 @@ over broad grep/read loops when starting cold:
   `--platform {auto,win32,linux}`) to target the Linux CI-parity plan (dispatches via WSL
   on Windows when not `--dry-run`), `--fix` to format and regenerate
   `docs/architecture-map.md` first, `--strict` to fail if optional tools (`cargo-deny`,
-  `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `typos`) are missing, `--no-linters`
-  to skip those optional linters, or `--json` for structured step results. See
+  `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`) are missing, `--no-linters`
+  to skip those optional linters (install pinned `mypy` locally with `pip install mypy==2.5.0`), or `--json` for structured step results. See
   [CONTRIBUTING.md](CONTRIBUTING.md#development--verification) for the full 17-flag
   reference.
 - On non-Cargo environments, run `python3 tools/verify.py --no-cargo` for fast local hygiene checks.

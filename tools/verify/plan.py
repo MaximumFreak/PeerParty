@@ -64,6 +64,18 @@ def _needs_ruff(changed_files: list[str]) -> bool:
     return False
 
 
+def _needs_mypy(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect `mypy tools`."""
+    for raw in changed_files:
+        p = wg.normalize_path(raw)
+        if (p.startswith("tools/") and p.endswith(".py")) or p in (
+            ".github/workflows/ci.yml",
+            "pyproject.toml",
+        ):
+            return True
+    return False
+
+
 def _needs_typos(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect `typos`."""
     return any(_TYPOS_RE.match(wg.normalize_path(raw)) for raw in changed_files)
@@ -174,10 +186,12 @@ def _append_linter_steps(
     run_actionlint: bool,
     run_shellcheck: bool,
     run_ruff: bool,
+    run_mypy: bool = False,
     run_typos: bool,
     has_actionlint: bool,
     has_shellcheck: bool,
     has_ruff: bool,
+    has_mypy: bool = False,
     has_typos: bool,
     shellcheck_files: tuple[str, ...],
     strict: bool,
@@ -213,6 +227,15 @@ def _append_linter_steps(
                 Step("ruff", ("ruff", "check", *ruff_fmt, "tools", "tests")),
                 Step("ruff-format", ("ruff", "format", "--check", "tools", "tests")),
             ],
+        )
+    if run_mypy:
+        _add_optional_tool(
+            steps,
+            warnings,
+            tool="mypy",
+            available=has_mypy,
+            strict=strict,
+            tool_steps=[Step("mypy", ("mypy", "tools"))],
         )
     if run_typos:
         typos_fmt = ("--format", "json") if as_json else ()
@@ -450,6 +473,7 @@ def build_plan(
     has_actionlint: bool = False,
     has_shellcheck: bool = False,
     has_ruff: bool = False,
+    has_mypy: bool = False,
     has_typos: bool = False,
     shellcheck_files: tuple[str, ...] = (),
     check_linters: bool = True,
@@ -459,8 +483,8 @@ def build_plan(
     When ``gate_by_paths=True`` (default) and ``run_all=False`` with a non-empty
     ``changed_files`` list, unrelated checks (``tools-tests``, ``rustfmt``,
     ``rustfmt-fuzz``, ``cargo-deny``, ``cargo-machete``, ``actionlint``,
-    ``shellcheck``, ``ruff``, ``typos``) are skipped based on normalized POSIX
-    paths. Pass ``run_all=True`` or ``gate_by_paths=False`` to run all checks
+    ``shellcheck``, ``ruff``, ``mypy``, ``typos``) are skipped based on normalized
+    POSIX paths. Pass ``run_all=True`` or ``gate_by_paths=False`` to run all checks
     regardless of changed paths.
     """
     event_name = "push" if run_all else "pull_request"
@@ -493,6 +517,7 @@ def build_plan(
     run_actionlint = True if not gate_steps else _needs_actionlint(norm_changed)
     run_shellcheck = True if not gate_steps else _needs_shellcheck(norm_changed)
     run_ruff = True if not gate_steps else _needs_ruff(norm_changed)
+    run_mypy = True if not gate_steps else _needs_mypy(norm_changed)
     run_typos = True if not gate_steps else _needs_typos(norm_changed)
 
     cargo_env = _cargo_env()
@@ -519,10 +544,12 @@ def build_plan(
                 run_actionlint=run_actionlint,
                 run_shellcheck=run_shellcheck,
                 run_ruff=run_ruff,
+                run_mypy=run_mypy,
                 run_typos=run_typos,
                 has_actionlint=has_actionlint,
                 has_shellcheck=has_shellcheck,
                 has_ruff=has_ruff,
+                has_mypy=has_mypy,
                 has_typos=has_typos,
                 shellcheck_files=shellcheck_files,
                 strict=strict,
@@ -603,10 +630,12 @@ def build_plan(
             run_actionlint=run_actionlint,
             run_shellcheck=run_shellcheck,
             run_ruff=run_ruff,
+            run_mypy=run_mypy,
             run_typos=run_typos,
             has_actionlint=has_actionlint,
             has_shellcheck=has_shellcheck,
             has_ruff=has_ruff,
+            has_mypy=has_mypy,
             has_typos=has_typos,
             shellcheck_files=shellcheck_files,
             strict=strict,

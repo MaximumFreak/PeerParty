@@ -100,19 +100,21 @@ from .doc_checks import (
     check_locale_sync,
     check_stale_doc_comments,
 )
-from .workspace_checks import (
-    DEFAULT_MAX_PY_FILE_LINES,
+from .ci_checks import (
     NIGHTLY_PIN_RE,
     NIGHTLY_PIN_WORKFLOWS,
+    check_ci_image_tags,
+    check_nightly_pins,
+)
+from .workspace_checks import (
+    DEFAULT_MAX_PY_FILE_LINES,
     _parse_hub_modules,
     check_agents_guide_sync,
     check_architecture_map,
     check_catalog_sync,
-    check_ci_image_tags,
     check_crate_cycles,
     check_empty_src_dirs,
     check_module_cycles,
-    check_nightly_pins,
     check_py_file_sizes,
     check_script_paths,
     check_workspace_lints,
