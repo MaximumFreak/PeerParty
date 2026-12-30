@@ -155,9 +155,12 @@ impl Handles {
             }
             (true, false) => {
                 handle.ours = false;
-                let g = handle.game.clone();
+                let g = &handle.game;
                 vec![
-                    (OPT_PINNEDPUBLICKEY, Value::Text(g.pin.flatten())),
+                    (
+                        OPT_PINNEDPUBLICKEY,
+                        Value::Text(g.pin.as_ref().and_then(Option::as_ref).cloned()),
+                    ),
                     (OPT_SSL_VERIFYPEER, Value::Num(g.peer.unwrap_or(1))),
                     (OPT_SSL_VERIFYHOST, Value::Num(g.host.unwrap_or(2))),
                     (OPT_SSL_VERIFYSTATUS, Value::Num(g.status.unwrap_or(0))),
