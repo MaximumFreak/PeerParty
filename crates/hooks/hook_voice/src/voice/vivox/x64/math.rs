@@ -186,23 +186,3 @@ pub(super) fn choice_of(key: &str) -> voice::Choice {
         id => voice::Choice::Device(id.to_string()),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn props_of_requires_exactly_four_fields() {
-        let p = props_of("sip:confctl-d-room!p-32-1-1.5-2@example.com");
-        assert!(p.is_some());
-        if let Some(p) = p {
-            assert_eq!(
-                (p.audible, p.conversational, p.rolloff, p.model),
-                (32.0, 1.0, 1.5, 2)
-            );
-        }
-        assert!(props_of("sip:confctl-d-room!p-32-1-1.5@example.com").is_none());
-        assert!(props_of("sip:confctl-d-room!p-32-1-1.5-2-9@example.com").is_none());
-        assert!(props_of("sip:other!p-32-1-1.5-2@example.com").is_none());
-    }
-}

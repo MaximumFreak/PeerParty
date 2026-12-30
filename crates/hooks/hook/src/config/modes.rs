@@ -114,11 +114,7 @@ pub(crate) fn register_in_loader(f: fn() -> bool) {
 }
 
 pub fn mode(sdk: &str) -> Mode {
-    mode_in(super::HookConfig::global(), sdk)
-}
-
-fn mode_in(cfg: &super::HookConfig, sdk: &str) -> Mode {
-    cfg.mode(sdk)
+    super::HookConfig::global().mode(sdk)
 }
 
 /// Starts the checks for auto services (once).
@@ -324,14 +320,14 @@ mod tests {
             "PEERPARTY_MODE_TESTSDK".to_string(),
             "Official".to_string(),
         )]);
-        assert_eq!(mode_in(&official, "testsdk"), Mode::Official);
+        assert_eq!(official.mode("testsdk"), Mode::Official);
         let auto = super::super::HookConfig::from_vars([(
             "PEERPARTY_MODE_TESTSDK".to_string(),
             "auto".to_string(),
         )]);
-        assert_eq!(mode_in(&auto, "testsdk"), Mode::Auto);
+        assert_eq!(auto.mode("testsdk"), Mode::Auto);
         let default = super::super::HookConfig::from_vars(std::iter::empty());
-        assert_eq!(mode_in(&default, "testsdk"), Mode::Lan);
+        assert_eq!(default.mode("testsdk"), Mode::Lan);
     }
 
     #[test]

@@ -25,16 +25,23 @@ fn snap(cursor: (i32, i32), totals: (i32, i32)) -> InputSnapshot {
 fn a_game_that_recentres_reads_the_motion() {
     let t0 = Instant::now();
     let mut own = Own::default();
-    assert!(
-        !is_recentering_call(None, t0),
+    assert_eq!(
+        classify_set_cursor_pos(None, false, t0),
+        (false, true),
         "first call is a one-shot warp"
     );
-    assert!(
-        is_recentering_call(Some(t0), t0 + Duration::from_millis(16)),
+    assert_eq!(
+        classify_set_cursor_pos(Some(t0), false, t0 + Duration::from_millis(16)),
+        (true, true),
         "second frame call is recentering"
     );
-    assert!(
-        !is_recentering_call(Some(t0), t0 + RECENTER_WINDOW + Duration::from_millis(1)),
+    assert_eq!(
+        classify_set_cursor_pos(
+            Some(t0),
+            false,
+            t0 + RECENTER_WINDOW + Duration::from_millis(1)
+        ),
+        (false, true),
         "far-apart call is a one-shot warp"
     );
     // Synchronous burst (e.g. SDL3 WIN_SetCursorPos issuing 3 calls < 2ms apart)
@@ -56,7 +63,7 @@ fn a_game_that_recentres_reads_the_motion() {
     );
 
     assert_eq!(
-        position(&snap((10, 20), (100, 100)), &mut own, t0),
+        position_with_live(&snap((10, 20), (100, 100)), None, &mut own, t0).0,
         (10, 20),
         "the session's mouse"
     );
@@ -68,12 +75,12 @@ fn a_game_that_recentres_reads_the_motion() {
         at: t0,
     });
     assert_eq!(
-        position(&snap((10, 20), (100, 100)), &mut own, t0),
+        position_with_live(&snap((10, 20), (100, 100)), None, &mut own, t0).0,
         (640, 360),
         "from where it put it"
     );
     assert_eq!(
-        position(&snap((15, 20), (107, 95)), &mut own, t0),
+        position_with_live(&snap((15, 20), (107, 95)), None, &mut own, t0).0,
         (647, 355),
         "moved by the motion since"
     );
@@ -84,7 +91,7 @@ fn a_game_that_recentres_reads_the_motion() {
         at: t0,
     });
     assert_eq!(
-        position(&snap((15, 20), (107, 95)), &mut own, t0),
+        position_with_live(&snap((15, 20), (107, 95)), None, &mut own, t0).0,
         (640, 360)
     );
     let later = t0 + HELD_FOR + Duration::from_millis(1);

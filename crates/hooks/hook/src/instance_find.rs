@@ -138,10 +138,6 @@ pub fn attach_user32(exports: &[Export]) -> usize {
 
 /// Whether a window belongs to another running copy of this program.
 fn other_copy(hwnd: isize) -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-    };
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     if hwnd == 0 {
         return false;
@@ -154,24 +150,7 @@ fn other_copy(hwnd: isize) -> bool {
     if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
         return false;
     }
-    // SAFETY: Opens a query-only handle to `pid`; checked for null before use.
-    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if h.is_null() {
-        return false;
-    }
-    let mut buf = vec![0u16; 1024];
-    let mut len = buf.len() as u32;
-    // SAFETY: `h` is non-null and `buf` has capacity `len` UTF-16 code units.
-    let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0;
-    // SAFETY: `h` is a valid handle owned by this function.
-    unsafe { CloseHandle(h) };
-    let theirs = ok.then(|| {
-        String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&buf)).to_ascii_lowercase()
-    });
-    let mine = std::env::current_exe()
-        .ok()
-        .map(|p| p.to_string_lossy().to_ascii_lowercase());
-    let same = theirs.is_some() && theirs == mine;
+    let same = same_program(pid);
     if same {
         log!("instance FindWindow: a window of the other copy (pid {pid}) is passed over");
     }
