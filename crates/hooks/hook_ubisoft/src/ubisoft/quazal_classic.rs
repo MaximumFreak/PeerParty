@@ -251,7 +251,9 @@ impl Conn {
         let cut = parts.len() > 1;
         let mut out = Vec::with_capacity(parts.len());
         for (fragment, payload) in parts {
-            let next = &mut self.next_seq[usize::from(cut)];
+            let Some(next) = self.next_seq.get_mut(usize::from(cut)) else {
+                continue;
+            };
             let seq = *next;
             *next = next.wrapping_add(1).max(1);
             let mut pkt = prudp::build_data(req, seq, fragment, payload);

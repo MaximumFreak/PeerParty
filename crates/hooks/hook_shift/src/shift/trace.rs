@@ -150,7 +150,7 @@ pub fn redact_body(bytes: &[u8], max_chars: usize) -> String {
     if bytes.is_empty() || max_chars == 0 {
         return String::new();
     }
-    let slice = &bytes[..bytes.len().min(INSPECT_MAX)];
+    let slice = bytes.get(..bytes.len().min(INSPECT_MAX)).unwrap_or(bytes);
     if let Ok(text) = std::str::from_utf8(slice) {
         let trimmed = text.trim();
         if (trimmed.starts_with('{') || trimmed.starts_with('['))
@@ -167,7 +167,7 @@ pub fn redact_body(bytes: &[u8], max_chars: usize) -> String {
 
 fn format_binary_preview(slice: &[u8], total_len: usize) -> String {
     let hex_len = slice.len().min(64);
-    let hex = crate::util::encoding::hex(&slice[..hex_len]);
+    let hex = crate::util::encoding::hex(slice.get(..hex_len).unwrap_or(slice));
     format!("<binary {total_len} bytes: {hex}>")
 }
 

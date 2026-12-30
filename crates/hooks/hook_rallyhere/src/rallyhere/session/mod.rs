@@ -411,7 +411,7 @@ impl Session {
     fn team_of(&self, f: &PlayerFields) -> i64 {
         f.team
             .filter(|t| self.teams.iter().any(|x| x.id == *t))
-            .unwrap_or(self.teams[0].id)
+            .unwrap_or_else(|| self.teams.first().map_or(0, |t| t.id))
     }
 
     fn max_members(&self) -> u32 {

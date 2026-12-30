@@ -65,7 +65,7 @@ fn needs_json_escape(s: &str) -> bool {
 fn cmp_quoted_unescaped(a: &str, b: &str) -> std::cmp::Ordering {
     let (ab, bb) = (a.as_bytes(), b.as_bytes());
     let common = ab.len().min(bb.len());
-    match ab[..common].cmp(&bb[..common]) {
+    match ab.get(..common).cmp(&bb.get(..common)) {
         std::cmp::Ordering::Equal => {
             let ca = ab.get(common).copied().unwrap_or(b'"');
             let cb = bb.get(common).copied().unwrap_or(b'"');

@@ -77,7 +77,7 @@ pub(super) fn relay() -> Option<&'static Running> {
                 };
                 let out = super::super::lock_sdk(&running.server, "ugs.relay.server").datagram(
                     from,
-                    &buf[..n],
+                    buf.get(..n).unwrap_or_default(),
                     Instant::now(),
                 );
                 for (to, pkt) in out {
@@ -134,8 +134,9 @@ type Reply = (u16, String);
 fn random_array<const N: usize>() -> [u8; N] {
     let mut out = [0u8; N];
     let rand = random_bytes(N);
-    let n = rand.len().min(N);
-    out[..n].copy_from_slice(&rand[..n]);
+    for (dst, src) in out.iter_mut().zip(&rand) {
+        *dst = *src;
+    }
     out
 }
 
@@ -530,8 +531,10 @@ fn ask_host(
 /// takes the answers to this copy's own asking.
 pub fn serve(lan: &peerparty_core::Lan) {
     while let Some(p) = lan.receive_where(Some(CH_ASK), |s| s == SOCKET) {
-        let Some(ask) = p.data.get(..8) else { continue };
-        let code = String::from_utf8_lossy(&p.data[8..]);
+        let Some((ask, code_bytes)) = p.data.split_at_checked(8) else {
+            continue;
+        };
+        let code = String::from_utf8_lossy(code_bytes);
         let mut reply = ask.to_vec();
         // Only someone this copy plays with: a LAN or room player, or a public one in a
         // lobby with us.
@@ -567,7 +570,7 @@ pub fn serve(lan: &peerparty_core::Lan) {
             p.data
                 .get(8..24)
                 .and_then(|b| b.try_into().ok())
-                .map(|id| (id, p.data[24..].to_vec()))
+                .map(|id| (id, p.data.get(24..).unwrap_or_default().to_vec()))
         } else {
             None
         };

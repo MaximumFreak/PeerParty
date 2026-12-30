@@ -110,10 +110,9 @@ pub fn decode_session_ticket(ticket: &[u8]) -> Option<(u32, [u8; 16])> {
     if ticket.len() != TICKET_BLOB_LEN || !ticket.starts_with(TICKET_MAGIC) {
         return None;
     }
-    let mut key = [0u8; 16];
-    key.copy_from_slice(&ticket[5..21]);
-    let pid = u32::from_le_bytes([ticket[21], ticket[22], ticket[23], ticket[24]]);
-    Some((pid, key))
+    let key: [u8; 16] = ticket.get(5..21)?.try_into().ok()?;
+    let pid_bytes: [u8; 4] = ticket.get(21..25)?.try_into().ok()?;
+    Some((u32::from_le_bytes(pid_bytes), key))
 }
 
 fn valid_session_ticket(ticket: &[u8]) -> Option<(u32, [u8; 16])> {
@@ -577,10 +576,11 @@ fn bind_quazal_udp(ip: Ipv4Addr, preferred_port: u16, is_auth: bool, secure_port
                     continue;
                 }
             };
+            let packet = buf.get(..n).unwrap_or(&[]);
             let replies = classic
-                .handle(&mut endpoint, &buf[..n], peer)
-                .unwrap_or_else(|| endpoint.handle_datagram(&buf[..n], peer));
-            super::packet_trace::datagram(is_auth, &buf[..n], replies.len());
+                .handle(&mut endpoint, packet, peer)
+                .unwrap_or_else(|| endpoint.handle_datagram(packet, peer));
+            super::packet_trace::datagram(is_auth, packet, replies.len());
             for reply in replies {
                 let _ = sock.send_to(&reply, peer);
             }

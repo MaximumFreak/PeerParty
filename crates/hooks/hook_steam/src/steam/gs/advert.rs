@@ -726,8 +726,9 @@ pub(super) fn wildcard(pattern: &str, text: &str) -> bool {
     let mut match_ti = 0usize;
     while ti < txt.len() {
         if let Some(&pb) = pat.get(pi)
+            && let Some(&tb) = txt.get(ti)
             && pb != b'*'
-            && pb.eq_ignore_ascii_case(&txt[ti])
+            && pb.eq_ignore_ascii_case(&tb)
         {
             pi += 1;
             ti += 1;
@@ -790,7 +791,12 @@ pub(super) fn filter_item(
     while at < filters.len() {
         let start = at;
         if !one_filter(l, &item, filters, &mut at, 0) {
-            let (k, v) = &filters[start];
+            let Some((k, v)) = filters.get(start) else {
+                return Err(FilterMismatch {
+                    key: String::new(),
+                    value: String::new(),
+                });
+            };
             return Err(FilterMismatch {
                 key: k.clone(),
                 value: v.clone(),

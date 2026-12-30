@@ -57,11 +57,13 @@ pub(super) fn handle_stanza(state: &mut SessionState, xml: &str) -> Action {
 fn has_bind_ns(xml: &str) -> bool {
     let mut rest = xml;
     while let Some(idx) = rest.find("<bind") {
-        let after = &rest[idx + 5..];
+        let Some(after) = rest.get(idx + 5..) else {
+            break;
+        };
         let next = after.as_bytes().first().copied();
         if matches!(next, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')) {
             let end = after.find('>').unwrap_or(after.len());
-            let tag = &after[..end];
+            let tag = after.get(..end).unwrap_or(after);
             if tag.contains("xmlns='urn:ietf:params:xml:ns:xmpp-bind'")
                 || tag.contains("xmlns=\"urn:ietf:params:xml:ns:xmpp-bind\"")
             {
@@ -153,7 +155,7 @@ pub(super) fn is_hangouts_jid(to: &str) -> bool {
     let domain = XMPP_HANGOUTS_DOMAIN.as_bytes();
     to.as_bytes()
         .windows(NEEDLE_LEN)
-        .any(|w| w[0] == b'@' && w[1..].eq_ignore_ascii_case(domain))
+        .any(|w| matches!(w.split_first(), Some((b'@', rest)) if rest.eq_ignore_ascii_case(domain)))
 }
 
 fn handle_presence(state: &mut SessionState, xml: &str) -> String {

@@ -17,17 +17,44 @@ use crate::steam::obj::{call_real, unwrap};
 /// ticket request.
 pub(crate) fn real_steam_client() -> bool {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    const fn ascii_wide<const N: usize>(s: &[u8; N]) -> [u16; N] {
-        let mut out = [0u16; N];
-        let mut i = 0;
-        while i < N {
-            out[i] = s[i] as u16;
-            i += 1;
-        }
-        out
-    }
-    const CLIENT64: [u16; 18] = ascii_wide(b"steamclient64.dll\0");
-    const CLIENT: [u16; 16] = ascii_wide(b"steamclient.dll\0");
+    const CLIENT64: [u16; 18] = [
+        b's' as u16,
+        b't' as u16,
+        b'e' as u16,
+        b'a' as u16,
+        b'm' as u16,
+        b'c' as u16,
+        b'l' as u16,
+        b'i' as u16,
+        b'e' as u16,
+        b'n' as u16,
+        b't' as u16,
+        b'6' as u16,
+        b'4' as u16,
+        b'.' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        0,
+    ];
+    const CLIENT: [u16; 16] = [
+        b's' as u16,
+        b't' as u16,
+        b'e' as u16,
+        b'a' as u16,
+        b'm' as u16,
+        b'c' as u16,
+        b'l' as u16,
+        b'i' as u16,
+        b'e' as u16,
+        b'n' as u16,
+        b't' as u16,
+        b'.' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        0,
+    ];
     [CLIENT64.as_slice(), CLIENT.as_slice()].iter().any(|w| {
         // SAFETY: `w` is a NUL-terminated UTF-16 module name.
         !unsafe { GetModuleHandleW(w.as_ptr()) }.is_null()

@@ -94,7 +94,7 @@ pub(super) fn connected_handles(this: usize, sibling: &str) -> Vec<u64> {
         unsafe { f(unwrap(this), handles.as_mut_ptr()) }
     };
     let n = usize::try_from(n).unwrap_or(0).min(handles.len());
-    handles[..n].to_vec()
+    handles.get(..n).unwrap_or(&[]).to_vec()
 }
 
 /// Filters `handles_out[..n]` in place so a split-screen copy only sees its own Steam

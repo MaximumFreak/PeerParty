@@ -526,8 +526,9 @@ pub fn own_lobby_id() -> Option<u64> {
 }
 
 fn is_hidden(key: &str) -> bool {
-    key.len() >= HIDDEN.len()
-        && key.as_bytes()[..HIDDEN.len()].eq_ignore_ascii_case(HIDDEN.as_bytes())
+    key.as_bytes()
+        .get(..HIDDEN.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(HIDDEN.as_bytes()))
 }
 
 fn attr<'a>(l: &'a Lobby, key: &str) -> Option<&'a Attr> {

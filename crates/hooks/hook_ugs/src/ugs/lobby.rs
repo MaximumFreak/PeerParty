@@ -212,11 +212,13 @@ fn bad_data(data: &Json, lobby_data: bool) -> Option<String> {
         let Some(index) = v.get("index").as_str().filter(|_| lobby_data) else {
             continue;
         };
-        let b = index.as_bytes();
-        if !(b.len() == 2
-            && matches!(b[0], b'S' | b's' | b'N' | b'n')
-            && (b'1'..=b'5').contains(&b[1]))
-        {
+        let &[b0, b1] = index.as_bytes() else {
+            return Some(format!(
+                "data '{k}' has index '{}'",
+                index.to_ascii_uppercase()
+            ));
+        };
+        if !(matches!(b0, b'S' | b's' | b'N' | b'n') && (b'1'..=b'5').contains(&b1)) {
             return Some(format!(
                 "data '{k}' has index '{}'",
                 index.to_ascii_uppercase()
@@ -230,7 +232,7 @@ fn bad_data(data: &Json, lobby_data: bool) -> Option<String> {
         if value.len() >= 128 {
             return Some(format!("data '{k}' is indexed and 128 bytes or longer"));
         }
-        if matches!(b[0], b'N' | b'n') && !value.trim().parse::<f64>().is_ok_and(f64::is_finite) {
+        if matches!(b0, b'N' | b'n') && !value.trim().parse::<f64>().is_ok_and(f64::is_finite) {
             return Some(format!(
                 "data '{k}' is under a numeric index but isn't a number"
             ));
@@ -575,19 +577,19 @@ pub fn diff(old: &Json, new: &Json, updated: &str) -> Vec<Json> {
             }
         }
         for (j, id) in nid.iter().enumerate() {
-            if !oid.contains(id) {
-                out.push(patch(
-                    "add",
-                    &format!("/players/{j}"),
-                    Some(newp[j].clone()),
-                ));
+            if !oid.contains(id)
+                && let Some(np) = newp.get(j)
+            {
+                out.push(patch("add", &format!("/players/{j}"), Some(np.clone())));
             }
         }
         for (j, id) in nid.iter().enumerate() {
             let Some(i) = oid.iter().position(|o| o == id) else {
                 continue;
             };
-            let (po, pn) = (&oldp[i], &newp[j]);
+            let (Some(po), Some(pn)) = (oldp.get(i), newp.get(j)) else {
+                continue;
+            };
             diff_data(
                 po.get("data"),
                 pn.get("data"),

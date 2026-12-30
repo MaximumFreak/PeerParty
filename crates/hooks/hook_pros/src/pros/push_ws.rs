@@ -364,7 +364,7 @@ fn ensure_signaling_sender(raw: &[u8], sender_uid: &str) -> Option<Vec<u8>> {
         let (f, wire) = r.next_tag()?;
         r.skip(wire)?;
         if f != 3 {
-            out.extend_from_slice(&raw[start..r.pos()]);
+            out.extend_from_slice(raw.get(start..r.pos())?);
         }
     }
     if !sender_uid.is_empty() {

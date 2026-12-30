@@ -159,6 +159,16 @@ impl Default for PrudpPacket {
     }
 }
 
+fn read_u16_le(data: &[u8], pos: usize) -> Option<u16> {
+    let bytes: [u8; 2] = data.get(pos..pos.checked_add(2)?)?.try_into().ok()?;
+    Some(u16::from_le_bytes(bytes))
+}
+
+fn read_u32_le(data: &[u8], pos: usize) -> Option<u32> {
+    let bytes: [u8; 4] = data.get(pos..pos.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
 impl PrudpPacket {
     /// Parses a PRUDP V1, Lite, V0 Classic, or V0 NEX packet from `data`.
     /// Never panics on malformed or truncated input.
@@ -181,10 +191,11 @@ impl PrudpPacket {
         if data.len() < 11 || data.len() > MAX_PACKET_SIZE {
             return None;
         }
-        if data[0] == V1_MAGIC[0] && data[1] == V1_MAGIC[1] {
+        if data.starts_with(&V1_MAGIC) {
             return Self::parse_v1(data);
         }
-        if (hint == Some(PrudpVersion::Lite) || (hint.is_none() && data[0] == LITE_MAGIC))
+        if (hint == Some(PrudpVersion::Lite)
+            || (hint.is_none() && data.first() == Some(&LITE_MAGIC)))
             && let Some(pkt) = Self::parse_lite(data)
         {
             return Some(pkt);
@@ -210,8 +221,9 @@ impl PrudpPacket {
         if self.version == PrudpVersion::V0Classic && self.checksum_len != 1 {
             return None;
         }
-        let base0 = checksum_v0_u8(0, &wire[..wire.len() - 1]);
-        Some(wire[wire.len() - 1].wrapping_sub(base0))
+        let (&last, body) = wire.split_last()?;
+        let base0 = checksum_v0_u8(0, body);
+        Some(last.wrapping_sub(base0))
     }
 
     /// Verifies the trailing V0 checksum (1-byte or 4-byte) against `expected_key`.
@@ -219,28 +231,24 @@ impl PrudpPacket {
         match self.version {
             PrudpVersion::V1 | PrudpVersion::Lite => true,
             PrudpVersion::V0Nex => {
-                if wire.len() < 12 {
-                    return false;
-                }
-                checksum_v0_u8(expected_key, &wire[..wire.len() - 1]) == wire[wire.len() - 1]
+                wire.len() >= 12
+                    && wire
+                        .split_last()
+                        .is_some_and(|(&last, body)| checksum_v0_u8(expected_key, body) == last)
             }
             PrudpVersion::V0Classic => {
                 if self.checksum_len == 4 {
                     if wire.len() < 14 {
                         return false;
                     }
-                    let got = u32::from_le_bytes([
-                        wire[wire.len() - 4],
-                        wire[wire.len() - 3],
-                        wire[wire.len() - 2],
-                        wire[wire.len() - 1],
-                    ]);
-                    checksum_v0_u32(expected_key, &wire[..wire.len() - 4]) == got
+                    wire.split_last_chunk::<4>().is_some_and(|(body, &tail)| {
+                        checksum_v0_u32(expected_key, body) == u32::from_le_bytes(tail)
+                    })
                 } else {
-                    if wire.len() < 11 {
-                        return false;
-                    }
-                    checksum_v0_u8(expected_key, &wire[..wire.len() - 1]) == wire[wire.len() - 1]
+                    wire.len() >= 11
+                        && wire
+                            .split_last()
+                            .is_some_and(|(&last, body)| checksum_v0_u8(expected_key, body) == last)
                 }
             }
         }
@@ -312,29 +320,27 @@ impl PrudpPacket {
 
     fn parse_v1(data: &[u8]) -> Option<Self> {
         // 2B magic + 12B header + 16B signature = 30B minimum.
-        if data.len() < 30 || data[2] != 1 {
+        if data.len() < 30 || data.get(2) != Some(&1) {
             return None;
         }
-        let option_len = data[3] as usize;
-        let payload_len = u16::from_le_bytes([data[4], data[5]]) as usize;
-        let src = VPort::from_byte(data[6]);
-        let dst = VPort::from_byte(data[7]);
-        let type_flags = u16::from_le_bytes([data[8], data[9]]);
+        let option_len = *data.get(3)? as usize;
+        let payload_len = read_u16_le(data, 4)? as usize;
+        let src = VPort::from_byte(*data.get(6)?);
+        let dst = VPort::from_byte(*data.get(7)?);
+        let type_flags = read_u16_le(data, 8)?;
         let pkt_type = (type_flags & 0x0F) as u8;
         if pkt_type > TYPE_PING {
             return None;
         }
         let flags = type_flags >> 4;
-        let session_id = data[10];
-        let multi_ack_ver = data[11];
-        let seq_id = u16::from_le_bytes([data[12], data[13]]);
-        let signature = data[14..30].to_vec();
+        let session_id = *data.get(10)?;
+        let multi_ack_ver = *data.get(11)?;
+        let seq_id = read_u16_le(data, 12)?;
+        let signature = data.get(14..30)?.to_vec();
 
         let opt_end = 30usize.checked_add(option_len)?;
         let payload_end = opt_end.checked_add(payload_len)?;
-        if payload_end > data.len() {
-            return None;
-        }
+        let payload = data.get(opt_end..payload_end)?.to_vec();
 
         // Walk TLV options (id: u8, len: u8, value: [u8; len]).
         let mut supported_functions = None;
@@ -344,28 +350,19 @@ impl PrudpPacket {
         let mut max_substream_id = None;
         let mut pos = 30usize;
         while pos + 2 <= opt_end {
-            let opt_id = data[pos];
-            let opt_sz = data[pos + 1] as usize;
+            let opt_id = *data.get(pos)?;
+            let opt_sz = *data.get(pos + 1)? as usize;
             pos += 2;
             let next = pos.checked_add(opt_sz)?;
             if next > opt_end {
                 break;
             }
             match opt_id {
-                0 if opt_sz >= 4 => {
-                    supported_functions = Some(u32::from_le_bytes([
-                        data[pos],
-                        data[pos + 1],
-                        data[pos + 2],
-                        data[pos + 3],
-                    ]));
-                }
-                1 => conn_sig = data[pos..next].to_vec(),
-                2 if opt_sz >= 1 => fragment_id = data[pos],
-                3 if opt_sz >= 2 => {
-                    initial_seq_id = Some(u16::from_le_bytes([data[pos], data[pos + 1]]));
-                }
-                4 if opt_sz >= 1 => max_substream_id = Some(data[pos]),
+                0 if opt_sz >= 4 => supported_functions = read_u32_le(data, pos),
+                1 => conn_sig = data.get(pos..next)?.to_vec(),
+                2 if opt_sz >= 1 => fragment_id = *data.get(pos)?,
+                3 if opt_sz >= 2 => initial_seq_id = read_u16_le(data, pos),
+                4 if opt_sz >= 1 => max_substream_id = data.get(pos).copied(),
                 _ => {}
             }
             pos = next;
@@ -387,7 +384,7 @@ impl PrudpPacket {
             initial_seq_id,
             max_substream_id,
             substream_id: 0,
-            payload: data[opt_end..payload_end].to_vec(),
+            payload,
             checksum_len: 0,
         })
     }
@@ -395,22 +392,22 @@ impl PrudpPacket {
     fn parse_lite(data: &[u8]) -> Option<Self> {
         // magic(1: 0x80) + flags_type(1) + src(1) + dst(1) + seq(2) + session(1)
         // + substream(1) + fragment(1) + payload_len(2) = 11B header.
-        if data.len() < 11 || data[0] != LITE_MAGIC {
+        if data.len() < 11 || data.first() != Some(&LITE_MAGIC) {
             return None;
         }
-        let tf = data[1];
+        let tf = *data.get(1)?;
         let pkt_type = tf & 0x0F;
         if pkt_type > TYPE_PING {
             return None;
         }
         let flags = (tf >> 4) as u16;
-        let src = VPort::from_byte(data[2]);
-        let dst = VPort::from_byte(data[3]);
-        let seq_id = u16::from_le_bytes([data[4], data[5]]);
-        let session_id = data[6];
-        let substream_id = data[7];
-        let fragment_id = data[8];
-        let payload_len = u16::from_le_bytes([data[9], data[10]]) as usize;
+        let src = VPort::from_byte(*data.get(2)?);
+        let dst = VPort::from_byte(*data.get(3)?);
+        let seq_id = read_u16_le(data, 4)?;
+        let session_id = *data.get(6)?;
+        let substream_id = *data.get(7)?;
+        let fragment_id = *data.get(8)?;
+        let payload_len = read_u16_le(data, 9)? as usize;
         let end = 11usize.checked_add(payload_len)?;
         if end != data.len() {
             return None;
@@ -431,7 +428,7 @@ impl PrudpPacket {
             initial_seq_id: None,
             max_substream_id: None,
             substream_id,
-            payload: data[11..end].to_vec(),
+            payload: data.get(11..end)?.to_vec(),
             checksum_len: 0,
         })
     }
@@ -441,48 +438,39 @@ impl PrudpPacket {
         if data.len() < 11 {
             return None;
         }
-        let src = VPort::from_byte(data[0]);
-        let dst = VPort::from_byte(data[1]);
-        let tf = data[2];
+        let src = VPort::from_byte(*data.first()?);
+        let dst = VPort::from_byte(*data.get(1)?);
+        let tf = *data.get(2)?;
         let pkt_type = tf & 0x07;
         if pkt_type > TYPE_PING {
             return None;
         }
         let flags = (tf >> 3) as u16;
-        let session_id = data[3];
-        let signature = data[4..8].to_vec();
-        let seq_id = u16::from_le_bytes([data[8], data[9]]);
+        let session_id = *data.get(3)?;
+        let signature = data.get(4..8)?.to_vec();
+        let seq_id = read_u16_le(data, 8)?;
 
         let mut pos = 10usize;
         let mut conn_sig = Vec::new();
         let mut fragment_id = 0u8;
 
         if pkt_type == TYPE_SYN || pkt_type == TYPE_CONNECT {
-            if pos + 4 > data.len() {
-                return None;
-            }
-            conn_sig = data[pos..pos + 4].to_vec();
+            conn_sig = data.get(pos..pos + 4)?.to_vec();
             pos += 4;
         } else if pkt_type == TYPE_DATA {
-            if pos + 1 > data.len() {
-                return None;
-            }
-            fragment_id = data[pos];
+            fragment_id = *data.get(pos)?;
             pos += 1;
         }
 
         let (payload, checksum_len) = if (flags & FLAG_HAS_SIZE) != 0 {
-            if pos + 2 > data.len() {
-                return None;
-            }
-            let sz = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
+            let sz = read_u16_le(data, pos)? as usize;
             pos += 2;
             let end = pos.checked_add(sz)?;
             let rem = data.len().checked_sub(end)?;
             if rem != 1 && rem != 4 {
                 return None;
             }
-            (data[pos..end].to_vec(), rem)
+            (data.get(pos..end)?.to_vec(), rem)
         } else if pkt_type == TYPE_SYN || pkt_type == TYPE_PING || pkt_type == TYPE_DISCONNECT {
             let rem = data.len().checked_sub(pos)?;
             if rem != 1 && rem != 4 {
@@ -495,10 +483,8 @@ impl PrudpPacket {
             } else {
                 1
             };
-            if pos + csum > data.len() {
-                return None;
-            }
-            (data[pos..data.len() - csum].to_vec(), csum)
+            let end = data.len().checked_sub(csum)?;
+            (data.get(pos..end)?.to_vec(), csum)
         };
 
         Some(Self {
@@ -527,57 +513,49 @@ impl PrudpPacket {
         if data.len() < 12 {
             return None;
         }
-        let src = VPort::from_byte(data[0]);
-        let dst = VPort::from_byte(data[1]);
-        let tf = u16::from_le_bytes([data[2], data[3]]);
+        let src = VPort::from_byte(*data.first()?);
+        let dst = VPort::from_byte(*data.get(1)?);
+        let tf = read_u16_le(data, 2)?;
         let pkt_type = (tf & 0x0F) as u8;
         if pkt_type > TYPE_PING {
             return None;
         }
         let flags = tf >> 4;
-        let session_id = data[4];
-        let signature = data[5..9].to_vec();
-        let seq_id = u16::from_le_bytes([data[9], data[10]]);
+        let session_id = *data.get(4)?;
+        let signature = data.get(5..9)?.to_vec();
+        let seq_id = read_u16_le(data, 9)?;
 
         let mut pos = 11usize;
         let mut conn_sig = Vec::new();
         let mut fragment_id = 0u8;
 
         if pkt_type == TYPE_SYN || pkt_type == TYPE_CONNECT {
-            if pos + 4 > data.len() {
-                return None;
-            }
-            conn_sig = data[pos..pos + 4].to_vec();
+            conn_sig = data.get(pos..pos + 4)?.to_vec();
             pos += 4;
         } else if pkt_type == TYPE_DATA {
-            if pos + 1 > data.len() {
-                return None;
-            }
-            fragment_id = data[pos];
+            fragment_id = *data.get(pos)?;
             pos += 1;
         }
 
         let payload = if (flags & FLAG_HAS_SIZE) != 0 {
-            if pos + 2 > data.len() {
-                return None;
-            }
-            let sz = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
+            let sz = read_u16_le(data, pos)? as usize;
             pos += 2;
             let end = pos.checked_add(sz)?;
             if end + 1 != data.len() {
                 return None;
             }
-            data[pos..end].to_vec()
+            data.get(pos..end)?.to_vec()
         } else if pkt_type == TYPE_SYN || pkt_type == TYPE_PING || pkt_type == TYPE_DISCONNECT {
             if pos + 1 != data.len() {
                 return None;
             }
             Vec::new()
         } else {
+            let end = data.len().checked_sub(1)?;
             if pos >= data.len() {
                 return None;
             }
-            data[pos..data.len() - 1].to_vec()
+            data.get(pos..end)?.to_vec()
         };
 
         Some(Self {
@@ -622,40 +600,30 @@ impl PrudpPacket {
         let Ok(payload_len) = u16::try_from(self.payload.len()) else {
             return Vec::new();
         };
-        let mut opts_buf = [0u8; 34];
-        let mut opt_len = 0usize;
+        let mut opts_vec = Vec::with_capacity(34);
         if let Some(sf) = self.supported_functions {
-            opts_buf[opt_len] = 0;
-            opts_buf[opt_len + 1] = 4;
-            opts_buf[opt_len + 2..opt_len + 6].copy_from_slice(&sf.to_le_bytes());
-            opt_len += 6;
+            opts_vec.extend_from_slice(&[0, 4]);
+            opts_vec.extend_from_slice(&sf.to_le_bytes());
         }
         if !self.conn_sig.is_empty() {
             let len = self.conn_sig.len().min(16);
-            opts_buf[opt_len] = 1;
-            opts_buf[opt_len + 1] = len as u8;
-            opts_buf[opt_len + 2..opt_len + 2 + len].copy_from_slice(&self.conn_sig[..len]);
-            opt_len += 2 + len;
+            opts_vec.push(1);
+            opts_vec.push(len as u8);
+            if let Some(prefix) = self.conn_sig.get(..len) {
+                opts_vec.extend_from_slice(prefix);
+            }
         }
         if self.pkt_type == TYPE_DATA {
-            opts_buf[opt_len] = 2;
-            opts_buf[opt_len + 1] = 1;
-            opts_buf[opt_len + 2] = self.fragment_id;
-            opt_len += 3;
+            opts_vec.extend_from_slice(&[2, 1, self.fragment_id]);
         }
         if let Some(init_seq) = self.initial_seq_id {
-            opts_buf[opt_len] = 3;
-            opts_buf[opt_len + 1] = 2;
-            opts_buf[opt_len + 2..opt_len + 4].copy_from_slice(&init_seq.to_le_bytes());
-            opt_len += 4;
+            opts_vec.extend_from_slice(&[3, 2]);
+            opts_vec.extend_from_slice(&init_seq.to_le_bytes());
         }
         if let Some(max_sub) = self.max_substream_id {
-            opts_buf[opt_len] = 4;
-            opts_buf[opt_len + 1] = 1;
-            opts_buf[opt_len + 2] = max_sub;
-            opt_len += 3;
+            opts_vec.extend_from_slice(&[4, 1, max_sub]);
         }
-        let opts = &opts_buf[..opt_len];
+        let opts = opts_vec.as_slice();
 
         let sig = if let Some(ak) = access_key {
             let Some(sig) = self.compute_v1_signature(opts, ak, session_key) else {
@@ -665,7 +633,10 @@ impl PrudpPacket {
         } else {
             let mut s = [0u8; 16];
             let copy_len = self.signature.len().min(16);
-            s[..copy_len].copy_from_slice(&self.signature[..copy_len]);
+            if let (Some(dst), Some(src)) = (s.get_mut(..copy_len), self.signature.get(..copy_len))
+            {
+                dst.copy_from_slice(src);
+            }
             s
         };
 
@@ -719,13 +690,17 @@ impl PrudpPacket {
         out.push(self.session_id);
         let mut sig = [0u8; 4];
         let copy_len = self.signature.len().min(4);
-        sig[..copy_len].copy_from_slice(&self.signature[..copy_len]);
+        if let (Some(dst), Some(src)) = (sig.get_mut(..copy_len), self.signature.get(..copy_len)) {
+            dst.copy_from_slice(src);
+        }
         out.extend_from_slice(&sig);
         out.extend_from_slice(&self.seq_id.to_le_bytes());
         if self.pkt_type == TYPE_SYN || self.pkt_type == TYPE_CONNECT {
             let mut cs = [0u8; 4];
             let n = self.conn_sig.len().min(4);
-            cs[..n].copy_from_slice(&self.conn_sig[..n]);
+            if let (Some(dst), Some(src)) = (cs.get_mut(..n), self.conn_sig.get(..n)) {
+                dst.copy_from_slice(src);
+            }
             out.extend_from_slice(&cs);
         } else if self.pkt_type == TYPE_DATA {
             out.push(self.fragment_id);
@@ -756,13 +731,17 @@ impl PrudpPacket {
         out.push(self.session_id);
         let mut sig = [0u8; 4];
         let copy_len = self.signature.len().min(4);
-        sig[..copy_len].copy_from_slice(&self.signature[..copy_len]);
+        if let (Some(dst), Some(src)) = (sig.get_mut(..copy_len), self.signature.get(..copy_len)) {
+            dst.copy_from_slice(src);
+        }
         out.extend_from_slice(&sig);
         out.extend_from_slice(&self.seq_id.to_le_bytes());
         if self.pkt_type == TYPE_SYN || self.pkt_type == TYPE_CONNECT {
             let mut cs = [0u8; 4];
             let n = self.conn_sig.len().min(4);
-            cs[..n].copy_from_slice(&self.conn_sig[..n]);
+            if let (Some(dst), Some(src)) = (cs.get_mut(..n), self.conn_sig.get(..n)) {
+                dst.copy_from_slice(src);
+            }
             out.extend_from_slice(&cs);
         } else if self.pkt_type == TYPE_DATA {
             out.push(self.fragment_id);
@@ -867,8 +846,8 @@ pub fn checksum_v0_u32(base: u8, data: &[u8]) -> u32 {
         sum = sum.wrapping_add(u32::from_le_bytes(c));
     }
     let mut tail = [0u8; 4];
-    for (i, &b) in rem.iter().enumerate() {
-        tail[i] = b;
+    for (dst, &b) in tail.iter_mut().zip(rem.iter()) {
+        *dst = b;
     }
     sum.wrapping_add(u32::from_le_bytes(tail))
 }
@@ -896,7 +875,9 @@ impl Rc4 {
         let key = if key.is_empty() { DEFAULT_RC4_KEY } else { key };
         let mut j = 0u8;
         for i in 0..256usize {
-            j = j.wrapping_add(s[i]).wrapping_add(key[i % key.len()]);
+            let si = s.get(i).copied().unwrap_or(0);
+            let ki = key.get(i % key.len()).copied().unwrap_or(0);
+            j = j.wrapping_add(si).wrapping_add(ki);
             s.swap(i, j as usize);
         }
         Self { s, i: 0, j: 0 }
@@ -906,9 +887,12 @@ impl Rc4 {
     pub fn apply(&mut self, buf: &mut [u8]) {
         for b in buf.iter_mut() {
             self.i = self.i.wrapping_add(1);
-            self.j = self.j.wrapping_add(self.s[self.i as usize]);
+            let si = self.s.get(self.i as usize).copied().unwrap_or(0);
+            self.j = self.j.wrapping_add(si);
             self.s.swap(self.i as usize, self.j as usize);
-            let k = self.s[self.s[self.i as usize].wrapping_add(self.s[self.j as usize]) as usize];
+            let a = self.s.get(self.i as usize).copied().unwrap_or(0);
+            let c = self.s.get(self.j as usize).copied().unwrap_or(0);
+            let k = self.s.get(a.wrapping_add(c) as usize).copied().unwrap_or(0);
             *b ^= k;
         }
     }

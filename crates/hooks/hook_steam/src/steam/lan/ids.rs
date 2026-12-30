@@ -489,7 +489,8 @@ pub(crate) fn steam_client_in_game() -> bool {
         let mut buf = [0u16; 1024];
         // SAFETY: `m` is a valid module handle and `buf` holds `buf.len()` `u16` elements.
         let len = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        let path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len.min(buf.len())]));
+        let slice = buf.get(..len.min(buf.len())).unwrap_or(&buf);
+        let path = std::path::PathBuf::from(String::from_utf16_lossy(slice));
         path.parent().is_some_and(|d| d.join("steam.exe").is_file())
     })
 }

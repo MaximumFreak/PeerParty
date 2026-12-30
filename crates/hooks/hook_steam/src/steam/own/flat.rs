@@ -175,9 +175,9 @@ pub(super) unsafe fn sanitize_launch_command_line(
             }
             && !slice.is_empty()
             && !slice.contains(&0)
+            && let Some(last) = slice.last_mut()
         {
-            let last = slice.len() - 1;
-            slice[last] = 0;
+            *last = 0;
         }
     }
     ret

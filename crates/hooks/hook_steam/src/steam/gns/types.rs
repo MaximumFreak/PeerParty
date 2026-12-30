@@ -114,7 +114,8 @@ pub(in crate::steam) unsafe fn identity_steam_id(p: *const Identity) -> Option<u
     }
     // SAFETY: `p` is non-null and the caller guarantees it points to a readable `Identity`.
     let i = unsafe { std::ptr::read_unaligned(p) };
-    (i.kind == IDENTITY_STEAMID).then(|| u64::from_le_bytes(std::array::from_fn(|k| i.data[k])))
+    let (&first8, _) = i.data.split_first_chunk::<8>()?;
+    (i.kind == IDENTITY_STEAMID).then_some(u64::from_le_bytes(first8))
 }
 
 /// # Safety

@@ -287,7 +287,7 @@ fn read_reg_string(h: HKEY, name: &str) -> Option<String> {
         return None;
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    Some(String::from_utf16_lossy(&buf[..end]))
+    Some(String::from_utf16_lossy(buf.get(..end).unwrap_or(&buf)))
 }
 
 fn process_alive(pid: u32) -> bool {
@@ -325,7 +325,7 @@ fn find_running_steam() -> Option<(u32, PathBuf)> {
                 .iter()
                 .position(|&c| c == 0)
                 .unwrap_or(entry.szExeFile.len());
-            let slice = &entry.szExeFile[..end];
+            let slice = entry.szExeFile.get(..end).unwrap_or(&entry.szExeFile);
             let is_steam = slice.len() == b"steam.exe".len()
                 && slice
                     .iter()
@@ -364,7 +364,7 @@ fn process_dir(pid: u32) -> Option<PathBuf> {
     if !ok || len == 0 {
         return None;
     }
-    let path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+    let path = PathBuf::from(String::from_utf16_lossy(buf.get(..len as usize)?));
     path.parent().map(Path::to_path_buf)
 }
 
@@ -378,9 +378,8 @@ fn steam_api_path() -> Option<PathBuf> {
             // SAFETY: `m` is a valid module handle and `buf` holds `buf.len()` `u16` elements.
             let len = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
             if len > 0 {
-                return Some(PathBuf::from(String::from_utf16_lossy(
-                    &buf[..len.min(buf.len())],
-                )));
+                let slice = buf.get(..len.min(buf.len())).unwrap_or(&buf);
+                return Some(PathBuf::from(String::from_utf16_lossy(slice)));
             }
         }
     }
@@ -504,7 +503,8 @@ fn is_active_process_key(nt_path: &str) -> bool {
     trimmed
         .len()
         .checked_sub(suffix.len())
-        .is_some_and(|start| trimmed[start..].eq_ignore_ascii_case(suffix))
+        .and_then(|start| trimmed.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
 }
 
 const KEY_NAME_INFORMATION: u32 = 3;
@@ -512,15 +512,13 @@ const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005_u32 as i32;
 const STATUS_BUFFER_TOO_SMALL: i32 = 0xC000_0023_u32 as i32;
 
 fn parse_key_name_info(buf: &[u8]) -> Option<String> {
-    if buf.len() < 4 {
+    let (len_bytes, rest) = buf.split_first_chunk::<4>()?;
+    let name_bytes = u32::from_le_bytes(*len_bytes) as usize;
+    let slice = rest.get(..name_bytes.min(rest.len()))?;
+    if slice.is_empty() {
         return None;
     }
-    let name_bytes = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
-    let end = 4usize.saturating_add(name_bytes).min(buf.len());
-    if end <= 4 {
-        return None;
-    }
-    let units: Vec<u16> = buf[4..end]
+    let units: Vec<u16> = slice
         .as_chunks::<2>()
         .0
         .iter()

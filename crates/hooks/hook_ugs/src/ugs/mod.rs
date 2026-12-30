@@ -138,12 +138,13 @@ fn scan_file_for_markers<'a>(path: &std::path::Path, markers: &'a [&'a [u8]]) ->
     let mut buf = vec![0u8; overlap + CHUNK];
     let mut carry = 0usize;
     loop {
-        let n = file.read(&mut buf[carry..]).ok()?;
+        let n = file.read(buf.get_mut(carry..)?).ok()?;
         if n == 0 {
             return None;
         }
         let end = carry + n;
-        if let Some(m) = markers.iter().copied().find(|m| contains(&buf[..end], m)) {
+        let window = buf.get(..end)?;
+        if let Some(m) = markers.iter().copied().find(|m| contains(window, m)) {
             return Some(m);
         }
         let keep = overlap.min(end);
