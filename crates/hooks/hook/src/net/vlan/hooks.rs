@@ -155,8 +155,13 @@ crate::sys::ffi::ffi_fn! {
 
         // 2. Explicit loopback bind (`127.0..span.x.y`): namespace per slot so hardcoded
         //    loopback bridges (`127.0.1.x`, `127.3.1.x`, `127.3.2.x`, `127.0.0.1:fixed`)
-        //    never collide across copies! Ephemeral `127.0.0.1:0` binds stay native.
-        if !should_isolate_loopback_bind(ip, port) {
+        //    never collide across copies! Ephemeral `127.0.0.1:0` binds—and follow-up
+        //    in-process binds reusing an OS-assigned port from an earlier `127.0.0.1:0`
+        //    bind—stay native so loopback socketpairs never split across `127.0.0.1` and
+        //    the slot namespace.
+        if !should_isolate_loopback_bind(ip, port)
+            || (ip == Ipv4Addr::LOCALHOST && is_native_loopback_port(is_udp, port))
+        {
             // SAFETY: Forwarding original `bind` arguments to the hooked real function.
             let rc = unsafe { real.call(s, name, len) };
             if rc == 0 {
@@ -165,6 +170,9 @@ crate::sys::ffi::ffi_fn! {
                 let bound_port = unsafe { real_sockname(s) }
                     .map(|(a, _)| a.port())
                     .unwrap_or(0);
+                if ip == Ipv4Addr::LOCALHOST && port == 0 && bound_port != 0 {
+                    note_native_loopback_port(is_udp, bound_port);
+                }
                 RUNTIME.sockets.write().insert(
                     s,
                     SockKind::LoopbackBound {
