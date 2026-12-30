@@ -1,3 +1,4 @@
+pub(crate) use peerparty_hook_playfab::api::lobby_address;
 pub(crate) use peerparty_hook_playfab::{core_loaded, entity_of, is_host, party, redirect};
 
 pub(crate) mod mp {

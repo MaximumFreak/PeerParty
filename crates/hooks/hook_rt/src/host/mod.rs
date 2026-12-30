@@ -24,9 +24,10 @@ pub use facade::{
 #[cfg(any(test, feature = "test-util"))]
 pub use noop::NoopHost;
 pub use traits::{
-    ConfigHost, CrossSdkHost, Host, HostServices, HttpsHost, HubHost, InputStateHost, InviteHost,
-    IpcHost, NetHost, NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn,
-    WindowStateHost,
+    ConfigHost, CrossSdkHost, CurlSdkHost, DemonwareSdkHost, Host, HostServices, HttpsHost,
+    HubHost, InputStateHost, InviteHost, IpcHost, NetHost, NetIpfwdHost, NetVlanHost, OverlayHost,
+    PlatformIdentitySdkHost, PlayFabSdkHost, ProcessHost, SavesHost, TlsConn, UgsSdkHost,
+    WindowStateHost, XboxLiveSdkHost,
 };
 pub use types::{HostRpcError, InviteDecision, Request, Waits};
 

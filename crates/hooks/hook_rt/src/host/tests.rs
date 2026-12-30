@@ -372,16 +372,22 @@ impl_test_host!(
     front: net::Front::Steam,
 );
 
-impl CrossSdkHost for StubHost {
+impl CurlSdkHost for StubHost {
     fn curl_trace(&self) -> bool {
         true
     }
     fn curl_xcurl_traced(&self) -> bool {
         false
     }
+}
+
+impl UgsSdkHost for StubHost {
     fn ugs_wanted(&self) -> bool {
         true
     }
+}
+
+impl DemonwareSdkHost for StubHost {
     fn demonware_active(&self) -> bool {
         false
     }
@@ -392,12 +398,18 @@ impl CrossSdkHost for StubHost {
         false
     }
     fn demonware_note_lpc_write(&self, _: &str, _: bool) {}
+}
+
+impl PlayFabSdkHost for StubHost {
     fn playfab_lobby_address(&self, _: PeerId, _: u16) -> Option<String> {
         None
     }
     fn playfab_entity_of(&self, peer: PeerId) -> String {
         sdk::fallback_playfab_entity_of(peer)
     }
+}
+
+impl PlatformIdentitySdkHost for StubHost {
     fn gfwl_active(&self) -> bool {
         false
     }
@@ -410,6 +422,9 @@ impl CrossSdkHost for StubHost {
     fn eos_product_user_id(&self, peer: PeerId) -> String {
         peer.hex()
     }
+}
+
+impl XboxLiveSdkHost for StubHost {
     fn xboxlive_learn(&self, _: u64) {}
     fn xboxlive_my_xuid(&self) -> Option<u64> {
         Some(7)
@@ -439,16 +454,22 @@ impl_test_host!(
     front: net::Front::Eos,
 );
 
-impl CrossSdkHost for AltHost {
+impl CurlSdkHost for AltHost {
     fn curl_trace(&self) -> bool {
         false
     }
     fn curl_xcurl_traced(&self) -> bool {
         false
     }
+}
+
+impl UgsSdkHost for AltHost {
     fn ugs_wanted(&self) -> bool {
         false
     }
+}
+
+impl DemonwareSdkHost for AltHost {
     fn demonware_active(&self) -> bool {
         false
     }
@@ -459,12 +480,18 @@ impl CrossSdkHost for AltHost {
         false
     }
     fn demonware_note_lpc_write(&self, _: &str, _: bool) {}
+}
+
+impl PlayFabSdkHost for AltHost {
     fn playfab_lobby_address(&self, _: PeerId, _: u16) -> Option<String> {
         None
     }
     fn playfab_entity_of(&self, peer: PeerId) -> String {
         sdk::fallback_playfab_entity_of(peer)
     }
+}
+
+impl PlatformIdentitySdkHost for AltHost {
     fn gfwl_active(&self) -> bool {
         false
     }
@@ -477,6 +504,9 @@ impl CrossSdkHost for AltHost {
     fn eos_product_user_id(&self, peer: PeerId) -> String {
         peer.hex()
     }
+}
+
+impl XboxLiveSdkHost for AltHost {
     fn xboxlive_learn(&self, _: u64) {}
     fn xboxlive_my_xuid(&self) -> Option<u64> {
         None
