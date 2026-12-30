@@ -5,8 +5,8 @@ use std::path::Path;
 
 use peerparty_rt::icon_art;
 use peerparty_rt::store::unique_tmp_path;
-use peerparty_sys::steamos_art;
 
+use crate::art as steamos_art;
 use crate::error::SteamosError;
 
 fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Result<(), SteamosError> {

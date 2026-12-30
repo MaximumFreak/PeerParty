@@ -10,6 +10,10 @@ from .graph import WorkspaceGraph
 ARCHITECTURE_MAP_REL = "docs/architecture-map.md"
 TIER0_MEMBERS = ("base", "protocol", "vk_proto")
 TIER1_MEMBERS = ("core", "rt", "hook_rt", "vk_layer")
+TIER2A_CORE_MEMBERS = ("input", "sys", "gfx", "ui_kit")
+TIER2A_PLATFORM_MEMBERS = ("display", "scan", "steamos", "companion")
+TIER2A_FEATURE_MEMBERS = ("layout", "perf", "overlay")
+TIER2A_SHELL_MEMBERS = ("shell_ui",)
 TIER2B_MEMBERS = ("hook_input", "hook_video", "hook_window", "hook_voice", "hook_saves")
 TIER3_MEMBERS = ("host", "hook", "app")
 
@@ -46,11 +50,32 @@ def _classify_tiers(
     return t0, t1, t2a, t2b, t2c, t3
 
 
+def _tier2a_subranks(
+    graph: WorkspaceGraph, t2a: list[str]
+) -> dict[str, tuple[int, str]]:
+    """Classify Tier 2a crates into ordered sub-ranks:
+    2a-core -> 2a-platform -> 2a-feature -> 2a-shell."""
+    t2a_set = set(t2a)
+    result: dict[str, tuple[int, str]] = {}
+    for sub_rank, sub_label, names in (
+        (0, "2a-core", TIER2A_CORE_MEMBERS),
+        (1, "2a-platform", TIER2A_PLATFORM_MEMBERS),
+        (2, "2a-feature", TIER2A_FEATURE_MEMBERS),
+        (3, "2a-shell", TIER2A_SHELL_MEMBERS),
+    ):
+        for name in names:
+            if (m := graph.find_member(name)) and m in t2a_set:
+                result[m] = (sub_rank, sub_label)
+    return result
+
+
 def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
     """Verify no workspace crate depends on a crate in a strictly higher tier
-    (0 -> 1 -> 2a/2b -> 2c -> 3), across app/hook sibling tracks (2a <-> 2b/2c),
-    or between Tier 2c SDK stand-ins (2c -> 2c)."""
+    (0 -> 1 -> 2a/2b -> 2c -> 3), across Tier 2a sub-ranks
+    (2a-core -> 2a-platform -> 2a-feature -> 2a-shell), across app/hook sibling
+    tracks (2a <-> 2b/2c), or between Tier 2c SDK stand-ins (2c -> 2c)."""
     t0, t1, t2a, t2b, t2c, t3 = _classify_tiers(graph)
+    t2a_sub = _tier2a_subranks(graph, t2a)
     protocol = graph.find_member("protocol")
     base = graph.find_member("base")
     vk_proto = graph.find_member("vk_proto")
@@ -79,13 +104,16 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
         if t0_m is None:
             continue
         for dep in sorted(graph.deps.get(t0_m, ())):
-            if dep != protocol and (dep not in tier_rank or tier_rank[dep] == 0):
+            if dep != protocol:
                 errors.append(
                     f"{t0_m} (tier 0) may only depend on {protocol or 'protocol'}, found {dep}"
                 )
     for m in sorted(graph.members):
         if m not in tier_rank:
             errors.append(f"{m}: missing from architecture tier classification")
+            continue
+        if tier_label[m] == "2a" and m not in t2a_sub:
+            errors.append(f"{m}: missing from Tier 2a sub-rank classification")
             continue
         for dep in sorted(graph.deps.get(m, ())):
             if dep not in tier_rank:
@@ -103,6 +131,11 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
                 errors.append(
                     f"{m} (tier {tier_label[m]}) depends on sibling tier {dep} (tier {tier_label[dep]})"
                 )
+            elif tier_label[m] == "2a" and tier_label[dep] == "2a":
+                if dep in t2a_sub and t2a_sub[dep][0] > t2a_sub[m][0]:
+                    errors.append(
+                        f"{m} (tier {t2a_sub[m][1]}) depends on higher Tier 2a sub-rank {dep} (tier {t2a_sub[dep][1]})"
+                    )
             elif tier_label[m] == "2c" and tier_label[dep] == "2c":
                 errors.append(f"{m} (tier 2c) depends on sibling SDK stand-in {dep} (tier 2c)")
     return errors

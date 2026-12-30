@@ -70,6 +70,20 @@ impl InputMapping {
     }
 }
 
+impl peerparty_base::CursorInputView for InputMapping {
+    fn fast_mouse(&self) -> Option<&FastMouseBlock> {
+        InputMapping::fast_mouse(self)
+    }
+
+    fn cursor_channel(&self) -> Option<&CursorChannel> {
+        InputMapping::cursor_channel(self)
+    }
+
+    fn cursor_bitmap(&self) -> Option<&CursorBitmapSlot> {
+        InputMapping::cursor_bitmap(self)
+    }
+}
+
 impl Drop for InputMapping {
     fn drop(&mut self) {
         #[cfg(windows)]

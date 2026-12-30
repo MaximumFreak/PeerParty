@@ -7,7 +7,7 @@
 //! Unix domain socket (`SCM_RIGHTS`). When inactive or on any error, every hook fails
 //! open as a transparent pass-through and never panics across C FFI.
 
-#![deny(clippy::undocumented_unsafe_blocks)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![cfg_attr(
     not(test),
     deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)

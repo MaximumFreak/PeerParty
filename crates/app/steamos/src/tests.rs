@@ -1,6 +1,7 @@
 use super::*;
 
-use peerparty_sys::{linux_vk_layer, steamos_art};
+use crate::art as steamos_art;
+use peerparty_sys::linux_vk_layer;
 
 use crate::install::desktop_entry_content;
 

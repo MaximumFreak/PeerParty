@@ -14,24 +14,7 @@ pub(crate) const BTN_ACTIVE: Color32 = Color32::from_rgb(52, 88, 172);
 pub(crate) const BORDER: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 34);
 
 /// Distinct accent colors per player slot (scales seamlessly to 16 players).
-pub const PLAYER_COLORS: [Color32; 16] = [
-    Color32::from_rgb(82, 146, 255),  // P1: blue
-    Color32::from_rgb(52, 211, 153),  // P2: emerald
-    Color32::from_rgb(251, 191, 36),  // P3: amber
-    Color32::from_rgb(167, 139, 250), // P4: violet
-    Color32::from_rgb(244, 114, 182), // P5: pink
-    Color32::from_rgb(56, 189, 248),  // P6: sky
-    Color32::from_rgb(251, 146, 60),  // P7: orange
-    Color32::from_rgb(163, 230, 53),  // P8: lime
-    Color32::from_rgb(248, 113, 113), // P9: rose
-    Color32::from_rgb(45, 212, 191),  // P10: teal
-    Color32::from_rgb(192, 132, 252), // P11: purple
-    Color32::from_rgb(250, 204, 21),  // P12: yellow
-    Color32::from_rgb(129, 140, 248), // P13: indigo
-    Color32::from_rgb(74, 222, 128),  // P14: green
-    Color32::from_rgb(251, 113, 133), // P15: coral
-    Color32::from_rgb(34, 211, 238),  // P16: cyan
-];
+pub use peerparty_ui_kit::theme::PLAYER_COLORS;
 
 /// Accent RGBA bytes `[r, g, b, a]` for player `i`.
 pub fn player_accent_rgba(i: usize) -> [u8; 4] {
