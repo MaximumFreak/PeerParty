@@ -193,13 +193,16 @@ impl IdleShellUi {
                 .is_some_and(|c| std::mem::take(&mut c.focus));
             let pad_count = d.nav.pads.device_count();
             let pad_tooltip = if pad_count > 0 {
-                d.nav
-                    .pads
-                    .devices()
-                    .into_iter()
-                    .map(|dev| dev.label)
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                let devs = d.nav.pads.devices();
+                let cap: usize = devs.iter().map(|dev| dev.label.len() + 1).sum();
+                let mut out = String::with_capacity(cap);
+                for (i, dev) in devs.iter().enumerate() {
+                    if i > 0 {
+                        out.push('\n');
+                    }
+                    out.push_str(&dev.label);
+                }
+                out
             } else {
                 String::new()
             };

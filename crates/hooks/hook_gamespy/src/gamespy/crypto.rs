@@ -163,16 +163,13 @@ pub(crate) fn parse_kv_pairs(bytes: &[u8]) -> Vec<(String, String)> {
     if trimmed.is_empty() {
         return Vec::new();
     }
-    let parts: Vec<&str> = trimmed.split('\\').collect();
-    let mut out = Vec::with_capacity(parts.len() / 2 + 1);
-    let mut i = 0;
-    while i < parts.len() {
-        let key = parts[i];
-        let val = parts.get(i + 1).copied().unwrap_or("");
+    let mut out = Vec::new();
+    let mut parts = trimmed.split('\\');
+    while let Some(key) = parts.next() {
+        let val = parts.next().unwrap_or("");
         if !key.is_empty() {
             out.push((key.to_string(), val.to_string()));
         }
-        i += 2;
     }
     out
 }
