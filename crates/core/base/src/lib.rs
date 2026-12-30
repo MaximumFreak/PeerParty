@@ -12,7 +12,10 @@
 //! - [`loopback_only`] and [`wide_str`]
 
 #![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
