@@ -426,7 +426,7 @@ pub(super) fn wrap_as_if(real: usize, version: &str, server: bool, active: bool)
     // How many slots of each name came before: an overload's `name@N` (see `slot`).
     let mut before: HashMap<&str, usize> = HashMap::new();
     let note = noted(fam, server).then_some(note_forwarded as vtable::Note);
-    let Some((vtable, ours)) = vtable::build_noted(
+    let Some((table, ours)) = vtable::build_noted_owned(
         names.len(),
         |i| {
             let n = *names.get(i)?;
@@ -444,11 +444,12 @@ pub(super) fn wrap_as_if(real: usize, version: &str, server: bool, active: bool)
     };
     let proxy = {
         // Another thread may have wrapped the same object meanwhile: check under the
-        // lock before leaking so the losing thread never leaks a Proxy.
+        // lock before leaking so the losing thread drops `table` cleanly.
         let mut proxies = crate::steam::lock_sdk(&STATE.proxies, "steam.obj.proxies");
         if let Some(p) = proxies.get(&(real, server)) {
             return *p;
         }
+        let vtable = Box::leak(table).as_mut_ptr() as *const usize;
         let proxy = Box::leak(Box::new(Proxy {
             vtable,
             real,
