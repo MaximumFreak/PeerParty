@@ -233,7 +233,12 @@ crate::sys::ffi::ffi_fn! {
         let Some(host) = super::state().winhttp.host_or_clear_request(connection, h) else {
             return h;
         };
-        let verb = Some(wstr(verb)).filter(|v| !v.is_empty()).unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
+        let mut verb = wstr(verb);
+        if verb.is_empty() {
+            verb.push_str("GET");
+        } else {
+            verb.make_ascii_uppercase();
+        }
         let path = Some(wstr(object)).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into());
         let is_xbl = host.ends_with(".xboxlive.com");
         if is_xbl && let Some(x) = super::own_xuid_for(&verb, &host, &path) {
