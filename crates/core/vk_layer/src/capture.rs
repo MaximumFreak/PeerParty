@@ -587,6 +587,40 @@ impl SwapchainCapture {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_slot_host_busy(&self, slot_idx: usize) -> bool {
+        self.slots.get(slot_idx).is_some_and(|s| s.host_busy)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dummy_for_test(generation: u32) -> Self {
+        let slots = (0..SLOTS)
+            .map(|i| CaptureSlot {
+                image: (i + 1) as vk::VkImage,
+                memory: (i + 10) as vk::VkDeviceMemory,
+                cmd: (0x1000 + i) as vk::VkCommandBuffer,
+                done_semaphore: (i + 20) as vk::VkSemaphore,
+                export_fence: (i + 30) as vk::VkFence,
+                sync: SlotSync::Ready,
+                host_busy: false,
+            })
+            .collect();
+        Self {
+            generation,
+            width: 64,
+            height: 64,
+            capture_vk_format: 44,
+            queue_family: 0,
+            can_drm_mod: false,
+            negotiated_with_caps: true,
+            pending_linear_rebuild: false,
+            has_external_fence_fd: false,
+            cmd_pool: 0,
+            slots,
+            seq: 0,
+        }
+    }
+
     pub(crate) fn on_release(&mut self, slot: u8) {
         if let Some(slot) = self.slots.get_mut(usize::from(slot)) {
             slot.host_busy = false;
