@@ -275,10 +275,9 @@ class LiveWorkspaceTests(unittest.TestCase):
         rendered = wg.render_architecture_map(g)
         for m in g.members:
             self.assertIn(f"| `{m}` |", rendered)
-        for m in ("crates/app/ui_kit", "crates/app/scan"):
+        for m in ("crates/app/ui_kit", "crates/app/scan", "crates/app/steamos"):
             self.assertEqual(wg.detect_unsafe_policy(g.root, m), "forbid")
         self.assertEqual(wg.detect_unsafe_policy(g.root, "crates/app/shell_ui"), "forbid (prod)")
-        self.assertEqual(wg.detect_unsafe_policy(g.root, "crates/app/steamos"), "deny")
         for m in (
             "crates/core/base",
             "crates/core/protocol",

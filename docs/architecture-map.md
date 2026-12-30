@@ -42,7 +42,7 @@ Modularized desktop, compositor, scan, input, layout, and UI crates.
 | `crates/app/scan` | `peerparty_scan` | `forbid` | `crates/app/rt`, `crates/app/sys`, `crates/core/core`, `crates/core/protocol` | 1 | `crates/app/scan/AGENTS.md` |
 | `crates/app/perf` | `peerparty_perf` | `documented` | `crates/app/gfx`, `crates/app/rt`, `crates/app/sys`, `crates/app/ui_kit`, `crates/core/protocol` | 3 | `crates/app/perf/AGENTS.md` |
 | `crates/app/overlay` | `peerparty_overlay` | `forbid` | `crates/app/input`, `crates/app/rt`, `crates/app/ui_kit`, `crates/core/protocol` | 1 | `crates/app/overlay/AGENTS.md` |
-| `crates/app/steamos` | `peerparty_steamos` | `deny` | `crates/app/display`, `crates/app/rt`, `crates/app/sys`, `crates/core/base`, `crates/core/protocol` | 2 | `crates/app/steamos/AGENTS.md` |
+| `crates/app/steamos` | `peerparty_steamos` | `forbid` | `crates/app/display`, `crates/app/rt`, `crates/app/sys`, `crates/core/base`, `crates/core/protocol` | 2 | `crates/app/steamos/AGENTS.md` |
 | `crates/app/shell_ui` | `peerparty_shell_ui` | `forbid (prod)` | `crates/app/display`, `crates/app/gfx`, `crates/app/input`, `crates/app/layout`, `crates/app/perf`, `crates/app/rt`, `crates/app/sys`, `crates/app/ui_kit`, `crates/core/protocol` | 2 | `crates/app/shell_ui/AGENTS.md` |
 
 ## Tier 2b — Hook Primitives
