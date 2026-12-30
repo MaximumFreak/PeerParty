@@ -244,7 +244,10 @@ fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
         }
         peers.sort_by_key(|(p, _)| p.0);
 
-        let mut hash_input = format!("accelbyte.mm:{}:", ticket.match_pool).into_bytes();
+        let mut hash_input = Vec::with_capacity(14 + ticket.match_pool.len() + peers.len() * 16);
+        hash_input.extend_from_slice(b"accelbyte.mm:");
+        hash_input.extend_from_slice(ticket.match_pool.as_bytes());
+        hash_input.push(b':');
         for (p, _) in &peers {
             hash_input.extend_from_slice(&p.0);
         }

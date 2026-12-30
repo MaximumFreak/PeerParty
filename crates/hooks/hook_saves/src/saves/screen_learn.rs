@@ -280,13 +280,20 @@ fn key_id(key: isize, sub: Option<&str>) -> String {
         p.push('\\');
         p.push_str(s);
     }
-    let parts: Vec<&str> = p.rsplit('\\').filter(|x| !x.is_empty()).take(2).collect();
-    parts
-        .iter()
-        .rev()
-        .map(|x| x.to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join("\\")
+    let mut it = p.rsplit('\\').filter(|x| !x.is_empty());
+    let Some(last) = it.next() else {
+        return String::new();
+    };
+    let prev = it.next();
+    let cap = last.len() + prev.map_or(0, |x| x.len() + 1);
+    let mut out = String::with_capacity(cap);
+    if let Some(prev) = prev {
+        out.push_str(prev);
+        out.push('\\');
+    }
+    out.push_str(last);
+    out.make_ascii_lowercase();
+    out
 }
 
 /// Which side a learned registry value is (true: the width), for key `id`, name `n`.
