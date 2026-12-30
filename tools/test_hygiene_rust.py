@@ -957,15 +957,9 @@ class HygieneRustTests(unittest.TestCase):
             fn_errs = hc.check_fn_sizes(
                 root, ["crates/app/demo"], max_lines=10, baseline_path=bp_fn
             )
-            unsafe_errs = hc.check_unsafe_safety(
-                root, ["crates/app/demo"], baseline_path=bp_unsafe
-            )
-            self.assertTrue(
-                any("crates/app/demo/build.rs" in e for e in file_errs), file_errs
-            )
-            self.assertTrue(
-                any("crates/app/demo/build.rs::main" in e for e in fn_errs), fn_errs
-            )
+            unsafe_errs = hc.check_unsafe_safety(root, ["crates/app/demo"], baseline_path=bp_unsafe)
+            self.assertTrue(any("crates/app/demo/build.rs" in e for e in file_errs), file_errs)
+            self.assertTrue(any("crates/app/demo/build.rs::main" in e for e in fn_errs), fn_errs)
             self.assertTrue(
                 any("crates/app/demo/build_support/gen.rs" in e for e in unsafe_errs),
                 unsafe_errs,
