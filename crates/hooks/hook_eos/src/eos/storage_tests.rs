@@ -154,6 +154,21 @@ fn write_chunk_size_clamps_default_and_oversized_requests() {
 }
 
 #[test]
+fn exceeded_zero_byte_writes_bounds_and_resets() {
+    let mut zeros = 0usize;
+    for _ in 0..(MAX_ZERO_BYTE_CONTINUES - 1) {
+        assert!(!exceeded_zero_byte_writes(&mut zeros, 0));
+    }
+    assert!(exceeded_zero_byte_writes(&mut zeros, 0));
+
+    // Any non-zero write resets the consecutive zero counter.
+    assert!(!exceeded_zero_byte_writes(&mut zeros, 1));
+    assert_eq!(zeros, 0);
+    assert!(!exceeded_zero_byte_writes(&mut zeros, 0));
+    assert_eq!(zeros, 1);
+}
+
+#[test]
 fn duplicate_file_preserves_self_copy_and_copies_to_new_destination() {
     let dir =
         std::env::temp_dir().join(format!("peerparty-eos-storage-dup-{}", std::process::id()));

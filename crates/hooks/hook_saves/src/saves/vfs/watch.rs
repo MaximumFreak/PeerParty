@@ -160,13 +160,13 @@ const MAX_DISCOVERED_BYTES: u64 = 4 * 1024 * 1024;
 /// Notes one line in player 1's `discovered.txt`, once.
 pub fn note(st: &State, line: Discovered) {
     let _busy = Busy::enter();
-    {
-        let mut n = lock_sdk(&VFS.noted, "saves.vfs.noted");
-        if n.contains(&line) || n.len() >= layout::MAX_DISCOVERED {
-            return;
-        }
-        n.insert(line.clone());
+    // Hold `VFS.noted` across the read-modify-write so concurrent discoveries
+    // cannot overwrite each other's additions to `discovered.txt`.
+    let mut n = lock_sdk(&VFS.noted, "saves.vfs.noted");
+    if n.contains(&line) || n.len() >= layout::MAX_DISCOVERED {
+        return;
     }
+    n.insert(line.clone());
     let path = st.first.join(layout::DISCOVERED);
     let text = crate::util::local_store::read_to_string_bounded(&path, MAX_DISCOVERED_BYTES)
         .unwrap_or_default();

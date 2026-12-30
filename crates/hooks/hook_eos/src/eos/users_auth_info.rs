@@ -273,8 +273,12 @@ crate::sys::ffi::ffi_fn! {
             RefreshExpiresIn: 0.0,
             RefreshExpiresAt: owned_str(&mut keep, ""),
         };
+        let p = hand_out(token, keep);
+        if p == 0 {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `out` was checked non-null above.
-        unsafe { *out = hand_out(token, keep) };
+        unsafe { *out = p };
         SUCCESS
     }
 }
@@ -300,8 +304,12 @@ crate::sys::ffi::ffi_fn! {
             AccountId: ids::epic(peer),
             JsonWebToken: owned_str(&mut keep, &format!("peerparty.{}", peer.hex())),
         };
+        let p = hand_out(token, keep);
+        if p == 0 {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `out` was checked non-null above.
-        unsafe { *out = hand_out(token, keep) };
+        unsafe { *out = p };
         SUCCESS
     }
 }
@@ -601,8 +609,12 @@ crate::sys::ffi::ffi_fn! {
             Nickname: owned_str(&mut keep, &name),
             DisplayNameSanitized: owned_str(&mut keep, &name),
         };
+        let p = hand_out(info, keep);
+        if p == 0 {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `out` was checked non-null above.
-        unsafe { *out = hand_out(info, keep) };
+        unsafe { *out = p };
         SUCCESS
     }
 }
@@ -635,8 +647,12 @@ crate::sys::ffi::ffi_fn! {
             Nickname: owned_str(&mut keep, &name),
             PlatformType: PLATFORM_EPIC,
         };
+        let p = hand_out(info, keep);
+        if p == 0 {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `out` was checked non-null above.
-        unsafe { *out = hand_out(info, keep) };
+        unsafe { *out = p };
         SUCCESS
     }
 }

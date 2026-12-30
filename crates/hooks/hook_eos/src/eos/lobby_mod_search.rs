@@ -445,8 +445,12 @@ eos_fn! {
             AllowedPlatformIds: 0,
             AllowedPlatformIdsCount: 0,
         };
+        let p = hand_out(info, keep);
+        if p == 0 {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `out` is checked non-null above.
-        unsafe { *out = hand_out(info, keep) };
+        unsafe { *out = p };
         SUCCESS
     };
     pub(super) details_attr_by_index(h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
@@ -457,8 +461,12 @@ eos_fn! {
         let i = unsafe { (*o).Value } as usize;
         match with_details(h, None, |l| l.attrs.iter().filter(|a| !ours(a)).nth(i).cloned()) {
             Some(a) => {
+                let p = hand_out_attr(&a);
+                if p == 0 {
+                    return LIMIT_EXCEEDED;
+                }
                 // SAFETY: `out` is checked non-null above.
-                unsafe { *out = hand_out_attr(&a) };
+                unsafe { *out = p };
                 SUCCESS
             }
             None => INVALID_PARAMETERS,
@@ -472,8 +480,12 @@ eos_fn! {
         let k = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
         match with_details(h, None, |l| l.attr(&k).filter(|a| !ours(a)).cloned()) {
             Some(a) => {
+                let p = hand_out_attr(&a);
+                if p == 0 {
+                    return LIMIT_EXCEEDED;
+                }
                 // SAFETY: `out` is checked non-null above.
-                unsafe { *out = hand_out_attr(&a) };
+                unsafe { *out = p };
                 SUCCESS
             }
             None => {
@@ -515,8 +527,12 @@ eos_fn! {
         });
         match attr {
             Some(a) => {
+                let p = hand_out_attr(&a);
+                if p == 0 {
+                    return LIMIT_EXCEEDED;
+                }
                 // SAFETY: `out` is checked non-null above.
-                unsafe { *out = hand_out_attr(&a) };
+                unsafe { *out = p };
                 SUCCESS
             }
             None => INVALID_PARAMETERS,
@@ -536,8 +552,12 @@ eos_fn! {
         });
         match attr {
             Some(a) => {
+                let p = hand_out_attr(&a);
+                if p == 0 {
+                    return LIMIT_EXCEEDED;
+                }
                 // SAFETY: `out` is checked non-null above.
-                unsafe { *out = hand_out_attr(&a) };
+                unsafe { *out = p };
                 SUCCESS
             }
             None => NOT_FOUND,
@@ -559,8 +579,12 @@ eos_fn! {
             Platform: 0,
             bAllowsCrossplay: 1,
         };
+        let p = hand_out(info, Vec::new());
+        if p == 0 {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `out` is checked non-null above.
-        unsafe { *out = hand_out(info, Vec::new()) };
+        unsafe { *out = p };
         SUCCESS
     };
 }

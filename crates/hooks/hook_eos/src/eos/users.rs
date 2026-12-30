@@ -427,8 +427,12 @@ crate::sys::ffi::ffi_fn! {
             AccountIdType: 0,
             LastLoginTime: -1,
         };
+        let p = hand_out(info, keep);
+        if p == 0 {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `out` was checked non-null above.
-        unsafe { *out = hand_out(info, keep) };
+        unsafe { *out = p };
         SUCCESS
     }
 }
@@ -559,8 +563,12 @@ crate::sys::ffi::ffi_fn! {
             AccountIdType: kind,
             LastLoginTime: -1,
         };
+        let p = hand_out(info, keep);
+        if p == 0 {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `out` was checked non-null above.
-        unsafe { *out = hand_out(info, keep) };
+        unsafe { *out = p };
         SUCCESS
     }
 }
@@ -607,8 +615,12 @@ crate::sys::ffi::ffi_fn! {
             AccountIdType: kind,
             LastLoginTime: -1,
         };
+        let p = hand_out(info, keep);
+        if p == 0 {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `out` was checked non-null above.
-        unsafe { *out = hand_out(info, keep) };
+        unsafe { *out = p };
         SUCCESS
     }
 }
@@ -634,8 +646,12 @@ crate::sys::ffi::ffi_fn! {
             ProductUserId: ids::puid(peer),
             JsonWebToken: owned_str(&mut keep, &format!("peerparty.{}", peer.hex())),
         };
+        let p = hand_out(token, keep);
+        if p == 0 {
+            return LIMIT_EXCEEDED;
+        }
         // SAFETY: `out` was checked non-null above.
-        unsafe { *out = hand_out(token, keep) };
+        unsafe { *out = p };
         SUCCESS
     }
 }

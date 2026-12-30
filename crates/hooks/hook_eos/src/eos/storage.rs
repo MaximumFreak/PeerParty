@@ -665,6 +665,18 @@ fn write_chunk_size(requested: u32) -> usize {
     }
 }
 
+const MAX_ZERO_BYTE_CONTINUES: usize = 64;
+
+fn exceeded_zero_byte_writes(zero_continues: &mut usize, take: usize) -> bool {
+    if take == 0 {
+        *zero_continues = zero_continues.saturating_add(1);
+        *zero_continues >= MAX_ZERO_BYTE_CONTINUES
+    } else {
+        *zero_continues = 0;
+        false
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn player_write(_h: usize, o: *const TransferOptions, cd: usize, cb: usize) -> usize {
         if o.is_null() {
@@ -697,6 +709,7 @@ crate::sys::ffi::ffi_fn! {
             let mut contents = Vec::new();
             let mut buf = vec![0u8; chunk];
             let mut result = SUCCESS;
+            let mut zero_continues = 0usize;
             loop {
                 if req.canceled.load(Ordering::Relaxed) {
                     result = CANCELED;
@@ -728,7 +741,13 @@ crate::sys::ffi::ffi_fn! {
                     break;
                 }
                 match answer {
-                    WRITE_CONTINUE => continue,
+                    WRITE_CONTINUE => {
+                        if exceeded_zero_byte_writes(&mut zero_continues, take) {
+                            result = FAILED;
+                            break;
+                        }
+                        continue;
+                    }
                     WRITE_COMPLETE => break,
                     WRITE_CANCEL => {
                         result = CANCELED;

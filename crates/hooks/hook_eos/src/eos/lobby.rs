@@ -650,6 +650,39 @@ fn hold(ev: &Event) -> bool {
     }
 }
 
+fn deliver_join_token(token: u64, lobby_cb: &str, joined: bool, code: i32, id: usize) {
+    let Some((_, _, waiting)) = super::lock_sdk(&H, "eos.lobby.h").delivering.remove(&token) else {
+        return;
+    };
+    for (cb, cd) in waiting {
+        let info = abi::CompletionId {
+            ResultCode: code,
+            ClientData: cd,
+            Id: id,
+        };
+        // SAFETY: `cb` is the game-supplied EOS completion callback for `join_lobby`.
+        unsafe { call(cb, &info) };
+    }
+    // Then what happened in the lobby meanwhile, in order — unless a newer
+    // join for the same lobby is now in flight or delivering.
+    let held = {
+        let mut h = super::lock_sdk(&H, "eos.lobby.h");
+        let newer =
+            h.joins.contains_key(lobby_cb) || h.delivering.values().any(|(l, _, _)| l == lobby_cb);
+        if newer {
+            VecDeque::new()
+        } else {
+            h.held_order.retain(|k| k != lobby_cb);
+            h.held.remove(lobby_cb).unwrap_or_default()
+        }
+    };
+    if joined {
+        for ev in &held {
+            notify(ev);
+        }
+    }
+}
+
 fn notify(ev: &Event) {
     match ev {
         Event::SearchDone { search, results } => {
@@ -707,47 +740,11 @@ fn notify(ev: &Event) {
             let (code, id) = (join_result(*result), intern(lobby) as usize);
             let lobby_cb = lobby.clone();
             if !later_after(JOIN_LATENCY, move || {
-                let Some((_, _, waiting)) =
-                    super::lock_sdk(&H, "eos.lobby.h").delivering.remove(&token)
-                else {
-                    return;
-                };
-                for (cb, cd) in waiting {
-                    let info = abi::CompletionId {
-                        ResultCode: code,
-                        ClientData: cd,
-                        Id: id,
-                    };
-                    // SAFETY: `cb` is the game-supplied EOS completion callback for `join_lobby`.
-                    unsafe { call(cb, &info) };
-                }
-                // Then what happened in the lobby meanwhile, in order — unless a newer
-                // join for the same lobby is now in flight or delivering.
-                let held = {
-                    let mut h = super::lock_sdk(&H, "eos.lobby.h");
-                    let newer = h.joins.contains_key(&lobby_cb)
-                        || h.delivering.values().any(|(l, _, _)| l == &lobby_cb);
-                    if newer {
-                        VecDeque::new()
-                    } else {
-                        h.held_order.retain(|k| k != &lobby_cb);
-                        h.held.remove(&lobby_cb).unwrap_or_default()
-                    }
-                };
-                if joined {
-                    for ev in &held {
-                        notify(ev);
-                    }
-                }
+                deliver_join_token(token, &lobby_cb, joined, code, id);
             }) {
-                let mut h = super::lock_sdk(&H, "eos.lobby.h");
-                h.delivering.remove(&token);
-                let newer = h.joins.contains_key(lobby)
-                    || h.delivering.values().any(|(l, _, _)| l == lobby);
-                if !newer {
-                    h.held.remove(lobby);
-                    h.held_order.retain(|k| k != lobby);
-                }
+                // Delayed queue is full: deliver immediately outside the lock rather than
+                // dropping waiting callbacks.
+                deliver_join_token(token, lobby, joined, code, id);
             }
         }
         Event::LobbyUpdated { lobby } => {

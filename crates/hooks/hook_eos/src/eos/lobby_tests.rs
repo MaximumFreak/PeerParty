@@ -52,6 +52,57 @@ fn joins_in_flight_hold_their_lobbys_notifications() {
 }
 
 #[test]
+fn deliver_join_token_invokes_callbacks_and_drains_held() {
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    static CODE: AtomicI32 = AtomicI32::new(-1);
+    static CD: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn cb(info: *const abi::CompletionId) {
+        // SAFETY: `deliver_join_token` passes a valid stack reference to `CompletionId`.
+        let info = unsafe { &*info };
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        CODE.store(info.ResultCode, Ordering::SeqCst);
+        CD.store(info.ClientData, Ordering::SeqCst);
+    }
+
+    let _guard = super::super::test_lock();
+    CALLS.store(0, Ordering::SeqCst);
+    CODE.store(-1, Ordering::SeqCst);
+    CD.store(0, Ordering::SeqCst);
+
+    let lobby = "test-lobby-deliver-direct".to_string();
+    let token = 0x10B0_0001;
+    {
+        let mut h = crate::eos::lock_sdk(&H, "eos.lobby.h");
+        h.delivering.insert(
+            token,
+            (
+                lobby.clone(),
+                true,
+                vec![(cb as *const () as usize, 0xABCD)],
+            ),
+        );
+        h.held_order.push_back(lobby.clone());
+        h.held.insert(lobby.clone(), VecDeque::new());
+    }
+
+    deliver_join_token(token, &lobby, true, SUCCESS, 0);
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(CODE.load(Ordering::SeqCst), SUCCESS);
+    assert_eq!(CD.load(Ordering::SeqCst), 0xABCD);
+    {
+        let h = crate::eos::lock_sdk(&H, "eos.lobby.h");
+        assert!(!h.delivering.contains_key(&token));
+        assert!(!h.held.contains_key(&lobby));
+    }
+
+    // Second invocation is a no-op.
+    deliver_join_token(token, &lobby, true, LIMIT_EXCEEDED, 0);
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn invites_and_ui_events_are_bounded() {
     let mut h = Handles::default();
     let from = peerparty_core::PeerId([5; 16]);
