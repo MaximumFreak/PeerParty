@@ -227,7 +227,7 @@ pub(in crate::video::virtual_swapchain) trait DxgiFactory1VscExt {
     fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>>;
 }
 
-impl DxgiFactory1VscExt for ComPtr<peerparty_base::com::d3d11::IDXGIFactory1> {
+impl DxgiFactory1VscExt for ComPtr<peerparty_base::com::dxgi::IDXGIFactory1> {
     /// `IDXGIFactory1::EnumAdapters1` (slot 12).
     #[inline]
     fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>> {

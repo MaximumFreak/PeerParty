@@ -141,35 +141,26 @@ impl RelayState {
     /// Marks the relay as registered if `want` matches our in-flight challenge nonce.
     /// Returns `(accepted, first_registration)`.
     pub(super) fn on_registered(&mut self, want: [u8; 8], now: Instant) -> (bool, bool) {
-        match *self {
+        let (addr, first) = match *self {
             Self::Registering {
                 addr,
                 nonce: Some(n),
                 ..
-            } if n == want => {
-                *self = Self::Registered {
-                    addr,
-                    nonce: None,
-                    next_reg: now + Duration::from_secs(50),
-                    next_list: now + Duration::from_secs(10),
-                };
-                (true, true)
-            }
+            } if n == want => (addr, true),
             Self::Registered {
                 addr,
                 nonce: Some(n),
                 ..
-            } if n == want => {
-                *self = Self::Registered {
-                    addr,
-                    nonce: None,
-                    next_reg: now + Duration::from_secs(50),
-                    next_list: now + Duration::from_secs(10),
-                };
-                (true, false)
-            }
-            _ => (false, false),
-        }
+            } if n == want => (addr, false),
+            _ => return (false, false),
+        };
+        *self = Self::Registered {
+            addr,
+            nonce: None,
+            next_reg: now + Duration::from_secs(50),
+            next_list: now + Duration::from_secs(10),
+        };
+        (true, first)
     }
 
     pub(super) fn poll_reg(&mut self, now: Instant) -> Option<(SocketAddr, [u8; 8])> {

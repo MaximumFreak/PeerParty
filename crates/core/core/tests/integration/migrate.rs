@@ -9,20 +9,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::common::{noisy, room_cfg};
-use peerparty_core::inet::{self, RoomCode, public};
+use peerparty_core::inet::{self, RoomCode};
 use peerparty_core::*;
 
 define_base_port!(base_port);
 
 fn public_cfg(name: &str, port: u16, peers: Vec<String>) -> inet::Config {
-    let mut c = inet::Config::public(public::PublicCfg::ephemeral(name));
-    c.port = port;
-    c.peers = peers;
-    c.dht = false;
-    c.stun = Vec::new();
-    c.node_cache = None;
-    c.allow_private = true;
-    c
+    crate::common::public_cfg(name, port, None, peers)
 }
 
 fn start(
@@ -82,47 +75,13 @@ fn left(e: &[Event], who: PeerId) -> usize {
 }
 
 fn wait_event(lan: &Lan, seen: &mut Vec<Event>, secs: u64, want: impl Fn(&Event) -> bool) {
-    assert!(
-        super::wait_until(Duration::from_secs(secs), || {
-            if seen.iter().any(&want) {
-                return true;
-            }
-            lan.tick();
-            seen.extend(lan.poll());
-            false
-        }),
-        "timed out; events so far: {seen:#?}"
-    );
+    let ev = crate::common::wait_event(lan, seen, secs, want, false);
+    seen.push(ev);
 }
 
 /// Opens channel "game" from b to a (both ways usable afterwards).
 fn open_channel(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>) {
-    assert_eq!(
-        b.send(
-            a.me(),
-            "game",
-            1,
-            b"hello",
-            peerparty_core::SendOpts::RELIABLE,
-        ),
-        SendResult::Held
-    );
-    wait_event(a, ea, 10, |e| {
-        *e == Event::ChanRequest {
-            peer: b.me(),
-            socket: "game".into(),
-        }
-    });
-    a.accept(b.me(), "game");
-    wait_event(a, ea, 10, |e| matches!(e, Event::ChanOpen { .. }));
-    wait_event(b, eb, 10, |e| matches!(e, Event::ChanOpen { .. }));
-    let p = a.receive(Some(1)).or_else(|| {
-        super::wait_for(Duration::from_secs(10), || {
-            a.tick();
-            a.receive(Some(1))
-        })
-    });
-    assert_eq!(p.expect("no hello").data, b"hello");
+    let _ = crate::common::open_channel(a, ea, b, eb, 10);
 }
 
 /// Numbered reliable messages from `from` to `to` on channel 2, and what has arrived.
@@ -350,13 +309,18 @@ fn a_room_peer_moves_to_the_lan_without_leaving() {
     lobby_shared(&a, &b, &mut eb);
     open_channel(&a, &mut ea, &b, &mut eb);
     let (mut ab, mut ba) = (Stream::new(), Stream::new());
+    let rounds = std::cell::Cell::new(0u32);
     stream_until(
         (&a, &mut ea),
         (&b, &mut eb),
         (&mut ab, &mut ba),
         5,
         "some data",
-        |_, _| ab_sent_some(),
+        |_, _| {
+            let n = rounds.get() + 1;
+            rounds.set(n);
+            n >= 5
+        },
     );
     a.set_lan_discovery(true);
     b.set_lan_discovery(true);
@@ -405,12 +369,6 @@ fn a_room_peer_moves_to_the_lan_without_leaving() {
     no_leave(&a, &ea, &b, &eb);
     a.shutdown();
     b.shutdown();
-}
-
-fn ab_sent_some() -> bool {
-    // Five rounds of stream_until (25 messages each way) before the switch.
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    N.fetch_add(1, Ordering::Relaxed) % 5 == 4
 }
 
 #[test]

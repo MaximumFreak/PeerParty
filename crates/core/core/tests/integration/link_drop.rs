@@ -345,6 +345,45 @@ fn a_player_not_back_in_time_leaves_and_the_lobby_stays_one() {
 /// connection comes back through C, the session picks up where it left, and the game
 /// sees nothing: B stays in the lobby, and what it sends A meanwhile arrives once and in
 /// order. When the direct link mends, it takes over again.
+fn stream_and_verify_relay(
+    a: &Lan,
+    b: &Lan,
+    c: &Lan,
+    seen: &mut [Vec<Event>],
+    count: u32,
+    check_sender: bool,
+) {
+    let mut sent = Vec::new();
+    let mut got = Vec::new();
+    let take = |got: &mut Vec<Vec<u8>>| {
+        while let Some(p) = a.receive_where(None, |s| s == "game") {
+            if check_sender {
+                assert_eq!(p.peer, b.me());
+            }
+            got.push(p.data);
+        }
+    };
+    for i in 0..count {
+        let msg = format!("m{i}").into_bytes();
+        b.send(a.me(), "game", 0, &msg, peerparty_core::SendOpts::RELIABLE);
+        sent.push(msg);
+        let until = Instant::now() + Duration::from_millis(30);
+        pump(&[a, b, c], seen, 1, "a moment", |_| Instant::now() >= until);
+        take(&mut got);
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while got.len() < sent.len() && Instant::now() < deadline {
+        let until = Instant::now() + Duration::from_millis(50);
+        pump(&[a, b, c], seen, 1, "a moment", |_| Instant::now() >= until);
+        take(&mut got);
+    }
+    assert_eq!(got, sent, "B's messages, once each and in order");
+    assert!(
+        a.peer_is_relayed(b.me()) && b.peer_is_relayed(a.me()),
+        "A and B connected again, through C"
+    );
+}
+
 #[test]
 fn a_member_cut_off_from_the_owner_alone_stays_through_another_member() {
     let _timing = TestTiming::install(TestIntervals {
@@ -359,37 +398,13 @@ fn a_member_cut_off_from_the_owner_alone_stays_through_another_member() {
     a.sever(b.me());
     b.sever(a.me());
     // Sent while the link is down and while it comes back through C.
-    let mut sent = Vec::new();
-    let mut got = Vec::new();
+    stream_and_verify_relay(&a, &b, &c, &mut seen, 30, true);
     let take = |got: &mut Vec<Vec<u8>>| {
         while let Some(p) = a.receive_where(None, |s| s == "game") {
             assert_eq!(p.peer, b.me());
             got.push(p.data);
         }
     };
-    for i in 0..30u32 {
-        let msg = format!("m{i}").into_bytes();
-        b.send(a.me(), "game", 0, &msg, peerparty_core::SendOpts::RELIABLE);
-        sent.push(msg);
-        let until = Instant::now() + Duration::from_millis(30);
-        pump(&[&a, &b, &c], &mut seen, 1, "a moment", |_| {
-            Instant::now() >= until
-        });
-        take(&mut got);
-    }
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while got.len() < sent.len() && Instant::now() < deadline {
-        let until = Instant::now() + Duration::from_millis(50);
-        pump(&[&a, &b, &c], &mut seen, 1, "a moment", |_| {
-            Instant::now() >= until
-        });
-        take(&mut got);
-    }
-    assert_eq!(got, sent, "B's messages, once each and in order");
-    assert!(
-        a.peer_is_relayed(b.me()) && b.peer_is_relayed(a.me()),
-        "A and B connected again, through C"
-    );
     // Through C, but all three on the LAN: still LAN players, with no direct address.
     assert!(
         !a.peer_is_internet(b.me()) && !b.peer_is_internet(a.me()),
@@ -500,36 +515,7 @@ fn one_side_notices(lower_notices: bool) {
     let (notices, unaware) = if lower_notices { (lo, hi) } else { (hi, lo) };
     unaware.sever_unnoticed(notices.me());
     notices.sever(unaware.me());
-    let mut sent = Vec::new();
-    let mut got = Vec::new();
-    let take = |got: &mut Vec<Vec<u8>>| {
-        while let Some(p) = a.receive_where(None, |s| s == "game") {
-            got.push(p.data);
-        }
-    };
-    for i in 0..20u32 {
-        let msg = format!("m{i}").into_bytes();
-        b.send(a.me(), "game", 0, &msg, peerparty_core::SendOpts::RELIABLE);
-        sent.push(msg);
-        let until = Instant::now() + Duration::from_millis(30);
-        pump(&[&a, &b, &c], &mut seen, 1, "a moment", |_| {
-            Instant::now() >= until
-        });
-        take(&mut got);
-    }
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while got.len() < sent.len() && Instant::now() < deadline {
-        let until = Instant::now() + Duration::from_millis(50);
-        pump(&[&a, &b, &c], &mut seen, 1, "a moment", |_| {
-            Instant::now() >= until
-        });
-        take(&mut got);
-    }
-    assert_eq!(got, sent, "B's messages, once each and in order");
-    assert!(
-        a.peer_is_relayed(b.me()) && b.peer_is_relayed(a.me()),
-        "A and B connected again, through C"
-    );
+    stream_and_verify_relay(&a, &b, &c, &mut seen, 20, false);
     let until = Instant::now() + Duration::from_millis(3500);
     pump(&[&a, &b, &c], &mut seen, 10, "a moment", |_| {
         Instant::now() >= until

@@ -363,21 +363,24 @@ impl Forwarder {
         crate::loopback_only() || self.lan.peer_ip(peer).is_none_or(|ip| !ip.is_loopback())
     }
 
-    fn refresh_relay_flags(&self) {
+    fn update_relay_flags(&self, ids: &[PeerId]) {
         let vlan = self.vlan_mode.load(Ordering::Relaxed);
-        let peers = self.lan.peers();
-        let any_inet = peers.iter().any(|(p, _)| self.lan.peer_is_internet(*p));
+        let any_inet = ids.iter().any(|p| self.lan.peer_is_internet(*p));
         let any_relay = if any_inet {
             true
         } else if vlan {
             let st = self.st.lock();
-            peers
-                .iter()
-                .any(|(p, _)| self.should_relay_to(*p, &st.local_peers, true))
+            ids.iter()
+                .any(|p| self.should_relay_to(*p, &st.local_peers, true))
         } else {
             false
         };
         self.has_relay.store(any_relay, Ordering::Relaxed);
+    }
+
+    fn refresh_relay_flags(&self) {
+        let peers: Vec<PeerId> = self.lan.peers().into_iter().map(|(p, _)| p).collect();
+        self.update_relay_flags(&peers);
     }
 
     /// Whether a datagram's sender can be one of our aliases: a loopback one always
@@ -441,18 +444,7 @@ impl Forwarder {
         }
         // Best first: `find` takes the first peer at an address (see the module docs).
         let ids = self.lan.peers_by_standing();
-        let vlan = self.vlan_mode.load(Ordering::Relaxed);
-        let any_inet = ids.iter().any(|id| self.lan.peer_is_internet(*id));
-        let any_relay = if any_inet {
-            true
-        } else if vlan {
-            let st = self.st.lock();
-            ids.iter()
-                .any(|id| self.should_relay_to(*id, &st.local_peers, true))
-        } else {
-            false
-        };
-        self.has_relay.store(any_relay, Ordering::Relaxed);
+        self.update_relay_flags(&ids);
         let peers = ids.iter().map(|id| (stand_in(&id.0), *id)).collect();
         let vlan_peers = ids.into_iter().map(|id| (vlan_ip(&id.0), id)).collect();
         let mut cache = self.peer_cache.write();

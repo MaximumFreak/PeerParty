@@ -29,7 +29,7 @@ pub(super) fn portmap_loop(weak: std::sync::Weak<Shared>) {
         if sh.stop_mapping.load(Ordering::Relaxed) {
             return;
         }
-        if Instant::now() >= next {
+        let sh = if Instant::now() >= next {
             let cur = sh.control.lock().mapping.clone();
             let local_port = sh.local_port;
             let renewing = cur.is_some();
@@ -66,10 +66,11 @@ pub(super) fn portmap_loop(weak: std::sync::Weak<Shared>) {
                     set_mapping(&sh, None, Some(note));
                 }
             }
-            if sh.naps.nap(Duration::from_millis(200)) {
-                return;
-            }
-        } else if sh.naps.nap(Duration::from_millis(200)) {
+            sh
+        } else {
+            sh
+        };
+        if sh.naps.nap(Duration::from_millis(200)) {
             return;
         }
     }

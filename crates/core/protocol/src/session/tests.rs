@@ -152,13 +152,13 @@ fn panes_tile_the_screen() {
         aspect169.size_for(tall, PaneFit::Fill, 1920, 1080),
         (1920, 1080)
     );
-    assert_eq!(scale_dimensions(1920, 1080, 100), (1920, 1080));
-    assert_eq!(scale_dimensions(1920, 1080, 0), (1920, 1080));
-    assert_eq!(scale_dimensions(1920, 1080, 75), (1440, 810));
-    assert_eq!(scale_dimensions(960, 1080, 50), (480, 540));
-    assert_eq!(scale_dimensions(960, 540, 67), (642, 362));
+    assert_eq!(scale_dimensions_for(1920, 1080, 100, 2), (1920, 1080));
+    assert_eq!(scale_dimensions_for(1920, 1080, 0, 2), (1920, 1080));
+    assert_eq!(scale_dimensions_for(1920, 1080, 75, 2), (1440, 810));
+    assert_eq!(scale_dimensions_for(960, 1080, 50, 2), (480, 540));
+    assert_eq!(scale_dimensions_for(960, 540, 67, 2), (642, 362));
     assert_eq!(
-        scale_dimensions(300, 180, 50),
+        scale_dimensions_for(300, 180, 50, 2),
         (300, 180),
         "never shrinks below safe floor when already small"
     );
@@ -168,16 +168,28 @@ fn panes_tile_the_screen() {
         (1280, 800)
     );
     assert_eq!(auto_low_power_render_scale_for(1920, 1080, 1), 67);
-    assert_eq!(auto_low_power_render_scale(3840, 2160), 33);
-    assert_eq!(auto_low_power_render_scale(2560, 1440), 40);
-    assert_eq!(auto_low_power_render_scale(1920, 1080), 50);
-    assert_eq!(auto_low_power_render_scale(1280, 800), 75);
-    assert_eq!(auto_low_power_render_scale(960, 540), 100);
-    assert_eq!(scale_dimensions(3840, 2160, RENDER_SCALE_AUTO), (1280, 720));
-    assert_eq!(scale_dimensions(2560, 1440, RENDER_SCALE_AUTO), (1024, 576));
-    assert_eq!(scale_dimensions(1920, 1080, RENDER_SCALE_AUTO), (960, 540));
-    assert_eq!(scale_dimensions(1280, 800, RENDER_SCALE_AUTO), (960, 600));
-    assert_eq!(scale_dimensions(3840, 2160, 33), (1280, 720));
+    assert_eq!(auto_low_power_render_scale_for(3840, 2160, 2), 33);
+    assert_eq!(auto_low_power_render_scale_for(2560, 1440, 2), 40);
+    assert_eq!(auto_low_power_render_scale_for(1920, 1080, 2), 50);
+    assert_eq!(auto_low_power_render_scale_for(1280, 800, 2), 75);
+    assert_eq!(auto_low_power_render_scale_for(960, 540, 2), 100);
+    assert_eq!(
+        scale_dimensions_for(3840, 2160, RENDER_SCALE_AUTO, 2),
+        (1280, 720)
+    );
+    assert_eq!(
+        scale_dimensions_for(2560, 1440, RENDER_SCALE_AUTO, 2),
+        (1024, 576)
+    );
+    assert_eq!(
+        scale_dimensions_for(1920, 1080, RENDER_SCALE_AUTO, 2),
+        (960, 540)
+    );
+    assert_eq!(
+        scale_dimensions_for(1280, 800, RENDER_SCALE_AUTO, 2),
+        (960, 600)
+    );
+    assert_eq!(scale_dimensions_for(3840, 2160, 33, 2), (1280, 720));
     assert_eq!(auto_low_power_render_scale_for(1280, 800, 4), 67);
     assert_eq!(
         scale_dimensions_for(1280, 800, RENDER_SCALE_AUTO, 4),
@@ -261,16 +273,16 @@ fn specs_round_trip_and_read_forgivingly() {
 
 #[test]
 fn scale_dimensions_does_not_panic_on_unit_dimensions() {
-    assert_eq!(scale_dimensions(1, 1080, 75), (1, 810));
-    assert_eq!(scale_dimensions(1920, 1, 75), (1440, 1));
-    assert_eq!(scale_dimensions(1, 1, 50), (1, 1));
+    assert_eq!(scale_dimensions_for(1, 1080, 75, 2), (1, 810));
+    assert_eq!(scale_dimensions_for(1920, 1, 75, 2), (1440, 1));
+    assert_eq!(scale_dimensions_for(1, 1, 50, 2), (1, 1));
     assert_eq!(
-        scale_dimensions(1280, 801, 100),
+        scale_dimensions_for(1280, 801, 100, 2),
         (1280, 800),
         "odd native height snaps to even"
     );
-    assert_eq!(scale_dimensions(1, 801, 100), (1, 800));
-    assert_eq!(scale_dimensions(0, 0, 100), (0, 0));
+    assert_eq!(scale_dimensions_for(1, 801, 100, 2), (1, 800));
+    assert_eq!(scale_dimensions_for(0, 0, 100, 2), (0, 0));
 }
 
 #[test]

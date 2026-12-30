@@ -20,6 +20,12 @@ struct ModelMutex {
     released: Condvar,
 }
 
+enum WaitOutcome {
+    Acquired,
+    Slept,
+    Yielded,
+}
+
 impl ModelMutex {
     fn new() -> Self {
         Self {
@@ -44,8 +50,8 @@ impl ModelMutex {
     }
 
     fn unlock(&self) {
-        self.locked.store(false, Ordering::Release);
         let had_sleepers = self.owner.swap(0, Ordering::AcqRel) & HAS_SLEEPERS != 0;
+        self.locked.store(false, Ordering::Release);
         if had_sleepers {
             let _g = self.gate.lock();
             self.released.notify_all();
@@ -54,22 +60,27 @@ impl ModelMutex {
 
     /// Mirrors `traced::Mutex::sleep`: publishes `HAS_SLEEPERS` under `gate`, re-checks
     /// lock ownership, and never misses an unlock notification.
-    fn sleep_or_acquire(&self, tid: u64) -> bool {
+    fn sleep_or_acquire(&self, tid: u64) -> WaitOutcome {
         let g = match self.gate.lock() {
             Ok(g) => g,
             Err(e) => e.into_inner(),
         };
         self.owner.fetch_or(HAS_SLEEPERS, Ordering::AcqRel);
         if self.try_acquire(tid) {
-            return true;
+            return WaitOutcome::Acquired;
         }
         let cur = self.owner.load(Ordering::Acquire);
         if (cur & OWNER_MASK) == 0 || (cur & HAS_SLEEPERS) == 0 {
             drop(g);
-            return self.try_acquire(tid);
+            thread::yield_now();
+            return if self.try_acquire(tid) {
+                WaitOutcome::Acquired
+            } else {
+                WaitOutcome::Yielded
+            };
         }
         let _ = self.released.wait(g);
-        false
+        WaitOutcome::Slept
     }
 }
 
@@ -83,7 +94,23 @@ fn traced_mutex_has_sleepers_protocol_never_loses_wakeup() {
         let waiter = thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(move || {
-                let mut acquired = m_waiter.sleep_or_acquire(2);
+                let mut acquired = match m_waiter.sleep_or_acquire(2) {
+                    WaitOutcome::Acquired => true,
+                    WaitOutcome::Slept => m_waiter.try_acquire(2),
+                    WaitOutcome::Yielded => {
+                        // Holder may be between `owner.swap(0)` and `locked.store(false)`;
+                        // mirror `traced::Mutex::wait` by yielding and retrying.
+                        let mut got = false;
+                        for _ in 0..8 {
+                            if m_waiter.try_acquire(2) {
+                                got = true;
+                                break;
+                            }
+                            thread::yield_now();
+                        }
+                        got
+                    }
+                };
                 if !acquired {
                     acquired = m_waiter.try_acquire(2);
                 }

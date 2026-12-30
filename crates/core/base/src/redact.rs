@@ -122,16 +122,6 @@ impl RedactedIp {
     pub const fn get(self) -> IpAddr {
         self.0
     }
-
-    /// Returns the underlying IP address explicitly for networking operations.
-    pub const fn raw(&self) -> IpAddr {
-        self.0
-    }
-
-    /// Returns the underlying IP address for networking operations.
-    pub const fn into_inner(self) -> IpAddr {
-        self.0
-    }
 }
 
 impl From<IpAddr> for RedactedIp {
@@ -179,21 +169,6 @@ macro_rules! define_redacted_addr {
 
             /// Returns the underlying socket address for networking operations.
             pub const fn get(self) -> SocketAddr {
-                self.0
-            }
-
-            /// Returns the underlying socket address explicitly for networking operations.
-            pub const fn raw(&self) -> SocketAddr {
-                self.0
-            }
-
-            /// Returns the underlying socket address for networking operations.
-            pub const fn into_inner(self) -> SocketAddr {
-                self.0
-            }
-
-            /// Returns the underlying socket address for networking operations.
-            pub const fn addr(self) -> SocketAddr {
                 self.0
             }
 

@@ -858,12 +858,8 @@ impl Forwarder {
                 st.pub_udp_budget.remove(&oldest);
             }
         }
-        let tokens = PUBLIC_UNSOLICITED_UDP_BURST;
-        if tokens < 1.0 {
-            st.pub_udp_budget.insert(peer, (tokens, now));
-            return false;
-        }
-        st.pub_udp_budget.insert(peer, (tokens - 1.0, now));
+        st.pub_udp_budget
+            .insert(peer, (PUBLIC_UNSOLICITED_UDP_BURST - 1.0, now));
         true
     }
 }

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use super::chunked::{chunked_complete, dechunk, split_http};
 use super::types::{Control, Mapping, Method, PortMapError, is_lan};
 
-const UPNP_LEASE: u32 = 3600;
+pub(super) const UPNP_LEASE: u32 = 3600;
 const DESCRIPTION: &str = "peerparty";
 const MAX_HTTP: usize = 256 << 10;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(3);
