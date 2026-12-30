@@ -571,3 +571,22 @@ fn ephemeral_localhost_binds_stay_native_while_fixed_and_bridge_loopback_isolate
         12345
     ));
 }
+
+#[test]
+fn has_native_loopback_tracks_protocol_and_port() {
+    const SOCK: usize = 0xDEAD_BEEF;
+    const PORT: u16 = 54321;
+    RUNTIME.sockets.write().insert(
+        SOCK,
+        SockKind::NativeLoopback {
+            is_udp: false,
+            port: PORT,
+        },
+    );
+    assert!(has_native_loopback(false, PORT));
+    assert!(!has_native_loopback(true, PORT));
+    assert!(!has_native_loopback(false, PORT + 1));
+    assert!(!has_native_loopback(false, 0));
+    RUNTIME.sockets.write().remove(&SOCK);
+    assert!(!has_native_loopback(false, PORT));
+}
