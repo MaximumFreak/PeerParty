@@ -202,6 +202,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     if !l.hosted {
         settings_env(&mut env, &prefs, &game).map_err(|e| log_failure(&log_dir, &exe, e))?;
     }
+    sync_auto_accept_from_env(&mut prefs, &env);
     env.set(penv::LOG_DIR, &log_dir);
     // The hook tells its LAN peers which PeerParty it is, commit included (net.rs).
     env.set_default(penv::VERSION, version_label());

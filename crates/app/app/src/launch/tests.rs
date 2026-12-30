@@ -931,3 +931,50 @@ fn companion_server_env_sets_dedicated_and_shares_game_and_room() {
     already_ded.set(penv::DEDICATED, "1");
     assert!(companion_server_env(game_exe, &game, &already_ded, false).is_none());
 }
+
+/// `PEERPARTY_INVITES` already set in the environment wins over `prefs.auto_accept` so
+/// `SessionHost::send_settings` does not clobber it on first IPC state, while official
+/// servers still force `"ask"`.
+#[test]
+fn invites_env_syncs_auto_accept_for_session_host() {
+    let game = store::GameOptions::default();
+
+    let os = std::ffi::OsStr::new;
+    // `PEERPARTY_INVITES=auto` overrides default `prefs.auto_accept = false`.
+    let mut prefs = Prefs::default();
+    assert!(!prefs.auto_accept);
+    let mut env = ChildEnv::default();
+    env.set(penv::INVITES, "auto");
+    settings_env(&mut env, &prefs, &game).unwrap();
+    sync_auto_accept_from_env(&mut prefs, &env);
+    assert_eq!(env.get(penv::INVITES).as_deref(), Some(os("auto")));
+    assert!(prefs.auto_accept);
+
+    // `PEERPARTY_INVITES=ask` overrides `prefs.auto_accept = true`.
+    let mut prefs_on = Prefs {
+        auto_accept: true,
+        ..Prefs::default()
+    };
+    let mut env_ask = ChildEnv::default();
+    env_ask.set(penv::INVITES, "ask");
+    settings_env(&mut env_ask, &prefs_on, &game).unwrap();
+    sync_auto_accept_from_env(&mut prefs_on, &env_ask);
+    assert_eq!(env_ask.get(penv::INVITES).as_deref(), Some(os("ask")));
+    assert!(!prefs_on.auto_accept);
+
+    // Official servers force `"ask"` even when `PEERPARTY_INVITES=auto` is set.
+    let official = store::GameOptions {
+        official_servers: true,
+        ..store::GameOptions::default()
+    };
+    let mut prefs_off = Prefs {
+        auto_accept: true,
+        ..Prefs::default()
+    };
+    let mut env_off = ChildEnv::default();
+    env_off.set(penv::INVITES, "auto");
+    settings_env(&mut env_off, &prefs_off, &official).unwrap();
+    sync_auto_accept_from_env(&mut prefs_off, &env_off);
+    assert_eq!(env_off.get(penv::INVITES).as_deref(), Some(os("ask")));
+    assert!(!prefs_off.auto_accept);
+}
