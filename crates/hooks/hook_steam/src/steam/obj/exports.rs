@@ -426,10 +426,17 @@ pub(super) fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -
     None
 }
 
+/// Static zeroed `CSteamID` slot returned by the Win64 decoy probe stub so MSVC `steam_api64`
+/// wrappers that execute `mov rax, [rax]` on the returned `CSteamID*` never dereference null.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) static DECOY_ZERO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The decoy object's vtable: every slot the same method, which notes it was called and
 /// returns zero (on x86 thiscall, also writing an invalid SteamID through its hidden return
 /// pointer and popping the hidden pointer and `arg_bytes` of arguments). One per size.
-/// On non-x86, `rdx` is not dereferenced because the probed call may not pass an sret pointer.
+/// On Win64, returns a static zeroed `CSteamID` pointer without dereferencing `rdx` so both
+/// MSVC `steam_api64` wrappers (which do `mov rax, [rax]`) and callers without an sret pointer
+/// stay safe. On other non-x86 targets, returns zero without dereferencing `rdx`.
 pub(super) fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
     let mut tables = crate::sys::lock(&STATE.flat.decoy_tables);
     if let Some(&vt) = tables.get(&arg_bytes) {
@@ -449,7 +456,19 @@ pub(super) fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
         c.extend(((4 + arg_bytes) as u16).to_le_bytes());
         c
     };
-    #[cfg(not(target_arch = "x86"))]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let code = {
+        let zero = &DECOY_ZERO as *const std::sync::atomic::AtomicU64 as u64;
+        // mov rax,flag; mov byte [rax],1; mov rax,zero; ret
+        let mut c = vec![0x48, 0xB8];
+        c.extend((flag as u64).to_le_bytes());
+        c.extend([0xC6, 0x00, 0x01, 0x48, 0xB8]);
+        c.extend(zero.to_le_bytes());
+        c.push(0xC3);
+        let _ = arg_bytes;
+        c
+    };
+    #[cfg(all(not(target_arch = "x86"), not(all(windows, target_arch = "x86_64"))))]
     let code = {
         // mov rax,flag; mov byte [rax],1; xor eax,eax; ret
         let mut c = vec![0x48, 0xB8];
