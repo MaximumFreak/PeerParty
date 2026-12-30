@@ -3,7 +3,7 @@ description: Combines per-artifact SHA-256 digests into SHA256SUMS and signs ass
 
 inputs:
   assets-dir:
-    description: Directory containing peerparty.exe, PeerParty-Linux-SteamOS.AppImage, and their .sha256 files.
+    description: Directory containing release binaries, SBOMs, THIRD-PARTY-NOTICES.md, and binary .sha256 files.
     required: false
     default: release-assets
 
@@ -23,15 +23,24 @@ runs:
           "${ASSETS_DIR}/peerparty.exe.sha256" \
           "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage.sha256" \
           > "${ASSETS_DIR}/SHA256SUMS"
-        cosign sign-blob --yes \
-          --bundle "${ASSETS_DIR}/peerparty.exe.bundle" \
-          "${ASSETS_DIR}/peerparty.exe"
-        cosign sign-blob --yes \
-          --bundle "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage.bundle" \
-          "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage"
-        cosign sign-blob --yes \
-          --bundle "${ASSETS_DIR}/SHA256SUMS.bundle" \
-          "${ASSETS_DIR}/SHA256SUMS"
+        (
+          cd "${ASSETS_DIR}"
+          sha256sum \
+            peerparty-windows-sbom.cdx.json \
+            peerparty-linux-sbom.cdx.json \
+            THIRD-PARTY-NOTICES.md
+        ) >> "${ASSETS_DIR}/SHA256SUMS"
+        for asset in \
+          "${ASSETS_DIR}/peerparty.exe" \
+          "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage" \
+          "${ASSETS_DIR}/peerparty-windows-sbom.cdx.json" \
+          "${ASSETS_DIR}/peerparty-linux-sbom.cdx.json" \
+          "${ASSETS_DIR}/THIRD-PARTY-NOTICES.md" \
+          "${ASSETS_DIR}/SHA256SUMS"; do
+          cosign sign-blob --yes \
+            --bundle "${asset}.bundle" \
+            "$asset"
+        done
 
     - name: Verify Cosign blob signatures (self-check)
       shell: bash
@@ -48,6 +57,9 @@ runs:
         for asset in \
           "${ASSETS_DIR}/peerparty.exe" \
           "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage" \
+          "${ASSETS_DIR}/peerparty-windows-sbom.cdx.json" \
+          "${ASSETS_DIR}/peerparty-linux-sbom.cdx.json" \
+          "${ASSETS_DIR}/THIRD-PARTY-NOTICES.md" \
           "${ASSETS_DIR}/SHA256SUMS"; do
           cosign verify-blob \
             --bundle "${asset}.bundle" \

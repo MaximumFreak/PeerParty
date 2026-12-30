@@ -92,7 +92,7 @@ jobs:
       - name: Summarize mutation testing results and enforce score floor
         if: always()
         env:
-          MUTANTS_MIN_SCORE: "50.0"
+          MUTANTS_MIN_SCORE: "60.0"
           MUTANTS_OUTPUT_DIR: ${{ matrix.output_dir }}
           MUTANTS_SUMMARY_TITLE: ${{ matrix.summary_title }}
         run: |
@@ -101,7 +101,7 @@ jobs:
 
           out = pathlib.Path(os.environ["MUTANTS_OUTPUT_DIR"])
           title = os.environ["MUTANTS_SUMMARY_TITLE"]
-          min_score = float(os.environ.get("MUTANTS_MIN_SCORE", "50.0"))
+          min_score = float(os.environ.get("MUTANTS_MIN_SCORE", "60.0"))
           def count_lines(name: str) -> int:
               p = out / name
               if not p.is_file():

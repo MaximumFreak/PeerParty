@@ -35,16 +35,6 @@ runs:
       id: package
       uses: ./.github/actions/package-appimage
 
-    - name: Generate build provenance attestations
-      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
-      with:
-        subject-path: |
-          release-assets/peerparty.exe
-          release-assets/PeerParty-Linux-SteamOS.AppImage
-
-    - name: Generate SHA256SUMS and sign nightly assets with Cosign (keyless)
-      uses: ./.github/actions/sign-release-assets
-
     - name: Generate Windows nightly CycloneDX SBOM
       uses: ./.github/actions/generate-sbom
       with:
@@ -63,6 +53,23 @@ runs:
         profile: testexe
         artifacts: PeerParty-Linux-SteamOS.AppImage=${{ steps.package.outputs.sha256 }}
         extra-artifacts-dir: linux-bin
+
+    - name: Stage THIRD-PARTY-NOTICES.md for attestation and signing
+      shell: bash
+      run: cp THIRD-PARTY-NOTICES.md release-assets/THIRD-PARTY-NOTICES.md
+
+    - name: Generate build provenance attestations
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+      with:
+        subject-path: |
+          release-assets/peerparty.exe
+          release-assets/PeerParty-Linux-SteamOS.AppImage
+          release-assets/peerparty-windows-sbom.cdx.json
+          release-assets/peerparty-linux-sbom.cdx.json
+          release-assets/THIRD-PARTY-NOTICES.md
+
+    - name: Generate SHA256SUMS and sign nightly assets with Cosign (keyless)
+      uses: ./.github/actions/sign-release-assets
 
     - name: Update rolling nightly tag and pre-release
       shell: bash
@@ -124,8 +131,11 @@ runs:
             release-assets/SHA256SUMS \
             release-assets/SHA256SUMS.bundle \
             release-assets/peerparty-windows-sbom.cdx.json \
+            release-assets/peerparty-windows-sbom.cdx.json.bundle \
             release-assets/peerparty-linux-sbom.cdx.json \
-            THIRD-PARTY-NOTICES.md \
+            release-assets/peerparty-linux-sbom.cdx.json.bundle \
+            release-assets/THIRD-PARTY-NOTICES.md \
+            release-assets/THIRD-PARTY-NOTICES.md.bundle \
             --clobber
           gh release delete-asset nightly peerparty-nightly-sbom.cdx.json --yes 2>/dev/null || true
           gh release delete-asset nightly peerparty-linux-x86_64.tar.gz --yes 2>/dev/null || true
@@ -143,8 +153,11 @@ runs:
             release-assets/SHA256SUMS \
             release-assets/SHA256SUMS.bundle \
             release-assets/peerparty-windows-sbom.cdx.json \
+            release-assets/peerparty-windows-sbom.cdx.json.bundle \
             release-assets/peerparty-linux-sbom.cdx.json \
-            THIRD-PARTY-NOTICES.md \
+            release-assets/peerparty-linux-sbom.cdx.json.bundle \
+            release-assets/THIRD-PARTY-NOTICES.md \
+            release-assets/THIRD-PARTY-NOTICES.md.bundle \
             --target "$TARGET_SHA" \
             --title "$TITLE" \
             --notes "$NOTES" \
