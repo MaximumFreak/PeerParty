@@ -243,11 +243,22 @@ fn rename_target_handles_extended_and_forward_slash_paths() {
         assert_eq!(got, want);
     }
 
-    // Relative paths and non-zero RootDirectory handles must not be rewritten.
+    // Relative paths without RootDirectory must not be rewritten.
     let rel = build_info(0, "save.dat");
     assert!(rename_target(rel.as_ptr(), rel.len() as u32).is_none());
-    let with_root = build_info(0x1234, r"C:\Users\p\save.dat");
-    assert!(rename_target(with_root.as_ptr(), with_root.len() as u32).is_none());
+    // Non-zero RootDirectory with a full path or unresolved handle must not be rewritten.
+    let with_root_full = build_info(0x1234, r"C:\Users\p\save.dat");
+    assert!(rename_target(with_root_full.as_ptr(), with_root_full.len() as u32).is_none());
+    let with_root_rel = build_info(0x1234, r"\sub\save.dat");
+    assert!(rename_target(with_root_rel.as_ptr(), with_root_rel.len() as u32).is_none());
+    // When RootDirectory resolves to a directory path, relative FileName joins onto it.
+    let (_, _, joined) =
+        rename_target_with(with_root_rel.as_ptr(), with_root_rel.len() as u32, |h| {
+            assert_eq!(h, 0x1234);
+            Some(r"C:\Users\p\Saves\".to_string())
+        })
+        .unwrap();
+    assert_eq!(joined, r"C:\Users\p\Saves\sub\save.dat");
 }
 
 #[test]
