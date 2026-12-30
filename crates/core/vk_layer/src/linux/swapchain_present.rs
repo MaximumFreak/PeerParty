@@ -1,9 +1,11 @@
 //! Presentation path helpers and `vkQueuePresentKHR` hook for Linux swapchains.
 
+use std::os::fd::RawFd;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use peerparty_vk_proto::dmabuf::{DmabufHostCaps, DmabufMsg};
 use peerparty_vk_proto::swapchain_lifecycle::{
     PresentBatchBackend, PresentBatchItem, PresentVirtualOutcome, drive_present_batch,
     next_swapchain_generation,
@@ -14,7 +16,7 @@ use peerparty_vk_proto::vk_swapchain::{
 
 use crate::capture::{
     CaptureFuncs, CaptureInit, CaptureInitError, PresentAction, PresentCaptureParams,
-    SwapchainCapture,
+    SwapchainCapture, SwapchainMeta, close_fds,
 };
 use crate::ffi::ffi_fn;
 use crate::ipc::DmabufClient;
@@ -32,7 +34,7 @@ use super::{
 
 const MAX_TRANSIENT_CAPTURE_FAILURES: u8 = 3;
 
-struct RealCaptureResult {
+pub(in crate::linux) struct RealCaptureResult {
     done_semaphore: Option<vk::VkSemaphore>,
     dead_captures: Vec<SwapchainCapture>,
     retired_pools: Vec<vk::VkCommandPool>,
@@ -104,119 +106,299 @@ unsafe fn finish_virtual_present(
     (item_res, pace_ring)
 }
 
-unsafe fn capture_real_swapchain_locked(
-    state: &DeviceState,
+pub(in crate::linux) enum RealCheckout {
+    Done(RealCaptureResult),
+    Init {
+        generation: u32,
+        meta: SwapchainMeta,
+        force_linear: bool,
+        host_caps: Option<DmabufHostCaps>,
+        swap_img: Option<vk::VkImage>,
+    },
+    Present {
+        cap: SwapchainCapture,
+        swap_img: vk::VkImage,
+        host_caps: Option<DmabufHostCaps>,
+    },
+}
+
+fn disconnect_client_and_drain_real(
     inner: &mut DeviceInner,
-    funcs: &CaptureFuncs,
-    queue_ctx: (vk::VkQueue, u32, Option<&QueueLock<'_>>),
+    dead_captures: &mut Vec<SwapchainCapture>,
+) {
+    inner.client = None;
+    for entry in inner.swapchains.values_mut() {
+        if let SwapchainEntry::Real(real) = entry {
+            if let Some(cap) = real.capture.take() {
+                dead_captures.push(cap);
+            }
+            real.capture_failed = true;
+        }
+    }
+}
+
+/// Checks out a real swapchain's capture state (or reserves initialization) under
+/// `state.inner.lock()` without executing any Vulkan driver calls or acquiring `QueueLock`.
+pub(in crate::linux) fn checkout_real_swapchain_locked(
+    inner: &mut DeviceInner,
     target: (vk::VkSwapchainKHR, usize),
-    present_info: &vk::VkPresentInfoKHR,
-) -> RealCaptureResult {
-    let (queue, queue_family, submit_qlock) = queue_ctx;
+) -> RealCheckout {
     let (sc, img_idx) = target;
     let mut result = RealCaptureResult::empty();
-    let mut socket_dead = false;
     if inner.client.is_some() && !drain_all_device_messages(inner) {
-        socket_dead = true;
+        disconnect_client_and_drain_real(inner, &mut result.dead_captures);
+        return RealCheckout::Done(result);
     }
-    if !socket_dead {
-        let DeviceInner {
-            swapchains,
-            client,
-            next_generation,
-            ..
-        } = &mut *inner;
-        if let (Some(client), Some(SwapchainEntry::Real(entry))) =
-            (client.as_mut(), swapchains.get_mut(&sc))
-        {
-            if entry.capture.is_none() && !entry.capture_failed {
-                let generation = next_swapchain_generation(next_generation);
-                // SAFETY: `state.device()`, `funcs`, and `state.mem_props` match the live device.
-                match unsafe {
-                    SwapchainCapture::new(
-                        CaptureInit {
-                            device: state.device(),
-                            funcs,
-                            mem_props: &state.mem_props,
-                            meta: &entry.meta,
-                            queue_family,
-                            generation,
-                            has_drm_modifier: state.has_drm_modifier,
-                            has_external_fence_fd: state.has_external_fence_fd,
-                            local_mods: state.local_mods.as_ref(),
-                            force_linear: entry.force_linear,
-                        },
-                        client,
-                    )
-                } {
-                    Ok(cap) => {
-                        entry.capture_failures = 0;
-                        entry.capture = Some(cap);
+    let DeviceInner {
+        swapchains,
+        client,
+        next_generation,
+        ..
+    } = inner;
+    let Some(client_ref) = client.as_ref() else {
+        return RealCheckout::Done(result);
+    };
+    let Some(SwapchainEntry::Real(entry)) = swapchains.get_mut(&sc) else {
+        result.pace_ring = client_ref.pace_ring();
+        return RealCheckout::Done(result);
+    };
+    if let Some(cap) = entry.capture.take() {
+        let Some(&swap_img) = entry.meta.images.get(img_idx) else {
+            entry.capture = Some(cap);
+            result.pace_ring = client_ref.pace_ring();
+            return RealCheckout::Done(result);
+        };
+        entry.in_flight_generation = Some(cap.generation());
+        let host_caps = if cap.negotiated_with_caps() {
+            None
+        } else {
+            client_ref.host_caps().cloned()
+        };
+        return RealCheckout::Present {
+            cap,
+            swap_img,
+            host_caps,
+        };
+    }
+    if entry.capture_failed || entry.capture_in_flight {
+        result.pace_ring = client_ref.pace_ring();
+        return RealCheckout::Done(result);
+    }
+    let generation = next_swapchain_generation(next_generation);
+    entry.capture_in_flight = true;
+    entry.in_flight_generation = Some(generation);
+    RealCheckout::Init {
+        generation,
+        meta: entry.meta.clone(),
+        force_linear: entry.force_linear,
+        host_caps: client_ref.host_caps().cloned(),
+        swap_img: entry.meta.images.get(img_idx).copied(),
+    }
+}
+
+/// Runs `SwapchainCapture::prepare` and/or `SwapchainCapture::capture_frame` (including
+/// `QueueLock` acquisition and `vkQueueSubmit`) outside `state.inner.lock()`, then briefly
+/// re-locks `state.inner` to send IPC messages and restore or retire the capture handle.
+unsafe fn execute_real_checkout(
+    state: &DeviceState,
+    funcs: &CaptureFuncs,
+    queue_ctx: (vk::VkQueue, u32, Option<&QueueLock<'_>>),
+    sc: vk::VkSwapchainKHR,
+    present_info: &vk::VkPresentInfoKHR,
+    checkout: RealCheckout,
+) -> RealCaptureResult {
+    let (queue, queue_family, submit_qlock) = queue_ctx;
+    let mut result = RealCaptureResult::empty();
+
+    let (mut cap, swap_img, host_caps) = match checkout {
+        RealCheckout::Done(res) => return res,
+        RealCheckout::Present {
+            cap,
+            swap_img,
+            host_caps,
+        } => (cap, swap_img, host_caps),
+        RealCheckout::Init {
+            generation,
+            meta,
+            force_linear,
+            host_caps,
+            swap_img,
+        } => {
+            // SAFETY: `state.device()`, `funcs`, and `state.mem_props` match the live device,
+            // and `state.inner` is not held here.
+            let prepared = unsafe {
+                SwapchainCapture::prepare(
+                    CaptureInit {
+                        device: state.device(),
+                        funcs,
+                        mem_props: &state.mem_props,
+                        meta: &meta,
+                        queue_family,
+                        generation,
+                        has_drm_modifier: state.has_drm_modifier,
+                        has_external_fence_fd: state.has_external_fence_fd,
+                        local_mods: state.local_mods.as_ref(),
+                        force_linear,
+                    },
+                    host_caps.as_ref(),
+                )
+            };
+            match prepared {
+                Ok(mut prep) => {
+                    let mut inner = state.inner.lock();
+                    let mut socket_dead = inner.client.as_ref().is_none_or(DmabufClient::is_dead);
+                    let mut next_present = None;
+                    let DeviceInner {
+                        client, swapchains, ..
+                    } = &mut *inner;
+                    if !socket_dead
+                        && let (Some(client), Some(SwapchainEntry::Real(entry))) =
+                            (client.as_mut(), swapchains.get_mut(&sc))
+                    {
+                        let send_res =
+                            client.send_msg(&DmabufMsg::Surface(prep.surface), &prep.export_fds);
+                        close_fds(&prep.export_fds);
+                        if send_res.is_ok() {
+                            entry.capture_failures = 0;
+                            entry.capture_in_flight = false;
+                            entry.apply_pending_events(&mut prep.capture);
+                            if let Some(img) = swap_img {
+                                entry.in_flight_generation = Some(prep.capture.generation());
+                                let caps = if prep.capture.negotiated_with_caps() {
+                                    None
+                                } else {
+                                    client.host_caps().cloned()
+                                };
+                                next_present = Some((prep.capture, img, caps));
+                            } else {
+                                entry.clear_checkout();
+                                entry.capture = Some(prep.capture);
+                                result.pace_ring = client.pace_ring();
+                                return result;
+                            }
+                        } else {
+                            socket_dead = client.is_dead();
+                            entry.clear_checkout();
+                            if socket_dead {
+                                entry.capture_failed = true;
+                            } else {
+                                entry.capture_failures = entry.capture_failures.saturating_add(1);
+                                if entry.capture_failures >= MAX_TRANSIENT_CAPTURE_FAILURES {
+                                    entry.capture_failed = true;
+                                }
+                            }
+                            result.dead_captures.push(prep.capture);
+                        }
+                    } else {
+                        close_fds(&prep.export_fds);
+                        if let Some(SwapchainEntry::Real(entry)) = swapchains.get_mut(&sc) {
+                            entry.clear_checkout();
+                            if socket_dead {
+                                entry.capture_failed = true;
+                            }
+                        }
+                        result.dead_captures.push(prep.capture);
                     }
-                    Err(CaptureInitError::Permanent) => entry.capture_failed = true,
-                    Err(CaptureInitError::Transient) => {
-                        entry.capture_failures = entry.capture_failures.saturating_add(1);
-                        if entry.capture_failures >= MAX_TRANSIENT_CAPTURE_FAILURES {
-                            entry.capture_failed = true;
+                    if socket_dead {
+                        disconnect_client_and_drain_real(&mut inner, &mut result.dead_captures);
+                        return result;
+                    }
+                    let Some((cap, img, caps)) = next_present else {
+                        result.pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
+                        return result;
+                    };
+                    (cap, img, caps)
+                }
+                Err(err) => {
+                    let mut inner = state.inner.lock();
+                    if let Some(SwapchainEntry::Real(entry)) = inner.swapchains.get_mut(&sc) {
+                        entry.clear_checkout();
+                        match err {
+                            CaptureInitError::Permanent => entry.capture_failed = true,
+                            CaptureInitError::Transient => {
+                                entry.capture_failures = entry.capture_failures.saturating_add(1);
+                                if entry.capture_failures >= MAX_TRANSIENT_CAPTURE_FAILURES {
+                                    entry.capture_failed = true;
+                                }
+                            }
                         }
                     }
+                    result.pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
+                    return result;
                 }
             }
-            let mut action = PresentAction::Keep;
-            if let Some(cap) = entry.capture.as_mut()
-                && let Some(&swap_img) = entry.meta.images.get(img_idx)
-            {
-                // SAFETY: `swap_img` belongs to `sc` on `state.device()` and `present_info` is valid.
-                let (sem, act, retired_pool) = unsafe {
-                    cap.on_present(
-                        PresentCaptureParams {
-                            device: state.device(),
-                            funcs,
-                            swapchain_image: swap_img,
-                            queue_family,
-                            present_info,
-                            local_mods: state.local_mods.as_ref(),
-                        },
-                        client,
-                        |submit_info, fence| {
-                            let _qguard = submit_qlock.map(QueueLock::lock);
-                            (funcs.queue_submit)(queue, 1, submit_info, fence)
-                        },
-                    )
-                };
-                result.done_semaphore = sem;
-                action = act;
-                if let Some(pool) = retired_pool {
-                    result.retired_pools.push(pool);
-                }
+        }
+    };
+
+    // SAFETY: `cap` is exclusively checked out, `swap_img` belongs to `sc` on `state.device()`,
+    // `present_info` is valid, and `state.inner` is not held across `QueueLock`/`vkQueueSubmit`.
+    let (frame_submit, action, retired_pool) = unsafe {
+        cap.capture_frame(
+            PresentCaptureParams {
+                device: state.device(),
+                funcs,
+                swapchain_image: swap_img,
+                queue_family,
+                present_info,
+                local_mods: state.local_mods.as_ref(),
+            },
+            host_caps.as_ref(),
+            |submit_info, fence| {
+                let _qguard = submit_qlock.map(QueueLock::lock);
+                (funcs.queue_submit)(queue, 1, submit_info, fence)
+            },
+        )
+    };
+    if let Some(pool) = retired_pool {
+        result.retired_pools.push(pool);
+    }
+
+    let mut inner = state.inner.lock();
+    {
+        let DeviceInner {
+            client, swapchains, ..
+        } = &mut *inner;
+        if let Some(frame) = frame_submit.as_ref()
+            && let Some(client) = client.as_mut()
+            && matches!(swapchains.get(&sc), Some(SwapchainEntry::Real(_)))
+        {
+            let fds: &[RawFd] = if frame.has_sync_fd {
+                std::slice::from_ref(&frame.sync_fd)
+            } else {
+                &[]
+            };
+            if client.send_msg(&frame.frame_msg, fds).is_ok() {
+                cap.mark_slot_host_busy(frame.slot_idx);
             }
-            match action {
-                PresentAction::Keep => {}
-                PresentAction::RebuildLinear => {
-                    entry.force_linear = true;
-                    if let Some(cap) = entry.capture.take() {
-                        result.dead_captures.push(cap);
-                    }
-                }
-                PresentAction::UpgradeTiled => {
-                    if let Some(cap) = entry.capture.take() {
-                        result.dead_captures.push(cap);
-                    }
-                }
-            }
-            socket_dead = client.is_dead();
+            result.done_semaphore = Some(frame.done_semaphore);
         }
     }
-    if socket_dead {
-        inner.client = None;
-        for entry in inner.swapchains.values_mut() {
-            if let SwapchainEntry::Real(real) = entry {
-                if let Some(cap) = real.capture.take() {
+    let socket_dead = inner.client.as_ref().is_none_or(DmabufClient::is_dead);
+    if let Some(SwapchainEntry::Real(entry)) = inner.swapchains.get_mut(&sc) {
+        entry.apply_pending_events(&mut cap);
+        entry.clear_checkout();
+        if socket_dead {
+            result.dead_captures.push(cap);
+            entry.capture_failed = true;
+        } else {
+            match action {
+                PresentAction::Keep => {
+                    entry.capture = Some(cap);
+                }
+                PresentAction::RebuildLinear => {
+                    entry.force_linear = true;
                     result.dead_captures.push(cap);
                 }
-                real.capture_failed = true;
+                PresentAction::UpgradeTiled => {
+                    result.dead_captures.push(cap);
+                }
             }
         }
+    } else {
+        result.dead_captures.push(cap);
+    }
+    if socket_dead {
+        disconnect_client_and_drain_real(&mut inner, &mut result.dead_captures);
     } else {
         result.pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
     }
@@ -345,7 +527,10 @@ unsafe fn queue_present_single(
                 prep: Option<crate::virtual_swapchain::PresentPrep>,
                 retired_pools: Vec<vk::VkCommandPool>,
             },
-            Real(RealCaptureResult),
+            Real {
+                checkout: RealCheckout,
+                queue_family: u32,
+            },
         }
 
         let outcome = {
@@ -370,17 +555,14 @@ unsafe fn queue_present_single(
                         retired_pools,
                     }
                 }
-                Some(SwapchainEntry::Real(_)) => {
-                    SingleOutcome::Real(capture_real_swapchain_locked(
-                        state,
-                        &mut inner,
-                        funcs,
-                        (queue, queue_family, submit_qlock.as_ref()),
-                        (sc, img_idx),
-                        present_info,
-                    ))
-                }
-                None => SingleOutcome::Real(RealCaptureResult::empty()),
+                Some(SwapchainEntry::Real(_)) => SingleOutcome::Real {
+                    checkout: checkout_real_swapchain_locked(&mut inner, (sc, img_idx)),
+                    queue_family,
+                },
+                None => SingleOutcome::Real {
+                    checkout: RealCheckout::Done(RealCaptureResult::empty()),
+                    queue_family,
+                },
             }
         };
 
@@ -450,14 +632,27 @@ unsafe fn queue_present_single(
                 pace_if_present(state, pace_ring);
                 item_res
             }
-            SingleOutcome::Real(capture) => finish_real_present(
-                state,
-                next_present,
-                funcs,
-                queue,
-                (p_present_info, present_info, submit_qlock.as_ref()),
-                capture,
-            ),
+            SingleOutcome::Real {
+                checkout,
+                queue_family,
+            } => {
+                let capture = execute_real_checkout(
+                    state,
+                    funcs,
+                    (queue, queue_family, submit_qlock.as_ref()),
+                    sc,
+                    present_info,
+                    checkout,
+                );
+                finish_real_present(
+                    state,
+                    next_present,
+                    funcs,
+                    queue,
+                    (p_present_info, present_info, submit_qlock.as_ref()),
+                    capture,
+                )
+            }
         }
     }
 }
@@ -626,7 +821,7 @@ unsafe fn queue_present_batch(
         .then(|| state.queue_lock(queue));
     let mut virtual_items: Vec<PresentBatchItem> = Vec::new();
     let mut real_indices: Vec<usize> = Vec::new();
-    let (queue_family, real_capture) = {
+    let (queue_family, real_checkout) = {
         let mut inner = state.inner.lock();
         let mut first_real: Option<(vk::VkSwapchainKHR, usize)> = None;
         for i in 0..count {
@@ -661,7 +856,7 @@ unsafe fn queue_present_batch(
             .get(&(queue as usize))
             .copied()
             .unwrap_or(0);
-        let capture = if virtual_items.is_empty() {
+        let checkout = if virtual_items.is_empty() {
             if let Some(target) = first_real {
                 if !inner.client_attempted {
                     drop(inner);
@@ -676,30 +871,31 @@ unsafe fn queue_present_batch(
                     inner.swapchains.get(&target.0),
                     Some(SwapchainEntry::Real(_))
                 ) {
-                    // SAFETY: `state`, `inner`, `funcs`, and `present_info` are valid.
-                    Some(unsafe {
-                        capture_real_swapchain_locked(
-                            state,
-                            &mut inner,
-                            funcs,
-                            (queue, qf, submit_qlock.as_ref()),
-                            target,
-                            &present_info,
-                        )
-                    })
+                    Some((target.0, checkout_real_swapchain_locked(&mut inner, target)))
                 } else {
-                    Some(RealCaptureResult::empty())
+                    Some((target.0, RealCheckout::Done(RealCaptureResult::empty())))
                 }
             } else {
-                Some(RealCaptureResult::empty())
+                Some((0, RealCheckout::Done(RealCaptureResult::empty())))
             }
         } else {
             None
         };
-        (qf, capture)
+        (qf, checkout)
     };
 
-    if let Some(capture) = real_capture {
+    if let Some((target_sc, checkout)) = real_checkout {
+        // SAFETY: `state`, `funcs`, `present_info`, and `target_sc` are valid and `state.inner` is unlocked.
+        let capture = unsafe {
+            execute_real_checkout(
+                state,
+                funcs,
+                (queue, queue_family, submit_qlock.as_ref()),
+                target_sc,
+                &present_info,
+                checkout,
+            )
+        };
         // SAFETY: Forwarding the real-only batch to `finish_real_present`.
         return unsafe {
             finish_real_present(

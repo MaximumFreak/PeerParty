@@ -7,7 +7,6 @@
 use std::ffi::c_int;
 use std::os::fd::RawFd;
 use std::ptr;
-use std::time::Duration;
 
 use peerparty_protocol::frame_ring::SLOTS;
 use peerparty_vk_proto::dmabuf::{
@@ -19,7 +18,6 @@ use peerparty_vk_proto::vk_swapchain::{
     CaptureCopyBarriers, PresentWaitStages, full_image_copy_2d, pick_round_robin_slot,
 };
 
-use crate::ipc::DmabufClient;
 use crate::vk;
 
 #[path = "capture_alloc.rs"]
@@ -112,6 +110,7 @@ pub(crate) fn should_upgrade_on_host_caps(
 pub(crate) use peerparty_vk_proto::vk_dispatch::VkCaptureDeviceFns as CaptureFuncs;
 
 /// Swapchain metadata recorded at `vkCreateSwapchainKHR`.
+#[derive(Clone)]
 pub(crate) struct SwapchainMeta {
     pub width: u32,
     pub height: u32,
@@ -378,7 +377,7 @@ pub(crate) struct PresentCaptureParams<'a> {
     pub(crate) local_mods: Option<&'a LocalModifierSupport>,
 }
 
-/// Classifies why [`SwapchainCapture::new`] failed to initialize capture.
+/// Classifies why [`SwapchainCapture::prepare`] failed to initialize capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CaptureInitError {
     /// Permanent failure (unsupported format, invalid dimensions/generation, or dead IPC).
@@ -387,22 +386,39 @@ pub(crate) enum CaptureInitError {
     Transient,
 }
 
+/// Newly allocated capture ring awaiting `DmabufMsg::Surface` IPC send.
+///
+/// The caller must always close `export_fds` via [`close_fds`] after sending (or on abort),
+/// and must call [`SwapchainCapture::destroy`] on `capture` if IPC fails or the swapchain
+/// was concurrently destroyed.
+pub(crate) struct PreparedCapture {
+    pub(crate) capture: SwapchainCapture,
+    pub(crate) surface: DmabufSurface,
+    pub(crate) export_fds: Vec<RawFd>,
+}
+
+/// Submitted capture frame awaiting `DmabufMsg::Frame` IPC send under `state.inner`.
+pub(crate) struct CaptureFrameSubmit {
+    pub(crate) done_semaphore: vk::VkSemaphore,
+    pub(crate) slot_idx: usize,
+    pub(crate) sync_fd: RawFd,
+    pub(crate) has_sync_fd: bool,
+    pub(crate) frame_msg: DmabufMsg,
+}
+
 impl SwapchainCapture {
-    /// Allocates `SLOTS` DMA-BUF-exportable images and announces them to the host
-    /// compositor via `DmabufMsg::Surface`. Prefers mutually negotiated tiled/compressed
-    /// DRM format modifiers on the same GPU and automatically falls back to
+    /// Allocates `SLOTS` DMA-BUF-exportable images without touching the IPC socket so callers
+    /// can run Vulkan allocation outside `DeviceState::inner`. Prefers mutually negotiated
+    /// tiled/compressed DRM format modifiers on the same GPU and automatically falls back to
     /// `DRM_FORMAT_MOD_LINEAR` if unavailable or if allocation fails.
-    /// Returns [`CaptureInitError::Permanent`] for unsupported formats, invalid
-    /// metadata, or dead IPC, and [`CaptureInitError::Transient`] for retryable
-    /// Vulkan/IPC failures (fail-open).
     ///
     /// # Safety
     /// `init.device` must be live, `init.funcs` must match `init.device`, and
     /// `init.mem_props` must come from `init.device`'s physical device.
-    pub(crate) unsafe fn new(
+    pub(crate) unsafe fn prepare(
         init: CaptureInit<'_>,
-        client: &mut DmabufClient,
-    ) -> Result<Self, CaptureInitError> {
+        host_caps: Option<&DmabufHostCaps>,
+    ) -> Result<PreparedCapture, CaptureInitError> {
         let CaptureInit {
             device,
             funcs,
@@ -433,24 +449,9 @@ impl SwapchainCapture {
         let use_fence_fd = has_external_fence_fd && funcs.get_fence_fd.is_some();
         let can_drm_mod =
             has_drm_modifier && funcs.get_image_drm_format_modifier_properties.is_some();
-        if can_drm_mod && !force_linear {
-            // One-time bounded wait so HostCaps sent in response to Hello arrives before
-            // the first swapchain allocates its DMA-BUF ring.
-            client.wait_for_host_caps(Duration::from_millis(10));
-        }
-        if client.is_dead() {
-            // SAFETY: Destroying the newly created `cmd_pool` before returning an error.
-            unsafe { (funcs.destroy_command_pool)(device, cmd_pool, ptr::null()) };
-            return Err(CaptureInitError::Permanent);
-        }
-        let negotiated_with_caps = force_linear || !can_drm_mod || client.host_caps().is_some();
+        let negotiated_with_caps = force_linear || !can_drm_mod || host_caps.is_some();
         let negotiated = if can_drm_mod {
-            negotiate_modifiers(
-                local_mods,
-                client.host_caps(),
-                capture_vk_format,
-                force_linear,
-            )
+            negotiate_modifiers(local_mods, host_caps, capture_vk_format, force_linear)
         } else {
             Vec::new()
         };
@@ -533,11 +534,7 @@ impl SwapchainCapture {
             y_flip: false,
         };
 
-        let send_res = client.send_msg(&DmabufMsg::Surface(surface), &export_fds);
-        // Always close our exported DMA-BUF fds immediately after sendmsg.
-        close_fds(&export_fds);
-
-        let mut capture = Self {
+        let capture = Self {
             generation,
             width: meta.width,
             height: meta.height,
@@ -552,16 +549,11 @@ impl SwapchainCapture {
             seq: 0,
         };
 
-        if send_res.is_err() {
-            // SAFETY: Cleaning up the newly allocated capture state after IPC failure.
-            unsafe { capture.destroy(device, funcs) };
-            return Err(if client.is_dead() {
-                CaptureInitError::Permanent
-            } else {
-                CaptureInitError::Transient
-            });
-        }
-        Ok(capture)
+        Ok(PreparedCapture {
+            capture,
+            surface,
+            export_fds,
+        })
     }
 
     unsafe fn destroy_slot(device: vk::VkDevice, funcs: &CaptureFuncs, mut slot: CaptureSlot) {
@@ -583,6 +575,16 @@ impl SwapchainCapture {
 
     pub(crate) fn generation(&self) -> u32 {
         self.generation
+    }
+
+    pub(crate) fn negotiated_with_caps(&self) -> bool {
+        self.negotiated_with_caps
+    }
+
+    pub(crate) fn mark_slot_host_busy(&mut self, slot_idx: usize) {
+        if let Some(slot) = self.slots.get_mut(slot_idx) {
+            slot.host_busy = true;
+        }
     }
 
     pub(crate) fn on_release(&mut self, slot: u8) {
@@ -647,23 +649,24 @@ impl SwapchainCapture {
     }
 
     /// Records and submits a GPU-only copy of `params.swapchain_image` into the next
-    /// free slot on `params.queue_family`.
+    /// free slot on `params.queue_family` without touching the IPC socket or holding
+    /// `DeviceState::inner`.
     ///
-    /// Caller must drain the shared device-level `DmabufClient` before calling so
-    /// `on_release`/`on_surface_reject` and `client.host_caps()` are up to date without
-    /// dropping messages belonging to sibling swapchains.
+    /// Returns a [`CaptureFrameSubmit`] when a frame was submitted so the caller can
+    /// briefly re-lock `DeviceState::inner`, send `frame_msg`, and call
+    /// [`Self::mark_slot_host_busy`] on success.
     ///
     /// # Safety
     /// `params.device` must be live, `params.funcs` must match `params.device`,
     /// `params.swapchain_image` must be a valid swapchain image on `params.device`, and
     /// `params.present_info.p_wait_semaphores` must remain valid if `wait_semaphore_count > 0`.
-    pub(crate) unsafe fn on_present(
+    pub(crate) unsafe fn capture_frame(
         &mut self,
         params: PresentCaptureParams<'_>,
-        client: &mut DmabufClient,
+        host_caps: Option<&DmabufHostCaps>,
         submit_queue: impl FnOnce(&vk::VkSubmitInfo, vk::VkFence) -> vk::VkResult,
     ) -> (
-        Option<vk::VkSemaphore>,
+        Option<CaptureFrameSubmit>,
         PresentAction,
         Option<vk::VkCommandPool>,
     ) {
@@ -675,14 +678,11 @@ impl SwapchainCapture {
             present_info,
             local_mods,
         } = params;
-        if client.is_dead() {
-            return (None, PresentAction::Keep, None);
-        }
         if self.pending_linear_rebuild {
             self.pending_linear_rebuild = false;
             return (None, PresentAction::RebuildLinear, None);
         }
-        if !self.negotiated_with_caps && client.host_caps().is_some() {
+        if !self.negotiated_with_caps && host_caps.is_some() {
             // Mark caps observed once so cross-GPU or linear-only hosts never re-check.
             self.negotiated_with_caps = true;
             if should_upgrade_on_host_caps(
@@ -690,7 +690,7 @@ impl SwapchainCapture {
                 self.can_drm_mod,
                 false,
                 local_mods,
-                client.host_caps(),
+                host_caps,
                 self.capture_vk_format,
             ) {
                 return (None, PresentAction::UpgradeTiled, None);
@@ -817,14 +817,6 @@ impl SwapchainCapture {
             has_sync_fd,
             seq: self.seq,
         });
-        let fds: &[RawFd] = if has_sync_fd {
-            std::slice::from_ref(&sync_fd)
-        } else {
-            &[]
-        };
-        if client.send_msg(&frame_msg, fds).is_ok() {
-            slot.host_busy = true;
-        }
 
         slot.sync = if has_sync_fd {
             // Keep our local sync_fd to poll GPU completion non-blockingly before reusing
@@ -838,7 +830,17 @@ impl SwapchainCapture {
         };
 
         self.seq = self.seq.wrapping_add(1);
-        (Some(slot.done_semaphore), PresentAction::Keep, retired_pool)
+        (
+            Some(CaptureFrameSubmit {
+                done_semaphore: slot.done_semaphore,
+                slot_idx,
+                sync_fd,
+                has_sync_fd,
+                frame_msg,
+            }),
+            PresentAction::Keep,
+            retired_pool,
+        )
     }
 
     /// Destroys all Vulkan capture resources for this swapchain.
