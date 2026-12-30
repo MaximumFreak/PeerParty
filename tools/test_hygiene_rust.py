@@ -101,6 +101,39 @@ class HygieneRustTests(unittest.TestCase):
             hits = hc.check_bare_ffi(root, ["hook/src"], ffi_allowlist=frozenset())
             self.assertEqual(hits, ["hook/src/nested.rs:5 bare_nested"])
 
+    def test_bare_ffi_requires_catch_ffi_on_hook_allowlist_detours(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "hooks" / "hook" / "src" / "curl"
+            src.mkdir(parents=True)
+            mod_rs = src / "mod.rs"
+            mod_rs.write_text(
+                'unsafe extern "C" fn setopt<const I: usize>(h: usize) -> u32 {\n'
+                "    crate::sys::ffi::catch_ffi(0, || h as u32)\n"
+                "}\n"
+                'unsafe extern "C" fn reset<const I: usize>(_h: usize) {\n'
+                "    // catch_ffi mentioned only in a comment\n"
+                '    let _ = "catch_ffi()";\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            lib_rs = root / "crates" / "hooks" / "hook" / "src" / "lib.rs"
+            lib_rs.write_text(
+                'pub extern "system" fn DllMain() -> i32 { 1 }\n',
+                encoding="utf-8",
+            )
+            allow = frozenset(
+                {
+                    ("crates/hooks/hook/src/lib.rs", "DllMain"),
+                    ("crates/hooks/hook/src/curl/mod.rs", "setopt"),
+                    ("crates/hooks/hook/src/curl/mod.rs", "reset"),
+                }
+            )
+            hits = hc.check_bare_ffi(root, ["crates/hooks/hook/src"], ffi_allowlist=allow)
+            self.assertEqual(len(hits), 1, hits)
+            self.assertIn("crates/hooks/hook/src/curl/mod.rs:4 reset", hits[0])
+            self.assertIn("missing catch_ffi", hits[0])
+
     def test_check_empty_src_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

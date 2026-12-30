@@ -15,7 +15,7 @@ inputs:
     required: false
     default: ""
   strict-warnings:
-    description: When 'true', builds the main app with cargo rustc and -D dead_code -D unused_imports
+    description: When 'true', builds the main app with cargo rustc and -D warnings
     required: false
     default: "false"
   icon-out:
@@ -57,7 +57,7 @@ runs:
         fi
         export RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
         if [ "$STRICT_WARNINGS" = "true" ]; then
-          cargo rustc --profile "$APP_PROFILE" --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+          cargo rustc --profile "$APP_PROFILE" --locked -p peerparty --bin peerparty -- -D warnings
         else
           cargo build --profile "$APP_PROFILE" --locked -p peerparty
         fi
