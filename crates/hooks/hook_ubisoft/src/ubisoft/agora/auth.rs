@@ -44,9 +44,10 @@ pub(super) fn serve(conn: TcpStream) {
             crate::log!("ubisoft agora auth: a message it cannot answer (type {kind})");
             return;
         };
-        let mut out = ((body.len() + 2) as u16).to_le_bytes().to_vec();
-        out.extend([0, kind]);
-        out.extend(body);
+        let mut out = Vec::with_capacity(4 + body.len());
+        out.extend_from_slice(&((body.len() + 2) as u16).to_le_bytes());
+        out.extend_from_slice(&[0, kind]);
+        out.extend_from_slice(&body);
         if (&conn).write_all(&out).is_err() {
             return;
         }
@@ -97,7 +98,8 @@ pub(super) fn answer(kind: u8, body: &[u8]) -> Option<(u8, Vec<u8>)> {
 
 /// Demonware's ticket: what the game knows itself by, and its key with the lobby.
 fn ticket(session_key: &[u8; 24]) -> Vec<u8> {
-    let mut t = TICKET_MAGIC.to_le_bytes().to_vec();
+    let mut t = Vec::with_capacity(TICKET_LEN);
+    t.extend_from_slice(&TICKET_MAGIC.to_le_bytes());
     t.push(0); // its type
     t.extend(TITLE.to_le_bytes());
     t.extend(0u32.to_le_bytes()); // given at
@@ -117,8 +119,9 @@ fn ticket(session_key: &[u8; 24]) -> Vec<u8> {
 }
 
 fn lobby_ticket(session_key: &[u8; 24]) -> Vec<u8> {
-    let mut t = LOBBY_MARK.to_vec();
-    t.extend(session_key);
+    let mut t = Vec::with_capacity(TICKET_LEN);
+    t.extend_from_slice(LOBBY_MARK);
+    t.extend_from_slice(session_key);
     t.resize(TICKET_LEN, 0);
     t
 }
@@ -173,7 +176,8 @@ fn certificate() -> &'static Certificate {
 }
 
 fn der(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![kind];
+    let mut out = Vec::with_capacity(4 + body.len());
+    out.push(kind);
     match body.len() {
         n @ 0..=0x7F => out.push(n as u8),
         n @ 0x80..=0xFF => out.extend([0x81, n as u8]),
@@ -247,12 +251,18 @@ fn unpad(sealed: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn mask(seed: &[u8], len: usize) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(len.saturating_add(20));
+    let mut msg = Vec::with_capacity(seed.len() + 4);
+    msg.extend_from_slice(seed);
+    msg.extend_from_slice(&0u32.to_be_bytes());
     for i in 0u32.. {
         if out.len() >= len {
             break;
         }
-        out.extend(sha1(&[seed, &i.to_be_bytes()].concat()));
+        if let Some(tail) = msg.get_mut(seed.len()..) {
+            tail.copy_from_slice(&i.to_be_bytes());
+        }
+        out.extend(sha1(&msg));
     }
     out.truncate(len);
     out
