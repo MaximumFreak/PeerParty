@@ -11,8 +11,9 @@ use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::facade::hub;
 use super::traits::{
-    ConfigHost, CrossSdkHost, HttpsHost, HubHost, InputStateHost, InviteHost, IpcHost, NetHost,
-    NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn, WindowStateHost,
+    ConfigHost, CurlSdkHost, DemonwareSdkHost, HttpsHost, HubHost, InputStateHost, InviteHost,
+    IpcHost, NetHost, NetIpfwdHost, NetVlanHost, OverlayHost, PlatformIdentitySdkHost,
+    PlayFabSdkHost, ProcessHost, SavesHost, TlsConn, UgsSdkHost, WindowStateHost, XboxLiveSdkHost,
 };
 use super::types::{Front, HostRpcError, InviteDecision, Request, Waits};
 use crate::sys::pe::Export;
@@ -416,7 +417,7 @@ impl InputStateHost for NoopHost {
     fn log_summary(&self) {}
 }
 
-impl CrossSdkHost for NoopHost {
+impl CurlSdkHost for NoopHost {
     fn curl_trace(&self) -> bool {
         false
     }
@@ -424,11 +425,15 @@ impl CrossSdkHost for NoopHost {
     fn curl_xcurl_traced(&self) -> bool {
         false
     }
+}
 
+impl UgsSdkHost for NoopHost {
     fn ugs_wanted(&self) -> bool {
         false
     }
+}
 
+impl DemonwareSdkHost for NoopHost {
     fn demonware_active(&self) -> bool {
         false
     }
@@ -442,7 +447,9 @@ impl CrossSdkHost for NoopHost {
     }
 
     fn demonware_note_lpc_write(&self, _: &str, _: bool) {}
+}
 
+impl PlayFabSdkHost for NoopHost {
     fn playfab_lobby_address(&self, _: PeerId, _: u16) -> Option<String> {
         None
     }
@@ -450,7 +457,9 @@ impl CrossSdkHost for NoopHost {
     fn playfab_entity_of(&self, peer: PeerId) -> String {
         super::facade::sdk::fallback_playfab_entity_of(peer)
     }
+}
 
+impl PlatformIdentitySdkHost for NoopHost {
     fn gfwl_active(&self) -> bool {
         false
     }
@@ -466,7 +475,9 @@ impl CrossSdkHost for NoopHost {
     fn eos_product_user_id(&self, peer: PeerId) -> String {
         peer.hex()
     }
+}
 
+impl XboxLiveSdkHost for NoopHost {
     fn xboxlive_learn(&self, _: u64) {}
 
     fn xboxlive_my_xuid(&self) -> Option<u64> {

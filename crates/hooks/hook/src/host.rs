@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_hook_rt::host::{
-    ConfigHost, CrossSdkHost, HostRpcError, HttpsHost, HubHost, InputStateHost, InviteDecision,
-    InviteHost, IpcHost, NetHost, NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, Request,
-    SavesHost, Waits, WindowStateHost,
+    ConfigHost, CurlSdkHost, DemonwareSdkHost, HostRpcError, HttpsHost, HubHost, InputStateHost,
+    InviteDecision, InviteHost, IpcHost, NetHost, NetIpfwdHost, NetVlanHost, OverlayHost,
+    PlatformIdentitySdkHost, PlayFabSdkHost, ProcessHost, Request, SavesHost, UgsSdkHost, Waits,
+    WindowStateHost, XboxLiveSdkHost,
 };
 use peerparty_hook_rt::sys::pe::Export;
 use peerparty_protocol::ipc::{HookMsg, Notice};
@@ -506,7 +507,7 @@ impl InputStateHost for HookHost {
     }
 }
 
-impl CrossSdkHost for HookHost {
+impl CurlSdkHost for HookHost {
     fn curl_trace(&self) -> bool {
         curl::trace()
     }
@@ -514,11 +515,15 @@ impl CrossSdkHost for HookHost {
     fn curl_xcurl_traced(&self) -> bool {
         curl::xcurl_traced()
     }
+}
 
+impl UgsSdkHost for HookHost {
     fn ugs_wanted(&self) -> bool {
         ugs::wanted()
     }
+}
 
+impl DemonwareSdkHost for HookHost {
     fn demonware_active(&self) -> bool {
         demonware::active()
     }
@@ -534,15 +539,19 @@ impl CrossSdkHost for HookHost {
     fn demonware_note_lpc_write(&self, path: &str, finalized: bool) {
         demonware::storage::note_lpc_write(path, finalized);
     }
+}
 
+impl PlayFabSdkHost for HookHost {
     fn playfab_lobby_address(&self, owner: PeerId, port: u16) -> Option<String> {
-        peerparty_hook_playfab::api::lobby_address(owner, port)
+        playfab::lobby_address(owner, port)
     }
 
     fn playfab_entity_of(&self, peer: PeerId) -> String {
         playfab::entity_of(peer)
     }
+}
 
+impl PlatformIdentitySdkHost for HookHost {
     fn gfwl_active(&self) -> bool {
         gfwl::active()
     }
@@ -558,7 +567,9 @@ impl CrossSdkHost for HookHost {
     fn eos_product_user_id(&self, peer: PeerId) -> String {
         eos::product_user_id(peer)
     }
+}
 
+impl XboxLiveSdkHost for HookHost {
     fn xboxlive_learn(&self, xuid: u64) {
         xboxlive::learn(xuid);
     }
