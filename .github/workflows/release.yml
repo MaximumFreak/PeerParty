@@ -498,6 +498,24 @@ jobs:
           TITLE="${CUSTOM_TITLE:-PeerParty $VERSION}"
           # shellcheck disable=SC2016
           NOTES=$(printf 'SHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n' "$WIN_SHA" "$LINUX_SHA")
+          # GitHub caps release bodies at 125,000 chars; large releases with
+          # --generate-notes fail with HTTP 422. Pre-generate via the API and
+          # fall back to a concise compare link when it would exceed the cap.
+          GEN_NOTES="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            -f target_commitish="$TARGET_SHA" \
+            --jq '.body // ""' 2>/dev/null || true)"
+          if [ -n "$GEN_NOTES" ] && [ $(( ${#NOTES} + ${#GEN_NOTES} + 2 )) -le 120000 ]; then
+            NOTES=$(printf '%s\n\n%s\n' "$NOTES" "$GEN_NOTES")
+          else
+            PREV_TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name // ""' 2>/dev/null || true)"
+            if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
+              NOTES=$(printf '%s\n\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$NOTES" "$GITHUB_REPOSITORY" "$PREV_TAG" "$TAG")
+            fi
+          fi
+          NOTES_FILE="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE"' EXIT
+          printf '%s' "$NOTES" > "$NOTES_FILE"
           ARGS=(
             release create "$TAG"
             release-assets/peerparty.exe
@@ -516,8 +534,7 @@ jobs:
             release-assets/THIRD-PARTY-NOTICES.md.bundle
             --target "$TARGET_SHA"
             --title "$TITLE"
-            --generate-notes
-            --notes "$NOTES"
+            --notes-file "$NOTES_FILE"
           )
           if [ "$PRERELEASE" = "true" ]; then
             ARGS+=(--prerelease)
