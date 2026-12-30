@@ -231,9 +231,12 @@ impl InstanceInputs {
         let mut pads: Vec<PadPortBinding> = Vec::new();
         let mut saw_kbm_part = false;
         let mut saw_nokbm = false;
+        let mut pl = lower;
         for part in trimmed.split('+') {
             let p = part.trim();
-            let pl = p.to_ascii_lowercase();
+            pl.clear();
+            pl.push_str(p);
+            pl.make_ascii_lowercase();
             if pl.is_empty() {
                 return None;
             }

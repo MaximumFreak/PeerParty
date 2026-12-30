@@ -375,7 +375,7 @@ pub(in crate::video::vulkan) fn command_ring(
     if !made(r, &mut pool) {
         return None;
     }
-    let mut ring = Vec::new();
+    let mut ring = Vec::with_capacity(n);
     for _ in 0..n {
         let mut cmd = 0usize;
         let ai = AllocInfo {
