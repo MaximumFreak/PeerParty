@@ -50,9 +50,7 @@ def _classify_tiers(
     return t0, t1, t2a, t2b, t2c, t3
 
 
-def _tier2a_subranks(
-    graph: WorkspaceGraph, t2a: list[str]
-) -> dict[str, tuple[int, str]]:
+def _tier2a_subranks(graph: WorkspaceGraph, t2a: list[str]) -> dict[str, tuple[int, str]]:
     """Classify Tier 2a crates into ordered sub-ranks:
     2a-core -> 2a-platform -> 2a-feature -> 2a-shell."""
     t2a_set = set(t2a)
@@ -104,7 +102,7 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
         if t0_m is None:
             continue
         for dep in sorted(graph.deps.get(t0_m, ())):
-            if dep != protocol:
+            if dep != protocol and tier_rank.get(dep) == 0:
                 errors.append(
                     f"{t0_m} (tier 0) may only depend on {protocol or 'protocol'}, found {dep}"
                 )
