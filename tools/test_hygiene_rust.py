@@ -806,6 +806,43 @@ class HygieneRustTests(unittest.TestCase):
                 1,
             )
 
+    def test_hardened_unwrap_detour_mutex_and_unsafe_impl_checks(self) -> None:
+        self.assertIsNotNone(hc.RAW_DETOUR_RE.search("static H: Option<GenericDetour<Fn>> = None;"))
+        self.assertIsNotNone(
+            hc.RAW_DETOUR_RE.search("static H: OnceCell<GenericDetour<Fn>> = OnceCell::new();")
+        )
+        self.assertIsNotNone(
+            hc.RAW_DETOUR_RE.search("let h: Arc<Mutex<GenericDetour<Fn>>> = todo!();")
+        )
+        self.assertIsNotNone(hc.UNTRACED_MUTEX_RE.search("use parking_lot::Mutex;"))
+        self.assertIsNotNone(hc.UNTRACED_MUTEX_RE.search("let m: parking_lot::Mutex<()> = ...;"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates/hooks/hook_bar/src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "fn nested_unwrap(m: &HashMap<u32, u32>) {\n"
+                "    let _ = m.get(foo()).unwrap();\n"
+                "    let _ = ONCE.get().unwrap();\n"
+                "    let _ = m.get(a(b())).unwrap();\n"
+                "}\n"
+                "unsafe impl Send for Foo {}\n"
+                "// SAFETY: Foo is exclusively owned.\n"
+                "unsafe impl Sync for Foo {}\n",
+                encoding="utf-8",
+            )
+            unwrap_hits = hc.check_brittle_unwraps(root, ["crates/hooks/hook_bar/src"])
+            self.assertEqual(len(unwrap_hits), 2, unwrap_hits)
+            self.assertTrue(any("lib.rs:2" in h for h in unwrap_hits), unwrap_hits)
+            self.assertTrue(any("lib.rs:4" in h for h in unwrap_hits), unwrap_hits)
+            self.assertEqual(
+                hc.count_undocumented_unsafe(
+                    src / "lib.rs", rel="crates/hooks/hook_bar/src/lib.rs"
+                ),
+                1,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -35,13 +35,14 @@
     },
     "Diagnostic": {
       "type": "object",
-      "required": ["file", "line", "code", "message", "suggestion"],
+      "required": ["file", "line", "code", "message", "suggestion", "severity"],
       "properties": {
         "file": { "type": "string" },
         "line": { "type": ["integer", "null"] },
         "code": { "type": "string" },
         "message": { "type": "string" },
-        "suggestion": { "type": "string" }
+        "suggestion": { "type": "string" },
+        "severity": { "type": "string", "enum": ["error", "warning"] }
       },
       "additionalProperties": false
     },

@@ -41,6 +41,7 @@ DOC_PATH_EXT_RE = (
     r"\.(?:rs|py|ps1|sh|bat|cmd|json|txt|glsl|vert|frag|spv|toml|yml|yaml|lock|md|mjs)"
 )
 UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
+UNSAFE_IMPL_RE = re.compile(r"\bunsafe\s+impl\b")
 FN_START_RE = re.compile(
     r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b'
 )
@@ -171,13 +172,17 @@ BLOCK_KW_RE = re.compile(r"\b(?:mod|fn|struct|enum|trait|impl|if|match|for|while
 BRITTLE_UNWRAP_RE = re.compile(
     r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|pop_front|pop_back|front|back|as_mut|as_ref|min|max|first|first_mut|last|last_mut|get_key_value|next|position|rposition|strip_prefix|strip_suffix|split_once|rsplit_once|checked_add|checked_sub|checked_mul|checked_div)\s*\([^)]*\))\s*\.unwrap\s*\("
 )
+BRITTLE_UNWRAP_METHOD_RE = re.compile(
+    r"\.(get|get_mut|remove|take|pop|pop_front|pop_back|front|back|as_mut|as_ref|min|max|first|first_mut|last|last_mut|get_key_value|next|position|rposition|strip_prefix|strip_suffix|split_once|rsplit_once|checked_add|checked_sub|checked_mul|checked_div)\s*\("
+)
 RAW_DETOUR_RE = re.compile(
-    r"(?<!&)(?:OnceLock|LazyLock|Mutex|RwLock|RefCell|Cell)\s*<\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*GenericDetour"
+    r"(?<!&)(?:OnceLock|OnceCell|LazyLock|Option|Mutex|RwLock|RefCell|Cell)\s*<\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*GenericDetour"
+    r"|\bArc\s*<\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*Mutex\s*<\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*GenericDetour"
     r"|\b(?:RawDetour|static_detour)\b"
 )
 TRACED_GROUP_RE = re.compile(r"\btraced::\{[^{}]*\}")
 UNTRACED_MUTEX_RE = re.compile(
-    r"(?:\bstd::sync|peerparty_(?:core|base)::sync|\bsync)::(?:Mutex\b|\{[^{}]*(?<!traced::)\bMutex\b)"
+    r"(?:\bstd::sync|\bparking_lot|peerparty_(?:core|base)::sync|\bsync)::(?:Mutex\b|\{[^{}]*(?<!traced::)\bMutex\b)"
 )
 ENV_LIT_RE = re.compile(
     r'(?<!\benv!\()(?<!\boption_env!\()\br#*"PEERPARTY_[A-Z0-9_]+"#*'

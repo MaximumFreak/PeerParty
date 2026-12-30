@@ -188,7 +188,12 @@ def _check_tool_versions_toml(
                 elif re.match(r"^\s*-\s+(?:name|uses):", line):
                     in_actionlint_step = False
 
-    for doc_rel in ("AGENTS.md", "CONTRIBUTING.md", "pyproject.toml"):
+    for doc_rel in (
+        ".github/requirements-mypy.txt",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "pyproject.toml",
+    ):
         doc_path = root / doc_rel
         if not doc_path.is_file():
             continue

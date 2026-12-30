@@ -145,6 +145,8 @@ class VerifyRunnerTests(unittest.TestCase):
                     "feature-check-all-peerparty_core",
                     "tests",
                     "doctests",
+                    "vk-layer-build",
+                    "vk-layer-probe",
                 ],
             )
             self.assertEqual(len(data["warnings"]), 7)
@@ -531,6 +533,7 @@ class VerifyRunnerTests(unittest.TestCase):
                 "code": "E0425",
                 "message": "cannot find value `x` in this scope",
                 "suggestion": "y",
+                "severity": "error",
             },
         )
 
