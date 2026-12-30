@@ -536,6 +536,30 @@ class HygieneDocsTests(unittest.TestCase):
                 ],
             )
 
+    def test_check_stale_doc_launcher_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "adr").mkdir(parents=True)
+            (root / "README.md").write_text(
+                "See `launcher/src/main.rs` for the entry point.\n", encoding="utf-8"
+            )
+            (root / "docs" / "guide.md").write_text(
+                "Edit launcher_core/src/lib.rs instead of launcher/shell prose.\n",
+                encoding="utf-8",
+            )
+            (root / "CHANGELOG.md").write_text(
+                "Moved launcher/src/main.rs to crates/app/app/src/main.rs.\n", encoding="utf-8"
+            )
+            (root / "docs" / "adr" / "0001-test.md").write_text(
+                "Historically lived in launcher/src/.\n", encoding="utf-8"
+            )
+            errs = hc.check_stale_doc_launcher_paths(root, members=[])
+            self.assertEqual(len(errs), 2)
+            self.assertTrue(any("README.md:1:" in e and "launcher/src/" in e for e in errs))
+            self.assertTrue(
+                any("docs/guide.md:1:" in e and "launcher_core/src/" in e for e in errs)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

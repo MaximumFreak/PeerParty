@@ -19,6 +19,16 @@ _RUFF_FORMAT_RE = re.compile(r"^Would reformat:\s+(.+?)\s*$")
 _RUSTFMT_DIFF_RE = re.compile(r"^Diff in (.+?)(?:\s+at line\s+(\d+)|:(\d+)):?\s*$")
 _VENDOR_RETOUR_LINE_RE = re.compile(r"^(vendor/retour/[^:\s]+):\s+(.+)$")
 _MISSING_FILE_RE = re.compile(r"^Missing (?:directory:\s+)?(.+)$")
+_NEXTEST_FAIL_RE = re.compile(
+    r"^\s*(FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL|LEAK)\s+\[[^\]]+\]\s+(?:\([^)]+\)\s+)?(\S+)\s+(\S+)\s*$"
+)
+_CARGO_TEST_FAIL_RE = re.compile(r"^test\s+(\S+)\s+\.\.\.\s+FAILED\s*$")
+_CARGO_TEST_STDOUT_HDR_RE = re.compile(r"^----\s+(\S+)\s+stdout\s+----\s*$")
+_NEXTEST_SECTION_HDR_RE = re.compile(r"^---\s+(?:STDOUT|STDERR):\s+(\S+)\s+(\S+)\s+---\s*$")
+_RUST_PANIC_AT_RE = re.compile(
+    r"^thread\s+'([^']+)'(?:\s+\(\d+\))?\s+panicked\s+at\s+"
+    r"(?:'([^']*)',\s+)?([^:\s]+):(\d+):(\d+):?\s*$"
+)
 
 
 def _normalize_diag_path(raw_path: str, root: pathlib.Path | None = None) -> str:
@@ -709,4 +719,104 @@ def parse_vendor_retour_diagnostics(
                 message=line,
                 suggestion=suggestion,
             )
+    return diags
+
+
+def parse_test_diagnostics(
+    stdout: str, root: pathlib.Path | None = None
+) -> list[dict[str, object]]:
+    """Parse `cargo nextest` and `cargo test` failure output into structured diagnostics."""
+    diags: list[dict[str, object]] = []
+    seen: set[tuple[str, int | None, str, str]] = set()
+    lines = (stdout or "").splitlines()
+
+    # Pass 1: extract panic location and detail per test from stdout/stderr sections.
+    # Keyed by test name (or `binary test_name` for nextest).
+    details: dict[str, tuple[str, int | None, str]] = {}
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        key_name: str | None = None
+        alt_name: str | None = None
+        nh = _NEXTEST_SECTION_HDR_RE.match(raw)
+        ch = _CARGO_TEST_STDOUT_HDR_RE.match(raw) if not nh else None
+        if nh:
+            alt_name = nh.group(2)
+            key_name = f"{nh.group(1)} {nh.group(2)}"
+        elif ch:
+            key_name = ch.group(1)
+        if key_name is None:
+            i += 1
+            continue
+
+        j = i + 1
+        panic_file = ""
+        panic_line: int | None = None
+        panic_msg = ""
+        while j < len(lines):
+            ln = lines[j]
+            if (
+                _NEXTEST_SECTION_HDR_RE.match(ln)
+                or _CARGO_TEST_STDOUT_HDR_RE.match(ln)
+                or ln.startswith("failures:")
+            ):
+                break
+            pm = _RUST_PANIC_AT_RE.match(ln.strip())
+            if pm:
+                panic_file = _normalize_diag_path(pm.group(3), root=root)
+                panic_line = int(pm.group(4))
+                if pm.group(2):
+                    panic_msg = pm.group(2).strip()
+                elif j + 1 < len(lines) and lines[j + 1].strip():
+                    panic_msg = lines[j + 1].strip()
+                break
+            j += 1
+
+        if panic_file or panic_msg:
+            info = (panic_file, panic_line, panic_msg)
+            details.setdefault(key_name, info)
+            if alt_name:
+                details.setdefault(alt_name, info)
+        i = j
+
+    # Pass 2: emit one diagnostic per failing test summary line.
+    for raw in lines:
+        nm = _NEXTEST_FAIL_RE.match(raw)
+        if nm:
+            status = nm.group(1)
+            binary = nm.group(2)
+            test_name = nm.group(3)
+            full_key = f"{binary} {test_name}"
+            p_file, p_line, p_msg = (
+                details.get(full_key) or details.get(test_name) or ("", None, "")
+            )
+            message = f"{full_key}: {p_msg}" if p_msg else f"{status}: {full_key}"
+            suggestion = f"Re-run: cargo nextest run {test_name}"
+            _dedup_append(
+                diags,
+                seen,
+                file=p_file,
+                line=p_line,
+                code=status.lower(),
+                message=message,
+                suggestion=suggestion,
+            )
+            continue
+
+        cm = _CARGO_TEST_FAIL_RE.match(raw)
+        if cm:
+            test_name = cm.group(1)
+            p_file, p_line, p_msg = details.get(test_name) or ("", None, "")
+            message = f"{test_name}: {p_msg}" if p_msg else f"FAILED: {test_name}"
+            suggestion = f"Re-run: cargo test -- {test_name}"
+            _dedup_append(
+                diags,
+                seen,
+                file=p_file,
+                line=p_line,
+                code="test-failed",
+                message=message,
+                suggestion=suggestion,
+            )
+
     return diags

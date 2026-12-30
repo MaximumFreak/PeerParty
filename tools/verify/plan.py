@@ -42,13 +42,14 @@ def _needs_actionlint(changed_files: list[str]) -> bool:
     return any(wg.normalize_path(raw).startswith(".github/") for raw in changed_files)
 
 
+_SHELLCHECK_RE = re.compile(
+    r"(?:^\.githooks/|\.sh$|^\.github/workflows/[^/]+\.yml$|^\.github/actions/[^/]+/action\.yml$)"
+)
+
+
 def _needs_shellcheck(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect `shellcheck`."""
-    for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.startswith(".githooks/") or p.endswith(".sh") or p == ".github/workflows/ci.yml":
-            return True
-    return False
+    """Return True if any changed file can affect `shellcheck` (matches `ci.yml`)."""
+    return any(_SHELLCHECK_RE.search(wg.normalize_path(raw)) for raw in changed_files)
 
 
 def _needs_ruff(changed_files: list[str]) -> bool:
@@ -65,15 +66,8 @@ def _needs_ruff(changed_files: list[str]) -> bool:
 
 
 def _needs_mypy(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect `mypy tools`."""
-    for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if (p.startswith("tools/") and p.endswith(".py")) or p in (
-            ".github/workflows/ci.yml",
-            "pyproject.toml",
-        ):
-            return True
-    return False
+    """Return True if any changed file can affect `mypy tools` (matches `ci.yml` `run_ruff` gate)."""
+    return _needs_ruff(changed_files)
 
 
 def _needs_typos(changed_files: list[str]) -> bool:

@@ -99,6 +99,7 @@ from .doc_checks import (
     check_env_vars_doc,
     check_locale_sync,
     check_stale_doc_comments,
+    check_stale_doc_launcher_paths,
 )
 from .ci_checks import (
     NIGHTLY_PIN_RE,
@@ -198,6 +199,7 @@ __all__ = [
     "check_raw_env_literals",
     "check_script_paths",
     "check_stale_doc_comments",
+    "check_stale_doc_launcher_paths",
     "check_test_env_mutations",
     "check_unsafe_policy",
     "check_unsafe_safety",

@@ -326,7 +326,6 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 "tools/test_schemas.py",
                 "tools/hygiene/common.py",
                 "tools/hygiene_check.py",
-                "tools/workspace_graph/arch_map.py",
             ):
                 p_tool = wg.compute_ci_plan(
                     g_std,
@@ -341,6 +340,18 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 self.assertTrue(p_tool["run_tools_tests"], rel)
                 self.assertFalse(p_tool["run_fmt"], rel)
                 self.assertFalse(p_tool["run_deny"], rel)
+
+            for rel in (
+                "tools/workspace_graph/arch_map.py",
+                "tools/workspace_graph/cycles.py",
+            ):
+                p_full_tool = wg.compute_ci_plan(
+                    g_std,
+                    event_name="pull_request",
+                    changed_files=[rel],
+                    pr_labels=set(),
+                )
+                self.assertTrue(p_full_tool["run_all"], rel)
 
             p_dll = wg.compute_ci_plan(
                 g_std,

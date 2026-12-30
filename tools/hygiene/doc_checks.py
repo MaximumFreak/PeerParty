@@ -764,3 +764,24 @@ def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
                     errors.append(f"docs/adr/README.md: unindexed ADR `{rel}`")
 
     return errors
+
+
+def check_stale_doc_launcher_paths(
+    root: pathlib.Path, members: list[str] | None = None
+) -> list[str]:
+    """Flag retired `launcher` or `app/src` path references in live Markdown docs.
+
+    Historical documents (`CHANGELOG.md` and `docs/adr/*.md`) are excluded so
+    past design records are not rewritten.
+    """
+    errors: list[str] = []
+    for doc in _collect_doc_files(root, members):
+        rel = doc.relative_to(root).as_posix()
+        if rel == "CHANGELOG.md" or rel.startswith("docs/adr/"):
+            continue
+        for ln, line in enumerate(read_cached_lines(doc), 1):
+            if _STALE_DOC_LAUNCHER_SRC_RE.search(line):
+                errors.append(
+                    f"{rel}:{ln}: stale retired launcher/ path reference ({line.strip()})"
+                )
+    return errors

@@ -98,6 +98,7 @@ from hygiene import (  # noqa: E402, F401
     check_raw_env_literals,
     check_script_paths,
     check_stale_doc_comments,
+    check_stale_doc_launcher_paths,
     check_test_env_mutations,
     check_unsafe_policy,
     check_unsafe_safety,
@@ -501,6 +502,12 @@ def check_repo(
                 "Stale or unknown Rust symbol paths in AGENTS.md files",
                 check_agents_symbols(root, members),
                 "Update or remove renamed/deleted Rust symbol path in AGENTS.md",
+            )
+            record(
+                "stale-doc-launcher-paths",
+                "Stale retired launcher/ path references in live Markdown docs",
+                check_stale_doc_launcher_paths(root, members),
+                "Update stale launcher/ path reference in Markdown docs to its crates/ path",
             )
             try:
                 _graph = _wg.load_workspace(root)

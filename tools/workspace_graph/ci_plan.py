@@ -51,8 +51,10 @@ FULL_TRIGGER_FILES = (
     ".github/workflows/ci.yml",
     "tools/workspace_graph.py",
     "tools/workspace_graph/__init__.py",
+    "tools/workspace_graph/arch_map.py",
     "tools/workspace_graph/ci_plan.py",
     "tools/workspace_graph/cli.py",
+    "tools/workspace_graph/cycles.py",
     "tools/workspace_graph/graph.py",
     "tools/workspace_graph/toml_fallback.py",
 )
@@ -112,7 +114,7 @@ FULL_TRIGGER_RE = re.compile(
     r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|clippy\.toml$|\.config/nextest\.toml$|\.cargo/|"
     r"crates/(?:app/app|hooks/hook)/build\.rs$|crates/app/app/build_support/|"
     r"\.github/(actions/|workflows/ci\.yml$)|"
-    r"tools/workspace_graph(?:\.py$|/(?:__init__|ci_plan|cli|graph|toml_fallback)\.py$)|vendor/)"
+    r"tools/workspace_graph(?:\.py$|/(?:__init__|arch_map|ci_plan|cli|cycles|graph|toml_fallback)\.py$)|vendor/)"
 )
 # High-risk runtime paths that trigger full builds and headless runtime probes on PRs
 # without forcing `run_all` across unrelated workspace crates.

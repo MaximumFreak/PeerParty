@@ -169,9 +169,12 @@ FFI_FN_PREFIX_RE = re.compile(
 CFG_TEST_RE = re.compile(r"^\s*#\[cfg\((?:test|all\(test\b[^)]*\))\)\]")
 BLOCK_KW_RE = re.compile(r"\b(?:mod|fn|struct|enum|trait|impl|if|match|for|while|loop)\b")
 BRITTLE_UNWRAP_RE = re.compile(
-    r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
+    r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|pop_front|pop_back|front|back|as_mut|as_ref|min|max|first|first_mut|last|last_mut|get_key_value|next|position|rposition|strip_prefix|strip_suffix|split_once|rsplit_once|checked_add|checked_sub|checked_mul|checked_div)\s*\([^)]*\))\s*\.unwrap\s*\("
 )
-RAW_DETOUR_RE = re.compile(r"OnceLock\s*<\s*GenericDetour|\b(?:RawDetour|static_detour)\b")
+RAW_DETOUR_RE = re.compile(
+    r"(?<!&)(?:OnceLock|LazyLock|Mutex|RwLock|RefCell|Cell)\s*<\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*GenericDetour"
+    r"|\b(?:RawDetour|static_detour)\b"
+)
 TRACED_GROUP_RE = re.compile(r"\btraced::\{[^{}]*\}")
 UNTRACED_MUTEX_RE = re.compile(
     r"(?:\bstd::sync|peerparty_(?:core|base)::sync|\bsync)::(?:Mutex\b|\{[^{}]*(?<!traced::)\bMutex\b)"
