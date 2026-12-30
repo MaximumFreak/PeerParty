@@ -518,7 +518,7 @@ linux_only = set(g.pkgs_for(g.linux_only_members))
 candidates = [p for p in g.pkgs_for(g.windows_test_members) if p not in wg.DOCTEST_EXCLUDE and p not in linux_only]
 print(json.dumps(wg.filter_doctest_crates(g, candidates)))
 '@
-        $docPkgs = @(& $py -c $docQuery | ConvertFrom-Json)
+        $docPkgs = @($docQuery | & $py - | ConvertFrom-Json)
         if ($LASTEXITCODE -ne 0) {
             Note 'cargo test --doc' 'FAIL' 'failed to query doctest crates from workspace_graph.py' 0
         }
