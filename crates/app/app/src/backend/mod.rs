@@ -43,6 +43,7 @@ pub fn init_platform() {
         peerparty_rt::shell_state::register_gamescope_steam_overlay_hook(
             peerparty_host::x11::gamescope_steam_overlay_active,
         );
+        peerparty_display::wayland_outputs::register_rt_hooks();
     }
 }
 

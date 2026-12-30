@@ -54,21 +54,22 @@ def check_py_file_sizes(
     *,
     max_lines: int = DEFAULT_MAX_PY_FILE_LINES,
 ) -> list[str]:
-    """Enforce max line count on all Python files under `tools/` (excluding `__pycache__`)."""
-    tools_dir = root / "tools"
-    if not tools_dir.is_dir():
-        return []
+    """Enforce max line count on all Python files under `tools/` and `tests/` (excluding `__pycache__`)."""
     errors: list[str] = []
-    for path in sorted(tools_dir.rglob("*.py")):
-        if "__pycache__" in path.parts or not path.is_file():
+    for dir_name in ("tools", "tests"):
+        scan_dir = root / dir_name
+        if not scan_dir.is_dir():
             continue
-        rel = path.relative_to(root).as_posix()
-        line_count = len(path.read_text(encoding="utf-8").splitlines())
-        if line_count > max_lines:
-            errors.append(
-                f"{rel}: {line_count} lines exceeds limit of {max_lines} "
-                "(split module under tools/)"
-            )
+        for path in sorted(scan_dir.rglob("*.py")):
+            if "__pycache__" in path.parts or not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            line_count = len(path.read_text(encoding="utf-8").splitlines())
+            if line_count > max_lines:
+                errors.append(
+                    f"{rel}: {line_count} lines exceeds limit of {max_lines} "
+                    f"(split module under {dir_name}/)"
+                )
     return errors
 
 

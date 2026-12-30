@@ -18,6 +18,8 @@ pub mod rect;
 pub mod unix;
 pub mod wayland;
 pub mod wayland_curtain;
+#[cfg(unix)]
+pub mod wayland_outputs;
 #[cfg(windows)]
 pub mod win_dwm;
 #[cfg(windows)]

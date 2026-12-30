@@ -56,11 +56,20 @@ def _iter_member_rs_files(
     *,
     sort_members: bool = True,
     include_tests: bool = False,
+    include_build: bool = False,
 ) -> Iterator[tuple[pathlib.Path, str]]:
-    """Yield `(path, repo_relative_posix)` for every `.rs` file under `<member>/src` (and optionally `<member>/tests`)."""
+    """Yield `(path, repo_relative_posix)` for every `.rs` file under `<member>/src` (and optionally `<member>/tests`, `build.rs`, and `<member>/build_support`)."""
     iterable = sorted(members) if sort_members else members
-    subdirs = ("src", "tests") if include_tests else ("src",)
+    subdirs = ["src"]
+    if include_tests:
+        subdirs.append("tests")
+    if include_build:
+        subdirs.append("build_support")
     for member in iterable:
+        if include_build:
+            build_rs = root / member / "build.rs"
+            if build_rs.is_file():
+                yield build_rs, build_rs.relative_to(root).as_posix()
         for subdir in subdirs:
             sub = root / member / subdir
             if not sub.is_dir():
@@ -395,7 +404,10 @@ def iter_fn_scopes(
 
 
 def _collect_file_sizes(root: pathlib.Path, members: list[str]) -> dict[str, int]:
-    return {rel: len(read_cached_lines(f)) for f, rel in _iter_member_rs_files(root, members)}
+    return {
+        rel: len(read_cached_lines(f))
+        for f, rel in _iter_member_rs_files(root, members, include_build=True)
+    }
 
 
 def check_file_sizes(
@@ -500,7 +512,7 @@ def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> 
 def _collect_undocumented_unsafe(root: pathlib.Path, members: list[str]) -> dict[str, int]:
     return {
         rel: count_undocumented_unsafe(f, rel=rel)
-        for f, rel in _iter_member_rs_files(root, members)
+        for f, rel in _iter_member_rs_files(root, members, include_build=True)
     }
 
 
@@ -570,7 +582,7 @@ def scan_long_fns(
 
 def _collect_long_fns(root: pathlib.Path, members: list[str], max_lines: int) -> dict[str, int]:
     actual: dict[str, int] = {}
-    for f, rel in _iter_member_rs_files(root, members):
+    for f, rel in _iter_member_rs_files(root, members, include_build=True):
         actual.update(scan_long_fns(f, rel=rel, max_lines=max_lines))
     return actual
 

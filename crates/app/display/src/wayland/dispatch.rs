@@ -33,9 +33,9 @@ use crate::x11::{
     ForwardedInput, Shared, lock, push_forwarded, set_wayland_focus, should_hide_x11_cursor,
     wayland_any_focused,
 };
+use crate::wayland_outputs::WaylandOutputInfo;
 use peerparty_rt::display::MonitorBounds;
 use peerparty_rt::linux_display::scale_to_dpi;
-use peerparty_rt::linux_display::wayland_outputs::WaylandOutputInfo;
 
 pub(super) type OutputModes = (Option<(u32, u32)>, Option<(u32, u32)>);
 pub(super) type SwapchainExtent = ((u32, u32), (u32, u32), (u32, u32), bool, bool);
