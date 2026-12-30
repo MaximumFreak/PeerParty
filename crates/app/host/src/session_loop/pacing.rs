@@ -85,9 +85,7 @@ impl PerfState {
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
         if stale {
             let infos = MonitorBounds::all_info();
-            let comp_mons: Vec<MonitorBounds> = compositor
-                .map(|c| c.monitors().to_vec())
-                .unwrap_or_default();
+            let comp_mons = compositor.map_or(&[][..], CompositorWindow::monitors);
             self.monitor_refresh_hz = if comp_mons.is_empty() {
                 infos.iter().map(|m| m.refresh_hz.max(30)).collect()
             } else {

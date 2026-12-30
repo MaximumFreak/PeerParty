@@ -30,7 +30,12 @@ fn err(what: &'static str) -> HttpError {
 }
 
 fn format_headers(headers: &[(&str, &str)]) -> Result<String, HttpError> {
-    let mut hdr_text = String::new();
+    let cap = headers
+        .iter()
+        .map(|(k, v)| k.len() + v.len() + 4)
+        .sum::<usize>()
+        + 25;
+    let mut hdr_text = String::with_capacity(cap);
     for (k, v) in headers {
         if k.contains(['\0', '\r', '\n']) || v.contains(['\0', '\r', '\n']) {
             return Err(HttpError::InvalidHeader);
@@ -115,7 +120,7 @@ fn open_https_request(
     // RAII closing; all UTF-16 string slices, `redirect_policy`, `code`, `len`, and `body`
     // remain alive and valid for the synchronous WinHTTP calls.
     unsafe {
-        let agent = w(format!("PeerParty/{}", env!("CARGO_PKG_VERSION")));
+        let agent = w(concat!("PeerParty/", env!("CARGO_PKG_VERSION")));
         let session = H(WinHttpOpen(
             agent.as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,

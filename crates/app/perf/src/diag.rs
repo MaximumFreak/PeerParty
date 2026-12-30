@@ -66,10 +66,14 @@ pub(crate) struct IssueTracker {
 
 impl IssueTracker {
     pub(crate) fn update(&mut self, raw: Vec<PerfIssue>) -> Vec<PerfIssue> {
-        let mut by_kind: HashMap<IssueKind, PerfIssue> =
-            raw.into_iter().map(|i| (i.kind, i)).collect();
+        let mut by_kind: [Option<PerfIssue>; 6] = [const { None }; 6];
+        for issue in raw {
+            if let Some(slot) = by_kind.get_mut(issue.kind as usize) {
+                *slot = Some(issue);
+            }
+        }
         for kind in IssueKind::ALL {
-            if let Some(issue) = by_kind.remove(&kind) {
+            if let Some(issue) = by_kind.get_mut(kind as usize).and_then(Option::take) {
                 let entry = self.entries.entry(kind).or_insert_with(|| TrackedIssue {
                     active: false,
                     seen_streak: 0,
@@ -279,8 +283,12 @@ pub fn diagnose_issues(
     }
 
     // 4. Aggregate / System CPU contention.
-    let total_cpu: f32 = copies.iter().filter(|c| !c.gone).map(|c| c.cpu_pct).sum();
-    let total_threads: u32 = copies.iter().filter(|c| !c.gone).map(|c| c.threads).sum();
+    let (total_cpu, total_threads) = copies
+        .iter()
+        .filter(|c| !c.gone)
+        .fold((0.0f32, 0u32), |(cpu, thr), c| {
+            (cpu + c.cpu_pct, thr + c.threads)
+        });
     let cpu_peak = total_cpu.max(system.cpu_pct);
     if total_cpu >= 90.0 || (system.cpu_pct >= 94.0 && !active_fps.is_empty()) {
         let fix = if !diag.cpu_balance_on && copies.len() >= 2 {
