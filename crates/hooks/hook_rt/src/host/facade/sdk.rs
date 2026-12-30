@@ -38,6 +38,12 @@ pub fn demonware_active() -> bool {
     crate::host::host().is_some_and(DemonwareSdkHost::demonware_active)
 }
 
+/// Returns whether two Steam IDs are in the same Demonware matchmaking session.
+pub fn demonware_mm_together(my_steam_id: u64, other_steam_id: u64) -> bool {
+    crate::host::host()
+        .is_some_and(|h| DemonwareSdkHost::demonware_mm_together(h, my_steam_id, other_steam_id))
+}
+
 /// Generates or retrieves a Demonware auth app ticket for the given Steam ID and payload.
 pub fn demonware_app_ticket(steam_id: u64, included: &[u8]) -> Vec<u8> {
     crate::host::host().map_or_else(Vec::new, |h| {

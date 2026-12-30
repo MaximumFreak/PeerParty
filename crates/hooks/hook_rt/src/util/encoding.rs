@@ -1,7 +1,11 @@
 //! Text encodings the stand-ins' services speak: base64 (RFC 4648), GUID-shaped ids and
 //! random text from an alphabet.
 
-use crate::util::crypto::random_bytes;
+fn random_bytes(n: usize) -> Vec<u8> {
+    let mut out = vec![0u8; n];
+    peerparty_core::inet::crypto::random(&mut out);
+    out
+}
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

@@ -81,9 +81,10 @@ use std::panic::AssertUnwindSafe;
 
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
-/// Registers the unified host capability adapter into `peerparty_hook_rt` (idempotent).
+/// Registers the unified host capability adapter and static hub tables (idempotent).
 pub(crate) fn register_host_services() {
     peerparty_hook_rt::host::set_host(&host::HookHost);
+    hub::init_tables();
 }
 
 /// Pins the hook DLL in process memory so an unexpected `FreeLibrary` can never unmap

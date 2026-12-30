@@ -528,6 +528,10 @@ impl DemonwareSdkHost for HookHost {
         demonware::active()
     }
 
+    fn demonware_mm_together(&self, my_steam_id: u64, other_steam_id: u64) -> bool {
+        demonware::mm::together(my_steam_id, other_steam_id)
+    }
+
     fn demonware_app_ticket(&self, steam_id: u64, included: &[u8]) -> Vec<u8> {
         demonware::auth::app_ticket(steam_id, included)
     }

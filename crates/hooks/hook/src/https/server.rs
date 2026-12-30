@@ -447,6 +447,7 @@ mod tests {
 
     #[test]
     fn serve_plain_handles_cleartext_http_request() {
+        crate::register_host_services();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().expect("local addr");
         let server = std::thread::spawn(move || {
@@ -611,6 +612,7 @@ mod tests {
 
     #[test]
     fn serve_plain_routes_photon_cleartext_websocket_upgrade() {
+        crate::register_host_services();
         assert_eq!(
             super::super::service_for(Some("ns.photonengine.io:80")).name,
             "photon"

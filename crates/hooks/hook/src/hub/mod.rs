@@ -126,6 +126,15 @@ pub(crate) static OVERLAY: &[&OverlayListener] = &[
     &crate::discord::OVERLAY,
 ];
 
+/// Registers the static hub tables with the runtime subsystems (idempotent).
+pub(crate) fn init_tables() {
+    crate::net::dns::register_services(DNS);
+    crate::https::register_services(HTTPS);
+    crate::https::register_schannel_services(SCHANNEL);
+    crate::invite::register_carriers(INVITES, OTHER_LOBBIES);
+    crate::overlay::register_listeners(OVERLAY);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
