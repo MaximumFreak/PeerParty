@@ -514,6 +514,10 @@ impl<T> Deref for MutexGuard<'_, T> {
     fn deref(&self) -> &T {
         match &self.inner {
             Some(g) => g,
+            #[expect(
+                clippy::unreachable,
+                reason = "guard inner is only None transiently inside wait_with"
+            )]
             None => unreachable!("a guard is empty only inside wait_with"),
         }
     }
@@ -523,6 +527,10 @@ impl<T> DerefMut for MutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         match &mut self.inner {
             Some(g) => g,
+            #[expect(
+                clippy::unreachable,
+                reason = "guard inner is only None transiently inside wait_with"
+            )]
             None => unreachable!("a guard is empty only inside wait_with"),
         }
     }
@@ -544,6 +552,10 @@ impl<T> Drop for MutexGuard<'_, T> {
 }
 
 impl<'a, T> MutexGuard<'a, T> {
+    #[expect(
+        clippy::unreachable,
+        reason = "guard inner is only None transiently inside condvar wait"
+    )]
     fn wait_with<R>(
         mut self,
         site: &'static Location<'static>,

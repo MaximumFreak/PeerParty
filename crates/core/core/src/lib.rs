@@ -11,7 +11,10 @@
 //! Nothing here knows about any SDK.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
+)]
 
 pub mod crypto;
 pub(crate) use peerparty_protocol::env;

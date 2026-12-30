@@ -661,40 +661,36 @@ fn submit_copy(
         }
         return None;
     }
-    if let SubmitOutcome::Timeline {
-        generation,
-        slot,
-        ready,
-        ..
-    } = outcome
-    {
-        capture::publish(generation, slot, ready);
-        return Some(id.sem);
-    }
-    let mut w = crate::sys::lock(&STATE.world);
-    let in_flight_ref = if let SubmitOutcome::Publish {
-        slot, in_flight, ..
-    } = &outcome
-    {
-        Some((*slot, Arc::clone(in_flight)))
-    } else {
-        None
+    let (in_flight_ref, pending) = match outcome {
+        SubmitOutcome::Timeline {
+            generation,
+            slot,
+            ready,
+            ..
+        } => {
+            capture::publish(generation, slot, ready);
+            return Some(id.sem);
+        }
+        SubmitOutcome::Publish {
+            generation,
+            slot,
+            in_flight,
+        } => (Some((slot, in_flight)), Ok((generation, slot))),
+        SubmitOutcome::Readback(done) => (None, Err(done)),
     };
+    let mut w = crate::sys::lock(&STATE.world);
     if let Some(c) = w.devices.get_mut(&id.dev).and_then(|d| d.capture.as_mut())
         && let Some(entry) = c.entries.get_mut(id.e)
         && (entry.cmd, entry.fence, entry.sem) == (id.cmd, id.fence, id.sem)
     {
         let busy = entry.busy.clone();
-        let done = match outcome {
-            SubmitOutcome::Publish {
-                generation, slot, ..
-            } => Done::Publish {
+        let done = match pending {
+            Ok((generation, slot)) => Done::Publish {
                 generation,
                 slot,
                 in_flight: c.in_flight.clone(),
             },
-            SubmitOutcome::Readback(done) => done,
-            SubmitOutcome::Timeline { .. } => unreachable!(),
+            Err(done) => done,
         };
         if c.tx.as_ref().is_none_or(|tx| {
             tx.send(Job {
