@@ -47,9 +47,8 @@ mod tests;
 pub mod types;
 mod worker;
 
+pub(crate) use crate::pad_common::Hid;
 pub use hid::friendly_name_for;
-#[cfg(unix)]
-pub(crate) use hid::style_of;
 #[cfg(not(windows))]
 use hid::xinput;
 #[cfg(windows)]
@@ -59,7 +58,9 @@ pub use types::*;
 use worker::ScanWorker;
 #[cfg(test)]
 pub(crate) use worker::TEST_WAKE_LOCK;
-pub(crate) use worker::{Threads, publish_hid_state};
+pub(crate) use worker::Threads;
+#[cfg(any(windows, test))]
+pub(crate) use worker::publish_hid_state;
 pub use worker::{home_seq, input_seq, set_input_wake};
 
 use peerparty_base::sync::Mutex;
@@ -105,53 +106,6 @@ type SetStateFn = unsafe extern "system" fn(u32, *const XInputVibration) -> u32;
 /// Minimum interval between consecutive `Haptic::Tick` XInput pulses (matches Linux).
 #[cfg(windows)]
 const XINPUT_MIN_TICK_GAP: Duration = Duration::from_millis(40);
-
-/// One controller read on a thread of its own: a HID device on Windows, an evdev one on
-/// Linux. The thread writes `state` and clears `alive` when the device goes.
-pub(crate) struct Hid {
-    pub(crate) path: String,
-    #[cfg(unix)]
-    pub(crate) bus: u16,
-    pub(crate) vid: u16,
-    pub(crate) pid: u16,
-    /// Preformatted log name (`"HID vvvv:pppp"`) so `Pads::poll` does not format per tick.
-    pub(crate) name: Arc<str>,
-    /// Its product name, as the device gives it ("" for none).
-    pub(crate) product: String,
-    pub(crate) style: Style,
-    pub(crate) kind: DeviceKind,
-    pub(crate) state: Arc<Mutex<State>>,
-    pub(crate) alive: Arc<AtomicBool>,
-    #[cfg(target_os = "linux")]
-    pub(crate) ff: Option<Arc<Mutex<crate::linux_pads::FfHandle>>>,
-    /// Home was down at the last poll, or hasn't been seen up yet.
-    pub(crate) home: bool,
-    /// The direction its stick gave at the last poll (`State::stick`).
-    pub(crate) stick: u32,
-    /// Its keys for the game's hook: by its serial number (`input_shm::hid_key`, 0 when
-    /// it has none) and by where it's plugged in (`input_shm::hid_instance_key`, 0 when
-    /// its path isn't a HID one). `key` picks one.
-    pub(crate) serial_key: u64,
-    pub(crate) inst_key: u64,
-}
-
-impl Hid {
-    /// The key the game's hook knows this device by: its serial's, unless it has none
-    /// or another device in `all` has the same (two identical pads with one serial
-    /// number), then where it's plugged in. 0 when neither can be had.
-    pub(crate) fn key(&self, all: &[Hid]) -> u64 {
-        let shared = all.iter().any(|o| {
-            !Arc::ptr_eq(&o.alive, &self.alive)
-                && o.alive.load(Ordering::Relaxed)
-                && o.serial_key == self.serial_key
-        });
-        if self.serial_key != 0 && !shared {
-            self.serial_key
-        } else {
-            self.inst_key
-        }
-    }
-}
 
 /// One controller as the last poll read it (`Pads::readings`).
 #[derive(Clone, Debug, PartialEq)]
@@ -671,7 +625,7 @@ impl Pads {
         }
         #[cfg(windows)]
         {
-            crate::input_hub::raw_hotplug_active()
+            crate::pad_common::raw_hotplug_active()
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         {

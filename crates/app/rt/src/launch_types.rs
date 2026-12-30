@@ -8,11 +8,10 @@ use std::path::{Path, PathBuf};
 
 use peerparty_protocol::session::LayoutPreset;
 
+pub use crate::exit_status::{Exited, why_line};
 pub use crate::launch_inputs::{
     InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding, SlotInput,
 };
-
-use crate::store::Prefs;
 
 /// Why a game didn't start.
 #[derive(Debug)]
@@ -127,34 +126,6 @@ impl From<&str> for LaunchError {
     fn from(s: &str) -> Self {
         LaunchError::Other(s.to_string())
     }
-}
-
-/// How a game started through PeerParty ended: its exit code, when it could be read.
-pub struct Exited(pub Option<u32>);
-
-impl Exited {
-    /// The code PeerParty exits with: the game's whole code (a crash's NTSTATUS too),
-    /// 1 when it couldn't be read.
-    pub fn code(&self) -> u32 {
-        self.0.unwrap_or(1)
-    }
-
-    /// The reason for the `peerparty-why:` line, for a game that ended with an error.
-    pub fn why(&self) -> Option<(&'static str, String)> {
-        let c = self.0.filter(|&c| c != 0)?;
-        Some((
-            if c == 0xC000_0135 { "exit_dll" } else { "exit" },
-            format!("{c:#010X}"),
-        ))
-    }
-}
-
-/// The `peerparty-why:` line for a reason.
-pub fn why_line(reason: &str, value: &str) -> String {
-    format!(
-        "peerparty-why: {reason}\t{}",
-        value.replace(['\t', '\r', '\n'], " ")
-    )
 }
 
 /// The environment a game starts with: this process's own, with PeerParty's changes on
@@ -520,25 +491,6 @@ impl SplitScreen {
             .get(slot as usize)
             .filter(|n| !n.trim().is_empty())
             .cloned()
-    }
-
-    /// Players 3..N with no `--names` of their own get the ones in Settings
-    /// (`Prefs::local_name`); players 1 and 2 have theirs from the environment
-    /// (`PEERPARTY_NAME`, `PEERPARTY_OTHER_NAME`).
-    pub fn fill_names(&mut self, prefs: &Prefs) {
-        let cap = self.instances.min(Self::MAX_INSTANCES);
-        for slot in 2..cap {
-            let saved = prefs.local_name(slot).trim();
-            if saved.is_empty() || self.name(slot).is_some() {
-                continue;
-            }
-            if self.names.len() <= slot as usize {
-                self.names.resize(slot as usize + 1, String::new());
-            }
-            if let Some(entry) = self.names.get_mut(slot as usize) {
-                *entry = saved.chars().take(32).collect();
-            }
-        }
     }
 }
 

@@ -51,7 +51,7 @@ pub(crate) mod raw_win {
     /// XInput slots immediately instead of waiting out the 2-second backoff, and caches refresh.
     pub(crate) static DEVICE_CHANGED: AtomicBool = AtomicBool::new(false);
     pub(super) static DEVICE_CACHE_GEN: AtomicU64 = AtomicU64::new(1);
-    pub(super) static HOTPLUG_ACTIVE: AtomicBool = AtomicBool::new(false);
+    pub(super) use crate::pad_common::RAW_HOTPLUG_ACTIVE as HOTPLUG_ACTIVE;
     pub(super) static RAW_HWND: AtomicUsize = AtomicUsize::new(0);
     const WM_APP_REFRESH_ROUTING: u32 = 0x8001;
 

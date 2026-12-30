@@ -132,13 +132,13 @@ fn stream_bounds_and_bad_sink_buffers_are_rejected() {
         let mut st = Stream::new(1, StreamKind::Voice, voice_format(false), 120);
         st.feed(&[7; 960]);
         assert_eq!(st.queue.len(), 1);
-        crate::playfab::lock_sdk(&STATE, "playfab.party.state")
+        crate::playfab::common::lock_sdk(&STATE, "playfab.party.state")
             .streams
             .insert(handle, st);
     }
     // SAFETY: Null output pointer is rejected with `E_BAD_ARG` before mutating state.
     let rc = unsafe { source_next_buffer(handle, std::ptr::null_mut()) };
-    let removed = crate::playfab::lock_sdk(&STATE, "playfab.party.state")
+    let removed = crate::playfab::common::lock_sdk(&STATE, "playfab.party.state")
         .streams
         .remove(&handle)
         .expect("test stream present");

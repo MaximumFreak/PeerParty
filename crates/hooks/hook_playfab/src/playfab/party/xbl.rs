@@ -82,7 +82,7 @@ unsafe impl Send for State {}
 static S: Mutex<Option<State>> = Mutex::new("playfab.party.xbl.s", None);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    let mut g = crate::playfab::lock_sdk(&S, "playfab.party.xbl.s");
+    let mut g = crate::playfab::common::lock_sdk(&S, "playfab.party.xbl.s");
     f(g.get_or_insert_with(State::default))
 }
 
@@ -473,7 +473,7 @@ crate::sys::ffi::ffi_fn! {
         if !find_local(user) {
             return BAD;
         }
-        let eid = crate::playfab::entity_id();
+        let eid = crate::playfab::common::entity_id();
         let entity = CString::new(eid.as_str()).unwrap_or_default();
         let token = CString::new(format!("peerparty-{eid}")).unwrap_or_default();
         let now = peerparty_hook_rt::util::time::unix_now();
@@ -549,9 +549,9 @@ crate::sys::ffi::ffi_fn! {
         let fallback_mine = if mine.is_empty() { crate::xboxlive::my_xuid() } else { None };
         for x in &ids {
             let entity = if mine.contains(x) || Some(*x) == fallback_mine {
-                Some(crate::playfab::entity_id())
+                Some(crate::playfab::common::entity_id())
             } else {
-                peer_of_xuid(*x).map(crate::playfab::entity_of)
+                peer_of_xuid(*x).map(crate::playfab::common::entity_of)
             };
             if let Some(e) = entity {
                 let c = CString::new(e).unwrap_or_default();

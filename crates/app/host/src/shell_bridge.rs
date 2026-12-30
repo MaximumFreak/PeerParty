@@ -8,8 +8,7 @@ use peerparty_gfx::gpu::Gpu;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{HICON, WM_APP};
 
-use crate::compositor::MonitorBounds;
-use crate::compositor::win::WindowData;
+use peerparty_rt::display::MonitorBounds;
 
 /// Requests a repaint of the persistent shell window.
 pub const WM_APP_REPAINT: u32 = WM_APP + 101;
@@ -32,7 +31,7 @@ pub struct MorphParams {
     /// Small (16x16) game icon handle transferred to `shell_win`.
     pub icon_small: HICON,
     /// Raw pointer to the session's `WindowData` borrowed by `shell_win` while active.
-    pub wdata: *mut WindowData,
+    pub wdata: *mut std::ffi::c_void,
     /// Whether the session window should remain hidden (used by automated tests).
     pub hidden: bool,
     /// Live `Gpu` compositor handed back from `shell_win` to the session window.

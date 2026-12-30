@@ -2,7 +2,7 @@ use super::events::*;
 use super::lobby::*;
 use super::search::pump_tickets;
 use super::*;
-use crate::playfab::{pf_exports, pf_getter, pf_stubs};
+use crate::playfab::common::{pf_exports, pf_getter, pf_stubs};
 
 mod getters;
 mod ops;
@@ -147,7 +147,7 @@ pf_getter! {
     pub(super) mp_listener_status(_0: usize, entity: *const EntityKey, out: *mut u32) -> i32 => {
         // SAFETY: Caller guarantees `entity` is null or a readable `EntityKey`.
         let Some(entity) = (unsafe { entity_in(entity) }) else { return E_INVALIDARG };
-        let listening = crate::playfab::lock_sdk(&STATE, "playfab.mp.state").listening.contains(&entity);
+        let listening = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state").listening.contains(&entity);
         // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
         unsafe { put(out, u32::from(listening)) };
         S_OK
@@ -156,8 +156,8 @@ pf_getter! {
     ///
     /// `out`, if non-null, must point to writable storage for a `u32`.
     pub(super) mp_listener_status_with_entity_handle(_0: usize, entity: usize, out: *mut u32) -> i32 => {
-        let Some(entity) = crate::playfab::resolve_entity_handle(entity) else { return E_INVALIDARG };
-        let listening = crate::playfab::lock_sdk(&STATE, "playfab.mp.state").listening.contains(&entity);
+        let Some(entity) = crate::playfab::common::resolve_entity_handle(entity) else { return E_INVALIDARG };
+        let listening = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state").listening.contains(&entity);
         // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
         unsafe { put(out, u32::from(listening)) };
         S_OK
@@ -166,7 +166,7 @@ pf_getter! {
     ///
     /// `out`, if non-null, must point to writable storage for a `u32`.
     pub(super) ticket_status(ticket: usize, out: *mut u32) -> i32 => {
-        let s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         let Some(t) = s.tickets.get(&ticket) else { return E_INVALIDARG };
         // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
         unsafe { put(out, t.status) };
@@ -176,7 +176,7 @@ pf_getter! {
     ///
     /// `out`, if non-null, must point to writable storage for a `usize`.
     pub(super) ticket_id(ticket: usize, out: *mut usize) -> i32 => {
-        let s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         let Some(t) = s.tickets.get(&ticket) else { return E_INVALIDARG };
         // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
         unsafe { put(out, t.id_c.as_ptr() as usize) };
@@ -186,7 +186,7 @@ pf_getter! {
     ///
     /// `out`, if non-null, must point to writable storage for a `usize`.
     pub(super) ticket_match(ticket: usize, out: *mut usize) -> i32 => {
-        let s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         let Some(t) = s.tickets.get(&ticket) else { return E_INVALIDARG };
         let Some(d) = &t.details else { return E_INVALIDARG };
         // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
@@ -208,9 +208,9 @@ crate::sys::ffi::ffi_fn! {
             return E_INVALIDARG;
         }
         let unified = UNIFIED.load(Ordering::Relaxed);
-        let title = crate::playfab::read_init_title(first, unified);
+        let title = crate::playfab::common::read_init_title(first, unified);
         {
-            let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+            let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
             s.initialized = true;
         }
         net::subscribe(Front::PfLobby);
@@ -225,7 +225,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) extern "system" fn mp_uninitialize(_0: usize) -> i32 {
         let cancel_ids: Vec<String> = {
-            let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+            let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
             if let Some(lan) = net::lan() {
                 for l in s.lobbies.values() {
                     if !matches!(l.phase, Phase::Gone) {
@@ -280,7 +280,7 @@ crate::sys::ffi::ffi_fn! {
                 crate::swap::patch_imports();
             }
         });
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         s.retired.clear();
         pump(&mut s);
         let (n, p) = s.lobby_changes.start();
@@ -309,7 +309,7 @@ crate::sys::ffi::ffi_fn! {
     ///
     /// `count` and `changes`, if non-null, must point to writable storage for `u32` and `usize`.
     pub(super) unsafe extern "system" fn mp_start_tickets(_0: usize, count: *mut u32, changes: *mut usize) -> i32 {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         pump_tickets(&mut s);
         let (n, p) = s.ticket_changes.start();
         if n > 0 {
@@ -333,7 +333,7 @@ crate::sys::ffi::ffi_fn! {
 pf_getter! {
     safe;
     pub(super) mp_finish_lobby(_0: usize, _1: u32, _2: usize) -> i32 => {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         for h in s.lobby_changes.finish() {
             if let Some(l) = s.lobbies.remove(&h) {
                 s.retired.push(l.view);
@@ -343,7 +343,7 @@ pf_getter! {
         S_OK
     };
     pub(super) mp_finish_tickets(_0: usize, _1: u32, _2: usize) -> i32 => {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
         for h in s.ticket_changes.finish() {
             s.tickets.remove(&h);
             s.contexts.remove(&h);
@@ -352,7 +352,7 @@ pf_getter! {
     };
     pub(super) mp_destroy_ticket(_0: usize, ticket: usize) -> i32 => {
         let cancel_id = {
-            let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+            let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
             let Some(t) = s.tickets.get_mut(&ticket) else { return E_INVALIDARG };
             let id = (!t.done).then(|| {
                 t.done = true;
@@ -370,7 +370,7 @@ pf_getter! {
         S_OK
     };
     pub(super) ticket_cancel(ticket: usize) -> i32 => {
-        let id = match crate::playfab::lock_sdk(&STATE, "playfab.mp.state").tickets.get(&ticket) {
+        let id = match crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state").tickets.get(&ticket) {
             Some(t) if !t.done => t.id.clone(),
             Some(_) => return S_OK,
             None => return E_INVALIDARG,

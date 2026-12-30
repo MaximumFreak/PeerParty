@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use peerparty_protocol::env as penv;
 
-use crate::launch_types::Exited;
+use crate::exit_status::Exited;
 use crate::os as platform;
 
 /// Maximum number of `.log` files retained in the default `%TEMP%\peerparty\logs` folder.

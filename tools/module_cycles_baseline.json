@@ -1,33 +1,4 @@
 {
-  "crates/app/host": [
-    [
-      "compositor::win",
-      "shell_bridge"
-    ]
-  ],
-  "crates/app/input": [
-    [
-      "input_hub",
-      "linux_pads",
-      "pad",
-      "steamdeck_hid"
-    ]
-  ],
-  "crates/app/rt": [
-    [
-      "display",
-      "linux_display"
-    ],
-    [
-      "launch_types",
-      "logging",
-      "store"
-    ],
-    [
-      "os",
-      "portable"
-    ]
-  ],
   "crates/hooks/hook": [
     [
       "accelbyte",
@@ -62,14 +33,6 @@
       "vr",
       "watch",
       "xboxlive"
-    ]
-  ],
-  "crates/hooks/hook_playfab": [
-    [
-      "playfab",
-      "playfab::api",
-      "playfab::mp",
-      "playfab::party"
     ]
   ],
   "crates/hooks/hook_steam": [

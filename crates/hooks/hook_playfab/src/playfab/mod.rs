@@ -31,133 +31,19 @@
 //! - mp/: PlayFab Multiplayer's Lobby & Matchmaking.
 
 pub(crate) mod api;
+pub(crate) mod common;
 pub(crate) mod mp;
 pub(crate) mod party;
+pub(crate) mod tickets;
 
-/// Generates a random lowercase UUID string.
-pub(crate) fn new_guid() -> String {
-    crate::util::encoding::uuid()
-}
-
-/// Converts `s` to a `CString`, stripping any interior NUL bytes.
-pub(crate) fn cstring(s: &str) -> std::ffi::CString {
-    std::ffi::CString::new(s)
-        .or_else(|_| std::ffi::CString::new(s.replace('\0', "")))
-        .unwrap_or_default()
-}
-
-/// Generates `resolve(name: &str) -> Option<usize>` for PlayFab export tables.
-macro_rules! pf_exports {
-    (
-        prefix: $prefix:literal;
-        $( delegate: $delegate:path; )?
-        $( $($name:literal)|+ => $func:path ),* $(,)? ;
-        fallback |$arg:ident| => $fallback:expr
-    ) => {
-        pub(super) fn resolve($arg: &str) -> Option<usize> {
-            if !$arg.starts_with($prefix) {
-                return None;
-            }
-            $( if let Some(f) = $delegate($arg) { return Some(f); } )?
-            let f: usize = match $arg {
-                $( $($name)|+ => $func as *const () as usize, )*
-                n if n.ends_with("GetCustomContext") => get_custom_context as *const () as usize,
-                n if n.ends_with("SetCustomContext") => set_custom_context as *const () as usize,
-                _ => $fallback,
-            };
-            Some(f)
-        }
-    };
-    ($( $($name:literal)|+ => $func:path ),* $(,)?) => {
-        pub(super) fn resolve(name: &str) -> Option<usize> {
-            let f: usize = match name {
-                $( $($name)|+ => $func as *const () as usize, )*
-                _ => return None,
-            };
-            Some(f)
-        }
-    };
-}
-pub(crate) use pf_exports;
-
-/// Shared `unsupported`, `ok2`, `no_items`, and `custom_context` FFI stubs for PlayFab modules.
-macro_rules! pf_stubs {
-    (ret: $ret:ty, ok: $ok:expr, unsupported: $unsup:expr, state: $state:ident) => {
-        crate::sys::ffi::ffi_fn! {
-            pub(super) extern "system" fn unsupported() -> $ret { $unsup }
-        }
-        crate::sys::ffi::ffi_fn! {
-            pub(super) extern "system" fn ok2(_0: usize, _1: usize) -> $ret { $ok }
-        }
-        crate::sys::ffi::ffi_fn! {
-            /// # Safety
-            ///
-            /// `count` and `items`, if non-null, must point to writable storage for `u32` and
-            /// `usize` respectively.
-            pub(super) unsafe extern "system" fn no_items(_0: usize, count: *mut u32, items: *mut usize) -> $ret {
-                // SAFETY: `put` checks for null before writing; caller guarantees valid writable
-                // pointers when non-null.
-                unsafe { put(count, 0); put(items, 0); }
-                $ok
-            }
-        }
-        crate::sys::ffi::ffi_fn! {
-            /// # Safety
-            ///
-            /// `out`, if non-null, must point to writable storage for a `usize`.
-            pub(super) unsafe extern "system" fn get_custom_context(obj: usize, out: *mut usize) -> $ret {
-                let v = crate::sys::lock(&$state).contexts.get(&obj).copied().unwrap_or(0);
-                // SAFETY: `put` checks for null before writing; caller guarantees valid writable
-                // storage when non-null.
-                unsafe { put(out, v) };
-                $ok
-            }
-        }
-        crate::sys::ffi::ffi_fn! {
-            pub(super) extern "system" fn set_custom_context(obj: usize, value: usize) -> $ret {
-                crate::sys::lock(&$state).contexts.insert(obj, value);
-                $ok
-            }
-        }
-    };
-}
-pub(crate) use pf_stubs;
-
-/// Compact `ffi_fn!` generator for PlayFab handle getters and thin wrappers.
-macro_rules! pf_getter {
-    ($( $(#[$m:meta])* $vis:vis $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty => $body:expr; )*) => {
-        $(
-            crate::sys::ffi::ffi_fn! {
-                $(#[$m])*
-                $vis unsafe extern "system" fn $name($($arg: $ty),*) -> $ret {
-                    $body
-                }
-            }
-        )*
-    };
-    (safe; $( $(#[$m:meta])* $vis:vis $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty => $body:expr; )*) => {
-        $(
-            crate::sys::ffi::ffi_fn! {
-                $(#[$m])*
-                $vis extern "system" fn $name($($arg: $ty),*) -> $ret {
-                    $body
-                }
-            }
-        )*
-    };
-}
-pub(crate) use pf_getter;
+pub use common::{core_loaded, entity_id, entity_of};
 
 use std::cell::Cell;
-use std::ffi::c_void;
 use std::net::ToSocketAddrs;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use crate::log;
-use crate::sys::pe::Export;
-
-pub use api::{entity_id, entity_of};
 
 /// Domain suffix matching PlayFab API hosts.
 pub const HOST_SUFFIX: &str = ".playfabapi.com";
@@ -184,8 +70,8 @@ pub fn game_wants() -> Option<bool> {
     match crate::config::HookConfig::global().sdk.playfab {
         Some(on) => Some(on),
         None => (crate::playfab::party::loaded()
-            || crate::playfab::mp::loaded()
-            || CORE.load(Ordering::Relaxed)
+            || common::MP_LOADED.load(Ordering::Relaxed)
+            || common::CORE.load(Ordering::Relaxed)
             || ships_sdk())
         .then_some(true),
     }
@@ -350,189 +236,6 @@ fn find_any_marker<'a>(hay: &[u8], markers: &[&'a [u8]]) -> Option<&'a [u8]> {
     None
 }
 
-static CORE: AtomicBool = AtomicBool::new(false);
-static ENTITY_KEY_SIZE_FN: AtomicUsize = AtomicUsize::new(0);
-static ENTITY_KEY_FN: AtomicUsize = AtomicUsize::new(0);
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct CoreEntityKey {
-    id: *const std::ffi::c_char,
-    ty: *const std::ffi::c_char,
-}
-
-type EntityKeySizeFn = unsafe extern "system" fn(usize, *mut usize) -> i32;
-type EntityKeyFn = unsafe extern "system" fn(
-    usize,
-    usize,
-    *mut c_void,
-    *mut *const CoreEntityKey,
-    *mut usize,
-) -> i32;
-
-/// Whether PlayFab's C SDK (PlayFabCore / PlayFabServices / PlayFabGameSave) has loaded.
-pub(crate) fn core_is_loaded() -> bool {
-    CORE.load(Ordering::Relaxed)
-}
-
-/// The game loaded PlayFab's C SDK (PlayFabCore, PlayFabServices, or PlayFabGameSave):
-/// its sign-in comes to the service, and PlayFabCore's entity-key getters are captured
-/// so PlayFab Unified SDK v2 `PFEntityHandle` parameters can be resolved locally.
-pub fn core_loaded(module: &str, exports: &[Export]) {
-    for e in exports {
-        match e.name.as_str() {
-            "PFEntityGetEntityKeySize" => {
-                ENTITY_KEY_SIZE_FN.store(e.addr as usize, Ordering::Release);
-            }
-            "PFEntityGetEntityKey" => {
-                ENTITY_KEY_FN.store(e.addr as usize, Ordering::Release);
-            }
-            _ => {}
-        }
-    }
-    if !CORE.swap(true, Ordering::Relaxed) {
-        log!("playfab {module}: PlayFab's C SDK signs in through PeerParty's PlayFab service");
-    }
-}
-
-/// Whether the PE module at `base` imports `PlayFabCore*.dll` (distinguishes PlayFab
-/// Unified SDK v2 binaries from Standalone SDK v1 binaries).
-pub(crate) fn imports_playfab_core(base: usize) -> bool {
-    if base == 0 {
-        return false;
-    }
-    // SAFETY: Caller supplies a loaded module base address from the process loader.
-    unsafe { crate::sys::pe::imports(base as *const u8) }
-        .into_iter()
-        .any(|imp| {
-            imp.dll
-                .as_bytes()
-                .get(..11)
-                .is_some_and(|p| p.eq_ignore_ascii_case(b"playfabcore"))
-        })
-}
-
-/// Reads the title ID from `PartyInitialize` / `PFMultiplayerInitialize`'s first argument.
-///
-/// Standalone SDK v1 passes `const char* titleId`; Unified SDK v2 passes a pointer to
-/// `PartyInitializationConfiguration` / `MultiplayerInitializationConfiguration` whose
-/// first field is `const char* titleId`. Uses safe readability checks and unaligned reads
-/// with fallback so a mismatched ABI flag cannot cause alignment UB or a page fault.
-pub(crate) fn read_init_title(first: usize, unified: bool) -> String {
-    if first == 0 {
-        return String::new();
-    }
-    let is_title_id = |s: &String| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    };
-    let from_struct = || {
-        if !crate::sys::read::readable(first, std::mem::size_of::<usize>()) {
-            return None;
-        }
-        // SAFETY: `readable` confirmed at least `size_of::<usize>()` readable bytes at `first`,
-        // and `read_unaligned` avoids alignment requirements.
-        let ptr = unsafe { (first as *const usize).read_unaligned() };
-        crate::sys::read::cstr(ptr).filter(|s| !s.is_empty())
-    };
-    let from_cstr = || crate::sys::read::cstr(first).filter(|s| !s.is_empty());
-    if unified {
-        from_struct().or_else(from_cstr).unwrap_or_default()
-    } else {
-        // On 32-bit targets a `.rdata` pointer in `0x0020_0000..0x007F_FFFF` can have three
-        // printable ASCII low bytes followed by a NUL high byte, fooling `from_cstr` into
-        // reading the pointer's own bytes as a 3-char string. Prefer struct indirection when
-        // the first word already points to a valid title ID.
-        from_struct()
-            .filter(is_title_id)
-            .or_else(from_cstr)
-            .or_else(from_struct)
-            .unwrap_or_default()
-    }
-}
-
-/// Resolves a PlayFab Unified SDK v2 `PFEntityHandle` into `(entity_id, entity_type)`.
-///
-/// When `PlayFabCore.dll` is loaded, queries `PFEntityGetEntityKeySize` /
-/// `PFEntityGetEntityKey` directly from that module. When no `PlayFabCore` export is
-/// registered (e.g. a unit test or a build where Core was statically linked), falls back
-/// to the local player's PlayFab entity for any non-null handle.
-pub(crate) fn resolve_entity_handle(entity_handle: usize) -> Option<(String, String)> {
-    if entity_handle == 0 {
-        return None;
-    }
-    let size_addr = ENTITY_KEY_SIZE_FN.load(Ordering::Acquire);
-    let key_addr = ENTITY_KEY_FN.load(Ordering::Acquire);
-    if size_addr != 0 && key_addr != 0 {
-        // SAFETY: `size_addr` and `key_addr` are loaded from `PFEntityGetEntityKeySize` and
-        // `PFEntityGetEntityKey` exports of `PlayFabCore.dll` with matching system ABI.
-        let get_size = unsafe { std::mem::transmute::<usize, EntityKeySizeFn>(size_addr) };
-        // SAFETY: `key_addr` was captured from the `PFEntityGetEntityKey` export matching
-        // `EntityKeyFn`.
-        let get_key = unsafe { std::mem::transmute::<usize, EntityKeyFn>(key_addr) };
-        let mut size: usize = 0;
-        // SAFETY: `entity_handle` is non-zero and `&mut size` is valid writable storage.
-        let hr = unsafe { get_size(entity_handle, &mut size) };
-        let min_size = std::mem::size_of::<CoreEntityKey>();
-        if hr < 0 || size < min_size || size > 4096 {
-            return None;
-        }
-        let words = size.div_ceil(std::mem::size_of::<usize>());
-        let mut buf = vec![0usize; words];
-        let mut key_ptr: *const CoreEntityKey = std::ptr::null();
-        // SAFETY: `buf` is sized to at least `size` bytes, `key_ptr` is valid writable storage,
-        // and the optional written-size out-parameter accepts null.
-        let hr = unsafe {
-            get_key(
-                entity_handle,
-                buf.len() * std::mem::size_of::<usize>(),
-                buf.as_mut_ptr().cast(),
-                &mut key_ptr,
-                std::ptr::null_mut(),
-            )
-        };
-        if hr < 0
-            || key_ptr.is_null()
-            || !crate::sys::read::readable(key_ptr as usize, std::mem::size_of::<CoreEntityKey>())
-        {
-            return None;
-        }
-        // SAFETY: `key_ptr` is non-null and `readable` confirmed `size_of::<CoreEntityKey>()`
-        // readable bytes; `read_unaligned` avoids alignment requirements.
-        let k = unsafe { std::ptr::read_unaligned(key_ptr) };
-        let id = if k.id.is_null() {
-            String::new()
-        } else {
-            crate::sys::read::cstr(k.id as usize).unwrap_or_default()
-        };
-        if id.is_empty() {
-            return None;
-        }
-        let ty = if k.ty.is_null() {
-            String::new()
-        } else {
-            crate::sys::read::cstr(k.ty as usize).unwrap_or_default()
-        };
-        let ty = if ty.is_empty() {
-            "title_player_account".to_string()
-        } else {
-            ty
-        };
-        return Some((id, ty));
-    }
-    Some((entity_id(), "title_player_account".to_string()))
-}
-
-#[cfg(test)]
-pub(crate) static ENTITY_KEY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(test)]
-pub(crate) fn set_entity_key_fns_for_test(size_addr: usize, key_addr: usize) {
-    ENTITY_KEY_SIZE_FN.store(size_addr, Ordering::Release);
-    ENTITY_KEY_FN.store(key_addr, Ordering::Release);
-}
-
 thread_local! {
     /// Set while PeerParty looks up the real host itself, so that lookup isn't redirected.
     static PROBING: Cell<bool> = const { Cell::new(false) };
@@ -570,8 +273,6 @@ pub fn redirect(host: &str) -> Option<String> {
     });
     Some(ip.to_string())
 }
-
-pub(crate) use crate::sys::lock_order::lock_sdk;
 
 #[cfg(test)]
 mod tests {

@@ -16,11 +16,6 @@ mod shm;
 mod tests;
 
 #[cfg(windows)]
-pub(crate) fn raw_hotplug_active() -> bool {
-    raw::is_hotplug_active()
-}
-
-#[cfg(windows)]
 pub(super) fn session_raw_active() -> bool {
     session::is_active()
 }
