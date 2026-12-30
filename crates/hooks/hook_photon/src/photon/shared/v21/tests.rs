@@ -276,8 +276,7 @@ fn run(s: &mut Server, now: i64, clients: &mut [&mut Client]) {
 }
 
 /// A networked object's words: header, a transform block and a plain word.
-fn object(id: u32, x: i32) -> Vec<(usize, i32)> {
-    let _ = id;
+fn object(_id: u32, x: i32) -> Vec<(usize, i32)> {
     vec![
         (1, 60 | 1 << 16),
         (2, 5),

@@ -109,16 +109,35 @@ flat_user_stats! {
     get_user_achievement_time(name: *const c_char, out: *mut bool, time: *mut u32) -> bool = false => "SteamAPI_ISteamUserStats_GetUserAchievementAndUnlockTime";
 }
 
+/// Maps a caller-supplied array of game SteamIDs to PeerParty SteamIDs.
+///
+/// Returns `None` when `ids` is non-null with `n > 0` but unreadable.
+unsafe fn map_leaderboard_user_ids(ids: *mut u64, n: i32) -> Option<Vec<u64>> {
+    if ids.is_null() || n <= 0 {
+        return Some(Vec::new());
+    }
+    // SAFETY: `read_unaligned_vec` rejects null pointers and bounds the read to `10_000` elements.
+    let raw = unsafe { crate::sys::ffi::read_unaligned_vec(ids, n as usize, 10_000) }?;
+    Some(raw.into_iter().map(to_steam).collect())
+}
+
+/// Rewrites the leading `CSteamID` field of a populated `LeaderboardEntry_t`.
+///
+/// # Safety
+/// When `ok` is `true` and `entry` is non-null, it must point to a valid `LeaderboardEntry_t`.
+unsafe fn finish_downloaded_entry(ok: bool, entry: *mut u64) -> bool {
+    if ok && !entry.is_null() {
+        // SAFETY: Non-null `entry` points to a populated `LeaderboardEntry_t` whose leading field is `CSteamID`.
+        unsafe { entry.write_unaligned(to_game(entry.read_unaligned())) };
+    }
+    ok
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn download_entries_for_users(this: usize, board: u64, ids: *mut u64, n: i32) -> u64 {
-        let mut mapped: Vec<u64> = if ids.is_null() || n <= 0 {
-            Vec::new()
-        } else {
-            // SAFETY: `read_unaligned_vec` rejects null pointers and bounds the read to `10_000` elements.
-            let Some(raw) = (unsafe { crate::sys::ffi::read_unaligned_vec(ids, n as usize, 10_000) }) else {
-                return 0;
-            };
-            raw.into_iter().map(to_steam).collect()
+        // SAFETY: Forwarded from caller's `download_entries_for_users` contract.
+        let Some(mut mapped) = (unsafe { map_leaderboard_user_ids(ids, n) }) else {
+            return 0;
         };
         let p = if mapped.is_empty() { ids } else { mapped.as_mut_ptr() };
         flat!("SteamAPI_ISteamUserStats_DownloadLeaderboardEntriesForUsers", fn(usize, u64, *mut u64, i32) -> u64, 0, this, board, p, n)
@@ -139,11 +158,8 @@ crate::sys::ffi::ffi_fn! {
             details,
             max
         );
-        if ok && !entry.is_null() {
-            // SAFETY: Non-null `entry` points to a populated `LeaderboardEntry_t` whose leading field is `CSteamID`.
-            unsafe { entry.write_unaligned(to_game(entry.read_unaligned())) };
-        }
-        ok
+        // SAFETY: Forwarded from caller's `get_downloaded_entry` contract.
+        unsafe { finish_downloaded_entry(ok, entry) }
     }
 }
 
@@ -330,14 +346,9 @@ vmethod! {
 
 vmethod! {
     fn v_download_entries_for_users(this: usize, board: u64, ids: *mut u64, n: i32) -> u64 {
-        let mut mapped: Vec<u64> = if ids.is_null() || n <= 0 {
-            Vec::new()
-        } else {
-            // SAFETY: `read_unaligned_vec` rejects null pointers and bounds the read to `10_000` elements.
-            let Some(raw) = (unsafe { crate::sys::ffi::read_unaligned_vec(ids, n as usize, 10_000) }) else {
-                return 0;
-            };
-            raw.into_iter().map(to_steam).collect()
+        // SAFETY: Forwarded from caller's `v_download_entries_for_users` contract.
+        let Some(mut mapped) = (unsafe { map_leaderboard_user_ids(ids, n) }) else {
+            return 0;
         };
         let p = if mapped.is_empty() { ids } else { mapped.as_mut_ptr() };
         call_real!(this, "DownloadLeaderboardEntriesForUsers", fn(u64, *mut u64, i32) -> u64, 0, board, p, n)
@@ -357,11 +368,8 @@ vmethod! {
             details,
             max
         );
-        if ok && !entry.is_null() {
-            // SAFETY: Non-null `entry` points to a populated `LeaderboardEntry_t` whose leading field is `CSteamID`.
-            unsafe { entry.write_unaligned(to_game(entry.read_unaligned())) };
-        }
-        ok
+        // SAFETY: Forwarded from caller's `v_get_downloaded_entry` contract.
+        unsafe { finish_downloaded_entry(ok, entry) }
     }
 }
 

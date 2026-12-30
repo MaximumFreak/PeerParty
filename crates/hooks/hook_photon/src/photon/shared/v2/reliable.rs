@@ -248,12 +248,7 @@ impl Server {
                 globals: None,
                 reliable: Some(slice),
             });
-            let mut evicted = Vec::new();
-            while c.window.len() > 1024 {
-                if let Some(e) = c.window.pop_front() {
-                    evicted.push(e);
-                }
-            }
+            let evicted = super::super::handlers::drain_window_overflow(&mut c.window);
             out.push((actor, bytes));
             if !evicted.is_empty() {
                 self.requeue_lost(actor, evicted);

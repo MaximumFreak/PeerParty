@@ -717,14 +717,13 @@ impl Server {
     /// A whole group on the Streaming channel: a raw SimulationMessageHeader (flags at 0,
     /// payload length at 4, source at 8, target at 12, type or key at 16) and its payload.
     fn streaming(&mut self, actor: i32, body: &[u8]) {
-        let Some(&flags) = body.first() else {
-            self.parse_failed(actor, "reliable data header", 0, body.len(), None);
-            return;
-        };
         if body.len() < 32 {
             self.parse_failed(actor, "reliable data header", 0, body.len(), None);
             return;
         }
+        let Some(&flags) = body.first() else {
+            return;
+        };
         let Some(raw) = self.conns.get(&actor).map(|c| c.raw()) else {
             return;
         };

@@ -14,6 +14,22 @@ use crate::eos::ids::{self, intern, text};
 use crate::eos::shared_handles::{AttrCopy, eos_fn, handle_key};
 use crate::eos::{call, lan, later, trace};
 
+fn insert_mod(m: Box<ModObj>) -> usize {
+    let k = handle_key(&*m);
+    let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+    let h = &mut *h;
+    crate::eos::shared_handles::fifo_evict_if_full(
+        &mut h.mods,
+        &mut h.mods_order,
+        &k,
+        crate::eos::shared_handles::MAX_EOS_HANDLES,
+    );
+    if h.mods.insert(k, m).is_none() {
+        h.mods_order.push_back(k);
+    }
+    k
+}
+
 eos_fn! {
     pub(super) create_modification(_h: usize, o: *const CreateOptions, out: *mut usize) -> i32 => {
         if o.is_null() || out.is_null() { return INVALID_PARAMETERS; }
@@ -50,20 +66,7 @@ eos_fn! {
             edited: l,
             presence,
         });
-        let k = handle_key(&*m);
-        {
-            let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-            let h = &mut *h;
-            crate::eos::shared_handles::fifo_evict_if_full(
-                &mut h.mods,
-                &mut h.mods_order,
-                &k,
-                crate::eos::shared_handles::MAX_EOS_HANDLES,
-            );
-            if h.mods.insert(k, m).is_none() {
-                h.mods_order.push_back(k);
-            }
-        }
+        let k = insert_mod(m);
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
         SUCCESS
@@ -76,20 +79,7 @@ eos_fn! {
         let Some(name) = (unsafe { ptr_text(o) }) else { return INVALID_PARAMETERS; };
         let Some(l) = session_id(&name).and_then(|id| lan()?.lobby(&id)) else { return NOT_FOUND; };
         let m = Box::new(ModObj { name, creating: false, edited: l, presence: false });
-        let k = handle_key(&*m);
-        {
-            let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-            let h = &mut *h;
-            crate::eos::shared_handles::fifo_evict_if_full(
-                &mut h.mods,
-                &mut h.mods_order,
-                &k,
-                crate::eos::shared_handles::MAX_EOS_HANDLES,
-            );
-            if h.mods.insert(k, m).is_none() {
-                h.mods_order.push_back(k);
-            }
-        }
+        let k = insert_mod(m);
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
         SUCCESS

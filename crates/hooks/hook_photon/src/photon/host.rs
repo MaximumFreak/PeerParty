@@ -190,18 +190,16 @@ fn bind_udp_sockets(opt: &Options) -> io::Result<BoundUdpSockets> {
     let mut sockets: Vec<Option<UdpSocket>> = Vec::new();
     let mut ports = [[0u16; 3]; 2];
     for (group, (want_group, out_group)) in opt.ports.iter().zip(ports.iter_mut()).enumerate() {
-        for (slot, (&want, out_port)) in want_group.iter().zip(out_group.iter_mut()).enumerate() {
+        for (&want, out_port) in want_group.iter().zip(out_group.iter_mut()) {
             match UdpSocket::bind(SocketAddr::new(opt.bind, want)) {
                 Ok(s) => {
                     *out_port = s.local_addr()?.port();
                     sockets.push(Some(s));
                 }
                 Err(e) if group == 0 => {
-                    let _ = slot;
                     return Err(io::Error::new(e.kind(), format!("UDP port {want}: {e}")));
                 }
                 Err(e) => {
-                    let _ = slot;
                     (opt.log)(&format!(
                         "photon: alternative UDP port {want} unavailable ({e}); skipping it"
                     ));
@@ -228,6 +226,43 @@ fn mark_own_udp_socket(sender: &UdpSocket) {
     let _ = sender;
 }
 
+fn spawn_udp_reader_thread(
+    s: UdpSocket,
+    name: String,
+    allow: Arc<dyn Fn(SocketAddr) -> bool + Send + Sync>,
+    tx: mpsc::SyncSender<Input>,
+    stop: Arc<AtomicBool>,
+    threads: &mut Vec<thread::JoinHandle<()>>,
+    make_input: impl Fn(SocketAddr, Vec<u8>) -> Input + Send + 'static,
+) -> io::Result<()> {
+    let mut allowed = Allowed::new(allow);
+    threads.push(thread::Builder::new().name(name).spawn(move || {
+        let mut buf = vec![0u8; 65536];
+        while !stop.load(Ordering::Relaxed) {
+            match s.recv_from(&mut buf) {
+                Ok((_, from)) if !allowed.check(from) => {}
+                Ok((n, from)) => {
+                    let Some(data) = buf.get(..n) else {
+                        continue;
+                    };
+                    if is_region_ping(data) {
+                        let _ = s.send_to(data, from);
+                    } else if matches!(
+                        tx.try_send(make_input(from, data.to_vec())),
+                        Err(mpsc::TrySendError::Disconnected(_))
+                    ) {
+                        break;
+                    }
+                }
+                // Timeouts, and Windows' WSAECONNRESET after an ICMP
+                // port-unreachable, are both just "nothing to read".
+                Err(_) => {}
+            }
+        }
+    })?);
+    Ok(())
+}
+
 fn spawn_udp_readers(
     sockets: Vec<Option<UdpSocket>>,
     opt: &Options,
@@ -245,36 +280,15 @@ fn spawn_udp_readers(
         let sender = s.try_clone()?;
         mark_own_udp_socket(&sender);
         senders.push(Some(sender));
-        let (tx, stop) = (tx.clone(), stop.clone());
-        let mut allowed = Allowed::new(opt.allow.clone());
-        threads.push(
-            thread::Builder::new()
-                .name(format!("pp-photon-rx{i}"))
-                .spawn(move || {
-                    let mut buf = vec![0u8; 65536];
-                    while !stop.load(Ordering::Relaxed) {
-                        match s.recv_from(&mut buf) {
-                            Ok((_, from)) if !allowed.check(from) => {}
-                            Ok((n, from)) => {
-                                let Some(data) = buf.get(..n) else {
-                                    continue;
-                                };
-                                if is_region_ping(data) {
-                                    let _ = s.send_to(data, from);
-                                } else if matches!(
-                                    tx.try_send(Input::Udp(i, from, data.to_vec())),
-                                    Err(mpsc::TrySendError::Disconnected(_))
-                                ) {
-                                    break;
-                                }
-                            }
-                            // Timeouts, and Windows' WSAECONNRESET after an ICMP
-                            // port-unreachable, are both just "nothing to read".
-                            Err(_) => {}
-                        }
-                    }
-                })?,
-        );
+        spawn_udp_reader_thread(
+            s,
+            format!("pp-photon-rx{i}"),
+            opt.allow.clone(),
+            tx.clone(),
+            stop.clone(),
+            threads,
+            move |from, data| Input::Udp(i, from, data),
+        )?;
     }
     Ok(senders)
 }
@@ -293,34 +307,15 @@ fn spawn_aux_udp(
             if let Ok(sender) = s.try_clone() {
                 mark_own_udp_socket(&sender);
                 chat_udp_sender = Some(sender);
-                let (tx, stop) = (tx.clone(), stop.clone());
-                let mut allowed = Allowed::new(opt.allow.clone());
-                threads.push(
-                    thread::Builder::new()
-                        .name("pp-photon-chat-udp".into())
-                        .spawn(move || {
-                            let mut buf = vec![0u8; 65536];
-                            while !stop.load(Ordering::Relaxed) {
-                                match s.recv_from(&mut buf) {
-                                    Ok((_, from)) if !allowed.check(from) => {}
-                                    Ok((n, from)) => {
-                                        let Some(data) = buf.get(..n) else {
-                                            continue;
-                                        };
-                                        if is_region_ping(data) {
-                                            let _ = s.send_to(data, from);
-                                        } else if matches!(
-                                            tx.try_send(Input::ChatUdp(from, data.to_vec())),
-                                            Err(mpsc::TrySendError::Disconnected(_))
-                                        ) {
-                                            break;
-                                        }
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
-                        })?,
-                );
+                spawn_udp_reader_thread(
+                    s,
+                    "pp-photon-chat-udp".into(),
+                    opt.allow.clone(),
+                    tx.clone(),
+                    stop.clone(),
+                    threads,
+                    Input::ChatUdp,
+                )?;
             }
         }
         Err(e) => {
