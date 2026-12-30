@@ -211,7 +211,7 @@ jobs:
 
       - name: Install cargo-deny
         if: needs.changes.outputs.run_deny == 'true' && steps.deny_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: cargo-deny@0.22.3
 
@@ -233,7 +233,7 @@ jobs:
 
       - name: Install cargo-machete
         if: needs.changes.outputs.run_machete == 'true' && steps.machete_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: cargo-machete@0.10.1
 
@@ -255,7 +255,7 @@ jobs:
 
       - name: Install ruff
         if: steps.scope.outputs.run_ruff == 'true' && steps.ruff_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: ruff@0.17.8
 
@@ -301,7 +301,7 @@ jobs:
 
       - name: Install typos
         if: steps.scope.outputs.run_typos == 'true' && steps.typos_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: typos@1.53.0
 
