@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering as AtomicOrdering;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use peerparty_rt::t;
 
@@ -225,21 +225,67 @@ pub(super) fn old_path(exe: &Path) -> PathBuf {
     exe.with_file_name(name)
 }
 
+/// Grace window before deleting a `peerparty-update-*.tmp` file whose PID cannot be
+/// parsed, avoiding races with active downloads from ambiguous or legacy filenames.
+const STAGING_GRACE_WINDOW: Duration = Duration::from_secs(60 * 60);
+
+/// Extracts the owning process ID from a staging filename shaped like
+/// `peerparty-update-<pid>-<gen>.tmp` (matching `update.rs`).
+pub(super) fn staging_pid(name: &str) -> Option<u32> {
+    let rest = name
+        .strip_prefix("peerparty-update-")?
+        .strip_suffix(".tmp")?;
+    let (pid_str, gen_str) = rest.split_once('-')?;
+    if pid_str.is_empty() || gen_str.is_empty() || !gen_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    pid_str.parse::<u32>().ok().filter(|&pid| pid > 0)
+}
+
+fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    peerparty_rt::os::process_exe(pid).is_some()
+}
+
+pub(super) fn clean_up_staging_in(dir: &Path, now: SystemTime, is_pid_alive: impl Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if !s.starts_with("peerparty-update-") || !s.ends_with(".tmp") {
+            continue;
+        }
+        let remove = if let Some(pid) = staging_pid(&s) {
+            !is_pid_alive(pid)
+        } else {
+            entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .is_some_and(|age| age >= STAGING_GRACE_WINDOW)
+        };
+        if remove {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// The binary an update replaced: deleted once nothing runs from it (the old window may
 /// still be closing; a game started from it keeps it until the game ends, and then the
 /// next start deletes it).
 pub fn clean_up() {
-    // Sweep any leftover staged update downloads from prior runs.
+    // Sweep any leftover staged update downloads from prior runs without deleting
+    // active staging files belonging to another live instance.
     let data_dir = crate::platform::data_dir();
-    if let Ok(entries) = std::fs::read_dir(&data_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let s = name.to_string_lossy();
-            if s.starts_with("peerparty-update-") && s.ends_with(".tmp") {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
+    clean_up_staging_in(&data_dir, SystemTime::now(), pid_alive);
     #[cfg(target_os = "linux")]
     let Ok(exe) = linux_install_target() else {
         return;
