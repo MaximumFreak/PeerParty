@@ -484,10 +484,11 @@ fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
 }
 
 fn handle_ssl_new(index: usize, ctx: usize) -> usize {
-    let Some(copy) = OSSL.copies.get(index) else {
-        return 0;
-    };
-    let Some(orig) = copy.ssl_new.get() else {
+    let Some((copy, orig)) = OSSL
+        .copies
+        .get(index)
+        .and_then(|c| Some((c, c.ssl_new.get()?)))
+    else {
         return 0;
     };
     // SAFETY: Forwarding `ctx` to the original `SSL_new`.
@@ -598,13 +599,11 @@ fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
     if host.is_empty() || !crate::net::dns::answered_here(&host) {
         return;
     }
-    let Some(copy) = OSSL.copies.get(index) else {
-        return;
+    let copy = match OSSL.copies.get(index) {
+        Some(c) if c.load_verify_locations.load(Ordering::Acquire) != 0 => c,
+        _ => return,
     };
     let load_addr = copy.load_verify_locations.load(Ordering::Acquire);
-    if load_addr == 0 {
-        return;
-    }
     let Some(pem_path) = crate::https::tls::session_ca_pem_path() else {
         return;
     };
@@ -817,11 +816,11 @@ fn find_ssl_connect_before(
         if let Some(&[0xE8, d0, d1, d2, d3]) = code.get(i..i + 5) {
             let disp = i32::from_le_bytes([d0, d1, d2, d3]);
             let target = (scan_start + i + 5).wrapping_add_signed(disp as isize);
-            if !in_code_ranges(target, code_ranges) || (target >= scan_start && target < lea_va) {
-                continue;
-            }
-            if let Some(after) = code.get(i + 5..(i + 20).min(code.len()))
-                && after.windows(3).any(|w| w == [0x83, 0xF8, 0x01])
+            if in_code_ranges(target, code_ranges)
+                && !(target >= scan_start && target < lea_va)
+                && code
+                    .get(i + 5..(i + 20).min(code.len()))
+                    .is_some_and(|a| a.windows(3).any(|w| w == [0x83, 0xF8, 0x01]))
             {
                 found = Some(target);
             }
@@ -964,31 +963,27 @@ pub fn install_ossl(base: usize, module: &str, late: bool) -> bool {
     }
     copy.load_verify_locations
         .store(t.load_verify_locations, Ordering::Release);
-    let new_ok = copy
+    let arm = |ok: Armed| ok == Armed::Hooked;
+    let new_ok = arm(copy
         .ssl_new
-        .try_arm_at(t.ssl_new, new_d, "curl", "SSL_new", late)
-        == Armed::Hooked;
-    let ctrl_ok = copy
+        .try_arm_at(t.ssl_new, new_d, "curl", "SSL_new", late));
+    let ctrl_ok = arm(copy
         .ssl_ctrl
-        .try_arm_at(t.ssl_ctrl, ctrl_d, "curl", "SSL_ctrl", late)
-        == Armed::Hooked;
+        .try_arm_at(t.ssl_ctrl, ctrl_d, "curl", "SSL_ctrl", late));
     // Only wrap SSL_CTX_set_verify if SSL_connect was also discovered and hooked, so
     // non-PeerParty connections always have their game verify callback dispatched.
-    let (sv_ok, conn_ok) = if let (Some(sv), Some(conn)) = (t.set_verify, t.ssl_connect) {
-        let c = copy
-            .ssl_connect
-            .try_arm_at(conn, conn_d, "curl", "SSL_connect", late)
-            == Armed::Hooked;
-        let s = if c {
-            copy.set_verify
-                .try_arm_at(sv, sv_d, "curl", "SSL_CTX_set_verify", late)
-                == Armed::Hooked
-        } else {
-            false
-        };
-        (s, c)
-    } else {
-        (false, false)
+    let (sv_ok, conn_ok) = match (t.set_verify, t.ssl_connect) {
+        (Some(sv), Some(conn)) => {
+            let c = arm(copy
+                .ssl_connect
+                .try_arm_at(conn, conn_d, "curl", "SSL_connect", late));
+            let s = c
+                && arm(copy
+                    .set_verify
+                    .try_arm_at(sv, sv_d, "curl", "SSL_CTX_set_verify", late));
+            (s, c)
+        }
+        _ => (false, false),
     };
     log!(
         "curl {module}: static OpenSSL via ossl_connect_step1 +{:#x} (SSL_new +{:#x} ok={new_ok}, SSL_ctrl +{:#x} ok={ctrl_ok}, load_verify +{:#x}, set_verify ok={sv_ok}, SSL_connect ok={conn_ok})",

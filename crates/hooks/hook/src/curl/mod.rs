@@ -653,10 +653,7 @@ unsafe extern "C" fn setopt<const I: usize>(
 /// # Safety
 /// Must be invoked with a valid libcurl handle and option argument matching `option`.
 unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high: usize) -> u32 {
-    let Some(copy) = STATE.copies.get(I) else {
-        return BAD_ARGUMENT;
-    };
-    let Some(hook) = copy.setopt.get() else {
+    let Some((copy, hook)) = STATE.copies.get(I).and_then(|c| Some((c, c.setopt.get()?))) else {
         return BAD_ARGUMENT;
     };
     let kind = copy.kind().unwrap_or(Kind::XCurl);
@@ -920,50 +917,47 @@ unsafe extern "C" fn reset<const I: usize>(h: usize) {
             calls.by_handle.remove(&h)
         };
         crate::sys::lock(&STATE.tls).forget(h);
-        let Some(copy) = STATE.copies.get(I) else {
-            return;
-        };
-        if let Some(call) = call.filter(Call::done) {
-            finish(copy, copy.kind().unwrap_or(Kind::XCurl), call);
-        }
-        if let Some(hook) = copy.reset.get() {
-            // SAFETY: `hook` is the real `curl_easy_reset` function for this library copy.
-            unsafe { hook.call(h) }
+        if let Some(copy) = STATE.copies.get(I) {
+            if let Some(call) = call.filter(Call::done) {
+                finish(copy, copy.kind().unwrap_or(Kind::XCurl), call);
+            }
+            if let Some(hook) = copy.reset.get() {
+                // SAFETY: `hook` is the real `curl_easy_reset` function for this library copy.
+                unsafe { hook.call(h) }
+            }
         }
     });
 }
 
 fn text(bytes: &[u8]) -> String {
-    let s = String::from_utf8_lossy(bytes.get(..bytes.len().min(BODY_MAX)).unwrap_or(bytes))
+    let mut s = String::from_utf8_lossy(bytes.get(..bytes.len().min(BODY_MAX)).unwrap_or(bytes))
         .replace(['\r', '\n'], " ");
     if bytes.len() >= BODY_MAX {
-        format!("{s}...")
-    } else {
-        s
+        s.push_str("...");
     }
+    s
 }
 
 unsafe extern "C" fn cleanup<const I: usize>(h: usize) {
     crate::sys::ffi::catch_ffi((), || {
-        let Some(copy) = STATE.copies.get(I) else {
-            return;
-        };
-        let kind = copy.kind().unwrap_or(Kind::XCurl);
-        let call = {
-            // The slot itself stays (never freed): a copy made of this handle may still
-            // point at it. Only the handle's claim on it goes, since curl_easy_init can
-            // hand the same address out again, and a new handle starts with nothing wrapped.
-            let mut calls = crate::sys::lock(&STATE.calls);
-            calls.slots.remove(&h);
-            calls.by_handle.remove(&h)
-        };
-        crate::sys::lock(&STATE.tls).forget(h);
-        if let Some(call) = call {
-            finish(copy, kind, call);
-        }
-        if let Some(hook) = copy.cleanup.get() {
-            // SAFETY: `hook` is the real `curl_easy_cleanup` function for this library copy.
-            unsafe { hook.call(h) }
+        if let Some(copy) = STATE.copies.get(I) {
+            let kind = copy.kind().unwrap_or(Kind::XCurl);
+            let call = {
+                // The slot itself stays (never freed): a copy made of this handle may still
+                // point at it. Only the handle's claim on it goes, since curl_easy_init can
+                // hand the same address out again, and a new handle starts with nothing wrapped.
+                let mut calls = crate::sys::lock(&STATE.calls);
+                calls.slots.remove(&h);
+                calls.by_handle.remove(&h)
+            };
+            crate::sys::lock(&STATE.tls).forget(h);
+            if let Some(call) = call {
+                finish(copy, kind, call);
+            }
+            if let Some(hook) = copy.cleanup.get() {
+                // SAFETY: `hook` is the real `curl_easy_cleanup` function for this library copy.
+                unsafe { hook.call(h) }
+            }
         }
     });
 }

@@ -6,36 +6,20 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use peerparty_protocol::frame_ring::SLOTS;
 use peerparty_vk_proto::vk_ffi::raw::BufferBarrier;
+use peerparty_vk_proto::vk_swapchain::{
+    CaptureCopyBarriers, ReadbackCopyBarriers, full_image_copy_2d, pick_round_robin_slot,
+};
 
 use super::{
     BeginInfo, D3D11_TEXTURE, D3D12_FENCE, Dedicated, Done, ExternalImage, Funcs, IGNORED,
     ImageInfo, Import, ImportSemaphoreWin32, Job, MemAlloc, More, Pfn, PfnCmdCopyImage,
     PfnCmdCopyImageToBuffer, PfnGetMemoryWin32HandleProperties, PfnImportSemaphoreWin32Handle,
     PfnInvalidateMappedMemoryRanges, PfnWaitSemaphores, PresentInfo, SEMAPHORE_TYPE_TIMELINE,
-    STATE, SemaphoreTypeInfo, SubmitInfo, TRANSFER_DST, TRANSFER_SRC, TimelineSubmitInfo,
-    Win32Props, dxgi_color_space, made, pixel_format,
+    STATE, SemaphoreTypeInfo, SharedImageDesc, SubmitInfo, TRANSFER_DST, TRANSFER_SRC,
+    TimelineSubmitInfo, Win32Props, dxgi_color_space, made, pixel_format,
 };
 use crate::log;
 use crate::video::capture::{self, Kind};
-
-pub(super) struct SharedImageDesc {
-    pub handle: usize,
-    pub w: u32,
-    pub h: u32,
-    pub format: u32,
-}
-
-pub(in crate::video) struct ImportImageDesc<'a> {
-    pub handle: usize,
-    pub w: u32,
-    pub h: u32,
-    pub format: u32,
-    pub flags: u32,
-    pub usage: u32,
-    pub sharing: u32,
-    pub queue_families: &'a [u32],
-    pub view_formats: &'a [u32],
-}
 
 /// An image of `w x h` in `format` on the memory of the Direct3D 11 texture `handle`.
 pub(super) fn import(
@@ -389,8 +373,24 @@ enum SubmitOutcome {
     Readback(Done),
 }
 
+fn pick_free_entry(c: &mut super::VkCapture) -> Option<usize> {
+    let e = pick_round_robin_slot(c.entries.len(), c.next, |i| {
+        c.entries
+            .get(i)
+            .is_some_and(|en| !en.gpu_pending && !en.busy.load(Ordering::Acquire))
+    })?;
+    c.next = (e + 1) % c.entries.len();
+    Some(e)
+}
+
+fn clear_in_flight(in_flight: &[AtomicU32], slot: usize) {
+    if let Some(a) = in_flight.get(slot) {
+        a.store(0, Ordering::Release);
+    }
+}
+
 fn prepare_entry(
-    c: &mut super::VkCapture,
+    c: &super::VkCapture,
     dev: usize,
     e: usize,
     with_busy: bool,
@@ -400,14 +400,17 @@ fn prepare_entry(
         en.busy.store(true, Ordering::Release);
         en.busy.clone()
     });
-    let id = SubmitEntry {
-        dev,
-        e,
-        cmd: en.cmd,
-        fence: en.fence,
-        sem: en.sem,
-    };
-    Some((id, busy))
+    let (cmd, fence, sem) = (en.cmd, en.fence, en.sem);
+    Some((
+        SubmitEntry {
+            dev,
+            e,
+            cmd,
+            fence,
+            sem,
+        },
+        busy,
+    ))
 }
 
 fn capture_locked(
@@ -519,20 +522,12 @@ fn capture_locked_with(
                 .is_some_and(|a| a.load(Ordering::Acquire) == generation)
         })?
     };
-    let e =
-        peerparty_vk_proto::vk_swapchain::pick_round_robin_slot(c.entries.len(), c.next, |i| {
-            c.entries
-                .get(i)
-                .is_some_and(|en| !en.gpu_pending && !en.busy.load(Ordering::Acquire))
-        })?;
-    c.next = (e + 1) % c.entries.len();
+    let e = pick_free_entry(c)?;
     let (cmd, fence) = c.entries.get(e).map(|en| (en.cmd, en.fence))?;
     let dst = c.images.get(slot)?.0;
     let more = c.more.as_ref()?;
-    let (before, after) =
-        peerparty_vk_proto::vk_swapchain::CaptureCopyBarriers::new(image, dst, family, true, false)
-            .to_raw();
-    let region = peerparty_vk_proto::vk_swapchain::full_image_copy_2d(sw, sh);
+    let (before, after) = CaptureCopyBarriers::new(image, dst, family, true, false).to_raw();
+    let region = full_image_copy_2d(sw, sh);
     // SAFETY: `cmd` is idle (reclaimed above) and `image`, `dst`, `fence`, barriers, and `region` are valid.
     unsafe {
         (fx.reset_fences)(dev, 1, &fence);
@@ -645,9 +640,8 @@ fn submit_copy(
         if let SubmitOutcome::Publish {
             slot, in_flight, ..
         } = &outcome
-            && let Some(a) = in_flight.get(*slot)
         {
-            a.store(0, Ordering::Release);
+            clear_in_flight(in_flight.as_ref(), *slot);
         }
         if let Some(busy) = busy {
             busy.store(false, Ordering::Release);
@@ -716,20 +710,16 @@ fn submit_copy(
                 en.busy.store(false, Ordering::Release);
                 en.gpu_pending = true;
             }
-            if let Some((slot, _)) = in_flight_ref
-                && let Some(a) = c.in_flight.get(slot)
-            {
-                a.store(0, Ordering::Release);
+            if let Some((slot, _)) = in_flight_ref {
+                clear_in_flight(c.in_flight.as_ref(), slot);
             }
         }
     } else {
         if let Some(busy) = busy {
             busy.store(false, Ordering::Release);
         }
-        if let Some((slot, in_flight)) = in_flight_ref
-            && let Some(a) = in_flight.get(slot)
-        {
-            a.store(0, Ordering::Release);
+        if let Some((slot, in_flight)) = in_flight_ref {
+            clear_in_flight(in_flight.as_ref(), slot);
         }
     }
     Some(id.sem)
@@ -932,21 +922,11 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
             }
             None
         };
-        let e = peerparty_vk_proto::vk_swapchain::pick_round_robin_slot(
-            c.entries.len(),
-            c.next,
-            |i| {
-                c.entries
-                    .get(i)
-                    .is_some_and(|en| !en.gpu_pending && !en.busy.load(Ordering::Acquire))
-            },
-        )?;
-        c.next = (e + 1) % c.entries.len();
+        let e = pick_free_entry(c)?;
         let (cmd, fence) = c.entries.get(e).map(|en| (en.cmd, en.fence))?;
         let (buffer, mem, bits, coherent) = r.buffers.get(e).copied()?;
         let more = c.more.as_ref()?;
-        let (before_bar, after_bar) =
-            peerparty_vk_proto::vk_swapchain::ReadbackCopyBarriers::new(image).to_raw();
+        let (before_bar, after_bar) = ReadbackCopyBarriers::new(image).to_raw();
         let buf_bar = BufferBarrier {
             s_type: 44,
             next: 0,

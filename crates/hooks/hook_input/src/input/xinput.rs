@@ -12,6 +12,9 @@
 //!   (`xinput1_3.dll` / `xinput9_1_0.dll` -> `xinput1_4.dll`) from double-routing.
 
 mod exports;
+mod route;
+
+pub(super) use route::{Route, pad_of_xinput, route_with};
 
 pub(super) use exports::*;
 
@@ -883,55 +886,6 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     res
 }
 
-/// `XINPUT_STATE`'s bytes as a virtual pad on slot `slot`.
-pub(super) fn pad_of_xinput(slot: u8, s: &[u8; 16]) -> VirtualPad {
-    let &[
-        p0,
-        p1,
-        p2,
-        p3,
-        b0,
-        b1,
-        lt,
-        rt,
-        lx0,
-        lx1,
-        ly0,
-        ly1,
-        rx0,
-        rx1,
-        ry0,
-        ry1,
-    ] = s;
-    VirtualPad {
-        connected: true,
-        buttons: u32::from(u16::from_le_bytes([b0, b1])),
-        left_trigger: lt,
-        right_trigger: rt,
-        thumb_lx: i16::from_le_bytes([lx0, lx1]),
-        thumb_ly: i16::from_le_bytes([ly0, ly1]),
-        thumb_rx: i16::from_le_bytes([rx0, rx1]),
-        thumb_ry: i16::from_le_bytes([ry0, ry1]),
-        packet_number: u32::from_le_bytes([p0, p1, p2, p3]),
-        xinput_slot: Some(slot),
-        non_xinput_slot: None,
-        hid_key: 0,
-        wgi_id: 0,
-    }
-}
-
-/// Where a split-screen copy's XInput call for controller `pad` (`0..3`) goes:
-/// a real XInput slot (called as it is), a virtual pad (HID or >4 Xbox WGI overflow),
-/// a cloaked standby pad at rest (port 0 while unseated with `INPUT_FLAG_PAD_STANDBY`),
-/// or absent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Route {
-    Real(u32),
-    Virtual,
-    Standby,
-    Absent,
-}
-
 pub(super) fn primary_own_hid_read() -> u64 {
     STATE.own_hid_read[0].load(Ordering::Relaxed)
 }
@@ -1000,55 +954,5 @@ pub(super) fn route(pad: u32, snap: &InputSnapshot) -> Route {
     )
 }
 
-pub(super) fn route_with(pad: u32, snap: &InputSnapshot, own_hid: u64) -> Route {
-    if pad >= 4 {
-        return Route::Absent;
-    }
-    let Some(vp) = snap.pad_at(pad as usize).filter(|p| p.connected) else {
-        if pad == 0 && !snap.any_pad_connected() && snap.is_pad_standby() {
-            return Route::Standby;
-        }
-        return Route::Absent;
-    };
-    match vp.xinput_slot {
-        Some(k) => Route::Real(u32::from(k)),
-        None if vp.hid_key != 0 && vp.hid_key == own_hid => Route::Absent,
-        None => Route::Virtual,
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn note_own_hid_read_does_not_overwrite_slot_zero_when_full() {
-        let _turn = crate::overlay::test_turn();
-        let saved: Vec<u64> = STATE
-            .own_hid_read
-            .iter()
-            .map(|s| s.swap(0, Ordering::Relaxed))
-            .collect();
-        let cap = STATE.own_hid_read.len();
-        for i in 1..=cap {
-            note_own_hid_read(i as u64);
-        }
-        assert_eq!(primary_own_hid_read(), 1);
-        for i in 1..=cap {
-            assert!(own_hid_read(i as u64));
-        }
-
-        // Duplicate key is ignored; overflow key must not clobber slot 0 or any existing slot.
-        note_own_hid_read(1);
-        note_own_hid_read((cap + 1) as u64);
-        assert_eq!(primary_own_hid_read(), 1);
-        assert!(!own_hid_read((cap + 1) as u64));
-        for i in 1..=cap {
-            assert!(own_hid_read(i as u64));
-        }
-
-        for (slot, val) in STATE.own_hid_read.iter().zip(saved) {
-            slot.store(val, Ordering::Relaxed);
-        }
-    }
-}
+mod tests;

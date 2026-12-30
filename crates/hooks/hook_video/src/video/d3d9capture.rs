@@ -364,9 +364,7 @@ impl D3d9Capture {
         let mut order = [0usize; 4];
         let mut count = 0usize;
         for (i, copy) in self.copies.iter().take(order.len()).enumerate() {
-            if copy.pending
-                && let Some(slot) = order.get_mut(count)
-            {
+            if let (true, Some(slot)) = (copy.pending, order.get_mut(count)) {
                 *slot = i;
                 count += 1;
             }
