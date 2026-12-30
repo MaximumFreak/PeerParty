@@ -60,27 +60,21 @@ pub(super) fn is_canonical_u64(raw: &str) -> Option<u64> {
 }
 
 fn lobby_has_any_xuid(lobby: &Lobby, xuids: &HashSet<u64>) -> bool {
-    if xuids.is_empty() {
-        return false;
-    }
-    lobby.members.iter().any(|m| {
-        xuids.contains(&super::super::xuid_of(m.id))
-            || jattr(&m.attrs, "m")
-                .get("xuid")
-                .as_str()
-                .and_then(is_canonical_u64)
-                .is_some_and(|x| xuids.contains(&x))
-    })
+    !xuids.is_empty() && lobby_has_xuid_matching(lobby, |x| xuids.contains(&x))
 }
 
 fn lobby_has_xuid(lobby: &Lobby, xuid: u64) -> bool {
+    lobby_has_xuid_matching(lobby, |x| x == xuid)
+}
+
+fn lobby_has_xuid_matching(lobby: &Lobby, pred: impl Fn(u64) -> bool) -> bool {
     lobby.members.iter().any(|m| {
-        super::super::xuid_of(m.id) == xuid
+        pred(super::super::xuid_of(m.id))
             || jattr(&m.attrs, "m")
                 .get("xuid")
                 .as_str()
                 .and_then(is_canonical_u64)
-                == Some(xuid)
+                .is_some_and(&pred)
     })
 }
 

@@ -51,7 +51,7 @@ pub fn credentials(session_id: &str, me: PeerId) -> Json {
         ("client_base_url", Json::str(PLACEHOLDER)),
         (
             "product_user_id",
-            Json::str(crate::eos::product_user_id(me)),
+            Json::str(peerparty_hook_rt::host::sdk::eos_product_user_id(me)),
         ),
     ])
 }
@@ -143,7 +143,7 @@ mod tests {
         assert_eq!(ja.get("room_id").as_str(), jb.get("room_id").as_str());
         assert_eq!(
             ja.get("product_user_id").as_str(),
-            Some(crate::eos::product_user_id(a).as_str())
+            Some(peerparty_hook_rt::host::sdk::eos_product_user_id(a).as_str())
         );
         assert_ne!(
             ja.get("product_user_id").as_str(),

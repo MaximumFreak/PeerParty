@@ -145,51 +145,44 @@ pub fn attach(exports: &[Export]) -> usize {
     let find = |name: &str| exports.iter().find(|e| e.name == name).map(|e| e.addr);
     let mut n = 0;
     if let Some(a) = find("WinHttpConnect") {
-        n += usize::from(arm(
-            &CONNECT,
+        n += usize::from(CONNECT.arm(
             // SAFETY: Export address from `winhttp.dll` matches the `Connect` ABI signature.
             unsafe { std::mem::transmute::<*const (), Connect>(a) },
             connect as Connect,
+            "xboxlive",
             "WinHttpConnect",
         ));
     }
     if let Some(a) = find("WinHttpOpenRequest") {
-        n += usize::from(arm(
-            &OPEN,
+        n += usize::from(OPEN.arm(
             // SAFETY: Export address from `winhttp.dll` matches the `OpenRequest` ABI signature.
             unsafe { std::mem::transmute::<*const (), OpenRequest>(a) },
             open as OpenRequest,
+            "xboxlive",
             "WinHttpOpenRequest",
         ));
     }
-    if crate::curl::trace() {
+    if peerparty_hook_rt::host::sdk::curl_trace() {
         if let Some(a) = find("WinHttpSendRequest") {
-            n += usize::from(arm(
-                &SEND,
+            n += usize::from(SEND.arm(
                 // SAFETY: Export address from `winhttp.dll` matches the `SendRequest` ABI signature.
                 unsafe { std::mem::transmute::<*const (), SendRequest>(a) },
                 send as SendRequest,
+                "xboxlive",
                 "WinHttpSendRequest",
             ));
         }
         if let Some(a) = find("WinHttpWriteData") {
-            n += usize::from(arm(
-                &WRITE,
+            n += usize::from(WRITE.arm(
                 // SAFETY: Export address from `winhttp.dll` matches the `WriteData` ABI signature.
                 unsafe { std::mem::transmute::<*const (), WriteData>(a) },
                 write as WriteData,
+                "xboxlive",
                 "WinHttpWriteData",
             ));
         }
     }
     n
-}
-
-fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
-where
-    T: retour::Function + Copy + Send + Sync + 'static,
-{
-    slot.arm(target, detour, "xboxlive", label)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -203,7 +196,8 @@ crate::sys::ffi::ffi_fn! {
             host.truncate(trimmed_len);
             host.make_ascii_lowercase();
             let is_xbl = host.ends_with(".xboxlive.com");
-            let is_service = crate::curl::trace() && crate::net::is_service_host(&host);
+            let is_service =
+                peerparty_hook_rt::host::sdk::curl_trace() && crate::net::is_service_host(&host);
             super::state()
                 .winhttp
                 .note_host(h, (is_xbl || is_service).then_some(host));
@@ -239,11 +233,11 @@ crate::sys::ffi::ffi_fn! {
         if is_xbl && let Some(x) = super::own_xuid_for(&verb, &host, &path) {
             super::learn(x);
         }
-        if is_xbl && crate::curl::xcurl_traced() {
+        if is_xbl && peerparty_hook_rt::host::sdk::curl_xcurl_traced() {
             super::state().winhttp.remove_request(h);
             return h;
         }
-        if crate::curl::trace() {
+        if peerparty_hook_rt::host::sdk::curl_trace() {
             super::state()
                 .winhttp
                 .note_request(h, format!("{verb} https://{host}{path}"));

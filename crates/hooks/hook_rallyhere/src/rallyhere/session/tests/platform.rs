@@ -68,11 +68,11 @@ fn two_members_get_one_voice_room_and_each_their_own_product_user_id() {
     // Each its own ProductUserId, as the EOS layer gives it to that copy.
     assert_eq!(
         ja.get("product_user_id").as_str(),
-        Some(crate::eos::product_user_id(a.me()).as_str())
+        Some(peerparty_hook_rt::host::sdk::eos_product_user_id(a.me()).as_str())
     );
     assert_eq!(
         jb.get("product_user_id").as_str(),
-        Some(crate::eos::product_user_id(b.me()).as_str())
+        Some(peerparty_hook_rt::host::sdk::eos_product_user_id(b.me()).as_str())
     );
     assert_ne!(
         ja.get("product_user_id").as_str(),

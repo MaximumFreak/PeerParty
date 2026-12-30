@@ -299,6 +299,41 @@ pub fn handle_game_record(ns: &str, key: &str, req: &Request) -> (u16, String) {
     handle_record_inner(ns, "", key, true, req)
 }
 
+fn persist_or_rollback(
+    map_key: (String, String, String),
+    rev: u64,
+    prev_rev: u64,
+    prev: Option<Record>,
+    snap: Vec<Record>,
+) -> Option<(u16, String)> {
+    if let Err(e) = persist_snapshot(rev, snap) {
+        let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
+        if st.rev == rev {
+            st.rev = prev_rev;
+            match prev {
+                Some(old) => {
+                    st.records.insert(map_key, old);
+                }
+                None => {
+                    st.records.remove(&map_key);
+                }
+            }
+        }
+        return Some((
+            500,
+            Json::obj(vec![
+                ("errorCode", Json::int(20000)),
+                (
+                    "errorMessage",
+                    Json::str(format!("storage write failed: {e}")),
+                ),
+            ])
+            .to_string(),
+        ));
+    }
+    None
+}
+
 fn handle_record_inner(
     ns: &str,
     scope_uid: &str,
@@ -364,31 +399,9 @@ fn handle_record_inner(
                 }
             };
             if let Some((rev, prev_rev, prev, snap)) = snapshot
-                && let Err(e) = persist_snapshot(rev, snap)
+                && let Some(err) = persist_or_rollback(map_key, rev, prev_rev, prev, snap)
             {
-                let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
-                if st.rev == rev {
-                    st.rev = prev_rev;
-                    match prev {
-                        Some(old) => {
-                            st.records.insert(map_key, old);
-                        }
-                        None => {
-                            st.records.remove(&map_key);
-                        }
-                    }
-                }
-                return (
-                    500,
-                    Json::obj(vec![
-                        ("errorCode", Json::int(20000)),
-                        (
-                            "errorMessage",
-                            Json::str(format!("storage write failed: {e}")),
-                        ),
-                    ])
-                    .to_string(),
-                );
+                return err;
             }
             match rec {
                 Some(r) => {
@@ -414,24 +427,9 @@ fn handle_record_inner(
                 })
             };
             if let Some((rev, prev_rev, prev, snap)) = snapshot
-                && let Err(e) = persist_snapshot(rev, snap)
+                && let Some(err) = persist_or_rollback(map_key, rev, prev_rev, Some(prev), snap)
             {
-                let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
-                if st.rev == rev {
-                    st.rev = prev_rev;
-                    st.records.insert(map_key, prev);
-                }
-                return (
-                    500,
-                    Json::obj(vec![
-                        ("errorCode", Json::int(20000)),
-                        (
-                            "errorMessage",
-                            Json::str(format!("storage write failed: {e}")),
-                        ),
-                    ])
-                    .to_string(),
-                );
+                return err;
             }
             (204, String::new())
         }

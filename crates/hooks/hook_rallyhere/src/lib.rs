@@ -11,14 +11,6 @@ peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 
 pub(crate) use peerparty_hook_rt::host::{hub, modes};
 
-pub(crate) mod eos {
-    use peerparty_core::PeerId;
-
-    pub fn product_user_id(peer: PeerId) -> String {
-        peerparty_hook_rt::host::sdk::eos_product_user_id(peer)
-    }
-}
-
 mod rallyhere;
 
 pub use peerparty_hook_rt::host::https::server::Request;

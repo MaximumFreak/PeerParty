@@ -1,20 +1,13 @@
 use super::client::Client;
 use super::*;
 
-fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-        .collect()
-}
-
 #[test]
 fn prf_matches_the_published_tls12_sha256_vector() {
     // The TLS 1.2 PRF (SHA-256) test vector posted to the IETF TLS list.
     let out = prf(
-        &unhex("9bbe436ba940f017b17652849a71db35"),
+        &crate::util::encoding::unhex("9bbe436ba940f017b17652849a71db35").unwrap(),
         "test label",
-        &unhex("a0ba9f936cda311827a6f796ffd5198c"),
+        &crate::util::encoding::unhex("a0ba9f936cda311827a6f796ffd5198c").unwrap(),
         100,
     );
     assert_eq!(hex(&out[..16]), "e3f229ba727be17b8d122620557cd453");

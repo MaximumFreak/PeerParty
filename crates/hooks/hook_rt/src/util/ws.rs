@@ -398,6 +398,126 @@ pub struct DuplexMock {
     pub written: Vec<u8>,
 }
 
+/// Tuple returned when registering a WebSocket connection in [`WsSocketRegistry`].
+pub type WsSocketReg = (
+    u64,
+    std::sync::mpsc::SyncSender<String>,
+    std::sync::mpsc::Receiver<String>,
+);
+
+/// Bounded registry of active WebSocket outbound senders shared by BaaS stand-in hubs.
+pub struct WsSocketRegistry {
+    name: &'static str,
+    max_sockets: usize,
+    queue_cap: usize,
+    next_id: std::sync::atomic::AtomicU64,
+    sockets: peerparty_core::sync::traced::Mutex<
+        std::collections::HashMap<u64, std::sync::mpsc::SyncSender<String>>,
+    >,
+}
+
+impl WsSocketRegistry {
+    /// Creates a new registry enforcing `max_sockets` concurrent senders and `queue_cap`
+    /// buffered outbound messages per socket.
+    pub fn new(name: &'static str, max_sockets: usize, queue_cap: usize) -> Self {
+        Self {
+            name,
+            max_sockets,
+            queue_cap,
+            next_id: std::sync::atomic::AtomicU64::new(1),
+            sockets: peerparty_core::sync::traced::Mutex::new(
+                name,
+                std::collections::HashMap::new(),
+            ),
+        }
+    }
+
+    fn lock(
+        &self,
+    ) -> crate::sys::lock_order::OrderedGuard<
+        peerparty_core::sync::traced::MutexGuard<
+            '_,
+            std::collections::HashMap<u64, std::sync::mpsc::SyncSender<String>>,
+        >,
+    > {
+        crate::sys::lock_order::lock_ordered(
+            &self.sockets,
+            crate::sys::lock_order::LockLevel::SdkState,
+            self.name,
+        )
+    }
+
+    /// Registers a new outbound channel sender if under `max_sockets`.
+    pub fn register(&self) -> Option<WsSocketReg> {
+        let conn_id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(self.queue_cap);
+        let mut st = self.lock();
+        if st.len() >= self.max_sockets {
+            return None;
+        }
+        st.insert(conn_id, tx.clone());
+        Some((conn_id, tx, rx))
+    }
+
+    /// Removes a previously registered connection sender.
+    pub fn remove(&self, conn_id: u64) {
+        self.lock().remove(&conn_id);
+    }
+
+    /// Broadcasts `text` to all registered sockets, cloning senders outside the lock
+    /// and pruning any disconnected receivers.
+    pub fn broadcast_pruning(&self, text: &str) {
+        let txs: Vec<_> = self
+            .lock()
+            .iter()
+            .map(|(id, tx)| (*id, tx.clone()))
+            .collect();
+        let mut stalled = Vec::new();
+        for (id, tx) in txs {
+            if matches!(
+                tx.try_send(text.to_owned()),
+                Err(std::sync::mpsc::TrySendError::Disconnected(_))
+            ) {
+                stalled.push(id);
+            }
+        }
+        if !stalled.is_empty() {
+            let mut st = self.lock();
+            for id in stalled {
+                st.remove(&id);
+            }
+        }
+    }
+
+    /// Broadcasts `text` to all registered sockets, returning the number of sends
+    /// dropped due to full outbound queues.
+    pub fn broadcast_counting_full(&self, text: &str) -> usize {
+        let st = self.lock();
+        st.values()
+            .filter(|tx| {
+                matches!(
+                    tx.try_send(text.to_owned()),
+                    Err(std::sync::mpsc::TrySendError::Full(_))
+                )
+            })
+            .count()
+    }
+
+    /// Inserts a test sender directly under `conn_id`.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn insert_test_socket(&self, conn_id: u64, tx: std::sync::mpsc::SyncSender<String>) {
+        self.lock().insert(conn_id, tx);
+    }
+
+    /// Removes and returns the test sender registered under `conn_id`.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn take_test_socket(&self, conn_id: u64) -> Option<std::sync::mpsc::SyncSender<String>> {
+        self.lock().remove(&conn_id)
+    }
+}
+
 impl Read for DuplexMock {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.read_buf.read(buf)

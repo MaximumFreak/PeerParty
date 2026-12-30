@@ -15,16 +15,6 @@ pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
 pub(crate) use peerparty_hook_rt::host::{https, invite, ipc, net, overlay};
 
-pub(crate) mod curl {
-    pub fn trace() -> bool {
-        peerparty_hook_rt::host::sdk::curl_trace()
-    }
-
-    pub fn xcurl_traced() -> bool {
-        peerparty_hook_rt::host::sdk::curl_xcurl_traced()
-    }
-}
-
 mod xboxlive;
 
 pub use peerparty_hook_rt::host::{HostServices as XboxLiveHost, Request, Waits, set_host};

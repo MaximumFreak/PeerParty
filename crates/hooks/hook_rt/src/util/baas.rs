@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Attr, Lobby, Value};
+use peerparty_core::sync::{Condvar, traced::Mutex};
+use peerparty_core::{Attr, JoinResult, Lobby, Value};
 use peerparty_protocol::detect::{DetectedSdk, classify_sdk_filename};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
@@ -575,6 +575,96 @@ impl SearchHub {
         lock_ordered(&self.inner, LockLevel::SdkState, self.name)
             .waiters
             .contains_key(&search_id)
+    }
+}
+
+/// Default maximum number of completed searches or joins retained in [`LanWaits`].
+pub const DEFAULT_MAX_LAN_WAITS: usize = 64;
+
+/// Results of LAN searches and joins handed from a pump thread to waiting requests.
+#[derive(Default)]
+pub struct LanWaits {
+    searches: HashMap<u64, Vec<Lobby>>,
+    search_order: VecDeque<u64>,
+    joins: HashMap<String, JoinResult>,
+    join_order: VecDeque<String>,
+}
+
+impl LanWaits {
+    /// Records a completed LAN search result under the default FIFO bound.
+    pub fn record_search(&mut self, search: u64, results: Vec<Lobby>) {
+        bounded_fifo_insert(
+            &mut self.searches,
+            &mut self.search_order,
+            search,
+            results,
+            DEFAULT_MAX_LAN_WAITS,
+            true,
+        );
+    }
+
+    /// Takes a completed LAN search result if present.
+    pub fn take_search(&mut self, search: u64) -> Option<Vec<Lobby>> {
+        let val = self.searches.remove(&search)?;
+        self.search_order.retain(|k| *k != search);
+        Some(val)
+    }
+
+    /// Records a completed LAN join result under the default FIFO bound.
+    pub fn record_join(&mut self, lobby: String, result: JoinResult) {
+        bounded_fifo_insert(
+            &mut self.joins,
+            &mut self.join_order,
+            lobby,
+            result,
+            DEFAULT_MAX_LAN_WAITS,
+            true,
+        );
+    }
+
+    /// Takes a completed LAN join result if present.
+    pub fn take_join(&mut self, lobby: &str) -> Option<JoinResult> {
+        let val = self.joins.remove(lobby)?;
+        self.join_order.retain(|k| k != lobby);
+        Some(val)
+    }
+
+    /// Waits on `(mutex, cv)` until search `search_id` completes or `wait` elapses.
+    pub fn wait_search(
+        waits: &(Mutex<Self>, Condvar),
+        search_id: u64,
+        wait: Duration,
+    ) -> Option<Vec<Lobby>> {
+        let (m, cv) = waits;
+        let deadline = Instant::now() + wait;
+        let mut w = m.lock();
+        loop {
+            if let Some(r) = w.take_search(search_id) {
+                return Some(r);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            w = w.wait_timeout(cv, left);
+        }
+    }
+
+    /// Waits on `(mutex, cv)` until join for `lobby` completes or `wait` elapses.
+    pub fn wait_join(waits: &(Mutex<Self>, Condvar), lobby: &str, wait: Duration) -> JoinResult {
+        let (m, cv) = waits;
+        let deadline = Instant::now() + wait;
+        let mut w = m.lock();
+        loop {
+            if let Some(r) = w.take_join(lobby) {
+                return r;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return JoinResult::TimedOut;
+            }
+            w = w.wait_timeout(cv, left);
+        }
     }
 }
 

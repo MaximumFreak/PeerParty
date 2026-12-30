@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::net::Front;
-use peerparty_core::{Event, MemberStatus, PeerId};
+use peerparty_core::{Event, MemberStatus};
 
 use super::prudp::{
     self, DEFAULT_RC4_KEY, FLAG_ACK, MAX_FRAGMENT_PAYLOAD, PrudpPacket, PrudpVersion, Rc4,
@@ -132,13 +132,7 @@ fn generate_session_rc4_key() -> [u8; 16] {
     out
 }
 
-/// Derives a deterministic UUID string from a PeerParty `PeerId`.
-pub fn uuid_from_peer(peer: PeerId) -> String {
-    let mut b = peer.0;
-    b[6] = (b[6] & 0x0F) | 0x40;
-    b[8] = (b[8] & 0x3F) | 0x80;
-    crate::util::encoding::guid(&b)
-}
+pub use crate::util::encoding::uuid_from_peer;
 
 /// Returns the local player's display name.
 pub fn local_player_name() -> String {
