@@ -347,6 +347,7 @@ pub const SDKS: &[SdkEntry] = &[
         has_mode_toggle: false,
         ..sdk("xboxlive", "Xbox Live", env::MODE_XBOXLIVE, AutoProbe::None)
     },
+    // new_sdk:sdk-entry-end
     // Whether the game gets a SteamID of its own for this PC (lan), keeps steam_api's
     // (official), or the first unless the Steam client runs the game (auto).
     SdkEntry {
@@ -530,6 +531,7 @@ pub const LAYERS: &[LayerEntry] = &[
         on_game_page: false,
         ..service("gfwl", false)
     },
+    // new_sdk:layer-entry-end
     // The game's own SteamID for this PC (hook/src/steamown.rs).
     LayerEntry {
         on_game_page: false,

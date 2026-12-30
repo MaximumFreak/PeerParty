@@ -229,7 +229,7 @@ class NewSdkTests(unittest.TestCase):
         hook_lib = root / "crates" / "hooks" / "hook" / "src" / "lib.rs"
         hook_lib.parent.mkdir(parents=True)
         hook_lib.write_text(
-            "// The SDK layers.\nmod alpha;\nmod omega;\n\nfn end() {}\n",
+            "// The SDK layers.\nmod alpha;\nmod omega;\n// new_sdk:hook-mod-end\n\nfn end() {}\n",
             encoding="utf-8",
         )
         env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
@@ -245,10 +245,12 @@ class NewSdkTests(unittest.TestCase):
         catalog_rs = root / "crates" / "core" / "protocol" / "src" / "catalog.rs"
         catalog_rs.write_text(
             "pub const SDKS: &[SdkEntry] = &[\n"
+            "    // new_sdk:sdk-entry-end\n"
             "    // Whether the game gets a SteamID of its own\n"
             '    SdkEntry { ..sdk("steamid", "Steam ID", env::MODE_STEAMID, AutoProbe::None) },\n'
             "];\n"
             "pub const LAYERS: &[LayerEntry] = &[\n"
+            "    // new_sdk:layer-entry-end\n"
             "    // The game's own SteamID for this PC\n"
             '    LayerEntry { on_game_page: false, ..service("steamown", false) },\n'
             "];\n",
@@ -574,7 +576,21 @@ class NewSdkTests(unittest.TestCase):
                 wired = new_sdk.wire_workspace(root, "gamma", "Gamma SDK")
             self.assertEqual(wired, [])
             self.assertIn("WARN: --wire skipped crates/hooks/hook/src/lib.rs", err_buf.getvalue())
-            self.assertIn("// The SDK layers.", err_buf.getvalue())
+            self.assertIn("// new_sdk:hook-mod-end", err_buf.getvalue())
+
+    def test_wire_finds_all_anchors_in_live_repo(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        slug = "zzz_anchor_probe"
+        display = "ZZZ Anchor Probe"
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            wired = new_sdk.wire_workspace(repo_root, slug, display, dry_run=True)
+        self.assertEqual(err_buf.getvalue(), "", f"missing anchors: {err_buf.getvalue()}")
+        self.assertIn("crates/core/protocol/src/catalog.rs", wired)
+        hook_lib_text = (repo_root / "crates" / "hooks" / "hook" / "src" / "lib.rs").read_text(
+            encoding="utf-8"
+        )
+        self.assertIsNotNone(new_sdk._insert_hook_lib_mod(hook_lib_text, slug))
 
     def test_scaffolded_crate_passes_indexing_slicing_policy(self) -> None:
         import hygiene_check as hc

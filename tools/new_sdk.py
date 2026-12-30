@@ -98,21 +98,23 @@ def _insert_hook_lib_mod(text: str, slug: str) -> str | None:
     if re.search(rf"(?m)^mod\s+{re.escape(slug)}\s*;", text):
         return None
     lines = text.splitlines(keepends=True)
-    marker = next((i for i, line in enumerate(lines) if line.strip() == "// The SDK layers."), None)
+    marker = next(
+        (i for i, line in enumerate(lines) if line.strip() == "// new_sdk:hook-mod-end"), None
+    )
     if marker is None:
-        _warn_missing_anchor("crates/hooks/hook/src/lib.rs", "// The SDK layers.")
+        _warn_missing_anchor("crates/hooks/hook/src/lib.rs", "// new_sdk:hook-mod-end")
         return None
     sdk_indices: list[int] = []
-    for i in range(marker + 1, len(lines)):
+    for i in range(marker - 1, -1, -1):
         s = lines[i].strip()
-        if not s:
+        if not s or s.startswith("//"):
             break
         if s.startswith("mod ") and s.endswith(";"):
-            sdk_indices.append(i)
+            sdk_indices.insert(0, i)
     if not sdk_indices:
-        lines.insert(marker + 1, mod_line + "\n")
+        lines.insert(marker, mod_line + "\n")
         return "".join(lines)
-    insert_at = sdk_indices[-1] + 1
+    insert_at = marker
     for i in sdk_indices:
         if lines[i].strip() > mod_line:
             insert_at = i
@@ -148,7 +150,7 @@ def _insert_catalog_entries(text: str, slug: str, display: str) -> str | None:
     changed = False
     new_text = text
     if f'layer: Some("{slug}")' not in new_text:
-        anchor = "    // Whether the game gets a SteamID of its own"
+        anchor = "    // new_sdk:sdk-entry-end"
         sdk_block = (
             f"    SdkEntry {{\n"
             f'        layer: Some("{slug}"),\n'
@@ -162,10 +164,10 @@ def _insert_catalog_entries(text: str, slug: str, display: str) -> str | None:
         else:
             _warn_missing_anchor(
                 "crates/core/protocol/src/catalog.rs",
-                "// Whether the game gets a SteamID of its own",
+                "// new_sdk:sdk-entry-end",
             )
     if f'service("{slug}",' not in new_text:
-        layer_anchor = "    // The game's own SteamID for this PC"
+        layer_anchor = "    // new_sdk:layer-entry-end"
         layer_block = (
             f"    LayerEntry {{\n"
             f"        on_game_page: false,\n"
@@ -178,7 +180,7 @@ def _insert_catalog_entries(text: str, slug: str, display: str) -> str | None:
         else:
             _warn_missing_anchor(
                 "crates/core/protocol/src/catalog.rs",
-                "// The game's own SteamID for this PC",
+                "// new_sdk:layer-entry-end",
             )
     return new_text if changed else None
 

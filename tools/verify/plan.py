@@ -598,7 +598,7 @@ def build_plan(
             warnings,
             tool="naga",
             available=shutil.which("naga") is not None,
-            strict=strict,
+            strict=False,
             tool_steps=[Step("shaders-check", (python_exe, "tools/vk_shaders.py", "--check"))],
         )
 

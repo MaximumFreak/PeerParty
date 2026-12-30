@@ -109,10 +109,13 @@ from .ci_checks import (
     check_fuzz_deny_parity,
     check_nightly_pins,
 )
+from .agents_checks import (
+    check_agents_clippy_flags,
+    check_agents_guide_sync,
+)
 from .workspace_checks import (
     DEFAULT_MAX_PY_FILE_LINES,
     _parse_hub_modules,
-    check_agents_guide_sync,
     check_architecture_map,
     check_catalog_sync,
     check_crate_cycles,
@@ -173,6 +176,7 @@ __all__ = [
     "_make_violation",
     "_scan_code_line",
     "_scan_fn_delims",
+    "check_agents_clippy_flags",
     "check_agents_guide_sync",
     "check_agents_symbols",
     "check_architecture_map",

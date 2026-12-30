@@ -20,5 +20,5 @@ Xbox Live / Microsoft Store (GDK) interception layer: social/profile/presence/pr
 - **FFI & lock safety:** Wrap all `extern` entry points in `ffi_fn!`, use `traced::Mutex` with `LockLevel::SdkState`, and never log auth tokens unredacted.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_xboxlive -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_xboxlive -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_hook_xboxlive`

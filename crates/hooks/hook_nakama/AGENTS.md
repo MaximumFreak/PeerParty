@@ -15,5 +15,5 @@ Nakama local LAN stand-in (`peerparty_hook_nakama`).
 - **No game names:** Describe Nakama API behavior, never specific game titles.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_nakama -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_nakama -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_hook_nakama`

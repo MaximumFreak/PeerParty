@@ -15,5 +15,5 @@ SteamOS / Linux Gaming Mode self-installation, binary `shortcuts.vdf` parsing an
 - **Recursive parser bounds:** Enforce `MAX_VDF_DEPTH` on `parse_vdf_map`.
 
 ## Verification
-- `PEERPARTY_HOOKS=none cargo clippy --locked --no-deps --all-targets -p peerparty_steamos -- -D warnings`
+- `PEERPARTY_HOOKS=none cargo clippy --locked --no-deps --all-targets -p peerparty_steamos -- -D warnings -D dead_code -D unused_imports`
 - `PEERPARTY_HOOKS=none cargo nextest run --locked -p peerparty_steamos`

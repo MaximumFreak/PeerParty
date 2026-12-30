@@ -16,5 +16,5 @@ Per-instance window containment, virtual viewport/display spoofing, focus spoofi
 - **No brittle `.unwrap()`:** Production code avoids `.unwrap()` on fallible lookups or handles.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_window -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_window -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_hook_window`

@@ -67,6 +67,7 @@ mod steam;
 mod ubisoft;
 mod ugs;
 mod xboxlive;
+// new_sdk:hook-mod-end
 
 #[cfg(test)]
 mod untrusted_tests;

@@ -18,6 +18,6 @@ Photon Realtime, PUN, Chat, Voice, Bolt, Fusion, and Quantum LAN server layer (E
 - **Third-party licence:** Preserve `crates/hooks/hook_photon/src/photon/LICENSE-Luxon` alongside the ported Photon codec/server code.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_photon -- -D warnings`
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_photon --target i686-pc-windows-msvc -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_photon -- -D warnings -D dead_code -D unused_imports`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_photon --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_hook_photon`

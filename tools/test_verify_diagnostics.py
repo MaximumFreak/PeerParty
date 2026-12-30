@@ -633,6 +633,60 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertEqual(step["diagnostics"][0]["code"], "missing-tool")
         self.assertEqual(step["diagnostics"][0]["file"], "tests/linux_runtime_probe.py")
 
+    def test_parse_shader_diagnostics_and_runner_dispatch(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        drift_out = (
+            "ok: crates/hooks/hook_video/src/video/vkshaders.rs\n"
+            "DRIFT: crates/app/gfx/src/vkblit_shaders.rs is out of date; run `python3 tools/vk_shaders.py`\n"
+        )
+        drift_diags = vd.parse_shader_diagnostics(drift_out, root=root)
+        self.assertEqual(len(drift_diags), 1)
+        self.assertEqual(drift_diags[0]["code"], "shader-drift")
+        self.assertEqual(drift_diags[0]["file"], "crates/app/gfx/src/vkblit_shaders.rs")
+        self.assertIsNone(drift_diags[0]["line"])
+
+        compile_out = (
+            "naga failed on compositor.frag:\n"
+            "error: expected `;` at compositor.frag:42:9\n"
+            "  42 | float x = 1.0\n"
+        )
+        compile_diags = vd.parse_shader_diagnostics(compile_out, root=root)
+        self.assertEqual(len(compile_diags), 1)
+        self.assertEqual(compile_diags[0]["code"], "naga-compile-error")
+        self.assertEqual(compile_diags[0]["file"], "compositor.frag")
+        self.assertEqual(compile_diags[0]["line"], 42)
+        self.assertIn("expected `;`", str(compile_diags[0]["message"]))
+
+        missing_diags = vd.parse_shader_diagnostics("naga isn't on PATH: cargo install naga-cli\n")
+        self.assertEqual(len(missing_diags), 1)
+        self.assertEqual(missing_diags[0]["code"], "missing-tool")
+        self.assertEqual(missing_diags[0]["file"], "tools/vk_shaders.py")
+
+        steps = [
+            vp.Step(
+                "shaders-check",
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys; print('DRIFT: crates/app/gfx/src/vkblit_shaders.rs is out of date; run `python3 tools/vk_shaders.py`'); sys.exit(1)",
+                ),
+            )
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = vr.run_steps(
+                steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+            )
+        self.assertEqual(rc, 1)
+        step = json.loads(buf.getvalue())["steps"][0]
+        self.assertEqual(step["tail"], "")
+        self.assertEqual(step["diagnostics"][0]["code"], "shader-drift")
+        self.assertEqual(step["diagnostics"][0]["file"], "crates/app/gfx/src/vkblit_shaders.rs")
+
 
 if __name__ == "__main__":
     unittest.main()

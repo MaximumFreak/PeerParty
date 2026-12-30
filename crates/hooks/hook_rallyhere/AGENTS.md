@@ -15,5 +15,5 @@ RallyHere HTTP, session, matchmaking, and config-harvest layer (`peerparty_hook_
 - **No game names:** Describe RallyHere API behavior, never specific game titles.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_rallyhere -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_rallyhere -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_hook_rallyhere`

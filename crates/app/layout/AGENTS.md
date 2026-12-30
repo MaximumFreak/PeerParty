@@ -16,5 +16,5 @@ Interactive split-screen Layout Studio editor, pane geometry, pad navigation, an
 - **Overlay upload gating (Linux):** Only rebuild/upload `overlay_rgba` when `overlay_dirty` is set to avoid per-tick CPU swizzling while idle.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_layout -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_layout -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_layout`

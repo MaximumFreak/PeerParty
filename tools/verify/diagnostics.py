@@ -23,6 +23,9 @@ _MYPY_DIAG_RE = re.compile(
 _RUFF_FORMAT_RE = re.compile(r"^Would reformat:\s+(.+?)\s*$")
 _RUSTFMT_DIFF_RE = re.compile(r"^Diff in (.+?)(?:\s+at line\s+(\d+)|:(\d+)):?\s*$")
 _VENDOR_RETOUR_LINE_RE = re.compile(r"^(vendor/retour/[^:\s]+):\s+(.+)$")
+_SHADER_DRIFT_RE = re.compile(r"^DRIFT:\s+(\S+)\s+is out of date;\s*(.+)$")
+_SHADER_NAGA_FAIL_RE = re.compile(r"^naga failed on\s+(\S+):\s*$")
+_SHADER_NAGA_LINE_RE = re.compile(r":(\d+):(\d+)")
 _MISSING_FILE_RE = re.compile(r"^Missing (?:directory:\s+)?(.+)$")
 _NEXTEST_FAIL_RE = re.compile(
     r"^\s*(FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL|LEAK)\s+\[[^\]]+\]\s+(?:\([^)]+\)\s+)?(\S+)\s+(\S+)\s*$"
@@ -874,3 +877,80 @@ def parse_vk_layer_probe_diagnostics(
         normalize_path=_normalize_diag_path,
         dedup_append=_dedup_append,
     )
+
+
+def parse_shader_diagnostics(
+    stdout: str, root: pathlib.Path | None = None
+) -> list[dict[str, object]]:
+    """Parse `tools/vk_shaders.py --check` output into structured diagnostics."""
+    diags: list[dict[str, object]] = []
+    seen: set[tuple[str, int | None, str, str]] = set()
+    lines = (stdout or "").splitlines()
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i].strip()
+        if not line:
+            i += 1
+            continue
+        dm = _SHADER_DRIFT_RE.match(line)
+        if dm:
+            filename = _normalize_diag_path(dm.group(1), root=root)
+            _dedup_append(
+                diags,
+                seen,
+                file=filename,
+                line=None,
+                code="shader-drift",
+                message=f"{filename} is out of date",
+                suggestion="Run: python3 tools/vk_shaders.py",
+            )
+            i += 1
+            continue
+        nm = _SHADER_NAGA_FAIL_RE.match(line)
+        if nm:
+            filename = _normalize_diag_path(nm.group(1), root=root)
+            detail_lines: list[str] = []
+            line_no: int | None = None
+            j = i + 1
+            while j < n:
+                cand = lines[j].strip()
+                if not cand:
+                    j += 1
+                    continue
+                if _SHADER_DRIFT_RE.match(cand) or _SHADER_NAGA_FAIL_RE.match(cand):
+                    break
+                if line_no is None:
+                    lm = _SHADER_NAGA_LINE_RE.search(cand)
+                    if lm:
+                        line_no = int(lm.group(1))
+                detail_lines.append(cand)
+                j += 1
+            message = (
+                f"naga failed on {filename}: {' | '.join(detail_lines[:3])}"
+                if detail_lines
+                else f"naga failed on {filename}"
+            )
+            _dedup_append(
+                diags,
+                seen,
+                file=filename,
+                line=line_no,
+                code="naga-compile-error",
+                message=message,
+                suggestion="Fix GLSL shader syntax and run: python3 tools/vk_shaders.py",
+            )
+            i = j
+            continue
+        if line.startswith("naga isn't on PATH"):
+            _dedup_append(
+                diags,
+                seen,
+                file="tools/vk_shaders.py",
+                line=None,
+                code="missing-tool",
+                message=line,
+                suggestion="Install naga: cargo install naga-cli",
+            )
+        i += 1
+    return diags

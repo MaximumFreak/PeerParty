@@ -17,5 +17,5 @@ Live performance telemetry, bottleneck diagnostics, CPU affinity/priority contro
 - **Localization:** User-facing labels use `peerparty_rt::t!` keys present in all locale files.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_perf -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_perf -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_perf`

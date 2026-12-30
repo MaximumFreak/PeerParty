@@ -16,5 +16,5 @@
       }
     }
   },
-  "postCreateCommand": "git --version && rustc --version && cargo nextest --version && echo 'Primary verifier (no extra tools required): python3 tools/verify.py' && (command -v just >/dev/null 2>&1 || echo 'Optional: install the just task runner')"
+  "postCreateCommand": "git --version && rustc --version && cargo nextest --version && echo 'Primary verifier (no extra tools required): python3 tools/verify.py (agents: python3 tools/verify.py --changed --json --strict)' && (command -v just >/dev/null 2>&1 || echo 'Optional: install the just task runner')"
 }

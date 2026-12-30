@@ -26,6 +26,7 @@ from .diagnostics import (
     parse_ruff_diagnostics,
     parse_ruff_format_diagnostics,
     parse_rustfmt_diagnostics,
+    parse_shader_diagnostics,
     parse_shellcheck_diagnostics,
     parse_test_diagnostics,
     parse_typos_diagnostics,
@@ -162,6 +163,11 @@ def _execute_step(
                 has_error_diag = True
         elif s.name == "vk-layer-probe" and res.returncode != 0:
             parsed = parse_vk_layer_probe_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name == "shaders-check" and res.returncode != 0:
+            parsed = parse_shader_diagnostics(captured_out, root=root)
             if parsed:
                 diagnostics = parsed
                 has_error_diag = True

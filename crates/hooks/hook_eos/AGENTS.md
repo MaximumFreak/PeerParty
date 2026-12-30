@@ -18,6 +18,6 @@ Epic Online Services (EOS) SDK interception layer: Connect/Auth, UserInfo, Frien
 - **ABI & table generation:** Read option structs behind `ApiVersion` cutoffs. Regenerate `table.rs` via `tools/eos_table.py` from local headers; never commit SDK headers.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_eos -- -D warnings`
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_eos --target i686-pc-windows-msvc -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_eos -- -D warnings -D dead_code -D unused_imports`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_eos --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
 - `cargo nextest run --locked -p peerparty_hook_eos`
