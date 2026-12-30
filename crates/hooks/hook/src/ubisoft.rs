@@ -1,5 +1,7 @@
 mod agora_trust;
 
+use crate::service_types::{Claim, Front, InviteCarrier};
+
 pub(crate) use peerparty_hook_ubisoft::{NS, handle, is_host, wanted};
 
 #[cfg(test)]
@@ -20,8 +22,8 @@ crate::sdk_shim::https_dns_service! {
 }
 
 /// The invites of the first Quazal games, which only this layer can read.
-pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
-    front: crate::net::Front::Ubisoft,
+pub static INVITES: InviteCarrier = InviteCarrier {
+    front: Front::Ubisoft,
     namespaces: &[],
     current_lobby: || None,
     my_connect: || None,
@@ -29,9 +31,9 @@ pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier 
     accept_invite: |connect, _| {
         if connect.starts_with(peerparty_hook_ubisoft::invites::CONNECT_PREFIX) {
             // The servers cannot accept one for the player.
-            crate::invite::Claim::InGame
+            Claim::InGame
         } else {
-            crate::invite::Claim::No
+            Claim::No
         }
     },
     join_requests: None,
@@ -53,7 +55,7 @@ mod tests {
     #[test]
     fn an_invite_is_left_to_the_game() {
         crate::register_host_services();
-        use crate::net::Front;
+        use crate::service_types::Front;
         use peerparty_core::{Event, PeerId};
         let from = PeerId([0x6B; 16]);
         let connect = format!("{}19=00", peerparty_hook_ubisoft::invites::CONNECT_PREFIX);

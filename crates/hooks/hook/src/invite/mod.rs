@@ -45,7 +45,7 @@ pub use delivery::current_lobby;
 pub(crate) use delivery::register_carriers;
 pub use join::{can_invite, in_our_session, join_answered, join_requested, request_join, why_not};
 pub use queue::{accept, arrived, code_arrived, decision, decline, pending, type_clipboard};
-pub use types::{Claim, InviteCarrier, JoinRequests};
+pub use types::Claim;
 
 use std::sync::OnceLock;
 

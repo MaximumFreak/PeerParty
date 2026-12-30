@@ -11,11 +11,26 @@ peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 
 pub(crate) use peerparty_hook_rt::host::{hub, modes};
 
+/// Narrow EOS identity callback wired by the Tier 3 composition root.
+pub struct EosHooks {
+    /// Returns the EOS product user ID string for the given [`peerparty_core::PeerId`].
+    pub product_user_id: fn(peerparty_core::PeerId) -> String,
+}
+
+static EOS_HOOKS: std::sync::OnceLock<EosHooks> = std::sync::OnceLock::new();
+
+/// Registers the EOS identity callback from the Tier 3 composition root. Safe to call more than once.
+pub fn set_eos_hooks(hooks: EosHooks) {
+    let _ = EOS_HOOKS.set(hooks);
+}
+
 pub(crate) mod eos {
     use peerparty_core::PeerId;
 
     pub fn product_user_id(peer: PeerId) -> String {
-        peerparty_hook_rt::host::sdk::eos_product_user_id(peer)
+        super::EOS_HOOKS
+            .get()
+            .map_or_else(|| peer.hex(), |h| (h.product_user_id)(peer))
     }
 }
 

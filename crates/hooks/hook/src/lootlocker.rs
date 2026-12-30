@@ -1,5 +1,17 @@
 pub(crate) use peerparty_hook_lootlocker::{handle, redirect, sdk_config as config, wanted};
 
+pub(crate) const LEARN_SPEC: crate::https::learn::BaasLearnSpec =
+    crate::https::learn::BaasLearnSpec {
+        name: "lootlocker",
+        enabled: || {
+            crate::config::HookConfig::global().sdk.lootlocker != Some(false)
+                && config::sdk_detected()
+        },
+        is_known_host: config::is_host,
+        config_path: || config::store_dir().map(|d| d.join("config.json")),
+        on_offline_probe: None,
+    };
+
 #[cfg(test)]
 pub(crate) use peerparty_hook_lootlocker::auth;
 

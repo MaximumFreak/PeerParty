@@ -1,7 +1,9 @@
+use crate::service_types::{Claim, Front, InviteCarrier, OverlayListener};
+
 pub(crate) use peerparty_hook_discord::{attach, attach_social};
 
-pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
-    front: crate::net::Front::Discord,
+pub(crate) static INVITES: InviteCarrier = InviteCarrier {
+    front: Front::Discord,
     namespaces: &[peerparty_hook_discord::NS],
     current_lobby: peerparty_hook_discord::current_lobby,
     my_connect: peerparty_hook_discord::my_connect,
@@ -11,9 +13,9 @@ pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteC
             && !connect.is_empty()
             && peerparty_hook_discord::takes_joins()
         {
-            crate::invite::Claim::Takes
+            Claim::Takes
         } else {
-            crate::invite::Claim::No
+            Claim::No
         }
     },
     join_requests: None,
@@ -21,6 +23,6 @@ pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteC
 };
 
 /// The game hears PeerParty's overlay as Discord's (`IDiscordOverlayEvents::on_toggle`).
-pub(crate) static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayListener {
+pub(crate) static OVERLAY: OverlayListener = OverlayListener {
     on_overlay_visible: peerparty_hook_discord::overlay_changed,
 };

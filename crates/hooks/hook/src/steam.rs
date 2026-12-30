@@ -1,5 +1,6 @@
 pub(crate) use peerparty_hook_steam::{Typed, client_started, gs, ids, lan, note_call, obj};
 
+use crate::service_types::{Claim, Front, InviteCarrier, OverlayListener};
 use crate::sys::pe::Export;
 use crate::watch::sdk::Sdk;
 
@@ -20,44 +21,39 @@ pub(crate) fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
 
 /// Steam lobbies and rich presence carry invites; a game in a Demonware session (over
 /// Steam's ids) plays with players its lobbies don't list.
-pub(crate) static INVITES: crate::service_types::InviteCarrier =
-    crate::service_types::InviteCarrier {
-        front: crate::service_types::Front::Steam,
-        namespaces: &[peerparty_hook_steam::mm::NS],
-        current_lobby: peerparty_hook_steam::mm::current_lobby,
-        // A game that gives no `connect` but hosts a game server invites to that.
-        my_connect: || {
-            Some(lan::my_connect())
-                .filter(|c| !c.is_empty())
-                .or_else(gs::server_invite)
-        },
-        in_our_session: |peer| {
-            peerparty_hook_rt::host::sdk::demonware_active()
-                && peerparty_hook_rt::host::sdk::demonware_mm_together(
-                    lan::my_steam_id(),
-                    lan::steam_id(peer),
-                )
-        },
-        accept_invite: |connect, ns| {
-            let server = gs::is_server_invite(connect);
-            if ns == Some(peerparty_hook_steam::mm::NS)
-                || (server && ns.is_none() && lan::on())
-                || (!server && !connect.is_empty() && lan::takes_joins())
-            {
-                crate::service_types::Claim::Takes
-            } else {
-                crate::service_types::Claim::No
-            }
-        },
-        join_requests: None,
-        diagnosis: || Some(obj::invite_diagnosis()),
-    };
+pub(crate) static INVITES: InviteCarrier = InviteCarrier {
+    front: Front::Steam,
+    namespaces: &[peerparty_hook_steam::mm::NS],
+    current_lobby: peerparty_hook_steam::mm::current_lobby,
+    // A game that gives no `connect` but hosts a game server invites to that.
+    my_connect: || {
+        Some(lan::my_connect())
+            .filter(|c| !c.is_empty())
+            .or_else(gs::server_invite)
+    },
+    in_our_session: |peer| {
+        crate::demonware::active()
+            && crate::demonware::mm::together(lan::my_steam_id(), lan::steam_id(peer))
+    },
+    accept_invite: |connect, ns| {
+        let server = gs::is_server_invite(connect);
+        if ns == Some(peerparty_hook_steam::mm::NS)
+            || (server && ns.is_none() && lan::on())
+            || (!server && !connect.is_empty() && lan::takes_joins())
+        {
+            Claim::Takes
+        } else {
+            Claim::No
+        }
+    },
+    join_requests: None,
+    diagnosis: || Some(obj::invite_diagnosis()),
+};
 
 /// The game hears PeerParty's overlay as Steam's (`GameOverlayActivated_t`).
-pub(crate) static OVERLAY: crate::service_types::OverlayListener =
-    crate::service_types::OverlayListener {
-        on_overlay_visible: lan::overlay_activated,
-    };
+pub(crate) static OVERLAY: OverlayListener = OverlayListener {
+    on_overlay_visible: lan::overlay_activated,
+};
 
 pub(crate) mod web {
     use peerparty_hook_steam::web::{HOST, decided_early, is_host, redirect};

@@ -19,15 +19,14 @@ use std::sync::OnceLock;
 
 pub use facade::{
     child, https, hub, input, invite, ipc, modes, net, overlapped, overlay, saves, screen_prefs,
-    sdk, swap, watch, window,
+    swap, watch, window,
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use noop::NoopHost;
 pub use traits::{
-    ConfigHost, CrossSdkHost, CurlSdkHost, DemonwareSdkHost, Host, HostServices, HttpsHost,
-    HubHost, InputStateHost, InviteHost, IpcHost, NetHost, NetIpfwdHost, NetVlanHost, OverlayHost,
-    PlatformIdentitySdkHost, PlayFabSdkHost, ProcessHost, SavesHost, TlsConn, UgsSdkHost,
-    WindowStateHost, XboxLiveSdkHost,
+    ConfigHost, Host, HostServices, HttpsHost, HubHost, InputStateHost, InviteHost, IpcHost,
+    NetHost, NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn,
+    WindowStateHost,
 };
 pub use types::{HostRpcError, InviteDecision, Request, Waits};
 

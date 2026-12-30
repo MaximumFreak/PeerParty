@@ -5,18 +5,17 @@ use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_hook_rt::host::{
-    ConfigHost, CurlSdkHost, DemonwareSdkHost, HostRpcError, HttpsHost, HubHost, InputStateHost,
-    InviteDecision, InviteHost, IpcHost, NetHost, NetIpfwdHost, NetVlanHost, OverlayHost,
-    PlatformIdentitySdkHost, PlayFabSdkHost, ProcessHost, Request, SavesHost, UgsSdkHost, Waits,
-    WindowStateHost, XboxLiveSdkHost,
+    ConfigHost, HostRpcError, HttpsHost, HubHost, InputStateHost, InviteDecision, InviteHost,
+    IpcHost, NetHost, NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, Request, SavesHost,
+    Waits, WindowStateHost,
 };
 use peerparty_hook_rt::sys::pe::Export;
 use peerparty_protocol::ipc::{HookMsg, Notice};
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use crate::{
-    child, config, curl, demonware, eos, gfwl, https, hub, input, invite, ipc, net, overlapped,
-    overlay, playfab, saves, screen_prefs, steam, sys, ugs, watch, window, xboxlive,
+    child, config, https, hub, input, invite, ipc, net, overlapped, overlay, saves, screen_prefs,
+    sys, watch, window,
 };
 
 /// Zero-sized host adapter wired once into `peerparty_hook_rt::host::set_host`.
@@ -504,85 +503,5 @@ impl WindowStateHost for HookHost {
 impl InputStateHost for HookHost {
     fn log_summary(&self) {
         input::log_summary();
-    }
-}
-
-impl CurlSdkHost for HookHost {
-    fn curl_trace(&self) -> bool {
-        curl::trace()
-    }
-
-    fn curl_xcurl_traced(&self) -> bool {
-        curl::xcurl_traced()
-    }
-}
-
-impl UgsSdkHost for HookHost {
-    fn ugs_wanted(&self) -> bool {
-        ugs::wanted()
-    }
-}
-
-impl DemonwareSdkHost for HookHost {
-    fn demonware_active(&self) -> bool {
-        demonware::active()
-    }
-
-    fn demonware_mm_together(&self, my_steam_id: u64, other_steam_id: u64) -> bool {
-        demonware::mm::together(my_steam_id, other_steam_id)
-    }
-
-    fn demonware_app_ticket(&self, steam_id: u64, included: &[u8]) -> Vec<u8> {
-        demonware::auth::app_ticket(steam_id, included)
-    }
-
-    fn demonware_harvest_wanted(&self) -> bool {
-        demonware::storage::harvest_wanted()
-    }
-
-    fn demonware_note_lpc_write(&self, path: &str, finalized: bool) {
-        demonware::storage::note_lpc_write(path, finalized);
-    }
-}
-
-impl PlayFabSdkHost for HookHost {
-    fn playfab_lobby_address(&self, owner: PeerId, port: u16) -> Option<String> {
-        playfab::lobby_address(owner, port)
-    }
-
-    fn playfab_entity_of(&self, peer: PeerId) -> String {
-        playfab::entity_of(peer)
-    }
-}
-
-impl PlatformIdentitySdkHost for HookHost {
-    fn gfwl_active(&self) -> bool {
-        gfwl::active()
-    }
-
-    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64 {
-        gfwl::state::peer_xuid(peer)
-    }
-
-    fn steam_lan_steam_id(&self, peer: PeerId) -> u64 {
-        steam::ids::lan_steam_id(peer)
-    }
-
-    fn eos_product_user_id(&self, peer: PeerId) -> String {
-        eos::product_user_id(peer)
-    }
-}
-
-impl XboxLiveSdkHost for HookHost {
-    fn xboxlive_learn(&self, xuid: u64) {
-        xboxlive::learn(xuid);
-    }
-
-    fn xboxlive_my_xuid(&self) -> Option<u64> {
-        xboxlive::my_xuid()
-    }
-
-    fn xboxlive_peer_of(&self, xuid: u64) -> Option<PeerId> {
-        xboxlive::peer_of(xuid)
     }
 }

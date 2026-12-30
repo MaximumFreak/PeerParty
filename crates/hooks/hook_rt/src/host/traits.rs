@@ -302,95 +302,6 @@ pub trait InputStateHost: Send + Sync {
     fn log_summary(&self);
 }
 
-/// HTTP request tracing capability for curl and XCurl hooks.
-pub trait CurlSdkHost: Send + Sync {
-    /// Returns whether general HTTP request tracing is enabled.
-    fn curl_trace(&self) -> bool;
-    /// Returns whether XCurl HTTP request tracing is enabled.
-    fn curl_xcurl_traced(&self) -> bool;
-}
-
-/// Unity Gaming Services stand-in capability.
-pub trait UgsSdkHost: Send + Sync {
-    /// Returns whether the Unity Gaming Services stand-in is wanted.
-    fn ugs_wanted(&self) -> bool;
-}
-
-/// Demonware stand-in, auth ticket, and LPC storage capability.
-pub trait DemonwareSdkHost: Send + Sync {
-    /// Returns whether the Demonware stand-in is currently active.
-    fn demonware_active(&self) -> bool;
-    /// Returns whether two Steam IDs are in the same Demonware matchmaking session.
-    fn demonware_mm_together(&self, my_steam_id: u64, other_steam_id: u64) -> bool {
-        let _ = (my_steam_id, other_steam_id);
-        false
-    }
-    /// Generates or retrieves a Demonware auth app ticket for the given Steam ID and payload.
-    fn demonware_app_ticket(&self, steam_id: u64, included: &[u8]) -> Vec<u8>;
-    /// Returns whether Demonware LPC storage harvesting is currently requested.
-    fn demonware_harvest_wanted(&self) -> bool;
-    /// Records a Demonware LPC file write and whether it has been finalized.
-    fn demonware_note_lpc_write(&self, path: &str, finalized: bool);
-}
-
-/// PlayFab lobby address and entity ID resolution capability.
-pub trait PlayFabSdkHost: Send + Sync {
-    /// Returns the address advertised by a player's PlayFab lobby for the given game port.
-    fn playfab_lobby_address(&self, owner: PeerId, port: u16) -> Option<String>;
-    /// Resolves a PeerParty [`PeerId`] to its PlayFab entity ID string.
-    fn playfab_entity_of(&self, peer: PeerId) -> String;
-}
-
-/// Cross-SDK account identity mapping capability for GFWL, Steam, and EOS.
-pub trait PlatformIdentitySdkHost: Send + Sync {
-    /// Returns whether the GFWL stand-in is currently active.
-    fn gfwl_active(&self) -> bool;
-    /// Resolves a PeerParty [`PeerId`] to its GFWL XUID.
-    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64;
-    /// Resolves a PeerParty [`PeerId`] to its synthetic LAN Steam ID.
-    fn steam_lan_steam_id(&self, peer: PeerId) -> u64;
-    /// Returns the EOS product user ID string for the given [`PeerId`].
-    fn eos_product_user_id(&self, peer: PeerId) -> String;
-}
-
-/// Xbox Live XUID learning and peer-mapping capability.
-pub trait XboxLiveSdkHost: Send + Sync {
-    /// Records an observed Xbox Live XUID for the local player.
-    fn xboxlive_learn(&self, xuid: u64);
-    /// Returns the local player's Xbox Live XUID, if known.
-    fn xboxlive_my_xuid(&self) -> Option<u64>;
-    /// Resolves an Xbox Live XUID to its PeerParty [`PeerId`], if known.
-    fn xboxlive_peer_of(&self, xuid: u64) -> Option<PeerId>;
-}
-
-/// Compile-time-checked cross-SDK bridge capability wired by the host crate.
-///
-/// Composed from the domain-scoped SDK sub-traits so callers stay decoupled from
-/// unrelated SDK capabilities while preserving compatibility with existing `Host` bounds.
-pub trait CrossSdkHost:
-    CurlSdkHost
-    + UgsSdkHost
-    + DemonwareSdkHost
-    + PlayFabSdkHost
-    + PlatformIdentitySdkHost
-    + XboxLiveSdkHost
-    + Send
-    + Sync
-{
-}
-
-impl<T> CrossSdkHost for T where
-    T: CurlSdkHost
-        + UgsSdkHost
-        + DemonwareSdkHost
-        + PlayFabSdkHost
-        + PlatformIdentitySdkHost
-        + XboxLiveSdkHost
-        + Send
-        + Sync
-{
-}
-
 /// Unified host capability trait composed from the domain-scoped host traits.
 pub trait Host:
     ConfigHost
@@ -404,7 +315,6 @@ pub trait Host:
     + ProcessHost
     + WindowStateHost
     + InputStateHost
-    + CrossSdkHost
     + Send
     + Sync
     + 'static
@@ -423,7 +333,6 @@ impl<T> Host for T where
         + ProcessHost
         + WindowStateHost
         + InputStateHost
-        + CrossSdkHost
         + Send
         + Sync
         + 'static
