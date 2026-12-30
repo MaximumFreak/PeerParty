@@ -192,7 +192,8 @@ impl<'a> SessionRegistry<'a> {
                 && s.eph.blob == *target
                 && s.punch_alts.contains(&from)
             {
-                return Some((addr, cand.clone()));
+                drop(s);
+                return Some((addr, cand));
             }
         }
         None
@@ -227,7 +228,9 @@ impl<'a> SessionRegistry<'a> {
                     && s.handshake.peer().is_none()
                     && oldest.as_ref().is_none_or(|(t, _, _)| s.created < *t)
                 {
-                    oldest = Some((s.created, a, cand.clone()));
+                    let created = s.created;
+                    drop(s);
+                    oldest = Some((created, a, cand));
                 }
             }
             match oldest {
