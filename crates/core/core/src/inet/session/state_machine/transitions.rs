@@ -158,7 +158,7 @@ impl Session {
         // Only public players are told apart by key elsewhere (status, blocking).
         let key = policy.is_public.then_some(signed_by);
         let fp = key.as_ref().map(public::fingerprint);
-        if info.game != policy.my_game {
+        if policy.mode == Mode::Public && info.game != policy.my_game {
             self.removed = true;
             return ConfirmVerify::RejectAndBan {
                 log: format!(

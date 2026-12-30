@@ -440,6 +440,14 @@ fn handle_confirm_packet(
             verified.info.id,
             redact::RedactedAddr::new(from)
         ))),
+        None if verified.info.game != cx.me.game => acts.push(Act::Log(format!(
+            "connected to {} ({}) at {} (room peer game {}, ours {})",
+            verified.info.name,
+            verified.info.id,
+            redact::RedactedAddr::new(from),
+            verified.info.game,
+            cx.me.game
+        ))),
         None => acts.push(Act::Log(format!(
             "connected to {} ({}) at {}",
             verified.info.name,

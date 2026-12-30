@@ -409,6 +409,9 @@ pub struct DirectTunnel {
     pub control: Arc<DirectControl>,
     /// Callback sending unreliable mesh datagrams through the encrypted tunnel.
     pub dgram_tx: DgramTx,
+    /// True for a private room-code tunnel (not public sessions), allowing peers with
+    /// different derived game keys to complete the mesh handshake.
+    pub is_room: bool,
 }
 
 pub(super) struct Bridge {
@@ -551,6 +554,7 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
         tx,
         control,
         dgram_tx,
+        is_room: sh.mode() == Mode::Room,
     };
     let expect = (sh.me.id < id).then_some(id);
     if let Err(e) = sh.host.attach_tunnel(direct, expect) {
