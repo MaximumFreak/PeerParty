@@ -293,3 +293,118 @@ fn party_from_lan_lobby_caps_players_at_max() {
     let rec = PartyRec::from_lan_lobby(&lobby).expect("party parsed");
     assert_eq!(rec.players.len(), MAX_PARTY_PLAYERS);
 }
+
+#[test]
+fn assign_leader_only_mutates_on_authorized_existing_member() {
+    let _g = test_guard();
+    let (local_peer, local_social_id, local_name, local_disc) = local_identity();
+    let local_pid = player_id_of(local_peer);
+    let other_pid = player_id_of(PeerId([0x44; 16]));
+    let party_id = "party-assign-leader-test".to_string();
+
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+        st.insert_party(PartyRec {
+            party_id: party_id.clone(),
+            lan_id: None,
+            invite_code: "LEAD01".to_string(),
+            version: 1,
+            ext: "{}".to_string(),
+            preferred_zones: vec!["local-lan".to_string()],
+            in_matchmaking: false,
+            players: vec![
+                PartyPlayerRec {
+                    player_id: local_pid.clone(),
+                    social_id: local_social_id,
+                    display_name: local_name,
+                    discriminator: local_disc,
+                    is_leader: false,
+                    is_ready: false,
+                    team_number: 0,
+                    ext: "{}".to_string(),
+                    zone_pings: BTreeMap::new(),
+                },
+                PartyPlayerRec {
+                    player_id: other_pid.clone(),
+                    social_id: other_pid.clone(),
+                    display_name: "Other".to_string(),
+                    discriminator: "0002".to_string(),
+                    is_leader: true,
+                    is_ready: false,
+                    team_number: 0,
+                    ext: "{}".to_string(),
+                    zone_pings: BTreeMap::new(),
+                },
+            ],
+        });
+    }
+
+    // Non-leader caller gets 403 and does not bump version or change leader.
+    let (c_unauth, _) = handle_rpc(
+        50,
+        "PartyRpc.AssignLeaderV1Request",
+        &Json::obj(vec![("playerId", Json::str(&local_pid))]),
+    );
+    assert_eq!(c_unauth, 403);
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+        let Some(p) = st.parties.get_mut(&party_id) else {
+            panic!("missing test party");
+        };
+        assert_eq!(p.version, 1);
+        assert!(
+            p.players
+                .iter()
+                .any(|pl| pl.player_id == other_pid && pl.is_leader)
+        );
+        // Promote local caller so subsequent checks exercise authorized branches.
+        for pl in &mut p.players {
+            pl.is_leader = pl.player_id == local_pid;
+        }
+    }
+
+    // Unknown target is a no-op (200, version unchanged, leader unchanged).
+    let (c_noop, _) = handle_rpc(
+        51,
+        "PartyRpc.AssignLeaderV1Request",
+        &Json::obj(vec![("playerId", Json::str("nonexistent-player"))]),
+    );
+    assert_eq!(c_noop, 200);
+    {
+        let st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+        let Some(p) = st.parties.get(&party_id) else {
+            panic!("missing test party");
+        };
+        assert_eq!(p.version, 1);
+        assert!(
+            p.players
+                .iter()
+                .any(|pl| pl.player_id == local_pid && pl.is_leader)
+        );
+    }
+
+    // Valid target transfers leadership and increments version.
+    let (c_ok, _) = handle_rpc(
+        52,
+        "PartyRpc.AssignLeaderV1Request",
+        &Json::obj(vec![("playerId", Json::str(&other_pid))]),
+    );
+    assert_eq!(c_ok, 200);
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+        let Some(p) = st.parties.get(&party_id) else {
+            panic!("missing test party");
+        };
+        assert_eq!(p.version, 2);
+        assert!(
+            p.players
+                .iter()
+                .any(|pl| pl.player_id == other_pid && pl.is_leader)
+        );
+        st.parties.remove(&party_id);
+        st.party_order.retain(|k| k != &party_id);
+        if st.current_party_id.as_deref() == Some(party_id.as_str()) {
+            st.current_party_id = None;
+        }
+    }
+}

@@ -71,6 +71,29 @@ fn gp_store_upsert_profile_removes_old_nick_on_rename() {
 }
 
 #[test]
+fn gp_store_eviction_preserves_newer_profile_sharing_uniquenick() {
+    let mut s = GpStore::new();
+    let mut older = ProfileRecord::for_nick("SharedNick", 1, 1);
+    older.uniquenick = "SharedNick".to_string();
+    s.upsert_profile(older);
+
+    let mut newer = ProfileRecord::for_nick("sharednick", 2, 2);
+    newer.uniquenick = "sharednick".to_string();
+    s.upsert_profile(newer);
+    assert_eq!(s.by_nick.get("sharednick"), Some(&2));
+
+    // Fill past MAX_PROFILES so profile 1 is evicted while profile 2 remains live.
+    for pid in 3..=(MAX_PROFILES as u32 + 1) {
+        let rec = ProfileRecord::for_nick(&format!("Filler{pid}"), pid, pid);
+        s.upsert_profile(rec);
+    }
+
+    assert!(!s.profiles.contains_key(&1));
+    assert!(s.profiles.contains_key(&2));
+    assert_eq!(s.by_nick.get("sharednick"), Some(&2));
+}
+
+#[test]
 fn gstats_getpd_length_matches_sanitized_emitted_data() {
     let pid = 30_001u32;
     let lid = 7u32;

@@ -334,6 +334,29 @@ pub(super) fn bind_notif_sender(payload: &Json, from_uid: &str) -> Option<Json> 
     Some(Json::Obj(fields))
 }
 
+pub(super) fn party_ids_for_chat(
+    ws_party_id: Option<&str>,
+    joined_parties: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let mut ids = Vec::with_capacity(usize::from(ws_party_id.is_some()) + joined_parties.len());
+    if let Some(pid) = ws_party_id {
+        ids.push(pid.to_string());
+    }
+    for pid in joined_parties {
+        if ws_party_id != Some(pid.as_str()) {
+            ids.push(pid.clone());
+        }
+    }
+    ids
+}
+
+pub(super) fn peer_in_any_party(
+    party_ids: &[String],
+    mut is_member: impl FnMut(&str) -> bool,
+) -> bool {
+    party_ids.iter().any(|pid| is_member(pid))
+}
+
 fn handle_lan_packet(peer: PeerId, sock: &str, data: &[u8]) {
     if data.len() > MAX_RELAY_PAYLOAD {
         return;
@@ -369,13 +392,13 @@ fn handle_lan_packet(peer: PeerId, sock: &str, data: &[u8]) {
                     broadcast_raw(msg);
                 }
                 "party" => {
-                    let party_id = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws")
-                        .ws_party_id
-                        .clone();
-                    let in_party = party_id
-                        .as_deref()
-                        .and_then(|pid| lan.lobby(pid))
-                        .is_some_and(|l| l.member(peer).is_some());
+                    let party_ids = {
+                        let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                        party_ids_for_chat(st.ws_party_id.as_deref(), &st.joined_parties)
+                    };
+                    let in_party = peer_in_any_party(&party_ids, |pid| {
+                        lan.lobby(pid).is_some_and(|l| l.member(peer).is_some())
+                    });
                     if !in_party {
                         return;
                     }
