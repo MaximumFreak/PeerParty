@@ -254,9 +254,23 @@ pub type Note = unsafe extern "C" fn(this: usize, slot: usize);
 /// nothing more than an unnoted one.
 pub fn build_noted(
     slots: usize,
-    mut ours: impl FnMut(usize) -> Option<usize>,
+    ours: impl FnMut(usize) -> Option<usize>,
     note: Option<Note>,
 ) -> Option<(*const usize, usize)> {
+    let (table, count) = build_noted_owned(slots, ours, note)?;
+    Some((Box::leak(table).as_mut_ptr() as *const usize, count))
+}
+
+/// Like [`build_noted`], but returns the vtable as an owned `Box<[usize]>` so callers
+/// that race to insert a proxy into a cache can drop the losing table instead of leaking it.
+///
+/// The returned slice must be leaked via [`Box::leak`] before any proxy referencing it is
+/// exposed to other threads.
+pub fn build_noted_owned(
+    slots: usize,
+    mut ours: impl FnMut(usize) -> Option<usize>,
+    note: Option<Note>,
+) -> Option<(Box<[usize]>, usize)> {
     if slots > MAX_SLOTS {
         return None;
     }
@@ -275,10 +289,7 @@ pub fn build_noted(
             },
         })
         .collect();
-    Some((
-        Box::leak(table.into_boxed_slice()).as_mut_ptr() as *const usize,
-        count,
-    ))
+    Some((table.into_boxed_slice(), count))
 }
 
 /// Puts the plain forwarding stub in slot `i` of a stand-in vtable that `build_noted`
@@ -522,6 +533,20 @@ mod tests {
             assert_eq!(is_nonzero(0, 0), 0usize);
             assert_eq!(is_nonzero(0, 7), 1usize);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn build_noted_owned_returns_droppable_slice() {
+        let ours_fn = ours as *const () as usize;
+        let (table, count) =
+            build_noted_owned(2, |i| (i == 0).then_some(ours_fn), None).expect("owned vtable");
+        assert_eq!(count, 1);
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.first().copied(), Some(ours_fn));
+        assert_eq!(table.get(1).copied(), forward_stub(1));
+        assert!(build_noted_owned(MAX_SLOTS + 1, |_| None, None).is_none());
+        drop(table);
     }
 
     #[test]

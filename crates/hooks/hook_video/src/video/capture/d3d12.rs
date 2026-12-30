@@ -269,10 +269,15 @@ impl D3d12Capture {
     }
 }
 
+fn should_leak_on_drop(last: u64, completed: Option<u64>, has_unsignaled: bool) -> bool {
+    has_unsignaled || (last > 0 && completed.is_some_and(|c| c < last))
+}
+
 impl Drop for D3d12Capture {
     fn drop(&mut self) {
         // The lists may still be running: wait (briefly) for the last copy.
         let last = self.value;
+        let has_unsignaled = self.lists.iter().any(|l| l.value == u64::MAX);
         if last > 0
             && self
                 .content
@@ -305,17 +310,21 @@ impl Drop for D3d12Capture {
                 }
             }
         }
-        if last > 0
-            && self
-                .content
-                .as_ref()
-                .is_some_and(|f| f.completed_value() < last)
-        {
-            // Still running (a hung GPU, or a device being removed): its allocators,
-            // lists and textures are left alive rather than freed under the GPU.
-            log!(
-                "video: a Direct3D 12 frame copy didn't finish in a second; its objects are left alive rather than freed while in use"
-            );
+        let completed = self.content.as_ref().map(|f| f.completed_value());
+        if should_leak_on_drop(last, completed, has_unsignaled) {
+            if has_unsignaled {
+                // A `queue.signal` failed after `execute_command_list`: the GPU may still
+                // execute that list, so leave all objects alive rather than freeing them.
+                log!(
+                    "video: a Direct3D 12 frame copy had an unsignaled command list; its objects are left alive rather than freed while in use"
+                );
+            } else {
+                // Still running (a hung GPU, or a device being removed): its allocators,
+                // lists and textures are left alive rather than freed under the GPU.
+                log!(
+                    "video: a Direct3D 12 frame copy didn't finish in a second; its objects are left alive rather than freed while in use"
+                );
+            }
             for entry in self.lists.drain(..) {
                 let _ = entry.list.into_raw();
                 let _ = entry.allocator.into_raw();
@@ -514,5 +523,15 @@ mod tests {
             start.elapsed() < Duration::from_millis(500),
             "D3d12Capture::drop stalled on failed SetEventOnCompletion"
         );
+    }
+
+    #[test]
+    fn should_leak_on_drop_leaks_for_unsignaled_or_incomplete_fence() {
+        assert!(should_leak_on_drop(0, None, true));
+        assert!(should_leak_on_drop(5, Some(5), true));
+        assert!(should_leak_on_drop(5, Some(4), false));
+        assert!(!should_leak_on_drop(5, Some(5), false));
+        assert!(!should_leak_on_drop(0, Some(0), false));
+        assert!(!should_leak_on_drop(5, None, false));
     }
 }
