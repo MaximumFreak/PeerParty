@@ -2,6 +2,18 @@ pub(crate) use peerparty_hook_braincloud::{
     LOBBY_NS, handle, redirect, sdk_config as config, wanted,
 };
 
+pub(crate) const LEARN_SPEC: crate::https::learn::BaasLearnSpec =
+    crate::https::learn::BaasLearnSpec {
+        name: "braincloud",
+        enabled: || {
+            crate::config::HookConfig::global().sdk.braincloud != Some(false)
+                && config::sdk_detected()
+        },
+        is_known_host: config::is_host,
+        config_path: || Some(config::storage_dir().join("config.json")),
+        on_offline_probe: None,
+    };
+
 #[cfg(test)]
 pub(crate) use peerparty_hook_braincloud::{auth, lobbies, social, ws};
 

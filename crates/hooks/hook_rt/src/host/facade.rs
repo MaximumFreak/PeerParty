@@ -5,7 +5,6 @@ mod hub_group;
 pub mod net;
 mod process;
 pub mod saves;
-pub mod sdk;
 mod window_input;
 
 pub use hub_group::{hub, invite, ipc, modes, overlay};

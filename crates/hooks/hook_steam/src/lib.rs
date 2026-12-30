@@ -15,22 +15,45 @@ pub(crate) use peerparty_hook_rt::host::{https, invite, ipc, net, overlay};
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 pub(crate) use peerparty_hook_window as window;
 
+/// Narrow cross-SDK callbacks wired by the Tier 3 composition root.
+pub struct PeerHooks {
+    /// Returns the address advertised by a player's PlayFab lobby for the given game port.
+    pub playfab_lobby_address: fn(peerparty_core::PeerId, u16) -> Option<String>,
+    /// Returns whether the Demonware stand-in is currently active.
+    pub demonware_active: fn() -> bool,
+    /// Generates or retrieves a Demonware auth app ticket for the given Steam ID and payload.
+    pub demonware_app_ticket: fn(u64, &[u8]) -> Vec<u8>,
+}
+
+static PEER_HOOKS: std::sync::OnceLock<PeerHooks> = std::sync::OnceLock::new();
+
+/// Registers cross-SDK callbacks from the Tier 3 composition root. Safe to call more than once.
+pub fn set_peer_hooks(hooks: PeerHooks) {
+    let _ = PEER_HOOKS.set(hooks);
+}
+
 pub(crate) mod playfab {
     pub mod api {
         pub fn lobby_address(owner: peerparty_core::PeerId, port: u16) -> Option<String> {
-            peerparty_hook_rt::host::sdk::playfab_lobby_address(owner, port)
+            super::super::PEER_HOOKS
+                .get()
+                .and_then(|h| (h.playfab_lobby_address)(owner, port))
         }
     }
 }
 
 pub(crate) mod demonware {
     pub fn active() -> bool {
-        peerparty_hook_rt::host::sdk::demonware_active()
+        super::PEER_HOOKS
+            .get()
+            .is_some_and(|h| (h.demonware_active)())
     }
 
     pub mod auth {
         pub fn app_ticket(steam_id: u64, included: &[u8]) -> Vec<u8> {
-            peerparty_hook_rt::host::sdk::demonware_app_ticket(steam_id, included)
+            super::super::PEER_HOOKS
+                .get()
+                .map_or_else(Vec::new, |h| (h.demonware_app_ticket)(steam_id, included))
         }
     }
 }

@@ -25,13 +25,26 @@ pub(crate) use peerparty_hook_rt::host::net;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use peerparty_hook_rt::host::swap;
 
+/// Narrow UGS status callback wired by the Tier 3 composition root.
+pub struct UgsHooks {
+    /// Returns whether the Unity Gaming Services stand-in is wanted.
+    pub wanted: fn() -> bool,
+}
+
+static UGS_HOOKS: std::sync::OnceLock<UgsHooks> = std::sync::OnceLock::new();
+
+/// Registers the UGS status callback from the Tier 3 composition root. Safe to call more than once.
+pub fn set_ugs_hooks(hooks: UgsHooks) {
+    let _ = UGS_HOOKS.set(hooks);
+}
+
 #[cfg_attr(
     not(all(windows, target_arch = "x86_64")),
     expect(dead_code, reason = "used only on Windows x86_64 targets")
 )]
 pub(crate) mod ugs {
     pub fn wanted() -> bool {
-        peerparty_hook_rt::host::sdk::ugs_wanted()
+        super::UGS_HOOKS.get().is_some_and(|h| (h.wanted)())
     }
 }
 #[cfg(windows)]

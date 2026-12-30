@@ -15,13 +15,28 @@ pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
 pub(crate) use peerparty_hook_rt::host::{https, invite, ipc, net, overlay};
 
+/// Narrow HTTP trace callbacks wired by the Tier 3 composition root.
+pub struct CurlHooks {
+    /// Returns whether general HTTP request tracing is enabled.
+    pub trace: fn() -> bool,
+    /// Returns whether XCurl HTTP request tracing is enabled.
+    pub xcurl_traced: fn() -> bool,
+}
+
+static CURL_HOOKS: std::sync::OnceLock<CurlHooks> = std::sync::OnceLock::new();
+
+/// Registers HTTP trace callbacks from the Tier 3 composition root. Safe to call more than once.
+pub fn set_curl_hooks(hooks: CurlHooks) {
+    let _ = CURL_HOOKS.set(hooks);
+}
+
 pub(crate) mod curl {
     pub fn trace() -> bool {
-        peerparty_hook_rt::host::sdk::curl_trace()
+        super::CURL_HOOKS.get().is_some_and(|h| (h.trace)())
     }
 
     pub fn xcurl_traced() -> bool {
-        peerparty_hook_rt::host::sdk::curl_xcurl_traced()
+        super::CURL_HOOKS.get().is_some_and(|h| (h.xcurl_traced)())
     }
 }
 

@@ -16,6 +16,23 @@ pub(crate) use peerparty_hook_voice as voice;
 
 pub(crate) use peerparty_hook_rt::host::{https, hub, ipc, modes, net, saves, swap};
 
+/// Narrow Xbox Live identity callbacks wired by the Tier 3 composition root.
+pub struct XboxLiveHooks {
+    /// Records an observed Xbox Live XUID for the local player.
+    pub learn: fn(u64),
+    /// Returns the local player's Xbox Live XUID, if known.
+    pub my_xuid: fn() -> Option<u64>,
+    /// Resolves an Xbox Live XUID to its PeerParty [`peerparty_core::PeerId`], if known.
+    pub peer_of: fn(u64) -> Option<peerparty_core::PeerId>,
+}
+
+static XBOXLIVE_HOOKS: std::sync::OnceLock<XboxLiveHooks> = std::sync::OnceLock::new();
+
+/// Registers Xbox Live identity callbacks from the Tier 3 composition root. Safe to call more than once.
+pub fn set_xboxlive_hooks(hooks: XboxLiveHooks) {
+    let _ = XBOXLIVE_HOOKS.set(hooks);
+}
+
 pub(crate) mod xboxlive {
     #[cfg(not(test))]
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,8 +48,8 @@ pub(crate) mod xboxlive {
     }
 
     pub fn learn(xuid: u64) {
-        if peerparty_hook_rt::host::has_host() {
-            peerparty_hook_rt::host::sdk::xboxlive_learn(xuid);
+        if let Some(h) = super::XBOXLIVE_HOOKS.get() {
+            (h.learn)(xuid);
         } else if xuid != 0 {
             #[cfg(not(test))]
             FALLBACK_XUID.store(xuid, Ordering::Relaxed);
@@ -42,8 +59,8 @@ pub(crate) mod xboxlive {
     }
 
     pub fn my_xuid() -> Option<u64> {
-        if peerparty_hook_rt::host::has_host() {
-            peerparty_hook_rt::host::sdk::xboxlive_my_xuid()
+        if let Some(h) = super::XBOXLIVE_HOOKS.get() {
+            (h.my_xuid)()
         } else {
             #[cfg(not(test))]
             let v = FALLBACK_XUID.load(Ordering::Relaxed);
@@ -56,7 +73,7 @@ pub(crate) mod xboxlive {
     }
 
     pub fn peer_of(xuid: u64) -> Option<PeerId> {
-        peerparty_hook_rt::host::sdk::xboxlive_peer_of(xuid)
+        super::XBOXLIVE_HOOKS.get().and_then(|h| (h.peer_of)(xuid))
     }
 }
 
