@@ -554,6 +554,14 @@ pub(crate) fn slot_loopback_range(slot: u32) -> (u8, u8) {
     }
 }
 
+/// Whether an explicit loopback bind should be rewritten into this slot's namespace.
+/// Ephemeral `127.0.0.1:0` binds stay native because the OS assigns distinct ports across
+/// processes, avoiding breakage in internal loopback socketpairs (such as async resolver
+/// wakeup pipes) and preserving entries in the fixed per-slot loopback port table.
+pub(crate) fn should_isolate_loopback_bind(ip: Ipv4Addr, port: u16) -> bool {
+    !(ip == Ipv4Addr::LOCALHOST && port == 0)
+}
+
 /// Translates a game loopback IP (`127.a.b.c`, `a < span`) into slot `slot`'s kernel
 /// loopback namespace (`127.(base + a).b.c`). Slot 0 is the identity mapping.
 pub(crate) fn to_slot_loopback(ip: Ipv4Addr, base: u8, span: u8) -> Option<Ipv4Addr> {
