@@ -22,7 +22,8 @@ The pinned Rust toolchain is specified in `rust-toolchain.toml`. Full local Pyth
 tooling (`tools/verify.py`, `tools/hygiene_check.py`, `tools/check_notices.py`)
 requires **Python 3.11+** (stdlib `tomllib`). The `tools/workspace_graph.py` CI
 planners (`ci-plan`, `sanitizer-plan`, `miri-plan`) keep a minimal stdlib-only
-fallback for Python 3.10 runners (e.g., Ubuntu 22.04).
+fallback for Python 3.10 runners (e.g., Ubuntu 22.04). To match CI type checking
+locally, install the pinned `mypy` version (`pip install mypy==2.5.0`).
 
 Run the CI-parity verifier before opening a PR:
 
@@ -41,9 +42,9 @@ Flags (run `python3 tools/verify.py --help` for argparse details):
 - `--no-cargo`: run only non-Cargo hygiene checks, Python tool unit tests, and fixes without invoking Cargo.
 - `--skip-deny`: skip optional `cargo-deny` checks (workspace and fuzz).
 - `--skip-machete`: skip the optional `cargo-machete` check.
-- `--no-linters`: skip optional linters (`actionlint`, `shellcheck`, `ruff`, `typos`; enabled by default unless `--no-cargo`).
+- `--no-linters`: skip optional linters (`actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`; enabled by default unless `--no-cargo`).
 - `--skip-tests`: skip Rust test execution.
-- `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `typos`) are missing (no effect with `--no-cargo`).
+- `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`) are missing (no effect with `--no-cargo`).
 - `--fix`: auto-format code and regenerate `docs/architecture-map.md` before checks.
 - `--keep-going`: run all remaining verification steps even after a failure.
 - `--dry-run`: preview the planned steps without running them.

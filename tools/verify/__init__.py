@@ -34,6 +34,7 @@ from .common import (  # noqa: E402, F401
     detect_cargo_machete,
     detect_changed_files,
     detect_i686_target,
+    detect_mypy,
     detect_nextest,
     detect_ruff,
     detect_shellcheck,
@@ -48,6 +49,8 @@ from .diagnostics import (  # noqa: E402, F401
     _extract_hygiene_violations,
     _has_error_diagnostic,
     parse_cargo_diagnostics,
+    parse_mypy_diagnostics,
+    parse_ruff_format_diagnostics,
     parse_unittest_diagnostics,
 )
 from .plan import build_fix_steps, build_plan  # noqa: E402, F401
@@ -97,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-linters",
         action="store_true",
-        help="Skip optional linters (actionlint, shellcheck, ruff, typos)",
+        help="Skip optional linters (actionlint, shellcheck, ruff, mypy, typos)",
     )
     parser.add_argument("--skip-tests", action="store_true", help="Skip Rust test execution")
     parser.add_argument(
@@ -105,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Fail instead of warning when optional tools "
-            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, typos) are missing"
+            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, mypy, typos) are missing"
         ),
     )
     parser.add_argument(
@@ -179,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     has_actionlint = False if args.no_linters else detect_actionlint()
     has_shellcheck = False if args.no_linters else detect_shellcheck()
     has_ruff = False if args.no_linters else detect_ruff()
+    has_mypy = False if args.no_linters else detect_mypy()
     has_typos = False if args.no_linters else detect_typos()
     shellcheck_files = (
         tuple(_git_lines(root, ["ls-files", ".githooks/*", "*.sh"])[1]) if has_shellcheck else ()
@@ -203,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         has_actionlint=has_actionlint,
         has_shellcheck=has_shellcheck,
         has_ruff=has_ruff,
+        has_mypy=has_mypy,
         has_typos=has_typos,
         shellcheck_files=shellcheck_files,
         check_linters=not args.no_linters,
@@ -285,6 +290,7 @@ __all__ = [
     "detect_cargo_machete",
     "detect_changed_files",
     "detect_i686_target",
+    "detect_mypy",
     "detect_nextest",
     "detect_ruff",
     "detect_shellcheck",
@@ -295,6 +301,8 @@ __all__ = [
     "map_path_to_wsl",
     "os",
     "parse_cargo_diagnostics",
+    "parse_mypy_diagnostics",
+    "parse_ruff_format_diagnostics",
     "parse_unittest_diagnostics",
     "resolve_target_platform",
     "run_steps",

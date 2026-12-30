@@ -21,7 +21,9 @@ from .diagnostics import (
     parse_cargo_deny_diagnostics,
     parse_cargo_diagnostics,
     parse_cargo_machete_diagnostics,
+    parse_mypy_diagnostics,
     parse_ruff_diagnostics,
+    parse_ruff_format_diagnostics,
     parse_shellcheck_diagnostics,
     parse_typos_diagnostics,
     parse_unittest_diagnostics,
@@ -44,6 +46,7 @@ _PARALLEL_PRE_CARGO_STEPS = frozenset(
         "shellcheck",
         "ruff",
         "ruff-format",
+        "mypy",
         "typos",
     }
 )
@@ -91,6 +94,16 @@ def _execute_step(
                 has_error_diag = True
         elif s.name == "ruff" and res.returncode != 0:
             parsed = parse_ruff_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name == "ruff-format" and res.returncode != 0:
+            parsed = parse_ruff_format_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name == "mypy" and res.returncode != 0:
+            parsed = parse_mypy_diagnostics(captured_out, root=root)
             if parsed:
                 diagnostics = parsed
                 has_error_diag = True

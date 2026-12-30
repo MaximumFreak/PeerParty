@@ -695,9 +695,10 @@ def _collect_linked_paths(md_path: pathlib.Path) -> set[pathlib.Path]:
 
 
 def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
-    """Verify schemas, design docs, and usage guides are linked in `docs/README.md` and ADRs in `docs/adr/README.md`."""
+    """Verify schemas, top-level docs, design docs, and usage guides are linked in `docs/README.md` and ADRs in `docs/adr/README.md`."""
     errors: list[str] = []
-    docs_readme = root / "docs" / "README.md"
+    docs_dir = root / "docs"
+    docs_readme = docs_dir / "README.md"
     docs_linked: set[pathlib.Path] | None = None
 
     def _get_docs_linked() -> set[pathlib.Path]:
@@ -706,7 +707,20 @@ def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
             docs_linked = _collect_linked_paths(docs_readme)
         return docs_linked
 
-    schemas_dir = root / "docs" / "schemas"
+    if docs_dir.is_dir():
+        top_md_files = sorted(
+            p for p in docs_dir.glob("*.md") if p.is_file() and p.name.lower() != "readme.md"
+        )
+        if top_md_files and not docs_readme.is_file():
+            errors.append("docs/README.md: missing docs index for docs/*.md")
+        elif top_md_files:
+            linked = _get_docs_linked()
+            for doc_file in top_md_files:
+                if doc_file.resolve() not in linked:
+                    rel = doc_file.relative_to(root).as_posix()
+                    errors.append(f"docs/README.md: unindexed doc `{rel}`")
+
+    schemas_dir = docs_dir / "schemas"
     if schemas_dir.is_dir():
         schema_files = sorted(p for p in schemas_dir.glob("*.json") if p.is_file())
         if schema_files and not docs_readme.is_file():
@@ -719,14 +733,14 @@ def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
                     errors.append(f"docs/README.md: unindexed schema `{rel}`")
 
     for subdir, label in (("design", "design doc"), ("usage", "usage guide")):
-        sub_dir = root / "docs" / subdir
+        sub_dir = docs_dir / subdir
         if not sub_dir.is_dir():
             continue
         md_files = sorted(
-            p for p in sub_dir.glob("*.md") if p.is_file() and p.name.lower() != "readme.md"
+            p for p in sub_dir.rglob("*.md") if p.is_file() and p.name.lower() != "readme.md"
         )
         if md_files and not docs_readme.is_file():
-            errors.append(f"docs/README.md: missing docs index for docs/{subdir}/*.md")
+            errors.append(f"docs/README.md: missing docs index for docs/{subdir}/**/*.md")
         elif md_files:
             linked = _get_docs_linked()
             for doc_file in md_files:
@@ -734,7 +748,7 @@ def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
                     rel = doc_file.relative_to(root).as_posix()
                     errors.append(f"docs/README.md: unindexed {label} `{rel}`")
 
-    adr_dir = root / "docs" / "adr"
+    adr_dir = docs_dir / "adr"
     if adr_dir.is_dir():
         adr_files = sorted(
             p for p in adr_dir.glob("*.md") if p.is_file() and p.name.lower() != "readme.md"

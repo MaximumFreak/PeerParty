@@ -102,6 +102,7 @@ class VerifyRunnerTests(unittest.TestCase):
                 mock.patch.object(verify, "detect_actionlint", return_value=False),
                 mock.patch.object(verify, "detect_shellcheck", return_value=False),
                 mock.patch.object(verify, "detect_ruff", return_value=False),
+                mock.patch.object(verify, "detect_mypy", return_value=False),
                 mock.patch.object(verify, "detect_typos", return_value=False),
                 mock.patch.object(verify, "detect_i686_target") as mock_i686,
                 contextlib.redirect_stdout(buf),
@@ -146,10 +147,10 @@ class VerifyRunnerTests(unittest.TestCase):
                     "doctests",
                 ],
             )
-            self.assertEqual(len(data["warnings"]), 6)
+            self.assertEqual(len(data["warnings"]), 7)
             self.assertTrue(any("cargo-deny" in w for w in data["warnings"]))
             self.assertTrue(any("cargo-machete" in w for w in data["warnings"]))
-            for linter in ("actionlint", "shellcheck", "ruff", "typos"):
+            for linter in ("actionlint", "shellcheck", "ruff", "mypy", "typos"):
                 self.assertTrue(any(linter in w for w in data["warnings"]), linter)
 
     def test_main_no_cargo_skips_detectors_and_wsl(self) -> None:
@@ -164,6 +165,7 @@ class VerifyRunnerTests(unittest.TestCase):
             mock.patch.object(verify, "detect_actionlint", return_value=True),
             mock.patch.object(verify, "detect_shellcheck", return_value=True),
             mock.patch.object(verify, "detect_ruff", return_value=True),
+            mock.patch.object(verify, "detect_mypy", return_value=True),
             mock.patch.object(verify, "detect_typos", return_value=True),
             contextlib.redirect_stdout(buf),
         ):
@@ -195,6 +197,7 @@ class VerifyRunnerTests(unittest.TestCase):
                 "shellcheck",
                 "ruff",
                 "ruff-format",
+                "mypy",
                 "typos",
             ],
         )
@@ -428,6 +431,7 @@ class VerifyRunnerTests(unittest.TestCase):
             mock.patch.object(verify, "detect_actionlint", return_value=False),
             mock.patch.object(verify, "detect_shellcheck", return_value=False),
             mock.patch.object(verify, "detect_ruff", return_value=False),
+            mock.patch.object(verify, "detect_mypy", return_value=False),
             mock.patch.object(verify, "detect_typos", return_value=False),
             mock.patch.object(verify, "run_steps") as mock_run_steps,
             contextlib.redirect_stdout(out_buf),
@@ -439,7 +443,7 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertEqual(err_buf.getvalue(), "")
         data = json.loads(out_buf.getvalue())
         self.assertFalse(data["ok"])
-        for linter in ("actionlint", "shellcheck", "ruff", "typos"):
+        for linter in ("actionlint", "shellcheck", "ruff", "mypy", "typos"):
             self.assertIn(linter, data["error"])
             self.assertTrue(any(linter in w for w in data["warnings"]), linter)
 
@@ -752,6 +756,7 @@ class VerifyRunnerTests(unittest.TestCase):
             has_actionlint=True,
             has_shellcheck=True,
             has_ruff=True,
+            has_mypy=True,
             has_typos=True,
             shellcheck_files=(".githooks/pre-push",),
             check_linters=True,

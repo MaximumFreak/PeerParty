@@ -267,7 +267,7 @@ class VerifyPlanTests(unittest.TestCase):
             python_exe="python3",
         )
         self.assertEqual([s.name for s in steps], ["hygiene", "tools-tests", "ruff", "ruff-format"])
-        self.assertEqual(len(warnings), 3)
+        self.assertEqual(len(warnings), 4)
 
         _, steps_no_linters, warnings_no_linters = verify.build_plan(
             self.graph,
