@@ -502,7 +502,17 @@ pub fn attach(args: &[String]) -> Result<u32, PackagedError> {
     }
     let (mut machine, mut native) = (0u16, 0u16);
     // SAFETY: `process` is valid and `machine`/`native` are valid writable out-params.
-    unsafe { IsWow64Process2(process, &mut machine, &mut native) };
+    if unsafe { IsWow64Process2(process, &mut machine, &mut native) } == 0 {
+        let e = std::io::Error::last_os_error();
+        // SAFETY: Both handles were opened above and are closed exactly once.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(thread);
+            windows_sys::Win32::Foundation::CloseHandle(process);
+        }
+        return Err(PackagedError(format!(
+            "couldn't query process architecture for {pid}: {e}"
+        )));
+    }
     let x86 = machine == 0x014c;
     let pi = PROCESS_INFORMATION {
         hProcess: process,
@@ -523,8 +533,8 @@ pub fn attach(args: &[String]) -> Result<u32, PackagedError> {
             }
         });
     // The hook's child following (hook/src/child.rs) asks for this when the program
-    // that started the child wanted it suspended.
-    if !args.iter().any(|a| a == "--keep-suspended") {
+    // that started the child wanted it suspended. Do not resume if injection failed.
+    if result.is_ok() && !args.iter().any(|a| a == "--keep-suspended") {
         // SAFETY: `thread` is still open and valid until closed immediately below.
         unsafe { ResumeThread(thread) };
     }

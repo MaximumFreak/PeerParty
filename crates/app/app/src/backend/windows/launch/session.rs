@@ -61,7 +61,12 @@ impl SessionCopy {
     /// # Safety
     /// - `self.pi.hProcess`, `self.pi.hThread`, and (if `Some`) `self.watch.0` must be
     ///   valid owned handles that have not yet been closed.
-    pub(super) unsafe fn wait_until(self, log_dir: &Path, exe: &Path, deadline: Instant) -> Exited {
+    pub(super) unsafe fn wait_until(
+        mut self,
+        log_dir: &Path,
+        exe: &Path,
+        deadline: Instant,
+    ) -> Exited {
         let pi = self.pi;
         let done = self.watch.as_ref().map_or(pi.hProcess, |w| w.0);
         // SAFETY: `done` is a valid wait handle and all owned handles (`pi.hThread`,
@@ -111,12 +116,34 @@ impl SessionCopy {
                 );
                 launch::log_exit(log_dir, starter, *pid, &line);
             }
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            if let Some(w) = &self.watch {
+            CloseHandle(self.pi.hThread);
+            self.pi.hThread = std::ptr::null_mut();
+            CloseHandle(self.pi.hProcess);
+            self.pi.hProcess = std::ptr::null_mut();
+            if let Some(w) = self.watch.take() {
                 CloseHandle(w.0);
             }
             launch::report_exit(log_dir, &ended.exe, ended.pid, ended.code, ended.ran)
+        }
+    }
+}
+
+impl Drop for SessionCopy {
+    fn drop(&mut self) {
+        // SAFETY: Any non-null handle remaining on `self` is still owned by this
+        // `SessionCopy` and has not yet been closed by `wait_until`.
+        unsafe {
+            if !self.pi.hThread.is_null() {
+                CloseHandle(self.pi.hThread);
+                self.pi.hThread = std::ptr::null_mut();
+            }
+            if !self.pi.hProcess.is_null() {
+                CloseHandle(self.pi.hProcess);
+                self.pi.hProcess = std::ptr::null_mut();
+            }
+            if let Some(w) = self.watch.take().filter(|w| !w.0.is_null()) {
+                CloseHandle(w.0);
+            }
         }
     }
 }
