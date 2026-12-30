@@ -171,8 +171,8 @@ fn predicted_port_confirm_rejection_removes_original_session_and_bans_both() {
     let peer_eph = Ephemeral::new();
     let peer_key = public::IdentityKey::generate();
     let peer_info = PeerInfo {
-        id: PeerId::of_key(&peer_key.public()),
-        game: "test:other".into(),
+        id: PeerId::random(),
+        game: "test:g".into(),
         name: "p".into(),
     };
     let body = public::advert(

@@ -220,13 +220,18 @@ impl RoomCode {
         self.secret == *public
     }
 
-    /// The DHT info-hash a room's copies of `game` meet on in hour `slot`. Only someone
-    /// with the code can work it out, and it changes every hour.
+    /// The DHT info-hash a room's copies meet on in hour `slot`. Only someone with the
+    /// code can work it out, and it changes every hour. Public sessions include `game`
+    /// so unrelated games on the public DHT never discover each other; private rooms
+    /// scope solely by the 120-bit room secret so matching server/client/launcher exes
+    /// with different derived game keys can find each other.
     pub(crate) fn topic(&self, game: &str, slot: u64) -> [u8; 20] {
         let mut m = b"peerparty/1/room/".to_vec();
         m.extend_from_slice(&self.key(b"topic"));
         m.push(0);
-        m.extend_from_slice(game.as_bytes());
+        if self.is_public() {
+            m.extend_from_slice(game.as_bytes());
+        }
         m.push(0);
         m.extend_from_slice(&slot.to_be_bytes());
         crate::sha1::sha1(&m)
@@ -298,12 +303,17 @@ mod tests {
     #[test]
     fn keys_differ_per_room_and_label() {
         let (a, b) = (RoomCode::generate(), RoomCode::generate());
+        let pub_room = RoomCode::public();
         assert_ne!(a.psk(), b.psk());
         assert_ne!(a.psk(), a.init_key());
         assert_ne!(a.topic("g", 1), a.topic("g", 2));
-        assert_ne!(a.topic("g", 1), a.topic("h", 1));
+        // Private rooms scope strictly by room secret so cross-exe peers find each other.
+        assert_eq!(a.topic("g", 1), a.topic("h", 1));
         assert_ne!(a.topic("g", 1), b.topic("g", 1));
         assert_eq!(a.topic("g", 1), a.clone().topic("g", 1));
+        // Public sessions remain strictly scoped by game key.
+        assert_ne!(pub_room.topic("g", 1), pub_room.topic("h", 1));
+        assert_ne!(pub_room.topic("g", 1), a.topic("g", 1));
         assert!(!format!("{a:?}").contains(&a.to_string()[4..8]));
     }
 }
