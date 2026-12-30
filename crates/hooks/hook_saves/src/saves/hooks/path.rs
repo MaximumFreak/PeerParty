@@ -308,8 +308,10 @@ impl PathChar for u8 {
         })
         .unwrap_or(None);
         BUSY.with(|b| b.set(false));
-        r.and_then(|p| encode_ansi(&p, true))
-            .map_or(Own::Same, Own::To)
+        let Some(p) = r else {
+            return Own::Same;
+        };
+        encode_ansi(&p, true).map_or(Own::Unencodable, Own::To)
     }
 
     fn touch(name: *const Self) {
