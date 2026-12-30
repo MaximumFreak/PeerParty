@@ -72,6 +72,27 @@ _MYPY_PIP_RE = re.compile(r"\bmypy==([0-9]+\.[0-9]+\.[0-9]+(?:[A-Za-z0-9_+-]+|\.
 _CI_IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 
 
+def _scan_appimagetool_line(line: str) -> tuple[list[str], list[str]]:
+    """Return `(versions, lower_shas)` matched for appimagetool on a single line."""
+    vers = [m.group(1) for m in _APPIMAGETOOL_URL_RE.finditer(line)]
+    shas = [m.group(1).lower() for m in _APPIMAGETOOL_SHA_RE.finditer(line)]
+    for m in _APPIMAGETOOL_CACHE_KEY_RE.finditer(line):
+        vers.append(m.group(1))
+        shas.append(m.group(2).lower())
+    return vers, shas
+
+
+def _scan_actionlint_line(line: str) -> tuple[list[str], str | None]:
+    """Return `(download_versions, cache_key_version)` matched for actionlint on a line."""
+    vers = [
+        m.group(1)
+        for pat in (_ACTIONLINT_URL_RE, _ACTIONLINT_ARCHIVE_RE)
+        for m in pat.finditer(line)
+    ]
+    cm = _ACTIONLINT_CACHE_KEY_RE.match(line)
+    return vers, cm.group(1) if cm else None
+
+
 def _check_tool_versions_toml(
     root: pathlib.Path,
     df_text: str,
@@ -142,10 +163,10 @@ def _check_tool_versions_toml(
             m = _NEXTEST_SHA_DOCKERFILE_RE.search(line)
             if m:
                 _record_sha("cargo-nextest", df_rel, ln, m.group(1))
-            for m in _APPIMAGETOOL_URL_RE.finditer(line):
-                _record_ver("appimagetool", df_rel, ln, m.group(1))
-            for m in _APPIMAGETOOL_SHA_RE.finditer(line):
-                _record_sha("appimagetool", df_rel, ln, m.group(1))
+            for ver in _scan_appimagetool_line(line)[0]:
+                _record_ver("appimagetool", df_rel, ln, ver)
+            for sha in _scan_appimagetool_line(line)[1]:
+                _record_sha("appimagetool", df_rel, ln, sha)
 
     for wf in scan_files:
         rel = wf.relative_to(root).as_posix()
@@ -161,21 +182,17 @@ def _check_tool_versions_toml(
                 tool_key = alias_to_tool.get(km.group(1))
                 if tool_key is not None:
                     _record_ver(tool_key, rel, ln, km.group(2))
-            for m in _APPIMAGETOOL_URL_RE.finditer(line):
-                _record_ver("appimagetool", rel, ln, m.group(1))
-            for m in _APPIMAGETOOL_SHA_RE.finditer(line):
-                _record_sha("appimagetool", rel, ln, m.group(1))
-            for m in _APPIMAGETOOL_CACHE_KEY_RE.finditer(line):
-                _record_ver("appimagetool", rel, ln, m.group(1))
-                _record_sha("appimagetool", rel, ln, m.group(2))
-            al_hit = False
-            for pat in (_ACTIONLINT_URL_RE, _ACTIONLINT_ARCHIVE_RE):
-                for m in pat.finditer(line):
-                    _record_ver("actionlint", rel, ln, m.group(1))
-                    al_hit = True
-            cm = _ACTIONLINT_CACHE_KEY_RE.match(line)
-            if cm:
-                _record_ver("actionlint", rel, ln, cm.group(1))
+            app_vers, app_shas = _scan_appimagetool_line(line)
+            for ver in app_vers:
+                _record_ver("appimagetool", rel, ln, ver)
+            for sha in app_shas:
+                _record_sha("appimagetool", rel, ln, sha)
+            al_vers, al_cache = _scan_actionlint_line(line)
+            for ver in al_vers:
+                _record_ver("actionlint", rel, ln, ver)
+            al_hit = bool(al_vers)
+            if al_cache is not None:
+                _record_ver("actionlint", rel, ln, al_cache)
             for m in _MYPY_PIP_RE.finditer(line):
                 _record_ver("mypy", rel, ln, m.group(1))
             if al_hit:
@@ -338,13 +355,11 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
         )
     for rel, text in appimg_sources:
         for ln, line in enumerate(text.splitlines(), 1):
-            for m in _APPIMAGETOOL_URL_RE.finditer(line):
-                appimg_ver_hits.append((rel, ln, m.group(1)))
-            for m in _APPIMAGETOOL_SHA_RE.finditer(line):
-                appimg_sha_hits.append((rel, ln, m.group(1).lower()))
-            for m in _APPIMAGETOOL_CACHE_KEY_RE.finditer(line):
-                appimg_ver_hits.append((rel, ln, m.group(1)))
-                appimg_sha_hits.append((rel, ln, m.group(2).lower()))
+            app_vers, app_shas = _scan_appimagetool_line(line)
+            for ver in app_vers:
+                appimg_ver_hits.append((rel, ln, ver))
+            for sha in app_shas:
+                appimg_sha_hits.append((rel, ln, sha))
     if appimg_ver_hits:
         expected_ver = appimg_ver_hits[0][2]
         for rel, ln, ver in appimg_ver_hits:
@@ -457,12 +472,11 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
         for wf in scan_files:
             rel = wf.relative_to(root).as_posix()
             for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
-                for pat in (_ACTIONLINT_URL_RE, _ACTIONLINT_ARCHIVE_RE):
-                    for m in pat.finditer(line):
-                        actionlint_url_hits.append((rel, ln, m.group(1)))
-                cm = _ACTIONLINT_CACHE_KEY_RE.match(line)
-                if cm:
-                    actionlint_cache_hits.append((rel, ln, cm.group(1)))
+                al_vers, al_cache = _scan_actionlint_line(line)
+                for ver in al_vers:
+                    actionlint_url_hits.append((rel, ln, ver))
+                if al_cache is not None:
+                    actionlint_cache_hits.append((rel, ln, al_cache))
         if actionlint_url_hits:
             expected_al = actionlint_url_hits[0][2]
             for rel, ln, ver in actionlint_url_hits:

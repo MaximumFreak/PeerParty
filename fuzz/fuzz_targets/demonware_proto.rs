@@ -1,9 +1,12 @@
 #![no_main]
 
+#[path = "../common.rs"]
+mod common;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use libfuzzer_sys::fuzz_target;
-use peerparty_hook_demonware::{Request, auth, crypto, is_host, lobby, stun};
+use peerparty_hook_demonware::{auth, crypto, is_host, lobby, stun};
 
 fuzz_target!(|data: &[u8]| {
     let from = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3074);
@@ -24,17 +27,7 @@ fuzz_target!(|data: &[u8]| {
 
     if let Ok(s) = std::str::from_utf8(data) {
         let _ = is_host(s);
-        let (method, rest) = s.split_once(' ').unwrap_or(("POST", s));
-        let (path, body) = rest.split_once('\n').unwrap_or((rest, ""));
-        let req = Request {
-            method: method.to_string(),
-            path: path.to_string(),
-            headers: vec![(
-                "Host".to_string(),
-                "title-pc-auth3.prod.demonware.net".to_string(),
-            )],
-            body: body.as_bytes().to_vec(),
-        };
+        let req = common::http_request(s, "POST", "title-pc-auth3.prod.demonware.net");
         let _ = auth::handle(&req);
     }
 });

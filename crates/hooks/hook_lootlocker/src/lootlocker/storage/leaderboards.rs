@@ -54,7 +54,7 @@ pub fn handle_leaderboards(
     let Some(raw_board) = parts.next() else {
         return (404, error_json("missing leaderboard key"));
     };
-    let board_key = clamp_key(raw_board);
+    let board_key = clamp_trimmed_chars(raw_board, MAX_KEY_LEN);
     if board_key.is_empty() {
         return (400, error_json("invalid leaderboard key"));
     }
@@ -71,7 +71,7 @@ pub fn handle_leaderboards(
             };
             let member_id = req
                 .get_str("member_id")
-                .map(clamp_key)
+                .map(|s| clamp_trimmed_chars(s, MAX_KEY_LEN))
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| me.player_id.to_string());
             let metadata = req
@@ -213,7 +213,8 @@ pub fn handle_leaderboards(
             )
         }
         ("GET", Some("member"), Some(member_id)) => {
-            let member_key = clamp_key(&crate::util::http::url_decode(member_id));
+            let member_key =
+                clamp_trimmed_chars(&crate::util::http::url_decode(member_id), MAX_KEY_LEN);
             if member_key.is_empty() {
                 return (400, error_json("invalid member id"));
             }
@@ -329,7 +330,7 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
             progressions_list_json(&st)
         }
         ("GET", Some(raw_key), None, None) => {
-            let key = clamp_key(raw_key);
+            let key = clamp_trimmed_chars(raw_key, MAX_KEY_LEN);
             let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
             ensure_loaded(&mut st, &me.player_ulid);
             match st.progressions.get(&key) {
@@ -338,111 +339,92 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
             }
         }
         ("POST", Some(raw_key), Some("points"), None) => {
-            let key = clamp_key(raw_key);
+            let key = clamp_trimmed_chars(raw_key, MAX_KEY_LEN);
             let req = Json::parse(body).unwrap_or(Json::Null);
             let amount = req.get_u64("amount").unwrap_or(0);
-            let mut revs = persist_lock().lock();
-            let (prev, rev, doc, out) = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                ensure_loaded(&mut st, &me.player_ulid);
-                let prev = st.progressions.get(&key).cloned();
-                let out = if let Some(entry) = st.progressions.get_mut(&key) {
-                    apply_progression_points(entry, amount)
+            mutate_progression(&me.player_ulid, key, |st, key| {
+                if let Some(entry) = st.progressions.get_mut(key) {
+                    Ok((200, apply_progression_points(entry, amount)))
                 } else {
                     if st.progressions.len() >= MAX_PROGRESSIONS {
-                        return (400, error_json("progression limit reached"));
+                        return Err((400, error_json("progression limit reached")));
                     }
                     let mut entry = ProgressionEntry {
-                        key: key.clone(),
+                        key: key.to_string(),
                         points: 0,
                         step: 1,
                         previous_threshold: 0,
                         next_threshold: PROGRESSION_STEP_SIZE,
                     };
                     let out = apply_progression_points(&mut entry, amount);
-                    st.progressions.insert(key.clone(), entry);
-                    out
-                };
-                st.rev = st.rev.saturating_add(1);
-                let rev = st.rev;
-                let doc = serialize_store(&st);
-                (prev, rev, doc, out)
-            };
-            if let Err(code) = persist_doc_rev_locked(&mut revs, &me.player_ulid, rev, &doc) {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
-                    match prev {
-                        Some(old) => {
-                            st.progressions.insert(key, old);
-                        }
-                        None => {
-                            st.progressions.remove(&key);
-                        }
-                    }
+                    st.progressions.insert(key.to_string(), entry);
+                    Ok((200, out))
                 }
-                return (code, error_json("failed to persist progression"));
-            }
-            (200, out)
+            })
         }
         ("POST", Some(raw_key), Some("points"), Some("subtract")) => {
-            let key = clamp_key(raw_key);
+            let key = clamp_trimmed_chars(raw_key, MAX_KEY_LEN);
             let req = Json::parse(body).unwrap_or(Json::Null);
             let amount = req.get_u64("amount").unwrap_or(0);
-            let mut revs = persist_lock().lock();
-            let (prev, rev, doc, out) = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                ensure_loaded(&mut st, &me.player_ulid);
-                let prev = st.progressions.get(&key).cloned();
-                let Some(entry) = st.progressions.get_mut(&key) else {
-                    return (404, error_json("progression not found"));
+            mutate_progression(&me.player_ulid, key, |st, key| {
+                let Some(entry) = st.progressions.get_mut(key) else {
+                    return Err((404, error_json("progression not found")));
                 };
                 // LootLocker rule: players cannot drop below their current step's previous_threshold.
                 entry.points = entry
                     .points
                     .saturating_sub(amount)
                     .max(entry.previous_threshold);
-                let out = progression_json(entry).to_string();
-                st.rev = st.rev.saturating_add(1);
-                let rev = st.rev;
-                let doc = serialize_store(&st);
-                (prev, rev, doc, out)
-            };
-            if let Err(code) = persist_doc_rev_locked(&mut revs, &me.player_ulid, rev, &doc) {
-                if let Some(old) = prev {
-                    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                    if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
-                        st.progressions.insert(key, old);
-                    }
-                }
-                return (code, error_json("failed to persist progression"));
-            }
-            (200, out)
+                Ok((200, progression_json(entry).to_string()))
+            })
         }
         ("DELETE", Some(raw_key), None, None) => {
-            let key = clamp_key(raw_key);
-            let mut revs = persist_lock().lock();
-            let (prev, rev, doc) = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                ensure_loaded(&mut st, &me.player_ulid);
-                let Some(prev) = st.progressions.remove(&key) else {
-                    return (204, String::new());
-                };
-                st.rev = st.rev.saturating_add(1);
-                let rev = st.rev;
-                let doc = serialize_store(&st);
-                (prev, rev, doc)
-            };
-            if let Err(code) = persist_doc_rev_locked(&mut revs, &me.player_ulid, rev, &doc) {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
-                if st.rev == rev && st.loaded_for.as_deref() == Some(&me.player_ulid) {
-                    st.progressions.insert(key, prev);
+            let key = clamp_trimmed_chars(raw_key, MAX_KEY_LEN);
+            mutate_progression(&me.player_ulid, key, |st, key| {
+                if st.progressions.remove(key).is_none() {
+                    return Err((204, String::new()));
                 }
-                return (code, error_json("failed to persist progression"));
-            }
-            (204, String::new())
+                Ok((204, String::new()))
+            })
         }
         _ => (404, error_json("progression endpoint not found")),
     }
+}
+
+fn mutate_progression(
+    player_ulid: &str,
+    key: String,
+    mutate: impl FnOnce(&mut StoreState, &str) -> Result<(u16, String), (u16, String)>,
+) -> (u16, String) {
+    let mut revs = persist_lock().lock();
+    let (prev, rev, doc, resp) = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+        ensure_loaded(&mut st, player_ulid);
+        let prev = st.progressions.get(&key).cloned();
+        let resp = match mutate(&mut st, &key) {
+            Ok(resp) => resp,
+            Err(resp) => return resp,
+        };
+        st.rev = st.rev.saturating_add(1);
+        let rev = st.rev;
+        let doc = serialize_store(&st);
+        (prev, rev, doc, resp)
+    };
+    if let Err(code) = persist_doc_rev_locked(&mut revs, player_ulid, rev, &doc) {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+        if st.rev == rev && st.loaded_for.as_deref() == Some(player_ulid) {
+            match prev {
+                Some(old) => {
+                    st.progressions.insert(key, old);
+                }
+                None => {
+                    st.progressions.remove(&key);
+                }
+            }
+        }
+        return (code, error_json("failed to persist progression"));
+    }
+    resp
 }
 
 pub(super) fn apply_progression_points(entry: &mut ProgressionEntry, amount: u64) -> String {

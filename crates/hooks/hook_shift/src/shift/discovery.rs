@@ -91,7 +91,7 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
         if route.endpoint.contains("verification") || route.endpoint.contains("hotfix") {
             return Some((
                 "discovery.verification",
-                HttpResponse::json(200, verification_body(&route)),
+                HttpResponse::json(200, verification_body(Some(&route))),
             ));
         }
         return Some((
@@ -106,7 +106,7 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
             if lower.contains("verification") {
                 return Some((
                     "discovery.verification",
-                    HttpResponse::json(200, verification_body_generic()),
+                    HttpResponse::json(200, verification_body(None)),
                 ));
             }
             if lower == "/"
@@ -585,24 +585,8 @@ fn discovery_body(route: Option<&ClientRoute>) -> String {
     Json::obj(fields).to_string()
 }
 
-fn verification_body(route: &ClientRoute) -> String {
-    Json::obj(vec![
-        ("status", Json::str("ok")),
-        ("verified", Json::Bool(true)),
-        ("platform", Json::str(route.platform.as_str())),
-        ("store", Json::str(route.store.as_str())),
-        ("title", Json::str(route.title.as_str())),
-        ("services", post_auth_services()),
-        ("hotfixes", Json::Arr(Vec::new())),
-        ("patches", Json::Arr(Vec::new())),
-        ("news", Json::Arr(Vec::new())),
-        ("data", Json::Arr(Vec::new())),
-    ])
-    .to_string()
-}
-
-fn verification_body_generic() -> String {
-    Json::obj(vec![
+fn verification_body(route: Option<&ClientRoute>) -> String {
+    let mut fields = vec![
         ("status", Json::str("ok")),
         ("verified", Json::Bool(true)),
         ("services", post_auth_services()),
@@ -610,8 +594,13 @@ fn verification_body_generic() -> String {
         ("patches", Json::Arr(Vec::new())),
         ("news", Json::Arr(Vec::new())),
         ("data", Json::Arr(Vec::new())),
-    ])
-    .to_string()
+    ];
+    if let Some(r) = route {
+        fields.push(("platform", Json::str(r.platform.as_str())));
+        fields.push(("store", Json::str(r.store.as_str())));
+        fields.push(("title", Json::str(r.title.as_str())));
+    }
+    Json::obj(fields).to_string()
 }
 
 fn empty_content_body() -> String {

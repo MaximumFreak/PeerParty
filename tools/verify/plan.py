@@ -8,6 +8,13 @@ import shutil
 import sys
 
 import workspace_graph as wg
+from workspace_graph.ci_plan import (
+    is_ruff_path,
+    is_rustfmt_fuzz_path,
+    is_rustfmt_workspace_path,
+    is_supply_chain_path,
+    is_tools_test_path,
+)
 
 from .common import (
     DOCTEST_EXCLUDE,
@@ -58,15 +65,7 @@ def _needs_shellcheck(changed_files: list[str]) -> bool:
 
 def _needs_ruff(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect `ruff`."""
-    for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if (
-            p.endswith(".py")
-            or p.startswith(("tools/", "tests/"))
-            or p in (".github/workflows/ci.yml", "ruff.toml", "pyproject.toml")
-        ):
-            return True
-    return False
+    return any(is_ruff_path(wg.normalize_path(raw)) for raw in changed_files)
 
 
 def _needs_mypy(changed_files: list[str]) -> bool:
@@ -81,29 +80,17 @@ def _needs_typos(changed_files: list[str]) -> bool:
 
 def _needs_tools_tests(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect `tools/` unit tests."""
-    for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.startswith(wg.TOOLS_TEST_PREFIXES) or p in wg.TOOLS_TEST_FILES:
-            return True
-    return False
+    return any(is_tools_test_path(wg.normalize_path(raw)) for raw in changed_files)
 
 
 def _needs_rustfmt_fuzz(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect `fuzz/` formatting."""
-    for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.startswith("fuzz/") or p in wg.RUSTFMT_FUZZ_FILES:
-            return True
-    return False
+    return any(is_rustfmt_fuzz_path(wg.normalize_path(raw)) for raw in changed_files)
 
 
 def _needs_supply_chain(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect `cargo-deny` or `cargo-machete`."""
-    for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.endswith(("/Cargo.toml", "/Cargo.lock")) or p in wg.SUPPLY_CHAIN_FILES:
-            return True
-    return False
+    return any(is_supply_chain_path(wg.normalize_path(raw)) for raw in changed_files)
 
 
 def _needs_vendor_retour(changed_files: list[str]) -> bool:
@@ -192,11 +179,7 @@ def _clippy_step(
 
 def _needs_rustfmt_workspace(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect workspace `cargo fmt --check`."""
-    for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.endswith(".rs") or p in wg.RUSTFMT_WORKSPACE_FILES:
-            return True
-    return False
+    return any(is_rustfmt_workspace_path(wg.normalize_path(raw)) for raw in changed_files)
 
 
 def _append_linter_steps(

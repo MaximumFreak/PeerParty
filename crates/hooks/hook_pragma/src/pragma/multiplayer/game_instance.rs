@@ -1,4 +1,4 @@
-use super::super::auth::{peer_from_pragma_id, response_type_for, rpc_error, rpc_response};
+use super::super::auth::{response_type_for, rpc_error, rpc_response};
 use super::*;
 
 fn create_game_instance(
@@ -19,7 +19,7 @@ fn create_game_instance(
                 .find(|p| p.is_leader)
                 .map(|p| p.player_id.clone())
                 .unwrap_or_else(|| local_player_id.to_string());
-            let peer = peer_from_pragma_id(&leader).or(Some(local_peer));
+            let peer = crate::util::encoding::peer_from_hex(&leader).or(Some(local_peer));
             let plist: Vec<String> = party.players.iter().map(|p| p.player_id.clone()).collect();
             (leader, peer, plist)
         } else {
@@ -81,7 +81,7 @@ pub(super) fn handle_matchmaking_rpc(
     payload: &Json,
 ) -> (u16, String) {
     let (local_peer, _, _, _) = local_identity();
-    let local_player_id = player_id_of(local_peer);
+    let local_player_id = social_id_of(local_peer);
     let resp_type = response_type_for(rpc_type);
 
     match rpc_type {
@@ -126,7 +126,7 @@ pub(super) fn handle_game_instance_rpc(
     payload: &Json,
 ) -> (u16, String) {
     let (local_peer, _, _, _) = local_identity();
-    let local_player_id = player_id_of(local_peer);
+    let local_player_id = social_id_of(local_peer);
     let resp_type = response_type_for(rpc_type);
 
     match rpc_type {

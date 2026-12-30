@@ -92,6 +92,32 @@ SUPPLY_CHAIN_FILES = frozenset(
     }
 )
 RUSTFMT_WORKSPACE_FILES = frozenset({"rustfmt.toml", "rust-toolchain.toml", "Cargo.toml"})
+RUFF_FILES = frozenset({".github/workflows/ci.yml", "ruff.toml", "pyproject.toml"})
+
+
+def is_ruff_path(path: str) -> bool:
+    """Return True if a normalized POSIX path can affect `ruff` or `mypy tools`."""
+    return path.endswith(".py") or path.startswith(("tools/", "tests/")) or path in RUFF_FILES
+
+
+def is_tools_test_path(path: str) -> bool:
+    """Return True if a normalized POSIX path can affect `tools/` unit tests."""
+    return path.startswith(TOOLS_TEST_PREFIXES) or path in TOOLS_TEST_FILES
+
+
+def is_rustfmt_fuzz_path(path: str) -> bool:
+    """Return True if a normalized POSIX path can affect `fuzz/` formatting."""
+    return path.startswith("fuzz/") or path in RUSTFMT_FUZZ_FILES
+
+
+def is_supply_chain_path(path: str) -> bool:
+    """Return True if a normalized POSIX path can affect `cargo-deny` or `cargo-machete`."""
+    return path.endswith(("/Cargo.toml", "/Cargo.lock")) or path in SUPPLY_CHAIN_FILES
+
+
+def is_rustfmt_workspace_path(path: str) -> bool:
+    """Return True if a normalized POSIX path can affect workspace `cargo fmt --check`."""
+    return path.endswith(".rs") or path in RUSTFMT_WORKSPACE_FILES
 
 
 def normalize_path(path: str) -> str:
@@ -235,22 +261,12 @@ def compute_ci_plan(
         )
 
         has_rs = any(p.endswith(".rs") for p in norm_files)
-        run_fmt = has_rs or any(p in RUSTFMT_WORKSPACE_FILES for p in norm_files)
-        run_fmt_fuzz = any(p.startswith("fuzz/") or p in RUSTFMT_FUZZ_FILES for p in norm_files)
-        run_deny = any(
-            p.endswith(("/Cargo.toml", "/Cargo.lock")) or p in SUPPLY_CHAIN_FILES
-            for p in norm_files
-        )
+        run_fmt = any(is_rustfmt_workspace_path(p) for p in norm_files)
+        run_fmt_fuzz = any(is_rustfmt_fuzz_path(p) for p in norm_files)
+        run_deny = any(is_supply_chain_path(p) for p in norm_files)
         run_machete = run_deny or has_rs
-        run_tools_tests = any(
-            p.startswith(TOOLS_TEST_PREFIXES) or p in TOOLS_TEST_FILES for p in norm_files
-        )
-        run_ruff = any(
-            p.endswith(".py")
-            or p.startswith(("tools/", "tests/"))
-            or p in {".github/workflows/ci.yml", "ruff.toml", "pyproject.toml"}
-            for p in norm_files
-        )
+        run_tools_tests = any(is_tools_test_path(p) for p in norm_files)
+        run_ruff = any(is_ruff_path(p) for p in norm_files)
 
     core_pkgs = graph.pkgs_for(core_members_sel)
     hook_pkgs = graph.pkgs_for(hook_members_sel)

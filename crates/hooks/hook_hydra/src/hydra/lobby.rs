@@ -30,6 +30,33 @@ use types::{
 #[cfg(test)]
 use types::{LobbyState, MAX_BOTS, MAX_LOBBIES, MAX_LOBBY_MEMBERS};
 
+pub(super) struct MatchInfo<'a> {
+    pub(super) match_id: &'a str,
+    pub(super) match_key: &'a str,
+    pub(super) port: u16,
+    pub(super) host: String,
+    pub(super) owner_id: String,
+}
+
+pub(super) fn extract_match_info(l: &Lobby) -> Option<MatchInfo<'_>> {
+    let match_id = attr_str(l, "hydra_match_id")?;
+    let match_key = attr_str(l, "hydra_match_key")?;
+    let port = attr_str(l, "hydra_server_port")?.parse::<u16>().ok()?;
+    let host = attr_str(l, "hydra_server_host")
+        .map(str::to_string)
+        .unwrap_or_else(|| resolve_host_ip(Some(l.owner)));
+    let owner_id = attr_str(l, "hydra_leader")
+        .map(str::to_string)
+        .unwrap_or_else(|| account_id_of(l.owner));
+    Some(MatchInfo {
+        match_id,
+        match_key,
+        port,
+        host,
+        owner_id,
+    })
+}
+
 /// Called by the `Front::Hydra` pump when a LAN lobby updates (e.g. host launched a match).
 pub fn on_lan_lobby_updated(l: &Lobby) {
     if l.namespace != PARTY_NS && l.namespace != MATCH_NS {
@@ -39,34 +66,26 @@ pub fn on_lan_lobby_updated(l: &Lobby) {
     if !l.members.iter().any(|m| m.id == lan.me()) {
         return;
     }
-    let Some(match_id) = attr_str(l, "hydra_match_id") else {
+    let Some(info) = extract_match_info(l) else {
         return;
     };
-    let Some(match_key) = attr_str(l, "hydra_match_key") else {
-        return;
-    };
-    let Some(port_s) = attr_str(l, "hydra_server_port") else {
-        return;
-    };
-    let Ok(port) = port_s.parse::<u16>() else {
-        return;
-    };
-    let host = attr_str(l, "hydra_server_host")
-        .map(str::to_string)
-        .unwrap_or_else(|| resolve_host_ip(Some(l.owner)));
-    let owner_id = attr_str(l, "hydra_leader")
-        .map(str::to_string)
-        .unwrap_or_else(|| account_id_of(l.owner));
     let template_id = attr_str(l, "hydra_mode")
         .unwrap_or("1v1-retail")
         .to_string();
 
     let should_notify = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-        mark_match_notified(&mut st, match_id)
+        mark_match_notified(&mut st, info.match_id)
     };
     if should_notify {
-        broadcast_match_launch(match_id, match_key, &host, port, &template_id, &owner_id);
+        broadcast_match_launch(
+            info.match_id,
+            info.match_key,
+            &info.host,
+            info.port,
+            &template_id,
+            &info.owner_id,
+        );
     }
 }
 

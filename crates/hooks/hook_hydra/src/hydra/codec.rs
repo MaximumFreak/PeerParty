@@ -183,48 +183,31 @@ fn encode_str(s: &str, out: &mut Vec<u8>) {
     out.extend_from_slice(bytes);
 }
 
-fn encode_bytes(bytes: &[u8], out: &mut Vec<u8>) {
-    let len = bytes.len();
+fn encode_len(len: usize, t8: u8, t16: u8, t32: u8, out: &mut Vec<u8>) {
     if let Ok(n) = u8::try_from(len) {
-        out.push(tag::BYTES8);
+        out.push(t8);
         out.push(n);
     } else if let Ok(n) = u16::try_from(len) {
-        out.push(tag::BYTES16);
+        out.push(t16);
         out.extend_from_slice(&n.to_be_bytes());
     } else {
         let n = u32::try_from(len).unwrap_or(u32::MAX);
-        out.push(tag::BYTES32);
+        out.push(t32);
         out.extend_from_slice(&n.to_be_bytes());
     }
+}
+
+fn encode_bytes(bytes: &[u8], out: &mut Vec<u8>) {
+    encode_len(bytes.len(), tag::BYTES8, tag::BYTES16, tag::BYTES32, out);
     out.extend_from_slice(bytes);
 }
 
 fn encode_array_len(len: usize, out: &mut Vec<u8>) {
-    if let Ok(n) = u8::try_from(len) {
-        out.push(tag::ARRAY8);
-        out.push(n);
-    } else if let Ok(n) = u16::try_from(len) {
-        out.push(tag::ARRAY16);
-        out.extend_from_slice(&n.to_be_bytes());
-    } else {
-        let n = u32::try_from(len).unwrap_or(u32::MAX);
-        out.push(tag::ARRAY32);
-        out.extend_from_slice(&n.to_be_bytes());
-    }
+    encode_len(len, tag::ARRAY8, tag::ARRAY16, tag::ARRAY32, out);
 }
 
 fn encode_map_len(len: usize, out: &mut Vec<u8>) {
-    if let Ok(n) = u8::try_from(len) {
-        out.push(tag::MAP8);
-        out.push(n);
-    } else if let Ok(n) = u16::try_from(len) {
-        out.push(tag::MAP16);
-        out.extend_from_slice(&n.to_be_bytes());
-    } else {
-        let n = u32::try_from(len).unwrap_or(u32::MAX);
-        out.push(tag::MAP32);
-        out.extend_from_slice(&n.to_be_bytes());
-    }
+    encode_len(len, tag::MAP8, tag::MAP16, tag::MAP32, out);
 }
 
 /// Decodes a Hydra binary payload (`application/x-ag-binary`) into a [`Json`] value.

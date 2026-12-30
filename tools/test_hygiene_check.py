@@ -53,67 +53,83 @@ class HygieneCheckTests(unittest.TestCase):
         self.assertIn("fn_size_baseline.json", help_text)
         self.assertIn("unsafe_safety_baseline.json", help_text)
 
+    def _setup_catalog_repo(
+        self,
+        root: pathlib.Path,
+        *,
+        catalog_rs: str,
+        hub_mod_rs: str,
+        detect_rs: str,
+        design_md: str,
+    ) -> None:
+        (root / "crates" / "core" / "protocol" / "src").mkdir(parents=True)
+        (root / "crates" / "hooks" / "hook" / "src" / "hub").mkdir(parents=True)
+        (root / "crates" / "hooks" / "hook" / "src" / "watch").mkdir(parents=True)
+        (root / "crates" / "core" / "protocol" / "src" / "catalog.rs").write_text(
+            catalog_rs, encoding="utf-8"
+        )
+        (root / "crates" / "hooks" / "hook" / "src" / "hub" / "mod.rs").write_text(
+            hub_mod_rs, encoding="utf-8"
+        )
+        (root / "crates" / "core" / "protocol" / "src" / "detect.rs").write_text(
+            detect_rs, encoding="utf-8"
+        )
+        (root / "crates" / "hooks" / "hook" / "src" / "watch" / "sdk.rs").write_text(
+            "pub enum Sdk {\n    Alpha,\n}\n"
+            "pub fn label(sdk: Sdk) -> &'static str {\n"
+            '    match sdk { Sdk::Alpha => "alpha" }\n'
+            "}\n"
+            "pub fn is_anticheat(path: &str) -> bool {\n"
+            "    peerparty_protocol::catalog::is_anticheat_name(path)\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (root / "docs").mkdir(exist_ok=True)
+        (root / "docs" / "design.md").write_text(design_md, encoding="utf-8")
+
     def test_check_catalog_sync_clean_and_detects_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "crates" / "core" / "protocol" / "src").mkdir(parents=True)
-            (root / "crates" / "hooks" / "hook" / "src" / "hub").mkdir(parents=True)
-            (root / "crates" / "hooks" / "hook" / "src" / "watch").mkdir(parents=True)
-
-            (root / "crates" / "core" / "protocol" / "src" / "catalog.rs").write_text(
-                "pub const SDKS: &[SdkEntry] = &[\n"
-                "    SdkEntry {\n"
-                '        layer: Some("alpha"),\n'
-                "        uses_https: true,\n"
-                '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
-                "    },\n"
-                "    SdkEntry {\n"
-                '        layer: Some("beta"),\n'
-                "        is_lobby_carrier: true,\n"
-                '        ..sdk("beta", "Beta", env::MODE_BETA, AutoProbe::None)\n'
-                "    },\n"
-                "];\n"
-                "pub const LAYERS: &[LayerEntry] = &[\n"
-                '    service("alpha", true),\n'
-                '    service("beta", true),\n'
-                "];\n",
-                encoding="utf-8",
-            )
-            (root / "crates" / "hooks" / "hook" / "src" / "hub" / "mod.rs").write_text(
-                "pub static DNS: &[&DnsService] = &[\n    &crate::alpha::DNS,\n];\n"
-                "pub static HTTPS: &[&HttpsService] = &[\n    &crate::alpha::HTTPS,\n];\n"
-                "pub static SCHANNEL: &[&SchannelService] = &[\n    &crate::alpha::SCHANNEL,\n];\n"
-                "pub static INVITES: &[&InviteCarrier] = &[\n    &crate::beta::INVITES,\n];\n",
-                encoding="utf-8",
-            )
-            (root / "crates" / "core" / "protocol" / "src" / "detect.rs").write_text(
-                "pub enum DetectedSdk {\n    Alpha,\n    Beta,\n}\n"
-                "impl DetectedSdk {\n"
-                "    pub const ALL: &[DetectedSdk] = &[\n"
-                "        DetectedSdk::Alpha,\n        DetectedSdk::Beta,\n    ];\n"
-                "    pub fn layer(self) -> &'static str {\n"
-                "        match self {\n"
-                '            DetectedSdk::Alpha => "alpha",\n'
-                '            DetectedSdk::Beta => "beta",\n'
-                "        }\n"
-                "    }\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (root / "crates" / "hooks" / "hook" / "src" / "watch" / "sdk.rs").write_text(
-                "pub enum Sdk {\n    Alpha,\n}\n"
-                "pub fn label(sdk: Sdk) -> &'static str {\n"
-                '    match sdk { Sdk::Alpha => "alpha" }\n'
-                "}\n"
-                "pub fn is_anticheat(path: &str) -> bool {\n"
-                "    peerparty_protocol::catalog::is_anticheat_name(path)\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (root / "docs").mkdir()
-            (root / "docs" / "design.md").write_text(
-                "## Front ends\n\n### Alpha (`hook_alpha/`)\n\n### Beta (`hook_beta/`)\n",
-                encoding="utf-8",
+            self._setup_catalog_repo(
+                root,
+                catalog_rs=(
+                    "pub const SDKS: &[SdkEntry] = &[\n"
+                    "    SdkEntry {\n"
+                    '        layer: Some("alpha"),\n'
+                    "        uses_https: true,\n"
+                    '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
+                    "    },\n"
+                    "    SdkEntry {\n"
+                    '        layer: Some("beta"),\n'
+                    "        is_lobby_carrier: true,\n"
+                    '        ..sdk("beta", "Beta", env::MODE_BETA, AutoProbe::None)\n'
+                    "    },\n"
+                    "];\n"
+                    "pub const LAYERS: &[LayerEntry] = &[\n"
+                    '    service("alpha", true),\n'
+                    '    service("beta", true),\n'
+                    "];\n"
+                ),
+                hub_mod_rs=(
+                    "pub static DNS: &[&DnsService] = &[\n    &crate::alpha::DNS,\n];\n"
+                    "pub static HTTPS: &[&HttpsService] = &[\n    &crate::alpha::HTTPS,\n];\n"
+                    "pub static SCHANNEL: &[&SchannelService] = &[\n    &crate::alpha::SCHANNEL,\n];\n"
+                    "pub static INVITES: &[&InviteCarrier] = &[\n    &crate::beta::INVITES,\n];\n"
+                ),
+                detect_rs=(
+                    "pub enum DetectedSdk {\n    Alpha,\n    Beta,\n}\n"
+                    "impl DetectedSdk {\n"
+                    "    pub const ALL: &[DetectedSdk] = &[\n"
+                    "        DetectedSdk::Alpha,\n        DetectedSdk::Beta,\n    ];\n"
+                    "    pub fn layer(self) -> &'static str {\n"
+                    "        match self {\n"
+                    '            DetectedSdk::Alpha => "alpha",\n'
+                    '            DetectedSdk::Beta => "beta",\n'
+                    "        }\n"
+                    "    }\n"
+                    "}\n"
+                ),
+                design_md="## Front ends\n\n### Alpha (`hook_alpha/`)\n\n### Beta (`hook_beta/`)\n",
             )
             self.assertEqual(hc.check_catalog_sync(root), [])
 
@@ -138,61 +154,43 @@ class HygieneCheckTests(unittest.TestCase):
     def test_check_catalog_sync_ignores_commented_out_fields_and_braces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "crates" / "core" / "protocol" / "src").mkdir(parents=True)
-            (root / "crates" / "hooks" / "hook" / "src" / "hub").mkdir(parents=True)
-            (root / "crates" / "hooks" / "hook" / "src" / "watch").mkdir(parents=True)
-
-            (root / "crates" / "core" / "protocol" / "src" / "catalog.rs").write_text(
-                "pub const SDKS: &[SdkEntry] = &[\n"
-                "    SdkEntry {\n"
-                '        layer: Some("alpha"),\n'
-                "        // uses_https: true,\n"
-                "        // is_lobby_carrier: true,\n"
-                "        // stray closing bracket ]\n"
-                '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
-                "    },\n"
-                "];\n"
-                "pub const LAYERS: &[LayerEntry] = &[\n"
-                '    service("alpha", true),\n'
-                '    // service("ghost", true),\n'
-                "];\n",
-                encoding="utf-8",
-            )
-            (root / "crates" / "hooks" / "hook" / "src" / "hub" / "mod.rs").write_text(
-                "pub static DNS: &[&DnsService] = &[];\n"
-                "pub static HTTPS: &[&HttpsService] = &[];\n"
-                "pub static SCHANNEL: &[&SchannelService] = &[];\n"
-                "pub static INVITES: &[&InviteCarrier] = &[];\n",
-                encoding="utf-8",
-            )
-            (root / "crates" / "core" / "protocol" / "src" / "detect.rs").write_text(
-                "pub enum DetectedSdk {\n    Alpha,\n    // Ghost,\n}\n"
-                "impl DetectedSdk {\n"
-                "    pub const ALL: &[DetectedSdk] = &[\n"
-                "        DetectedSdk::Alpha,\n"
-                "    ];\n"
-                "    pub fn layer(self) -> &'static str {\n"
-                "        match self {\n"
-                '            DetectedSdk::Alpha => "alpha",\n'
-                "        }\n"
-                "    }\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (root / "crates" / "hooks" / "hook" / "src" / "watch" / "sdk.rs").write_text(
-                "pub enum Sdk {\n    Alpha,\n}\n"
-                "pub fn label(sdk: Sdk) -> &'static str {\n"
-                '    match sdk { Sdk::Alpha => "alpha" }\n'
-                "}\n"
-                "pub fn is_anticheat(path: &str) -> bool {\n"
-                "    peerparty_protocol::catalog::is_anticheat_name(path)\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (root / "docs").mkdir()
-            (root / "docs" / "design.md").write_text(
-                "## Front ends\n\n### Alpha (`hook_alpha/`)\n",
-                encoding="utf-8",
+            self._setup_catalog_repo(
+                root,
+                catalog_rs=(
+                    "pub const SDKS: &[SdkEntry] = &[\n"
+                    "    SdkEntry {\n"
+                    '        layer: Some("alpha"),\n'
+                    "        // uses_https: true,\n"
+                    "        // is_lobby_carrier: true,\n"
+                    "        // stray closing bracket ]\n"
+                    '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
+                    "    },\n"
+                    "];\n"
+                    "pub const LAYERS: &[LayerEntry] = &[\n"
+                    '    service("alpha", true),\n'
+                    '    // service("ghost", true),\n'
+                    "];\n"
+                ),
+                hub_mod_rs=(
+                    "pub static DNS: &[&DnsService] = &[];\n"
+                    "pub static HTTPS: &[&HttpsService] = &[];\n"
+                    "pub static SCHANNEL: &[&SchannelService] = &[];\n"
+                    "pub static INVITES: &[&InviteCarrier] = &[];\n"
+                ),
+                detect_rs=(
+                    "pub enum DetectedSdk {\n    Alpha,\n    // Ghost,\n}\n"
+                    "impl DetectedSdk {\n"
+                    "    pub const ALL: &[DetectedSdk] = &[\n"
+                    "        DetectedSdk::Alpha,\n"
+                    "    ];\n"
+                    "    pub fn layer(self) -> &'static str {\n"
+                    "        match self {\n"
+                    '            DetectedSdk::Alpha => "alpha",\n'
+                    "        }\n"
+                    "    }\n"
+                    "}\n"
+                ),
+                design_md="## Front ends\n\n### Alpha (`hook_alpha/`)\n",
             )
             self.assertEqual(hc.check_catalog_sync(root), [])
 
@@ -224,63 +222,47 @@ class HygieneCheckTests(unittest.TestCase):
     def test_check_catalog_sync_split_front_ends(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "crates" / "core" / "protocol" / "src").mkdir(parents=True)
-            (root / "crates" / "hooks" / "hook" / "src" / "hub").mkdir(parents=True)
-            (root / "crates" / "hooks" / "hook" / "src" / "watch").mkdir(parents=True)
-            (root / "crates" / "core" / "protocol" / "src" / "catalog.rs").write_text(
-                "pub const SDKS: &[SdkEntry] = &[\n"
-                "    SdkEntry {\n"
-                '        layer: Some("alpha"),\n'
-                '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
-                "    },\n"
-                "    SdkEntry {\n"
-                '        layer: Some("beta"),\n'
-                '        ..sdk("beta", "Beta", env::MODE_BETA, AutoProbe::None)\n'
-                "    },\n"
-                "];\n"
-                "pub const LAYERS: &[LayerEntry] = &[\n"
-                '    service("alpha", true),\n'
-                '    service("beta", true),\n'
-                "];\n",
-                encoding="utf-8",
-            )
-            (root / "crates" / "hooks" / "hook" / "src" / "hub" / "mod.rs").write_text(
-                "pub static DNS: &[&DnsService] = &[];\n"
-                "pub static HTTPS: &[&HttpsService] = &[];\n"
-                "pub static SCHANNEL: &[&SchannelService] = &[];\n"
-                "pub static INVITES: &[&InviteCarrier] = &[];\n",
-                encoding="utf-8",
-            )
-            (root / "crates" / "core" / "protocol" / "src" / "detect.rs").write_text(
-                "pub enum DetectedSdk {\n    Alpha,\n    Beta,\n}\n"
-                "impl DetectedSdk {\n"
-                "    pub const ALL: &[DetectedSdk] = &[\n"
-                "        DetectedSdk::Alpha,\n        DetectedSdk::Beta,\n    ];\n"
-                "    pub fn layer(self) -> &'static str {\n"
-                "        match self {\n"
-                '            DetectedSdk::Alpha => "alpha",\n'
-                '            DetectedSdk::Beta => "beta",\n'
-                "        }\n"
-                "    }\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (root / "crates" / "hooks" / "hook" / "src" / "watch" / "sdk.rs").write_text(
-                "pub enum Sdk {\n    Alpha,\n}\n"
-                "pub fn label(sdk: Sdk) -> &'static str {\n"
-                '    match sdk { Sdk::Alpha => "alpha" }\n'
-                "}\n"
-                "pub fn is_anticheat(path: &str) -> bool {\n"
-                "    peerparty_protocol::catalog::is_anticheat_name(path)\n"
-                "}\n",
-                encoding="utf-8",
+            self._setup_catalog_repo(
+                root,
+                catalog_rs=(
+                    "pub const SDKS: &[SdkEntry] = &[\n"
+                    "    SdkEntry {\n"
+                    '        layer: Some("alpha"),\n'
+                    '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
+                    "    },\n"
+                    "    SdkEntry {\n"
+                    '        layer: Some("beta"),\n'
+                    '        ..sdk("beta", "Beta", env::MODE_BETA, AutoProbe::None)\n'
+                    "    },\n"
+                    "];\n"
+                    "pub const LAYERS: &[LayerEntry] = &[\n"
+                    '    service("alpha", true),\n'
+                    '    service("beta", true),\n'
+                    "];\n"
+                ),
+                hub_mod_rs=(
+                    "pub static DNS: &[&DnsService] = &[];\n"
+                    "pub static HTTPS: &[&HttpsService] = &[];\n"
+                    "pub static SCHANNEL: &[&SchannelService] = &[];\n"
+                    "pub static INVITES: &[&InviteCarrier] = &[];\n"
+                ),
+                detect_rs=(
+                    "pub enum DetectedSdk {\n    Alpha,\n    Beta,\n}\n"
+                    "impl DetectedSdk {\n"
+                    "    pub const ALL: &[DetectedSdk] = &[\n"
+                    "        DetectedSdk::Alpha,\n        DetectedSdk::Beta,\n    ];\n"
+                    "    pub fn layer(self) -> &'static str {\n"
+                    "        match self {\n"
+                    '            DetectedSdk::Alpha => "alpha",\n'
+                    '            DetectedSdk::Beta => "beta",\n'
+                    "        }\n"
+                    "    }\n"
+                    "}\n"
+                ),
+                design_md="## Front ends\n\nSee [front-ends](design/front-ends/).\n",
             )
             fe = root / "docs" / "design" / "front-ends"
             fe.mkdir(parents=True)
-            (root / "docs" / "design.md").write_text(
-                "## Front ends\n\nSee [front-ends](design/front-ends/).\n",
-                encoding="utf-8",
-            )
             (fe / "group-a.md").write_text("### Alpha (`hook_alpha/`)\n", encoding="utf-8")
             (fe / "group-b.md").write_text("### Beta (`hook_beta/`)\n", encoding="utf-8")
             self.assertEqual(hc.check_catalog_sync(root), [])

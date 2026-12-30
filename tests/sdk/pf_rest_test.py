@@ -11,7 +11,7 @@ B: signs in, finds the lobby with a filter, joins it by connection string, chang
 member data, then leaves."""
 
 import http.client, json, os, socket, ssl, sys, time
-from _common import Harness
+from _common import Harness, put_file as _put_file, read_file as _read_file, wait_for
 
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
@@ -48,25 +48,12 @@ def call(path, body):
     return r.status, j.get("data", j)
 
 
-def wait_for(pred, secs=30):
-    end = time.time() + secs
-    while time.time() < end:
-        got = pred()
-        if got:
-            return got
-        time.sleep(0.3)
-    return None
-
-
 def put_file(name, text):
-    p = os.path.join(DIR, name)
-    open(p + ".tmp", "w").write(text)
-    os.replace(p + ".tmp", p)
+    _put_file(DIR, name, text)
 
 
 def read_file(name):
-    p = os.path.join(DIR, name)
-    return open(p).read() if os.path.exists(p) else None
+    return _read_file(DIR, name)
 
 
 st, login = call(

@@ -273,7 +273,7 @@ fn serve_v1_conn(mut stream: TcpStream) {
     }
 }
 
-fn start_tcp_server(
+pub(crate) fn start_tcp_server(
     ip: Ipv4Addr,
     default_port: u16,
     port_slot: &AtomicU16,

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpStream};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::time::Duration;
@@ -951,13 +951,14 @@ pub(crate) fn format_buddy_list(buddies: &[u32]) -> String {
 pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        for (default_port, slot, accept_name, conn_name, handler) in [
+        for (default_port, slot, accept_name, conn_name, handler, label) in [
             (
                 GPCM_PORT_DEFAULT,
                 &GPCM_PORT,
                 "peerparty-gamespy-gpcm-accept",
                 "peerparty-gamespy-gpcm-conn",
                 serve_gpcm_conn as fn(TcpStream),
+                "gpcm",
             ),
             (
                 GPSP_PORT_DEFAULT,
@@ -965,6 +966,7 @@ pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
                 "peerparty-gamespy-gpsp-accept",
                 "peerparty-gamespy-gpsp-conn",
                 serve_gpsp_conn as fn(TcpStream),
+                "gpsp",
             ),
             (
                 GSTATS_PORT_DEFAULT,
@@ -972,18 +974,18 @@ pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
                 "peerparty-gamespy-gstats-accept",
                 "peerparty-gamespy-gstats-conn",
                 serve_gstats_conn as fn(TcpStream),
+                "gstats",
             ),
         ] {
-            if let Ok(listener) = TcpListener::bind(SocketAddrV4::new(ip, default_port))
-                .or_else(|_| TcpListener::bind(SocketAddrV4::new(ip, 0)))
-            {
-                let port = listener.local_addr().map_or(default_port, |a| a.port());
-                if crate::https::spawn_accept_loop(listener, accept_name, conn_name, handler) {
-                    slot.store(port, Ordering::Relaxed);
-                    peerparty_core::own::tcp(port).forever();
-                    crate::log!("{accept_name} on {ip}:{port}");
-                }
-            }
+            super::ms::start_tcp_server(
+                ip,
+                default_port,
+                slot,
+                accept_name,
+                conn_name,
+                handler,
+                label,
+            );
         }
     });
 }
