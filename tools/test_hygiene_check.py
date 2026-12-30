@@ -482,6 +482,18 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(len(errs), 1, errs)
             self.assertIn("tools/workspace_graph/helper.py:1", errs[0])
 
+    def test_check_script_paths_scans_justfile_and_githooks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "justfile").write_text("bad:\n    cat launcher/src/main.rs\n", encoding="utf-8")
+            hooks = root / ".githooks"
+            hooks.mkdir()
+            (hooks / "pre-push").write_text("#!/bin/sh\ncat launcher/build.rs\n", encoding="utf-8")
+            errs = hc.check_script_paths(root)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any("justfile:2" in e for e in errs), errs)
+            self.assertTrue(any(".githooks/pre-push:2" in e for e in errs), errs)
+
     def test_check_agents_guide_sync(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

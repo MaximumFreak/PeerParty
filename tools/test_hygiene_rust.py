@@ -396,14 +396,32 @@ class HygieneRustTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             cases = {
-                "c_single": "#![cfg_attr(not(test), deny(clippy::indexing_slicing))]\n",
+                "c_single": (
+                    "#![cfg_attr(not(test), deny(clippy::indexing_slicing, "
+                    "clippy::panic, clippy::unreachable))]\n"
+                ),
                 "c_multi": (
                     "#![cfg_attr(\n"
                     "    not(test),\n"
-                    "    deny(clippy::indexing_slicing, clippy::panic)\n"
+                    "    deny(\n"
+                    "        clippy::panic,\n"
+                    "        clippy::unreachable,\n"
+                    "        clippy::indexing_slicing,\n"
+                    "    )\n"
                     ")]\n"
                 ),
-                "c_commented": "// #![cfg_attr(not(test), deny(clippy::indexing_slicing))]\n",
+                "c_split": (
+                    "#![cfg_attr(not(test), deny(clippy::indexing_slicing))]\n"
+                    "#![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]\n"
+                ),
+                "c_missing_unreachable": (
+                    "#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic))]\n"
+                ),
+                "c_only_indexing": "#![cfg_attr(not(test), deny(clippy::indexing_slicing))]\n",
+                "c_commented": (
+                    "// #![cfg_attr(not(test), deny(clippy::indexing_slicing, "
+                    "clippy::panic, clippy::unreachable))]\n"
+                ),
                 "c_missing": "pub fn f() {}\n",
             }
             for name, content in cases.items():
@@ -411,9 +429,20 @@ class HygieneRustTests(unittest.TestCase):
                 src.mkdir(parents=True)
                 (src / "lib.rs").write_text(content, encoding="utf-8")
             errs = hc.check_indexing_slicing_policy(root, list(cases.keys()))
-            self.assertEqual(len(errs), 2, errs)
+            self.assertEqual(len(errs), 4, errs)
+            self.assertTrue(
+                any("c_missing_unreachable" in e and "clippy::unreachable" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any(
+                    "c_only_indexing" in e and "clippy::panic" in e and "clippy::unreachable" in e
+                    for e in errs
+                ),
+                errs,
+            )
             self.assertTrue(any("c_commented" in e for e in errs), errs)
-            self.assertTrue(any("c_missing" in e for e in errs), errs)
+            self.assertTrue(any("c_missing:" in e for e in errs), errs)
 
     def test_scan_long_fns_handles_multiline_arrays_and_decls(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

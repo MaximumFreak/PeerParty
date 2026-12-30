@@ -106,6 +106,10 @@ class NewSdkTests(unittest.TestCase):
             self.assertIn("# `hook_acme_cloud` Subsystem Guide", agents_md)
             self.assertIn("## Key Modules", agents_md)
             self.assertIn("## Invariants", agents_md)
+            self.assertIn(
+                "#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]",
+                agents_md,
+            )
             self.assertIn("## Verification", agents_md)
 
             cargo = (crate / "Cargo.toml").read_text(encoding="utf-8")
@@ -120,6 +124,10 @@ class NewSdkTests(unittest.TestCase):
 
             lib_rs = (crate / "src/lib.rs").read_text(encoding="utf-8")
             self.assertIn("#![forbid(unsafe_code)]", lib_rs)
+            self.assertIn(
+                "#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]",
+                lib_rs,
+            )
             self.assertNotIn("#![deny(missing_docs)]", lib_rs)
             self.assertIn("peerparty_hook_rt::baas_hook_prelude!(log, sys, util);", lib_rs)
             self.assertIn("mod acme_cloud;", lib_rs)
@@ -531,6 +539,26 @@ class NewSdkTests(unittest.TestCase):
             self.assertEqual(wired, [])
             self.assertIn("WARN: --wire skipped crates/hooks/hook/src/lib.rs", err_buf.getvalue())
             self.assertIn("// The SDK layers.", err_buf.getvalue())
+
+    def test_scaffolded_crate_passes_indexing_slicing_policy(self) -> None:
+        import hygiene_check as hc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "acme_lint",
+                        "--display",
+                        "Acme Lint",
+                        "--root",
+                        str(root),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            errs = hc.check_indexing_slicing_policy(root, ["crates/hooks/hook_acme_lint"])
+            self.assertEqual(errs, [], errs)
 
 
 if __name__ == "__main__":

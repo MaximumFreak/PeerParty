@@ -73,7 +73,7 @@ def check_py_file_sizes(
 
 
 def check_script_paths(root: pathlib.Path) -> list[str]:
-    """Flag stale `launcher/` path references in `tools/`, `tests/`, and `.github/` scripts/workflows."""
+    """Flag stale `launcher/` path references in `tools/`, `tests/`, `.github/`, `justfile`, and `.githooks/`."""
     scripts: list[pathlib.Path] = []
     tools_dir = root / "tools"
     if tools_dir.is_dir():
@@ -111,6 +111,12 @@ def check_script_paths(root: pathlib.Path) -> list[str]:
             for f in github_dir.rglob(pattern)
             if f.is_file() and "__pycache__" not in f.parts
         )
+    justfile = root / "justfile"
+    if justfile.is_file():
+        scripts.append(justfile)
+    githooks_dir = root / ".githooks"
+    if githooks_dir.is_dir():
+        scripts.extend(f for f in githooks_dir.iterdir() if f.is_file())
     scripts = sorted(set(scripts))
     errors: list[str] = []
     for f in scripts:
