@@ -539,13 +539,45 @@ fn words(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// Strips `(v1.2)` and `[GOG]` style tags from a folder name.
+pub fn clean_name(folder: &str) -> String {
+    let mut out = String::with_capacity(folder.len());
+    let mut depth: usize = 0;
+    let mut pending_space = false;
+    for c in folder.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' if depth > 0 => depth -= 1,
+            c if depth == 0 => {
+                if c.is_whitespace() {
+                    if !out.is_empty() {
+                        pending_space = true;
+                    }
+                } else {
+                    if pending_space {
+                        out.push(' ');
+                        pending_space = false;
+                    }
+                    out.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        folder.to_string()
+    } else {
+        out
+    }
+}
+
 /// Whether a program's name (`stem`, no ".exe") is its folder's: the same letters, the
 /// folder's with more after them ("SomeGameClient"), or an abbreviation of them (each
 /// letter in order, from the first: "SG2" for "Some Game II"). Build words
 /// ("-Win64-Shipping") don't count.
 #[cfg(test)]
 fn names_folder(stem: &str, folder: &str) -> bool {
-    let folder_key: String = words(&crate::scan::clean_name(folder)).concat();
+    let folder_key: String = words(&clean_name(folder)).concat();
     names_folder_key(stem, &folder_key)
 }
 
@@ -727,7 +759,7 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
-    let folder_key: String = words(&crate::scan::clean_name(&folder_name)).concat();
+    let folder_key: String = words(&clean_name(&folder_name)).concat();
     let mut candidates = Vec::new();
     for exe in exes {
         let Ok(rel) = exe.strip_prefix(folder) else {

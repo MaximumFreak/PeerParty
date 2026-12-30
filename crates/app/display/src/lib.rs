@@ -13,6 +13,7 @@ pub mod desktop;
 pub mod lifecycle;
 #[cfg(unix)]
 pub mod linux_present;
+pub mod rect;
 #[cfg(unix)]
 pub mod unix;
 pub mod wayland;

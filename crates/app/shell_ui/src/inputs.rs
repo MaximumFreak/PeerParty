@@ -511,7 +511,7 @@ impl ShellUi {
                         device: item.dev.clone(),
                     });
                     self.spawn_drop_ripple(i, None);
-                    let msg = crate::shell_impl::assign_toast_msg(item.label, i, moved);
+                    let msg = assign_toast_msg(item.label, i, moved);
                     self.show_toast(msg, pcol);
                 }
             }
@@ -635,4 +635,12 @@ pub(super) fn effective_profiles(view: &ShellSessionView, count: usize) -> Vec<I
     let mut out = view.input.profiles.clone();
     out.resize_with(count, InstanceInputs::auto);
     out
+}
+
+pub(crate) fn assign_toast_msg(label: &str, target: usize, moved: bool) -> String {
+    if moved {
+        t!("shell.inputs_toast_moved", dev = label, n = target + 1)
+    } else {
+        t!("shell.inputs_toast_assigned", dev = label, n = target + 1)
+    }
 }

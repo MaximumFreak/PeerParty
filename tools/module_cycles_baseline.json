@@ -1,27 +1,4 @@
 {
-  "crates/app/app": [
-    [
-      "backend",
-      "cli",
-      "launch",
-      "log_upload",
-      "ui",
-      "update"
-    ]
-  ],
-  "crates/app/display": [
-    [
-      "desktop",
-      "unix",
-      "x11"
-    ]
-  ],
-  "crates/app/gfx": [
-    [
-      "frame_plan",
-      "geometry"
-    ]
-  ],
   "crates/app/host": [
     [
       "compositor::win",
@@ -49,18 +26,6 @@
     [
       "os",
       "portable"
-    ]
-  ],
-  "crates/app/scan": [
-    [
-      "mainexe",
-      "scan"
-    ]
-  ],
-  "crates/app/shell_ui": [
-    [
-      "inputs",
-      "shell_impl"
     ]
   ],
   "crates/hooks/hook": [

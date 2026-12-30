@@ -43,10 +43,10 @@ mod polling;
 mod seats;
 #[cfg(test)]
 mod tests;
-use crate::pad_types as types;
+/// Shared gamepad types and button bitmasks used by `pad` and `wgi_pads`.
+pub mod types;
 mod worker;
 
-pub use crate::pad_types::*;
 pub use hid::friendly_name_for;
 #[cfg(unix)]
 pub(crate) use hid::style_of;
@@ -55,6 +55,7 @@ use hid::xinput;
 #[cfg(windows)]
 use hid::xinput_pair;
 use types::disambiguate_device_labels;
+pub use types::*;
 use worker::ScanWorker;
 #[cfg(test)]
 pub(crate) use worker::TEST_WAKE_LOCK;

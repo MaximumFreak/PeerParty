@@ -140,37 +140,7 @@ fn shown_library() -> Option<PathBuf> {
         .filter(|p| p.is_absolute() && p.is_dir())
 }
 
-/// Strips `(v1.2)` and `[GOG]` style tags from a folder name.
-pub fn clean_name(folder: &str) -> String {
-    let mut out = String::with_capacity(folder.len());
-    let mut depth: usize = 0;
-    let mut pending_space = false;
-    for c in folder.chars() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' if depth > 0 => depth -= 1,
-            c if depth == 0 => {
-                if c.is_whitespace() {
-                    if !out.is_empty() {
-                        pending_space = true;
-                    }
-                } else {
-                    if pending_space {
-                        out.push(' ');
-                        pending_space = false;
-                    }
-                    out.push(c);
-                }
-            }
-            _ => {}
-        }
-    }
-    if out.is_empty() {
-        folder.to_string()
-    } else {
-        out
-    }
-}
+pub use crate::mainexe::clean_name;
 
 // ---- Steam ----
 
