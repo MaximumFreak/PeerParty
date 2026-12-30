@@ -1,6 +1,7 @@
 //! XMPP stanza handlers, MUC presence/message bridging, and LAN peer presence sync.
 
 use std::collections::HashSet;
+use std::fmt::Write;
 
 use peerparty_core::PeerId;
 
@@ -245,7 +246,8 @@ fn handle_muc_presence(state: &mut SessionState, to: &str, ptype: &str, xml: &st
             }
             let peer_nick = format!("shift_{}", account::shift_id_str(m.id));
             let pjid = peer_full_jid(m.id);
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "<presence from='{}/{}' to='{}'>\
                  <x xmlns='http://jabber.org/protocol/muc#user'>\
                  <item affiliation='member' role='participant' jid='{}'/>\
@@ -254,10 +256,11 @@ fn handle_muc_presence(state: &mut SessionState, to: &str, ptype: &str, xml: &st
                 xml_escape(&peer_nick),
                 xml_escape(&state.full_jid),
                 xml_escape(&pjid)
-            ));
+            );
         }
     }
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "<presence from='{}/{}' to='{}'>\
          <x xmlns='http://jabber.org/protocol/muc#user'>\
          <item affiliation='owner' role='moderator' jid='{}'/>\
@@ -267,7 +270,7 @@ fn handle_muc_presence(state: &mut SessionState, to: &str, ptype: &str, xml: &st
         xml_escape(&nick),
         xml_escape(&state.full_jid),
         xml_escape(&state.full_jid)
-    ));
+    );
     out
 }
 
@@ -406,11 +409,12 @@ pub(super) fn sync_peer_presence(state: &mut SessionState, lan: &peerparty_core:
             // Open the `shift:xmpp` LAN channel proactively so incoming and outgoing
             // stanzas (presence, invites, MUC, ICE signaling) flow immediately.
             lan.accept(peer, XMPP_SOCKET);
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "<presence from='{}' to='{}'/>",
                 xml_escape(&peer_full_jid(peer)),
                 xml_escape(&state.full_jid)
-            ));
+            );
             if let Some(ref own) = state.last_presence {
                 let _ = lan.send(
                     peer,
@@ -424,11 +428,12 @@ pub(super) fn sync_peer_presence(state: &mut SessionState, lan: &peerparty_core:
     }
     for &peer in &state.known_online {
         if !current.contains(&peer) {
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "<presence type='unavailable' from='{}' to='{}'/>",
                 xml_escape(&peer_full_jid(peer)),
                 xml_escape(&state.full_jid)
-            ));
+            );
         }
     }
     state.known_online = current;

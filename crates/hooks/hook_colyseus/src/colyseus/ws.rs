@@ -149,10 +149,10 @@ pub fn ensure_pump() {
 
 fn parse_room_id(raw_path: &str) -> Option<String> {
     let clean = raw_path.split('?').next().unwrap_or(raw_path);
-    let parts: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
-    parts
-        .last()
-        .map(|s| protocol::percent_decode_path(s))
+    clean
+        .split('/')
+        .rfind(|s| !s.is_empty())
+        .map(protocol::percent_decode_path)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }

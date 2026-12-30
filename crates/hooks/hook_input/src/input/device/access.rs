@@ -144,16 +144,19 @@ pub(super) fn opened_inst(h: usize) -> Option<u64> {
 /// The vendor and product ids in a HID path (`VID_054C&PID_0CE6`, Bluetooth Classic's
 /// `VID&0002054C_PID&0CE6`, or Bluetooth LE's `VID&02045E_PID&0B13`).
 pub(super) fn ids_in_path(path: &str) -> Option<(u16, u16)> {
-    let lower = path.to_ascii_lowercase();
-    let hex = |after: &str| -> Option<u16> {
-        let at = lower.find(after)? + after.len();
-        let rest = &lower[at..];
+    let hex = |after: &[u8]| -> Option<u16> {
+        let at = path
+            .as_bytes()
+            .windows(after.len())
+            .position(|w| w.eq_ignore_ascii_case(after))?
+            + after.len();
+        let rest = path.get(at..)?;
         let len = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
         let start = len.checked_sub(4)?;
-        u16::from_str_radix(&rest[start..len], 16).ok()
+        u16::from_str_radix(rest.get(start..len)?, 16).ok()
     };
-    let vid = hex("vid_").or_else(|| hex("vid&"))?;
-    let pid = hex("pid_").or_else(|| hex("pid&"))?;
+    let vid = hex(b"vid_").or_else(|| hex(b"vid&"))?;
+    let pid = hex(b"pid_").or_else(|| hex(b"pid&"))?;
     Some((vid, pid))
 }
 
