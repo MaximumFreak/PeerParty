@@ -642,7 +642,9 @@ mod ipc_state;
 pub(crate) use ipc_state::on_this_pc;
 use ipc_state::state;
 #[cfg(test)]
-use ipc_state::{detect_foreign_overlays, probe_foreign_overlays, steam_overlay_env_active};
+use ipc_state::{
+    detect_foreign_overlays, probe_foreign_overlays, seen_on_pc_cached, steam_overlay_env_active,
+};
 
 #[cfg(test)]
 #[path = "ipc_tests.rs"]

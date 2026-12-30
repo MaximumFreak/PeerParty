@@ -105,12 +105,28 @@ pub(crate) fn on_this_pc(peer: peerparty_core::PeerId) -> bool {
     if crate::net::vlan::vlan_ip_for_peer(peer).is_some() {
         return true;
     }
-    let mut seen = crate::sys::lock(&super::STATE.seen_on_pc);
-    if let Some((_, here)) = seen.iter().find(|(p, _)| *p == peer) {
-        return *here;
+    seen_on_pc_cached(&super::STATE.seen_on_pc, peer, || {
+        let dir = peerparty_core::Identity::default_dir();
+        peerparty_core::Identity::ids_on_this_pc(&dir).contains(&peer)
+    })
+}
+
+pub(super) fn seen_on_pc_cached(
+    cache: &peerparty_core::sync::traced::Mutex<Vec<(PeerId, bool)>>,
+    peer: PeerId,
+    lookup: impl FnOnce() -> bool,
+) -> bool {
+    {
+        let seen = crate::sys::lock(cache);
+        if let Some((_, here)) = seen.iter().find(|(p, _)| *p == peer) {
+            return *here;
+        }
     }
-    let dir = peerparty_core::Identity::default_dir();
-    let here = peerparty_core::Identity::ids_on_this_pc(&dir).contains(&peer);
+    let here = lookup();
+    let mut seen = crate::sys::lock(cache);
+    if let Some((_, cached)) = seen.iter().find(|(p, _)| *p == peer) {
+        return *cached;
+    }
     if seen.len() > 256 {
         seen.clear();
     }
