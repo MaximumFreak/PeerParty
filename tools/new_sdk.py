@@ -169,7 +169,7 @@ def _insert_catalog_entries(text: str, slug: str, display: str) -> str | None:
         layer_block = (
             f"    LayerEntry {{\n"
             f"        on_game_page: false,\n"
-            f'        ..service("{slug}", true)\n'
+            f'        ..service("{slug}", false)\n'
             f"    }},\n"
         )
         if layer_anchor in new_text:
@@ -374,25 +374,34 @@ def wire_workspace(
     workspace_crate_count = (
         _count_workspace_crates(projected_cargo_text) if projected_cargo_text is not None else None
     )
+    shim_exists = (root / "crates" / "hooks" / "hook" / "src" / f"{valid_slug}.rs").is_file()
     plan: list[tuple[str, object]] = [
         ("Cargo.toml", lambda t: _insert_sorted_hook_member(t, member)),
         ("crates/hooks/hook/Cargo.toml", lambda t: _insert_hook_cargo_dep(t, valid_slug)),
-        ("crates/hooks/hook/src/lib.rs", lambda t: _insert_hook_lib_mod(t, valid_slug)),
-        ("crates/core/protocol/src/env.rs", lambda t: _insert_env_mode_const(t, valid_slug, label)),
-        (
-            "crates/core/protocol/src/catalog.rs",
-            lambda t: _insert_catalog_entries(t, valid_slug, label),
-        ),
-        (
-            "tools/workspace_graph/graph.py",
-            lambda t: _insert_linux_hook_test_member(t, valid_slug),
-        ),
-        ("docs/env-vars.md", lambda t: _insert_env_vars_doc(t, valid_slug, label)),
-        (
-            "AGENTS.md",
-            lambda t: _insert_agents_guide(t, valid_slug, crate_count=workspace_crate_count),
-        ),
     ]
+    if shim_exists:
+        plan.append(("crates/hooks/hook/src/lib.rs", lambda t: _insert_hook_lib_mod(t, valid_slug)))
+    plan.extend(
+        [
+            (
+                "crates/core/protocol/src/env.rs",
+                lambda t: _insert_env_mode_const(t, valid_slug, label),
+            ),
+            (
+                "crates/core/protocol/src/catalog.rs",
+                lambda t: _insert_catalog_entries(t, valid_slug, label),
+            ),
+            (
+                "tools/workspace_graph/graph.py",
+                lambda t: _insert_linux_hook_test_member(t, valid_slug),
+            ),
+            ("docs/env-vars.md", lambda t: _insert_env_vars_doc(t, valid_slug, label)),
+            (
+                "AGENTS.md",
+                lambda t: _insert_agents_guide(t, valid_slug, crate_count=workspace_crate_count),
+            ),
+        ]
+    )
     wired: list[str] = []
     for rel, transform in plan:
         path = root / rel

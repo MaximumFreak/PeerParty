@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pathlib
 import re
 import shutil
 import sys
@@ -15,6 +16,8 @@ from .common import (
     _pkg_args,
     linux_doc_crates,
 )
+
+_LINUX_LVP_ICD_PATH = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
 
 _TYPOS_PATHS = (
     ".github/",
@@ -452,11 +455,15 @@ def _append_linux_steps(
                 )
             )
     if not skip_tests and pkgs:
+        test_env = dict(cargo_env)
+        has_lvp_icd = pathlib.Path(_LINUX_LVP_ICD_PATH).is_file()
+        if has_lvp_icd:
+            test_env["VK_ICD_FILENAMES"] = _LINUX_LVP_ICD_PATH
         steps.append(
             Step(
                 "tests",
                 (*core_test_runner, *_pkg_args(pkgs)),
-                cargo_env,
+                test_env,
             )
         )
         doctest_pkgs = wg.filter_doctest_crates(
@@ -468,7 +475,7 @@ def _append_linux_steps(
                 Step(
                     "doctests",
                     ("cargo", "test", "--doc", "--locked", *_pkg_args(doctest_pkgs)),
-                    cargo_env,
+                    test_env,
                 )
             )
         if "peerparty_vk_layer" in linux_pkgs:
@@ -482,6 +489,7 @@ def _append_linux_steps(
                     vk_env,
                 )
             )
+            probe_env = {"VK_ICD_FILENAMES": _LINUX_LVP_ICD_PATH} if has_lvp_icd else {}
             steps.append(
                 Step(
                     "vk-layer-probe",
@@ -491,6 +499,7 @@ def _append_linux_steps(
                         "--vk-layer",
                         "target/debug/libpeerparty_vk_layer.so",
                     ),
+                    probe_env,
                 )
             )
 
@@ -582,9 +591,16 @@ def build_plan(
         )
     if run_vendor_retour:
         steps.append(Step("check-vendor-retour", (python_exe, "tools/check_vendor_retour.py")))
-    if run_shaders and shutil.which("naga"):
-        steps.append(Step("shaders-check", (python_exe, "tools/vk_shaders.py", "--check")))
     warnings: list[str] = []
+    if run_shaders:
+        _add_optional_tool(
+            steps,
+            warnings,
+            tool="naga",
+            available=shutil.which("naga") is not None,
+            strict=strict,
+            tool_steps=[Step("shaders-check", (python_exe, "tools/vk_shaders.py", "--check"))],
+        )
 
     if no_cargo:
         if check_linters:

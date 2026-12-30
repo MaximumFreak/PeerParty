@@ -104,6 +104,7 @@ class VerifyRunnerTests(unittest.TestCase):
                 mock.patch.object(verify, "detect_ruff", return_value=False),
                 mock.patch.object(verify, "detect_mypy", return_value=False),
                 mock.patch.object(verify, "detect_typos", return_value=False),
+                mock.patch.object(verify.shutil, "which", return_value=None),
                 mock.patch.object(verify, "detect_i686_target") as mock_i686,
                 contextlib.redirect_stdout(buf),
             ):
@@ -149,9 +150,10 @@ class VerifyRunnerTests(unittest.TestCase):
                     "vk-layer-probe",
                 ],
             )
-            self.assertEqual(len(data["warnings"]), 7)
+            self.assertEqual(len(data["warnings"]), 8)
             self.assertTrue(any("cargo-deny" in w for w in data["warnings"]))
             self.assertTrue(any("cargo-machete" in w for w in data["warnings"]))
+            self.assertTrue(any("naga" in w for w in data["warnings"]))
             for linter in ("actionlint", "shellcheck", "ruff", "mypy", "typos"):
                 self.assertTrue(any(linter in w for w in data["warnings"]), linter)
 
@@ -204,7 +206,7 @@ class VerifyRunnerTests(unittest.TestCase):
                 "typos",
             ],
         )
-        self.assertEqual(data["warnings"], [])
+        self.assertTrue(all("naga" in w for w in data["warnings"]), data["warnings"])
 
     def test_main_linux_on_windows_dispatches_to_wsl(self) -> None:
         def fake_run(cmd, **kwargs):
@@ -453,6 +455,7 @@ class VerifyRunnerTests(unittest.TestCase):
         txt_out = io.StringIO()
         txt_err = io.StringIO()
         with (
+            mock.patch.object(verify.shutil, "which", return_value="/usr/bin/naga"),
             contextlib.redirect_stdout(txt_out),
             contextlib.redirect_stderr(txt_err),
         ):
@@ -472,7 +475,7 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertEqual(txt_data["warnings"], [])
         self.assertEqual(
             [s["name"] for s in txt_data["steps"]],
-            ["hygiene", "tools-tests", "check-vendor-retour"],
+            ["hygiene", "tools-tests", "check-vendor-retour", "shaders-check"],
         )
 
     def test_main_dry_run_json_emits_all_boolean_flags(self) -> None:

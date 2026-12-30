@@ -17,7 +17,7 @@ Shared runtime infrastructure for PeerParty's injected hook crates: configuratio
 - **Lock hierarchy runtime checks:** Debug/test builds panic on same-or-lower `LockLevel` acquisition via `lock_ordered`.
 
 ## Verification
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_rt -- -D warnings`
-- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_rt --target i686-pc-windows-msvc -- -D warnings`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_rt -- -D warnings -D dead_code -D unused_imports`
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_rt --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
 - `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p peerparty_hook_rt`
-- `cargo nextest run --locked -p peerparty_hook_rt`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_rt`

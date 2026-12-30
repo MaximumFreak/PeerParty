@@ -122,13 +122,87 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
 
     def test_shaders_check_gated_on_paths_and_naga(self) -> None:
         with mock.patch.object(vp.shutil, "which", return_value="/usr/bin/naga"):
-            names_shader, _ = self._plan(["crates/app/gfx/src/glsl/compositor.frag"])
+            names_shader, warnings_shader = self._plan(["crates/app/gfx/src/glsl/compositor.frag"])
             self.assertIn("shaders-check", names_shader)
-            names_other, _ = self._plan(["README.md"])
+            self.assertEqual(warnings_shader, [])
+            names_other, warnings_other = self._plan(["README.md"])
             self.assertNotIn("shaders-check", names_other)
+            self.assertEqual(warnings_other, [])
         with mock.patch.object(vp.shutil, "which", return_value=None):
-            names_missing, _ = self._plan(["crates/app/gfx/src/glsl/compositor.frag"])
+            names_missing, warnings_missing = self._plan(
+                ["crates/app/gfx/src/glsl/compositor.frag"]
+            )
             self.assertNotIn("shaders-check", names_missing)
+            self.assertTrue(any("naga" in w for w in warnings_missing), warnings_missing)
+            _, _, strict_warnings = vp.build_plan(
+                self.graph,
+                platform_name="linux",
+                changed_files=["crates/app/gfx/src/glsl/compositor.frag"],
+                run_all=False,
+                include_x86=False,
+                skip_tests=True,
+                has_nextest=True,
+                has_i686_target=False,
+                strict=True,
+                check_linters=False,
+                python_exe="python3",
+            )
+            self.assertTrue(
+                any("naga" in w and "(--strict)" in w for w in strict_warnings),
+                strict_warnings,
+            )
+
+    def test_linux_steps_propagate_vk_icd_filenames_when_present(self) -> None:
+        orig_is_file = vp.pathlib.Path.is_file
+
+        def _icd_present(p: vp.pathlib.Path) -> bool:
+            return True if str(p) == vp._LINUX_LVP_ICD_PATH else orig_is_file(p)
+
+        def _icd_absent(p: vp.pathlib.Path) -> bool:
+            return False if str(p) == vp._LINUX_LVP_ICD_PATH else orig_is_file(p)
+
+        with mock.patch.object(vp.pathlib.Path, "is_file", autospec=True, side_effect=_icd_present):
+            _, steps_present, _ = vp.build_plan(
+                self.graph,
+                platform_name="linux",
+                changed_files=None,
+                run_all=True,
+                include_x86=False,
+                skip_tests=False,
+                has_nextest=True,
+                has_i686_target=False,
+                skip_deny=True,
+                skip_machete=True,
+                check_linters=False,
+                python_exe="python3",
+            )
+        by_name_present = {s.name: s for s in steps_present}
+        expected_icd = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
+        self.assertEqual(by_name_present["tests"].env.get("VK_ICD_FILENAMES"), expected_icd)
+        self.assertEqual(by_name_present["doctests"].env.get("VK_ICD_FILENAMES"), expected_icd)
+        self.assertEqual(
+            by_name_present["vk-layer-probe"].env.get("VK_ICD_FILENAMES"), expected_icd
+        )
+
+        with mock.patch.object(vp.pathlib.Path, "is_file", autospec=True, side_effect=_icd_absent):
+            _, steps_absent, _ = vp.build_plan(
+                self.graph,
+                platform_name="linux",
+                changed_files=None,
+                run_all=True,
+                include_x86=False,
+                skip_tests=False,
+                has_nextest=True,
+                has_i686_target=False,
+                skip_deny=True,
+                skip_machete=True,
+                check_linters=False,
+                python_exe="python3",
+            )
+        by_name_absent = {s.name: s for s in steps_absent}
+        self.assertNotIn("VK_ICD_FILENAMES", by_name_absent["tests"].env)
+        self.assertNotIn("VK_ICD_FILENAMES", by_name_absent["doctests"].env)
+        self.assertNotIn("VK_ICD_FILENAMES", by_name_absent["vk-layer-probe"].env)
 
     def test_pyproject_toml_triggers_ruff_and_mypy(self) -> None:
         _, steps, warnings = vp.build_plan(

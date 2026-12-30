@@ -114,7 +114,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Fail instead of warning when optional tools "
-            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, mypy, typos) are missing"
+            "(cargo-deny, cargo-machete, naga, actionlint, shellcheck, ruff, mypy, typos) "
+            "are missing"
         ),
     )
     parser.add_argument(
