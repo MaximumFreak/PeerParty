@@ -127,6 +127,23 @@ namespace PeerPartyTest
         if (-not ([System.Management.Automation.PSTypeName]'PeerPartyTest.JobObject').Type) { throw }
     }
 }
+$srcDir = Split-Path -Parent $Test
+# Stage Python test scripts into $Work (%TEMP%) so Player 2's save isolation never hides
+# them when the checkout itself lives under Documents.
+$stageDir = Join-Path $dir 'scripts'
+New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+Copy-Item -Path (Join-Path $srcDir '*.py') -Destination $stageDir -Force
+$runTest = Join-Path $stageDir (Split-Path -Leaf $Test)
+if ((Split-Path -Leaf $Test) -eq 'galaxy_test.py') {
+    $galaxySrc = Join-Path (Split-Path -Parent (Split-Path -Parent $srcDir)) 'crates\hooks\hook_galaxy\src\galaxy'
+    if (Test-Path -LiteralPath (Join-Path $galaxySrc 'vt.rs')) {
+        $galaxyStage = Join-Path $stageDir 'galaxy_vt'
+        New-Item -ItemType Directory -Force -Path (Join-Path $galaxyStage 'vt') | Out-Null
+        Copy-Item -LiteralPath (Join-Path $galaxySrc 'vt.rs') -Destination $galaxyStage -Force
+        Copy-Item -Path (Join-Path $galaxySrc 'vt\*.rs') -Destination (Join-Path $galaxyStage 'vt') -Force
+        $env:PPTEST_GALAXY_VT_DIR = $galaxyStage
+    }
+}
 $job = [PeerPartyTest.JobObject]::CreateKillOnCloseJob()
 $unassigned = @()
 $procs = @()
@@ -137,12 +154,12 @@ try {
         $p = if ($Direct) {
             # The role starts peerparty (one session for every copy), so it needs the exe.
             $env:PPTEST_PEERPARTY = $pp
-            Start-Process -FilePath $py -ArgumentList @("`"$Test`"", $role) `
-                -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory (Split-Path $Test)
+            Start-Process -FilePath $py -ArgumentList @("`"$runTest`"", $role) `
+                -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory $stageDir
         }
         else {
-            Start-Process -FilePath $pp -ArgumentList @('--multi-instance', '--log-dir', "`"$dir\logs`"", "`"$py`"", "`"$Test`"", $role) `
-                -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory (Split-Path $Test)
+            Start-Process -FilePath $pp -ArgumentList @('--multi-instance', '--log-dir', "`"$dir\logs`"", "`"$py`"", "`"$runTest`"", $role) `
+                -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory $stageDir
         }
         if ($job -ne [IntPtr]::Zero -and -not $p.HasExited) {
             if (-not [PeerPartyTest.JobObject]::AssignProcessToJobObject($job, $p.Handle)) {

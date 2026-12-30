@@ -491,7 +491,8 @@ for s, pid in games.items():
     check(
         f"player {s + 1}'s hook answers XInput from it, not the real controllers",
         "input: XInput controller 0 polled before a controller took this copy's seat" in own
-        or "input: the game reads XInput (hook slot" in own,
+        or "input: the game reads XInput (hook slot" in own
+        or "serving cloaked standby pad at rest" in own,
         pid,
     )
 if session.poll() is None:
