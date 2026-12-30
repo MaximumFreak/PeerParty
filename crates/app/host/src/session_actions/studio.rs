@@ -73,6 +73,20 @@ fn sync_studio_slots_from_compositor(host: &mut SessionHost) {
     }
 }
 
+fn apply_studio_slots(
+    c: &mut crate::CompositorWindow,
+    mut slots: Vec<PaneSlot>,
+) -> (Vec<PaneSlot>, usize) {
+    let old_slots = c.slots().to_vec();
+    let mon_count = c.monitors().len();
+    if let Some(cm) = c.companion_monitor() {
+        resolve_companion_commit_slots(&old_slots, &mut slots, cm, mon_count);
+    }
+    c.set_zoomed(false);
+    c.set_layout(LayoutPreset::Slots(slots));
+    (old_slots, mon_count)
+}
+
 pub(crate) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) {
     match action {
         StudioAction::Preview(slots) => {
@@ -80,17 +94,11 @@ pub(crate) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                 c.preview_slots(slots, &host.instances);
             }
         }
-        StudioAction::Commit(mut slots) => {
+        StudioAction::Commit(slots) => {
             let host_mon = host.shell.monitor.unwrap_or(0);
             let mut affected = Vec::new();
             if let Some(c) = host.compositor.as_mut() {
-                let old_slots = c.slots().to_vec();
-                let mon_count = c.monitors().len();
-                if let Some(cm) = c.companion_monitor() {
-                    resolve_companion_commit_slots(&old_slots, &mut slots, cm, mon_count);
-                }
-                c.set_zoomed(false);
-                c.set_layout(LayoutPreset::Slots(slots));
+                let (old_slots, mon_count) = apply_studio_slots(c, slots);
                 let final_slots = c.slots();
                 if mon_count > 1 {
                     for (i, inst) in host
@@ -152,15 +160,9 @@ pub(crate) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
             }
         }
         StudioAction::SetSync(mode) => apply_studio_sync(host, mode),
-        StudioAction::Save(mut slots) => {
+        StudioAction::Save(slots) => {
             let saved_slots = if let Some(c) = host.compositor.as_mut() {
-                let old_slots = c.slots().to_vec();
-                let mon_count = c.monitors().len();
-                if let Some(cm) = c.companion_monitor() {
-                    resolve_companion_commit_slots(&old_slots, &mut slots, cm, mon_count);
-                }
-                c.set_zoomed(false);
-                c.set_layout(LayoutPreset::Slots(slots));
+                apply_studio_slots(c, slots);
                 c.slots().to_vec()
             } else {
                 slots

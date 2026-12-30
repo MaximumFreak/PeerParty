@@ -376,15 +376,18 @@ impl HostWindow {
         self.push_panes();
     }
 
-    /// Updates pane `i`'s corner toast bitmap; returns true if it changed.
-    pub fn set_pane_toast(&mut self, i: usize, toast: Option<Arc<crate::gpu::PaneToast>>) -> bool {
-        if self.pane_toasts.len() <= i {
-            self.pane_toasts.resize(i + 1, None);
+    fn set_pane_bitmap(
+        slots: &mut Vec<Option<Arc<crate::gpu::PaneToast>>>,
+        i: usize,
+        next: Option<Arc<crate::gpu::PaneToast>>,
+    ) -> bool {
+        if slots.len() <= i {
+            slots.resize(i + 1, None);
         }
-        let Some(slot) = self.pane_toasts.get_mut(i) else {
+        let Some(slot) = slots.get_mut(i) else {
             return false;
         };
-        let same = match (&*slot, &toast) {
+        let same = match (&*slot, &next) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
@@ -392,30 +395,26 @@ impl HostWindow {
         if same {
             return false;
         }
-        *slot = toast;
-        self.panes_dirty = true;
+        *slot = next;
         true
+    }
+
+    /// Updates pane `i`'s corner toast bitmap; returns true if it changed.
+    pub fn set_pane_toast(&mut self, i: usize, toast: Option<Arc<crate::gpu::PaneToast>>) -> bool {
+        let changed = Self::set_pane_bitmap(&mut self.pane_toasts, i, toast);
+        if changed {
+            self.panes_dirty = true;
+        }
+        changed
     }
 
     /// Updates pane `i`'s top-left performance HUD bitmap; returns true if it changed.
     pub fn set_pane_hud(&mut self, i: usize, hud: Option<Arc<crate::gpu::PaneToast>>) -> bool {
-        if self.pane_huds.len() <= i {
-            self.pane_huds.resize(i + 1, None);
+        let changed = Self::set_pane_bitmap(&mut self.pane_huds, i, hud);
+        if changed {
+            self.panes_dirty = true;
         }
-        let Some(slot) = self.pane_huds.get_mut(i) else {
-            return false;
-        };
-        let same = match (&*slot, &hud) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return false;
-        }
-        *slot = hud;
-        self.panes_dirty = true;
-        true
+        changed
     }
 
     /// Tells the drawing thread where each copy's frames go and from what, and hides

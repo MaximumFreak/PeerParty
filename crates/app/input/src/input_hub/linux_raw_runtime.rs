@@ -13,7 +13,10 @@ use crate::input_hub::direct::{
     self, DirectEngine, KbStep, mono_ms, mouse_button_label, note_activity, vk_short_label,
 };
 use crate::input_hub::{DirectKbTarget, DirectRouting, RawEvent, raw_kbm};
-use crate::linux_pads::{BTN_SOUTH, EVENT_SIZE, event_node_num, events};
+use crate::linux_pads::{
+    BTN_SOUTH, EVENT_SIZE, EVIOCGBIT_EV, EVIOCGBIT_KEY, EVIOCGID, EVIOCGNAME, EVIOCGPHYS,
+    EVIOCGUNIQ, event_node_num, events, read_ioctl_str,
+};
 
 /// Synthetic device keys used for X11 fallback events when `/dev/input/event*` is
 /// unreadable (e.g. user not in the `input` group). Never collide with FNV-1a evdev keys.
@@ -423,18 +426,6 @@ pub fn release_x11_fallback() {
     dispatch_events(&to_release, false);
 }
 
-/// `_IOC(_IOC_READ, 'E', nr, size)`.
-const fn ior(nr: u32, size: u32) -> libc::c_ulong {
-    ((2u32 << 30) | (size << 16) | (0x45 << 8) | nr) as libc::c_ulong
-}
-
-const EVIOCGID: libc::c_ulong = ior(0x02, 8);
-const EVIOCGNAME: libc::c_ulong = ior(0x06, 128);
-const EVIOCGPHYS: libc::c_ulong = ior(0x07, 128);
-const EVIOCGUNIQ: libc::c_ulong = ior(0x08, 128);
-const EVIOCGBIT_EV: libc::c_ulong = ior(0x20, 4);
-const EVIOCGBIT_KEY: libc::c_ulong = ior(0x21, 96);
-
 /// Returns true when a compositor-forwarded `wl_keyboard` / X11 key-down event has no
 /// backing physical `evdev` keyboard on a Steam Deck / Steam Input system (meaning it
 /// originated from Steam Input's virtual Desktop Config, e.g. A -> Enter pausing the game).
@@ -489,20 +480,6 @@ pub fn should_drop_synthetic_wayland_mouse_button(down: bool) -> bool {
         }
     }
     true
-}
-
-fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
-    let mut buf = [0u8; 128];
-    // SAFETY: `fd` is an open evdev descriptor and `req` writes at most 128 bytes into `buf`.
-    let n = unsafe { libc::ioctl(fd, req, buf.as_mut_ptr()) };
-    if n > 0 {
-        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        String::from_utf8_lossy(buf.get(..len).unwrap_or(&buf))
-            .trim()
-            .to_string()
-    } else {
-        String::new()
-    }
 }
 
 struct OpenDev {

@@ -337,7 +337,7 @@ fn handle_key_msg(m: u32, w: WPARAM, l: LPARAM, wd: Option<&WindowData>) -> Opti
     let local_fallback =
         wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor));
     match m {
-        WM_KEYDOWN => {
+        WM_KEYDOWN | WM_SYSKEYDOWN if m == WM_KEYDOWN || w != usize::from(VK_F4) => {
             if local_fallback {
                 if !is_session_chord(w) {
                     crate::input::push_local_key(w as u32, true);
@@ -354,7 +354,7 @@ fn handle_key_msg(m: u32, w: WPARAM, l: LPARAM, wd: Option<&WindowData>) -> Opti
             }
             Some(0)
         }
-        WM_KEYUP => {
+        WM_KEYUP | WM_SYSKEYUP if m == WM_KEYUP || w != usize::from(VK_F4) => {
             if local_fallback {
                 crate::input::push_local_key(w as u32, false);
                 return Some(0);
@@ -379,36 +379,6 @@ fn handle_key_msg(m: u32, w: WPARAM, l: LPARAM, wd: Option<&WindowData>) -> Opti
                     only_if_held: false,
                 });
             }
-            Some(0)
-        }
-        WM_SYSKEYDOWN if w != usize::from(VK_F4) => {
-            if local_fallback {
-                if !is_session_chord(w) {
-                    crate::input::push_local_key(w as u32, true);
-                }
-                return Some(0);
-            }
-            if !is_session_chord(w) {
-                push_input(ForwardedInput::Key {
-                    msg: m,
-                    w,
-                    l,
-                    only_if_held: false,
-                });
-            }
-            Some(0)
-        }
-        WM_SYSKEYUP if w != usize::from(VK_F4) => {
-            if local_fallback {
-                crate::input::push_local_key(w as u32, false);
-                return Some(0);
-            }
-            push_input(ForwardedInput::Key {
-                msg: m,
-                w,
-                l,
-                only_if_held: is_session_chord(w),
-            });
             Some(0)
         }
         _ => None,

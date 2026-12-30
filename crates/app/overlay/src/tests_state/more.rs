@@ -1,7 +1,6 @@
 use super::{draw, sample_state, two_seats};
 use crate::*;
-use egui::{self, Color32, Pos2, Rect, Vec2};
-use peerparty_gfx::raster::{Canvas, Textures};
+use peerparty_gfx::raster::Textures;
 use peerparty_protocol::ipc::{HostMsg, Notice, NoticeCode};
 use peerparty_rt::store::Prefs;
 use peerparty_rt::t;
@@ -48,25 +47,9 @@ fn pages_render() {
             o.tip =
                 Some("Tip: if Game Bar opens too, turn off Settings > Gaming > Game Bar".into());
         }
-        let mut canvas = Canvas::new(w, h);
         // Two passes: the first lays out, the second draws with fonts ready.
-        for _ in 0..2 {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(
-                    Pos2::ZERO,
-                    Vec2::new(w as f32, h as f32),
-                )),
-                ..Default::default()
-            };
-            let mut out_cmds = Vec::new();
-            let out = ctx.run_ui(input, |ui| {
-                o.frame(ui, Nav::default(), &mut prefs, &mut out_cmds);
-            });
-            tex.apply(out.textures_delta);
-            let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
-            canvas.clear(Color32::from_black_alpha(150));
-            tex.draw(&mut canvas, &prims, out.pixels_per_point, (0.0, 0.0));
-        }
+        let _ = super::draw(&ctx, &mut tex, &mut o, &mut prefs, Nav::default());
+        let canvas = super::draw(&ctx, &mut tex, &mut o, &mut prefs, Nav::default());
         let opaque = canvas.px.iter().filter(|p| *p >> 24 == 255).count();
         assert!(opaque > 10_000, "page {i} drew {opaque} opaque pixels");
         if let Some(d) = &dir {

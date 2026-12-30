@@ -514,39 +514,31 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
                 }
                 continue;
             }
-            if home
-                && !host.prefs.ui.guide_tip_shown
-                && let Some(pane) = host.overlay.panes.get_mut(i)
-            {
-                pane.overlay.tip = Some(peerparty_rt::t!("toast.gamebar_tip").into());
-                host.prefs.edit_if(|p| {
-                    p.ui.guide_tip_shown = true;
-                    true
-                });
-                host.save_prefs();
-            }
-            let page = host.landing(i);
-            host.show(i, page, false, &why);
+            open_pane_with_guide_tip(host, i, home, &why);
             continue;
         }
         // Already open (Home only opens it), or opened by another way this tick.
         if host.overlay.panes.get(i).is_some_and(|p| p.visible) {
             continue;
         }
-        if home
-            && !host.prefs.ui.guide_tip_shown
-            && let Some(pane) = host.overlay.panes.get_mut(i)
-        {
-            pane.overlay.tip = Some(peerparty_rt::t!("toast.gamebar_tip").into());
-            host.prefs.edit_if(|p| {
-                p.ui.guide_tip_shown = true;
-                true
-            });
-            host.save_prefs();
-        }
-        let page = host.landing(i);
-        host.show(i, page, false, &why);
+        open_pane_with_guide_tip(host, i, home, &why);
     }
+}
+
+fn open_pane_with_guide_tip(host: &mut SessionHost, i: usize, home: bool, why: &str) {
+    if home
+        && !host.prefs.ui.guide_tip_shown
+        && let Some(pane) = host.overlay.panes.get_mut(i)
+    {
+        pane.overlay.tip = Some(peerparty_rt::t!("toast.gamebar_tip").into());
+        host.prefs.edit_if(|p| {
+            p.ui.guide_tip_shown = true;
+            true
+        });
+        host.save_prefs();
+    }
+    let page = host.landing(i);
+    host.show(i, page, false, why);
 }
 
 /// Game Bar's overlay opened or closed over the game. While it's open the keyboard,

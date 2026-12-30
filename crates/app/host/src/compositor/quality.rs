@@ -170,52 +170,53 @@ impl CompositorWindow {
             .is_some_and(CompositorOutput::has_gpu_toast)
     }
 
-    /// Sets or clears pane `i`'s GPU corner toast (drawn inside pane `i` in Layer 1).
-    pub fn set_pane_toast(&mut self, i: usize, toast: Option<Arc<crate::gpu::PaneToast>>) {
+    fn update_pane_bitmap(
+        &mut self,
+        i: usize,
+        bmp: Option<Arc<crate::gpu::PaneToast>>,
+        set_cached: fn(&mut CachedPane, Option<Arc<crate::gpu::PaneToast>>) -> bool,
+        push: fn(&mut CompositorOutput, usize, Option<Arc<crate::gpu::PaneToast>>),
+    ) {
         if self.cached_panes.len() <= i {
             self.cached_panes.resize_with(i + 1, CachedPane::default);
         }
         let Some(slot) = self.cached_panes.get_mut(i) else {
             return;
         };
-        if !slot.set_toast(toast.clone()) {
+        if !set_cached(slot, bmp.clone()) {
             return;
         }
         let m = self.pane_monitor(i);
         if !self.is_previewing_other_monitor(m)
             && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
         {
-            w.set_pane_toast_and_push(i, toast.clone());
+            push(w, i, bmp.clone());
         }
         if let Some(hm) = self.preview_host_for(m)
             && let Some(wh) = self.outputs.get_mut(hm).and_then(Option::as_mut)
         {
-            wh.set_pane_toast_and_push(i, toast);
+            push(wh, i, bmp);
         }
+    }
+
+    /// Sets or clears pane `i`'s GPU corner toast (drawn inside pane `i` in Layer 1).
+    pub fn set_pane_toast(&mut self, i: usize, toast: Option<Arc<crate::gpu::PaneToast>>) {
+        self.update_pane_bitmap(
+            i,
+            toast,
+            CachedPane::set_toast,
+            CompositorOutput::set_pane_toast_and_push,
+        );
     }
 
     /// Sets or clears pane `i`'s top-left GPU performance HUD (drawn in Layer 1 during live play).
     pub fn set_pane_hud(&mut self, i: usize, hud: Option<Arc<crate::gpu::PaneToast>>) {
-        if self.cached_panes.len() <= i {
-            self.cached_panes.resize_with(i + 1, CachedPane::default);
-        }
-        let Some(slot) = self.cached_panes.get_mut(i) else {
-            return;
-        };
-        if !slot.set_hud(hud.clone()) {
-            return;
-        }
-        let m = self.pane_monitor(i);
-        if !self.is_previewing_other_monitor(m)
-            && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
-        {
-            w.set_pane_hud_and_push(i, hud.clone());
-        }
-        if let Some(hm) = self.preview_host_for(m)
-            && let Some(wh) = self.outputs.get_mut(hm).and_then(Option::as_mut)
-        {
-            wh.set_pane_hud_and_push(i, hud);
-        }
+        self.update_pane_bitmap(
+            i,
+            hud,
+            CachedPane::set_hud,
+            CompositorOutput::set_pane_hud_and_push,
+        );
     }
 
     /// Ref-counted Win32 event handle waking the GPU compositor thread hosting pane `i`.

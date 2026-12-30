@@ -320,7 +320,7 @@ fn shared_direct_mouse_updates_deltas_without_publish_stepping_them_back() {
 
     // Simulate `peerparty-rawinput` writing fresher raw deltas for the active shared mouse.
     let mut st = raw::ThreadState::default();
-    st.routing = std::sync::Arc::new(DirectRouting {
+    st.engine.routing = std::sync::Arc::new(DirectRouting {
         shared_mouse: Some(DirectMouseTarget {
             mapping: mapping.clone(),
             hwnd: 0,

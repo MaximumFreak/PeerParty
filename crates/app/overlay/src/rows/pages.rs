@@ -320,28 +320,18 @@ impl Overlay {
                     out.push(msg(HostMsg::Copy { text: l.id.clone() }));
                 }
             }
-            Action::CopyMyIp => {
-                if !st.me_ip.is_empty() {
-                    let ip = st.me_ip.clone();
-                    out.push(msg(HostMsg::Copy { text: ip.clone() }));
-                    self.notice = Some((
-                        t!("overlay.copied_ip", ip = ip),
-                        Instant::now() + std::time::Duration::from_secs(3),
-                    ));
-                }
-            }
-            Action::CopyMyStandIn => {
-                if !st.me_stand_in.is_empty() {
-                    let ip = st.me_stand_in.clone();
-                    out.push(msg(HostMsg::Copy { text: ip.clone() }));
-                    self.notice = Some((
-                        t!("overlay.copied_ip", ip = ip),
-                        Instant::now() + std::time::Duration::from_secs(3),
-                    ));
-                }
-            }
-            Action::CopyPeerIp(i) => {
-                if let Some(ip) = st.peers.get(i).and_then(|p| self.peer_connect_addr(p)) {
+            Action::CopyMyIp | Action::CopyMyStandIn | Action::CopyPeerIp(_) => {
+                let ip = match a {
+                    Action::CopyMyIp => (!st.me_ip.is_empty()).then(|| st.me_ip.clone()),
+                    Action::CopyMyStandIn => {
+                        (!st.me_stand_in.is_empty()).then(|| st.me_stand_in.clone())
+                    }
+                    Action::CopyPeerIp(i) => {
+                        st.peers.get(i).and_then(|p| self.peer_connect_addr(p))
+                    }
+                    _ => None,
+                };
+                if let Some(ip) = ip {
                     out.push(msg(HostMsg::Copy { text: ip.clone() }));
                     self.notice = Some((
                         t!("overlay.copied_ip", ip = ip),

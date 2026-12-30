@@ -49,8 +49,8 @@ impl CachedPane {
         })
     }
 
-    pub fn set_toast(&mut self, toast: Option<Arc<PaneToast>>) -> bool {
-        let same = match (&self.toast, &toast) {
+    fn replace_bitmap(slot: &mut Option<Arc<PaneToast>>, next: Option<Arc<PaneToast>>) -> bool {
+        let same = match (&*slot, &next) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
@@ -58,21 +58,16 @@ impl CachedPane {
         if same {
             return false;
         }
-        self.toast = toast;
+        *slot = next;
         true
     }
 
+    pub fn set_toast(&mut self, toast: Option<Arc<PaneToast>>) -> bool {
+        Self::replace_bitmap(&mut self.toast, toast)
+    }
+
     pub fn set_hud(&mut self, hud: Option<Arc<PaneToast>>) -> bool {
-        let same = match (&self.hud, &hud) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return false;
-        }
-        self.hud = hud;
-        true
+        Self::replace_bitmap(&mut self.hud, hud)
     }
 }
 

@@ -132,6 +132,59 @@ pub(crate) fn snap_value(v: u16, extra: &[u16], enabled: bool) -> u16 {
     best
 }
 
+pub(super) fn divider_bounds(slots: &[PaneSlot], d: &SharedDivider) -> Option<(u16, u16)> {
+    let mut min_pos = NORM_MIN;
+    let mut max_pos = NORM_SCALE - NORM_MIN;
+    for &i in &d.neg {
+        if let Some(slot) = slots.get(i) {
+            let base = match d.axis {
+                Axis::Vertical => slot.rect.x,
+                Axis::Horizontal => slot.rect.y,
+            };
+            min_pos = min_pos.max(base.saturating_add(NORM_MIN));
+        }
+    }
+    for &i in &d.pos_panes {
+        if let Some(slot) = slots.get(i) {
+            let far = match d.axis {
+                Axis::Vertical => slot.rect.right(),
+                Axis::Horizontal => slot.rect.bottom(),
+            };
+            max_pos = max_pos.min(far.saturating_sub(NORM_MIN));
+        }
+    }
+    (min_pos <= max_pos).then_some((min_pos, max_pos))
+}
+
+pub(super) fn move_divider(slots: &mut [PaneSlot], d: &SharedDivider, target: u16) {
+    for &i in &d.neg {
+        if let Some(slot) = slots.get_mut(i) {
+            match d.axis {
+                Axis::Vertical => slot.rect.w = target.saturating_sub(slot.rect.x).max(NORM_MIN),
+                Axis::Horizontal => {
+                    slot.rect.h = target.saturating_sub(slot.rect.y).max(NORM_MIN);
+                }
+            }
+        }
+    }
+    for &i in &d.pos_panes {
+        if let Some(slot) = slots.get_mut(i) {
+            match d.axis {
+                Axis::Vertical => {
+                    let far = slot.rect.right();
+                    slot.rect.x = target;
+                    slot.rect.w = far.saturating_sub(target).max(NORM_MIN);
+                }
+                Axis::Horizontal => {
+                    let far = slot.rect.bottom();
+                    slot.rect.y = target;
+                    slot.rect.h = far.saturating_sub(target).max(NORM_MIN);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn apply_divider_drag(
     start_slots: &[PaneSlot],
     d: &SharedDivider,
@@ -147,57 +200,12 @@ pub(crate) fn apply_divider_drag(
             ((pt.y / screen.y.max(1.0)).clamp(0.0, 1.0) * f32::from(NORM_SCALE)).round() as u16
         }
     };
-    let mut min_pos = NORM_MIN;
-    let mut max_pos = NORM_SCALE - NORM_MIN;
-    for &i in &d.neg {
-        if let Some(slot) = start_slots.get(i) {
-            let base = match d.axis {
-                Axis::Vertical => slot.rect.x,
-                Axis::Horizontal => slot.rect.y,
-            };
-            min_pos = min_pos.max(base.saturating_add(NORM_MIN));
-        }
-    }
-    for &i in &d.pos_panes {
-        if let Some(slot) = start_slots.get(i) {
-            let far = match d.axis {
-                Axis::Vertical => slot.rect.right(),
-                Axis::Horizontal => slot.rect.bottom(),
-            };
-            max_pos = max_pos.min(far.saturating_sub(NORM_MIN));
-        }
-    }
-    if min_pos > max_pos {
+    let Some((min_pos, max_pos)) = divider_bounds(start_slots, d) else {
         return start_slots.to_vec();
-    }
+    };
     let target = snap_value(raw, &[], snap).clamp(min_pos, max_pos);
     let mut next = start_slots.to_vec();
-    for &i in &d.neg {
-        if let Some(slot) = next.get_mut(i) {
-            match d.axis {
-                Axis::Vertical => slot.rect.w = target.saturating_sub(slot.rect.x).max(NORM_MIN),
-                Axis::Horizontal => {
-                    slot.rect.h = target.saturating_sub(slot.rect.y).max(NORM_MIN);
-                }
-            }
-        }
-    }
-    for &i in &d.pos_panes {
-        if let Some(slot) = next.get_mut(i) {
-            match d.axis {
-                Axis::Vertical => {
-                    let far = slot.rect.right();
-                    slot.rect.x = target;
-                    slot.rect.w = far.saturating_sub(target).max(NORM_MIN);
-                }
-                Axis::Horizontal => {
-                    let far = slot.rect.bottom();
-                    slot.rect.y = target;
-                    slot.rect.h = far.saturating_sub(target).max(NORM_MIN);
-                }
-            }
-        }
-    }
+    move_divider(&mut next, d, target);
     next
 }
 

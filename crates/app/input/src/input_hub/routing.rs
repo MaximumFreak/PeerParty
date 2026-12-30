@@ -120,6 +120,89 @@ pub struct KbmDeviceInfo {
     pub last_activity: String,
 }
 
+#[cfg(any(windows, unix))]
+#[derive(Default)]
+pub(crate) struct KbmListCache {
+    entries: Vec<KbmDeviceInfo>,
+    cached_gen: u64,
+    updated_at: Option<std::time::Instant>,
+    in_flight: bool,
+    wake: Option<Box<dyn FnOnce() + Send>>,
+}
+
+#[cfg(any(windows, unix))]
+pub(crate) fn refresh_kbm_list_cache(
+    cache: &'static peerparty_base::sync::Mutex<KbmListCache>,
+    cur_gen: u64,
+    ttl: std::time::Duration,
+    wake: Option<Box<dyn FnOnce() + Send>>,
+    get_gen: fn() -> u64,
+    enumerate: fn() -> Vec<KbmDeviceInfo>,
+) -> Vec<KbmDeviceInfo> {
+    let (out, spawn) = {
+        let mut guard = cache.lock();
+        let stale = guard
+            .updated_at
+            .is_none_or(|at| guard.cached_gen != cur_gen || at.elapsed() >= ttl);
+        let mut should_spawn = false;
+        if stale {
+            if wake.is_some() && guard.wake.is_none() {
+                guard.wake = wake;
+            }
+            if !guard.in_flight {
+                guard.in_flight = true;
+                should_spawn = true;
+            }
+        }
+        (guard.entries.clone(), should_spawn)
+    };
+    if spawn
+        && std::thread::Builder::new()
+            .name("peerparty-kbm-enum".into())
+            .spawn(move || {
+                let mut any_changed = false;
+                for attempt in 0..4 {
+                    let gen_before = get_gen();
+                    let fresh = enumerate();
+                    let gen_after = get_gen();
+                    let (done, wake_cb) = {
+                        let mut guard = cache.lock();
+                        let changed = guard.entries != fresh || guard.updated_at.is_none();
+                        any_changed |= changed;
+                        guard.entries = fresh;
+                        guard.cached_gen = gen_before;
+                        guard.updated_at = Some(std::time::Instant::now());
+                        if gen_after != gen_before && attempt < 3 {
+                            (false, None)
+                        } else {
+                            guard.in_flight = false;
+                            let cb = if any_changed || gen_after != gen_before {
+                                guard.wake.take()
+                            } else {
+                                None
+                            };
+                            guard.wake = None;
+                            (true, cb)
+                        }
+                    };
+                    if done {
+                        if let Some(w) = wake_cb {
+                            w();
+                        }
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            })
+            .is_err()
+    {
+        let mut guard = cache.lock();
+        guard.in_flight = false;
+        guard.wake = None;
+    }
+    out
+}
+
 /// Direct lock-free target for a pinned physical keyboard on the dedicated Raw Input thread.
 #[derive(Clone)]
 pub struct DirectKbTarget {
@@ -263,6 +346,77 @@ pub(super) fn route_profile_excluding(
     )
 }
 
+pub(super) fn apply_kbm_profile(
+    s: &mut InputSnapshot,
+    profile: &InstanceInputs,
+    keyboards: &HashMap<u64, VirtualKeyboard>,
+    mice: &HashMap<u64, VirtualMouse>,
+    (pinned_kbs, pinned_mice): (&[u64], &[u64]),
+    (is_focus, multi_mouse, focus_cursor, focus_pane): (
+        bool,
+        bool,
+        Option<(i32, i32)>,
+        PaneProjection,
+    ),
+) {
+    let shared_kbm = if is_focus
+        && (profile.keyboard == KbmDeviceBinding::Shared
+            || profile.mouse == KbmDeviceBinding::Shared)
+    {
+        Some(combined_excluding(
+            keyboards,
+            mice,
+            focus_cursor,
+            pinned_kbs,
+            pinned_mice,
+        ))
+    } else {
+        None
+    };
+
+    // Keyboard (independent of mouse).
+    match profile.keyboard {
+        KbmDeviceBinding::None => s.keyboard = VirtualKeyboard::default(),
+        KbmDeviceBinding::Shared => {
+            s.keyboard = shared_kbm.map_or_else(VirtualKeyboard::default, |(kb, _)| kb);
+        }
+        KbmDeviceBinding::Pinned(kb_key) => {
+            let mut kb = keyboards.get(&kb_key).copied().unwrap_or_default();
+            kb.active = true;
+            kb.device_key = kb_key;
+            s.keyboard = kb;
+        }
+    }
+
+    // Mouse (completely independent of keyboard).
+    match profile.mouse {
+        KbmDeviceBinding::None => s.mouse = VirtualMouse::default(),
+        KbmDeviceBinding::Shared => {
+            if let Some((_, mut ms)) = shared_kbm {
+                ms.virtual_cursor = multi_mouse;
+                s.mouse = ms;
+                if !multi_mouse {
+                    s.pane = focus_pane;
+                }
+            } else {
+                s.mouse = VirtualMouse::default();
+            }
+        }
+        KbmDeviceBinding::Pinned(ms_key) => {
+            let mut ms = mice.get(&ms_key).copied().unwrap_or_default();
+            ms.active = true;
+            ms.device_key = ms_key;
+            ms.virtual_cursor = multi_mouse;
+            s.mouse = ms;
+            // Smart `live_os` retention: when <= 1 mouse is active in the session (even if
+            // multiple keyboards are split!), preserve 0.0 ms OS hardware cursor projection!
+            if !multi_mouse && is_focus {
+                s.pane = focus_pane;
+            }
+        }
+    }
+}
+
 pub(super) fn route_profile_from(ctx: RouteCtx<'_>, devs: RouteDevices<'_>) -> InputSnapshot {
     let RouteCtx {
         profile,
@@ -325,62 +479,14 @@ pub(super) fn route_profile_from(ctx: RouteCtx<'_>, devs: RouteDevices<'_>) -> I
     s.pad_claim_mask = claim_mask;
     s.wheel = wheel;
 
-    let shared_kbm = if is_focus
-        && (profile.keyboard == KbmDeviceBinding::Shared
-            || profile.mouse == KbmDeviceBinding::Shared)
-    {
-        Some(combined_excluding(
-            keyboards,
-            mice,
-            focus_cursor,
-            pinned_kbs,
-            pinned_mice,
-        ))
-    } else {
-        None
-    };
-
-    // 2. Keyboard (independent of mouse).
-    match profile.keyboard {
-        KbmDeviceBinding::None => {}
-        KbmDeviceBinding::Shared => {
-            if let Some((kb, _)) = shared_kbm {
-                s.keyboard = kb;
-            }
-        }
-        KbmDeviceBinding::Pinned(kb_key) => {
-            let mut kb = keyboards.get(&kb_key).copied().unwrap_or_default();
-            kb.active = true;
-            kb.device_key = kb_key;
-            s.keyboard = kb;
-        }
-    }
-
-    // 3. Mouse (completely independent of keyboard).
-    match profile.mouse {
-        KbmDeviceBinding::None => {}
-        KbmDeviceBinding::Shared => {
-            if let Some((_, mut ms)) = shared_kbm {
-                ms.virtual_cursor = multi_mouse;
-                s.mouse = ms;
-                if !multi_mouse {
-                    s.pane = focus_pane;
-                }
-            }
-        }
-        KbmDeviceBinding::Pinned(ms_key) => {
-            let mut ms = mice.get(&ms_key).copied().unwrap_or_default();
-            ms.active = true;
-            ms.device_key = ms_key;
-            ms.virtual_cursor = multi_mouse;
-            s.mouse = ms;
-            // Smart `live_os` retention: when <= 1 mouse is active in the session (even if
-            // multiple keyboards are split!), preserve 0.0 ms OS hardware cursor projection!
-            if !multi_mouse && is_focus {
-                s.pane = focus_pane;
-            }
-        }
-    }
+    apply_kbm_profile(
+        &mut s,
+        profile,
+        keyboards,
+        mice,
+        (pinned_kbs, pinned_mice),
+        (is_focus, multi_mouse, focus_cursor, focus_pane),
+    );
 
     s
 }
