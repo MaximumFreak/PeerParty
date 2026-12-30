@@ -17,8 +17,18 @@ use crate::steam::obj::{call_real, unwrap};
 /// ticket request.
 pub(crate) fn real_steam_client() -> bool {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    ["steamclient64.dll", "steamclient.dll"].iter().any(|n| {
-        let w: Vec<u16> = n.encode_utf16().chain(Some(0)).collect();
+    const fn ascii_wide<const N: usize>(s: &[u8; N]) -> [u16; N] {
+        let mut out = [0u16; N];
+        let mut i = 0;
+        while i < N {
+            out[i] = s[i] as u16;
+            i += 1;
+        }
+        out
+    }
+    const CLIENT64: [u16; 18] = ascii_wide(b"steamclient64.dll\0");
+    const CLIENT: [u16; 16] = ascii_wide(b"steamclient.dll\0");
+    [CLIENT64.as_slice(), CLIENT.as_slice()].iter().any(|w| {
         // SAFETY: `w` is a NUL-terminated UTF-16 module name.
         !unsafe { GetModuleHandleW(w.as_ptr()) }.is_null()
     })

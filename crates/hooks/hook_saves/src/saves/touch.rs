@@ -70,7 +70,14 @@ fn seen(path: &str) {
     // --copy-saves a second copy would replace what this run has saved since).
     let full = vfs::full_path(path).unwrap_or_else(|| path.to_string());
     let path = match full.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.to_ascii_uppercase().starts_with(r"UNC\") => rest,
+        Some(rest)
+            if !rest
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case(br"UNC\")) =>
+        {
+            rest
+        }
         _ => full.as_str(),
     };
     // Matched in place: this runs for every file the game opens, and the ids are
@@ -86,15 +93,16 @@ fn seen(path: &str) {
         // Say which save-like paths the game uses that carry none of the ids, so a game
         // that names its saves some other way shows up in the log.
         if STATE.unmatched_shown.load(Ordering::Relaxed) < 40 {
-            let lower = path.to_ascii_lowercase();
-            if (lower.contains("savegame") || lower.contains("my games"))
+            let b = path.as_bytes();
+            if (b.windows(8).any(|w| w.eq_ignore_ascii_case(b"savegame"))
+                || b.windows(8).any(|w| w.eq_ignore_ascii_case(b"my games")))
                 && STATE.unmatched_shown.fetch_add(1, Ordering::Relaxed) < 40
             {
                 let ids = STATE
                     .pairs
                     .read()
                     .iter()
-                    .map(|p| p.ours.clone())
+                    .map(|p| p.ours.as_str())
                     .collect::<Vec<_>>()
                     .join(", ");
                 log!("saves: the game's save path {path} holds none of the ids {ids}");
