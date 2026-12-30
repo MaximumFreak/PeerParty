@@ -15,14 +15,18 @@ fuzz_target!(|data: &[u8]| {
     let _ = auth::read_app_ticket(data);
     let _ = lobby::session_key_in(data);
 
-    if data.len() >= 32 {
+    if let Some((key_iv, tail)) = data.split_at_checked(32)
+        && let Some((key_slice, iv_slice)) = key_iv.split_at_checked(16)
+    {
         let mut key = [0u8; 16];
         let mut iv = [0u8; 16];
-        key.copy_from_slice(&data[..16]);
-        iv.copy_from_slice(&data[16..32]);
-        let _ = crypto::cbc_decrypt(&key, &iv, &data[32..]);
-        let _ = crypto::hmac_sha1(&key, &data[32..]);
-        let _ = crypto::derive(&data[..24], &data[24..]);
+        key.copy_from_slice(key_slice);
+        iv.copy_from_slice(iv_slice);
+        let _ = crypto::cbc_decrypt(&key, &iv, tail);
+        let _ = crypto::hmac_sha1(&key, tail);
+        if let Some((derive_a, derive_b)) = data.split_at_checked(24) {
+            let _ = crypto::derive(derive_a, derive_b);
+        }
     }
 
     if let Ok(s) = std::str::from_utf8(data) {

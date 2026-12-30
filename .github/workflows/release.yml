@@ -290,9 +290,28 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  verify-ci-image:
+    name: Verify Linux CI Image Signature (Cosign)
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify Linux CI image signature with Cosign
+        uses: ./.github/actions/verify-ci-image
+        with:
+          image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
+
   test-linux:
     name: Release Linux Tests
-    needs: prepare
+    needs: [prepare, verify-ci-image]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -343,7 +362,7 @@ jobs:
 
   build-linux:
     name: Build Linux / SteamOS (peerparty)
-    needs: prepare
+    needs: [prepare, verify-ci-image]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -463,12 +482,23 @@ jobs:
           entries: |
             PeerParty-Linux-SteamOS.AppImage|release-assets/PeerParty-Linux-SteamOS.AppImage|134217728
 
-      - name: Stage SBOMs and THIRD-PARTY-NOTICES.md for attestation and signing
+      - name: Stage SBOMs, THIRD-PARTY-NOTICES.md, and SHA256SUMS for attestation and signing
         shell: bash
         run: |
           set -euo pipefail
           cp linux-bin/peerparty-linux-sbom.cdx.json release-assets/peerparty-linux-sbom.cdx.json
           cp THIRD-PARTY-NOTICES.md release-assets/THIRD-PARTY-NOTICES.md
+          cat \
+            release-assets/peerparty.exe.sha256 \
+            release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
+            > release-assets/SHA256SUMS
+          (
+            cd release-assets
+            sha256sum \
+              peerparty-windows-sbom.cdx.json \
+              peerparty-linux-sbom.cdx.json \
+              THIRD-PARTY-NOTICES.md
+          ) >> release-assets/SHA256SUMS
 
       - name: Generate build provenance attestations
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
@@ -476,6 +506,10 @@ jobs:
           subject-path: |
             release-assets/peerparty.exe
             release-assets/PeerParty-Linux-SteamOS.AppImage
+            release-assets/peerparty-windows-sbom.cdx.json
+            release-assets/peerparty-linux-sbom.cdx.json
+            release-assets/THIRD-PARTY-NOTICES.md
+            release-assets/SHA256SUMS
 
       - name: Generate SHA256SUMS and sign release assets with Cosign
         uses: ./.github/actions/sign-release-assets

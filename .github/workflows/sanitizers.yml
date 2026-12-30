@@ -257,9 +257,29 @@ jobs:
           RUSTFLAGS: "--cfg loom"
         run: cargo test --locked -p peerparty_base --test loom_traced_mutex --test loom_seqlock --release
 
+  verify-ci-image:
+    name: Verify Linux CI Image Signature (Cosign)
+    needs: changes
+    if: needs.changes.outputs.coverage == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify Linux CI image signature with Cosign
+        uses: ./.github/actions/verify-ci-image
+        with:
+          image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
+
   coverage:
     name: Coverage (Tier 0/1 + Tier 2a + Linux hooks; vk_layer in ci.yml)
-    needs: changes
+    needs: [changes, verify-ci-image]
     if: needs.changes.outputs.coverage == 'true'
     runs-on: ubuntu-latest
     # Prebaked Ubuntu 22.04 image with GUI/X11/Wayland/Vulkan dev libs needed by Tier 2a crates.

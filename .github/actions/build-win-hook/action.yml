@@ -32,7 +32,9 @@ runs:
         $flags = @(
           "-Clink-arg=/PDBALTPATH:%_PDB%",
           "-Ctarget-feature=+crt-static",
-          "-Cforce-frame-pointers=yes"
+          "-Cforce-frame-pointers=yes",
+          "-C",
+          "control-flow-guard"
         )
         $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
 
@@ -46,15 +48,10 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw "$env:HOOK_ARCH $env:HOOK_PROFILE hook build failed" }
 
         $dll = (Resolve-Path "target/$targetTriple/$profileDir/peerparty_hook.dll").Path
-        $dllBytes = [IO.File]::ReadAllBytes($dll)
-        $latin = [Text.Encoding]::GetEncoding(28591).GetString($dllBytes)
-        if ($latin -match "vcruntime140\.dll") {
-          throw "$outName imports vcruntime140.dll; static CRT flag did not apply"
-        }
 
-        # Verify PE DllCharacteristics hardening flags on built hook DLL.
+        # Verify PE DllCharacteristics hardening flags (including /GUARD:CF) and static CRT imports.
         $peFormat = if ($env:HOOK_ARCH -eq "x64") { "PE32+" } else { "PE32" }
-        & ./tools/pe_hardening.ps1 -Path $dll -Format $peFormat -DisplayName $outName
+        & ./tools/pe_hardening.ps1 -Path $dll -Format $peFormat -DisplayName $outName -RequireCfg -ForbidDynamicCrt
 
         New-Item -ItemType Directory -Force "hook-out" | Out-Null
         Copy-Item $dll "hook-out/$outName"

@@ -49,6 +49,7 @@ runs:
         import os
         import pathlib
         import subprocess
+        import tomllib
         import uuid
 
         target = os.environ.get("SBOM_TARGET", "").strip()
@@ -56,6 +57,29 @@ runs:
         if target:
             meta_cmd.extend(["--filter-platform", target])
         meta = json.loads(subprocess.check_output(meta_cmd, text=True))
+
+        # Parse Cargo.lock SHA-256 checksums for registry crates.
+        lock_hashes_exact: dict[tuple[str, str, str], str] = {}
+        lock_hashes_nv: dict[tuple[str, str], str] = {}
+        lock_nv_ambiguous: set[tuple[str, str]] = set()
+        lock_path = pathlib.Path("Cargo.lock")
+        if lock_path.is_file():
+            lock_data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+            for lpkg in lock_data.get("package", []):
+                checksum = lpkg.get("checksum")
+                if not isinstance(checksum, str) or not checksum:
+                    continue
+                digest = checksum.strip().lower()
+                name = lpkg.get("name", "")
+                ver = lpkg.get("version", "")
+                src = lpkg.get("source") or ""
+                if src:
+                    lock_hashes_exact[(name, ver, src)] = digest
+                nv = (name, ver)
+                if nv in lock_hashes_nv and lock_hashes_nv[nv] != digest:
+                    lock_nv_ambiguous.add(nv)
+                else:
+                    lock_hashes_nv[nv] = digest
 
         resolve = meta.get("resolve") or {}
         nodes_by_id = {n["id"]: n for n in resolve.get("nodes", []) if "id" in n}
@@ -92,6 +116,7 @@ runs:
 
         components = []
         valid_refs = set()
+        crate_hash_count = 0
         for pkg in sorted(meta["packages"], key=lambda p: (p["name"], p["version"], p["id"])):
             bom_ref = pkg["id"]
             if bom_ref not in reachable:
@@ -104,6 +129,15 @@ runs:
                 "version": pkg["version"],
                 "purl": f"pkg:cargo/{pkg['name']}@{pkg['version']}",
             }
+            src = pkg.get("source") or ""
+            checksum = lock_hashes_exact.get((pkg["name"], pkg["version"], src))
+            if checksum is None and src.startswith("registry+"):
+                nv = (pkg["name"], pkg["version"])
+                if nv not in lock_nv_ambiguous:
+                    checksum = lock_hashes_nv.get(nv)
+            if checksum:
+                comp["hashes"] = [{"alg": "SHA-256", "content": checksum}]
+                crate_hash_count += 1
             if pkg.get("license"):
                 comp["licenses"] = [{"expression": pkg["license"]}]
             if pkg.get("repository"):
@@ -218,6 +252,20 @@ runs:
             "https://github.com/MaximumFreak/PeerParty/sbom/" + "|".join(seed_parts),
         )
 
+        def resolve_cargo_version() -> str:
+            try:
+                out = subprocess.check_output(
+                    ["cargo", "--version"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                ).strip()
+                parts = out.split()
+                if len(parts) >= 2:
+                    return parts[1]
+                return out
+            except (OSError, subprocess.CalledProcessError):
+                return "unknown"
+
         bom = {
             "bomFormat": "CycloneDX",
             "specVersion": "1.5",
@@ -225,6 +273,20 @@ runs:
             "version": 1,
             "metadata": {
                 "timestamp": resolve_timestamp(),
+                "tools": {
+                    "components": [
+                        {
+                            "type": "application",
+                            "name": "peerparty-generate-sbom",
+                            "version": "1",
+                        },
+                        {
+                            "type": "application",
+                            "name": "cargo",
+                            "version": resolve_cargo_version(),
+                        },
+                    ]
+                },
                 "component": app_component,
             },
             "components": components,
@@ -236,7 +298,7 @@ runs:
             json.dump(bom, fh, indent=2)
             fh.write("\n")
         print(
-            f"Wrote {out_path} with {len(components)} components, "
+            f"Wrote {out_path} with {len(components)} components ({crate_hash_count} with SHA-256 hashes), "
             f"{len(dependencies)} dependency nodes, and {len(artifact_entries)} artifact hashes."
         )
         EOF

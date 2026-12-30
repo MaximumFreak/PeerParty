@@ -49,9 +49,6 @@ permissions:
   contents: read
   pull-requests: read
 
-env:
-  MIRIFLAGS: "-Zmiri-disable-isolation"
-
 jobs:
   plan:
     name: Plan Miri Shards
@@ -124,6 +121,9 @@ jobs:
 
       - name: Miri test peerparty_protocol (skip OS transport and large payloads)
         if: matrix.shard == 'protocol'
+        env:
+          # proptest FileFailurePersistence calls getcwd() to locate persisted failure files.
+          MIRIFLAGS: "-Zmiri-disable-isolation"
         # transport:: uses OS TCP/UDP loopback sockets.
         # json::tests::parses_large_payloads_and_mixed_escapes parses 256 KiB UTF-8/escape payloads (excessive Miri runtime).
         run: >
