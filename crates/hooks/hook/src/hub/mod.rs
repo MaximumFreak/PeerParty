@@ -156,6 +156,79 @@ fn steam_bypassed(name: &str, this: usize) -> Option<String> {
     Some(format!("{iface} {method}"))
 }
 
+static BAAS_LEARN_SPECS: &[crate::https::learn::BaasLearnSpec] = &[
+    crate::https::learn::BaasLearnSpec {
+        name: "nakama",
+        enabled: || {
+            crate::config::HookConfig::global().sdk.nakama != Some(false)
+                && crate::nakama::config::sdk_detected()
+        },
+        is_known_host: crate::nakama::config::is_host,
+        config_path: || crate::nakama::config::store_dir().map(|d| d.join("config.json")),
+        on_offline_probe: Some(crate::nakama::ensure_port_7350),
+    },
+    crate::https::learn::BaasLearnSpec {
+        name: "braincloud",
+        enabled: || {
+            crate::config::HookConfig::global().sdk.braincloud != Some(false)
+                && crate::braincloud::config::sdk_detected()
+        },
+        is_known_host: crate::braincloud::config::is_host,
+        config_path: || Some(crate::braincloud::config::storage_dir().join("config.json")),
+        on_offline_probe: None,
+    },
+    crate::https::learn::BaasLearnSpec {
+        name: "colyseus",
+        enabled: || {
+            crate::config::HookConfig::global().sdk.colyseus != Some(false)
+                && crate::colyseus::config::sdk_detected()
+        },
+        is_known_host: crate::colyseus::config::is_host,
+        config_path: || crate::colyseus::config::store_dir().map(|d| d.join("config.json")),
+        on_offline_probe: None,
+    },
+    crate::https::learn::BaasLearnSpec {
+        name: "accelbyte",
+        enabled: || {
+            crate::config::HookConfig::global().sdk.accelbyte != Some(false)
+                && crate::accelbyte::config::sdk_detected()
+        },
+        is_known_host: crate::accelbyte::config::is_host,
+        config_path: || crate::accelbyte::config::store_dir().map(|d| d.join("config.json")),
+        on_offline_probe: None,
+    },
+    crate::https::learn::BaasLearnSpec {
+        name: "lootlocker",
+        enabled: || {
+            crate::config::HookConfig::global().sdk.lootlocker != Some(false)
+                && crate::lootlocker::config::sdk_detected()
+        },
+        is_known_host: crate::lootlocker::config::is_host,
+        config_path: || crate::lootlocker::config::store_dir().map(|d| d.join("config.json")),
+        on_offline_probe: None,
+    },
+    crate::https::learn::BaasLearnSpec {
+        name: "beamable",
+        enabled: || {
+            crate::config::HookConfig::global().sdk.beamable != Some(false)
+                && crate::beamable::config::sdk_detected()
+        },
+        is_known_host: crate::beamable::config::is_host,
+        config_path: || Some(crate::beamable::config::storage_dir().join("config.json")),
+        on_offline_probe: None,
+    },
+    crate::https::learn::BaasLearnSpec {
+        name: "pragma",
+        enabled: || {
+            crate::config::HookConfig::global().sdk.pragma != Some(false)
+                && crate::pragma::config::sdk_detected()
+        },
+        is_known_host: crate::pragma::config::is_host,
+        config_path: || Some(crate::pragma::config::storage_dir().join("config.json")),
+        on_offline_probe: None,
+    },
+];
+
 /// Registers the static hub tables and cross-module callbacks with the runtime subsystems (idempotent).
 pub(crate) fn init_tables() {
     peerparty_hook_rt::sys::set_loader_hooks(crate::watch::starting, crate::watch::in_loader);
@@ -192,28 +265,7 @@ pub(crate) fn init_tables() {
     crate::https::learn::register_baas_hooks(crate::https::learn::BaasLearnHooks {
         official: crate::config::modes::official,
         is_service_host: crate::net::dns::is_service_host,
-        nakama_detected: crate::nakama::config::sdk_detected,
-        nakama_is_host: crate::nakama::config::is_host,
-        nakama_store_dir: crate::nakama::config::store_dir,
-        nakama_ensure_port_7350: crate::nakama::ensure_port_7350,
-        braincloud_detected: crate::braincloud::config::sdk_detected,
-        braincloud_is_host: crate::braincloud::config::is_host,
-        braincloud_storage_dir: crate::braincloud::config::storage_dir,
-        colyseus_detected: crate::colyseus::config::sdk_detected,
-        colyseus_is_host: crate::colyseus::config::is_host,
-        colyseus_store_dir: crate::colyseus::config::store_dir,
-        accelbyte_detected: crate::accelbyte::config::sdk_detected,
-        accelbyte_is_host: crate::accelbyte::config::is_host,
-        accelbyte_store_dir: crate::accelbyte::config::store_dir,
-        lootlocker_detected: crate::lootlocker::config::sdk_detected,
-        lootlocker_is_host: crate::lootlocker::config::is_host,
-        lootlocker_store_dir: crate::lootlocker::config::store_dir,
-        beamable_detected: crate::beamable::config::sdk_detected,
-        beamable_is_host: crate::beamable::config::is_host,
-        beamable_storage_dir: crate::beamable::config::storage_dir,
-        pragma_detected: crate::pragma::config::sdk_detected,
-        pragma_is_host: crate::pragma::config::is_host,
-        pragma_storage_dir: crate::pragma::config::storage_dir,
+        specs: BAAS_LEARN_SPECS,
     });
     crate::config::modes::register_dns_bypass(crate::net::dns::bypass_this_thread);
     crate::config::modes::register_in_loader(crate::watch::in_loader);
@@ -243,6 +295,7 @@ pub(crate) fn init_tables() {
         harvest_active: crate::rallyhere::harvest::active,
         harvest_watches: crate::rallyhere::harvest::watches,
         harvest_observed: crate::rallyhere::harvest::observed,
+        harvest_max_body: crate::rallyhere::harvest::MAX_BODY,
         xbox_own_xuid_in: crate::xboxlive::own_xuid_in,
         xbox_learn: crate::xboxlive::learn,
         xbox_shape: crate::xboxlive::shape,
