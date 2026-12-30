@@ -68,7 +68,7 @@ _ACTIONLINT_CACHE_KEY_RE = re.compile(
     r"^\s*key:\s*tool-actionlint-([0-9]+\.[0-9]+\.[0-9]+[^-\s\"']*)(?:-|\s|$)"
 )
 _ACTIONLINT_SHA_RE = re.compile(r'^\s*sha\s*=\s*"([0-9a-fA-F]{64})"')
-_MYPY_PIP_RE = re.compile(r"\bmypy==([0-9]+\.[0-9]+\.[0-9]+[^\s\"']*)")
+_MYPY_PIP_RE = re.compile(r"\bmypy==([0-9]+\.[0-9]+\.[0-9]+(?:[A-Za-z0-9_+-]+|\.[A-Za-z0-9_+-]+)*)")
 _CI_IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 
 
@@ -187,6 +187,14 @@ def _check_tool_versions_toml(
                     in_actionlint_step = False
                 elif re.match(r"^\s*-\s+(?:name|uses):", line):
                     in_actionlint_step = False
+
+    for doc_rel in ("AGENTS.md", "CONTRIBUTING.md", "pyproject.toml"):
+        doc_path = root / doc_rel
+        if not doc_path.is_file():
+            continue
+        for ln, line in enumerate(doc_path.read_text(encoding="utf-8").splitlines(), 1):
+            for m in _MYPY_PIP_RE.finditer(line):
+                _record_ver("mypy", doc_rel, ln, m.group(1))
 
     for tool_name, entry in tools_tbl.items():
         if not isinstance(entry, dict):

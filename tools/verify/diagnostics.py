@@ -16,6 +16,9 @@ _MYPY_DIAG_RE = re.compile(
     r"^(.+?):(\d+)(?::\d+)?:\s+(error|warning|note):\s+(.*?)(?:\s+\[([A-Za-z0-9_-]+)\])?\s*$"
 )
 _RUFF_FORMAT_RE = re.compile(r"^Would reformat:\s+(.+?)\s*$")
+_RUSTFMT_DIFF_RE = re.compile(r"^Diff in (.+?)(?:\s+at line\s+(\d+)|:(\d+)):?\s*$")
+_VENDOR_RETOUR_LINE_RE = re.compile(r"^(vendor/retour/[^:\s]+):\s+(.+)$")
+_MISSING_FILE_RE = re.compile(r"^Missing (?:directory:\s+)?(.+)$")
 
 
 def _normalize_diag_path(raw_path: str, root: pathlib.Path | None = None) -> str:
@@ -575,4 +578,135 @@ def parse_ruff_format_diagnostics(
             message=f"Would reformat: {filename}",
             suggestion="Run: ruff format tools tests",
         )
+    return diags
+
+
+def parse_rustfmt_diagnostics(
+    stdout: str, root: pathlib.Path | None = None, *, is_fuzz: bool = False
+) -> list[dict[str, object]]:
+    """Parse `cargo fmt --check` output (`Diff in <path> at line <n>:`) into diagnostics."""
+    diags: list[dict[str, object]] = []
+    seen: set[tuple[str, int | None, str, str]] = set()
+    suggestion = (
+        "Run: cargo fmt --manifest-path fuzz/Cargo.toml" if is_fuzz else "Run: cargo fmt --all"
+    )
+    for raw_line in (stdout or "").splitlines():
+        m = _RUSTFMT_DIFF_RE.match(raw_line.strip())
+        if not m:
+            continue
+        filename = _normalize_diag_path(m.group(1), root=root)
+        line_str = m.group(2) or m.group(3)
+        line_no = int(line_str) if line_str else None
+        if not filename:
+            continue
+        msg = f"Diff in {filename}:{line_no}" if line_no is not None else f"Diff in {filename}"
+        _dedup_append(
+            diags,
+            seen,
+            file=filename,
+            line=line_no,
+            code="format",
+            message=msg,
+            suggestion=suggestion,
+        )
+    return diags
+
+
+def parse_notices_diagnostics(
+    stdout: str, root: pathlib.Path | None = None
+) -> list[dict[str, object]]:
+    """Parse `tools/check_notices.py` output into structured diagnostics."""
+    diags: list[dict[str, object]] = []
+    seen: set[tuple[str, int | None, str, str]] = set()
+    suggestion = (
+        "Regenerate THIRD-PARTY-NOTICES.md via third-party-notices.py "
+        "(on Windows with cargo metadata)"
+    )
+    for raw_line in (stdout or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("THIRD-PARTY-NOTICES.md: "):
+            msg = line[len("THIRD-PARTY-NOTICES.md: ") :].strip()
+            if "missing from notices" in msg:
+                code = "missing-notice"
+            elif "not present in Cargo.lock" in msg:
+                code = "stale-notice"
+            elif "does not match Cargo.lock" in msg:
+                code = "version-mismatch"
+            elif "header declares" in msg:
+                code = "count-mismatch"
+            else:
+                code = "notices"
+            _dedup_append(
+                diags,
+                seen,
+                file="THIRD-PARTY-NOTICES.md",
+                line=None,
+                code=code,
+                message=msg,
+                suggestion=suggestion,
+            )
+            continue
+        mm = _MISSING_FILE_RE.match(line)
+        if mm:
+            filename = _normalize_diag_path(mm.group(1), root=root)
+            _dedup_append(
+                diags,
+                seen,
+                file=filename,
+                line=None,
+                code="missing-file",
+                message=line,
+                suggestion=suggestion,
+            )
+    return diags
+
+
+def parse_vendor_retour_diagnostics(
+    stdout: str, root: pathlib.Path | None = None
+) -> list[dict[str, object]]:
+    """Parse `tools/check_vendor_retour.py` output into structured diagnostics."""
+    diags: list[dict[str, object]] = []
+    seen: set[tuple[str, int | None, str, str]] = set()
+    suggestion = (
+        "Update vendor/retour/PATCHES.md and PATCHED_FILE_SHA256 "
+        "in tools/check_vendor_retour.py if intentional"
+    )
+    for raw_line in (stdout or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        vm = _VENDOR_RETOUR_LINE_RE.match(line)
+        if vm:
+            filename = _normalize_diag_path(vm.group(1), root=root)
+            msg = vm.group(2).strip()
+            if "SHA-256 mismatch" in msg:
+                code = "sha256-mismatch"
+            elif "missing" in msg.lower():
+                code = "missing-file"
+            else:
+                code = "vendor-retour"
+            _dedup_append(
+                diags,
+                seen,
+                file=filename,
+                line=None,
+                code=code,
+                message=msg,
+                suggestion=suggestion,
+            )
+            continue
+        mm = _MISSING_FILE_RE.match(line)
+        if mm:
+            filename = _normalize_diag_path(mm.group(1), root=root)
+            _dedup_append(
+                diags,
+                seen,
+                file=filename,
+                line=None,
+                code="missing-file",
+                message=line,
+                suggestion=suggestion,
+            )
     return diags

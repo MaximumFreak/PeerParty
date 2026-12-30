@@ -125,6 +125,55 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertIn("check-vendor-retour", names)
         self.assertEqual(warnings, [])
 
+    def test_pyproject_toml_triggers_ruff_and_mypy(self) -> None:
+        _, steps, warnings = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["pyproject.toml"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            has_ruff=True,
+            has_mypy=True,
+            mypy_exe="/opt/mypy-venv/bin/mypy",
+            check_linters=True,
+            python_exe="python3",
+        )
+        names = [s.name for s in steps]
+        self.assertIn("ruff", names)
+        self.assertIn("ruff-format", names)
+        self.assertIn("mypy", names)
+        mypy_step = next(s for s in steps if s.name == "mypy")
+        self.assertEqual(mypy_step.cmd, ("/opt/mypy-venv/bin/mypy", "tools"))
+        self.assertEqual(warnings, [])
+
+    def test_resolve_mypy_venv_fallback(self) -> None:
+        import tempfile
+        import verify.common as vc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = pathlib.Path(tmp)
+            venv_mypy = fake_home / ".local" / "share" / "mypy-venv" / "bin" / "mypy"
+            venv_mypy.parent.mkdir(parents=True)
+            venv_mypy.write_text("#!/bin/sh\n", encoding="utf-8")
+            with (
+                mock.patch.object(vc.shutil, "which", return_value=None),
+                mock.patch.object(vc.pathlib.Path, "home", return_value=fake_home),
+                mock.patch.object(vc.os, "access", return_value=True),
+            ):
+                self.assertEqual(vc.resolve_mypy(), str(venv_mypy))
+                self.assertTrue(vc.detect_mypy())
+
+            with (
+                mock.patch.object(vc.shutil, "which", return_value=None),
+                mock.patch.object(vc.pathlib.Path, "home", return_value=fake_home),
+                mock.patch.object(vc.os, "access", return_value=False),
+            ):
+                self.assertIsNone(vc.resolve_mypy())
+                self.assertFalse(vc.detect_mypy())
+
     def test_linter_parity_path_gating_and_strict_warnings(self) -> None:
         _, steps_py, warnings_py = vp.build_plan(
             self.graph,
@@ -740,6 +789,117 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertEqual(by_name["mypy"]["diagnostics"][0]["code"], "assignment")
         self.assertEqual(len(by_name["ruff-format"]["diagnostics"]), 1)
         self.assertEqual(by_name["ruff-format"]["diagnostics"][0]["file"], "tools/b.py")
+
+    def test_parse_rustfmt_diagnostics(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        raw = (
+            f"Diff in {root / 'crates' / 'core' / 'base' / 'src' / 'lib.rs'} at line 42:\n"
+            "-let x=1;\n"
+            "+let x = 1;\n"
+            "Diff in fuzz/fuzz_targets/decode.rs:7:\n"
+        )
+        diags = vd.parse_rustfmt_diagnostics(raw, root=root)
+        self.assertEqual(len(diags), 2)
+        self.assertEqual(diags[0]["file"], "crates/core/base/src/lib.rs")
+        self.assertEqual(diags[0]["line"], 42)
+        self.assertEqual(diags[0]["code"], "format")
+        self.assertEqual(diags[0]["suggestion"], "Run: cargo fmt --all")
+        self.assertEqual(diags[1]["file"], "fuzz/fuzz_targets/decode.rs")
+        self.assertEqual(diags[1]["line"], 7)
+
+        fuzz_diags = vd.parse_rustfmt_diagnostics(
+            "Diff in fuzz/fuzz_targets/decode.rs at line 3:\n", is_fuzz=True
+        )
+        self.assertEqual(
+            fuzz_diags[0]["suggestion"], "Run: cargo fmt --manifest-path fuzz/Cargo.toml"
+        )
+
+    def test_parse_notices_and_vendor_retour_diagnostics(self) -> None:
+        notices_raw = (
+            "THIRD-PARTY-NOTICES.md: header declares 10 crates but 9 crate bullets were found\n"
+            "THIRD-PARTY-NOTICES.md: crate 'foo 1.0.0' is not present in Cargo.lock\n"
+            "THIRD-PARTY-NOTICES.md: direct runtime dependency 'bar' is missing from notices\n"
+        )
+        ndiags = vd.parse_notices_diagnostics(notices_raw)
+        self.assertEqual(len(ndiags), 3)
+        self.assertEqual(
+            [d["code"] for d in ndiags],
+            ["count-mismatch", "stale-notice", "missing-notice"],
+        )
+        self.assertEqual(ndiags[0]["file"], "THIRD-PARTY-NOTICES.md")
+
+        retour_raw = (
+            "vendor/retour/src/error.rs: SHA-256 mismatch (expected aaa, actual bbb)\n"
+            "vendor/retour/PATCHES.md: missing documentation entry for `src/error.rs`\n"
+        )
+        vdiags = vd.parse_vendor_retour_diagnostics(retour_raw)
+        self.assertEqual(len(vdiags), 2)
+        self.assertEqual(vdiags[0]["file"], "vendor/retour/src/error.rs")
+        self.assertEqual(vdiags[0]["code"], "sha256-mismatch")
+        self.assertEqual(vdiags[1]["file"], "vendor/retour/PATCHES.md")
+        self.assertEqual(vdiags[1]["code"], "missing-file")
+
+    def test_run_steps_dispatches_rustfmt_notices_vendor_retour_diagnostics(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        steps = [
+            vp.Step(
+                "rustfmt",
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys; print('Diff in crates/core/base/src/lib.rs at line 5:'); sys.exit(1)",
+                ),
+            ),
+            vp.Step(
+                "rustfmt-fuzz",
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys; print('Diff in fuzz/fuzz_targets/a.rs at line 2:'); sys.exit(1)",
+                ),
+            ),
+            vp.Step(
+                "check-notices",
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys; print(\"THIRD-PARTY-NOTICES.md: direct runtime dependency 'x' is missing from notices\"); sys.exit(1)",
+                ),
+            ),
+            vp.Step(
+                "check-vendor-retour",
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys; print('vendor/retour/src/util.rs: SHA-256 mismatch (expected a, actual b)'); sys.exit(1)",
+                ),
+            ),
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = vr.run_steps(
+                steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+                keep_going=True,
+            )
+        self.assertEqual(rc, 1)
+        data = json.loads(buf.getvalue())
+        by_name = {s["name"]: s for s in data["steps"]}
+        self.assertEqual(by_name["rustfmt"]["tail"], "")
+        self.assertEqual(by_name["rustfmt"]["diagnostics"][0]["line"], 5)
+        self.assertEqual(
+            by_name["rustfmt-fuzz"]["diagnostics"][0]["suggestion"],
+            "Run: cargo fmt --manifest-path fuzz/Cargo.toml",
+        )
+        self.assertEqual(by_name["check-notices"]["tail"], "")
+        self.assertEqual(by_name["check-notices"]["diagnostics"][0]["code"], "missing-notice")
+        self.assertEqual(by_name["check-vendor-retour"]["tail"], "")
+        self.assertEqual(
+            by_name["check-vendor-retour"]["diagnostics"][0]["code"], "sha256-mismatch"
+        )
 
 
 if __name__ == "__main__":

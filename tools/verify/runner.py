@@ -22,11 +22,14 @@ from .diagnostics import (
     parse_cargo_diagnostics,
     parse_cargo_machete_diagnostics,
     parse_mypy_diagnostics,
+    parse_notices_diagnostics,
     parse_ruff_diagnostics,
     parse_ruff_format_diagnostics,
+    parse_rustfmt_diagnostics,
     parse_shellcheck_diagnostics,
     parse_typos_diagnostics,
     parse_unittest_diagnostics,
+    parse_vendor_retour_diagnostics,
 )
 
 # Read-only pre-Cargo checks that do not mutate source files or share Cargo's
@@ -129,6 +132,23 @@ def _execute_step(
                 has_error_diag = _has_cargo_deny_error_diagnostic(captured_out)
         elif s.name == "cargo-machete" and res.returncode != 0:
             parsed = parse_cargo_machete_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name in ("rustfmt", "rustfmt-fuzz") and res.returncode != 0:
+            parsed = parse_rustfmt_diagnostics(
+                captured_out, root=root, is_fuzz=(s.name == "rustfmt-fuzz")
+            )
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name == "check-notices" and res.returncode != 0:
+            parsed = parse_notices_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name == "check-vendor-retour" and res.returncode != 0:
+            parsed = parse_vendor_retour_diagnostics(captured_out, root=root)
             if parsed:
                 diagnostics = parsed
                 has_error_diag = True

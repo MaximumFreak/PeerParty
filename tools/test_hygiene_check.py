@@ -768,6 +768,43 @@ class HygieneCheckTests(unittest.TestCase):
         self.assertEqual(workspace_checks.NIGHTLY_PIN_WORKFLOWS, ci_checks.NIGHTLY_PIN_WORKFLOWS)
         self.assertIs(workspace_checks.NIGHTLY_PIN_RE, ci_checks.NIGHTLY_PIN_RE)
 
+    def test_check_tool_versions_toml_checks_mypy_doc_pins(self) -> None:
+        from hygiene import ci_checks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            gh = root / ".github"
+            gh.mkdir()
+            (gh / "tool-versions.toml").write_text(
+                '[tools.mypy]\nversion = "2.5.0"\nlocations = []\n',
+                encoding="utf-8",
+            )
+            (root / "AGENTS.md").write_text("Install `mypy==2.5.0`.\n", encoding="utf-8")
+            (root / "CONTRIBUTING.md").write_text("Install `mypy==2.5.0`.\n", encoding="utf-8")
+            (root / "pyproject.toml").write_text("# pip install mypy==2.5.0\n", encoding="utf-8")
+            self.assertEqual(ci_checks._check_tool_versions_toml(root, "", []), [])
+
+            (root / "AGENTS.md").write_text("Install `mypy==2.4.0`.\n", encoding="utf-8")
+            (root / "CONTRIBUTING.md").write_text("Install `mypy==2.3.0`.\n", encoding="utf-8")
+            (root / "pyproject.toml").write_text("# pip install mypy==2.2.0\n", encoding="utf-8")
+            errs = ci_checks._check_tool_versions_toml(root, "", [])
+            self.assertEqual(len(errs), 3, errs)
+            self.assertTrue(any("AGENTS.md:1" in e and "2.4.0" in e for e in errs), errs)
+            self.assertTrue(any("CONTRIBUTING.md:1" in e and "2.3.0" in e for e in errs), errs)
+            self.assertTrue(any("pyproject.toml:1" in e and "2.2.0" in e for e in errs), errs)
+
+    def test_env_lit_re_matches_raw_strings_without_false_positives(self) -> None:
+        self.assertIsNotNone(hc.ENV_LIT_RE.search('std::env::var("PEERPARTY_FOO")'))
+        m = hc.ENV_LIT_RE.search('std::env::var(r"PEERPARTY_RAW")')
+        self.assertIsNotNone(m)
+        assert m is not None
+        self.assertEqual(m.group(0), 'r"PEERPARTY_RAW"')
+        self.assertIsNotNone(hc.ENV_LIT_RE.search('std::env::var(r#"PEERPARTY_HASH"#)'))
+        self.assertIsNone(hc.ENV_LIT_RE.search('env!("PEERPARTY_FOO")'))
+        self.assertIsNone(hc.ENV_LIT_RE.search('option_env!("PEERPARTY_FOO")'))
+        self.assertIsNone(hc.ENV_LIT_RE.search('option_env!(r"PEERPARTY_FOO")'))
+        self.assertIsNone(hc.ENV_LIT_RE.search('env!(r"PEERPARTY_FOO")'))
+
 
 if __name__ == "__main__":
     unittest.main()

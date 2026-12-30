@@ -40,6 +40,7 @@ from .common import (  # noqa: E402, F401
     detect_shellcheck,
     detect_typos,
     linux_doc_crates,
+    resolve_mypy,
     resolve_target_platform,
 )
 from .diagnostics import (  # noqa: E402, F401
@@ -50,8 +51,11 @@ from .diagnostics import (  # noqa: E402, F401
     _has_error_diagnostic,
     parse_cargo_diagnostics,
     parse_mypy_diagnostics,
+    parse_notices_diagnostics,
     parse_ruff_format_diagnostics,
+    parse_rustfmt_diagnostics,
     parse_unittest_diagnostics,
+    parse_vendor_retour_diagnostics,
 )
 from .plan import build_fix_steps, build_plan  # noqa: E402, F401
 from .runner import (  # noqa: E402, F401
@@ -183,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     has_shellcheck = False if args.no_linters else detect_shellcheck()
     has_ruff = False if args.no_linters else detect_ruff()
     has_mypy = False if args.no_linters else detect_mypy()
+    mypy_exe = (resolve_mypy() or "mypy") if has_mypy else "mypy"
     has_typos = False if args.no_linters else detect_typos()
     shellcheck_files = (
         tuple(_git_lines(root, ["ls-files", ".githooks/*", "*.sh"])[1]) if has_shellcheck else ()
@@ -211,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         has_typos=has_typos,
         shellcheck_files=shellcheck_files,
         check_linters=not args.no_linters,
+        mypy_exe=mypy_exe,
     )
     strict_errors: list[str] = []
     if args.strict:
@@ -302,8 +308,12 @@ __all__ = [
     "os",
     "parse_cargo_diagnostics",
     "parse_mypy_diagnostics",
+    "parse_notices_diagnostics",
     "parse_ruff_format_diagnostics",
+    "parse_rustfmt_diagnostics",
     "parse_unittest_diagnostics",
+    "parse_vendor_retour_diagnostics",
+    "resolve_mypy",
     "resolve_target_platform",
     "run_steps",
     "shutil",
