@@ -1,4 +1,5 @@
 use super::*;
+use crate::invite::types::{CODE_PREFIX, JOIN_REQUEST};
 
 /// With auto-accept off an invite waits; accepting it makes the next delivery
 /// "accepted only"; declining drops it; a join we asked for is accepted at once.

@@ -30,7 +30,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use caller::caller_is_peerparty;
+pub(crate) use caller::{caller_is_peerparty, register_in_loader};
 pub use hooks::{attach_iphlpapi, attach_winsock};
 pub use init::init;
 pub use routing::{

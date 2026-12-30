@@ -18,8 +18,7 @@
 //!    PeerParty-answered host, OpenSSL's real `preverify_ok` result (verified against
 //!    PeerParty's session Root CA + SAN) is returned without running the game's CA pin.
 //!
-//! External hosts are never modified: PeerParty's Root CA is not loaded into their
-//! `SSL_CTX`, and their original `SSL_CTX_set_verify` callback runs untouched.
+//! External hosts are never modified: PeerParty's Root CA is not loaded into their `SSL_CTX`, and their original `SSL_CTX_set_verify` callback runs untouched.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -33,9 +32,7 @@ use crate::log;
 use crate::sys::detour::{Armed, DetourSlot};
 use crate::sys::pe;
 
-/// Auto-discovers statically-linked libcurl/OpenSSL in a non-system module when it
-/// contains `ossl_connect_step1` diagnostic strings. For packed executables whose code
-/// unpacks after startup, retries in the background for `RETRY_FOR`.
+/// Auto-discovers statically-linked libcurl/OpenSSL in a non-system module with `ossl_connect_step1` diagnostic strings, retrying in the background for `RETRY_FOR` on packed binaries.
 pub fn attach(base: usize, module: &str, full_path: &str) {
     let lower = full_path.to_ascii_lowercase();
     if lower.contains("\\windows\\") || lower.contains("peerparty_hook") {
@@ -596,7 +593,7 @@ fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
         return;
     };
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || !crate::net::dns::answered_here(&host) {
+    if host.is_empty() || !super::hooks::answered_here(&host) {
         return;
     }
     let copy = match OSSL.copies.get(index) {
@@ -604,7 +601,7 @@ fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
         _ => return,
     };
     let load_addr = copy.load_verify_locations.load(Ordering::Acquire);
-    let Some(pem_path) = crate::https::tls::session_ca_pem_path() else {
+    let Some(pem_path) = super::hooks::session_ca_pem_path() else {
         return;
     };
     // SAFETY: `load_addr` is the discovered `SSL_CTX_load_verify_locations` address.
@@ -648,7 +645,7 @@ fn pin_if_outside_loader(base: usize) -> Option<Option<crate::sys::win::PinnedMo
     if base < 0x1_0000 {
         return None;
     }
-    if crate::watch::in_loader() {
+    if super::hooks::in_loader() {
         return crate::sys::read::readable(base, 64).then_some(None);
     }
     let mut h = std::ptr::null_mut();

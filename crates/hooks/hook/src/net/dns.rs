@@ -145,11 +145,22 @@ impl DnsState {
 static HOOKS: DnsHooks = DnsHooks::new();
 static STATE: DnsState = DnsState::new();
 
+pub(crate) struct DnsHttpsHooks {
+    pub server: fn() -> Option<std::net::Ipv4Addr>,
+    pub offline_probe: fn(&str) -> Option<String>,
+}
+
+static HTTPS_HOOKS: OnceLock<DnsHttpsHooks> = OnceLock::new();
+
+pub(crate) fn register_https_hooks(hooks: DnsHttpsHooks) {
+    let _ = HTTPS_HOOKS.set(hooks);
+}
+
 fn offline_probe_redirect(host: &str) -> Option<String> {
     if BYPASS.with(|b| b.get()) || crate::net::skip("dns") {
         return None;
     }
-    crate::https::learn::try_offline_probe(host)
+    (HTTPS_HOOKS.get()?.offline_probe)(host)
 }
 
 pub fn attach_winsock(exports: &[Export]) -> usize {
@@ -224,17 +235,7 @@ where
     slot.arm(target, detour, "dns", label)
 }
 
-/// A service whose hosts' lookups PeerParty answers (the table: hub/mod.rs `DNS`).
-pub struct DnsService {
-    /// Its layer (`PEERPARTY_SKIP`, catalog id): when it's turned off for this game, a
-    /// lookup of its hosts is noted for the overlay.
-    pub layer: &'static str,
-    /// Whether a looked-up name (lowercase, no trailing dot) is one of its hosts.
-    pub is_host: fn(&str) -> bool,
-    /// Where a lookup of `host` goes instead, as an address's text; None leaves it
-    /// alone (the service is off for this game, or isn't up).
-    pub redirect: fn(&str) -> Option<String>,
-}
+pub use crate::service_types::DnsService;
 
 static SERVICES: OnceLock<&'static [&'static DnsService]> = OnceLock::new();
 
@@ -278,7 +279,10 @@ pub fn answered_here(host: &str) -> bool {
     let Some(to) = redirect(host) else {
         return false;
     };
-    crate::https::server().is_some_and(|ip| to.parse::<std::net::Ipv4Addr>() == Ok(ip))
+    let Some(hooks) = HTTPS_HOOKS.get() else {
+        return false;
+    };
+    (hooks.server)().is_some_and(|ip| to.parse::<std::net::Ipv4Addr>() == Ok(ip))
 }
 
 /// Whether `host` is redirected by PeerParty (local HTTPS stand-in, LAN Photon, or vLAN).

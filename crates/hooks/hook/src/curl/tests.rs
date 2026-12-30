@@ -324,6 +324,7 @@ fn answer(h: usize, body: &[u8]) {
 /// another route's or another host's answer is not held or written.
 #[test]
 fn an_official_call_to_the_title_reaches_the_harvest_through_the_hooked_curl() {
+    crate::hub::init_tables();
     let dir = crate::rallyhere::tests_support::temp_dir("curl-harvest");
     crate::rallyhere::harvest::TEST
         .with(|t| *t.borrow_mut() = Some(("api.example.test".into(), dir.clone())));

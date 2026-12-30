@@ -1,6 +1,12 @@
 use super::state::HOOKS as VLAN_HOOKS;
 use super::state::*;
 
+static IN_LOADER: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
+pub(crate) fn register_in_loader(f: fn() -> bool) {
+    let _ = IN_LOADER.set(f);
+}
+
 /// Returns `(base, end)` of `peerparty_hook.dll` in memory (cached once).
 fn hook_image_range() -> (usize, usize) {
     *RUNTIME.hook_range.get_or_init(|| {
@@ -160,7 +166,7 @@ pub(super) fn real_interfaces(st: &State) -> (&[Ipv4Addr], &[Ipv4Addr]) {
     if let Some((ips, subs)) = st.real_ifaces.get() {
         return (ips, subs);
     }
-    if crate::watch::in_loader() {
+    if IN_LOADER.get().is_some_and(|f| f()) {
         return (&[], &[]);
     }
     let (ips, subs) = st.real_ifaces.get_or_init(|| {

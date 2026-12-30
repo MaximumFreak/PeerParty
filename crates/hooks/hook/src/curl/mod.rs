@@ -31,7 +31,10 @@
 //! curl's status code isn't read; the harvest goes by the body's shape.
 
 pub mod auto;
+mod hooks;
 pub mod tls;
+
+pub(crate) use hooks::{CurlHostHooks, register_host_hooks};
 
 use peerparty_core::sync::traced;
 use std::collections::{HashMap, VecDeque};
@@ -67,7 +70,7 @@ const BAD_ARGUMENT: u32 = 43;
 const BODY_MAX: usize = 4096;
 /// The most of an answer kept for the harvest: one byte over its bound, so a longer one is
 /// seen as too long rather than cut.
-const HARVEST_MAX: usize = crate::rallyhere::harvest::MAX_BODY + 1;
+const HARVEST_MAX: usize = peerparty_hook_rallyhere::harvest::MAX_BODY + 1;
 /// The longest URL read from the game.
 const URL_MAX: usize = 8192;
 /// Requests remembered at most, for a curl whose cleanup isn't hooked.
@@ -574,8 +577,7 @@ pub(super) fn is_xbox(url: &str) -> bool {
 /// Whether a request to `url` is logged by the trace.
 fn traced(kind: Kind, url: &str) -> bool {
     let host = host_of(url);
-    host.ends_with(".xboxlive.com")
-        || (kind != Kind::XCurl && crate::net::dns::is_service_host(&host))
+    host.ends_with(".xboxlive.com") || (kind != Kind::XCurl && hooks::is_service_host(&host))
 }
 
 fn new_slot(h: usize) -> &'static Slot {
@@ -663,17 +665,17 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
     let url = (option == OPT_URL && value != 0)
         .then(|| crate::sys::read::utf8(value, URL_MAX).unwrap_or_default());
     if let Some(u) = &url {
-        crate::https::learn::inspect_url(u);
+        hooks::inspect_url(u);
     }
     let body_opt = matches!(
         option,
         OPT_READFUNCTION | OPT_WRITEFUNCTION | OPT_READDATA | OPT_WRITEDATA
     );
-    let harvesting = (url.is_some() || body_opt) && crate::rallyhere::harvest::active();
+    let harvesting = (url.is_some() || body_opt) && hooks::harvest_active();
     let watched = harvesting
         && url
             .as_deref()
-            .is_some_and(|u| crate::rallyhere::harvest::watches(&host_of(u), split_url(u).1));
+            .is_some_and(|u| hooks::harvest_watches(&host_of(u), split_url(u).1));
     if kind != Kind::XCurl {
         if let Some(url) = &url {
             certificates(copy, h, url);
@@ -683,13 +685,8 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
             let text = (option == tls::OPT_PINNEDPUBLICKEY && value != 0)
                 .then(|| crate::sys::read::utf8(value, URL_MAX).and_then(|t| CString::new(t).ok()))
                 .flatten();
-            if let Some(v) = crate::sys::lock(&STATE.tls).set(
-                h,
-                option,
-                value,
-                text,
-                crate::https::tls::curl_pin,
-            ) {
+            let pin_fn = hooks::curl_pin_fn();
+            if let Some(v) = crate::sys::lock(&STATE.tls).set(h, option, value, text, pin_fn) {
                 value = v.arg();
                 text_value = Some(v);
             }
@@ -778,7 +775,7 @@ fn certificates(copy: &Copy, h: usize, url: &str) {
     let host = tls::https_host(url);
     let local = host.as_deref().is_some_and(answered_here);
     let plan = if local {
-        let Some(pin) = crate::https::tls::curl_pin() else {
+        let Some(pin) = hooks::curl_pin() else {
             return;
         };
         crate::sys::lock(&STATE.tls).url(h, true, Some(pin))
@@ -822,7 +819,7 @@ fn answered_here(host: &str) -> bool {
     if crate::sys::lock(&tests::LOCAL_HOST).as_deref() == Some(host) {
         return true;
     }
-    crate::net::dns::answered_here(host)
+    hooks::answered_here(host)
 }
 
 /// The handle, and the game's callback and data, behind a wrapper's data pointer:
@@ -967,9 +964,7 @@ fn finish(copy: &Copy, kind: Kind, call: Call) {
     let (host, path) = split_url(&call.url);
     let method = call.method();
     if traced(kind, &call.url) {
-        if let Some(x) = crate::xboxlive::own_xuid_in(host, path) {
-            crate::xboxlive::learn(x);
-        }
+        hooks::xbox_learn_from(host, path);
         if trace() {
             log!(
                 "http-trace {} {} {} sent {} got {}",
@@ -981,7 +976,7 @@ fn finish(copy: &Copy, kind: Kind, call: Call) {
             );
         } else {
             let host = host_of(&call.url);
-            let shape = crate::xboxlive::shape(path);
+            let shape = hooks::xbox_shape(path);
             crate::log::throttled_key(("curl", copy.label(), method, &host, &shape), 2, |n| {
                 log!(
                     "curl {} {} https://{host}{shape} n={n}",
@@ -992,7 +987,7 @@ fn finish(copy: &Copy, kind: Kind, call: Call) {
         }
     }
     if call.harvest {
-        crate::rallyhere::harvest::observed(method, path, &call.got);
+        hooks::harvest_observed(method, path, &call.got);
     }
 }
 
