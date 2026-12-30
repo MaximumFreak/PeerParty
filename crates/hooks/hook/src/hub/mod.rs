@@ -16,7 +16,9 @@
 
 pub(crate) mod accounts;
 
-use crate::service_types::{DnsService, HttpsService, InviteCarrier, OverlayListener, SchannelService};
+use crate::service_types::{
+    DnsService, HttpsService, InviteCarrier, OverlayListener, SchannelService,
+};
 
 pub static DNS: &[&DnsService] = &[
     &crate::playfab::DNS,
