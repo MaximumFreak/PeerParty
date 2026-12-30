@@ -2,13 +2,15 @@
 `gfx/src/glsl` into SPIR-V words in `hook_video/src/video/vkshaders.rs` and
 `gfx/src/vkblit_shaders.rs`, between their "generated" markers.
 
-    python tools/vk_shaders.py
+    python3 tools/vk_shaders.py           # or `just shaders`
+    python3 tools/vk_shaders.py --check   # exit non-zero if checked-in SPIR-V words drift
 
 Needs naga (MIT or Apache-2.0; `cargo install naga-cli`) on PATH. The build doesn't: the
 words are checked in, and this is only run when a shader changes. SPIR-V 1.0, so a
 Vulkan 1.0 device takes them; clip space as written (no Y flip).
 """
 
+import argparse
 import subprocess
 import sys
 import tempfile
@@ -79,9 +81,9 @@ def rust_array(name: str, words: list[int], what: str, source: str) -> str:
     return "\n".join(lines)
 
 
-def write_target(
+def render_target(
     target: Path, glsl_dir: Path, shaders: list[tuple[str, str, str]], version: str, tmp: Path
-):
+) -> tuple[str, str]:
     blocks = [
         rust_array(name, compile_words(glsl_dir / src, tmp), what, src)
         for name, src, what in shaders
@@ -89,20 +91,57 @@ def write_target(
     text = target.read_text(encoding="utf-8")
     start, end = text.index(BEGIN), text.index(END)
     generated = f"{BEGIN}\n// {version}\n\n" + "\n\n".join(blocks) + "\n"
-    target.write_text(text[:start] + generated + text[end:], encoding="utf-8", newline="\n")
-    print(f"{target.relative_to(ROOT)}: {', '.join(n for n, _, _ in shaders)}")
+    return text, text[:start] + generated + text[end:]
 
 
-def main():
+def write_target(
+    target: Path,
+    glsl_dir: Path,
+    shaders: list[tuple[str, str, str]],
+    version: str,
+    tmp: Path,
+    *,
+    check: bool = False,
+) -> bool:
+    orig, updated = render_target(target, glsl_dir, shaders, version, tmp)
+    rel = target.relative_to(ROOT)
+    if check:
+        if orig != updated:
+            print(
+                f"DRIFT: {rel} is out of date; run `python3 tools/vk_shaders.py`", file=sys.stderr
+            )
+            return False
+        print(f"ok: {rel}")
+        return True
+    target.write_text(updated, encoding="utf-8", newline="\n")
+    print(f"{rel}: {', '.join(n for n, _, _ in shaders)}")
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Compile Vulkan GLSL shaders to SPIR-V Rust modules"
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify checked-in SPIR-V words are up to date without modifying files",
+    )
+    args = parser.parse_args(argv)
     version = naga("--version")
     if version.returncode != 0:
         sys.exit("naga isn't on PATH: cargo install naga-cli")
     ver = version.stdout.strip()
+    ok = True
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        write_target(TARGET, GLSL, SHADERS, ver, tmp_path)
-        write_target(HOST_TARGET, HOST_GLSL, HOST_SHADERS, ver, tmp_path)
+        ok = write_target(TARGET, GLSL, SHADERS, ver, tmp_path, check=args.check) and ok
+        ok = (
+            write_target(HOST_TARGET, HOST_GLSL, HOST_SHADERS, ver, tmp_path, check=args.check)
+            and ok
+        )
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

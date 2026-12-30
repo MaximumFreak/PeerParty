@@ -106,6 +106,7 @@ from .ci_checks import (
     NIGHTLY_PIN_RE,
     NIGHTLY_PIN_WORKFLOWS,
     check_ci_image_tags,
+    check_fuzz_deny_parity,
     check_nightly_pins,
 )
 from .workspace_checks import (
@@ -188,6 +189,7 @@ __all__ = [
     "check_env_vars_doc",
     "check_file_sizes",
     "check_fn_sizes",
+    "check_fuzz_deny_parity",
     "check_indexing_slicing_policy",
     "check_ip_redaction",
     "check_last_error_guard",

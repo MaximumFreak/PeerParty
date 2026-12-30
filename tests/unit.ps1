@@ -20,10 +20,18 @@ $savedLoopback = [Environment]::GetEnvironmentVariable('PEERPARTY_LOOPBACK', 'Pr
 $savedTestTurns = [Environment]::GetEnvironmentVariable('PEERPARTY_TEST_TURNS', 'Process')
 
 $hasTarget = $false
-foreach ($a in $CargoArgs) {
+$targetsCore = $false
+for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
+    $a = $CargoArgs[$i]
     if ($a -eq '-p' -or $a -eq '--package' -or $a -eq '--workspace' -or $a -eq '--manifest-path') {
         $hasTarget = $true
-        break
+        if (($a -eq '-p' -or $a -eq '--package') -and ($i + 1 -lt $CargoArgs.Count) -and $CargoArgs[$i + 1] -eq 'peerparty_core') {
+            $targetsCore = $true
+        }
+    }
+    elseif ($a -eq '-p=peerparty_core' -or $a -eq '--package=peerparty_core') {
+        $hasTarget = $true
+        $targetsCore = $true
     }
 }
 
@@ -39,7 +47,10 @@ try {
     $env:PEERPARTY_LOOPBACK = '1'
     $env:PEERPARTY_TEST_TURNS = '10'
     if ($useNextest) {
-        & cargo nextest run --profile ci --test-threads 6 @argsList
+        $nextestArgs = @('run', '--profile', 'ci')
+        if ($targetsCore) { $nextestArgs += @('--test-threads', '6') }
+        $nextestArgs += $argsList
+        & cargo nextest @nextestArgs
     }
     else {
         & cargo test @argsList

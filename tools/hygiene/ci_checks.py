@@ -478,3 +478,69 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     errors.extend(_check_tool_versions_toml(root, df_text, scan_files))
 
     return errors
+
+
+_FUZZ_DENY_SECTIONS = ("graph", "advisories", "bans", "sources")
+_FUZZ_DENY_EXTRA_LICENSES = frozenset({"NCSA"})
+
+
+def check_fuzz_deny_parity(root: pathlib.Path) -> list[str]:
+    """Verify `fuzz/deny.toml` matches root `deny.toml` across all policy sections.
+
+    Only `"NCSA"` (for `libfuzzer-sys`) may appear in `fuzz/deny.toml`'s
+    `[licenses].allow` without also appearing in root `deny.toml`.
+    """
+    root_path = root / "deny.toml"
+    fuzz_path = root / "fuzz" / "deny.toml"
+    if not root_path.is_file() or not fuzz_path.is_file():
+        return []
+    try:
+        root_cfg = tomllib.loads(root_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        return [f"deny.toml: failed to parse TOML ({exc})"]
+    try:
+        fuzz_cfg = tomllib.loads(fuzz_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        return [f"fuzz/deny.toml: failed to parse TOML ({exc})"]
+
+    errors: list[str] = []
+    for section in _FUZZ_DENY_SECTIONS:
+        if root_cfg.get(section) != fuzz_cfg.get(section):
+            errors.append(
+                f"fuzz/deny.toml [{section}] differs from deny.toml [{section}] "
+                "(keep deny policies in sync)"
+            )
+
+    root_lic = root_cfg.get("licenses")
+    fuzz_lic = fuzz_cfg.get("licenses")
+    if isinstance(root_lic, dict) and isinstance(fuzz_lic, dict):
+        root_other = {k: v for k, v in root_lic.items() if k != "allow"}
+        fuzz_other = {k: v for k, v in fuzz_lic.items() if k != "allow"}
+        if root_other != fuzz_other:
+            errors.append(
+                "fuzz/deny.toml [licenses] settings (outside allow) differ from deny.toml [licenses]"
+            )
+        root_allow = root_lic.get("allow", [])
+        fuzz_allow = fuzz_lic.get("allow", [])
+        if not isinstance(root_allow, list) or not isinstance(fuzz_allow, list):
+            errors.append("deny.toml / fuzz/deny.toml [licenses].allow must be arrays")
+        else:
+            missing = [lic for lic in root_allow if lic not in fuzz_allow]
+            extra = [
+                lic
+                for lic in fuzz_allow
+                if lic not in root_allow and lic not in _FUZZ_DENY_EXTRA_LICENSES
+            ]
+            if missing:
+                errors.append(
+                    f"fuzz/deny.toml [licenses].allow is missing root license(s): {missing}"
+                )
+            if extra:
+                errors.append(
+                    f"fuzz/deny.toml [licenses].allow has unauthorized extra license(s): {extra} "
+                    f"(only {sorted(_FUZZ_DENY_EXTRA_LICENSES)} allowed)"
+                )
+    elif root_lic != fuzz_lic:
+        errors.append("fuzz/deny.toml [licenses] differs from deny.toml [licenses]")
+
+    return errors

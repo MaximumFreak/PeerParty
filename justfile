@@ -53,8 +53,8 @@ install-hooks:
 # Fast workspace unit and loopback tests without building/embedding hook DLLs
 [unix]
 unit *args:
-    PEERPARTY_HOOKS=none PEERPARTY_LOOPBACK=1 PEERPARTY_TEST_TURNS=10 sh -c 'set -eu; pkgs=$(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args); if command -v cargo-nextest >/dev/null 2>&1; then exec cargo nextest run --profile ci --test-threads 6 --locked $pkgs "$@"; else exec cargo test --locked $pkgs "$@"; fi' -- {{args}}
+    PEERPARTY_HOOKS=none PEERPARTY_LOOPBACK=1 PEERPARTY_TEST_TURNS=10 sh -c 'set -eu; pkgs=$(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args); if command -v cargo-nextest >/dev/null 2>&1; then exec cargo nextest run --profile ci --locked $pkgs "$@"; else exec cargo test --locked $pkgs "$@"; fi' -- {{args}}
 
 [windows]
 unit *args:
-    @pwsh -NoProfile -Command "$env:PEERPARTY_HOOKS='none'; $env:PEERPARTY_LOOPBACK='1'; $env:PEERPARTY_TEST_TURNS='10'; if (Get-Command cargo-nextest -ErrorAction SilentlyContinue) { cargo nextest run --profile ci --test-threads 6 --workspace --locked {{args}} } else { cargo test --workspace --locked {{args}} }; exit $LASTEXITCODE"
+    @if command -v pwsh >/dev/null 2>&1; then ps=pwsh; else ps=powershell.exe; fi; exec "$ps" -NoProfile -ExecutionPolicy Bypass -File tests/unit.ps1 {{args}}

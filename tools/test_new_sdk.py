@@ -260,6 +260,18 @@ class NewSdkTests(unittest.TestCase):
             "| `MODE_STEAMID` | `PEERPARTY_MODE_STEAMID` | Mode override for Steam player ID handling. |\n",
             encoding="utf-8",
         )
+        wg_graph = root / "tools" / "workspace_graph" / "graph.py"
+        wg_graph.parent.mkdir(parents=True)
+        wg_graph.write_text(
+            "LINUX_HOOK_TEST_MEMBERS = frozenset(\n"
+            "    {\n"
+            '        "hook_rt",\n'
+            '        "hook_alpha",\n'
+            '        "hook_omega",\n'
+            "    }\n"
+            ")\n",
+            encoding="utf-8",
+        )
         agents_md = root / "AGENTS.md"
         agents_md.write_text(
             "# Working on PeerParty\n\n"
@@ -308,6 +320,7 @@ class NewSdkTests(unittest.TestCase):
             self.assertIn("Would wire: crates/hooks/hook/src/lib.rs", out)
             self.assertIn("Would wire: crates/core/protocol/src/env.rs", out)
             self.assertIn("Would wire: crates/core/protocol/src/catalog.rs", out)
+            self.assertIn("Would wire: tools/workspace_graph/graph.py", out)
             self.assertIn("Would wire: docs/env-vars.md", out)
             self.assertIn("Would wire: AGENTS.md", out)
             self.assertIn("Remaining domain-specific steps", out)
@@ -340,11 +353,18 @@ class NewSdkTests(unittest.TestCase):
                     "crates/hooks/hook/src/lib.rs",
                     "crates/core/protocol/src/env.rs",
                     "crates/core/protocol/src/catalog.rs",
+                    "tools/workspace_graph/graph.py",
                     "docs/env-vars.md",
                     "AGENTS.md",
                     "docs/design.md",
                 ],
             )
+            graph_text = (root / "tools" / "workspace_graph" / "graph.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn('"hook_beta",', graph_text)
+            self.assertLess(graph_text.index('"hook_alpha"'), graph_text.index('"hook_beta"'))
+            self.assertLess(graph_text.index('"hook_beta"'), graph_text.index('"hook_omega"'))
             self.assertEqual(
                 (root / "Cargo.toml").read_text(encoding="utf-8"),
                 '[workspace]\nmembers = ["crates/hooks/hook_alpha", "crates/hooks/hook_beta", "crates/hooks/hook_omega", "crates/core/base"]\n',

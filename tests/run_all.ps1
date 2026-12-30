@@ -45,8 +45,8 @@
 # $Matrix = @{ <PPTEST_* variable> = [ordered]@{ <label> = @(<the DLL>, <files kept
 # beside it>) } } instead: every SDK version and build of it you have.
 # -Label '*pattern*' keeps the builds whose labels match.
-# Usage: tests\run_all.ps1 [-SkipBuild] [-Exe <path>] [-AllBuilds [-Label <pattern>]] [-Only photon,eos_rtc,...] [-Jobs <n>]
-param([switch]$SkipBuild, [string]$Exe = '', [switch]$AllBuilds, [string]$Label = '*', [string[]]$Only = @(), [int]$Jobs = 0)
+# Usage: tests\run_all.ps1 [-SkipBuild] [-Exe <path>] [-AllBuilds [-Label <pattern>]] [-Only photon,eos_rtc,...] [-Jobs <n>] [-RequireSccache]
+param([switch]$SkipBuild, [string]$Exe = '', [switch]$AllBuilds, [string]$Label = '*', [string[]]$Only = @(), [int]$Jobs = 0, [switch]$RequireSccache)
 # PowerShell -File passes `-Only a,b` as a single string; normalize comma-separated entries.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 # cargo and peerparty report on stderr; Windows PowerShell would stop on that.
@@ -69,8 +69,11 @@ if ($Jobs -lt 1) { $Jobs = [Math]::Max(4, [Math]::Min(8, [int]([Environment]::Pr
 # without it (.cargo/config.toml does not set sccache; PowerShell can't set RUSTC_WRAPPER
 # to the empty value that turns it off).
 if (-not $SkipBuild -and -not $Exe -and -not $env:RUSTC_WRAPPER -and -not (Get-Command sccache -ErrorAction SilentlyContinue)) {
-    Write-Error 'sccache is not installed: winget install Mozilla.sccache (or remove rustc-wrapper from your Cargo config)'
-    exit 1
+    if ($RequireSccache) {
+        Write-Error 'sccache is not installed: winget install Mozilla.sccache (or remove rustc-wrapper from your Cargo config)'
+        exit 1
+    }
+    Write-Warning 'sccache is not installed: building with default rustc (install via winget install Mozilla.sccache or pass -RequireSccache to enforce)'
 }
 $nextest = [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
 
@@ -504,11 +507,31 @@ try {
                 Invoke-CargoTests "$runner (32-bit)" ($x86Args + @('--lib', '--target', 'i686-pc-windows-msvc'))
             }
         }
-        # nextest doesn't run doctests.
+        # nextest doesn't run doctests. Query workspace_graph.py so exclusions match DOCTEST_EXCLUDE / linux_only_members / filter_doctest_crates.
         $t = Get-Date
-        cargo test --doc --workspace --locked --exclude peerparty_vk_layer 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
-        $secs = ((Get-Date) - $t).TotalSeconds
-        if ($LASTEXITCODE -eq 0) { Note 'cargo test --doc' 'pass' '' $secs } else { Note 'cargo test --doc' 'FAIL' 'see output above' $secs }
+        $docQuery = @'
+import json, sys
+sys.path.insert(0, "tools")
+import workspace_graph as wg
+g = wg.load_workspace()
+linux_only = set(g.pkgs_for(g.linux_only_members))
+candidates = [p for p in g.pkgs_for(g.windows_test_members) if p not in wg.DOCTEST_EXCLUDE and p not in linux_only]
+print(json.dumps(wg.filter_doctest_crates(g, candidates)))
+'@
+        $docPkgs = @(& $py -c $docQuery | ConvertFrom-Json)
+        if ($LASTEXITCODE -ne 0) {
+            Note 'cargo test --doc' 'FAIL' 'failed to query doctest crates from workspace_graph.py' 0
+        }
+        elseif ($docPkgs.Count -eq 0) {
+            Note 'cargo test --doc' 'pass' 'no doctest crates found' ((Get-Date) - $t).TotalSeconds
+        }
+        else {
+            $docArgs = @()
+            foreach ($pkg in $docPkgs) { $docArgs += @('-p', $pkg) }
+            cargo test --doc --locked @docArgs 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
+            $secs = ((Get-Date) - $t).TotalSeconds
+            if ($LASTEXITCODE -eq 0) { Note 'cargo test --doc' 'pass' '' $secs } else { Note 'cargo test --doc' 'FAIL' 'see output above' $secs }
+        }
     }
 
     # Which SDK DLLs this run will load, before the exe build, so a 32-bit one can
