@@ -14,7 +14,7 @@ pub(super) type LegacyFn = unsafe extern "C" fn() -> usize;
 pub(super) struct Legacy {
     pub(super) export: &'static str,
     /// Its inline hook, when one could go in.
-    pub(super) hook: Option<GenericDetour<LegacyFn>>,
+    pub(super) hook: DetourSlot<LegacyFn>,
     pub(super) addr: usize,
     /// "SteamMatchMaking", as versions are named.
     pub(super) family: &'static str,
@@ -185,7 +185,7 @@ macro_rules! legacy_accessors {
                     else {
                         return 0;
                     };
-                    let real = match &l.hook {
+                    let real = match l.hook.get() {
                         // SAFETY: forwards to the original legacy accessor detour target.
                         Some(h) => unsafe { h.call() },
                         // SAFETY: calls the resolved legacy accessor export with the same ABI.
@@ -493,9 +493,10 @@ pub(super) fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -
     None
 }
 
-/// The decoy object's vtable: every slot the same method, which notes it was called,
-/// writes an invalid SteamID through its hidden return pointer and returns it, popping
-/// on x86 (thiscall) the hidden pointer and `arg_bytes` of arguments. One per size.
+/// The decoy object's vtable: every slot the same method, which notes it was called and
+/// returns zero (on x86 thiscall, also writing an invalid SteamID through its hidden return
+/// pointer and popping the hidden pointer and `arg_bytes` of arguments). One per size.
+/// On non-x86, `rdx` is not dereferenced because the probed call may not pass an sret pointer.
 pub(super) fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
     let mut tables = crate::sys::lock(&STATE.flat.decoy_tables);
     if let Some(&vt) = tables.get(&arg_bytes) {
@@ -517,12 +518,10 @@ pub(super) fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
     };
     #[cfg(not(target_arch = "x86"))]
     let code = {
-        // mov rax,flag; mov byte [rax],1; mov qword [rdx],0; mov rax,rdx; ret
+        // mov rax,flag; mov byte [rax],1; xor eax,eax; ret
         let mut c = vec![0x48, 0xB8];
         c.extend((flag as u64).to_le_bytes());
-        c.extend([
-            0xC6, 0x00, 0x01, 0x48, 0xC7, 0x02, 0, 0, 0, 0, 0x48, 0x89, 0xD0, 0xC3,
-        ]);
+        c.extend([0xC6, 0x00, 0x01, 0x31, 0xC0, 0xC3]);
         let _ = arg_bytes;
         c
     };

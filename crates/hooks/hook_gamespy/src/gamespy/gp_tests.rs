@@ -71,6 +71,25 @@ fn gp_store_upsert_profile_removes_old_nick_on_rename() {
 }
 
 #[test]
+fn gp_store_rename_preserves_newer_profile_sharing_old_nick() {
+    let mut s = GpStore::new();
+    let mut older = ProfileRecord::for_nick("SharedNick", 20_010, 20_010);
+    older.uniquenick = "SharedNick".to_string();
+    s.upsert_profile(older.clone());
+
+    let mut newer = ProfileRecord::for_nick("sharednick", 20_011, 20_011);
+    newer.uniquenick = "sharednick".to_string();
+    s.upsert_profile(newer);
+    assert_eq!(s.by_nick.get("sharednick"), Some(&20_011));
+
+    // Renaming the older profile must not delete the newer profile's by_nick entry.
+    older.uniquenick = "OlderRenamed".to_string();
+    s.upsert_profile(older);
+    assert_eq!(s.by_nick.get("sharednick"), Some(&20_011));
+    assert_eq!(s.by_nick.get("olderrenamed"), Some(&20_010));
+}
+
+#[test]
 fn gp_store_eviction_preserves_newer_profile_sharing_uniquenick() {
     let mut s = GpStore::new();
     let mut older = ProfileRecord::for_nick("SharedNick", 1, 1);

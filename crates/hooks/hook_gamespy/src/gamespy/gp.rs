@@ -121,7 +121,7 @@ impl GpStore {
         let new_key = rec.uniquenick.to_ascii_lowercase();
         if let Some(existing) = self.profiles.get(&rec.profileid) {
             let old_key = existing.uniquenick.to_ascii_lowercase();
-            if old_key != new_key {
+            if old_key != new_key && self.by_nick.get(&old_key).copied() == Some(rec.profileid) {
                 self.by_nick.remove(&old_key);
             }
             if rec.password.is_empty() && !existing.password.is_empty() {
