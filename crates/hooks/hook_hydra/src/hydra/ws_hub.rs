@@ -23,6 +23,11 @@ pub(super) fn register_lobby_callbacks(on_invite: fn(PeerId, &[u8]), on_lobby: f
     let _ = lobby_callbacks().set((on_invite, on_lobby));
 }
 
+#[cfg(test)]
+pub(super) fn lobby_callbacks_registered() -> bool {
+    lobby_callbacks().get().is_some()
+}
+
 pub(super) fn dispatch_invite_packet(peer: PeerId, data: &[u8]) {
     if let Some((on_invite, _)) = lobby_callbacks().get() {
         on_invite(peer, data);
