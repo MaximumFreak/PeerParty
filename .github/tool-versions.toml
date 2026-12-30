@@ -38,7 +38,7 @@ locations = [
 
 [tools.mypy]
 version = "2.5.0"
-installer = "pip install mypy==2.5.0"
+installer = "pip install --require-hashes -r .github/requirements-mypy.txt"
 locations = [
   ".github/workflows/ci.yml",
 ]
