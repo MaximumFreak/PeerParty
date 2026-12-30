@@ -20,7 +20,7 @@ max-threads = 4
 retries = 0
 # Reported as slow after 60 s; stopped after 5 periods (5 min). The longest tests wait
 # out production intervals of 15 s, and core's network tests may first wait for a turn
-# while other runs on this PC have them all (core/src/test_ports.rs `turn`): three runs
+# while other runs on this PC have them all (crates/core/core/src/test_ports.rs `turn`): three runs
 # at once took about 70 s each for that binary.
 slow-timeout = { period = "60s", terminate-after = 5 }
 # Every failure, not only the first, and their output at the end too.

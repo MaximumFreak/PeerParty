@@ -62,7 +62,6 @@ class VerifyPlanTests(unittest.TestCase):
                 "hygiene",
                 "rustfmt",
                 "clippy-x64",
-                "clippy-lib",
                 "doc-check",
                 "clippy-x86",
                 "tests",
@@ -126,12 +125,11 @@ class VerifyPlanTests(unittest.TestCase):
             [
                 "hygiene",
                 "tools-tests",
+                "check-vendor-retour",
                 "rustfmt",
                 "rustfmt-fuzz",
                 "check-notices",
-                "check-vendor-retour",
                 "clippy-x64",
-                "clippy-lib",
                 "doc-check",
                 "clippy-app",
                 "bin-check",
@@ -143,7 +141,7 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(by_name["doc-check"].env["RUSTDOCFLAGS"], "-D warnings")
         self.assertNotIn("peerparty", by_name["doc-check"].cmd)
         self.assertNotIn("peerparty_hook", by_name["doc-check"].cmd)
-        self.assertIn("dead_code", by_name["clippy-lib"].cmd)
+        self.assertNotIn("clippy-lib", by_name)
         self.assertIn("-D", by_name["clippy-app"].cmd)
         self.assertIn("dead_code", by_name["clippy-app"].cmd)
         self.assertEqual(by_name["tests"].cmd[:2], ("cargo", "test"))
@@ -172,10 +170,10 @@ class VerifyPlanTests(unittest.TestCase):
             [
                 "hygiene",
                 "tools-tests",
+                "check-vendor-retour",
                 "rustfmt",
                 "rustfmt-fuzz",
                 "check-notices",
-                "check-vendor-retour",
                 "clippy-linux",
                 "doc-check",
                 "bin-check",
@@ -292,7 +290,10 @@ class VerifyPlanTests(unittest.TestCase):
             has_ruff=True,
             python_exe="python3",
         )
-        self.assertEqual([s.name for s in steps], ["hygiene", "tools-tests", "ruff", "ruff-format"])
+        self.assertEqual(
+            [s.name for s in steps],
+            ["hygiene", "tools-tests", "check-vendor-retour", "ruff", "ruff-format"],
+        )
         self.assertEqual(len(warnings), 4)
 
         _, steps_no_linters, warnings_no_linters = verify.build_plan(
@@ -308,7 +309,10 @@ class VerifyPlanTests(unittest.TestCase):
             check_linters=False,
             python_exe="python3",
         )
-        self.assertEqual([s.name for s in steps_no_linters], ["hygiene", "tools-tests"])
+        self.assertEqual(
+            [s.name for s in steps_no_linters],
+            ["hygiene", "tools-tests", "check-vendor-retour"],
+        )
         self.assertEqual(warnings_no_linters, [])
 
         fix_steps = verify.build_fix_steps("python3", no_cargo=True)
@@ -335,12 +339,12 @@ class VerifyPlanTests(unittest.TestCase):
             [
                 "hygiene",
                 "tools-tests",
+                "check-vendor-retour",
                 "rustfmt",
                 "rustfmt-fuzz",
                 "cargo-deny",
                 "cargo-deny-fuzz",
                 "check-notices",
-                "check-vendor-retour",
                 "cargo-machete",
             ],
         )
@@ -373,10 +377,11 @@ class VerifyPlanTests(unittest.TestCase):
                 "--manifest-path",
                 "fuzz/Cargo.toml",
                 "--config",
-                "deny.toml",
+                "fuzz/deny.toml",
                 "--locked",
                 "check",
                 "advisories",
+                "licenses",
                 "sources",
             ),
         )
@@ -406,10 +411,10 @@ class VerifyPlanTests(unittest.TestCase):
             [
                 "hygiene",
                 "tools-tests",
+                "check-vendor-retour",
                 "rustfmt",
                 "rustfmt-fuzz",
                 "check-notices",
-                "check-vendor-retour",
             ],
         )
         self.assertEqual(len(warnings_missing), 2)
@@ -513,7 +518,6 @@ class VerifyPlanTests(unittest.TestCase):
         by_name = {s.name: s for s in steps}
         for name in (
             "clippy-x64",
-            "clippy-lib",
             "clippy-x86",
             "clippy-app",
             "doc-check",

@@ -78,7 +78,7 @@ winresource = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
-# Tests claim their ports from core's allocator (core/src/test_ports.rs).
+# Tests claim their ports from core's allocator (crates/core/core/src/test_ports.rs).
 peerparty_core = { path = "../../core/core", features = ["test-util"] }
 peerparty_hook_demonware = { path = "../hook_demonware", features = ["test-util"] }
 peerparty_hook_photon = { path = "../hook_photon", features = ["test-util"] }

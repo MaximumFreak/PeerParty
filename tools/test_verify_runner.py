@@ -128,10 +128,10 @@ class VerifyRunnerTests(unittest.TestCase):
                 [
                     "hygiene",
                     "tools-tests",
+                    "check-vendor-retour",
                     "rustfmt",
                     "rustfmt-fuzz",
                     "check-notices",
-                    "check-vendor-retour",
                     "clippy-linux",
                     "doc-check",
                     "bin-check",
@@ -195,6 +195,7 @@ class VerifyRunnerTests(unittest.TestCase):
                 "fix-map",
                 "hygiene",
                 "tools-tests",
+                "check-vendor-retour",
                 "actionlint",
                 "shellcheck",
                 "ruff",
@@ -469,7 +470,10 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertIs(txt_data["fix"], False)
         self.assertIs(txt_data["keep_going"], False)
         self.assertEqual(txt_data["warnings"], [])
-        self.assertEqual([s["name"] for s in txt_data["steps"]], ["hygiene", "tools-tests"])
+        self.assertEqual(
+            [s["name"] for s in txt_data["steps"]],
+            ["hygiene", "tools-tests", "check-vendor-retour"],
+        )
 
     def test_main_dry_run_json_emits_all_boolean_flags(self) -> None:
         buf = io.StringIO()

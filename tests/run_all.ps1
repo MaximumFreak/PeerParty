@@ -27,7 +27,7 @@
 # and room codes, a PeerParty folder of its own for every job (PEERPARTY_DATA_DIR: identity
 # slots, the peer board, settings), Photon servers on an address of its own
 # (PEERPARTY_PHOTON_IP, 127.81.x.y) and ports claimed for it alone (the same lock files
-# core/src/test_ports.rs uses). The jobs that use the one Steam client take turns across
+# crates/core/core/src/test_ports.rs uses). The jobs that use the one Steam client take turns across
 # runs (a named mutex), as do updates of the kept DLL copies.
 #
 # SDK pairs and Photon run -Jobs at a time (default: half the logical processors, 4 to 8). The Steam tests run one at a time afterwards: they use the real Steam client. EOS and Steam
@@ -174,7 +174,7 @@ function Test-X86($dll) {
     [BitConverter]::ToUInt16($b, $pe + 4) -eq 0x14C
 }
 
-# Ports for this run alone: a block of core/src/test_ports.rs's (same range, same lock
+# Ports for this run alone: a block of crates/core/core/src/test_ports.rs's (same range, same lock
 # files), held open with no sharing until this script exits, once each of its ports
 # binds for TCP and UDP on 127.0.0.1.
 $script:PortLocks = [System.Collections.Generic.List[object]]::new()

@@ -120,6 +120,16 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertIn("check-vendor-retour", names)
         self.assertEqual(warnings, [])
 
+    def test_shaders_check_gated_on_paths_and_naga(self) -> None:
+        with mock.patch.object(vp.shutil, "which", return_value="/usr/bin/naga"):
+            names_shader, _ = self._plan(["crates/app/gfx/src/glsl/compositor.frag"])
+            self.assertIn("shaders-check", names_shader)
+            names_other, _ = self._plan(["README.md"])
+            self.assertNotIn("shaders-check", names_other)
+        with mock.patch.object(vp.shutil, "which", return_value=None):
+            names_missing, _ = self._plan(["crates/app/gfx/src/glsl/compositor.frag"])
+            self.assertNotIn("shaders-check", names_missing)
+
     def test_pyproject_toml_triggers_ruff_and_mypy(self) -> None:
         _, steps, warnings = vp.build_plan(
             self.graph,

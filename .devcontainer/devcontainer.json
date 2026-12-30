@@ -1,0 +1,20 @@
+{
+  "name": "PeerParty (Linux CI image)",
+  "build": {
+    "dockerfile": "../.github/ci/Dockerfile.linux",
+    "context": ".."
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml"
+      ],
+      "settings": {
+        "rust-analyzer.check.command": "clippy",
+        "rust-analyzer.check.extraArgs": ["--no-deps", "--all-targets"]
+      }
+    }
+  },
+  "postCreateCommand": "git --version && rustc --version && cargo nextest --version && (command -v just >/dev/null 2>&1 || echo 'Optional: install the just task runner')"
+}

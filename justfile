@@ -34,6 +34,10 @@ new-sdk name display *args:
 shaders:
     {{python}} tools/vk_shaders.py
 
+# Verify checked-in Vulkan SPIR-V shader words match GLSL sources
+shaders-check:
+    {{python}} tools/vk_shaders.py --check
+
 # Run non-Cargo hygiene and Python unit tests (fast pre-push check)
 hygiene:
     {{python}} tools/verify.py --no-cargo

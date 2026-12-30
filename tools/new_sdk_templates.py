@@ -37,6 +37,7 @@ workspace = true
     lib_rs = f"""//! {display} local LAN stand-in.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable))]
 
 peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
@@ -176,6 +177,13 @@ pub(crate) fn insert_session(id: String, owner: String) {{
         .sessions
         .insert(id, owner);
 }}
+
+#[cfg(test)]
+pub(crate) fn reset_for_test() {{
+    lock_ordered(&*STATE, LockLevel::SdkState, "{slug}.state")
+        .sessions
+        .clear();
+}}
 """
 
     http_rs = f"""//! HTTP request router for the {display} local LAN stand-in.
@@ -250,8 +258,18 @@ pub fn handle(req: &Request) -> HttpResponse {{
 
     tests_rs = f"""//! Unit tests for `peerparty_hook_{slug}`.
 
+use std::sync::{{Mutex, MutexGuard, PoisonError}};
+
 use crate::https::Request;
 use super::{{config, handle, state}};
+
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_state() -> MutexGuard<'static, ()> {{
+    let guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    state::reset_for_test();
+    guard
+}}
 
 fn make_req(method: &str, path: &str, body: &str) -> Request {{
     Request {{
@@ -293,9 +311,10 @@ fn matches_builtin_and_custom_hosts() {{
 
 #[test]
 fn state_tracks_inserted_sessions() {{
-    let before = state::session_count();
+    let _guard = lock_state();
+    assert_eq!(state::session_count(), 0);
     state::insert_session("sess-1".to_string(), "player-1".to_string());
-    assert!(state::session_count() > before);
+    assert_eq!(state::session_count(), 1);
 }}
 """
 
