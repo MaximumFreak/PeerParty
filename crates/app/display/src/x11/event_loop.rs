@@ -325,6 +325,11 @@ impl X11Win {
                 (x.black)(dpy, screen),
             )
         };
+        if win == 0 {
+            // SAFETY: `dpy` was opened above and must be closed when window creation fails.
+            unsafe { (x.close)(dpy) };
+            return None;
+        }
         // SAFETY: `dpy` is open and each CStr literal is NUL-terminated.
         let atom = |n: &CStr| unsafe { (x.intern)(dpy, n.as_ptr(), 0) };
         let in_gs = peerparty_rt::linux_display::in_gamescope();
