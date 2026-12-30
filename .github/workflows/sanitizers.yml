@@ -35,6 +35,7 @@ on:
       - "tools/workspace_graph.py"
       - "tools/workspace_graph/**"
       - ".github/actions/install-rustup-nightly/**"
+      - ".github/actions/setup-rust-nightly/**"
       - ".github/workflows/sanitizers.yml"
   schedule:
     - cron: "0 5 * * *"
@@ -110,28 +111,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Restore pinned nightly toolchain (shared)
-        id: toolchain_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
-
-      - name: Install pinned nightly toolchain with shared components
-        if: steps.toolchain_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-nightly
+      - name: Setup pinned nightly toolchain (shared)
+        uses: ./.github/actions/setup-rust-nightly
         with:
           toolchain: nightly-2026-12-01
           component: clippy,miri,rust-src
           check-component: rust-src
-
-      - name: Save pinned nightly toolchain (shared)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.toolchain_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -174,16 +160,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Restore pinned nightly toolchain (shared)
-        id: toolchain_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
-
-      - name: Install pinned nightly toolchain with shared components
-        if: steps.toolchain_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-nightly
+      - name: Setup pinned nightly toolchain (shared)
+        uses: ./.github/actions/setup-rust-nightly
         with:
           toolchain: nightly-2026-12-01
           component: clippy,miri,rust-src
@@ -330,28 +308,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Restore pinned nightly toolchain (with llvm-tools)
-        id: cov_toolchain_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /usr/local/rustup/toolchains/nightly-2026-12-01*
-          key: rustup-cov-${{ runner.os }}-nightly-2026-12-01
-
-      - name: Install pinned nightly toolchain with llvm-tools
-        if: steps.cov_toolchain_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-nightly
+      - name: Setup pinned nightly toolchain (with llvm-tools)
+        uses: ./.github/actions/setup-rust-nightly
         with:
           toolchain: nightly-2026-12-01
           component: llvm-tools-preview
           check-component: llvm-tools
-
-      - name: Save pinned nightly toolchain (with llvm-tools)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.cov_toolchain_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /usr/local/rustup/toolchains/nightly-2026-12-01*
-          key: rustup-cov-${{ runner.os }}-nightly-2026-12-01
+          cache-path: /usr/local/rustup/toolchains/nightly-2026-12-01*
+          cache-key-prefix: rustup-cov
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -359,26 +324,12 @@ jobs:
           shared-key: sanitizers-cov-v2
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
-      - name: Restore cargo-llvm-cov
-        id: llvm_cov_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /usr/local/cargo/bin/cargo-llvm-cov
-          key: tool-cargo-llvm-cov-0.9.4-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install cargo-llvm-cov
-        if: steps.llvm_cov_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: cargo-llvm-cov@0.9.4
-
-      - name: Save cargo-llvm-cov
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.llvm_cov_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /usr/local/cargo/bin/cargo-llvm-cov
-          key: tool-cargo-llvm-cov-0.9.4-${{ runner.os }}-${{ runner.arch }}
+          bin-path: /usr/local/cargo/bin/cargo-llvm-cov
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Run cargo-llvm-cov summary and LCOV report
         shell: bash

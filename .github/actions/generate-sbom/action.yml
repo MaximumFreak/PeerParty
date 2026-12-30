@@ -21,6 +21,10 @@ inputs:
     description: Optional newline-separated `<name>=<sha256>` entries to attach as component hashes
     required: false
     default: ""
+  extra-artifacts-dir:
+    description: Optional directory scanned for `libpeerparty_vk_layer*.so` files to include as SHA-256 component hashes when present
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -33,14 +37,17 @@ runs:
         SBOM_TARGET: ${{ inputs.target }}
         SBOM_PROFILE: ${{ inputs.profile }}
         SBOM_ARTIFACTS: ${{ inputs.artifacts }}
+        SBOM_EXTRA_ARTIFACTS_DIR: ${{ inputs.extra-artifacts-dir }}
       run: |
         set -euo pipefail
         mkdir -p "$(dirname "$SBOM_OUT_PATH")"
         PY="$(command -v python3 || command -v python)"
         "$PY" - << 'EOF'
         import datetime
+        import hashlib
         import json
         import os
+        import pathlib
         import subprocess
         import uuid
 
@@ -143,6 +150,18 @@ runs:
                 continue
             artifact_entries.append((name, digest))
 
+        extra_dir_raw = os.environ.get("SBOM_EXTRA_ARTIFACTS_DIR", "").strip()
+        seen_names = {name for name, _ in artifact_entries}
+        if extra_dir_raw:
+            extra_dir = pathlib.Path(extra_dir_raw)
+            if extra_dir.is_dir():
+                for layer_path in sorted(extra_dir.glob("libpeerparty_vk_layer*.so")):
+                    if not layer_path.is_file() or layer_path.name in seen_names:
+                        continue
+                    digest = hashlib.sha256(layer_path.read_bytes()).hexdigest()
+                    artifact_entries.append((layer_path.name, digest))
+                    seen_names.add(layer_path.name)
+
         if len(artifact_entries) == 1:
             app_component["hashes"] = [{"alg": "SHA-256", "content": artifact_entries[0][1]}]
         if artifact_entries:
@@ -155,13 +174,57 @@ runs:
                 for name, digest in artifact_entries
             ]
 
+        def resolve_timestamp() -> str:
+            sde = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+            if sde.isdigit():
+                dt = datetime.datetime.fromtimestamp(int(sde), tz=datetime.timezone.utc)
+                return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            try:
+                ct = subprocess.check_output(
+                    ["git", "log", "-1", "--format=%ct"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                ).strip()
+                if ct.isdigit():
+                    dt = datetime.datetime.fromtimestamp(int(ct), tz=datetime.timezone.utc)
+                    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            except (OSError, subprocess.CalledProcessError):
+                pass
+            return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def resolve_commit_sha() -> str:
+            env_sha = os.environ.get("GITHUB_SHA", "").strip()
+            try:
+                head = subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                ).strip()
+                if head:
+                    return head
+            except (OSError, subprocess.CalledProcessError):
+                pass
+            return env_sha
+
+        seed_parts = [
+            resolve_commit_sha(),
+            app_component["version"],
+            target,
+            profile,
+            ",".join(f"{n}={d}" for n, d in sorted(artifact_entries)),
+        ]
+        serial_uuid = uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            "https://github.com/MaximumFreak/PeerParty/sbom/" + "|".join(seed_parts),
+        )
+
         bom = {
             "bomFormat": "CycloneDX",
             "specVersion": "1.5",
-            "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+            "serialNumber": f"urn:uuid:{serial_uuid}",
             "version": 1,
             "metadata": {
-                "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "timestamp": resolve_timestamp(),
                 "component": app_component,
             },
             "components": components,

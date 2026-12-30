@@ -191,71 +191,26 @@ jobs:
           always-run-install: "true"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Restore cargo-deny
-        id: deny_cache
-        if: needs.changes.outputs.run_deny == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny
-          key: tool-cargo-deny-0.22.3-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install cargo-deny
-        if: needs.changes.outputs.run_deny == 'true' && steps.deny_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        if: needs.changes.outputs.run_deny == 'true'
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: cargo-deny@0.22.3
-
-      - name: Save cargo-deny
-        if: github.ref == 'refs/heads/main' && needs.changes.outputs.run_deny == 'true' && steps.deny_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny
-          key: tool-cargo-deny-0.22.3-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Restore cargo-machete
-        id: machete_cache
-        if: needs.changes.outputs.run_machete == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-machete
-          key: tool-cargo-machete-0.10.1-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-machete
-        if: needs.changes.outputs.run_machete == 'true' && steps.machete_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        if: needs.changes.outputs.run_machete == 'true'
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: cargo-machete@0.10.1
-
-      - name: Save cargo-machete
-        if: github.ref == 'refs/heads/main' && needs.changes.outputs.run_machete == 'true' && steps.machete_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-machete
-          key: tool-cargo-machete-0.10.1-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Restore ruff
-        id: ruff_cache
-        if: steps.scope.outputs.run_ruff == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/ruff
-          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install ruff
-        if: steps.scope.outputs.run_ruff == 'true' && steps.ruff_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        if: steps.scope.outputs.run_ruff == 'true'
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: ruff@0.17.8
-
-      - name: Save ruff
-        if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_ruff == 'true' && steps.ruff_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/ruff
-          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Restore mypy
         id: mypy_cache
@@ -282,27 +237,12 @@ jobs:
           path: ~/.local/share/mypy-venv
           key: tool-mypy-2.5.0-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Restore typos
-        id: typos_cache
-        if: steps.scope.outputs.run_typos == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/typos
-          key: tool-typos-1.53.0-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install typos
-        if: steps.scope.outputs.run_typos == 'true' && steps.typos_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        if: steps.scope.outputs.run_typos == 'true'
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: typos@1.53.0
-
-      - name: Save typos
-        if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_typos == 'true' && steps.typos_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/typos
-          key: tool-typos-1.53.0-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Restore actionlint
         id: actionlint_cache
@@ -781,18 +721,7 @@ jobs:
 
       - name: Check prebuilt hook DLLs
         id: hooks_check
-        shell: pwsh
-        run: |
-          $haveHooks = (Test-Path "hook-dlls/peerparty_hook64.dll") -and (Test-Path "hook-dlls/peerparty_hook32.dll")
-          if ($haveHooks) {
-            $dir = (Resolve-Path "hook-dlls").Path
-            "PEERPARTY_HOOK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "need_i686=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Host "Using prebuilt hook DLLs from $dir"
-          } else {
-            "need_i686=i686-pc-windows-msvc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Warning "Hook DLL cache miss at restore time; falling back to in-job hook compilation."
-          }
+        uses: ./.github/actions/check-prebuilt-hooks
 
       - name: Setup Rust (Windows)
         uses: ./.github/actions/setup-rust-win

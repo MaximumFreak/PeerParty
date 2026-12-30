@@ -53,6 +53,7 @@ on:
       - 'tools/workspace_graph.py'
       - 'tools/workspace_graph/**'
       - '.github/actions/install-rustup-nightly/**'
+      - '.github/actions/setup-rust-nightly/**'
       - '.github/workflows/fuzz.yml'
   push:
     branches: [main]
@@ -106,6 +107,7 @@ on:
       - 'tools/workspace_graph.py'
       - 'tools/workspace_graph/**'
       - '.github/actions/install-rustup-nightly/**'
+      - '.github/actions/setup-rust-nightly/**'
       - '.github/workflows/fuzz.yml'
   schedule:
     - cron: '0 4 * * *'
@@ -159,26 +161,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Restore pinned nightly toolchain (shared)
-        id: nightly_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
-      - name: Install pinned nightly toolchain with shared components
-        if: steps.nightly_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-nightly
+      - name: Setup pinned nightly toolchain (shared)
+        uses: ./.github/actions/setup-rust-nightly
         with:
           toolchain: nightly-2026-12-01
           component: clippy,miri,rust-src
           check-component: clippy
-      - name: Save pinned nightly toolchain (shared)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.nightly_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz -> target
@@ -231,15 +220,8 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"targets={' '.join(selected)}\n")
           EOF
-      - name: Restore pinned nightly toolchain (shared)
-        id: nightly_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
-      - name: Install pinned nightly toolchain with shared components
-        if: steps.nightly_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-rustup-nightly
+      - name: Setup pinned nightly toolchain (shared)
+        uses: ./.github/actions/setup-rust-nightly
         with:
           toolchain: nightly-2026-12-01
           component: clippy,miri,rust-src
@@ -256,24 +238,11 @@ jobs:
           key: fuzz-corpus-shard-${{ matrix.shard }}-${{ github.run_id }}
           restore-keys: |
             fuzz-corpus-shard-${{ matrix.shard }}-
-      - name: Restore cargo-fuzz
-        id: fuzz_tool_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-fuzz
-          key: tool-cargo-fuzz-0.13.2-${{ runner.os }}-${{ runner.arch }}
       - name: Install cargo-fuzz
-        if: steps.fuzz_tool_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        uses: ./.github/actions/install-cached-tool
         with:
           tool: cargo-fuzz@0.13.2
-      - name: Save cargo-fuzz
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && matrix.shard == 0 && steps.fuzz_tool_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-fuzz
-          key: tool-cargo-fuzz-0.13.2-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && matrix.shard == 0 }}
       - name: Replay committed seed corpus (shard ${{ matrix.shard }})
         env:
           SHARD_TARGETS: ${{ steps.shard.outputs.targets }}

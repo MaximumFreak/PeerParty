@@ -4,31 +4,63 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions-updates:
+        update-types:
+          - "minor"
+          - "patch"
     commit-message:
       prefix: "ci"
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
     commit-message:
       prefix: "deps"
   - package-ecosystem: "cargo"
     directory: "/fuzz"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     allow:
       - dependency-name: "libfuzzer-sys"
+    groups:
+      fuzz-deps:
+        patterns:
+          - "*"
     commit-message:
       prefix: "deps"
   - package-ecosystem: "docker"
     directory: "/.github/ci"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      ci-docker:
+        patterns:
+          - "*"
     commit-message:
       prefix: "ci"
   - package-ecosystem: "pip"
     directory: "/.github"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      ci-python:
+        patterns:
+          - "*"
     commit-message:
       prefix: "ci"

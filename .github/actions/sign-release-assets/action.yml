@@ -32,3 +32,26 @@ runs:
         cosign sign-blob --yes \
           --bundle "${ASSETS_DIR}/SHA256SUMS.bundle" \
           "${ASSETS_DIR}/SHA256SUMS"
+
+    - name: Verify Cosign blob signatures (self-check)
+      shell: bash
+      env:
+        ASSETS_DIR: ${{ inputs.assets-dir }}
+      run: |
+        set -euo pipefail
+        if [ -z "${GITHUB_WORKFLOW_REF:-}" ]; then
+          echo "GITHUB_WORKFLOW_REF is not set; cannot determine OIDC certificate identity" >&2
+          exit 1
+        fi
+        IDENTITY="https://github.com/${GITHUB_WORKFLOW_REF}"
+        ISSUER="https://token.actions.githubusercontent.com"
+        for asset in \
+          "${ASSETS_DIR}/peerparty.exe" \
+          "${ASSETS_DIR}/PeerParty-Linux-SteamOS.AppImage" \
+          "${ASSETS_DIR}/SHA256SUMS"; do
+          cosign verify-blob \
+            --bundle "${asset}.bundle" \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer "$ISSUER" \
+            "$asset"
+        done
