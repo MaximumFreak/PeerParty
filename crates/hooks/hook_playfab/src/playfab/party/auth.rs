@@ -256,7 +256,9 @@ impl State {
         let me = lan.me();
         let mut present = HashSet::new();
         for net in nets {
-            let guid = self.networks[&net].guid.clone();
+            let Some(guid) = self.networks.get(&net).map(|n| n.guid.clone()) else {
+                continue;
+            };
             let Some(mut l) = lan.lobby(&guid) else {
                 continue;
             };

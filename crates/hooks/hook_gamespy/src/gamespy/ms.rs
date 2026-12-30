@@ -53,11 +53,9 @@ pub struct MsV2Request {
 }
 
 fn read_cstr(data: &[u8], pos: &mut usize) -> Option<String> {
-    if *pos >= data.len() {
-        return None;
-    }
-    let rel = data[*pos..].iter().position(|&b| b == 0)?;
-    let s = String::from_utf8_lossy(&data[*pos..*pos + rel]).into_owned();
+    let rest = data.get(*pos..)?;
+    let rel = rest.iter().position(|&b| b == 0)?;
+    let s = String::from_utf8_lossy(rest.get(..rel)?).into_owned();
     *pos += rel + 1;
     Some(s)
 }
@@ -67,25 +65,23 @@ pub fn parse_v2_request(body: &[u8]) -> Option<MsV2Request> {
     if body.len() < 18 || body.len() > MAX_V2_REQ_LEN {
         return None;
     }
-    let list_version = body[0];
-    let encoding_version = body[1];
-    let game_version = u32::from_be_bytes([body[2], body[3], body[4], body[5]]);
+    let (hdr, _) = body.split_first_chunk::<6>()?;
+    let list_version = hdr[0];
+    let encoding_version = hdr[1];
+    let game_version = u32::from_be_bytes([hdr[2], hdr[3], hdr[4], hdr[5]]);
     let mut pos = 6usize;
     let gamename = read_cstr(body, &mut pos)?;
     let gamename_for = read_cstr(body, &mut pos)?;
-    if pos + 8 > body.len() {
-        return None;
-    }
+    let val_slice = body.get(pos..pos.checked_add(8)?)?;
     let mut validate = [0u8; 8];
-    validate.copy_from_slice(&body[pos..pos + 8]);
+    validate.copy_from_slice(val_slice);
     pos += 8;
     let filter = read_cstr(body, &mut pos)?;
     let field_raw = read_cstr(body, &mut pos)?;
-    let options = if pos + 4 <= body.len() {
-        u32::from_be_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]])
-    } else {
-        0
-    };
+    let options = body
+        .get(pos..pos.checked_add(4)?)
+        .and_then(|s| <[u8; 4]>::try_from(s).ok())
+        .map_or(0, u32::from_be_bytes);
     let fields: Vec<String> = field_raw
         .split('\\')
         .filter(|s| !s.is_empty())
@@ -250,7 +246,9 @@ fn serve_v1_conn(mut stream: TcpStream) {
                 if buf.len() + n > MAX_V1_REQ_LEN {
                     break;
                 }
-                buf.extend_from_slice(&tmp[..n]);
+                if let Some(chunk) = tmp.get(..n) {
+                    buf.extend_from_slice(chunk);
+                }
                 let (msgs, consumed) = crypto::extract_kv_messages(&buf);
                 if consumed == buf.len() {
                     buf.clear();

@@ -5,6 +5,7 @@
     clippy::undocumented_unsafe_blocks,
     clippy::missing_safety_doc
 )]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 

@@ -60,7 +60,10 @@ fn serve_udp_loop(sock: UdpSocket) {
         let Ok((n, peer)) = sock.recv_from(&mut buf) else {
             continue;
         };
-        if let Some(reply) = handle_udp_probe(&buf[..n], peer) {
+        let Some(pkt) = buf.get(..n) else {
+            continue;
+        };
+        if let Some(reply) = handle_udp_probe(pkt, peer) {
             let _ = sock.send_to(&reply, peer);
         }
     }
@@ -74,17 +77,18 @@ fn serve_udp_loop(sock: UdpSocket) {
 /// - Bandwidth probes (`len >= 20`, `u32::from_be_bytes([4..8]) >= 2`): echoes the packet.
 /// - Malformed or undersized packets: ignored (`None`).
 pub fn handle_udp_probe(packet: &[u8], peer: SocketAddr) -> Option<Vec<u8>> {
-    if packet.len() < 20 || packet.len() > 2048 {
+    if packet.len() > 2048 {
         return None;
     }
-    let probe_count = u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]);
+    let head = packet.first_chunk::<20>()?;
+    let probe_count = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
     if probe_count < 2 {
         let ipv4 = match peer.ip() {
             std::net::IpAddr::V4(v4) => v4,
             std::net::IpAddr::V6(_) => Ipv4Addr::LOCALHOST,
         };
         let mut reply = Vec::with_capacity(30);
-        reply.extend_from_slice(&packet[..20]);
+        reply.extend_from_slice(head);
         reply.extend_from_slice(&ipv4.octets());
         reply.extend_from_slice(&peer.port().to_be_bytes());
         reply.extend_from_slice(&0u32.to_be_bytes());

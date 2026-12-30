@@ -168,14 +168,14 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, ep) };
-        if signed_in(&s.networks[&net]) {
+        if s.networks.get(&net).is_some_and(signed_in) {
             s.endpoint_done(Some(lan), net, ep, user, async_id, SUCCEEDED);
         } else if let Some(n) = s.networks.get_mut(&net) {
             n.held_endpoint = Some((user, async_id));
         }
         // A game may create its endpoint right after asking to connect, before the join is
         // through: the others are told of it once it is (`JoinDone`).
-        if s.networks[&net].connected {
+        if s.networks.get(&net).is_some_and(|n| n.connected) {
             publish_endpoint(&s, lan, net);
         }
         log!("party-lan endpoint {entity} on network {guid}");

@@ -45,7 +45,7 @@ impl Server {
         for _ in 0..aoi {
             r.skip(32 * 5)?;
         }
-        let raw = self.conns[&actor].raw_player();
+        let raw = self.conns.get(&actor)?.raw_player();
         // Destroys.
         let mut destroys = Vec::new();
         if r.bool()? {
@@ -101,20 +101,23 @@ impl Server {
                     continue;
                 }
                 let mut w = vec![0; count];
-                w[word::ID] = id as i32;
-                w[word::TYPE] = ty;
-                w[word::NESTING_ROOT] = root;
-                w[word::NESTING_KEY] = key;
+                let set = |w: &mut [i32], idx: usize, val: i32| {
+                    if let Some(slot) = w.get_mut(idx) {
+                        *slot = val;
+                    }
+                };
+                set(&mut w, word::ID, id as i32);
+                set(&mut w, word::TYPE, ty);
+                set(&mut w, word::NESTING_ROOT, root);
+                set(&mut w, word::NESTING_KEY, key);
                 if let Some(g) = guid {
                     for (i, &chunk) in g.as_chunks::<4>().0.iter().enumerate() {
-                        if let Some(slot) = w.get_mut(word::SCENE_GUID + i) {
-                            *slot = i32::from_le_bytes(chunk);
-                        }
+                        set(&mut w, word::SCENE_GUID + i, i32::from_le_bytes(chunk));
                     }
                 }
-                w[word::WORD_COUNT] = count as i32;
-                w[word::TRANSFORM_OFFSET] = transform;
-                w[word::FLAGS] = fl;
+                set(&mut w, word::WORD_COUNT, count as i32);
+                set(&mut w, word::TRANSFORM_OFFSET, transform);
+                set(&mut w, word::FLAGS, fl);
                 let mut o = Object::new(w);
                 // The creator holds state authority until it says otherwise.
                 o.set_authority(raw, tick);
@@ -265,8 +268,9 @@ impl Server {
             self.internal_v2(actor, kind, m, master);
             return;
         }
-        let raw = self.conns[&actor].raw_player();
-        let player = self.conns[&actor].player;
+        let Some((raw, player)) = self.conns.get(&actor).map(|c| (c.raw_player(), c.player)) else {
+            return;
+        };
         let tick = self.core.tick + 1;
         match kind {
             msg::SCENE_LOAD if actor == master || master == 0 => {
@@ -278,17 +282,21 @@ impl Server {
                 }
             }
             msg::SCENE_OBJECT_DATA if actor == master || master == 0 => {
-                let body = &m.data[4.min(m.data.len())..];
+                let body = m.data.get(4..).unwrap_or_default();
                 let words: Vec<i32> = body
                     .as_chunks::<4>()
                     .0
                     .iter()
                     .map(|b| i32::from_le_bytes(*b))
                     .collect();
-                if words.len() < word::HEADER || words[word::WORD_COUNT] as usize != words.len() {
+                if words.len() < word::HEADER
+                    || words.get(word::WORD_COUNT).copied() != Some(words.len() as i32)
+                {
                     return;
                 }
-                let id = words[word::ID] as u32;
+                let Some(id) = words.get(word::ID).map(|&v| v as u32) else {
+                    return;
+                };
                 if id == INTERNAL_STATE {
                     return;
                 }
@@ -464,11 +472,11 @@ impl Server {
         w.f64(c.packet_interval.val);
         w.f64(c.packet_interval.dev);
         w.leb(tick as u32);
-        for i in 0..32 {
-            let changed = globals[i] != c.acked_globals[i];
+        for (&g, &ack) in globals.iter().zip(c.acked_globals.iter()) {
+            let changed = g != ack;
             w.bool(changed);
             if changed {
-                w.varlen(globals[i] as u32 as u64, 8);
+                w.varlen(g as u32 as u64, 8);
             }
         }
         let destroys: Vec<u32> = std::mem::take(&mut c.destroys);
@@ -507,16 +515,20 @@ impl Server {
             w.bool(s.create_unconfirmed);
             if s.create_unconfirmed {
                 let ow = &o.words;
-                w.varlen(ow[word::TYPE] as u32 as u64, 8);
-                w.varlen(ow[word::WORD_COUNT] as u32 as u64, 8);
-                w.varlen(ow[word::TRANSFORM_OFFSET] as u32 as u64, 8);
-                w.varlen(ow[word::FLAGS] as u32 as u64, 8);
-                w.bool(ow[word::NESTING_ROOT] != 0);
-                if ow[word::NESTING_ROOT] != 0 {
-                    w.varlen(ow[word::NESTING_ROOT] as u32 as u64, 8);
-                    w.varlen(ow[word::NESTING_KEY] as u32 as u64, 8);
+                let word_at = |idx: usize| ow.get(idx).copied().unwrap_or(0);
+                w.varlen(word_at(word::TYPE) as u32 as u64, 8);
+                w.varlen(word_at(word::WORD_COUNT) as u32 as u64, 8);
+                w.varlen(word_at(word::TRANSFORM_OFFSET) as u32 as u64, 8);
+                w.varlen(word_at(word::FLAGS) as u32 as u64, 8);
+                let nesting_root = word_at(word::NESTING_ROOT);
+                w.bool(nesting_root != 0);
+                if nesting_root != 0 {
+                    w.varlen(nesting_root as u32 as u64, 8);
+                    w.varlen(word_at(word::NESTING_KEY) as u32 as u64, 8);
                 }
-                let guid = &ow[word::SCENE_GUID..word::SCENE_GUID + 4];
+                let guid = ow
+                    .get(word::SCENE_GUID..word::SCENE_GUID + 4)
+                    .unwrap_or_default();
                 let has_guid = guid.iter().any(|v| *v != 0);
                 w.bool(has_guid);
                 if has_guid {
@@ -526,24 +538,33 @@ impl Server {
                     }
                     w.aligned(&b);
                 }
-                if o.changed[word::FIRST_DELTA..].iter().any(|t| *t > since) {
+                if o.changed
+                    .get(word::FIRST_DELTA..)
+                    .is_some_and(|ch| ch.iter().any(|t| *t > since))
+                {
                     since = 0;
                 }
             }
             let mut prev = word::FIRST_DELTA;
             let mut wrote = false;
-            for i in word::FIRST_DELTA..o.words.len() {
-                if o.changed[i] > since {
+            for (i, (&val, &ch)) in o
+                .words
+                .iter()
+                .zip(o.changed.iter())
+                .enumerate()
+                .skip(word::FIRST_DELTA)
+            {
+                if ch > since {
                     if owner
                         && !s.create_unconfirmed
                         && i != word::STATE_AUTHORITY
-                        && (i < word::HEADER || o.changed[i] > o.authority_tick)
+                        && (i < word::HEADER || ch > o.authority_tick)
                     {
                         continue;
                     }
                     w.bool(true);
                     w.varlen((i - prev) as u64, 4);
-                    w.varlen(zigzag(i64::from(o.words[i])), 6);
+                    w.varlen(zigzag(i64::from(val)), 6);
                     prev = i;
                     wrote = true;
                 }
@@ -586,8 +607,9 @@ impl Server {
             messages.push(m);
         }
         let n = messages.len() as u16;
-        w.data[count_at / 8] = n as u8;
-        w.data[count_at / 8 + 1] = (n >> 8) as u8;
+        if let Some(dst) = w.data.get_mut(count_at / 8..count_at / 8 + 2) {
+            dst.copy_from_slice(&n.to_le_bytes());
+        }
         w.pad();
         self.send_notify(
             actor,
@@ -623,13 +645,13 @@ pub(super) fn truncate(w: &mut BitWriter, at: usize) {
 
 /// Accepted (NetCommandAccepted, 32 bytes with its padding).
 pub(in crate::photon) fn accepted(local: u64, remote: u64, counter: u32) -> Vec<u8> {
-    let mut b = vec![0u8; 32];
+    let mut b = [0u8; 32];
     b[0] = packet::COMMAND;
     b[1] = packet::ACCEPTED;
     b[8..16].copy_from_slice(&local.to_le_bytes());
     b[16..24].copy_from_slice(&remote.to_le_bytes());
     b[24..28].copy_from_slice(&counter.to_le_bytes());
-    b
+    b.to_vec()
 }
 
 /// A notify packet as sent: whole, or in MTU-sized fragments; none if it would take
@@ -638,7 +660,9 @@ pub(super) fn fragments(p: &[u8]) -> Vec<Vec<u8>> {
     if p.len() <= packet::MTU {
         return vec![p.to_vec()];
     }
-    let body = &p[packet::HEADER..];
+    let Some((header, body)) = p.split_at_checked(packet::HEADER) else {
+        return Vec::new();
+    };
     let chunks = body.chunks(packet::MTU - packet::HEADER);
     let n = chunks.len();
     if n > FRAGMENTS_MAX {
@@ -648,8 +672,10 @@ pub(super) fn fragments(p: &[u8]) -> Vec<Vec<u8>> {
         .enumerate()
         .map(|(i, c)| {
             let mut f = Vec::with_capacity(packet::HEADER + c.len());
-            f.extend_from_slice(&p[..packet::HEADER]);
-            f[1] = (i + 1) as u8 | if i + 1 == n { 0x80 } else { 0 };
+            f.extend_from_slice(header);
+            if let Some(frag) = f.get_mut(1) {
+                *frag = (i + 1) as u8 | if i + 1 == n { 0x80 } else { 0 };
+            }
             f.extend_from_slice(c);
             f
         })

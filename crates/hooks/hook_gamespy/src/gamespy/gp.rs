@@ -772,7 +772,9 @@ fn serve_gpcm_conn(mut stream: TcpStream) {
                 if buf.len() + n > MAX_BUF_LEN {
                     break;
                 }
-                buf.extend_from_slice(&tmp[..n]);
+                if let Some(chunk) = tmp.get(..n) {
+                    buf.extend_from_slice(chunk);
+                }
                 let (msgs, consumed) = crypto::extract_kv_messages(&buf);
                 if consumed == buf.len() {
                     buf.clear();
@@ -840,7 +842,9 @@ fn serve_gpsp_conn(mut stream: TcpStream) {
                 if buf.len() + n > MAX_BUF_LEN {
                     break;
                 }
-                buf.extend_from_slice(&tmp[..n]);
+                if let Some(chunk) = tmp.get(..n) {
+                    buf.extend_from_slice(chunk);
+                }
                 let (msgs, consumed) = crypto::extract_kv_messages(&buf);
                 if consumed == buf.len() {
                     buf.clear();
@@ -872,7 +876,9 @@ fn serve_gstats_conn(mut stream: TcpStream) {
     // Standard GStats XORs the body before `\final\` with "GameSpy3D".
     if hello.len() > 7 {
         let body_len = hello.len() - 7;
-        crypto::gstats_xor(&mut hello[..body_len]);
+        if let Some(body) = hello.get_mut(..body_len) {
+            crypto::gstats_xor(body);
+        }
     }
     if stream.write_all(&hello).is_err() {
         return;
@@ -887,15 +893,21 @@ fn serve_gstats_conn(mut stream: TcpStream) {
                 if buf.len() + n > MAX_BUF_LEN {
                     break;
                 }
-                buf.extend_from_slice(&tmp[..n]);
+                if let Some(chunk) = tmp.get(..n) {
+                    buf.extend_from_slice(chunk);
+                }
                 let mut cursor = 0usize;
                 const FINAL: &[u8] = b"\\final\\";
-                while cursor < buf.len() {
-                    let rest = &buf[cursor..];
+                while let Some(rest) = buf.get(cursor..) {
+                    if rest.is_empty() {
+                        break;
+                    }
                     let Some(pos) = rest.windows(FINAL.len()).position(|w| w == FINAL) else {
                         break;
                     };
-                    let raw = &mut buf[cursor..cursor + pos];
+                    let Some(raw) = buf.get_mut(cursor..cursor + pos) else {
+                        break;
+                    };
                     let was_xor = !raw.starts_with(b"\\");
                     if was_xor {
                         crypto::gstats_xor(raw);
@@ -905,7 +917,9 @@ fn serve_gstats_conn(mut stream: TcpStream) {
                     if !reply.is_empty() {
                         if was_xor && reply.len() > 7 {
                             let blen = reply.len() - 7;
-                            crypto::gstats_xor(&mut reply[..blen]);
+                            if let Some(body) = reply.get_mut(..blen) {
+                                crypto::gstats_xor(body);
+                            }
                         }
                         if stream.write_all(&reply).is_err() {
                             return;

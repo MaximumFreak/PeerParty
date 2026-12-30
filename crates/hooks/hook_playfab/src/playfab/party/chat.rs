@@ -215,10 +215,9 @@ impl Stream {
     fn feed(&mut self, samples: &[i16]) {
         self.partial.extend_from_slice(samples);
         let mut cursor = 0;
-        while self.partial.len() - cursor >= BUFFER_SAMPLES {
+        while let Some(slice) = self.partial.get(cursor..cursor + BUFFER_SAMPLES) {
             if self.queue.len() + self.lent.len() < self.max_buffers {
-                let buf = self.partial[cursor..cursor + BUFFER_SAMPLES].to_vec();
-                self.queue.push_back(buf);
+                self.queue.push_back(slice.to_vec());
             } else {
                 self.dropped += 1;
             }
@@ -282,7 +281,7 @@ fn to_frame(f: &AudioFormat, bytes: &[u8]) -> Frame {
         // Planar: all of channel 0, then channel 1...
         let n = samples.len() / ch;
         (0..n * ch)
-            .map(|i| samples[(i % ch) * n + i / ch])
+            .filter_map(|i| samples.get((i % ch) * n + i / ch).copied())
             .collect()
     } else {
         samples
@@ -310,17 +309,15 @@ fn encode_text(text: &str, data: &[u8]) -> Vec<u8> {
 
 fn decode_text(b: &[u8]) -> Option<(String, Vec<u8>)> {
     let (&kind, rest) = b.split_first()?;
-    if kind != TEXT_MESSAGE || rest.len() < 4 {
+    if kind != TEXT_MESSAGE {
         return None;
     }
-    let n = u32::from_le_bytes(rest[..4].try_into().ok()?) as usize;
-    let body = &rest[4..];
-    if body.len() < n {
-        return None;
-    }
+    let (len_bytes, body) = rest.split_first_chunk::<4>()?;
+    let n = u32::from_le_bytes(*len_bytes) as usize;
+    let (text_bytes, data_bytes) = body.split_at_checked(n)?;
     Some((
-        String::from_utf8_lossy(&body[..n]).into_owned(),
-        body[n..].to_vec(),
+        String::from_utf8_lossy(text_bytes).into_owned(),
+        data_bytes.to_vec(),
     ))
 }
 
@@ -337,8 +334,10 @@ fn default_language() -> String {
         let mut buf = [0u16; 85];
         // SAFETY: `buf` is a writable 85-element UTF-16 buffer matching `buf.len()`.
         let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
-        if n > 1 {
-            return String::from_utf16_lossy(&buf[..(n - 1) as usize]);
+        if n > 1
+            && let Some(slice) = buf.get(..(n - 1) as usize)
+        {
+            return String::from_utf16_lossy(slice);
         }
     }
     "en-US".into()
@@ -682,8 +681,8 @@ impl State {
             |c, b, p, t| {
                 c.receivers = p;
                 c.data = if size == 0 { 0 } else { b };
-                c.text = t[0];
-                c.language = t[1];
+                c.text = t.first().copied().unwrap_or(0);
+                c.language = t.get(1).copied().unwrap_or(0);
             },
         );
     }

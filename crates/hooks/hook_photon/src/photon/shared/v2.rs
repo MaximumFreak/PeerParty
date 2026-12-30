@@ -199,12 +199,17 @@ impl Object {
     fn struct_v2(id: u32, data: usize, ty: (i32, i32), authority: i32) -> Object {
         let n = w::HEADER + data;
         let mut words = vec![0; n];
-        words[w::ID] = id as i32;
-        words[w::COUNTS] = n as i32;
-        words[w::TYPE] = ty.0;
-        words[w::TYPE + 1] = ty.1;
-        words[w::FLAGS] = f::STRUCT;
-        words[w::STATE_AUTHORITY] = authority;
+        let set = |w: &mut [i32], idx: usize, val: i32| {
+            if let Some(slot) = w.get_mut(idx) {
+                *slot = val;
+            }
+        };
+        set(&mut words, w::ID, id as i32);
+        set(&mut words, w::COUNTS, n as i32);
+        set(&mut words, w::TYPE, ty.0);
+        set(&mut words, w::TYPE + 1, ty.1);
+        set(&mut words, w::FLAGS, f::STRUCT);
+        set(&mut words, w::STATE_AUTHORITY, authority);
         Object::new_v2(words)
     }
 }
@@ -299,7 +304,7 @@ impl Server {
         let Some(o) = self.objects.get_mut(&RUNTIME_CONFIG) else {
             return;
         };
-        if o.words[rc::MASTER] != raw {
+        if o.words.get(rc::MASTER).copied() != Some(raw) {
             o.set(rc::MASTER, raw, tick);
             // Objects owned by MasterClient now belong to the new master, who needs what
             // changed up to now.
@@ -328,7 +333,8 @@ impl Server {
         let named = self
             .objects
             .get(&RUNTIME_CONFIG)
-            .map_or(0, |o| o.words[rc::MASTER]);
+            .and_then(|o| o.words.get(rc::MASTER).copied())
+            .unwrap_or(0);
         self.core.resolve_master_raw(
             named,
             self.conns.get(&self.core.master).map(Conn::raw_player),
@@ -339,7 +345,7 @@ impl Server {
     /// The scene info's data words, for the status line.
     pub(super) fn scene_v2(&self) -> String {
         match self.objects.get(&SCENE_INFO) {
-            Some(o) => format!("{:?}", &o.words[w::HEADER..]),
+            Some(o) => format!("{:?}", o.words.get(w::HEADER..).unwrap_or_default()),
             None => "-".into(),
         }
     }
@@ -425,7 +431,7 @@ impl Server {
         head: Head,
         last: &mut u32,
     ) -> Option<()> {
-        let raw = self.conns[&actor].raw_player();
+        let raw = self.conns.get(&actor)?.raw_player();
         let master_raw = self.master_raw();
         let may_write =
             |authority: i32| authority == raw || (authority == MASTER_CLIENT && raw == master_raw);
@@ -491,21 +497,20 @@ impl Server {
             }
             // A header sent again must match the one kept: its size and flags decide how
             // this server reads and writes the object's words.
-            if let (Some(h), Some(o)) = (&header, self.objects.get(&oid))
-                && (h[w::COUNTS] != o.words[w::COUNTS] || h[w::FLAGS] != o.words[w::FLAGS])
-            {
-                let (was, now) = (
-                    (o.words[w::COUNTS], o.words[w::FLAGS]),
-                    (h[w::COUNTS], h[w::FLAGS]),
-                );
-                if let Some(s) = self.v2.as_mut()
-                    && s.refused.len() < 512
-                    && s.refused.insert((-raw, oid))
-                {
-                    self.log.push(format!(
-                        "photon: Fusion 2 Shared: player {} sent object {oid}'s header again with words/flags {now:?}, kept {was:?} (logged once per object)",
-                        raw - 1
-                    ));
+            if let (Some(h), Some(o)) = (&header, self.objects.get(&oid)) {
+                let oc = o.words.get(w::COUNTS).copied().unwrap_or(0);
+                let of = o.words.get(w::FLAGS).copied().unwrap_or(0);
+                if h[w::COUNTS] != oc || h[w::FLAGS] != of {
+                    let (was, now) = ((oc, of), (h[w::COUNTS], h[w::FLAGS]));
+                    if let Some(s) = self.v2.as_mut()
+                        && s.refused.len() < 512
+                        && s.refused.insert((-raw, oid))
+                    {
+                        self.log.push(format!(
+                            "photon: Fusion 2 Shared: player {} sent object {oid}'s header again with words/flags {now:?}, kept {was:?} (logged once per object)",
+                            raw - 1
+                        ));
+                    }
                 }
             }
             if !self.objects.contains_key(&oid) {
@@ -514,16 +519,22 @@ impl Server {
                     continue;
                 }
                 let mut ws = vec![0; count];
-                ws[..w::HEADER].copy_from_slice(&h);
-                ws[w::PLAYER_DATA] = 0;
+                if let Some(dst) = ws.get_mut(..w::HEADER) {
+                    dst.copy_from_slice(&h);
+                }
+                if let Some(slot) = ws.get_mut(w::PLAYER_DATA) {
+                    *slot = 0;
+                }
                 // The creator holds state authority (or the master client, for an object it
                 // gives the master client), until it says otherwise.
                 let a = h[w::STATE_AUTHORITY];
-                ws[w::STATE_AUTHORITY] = if a == MASTER_CLIENT && raw == master_raw {
-                    MASTER_CLIENT
-                } else {
-                    raw
-                };
+                if let Some(slot) = ws.get_mut(w::STATE_AUTHORITY) {
+                    *slot = if a == MASTER_CLIENT && raw == master_raw {
+                        MASTER_CLIENT
+                    } else {
+                        raw
+                    };
+                }
                 let mut obj = Object::new_v2(ws);
                 obj.authority_tick = tick;
                 self.objects.insert(oid, obj);
@@ -567,7 +578,7 @@ impl Server {
                 }
             }
             if scene {
-                let now = &o.words[w::HEADER..];
+                let now = o.words.get(w::HEADER..).unwrap_or_default();
                 if let Some(s) = self.v2.as_mut()
                     && s.scene.as_slice() != now
                 {
@@ -602,7 +613,13 @@ impl Server {
     }
 
     pub(super) fn internal_v2(&mut self, actor: i32, k: i32, m: &Message, _master: i32) {
-        let raw = self.conns[&actor].raw_player();
+        let Some((raw, pd)) = self
+            .conns
+            .get(&actor)
+            .map(|c| (c.raw_player(), c.player_data))
+        else {
+            return;
+        };
         let master_raw = self.master_raw();
         let tick = self.core.tick + 1;
         match k {
@@ -649,7 +666,6 @@ impl Server {
             }
             kind::SET_PLAYER_OBJECT => {
                 let Some(obj) = m.i32_at(4) else { return };
-                let pd = self.conns[&actor].player_data;
                 if let Some(o) = self.objects.get_mut(&pd) {
                     o.set(w::HEADER + 1, obj, tick);
                     self.log.push(format!(
@@ -755,8 +771,12 @@ impl Server {
                         && i != w::STATE_AUTHORITY
                         && (i < w::HEADER || t > o.authority_tick))
             };
-            let has_update = (w::READ_ONLY..o.words.len())
-                .any(|i| i != w::PLAYER_DATA && word_due(i, o.changed[i]));
+            let has_update = o
+                .changed
+                .iter()
+                .enumerate()
+                .skip(w::READ_ONLY)
+                .any(|(i, &t)| i != w::PLAYER_DATA && word_due(i, t));
             if !has_update && !(create && s.tick == 0) {
                 s.tick = tick;
                 if *id > MAX_RESERVED_ID {
@@ -768,12 +788,12 @@ impl Server {
             prev_id = i64::from(*id);
             wr.bool(create);
             if create {
-                for i in 1..w::HEADER {
+                for (i, &word) in o.words.iter().enumerate().take(w::HEADER).skip(1) {
                     let v = if i == w::PLAYER_DATA {
                         // Nobody is out of interest here.
                         i32::from(o.flags() & f::AREA_OF_INTEREST != 0)
                     } else {
-                        o.words[i]
+                        word
                     };
                     wr.bool(v != 0);
                     if v != 0 {
@@ -784,25 +804,28 @@ impl Server {
             let block = trsp(o.flags(), o.words.len());
             let mut prev = if create { w::HEADER - 1 } else { 0 };
             let mut i = if create { w::HEADER } else { w::READ_ONLY };
-            while i < o.words.len() {
+            while let Some(&val) = o.words.get(i) {
                 if block && i == w::TRSP {
-                    if o.changed[w::TRSP..=w::TRSP_LAST]
-                        .iter()
-                        .any(|&t| word_due(w::TRSP, t))
+                    if o.changed
+                        .get(w::TRSP..=w::TRSP_LAST)
+                        .is_some_and(|ch| ch.iter().any(|&t| word_due(w::TRSP, t)))
                     {
                         wr.varlen((w::TRSP - prev) as u64, 4);
                         for k in 0..3 {
-                            wr.varlen(zigzag(i64::from(o.words[w::TRSP + k])), 4);
+                            wr.varlen(
+                                zigzag(i64::from(o.words.get(w::TRSP + k).copied().unwrap_or(0))),
+                                4,
+                            );
                         }
-                        wr.u32(o.words[w::TRSP + 3] as u32);
+                        wr.u32(o.words.get(w::TRSP + 3).copied().unwrap_or(0) as u32);
                         prev = w::TRSP_LAST;
                     }
                     i = w::TRSP_LAST + 1;
                     continue;
                 }
-                if i != w::PLAYER_DATA && word_due(i, o.changed[i]) {
+                if i != w::PLAYER_DATA && o.changed.get(i).is_some_and(|&ch| word_due(i, ch)) {
                     wr.varlen((i - prev) as u64, 4);
-                    wr.varlen(zigzag(i64::from(o.words[i])), 6);
+                    wr.varlen(zigzag(i64::from(val)), 6);
                     prev = i;
                 }
                 i += 1;
@@ -820,7 +843,9 @@ impl Server {
         }
         c.object_cursor = if hit_budget { last_dynamic } else { 0 };
         head.updates = sent.len() as u8;
-        wr.data[..8].copy_from_slice(&head.bytes());
+        if let Some(dst) = wr.data.get_mut(..8) {
+            dst.copy_from_slice(&head.bytes());
+        }
         self.send_notify(
             actor,
             &wr.data,

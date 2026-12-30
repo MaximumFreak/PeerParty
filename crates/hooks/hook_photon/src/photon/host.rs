@@ -189,21 +189,24 @@ type BoundUdpSockets = (Vec<Option<UdpSocket>>, [[u16; 3]; 2]);
 fn bind_udp_sockets(opt: &Options) -> io::Result<BoundUdpSockets> {
     let mut sockets: Vec<Option<UdpSocket>> = Vec::new();
     let mut ports = [[0u16; 3]; 2];
-    for i in 0..6 {
-        let want = opt.ports[i / 3][i % 3];
-        match UdpSocket::bind(SocketAddr::new(opt.bind, want)) {
-            Ok(s) => {
-                ports[i / 3][i % 3] = s.local_addr()?.port();
-                sockets.push(Some(s));
-            }
-            Err(e) if i < 3 => {
-                return Err(io::Error::new(e.kind(), format!("UDP port {want}: {e}")));
-            }
-            Err(e) => {
-                (opt.log)(&format!(
-                    "photon: alternative UDP port {want} unavailable ({e}); skipping it"
-                ));
-                sockets.push(None);
+    for (group, (want_group, out_group)) in opt.ports.iter().zip(ports.iter_mut()).enumerate() {
+        for (slot, (&want, out_port)) in want_group.iter().zip(out_group.iter_mut()).enumerate() {
+            match UdpSocket::bind(SocketAddr::new(opt.bind, want)) {
+                Ok(s) => {
+                    *out_port = s.local_addr()?.port();
+                    sockets.push(Some(s));
+                }
+                Err(e) if group == 0 => {
+                    let _ = slot;
+                    return Err(io::Error::new(e.kind(), format!("UDP port {want}: {e}")));
+                }
+                Err(e) => {
+                    let _ = slot;
+                    (opt.log)(&format!(
+                        "photon: alternative UDP port {want} unavailable ({e}); skipping it"
+                    ));
+                    sockets.push(None);
+                }
             }
         }
     }
@@ -253,7 +256,9 @@ fn spawn_udp_readers(
                         match s.recv_from(&mut buf) {
                             Ok((_, from)) if !allowed.check(from) => {}
                             Ok((n, from)) => {
-                                let data = &buf[..n];
+                                let Some(data) = buf.get(..n) else {
+                                    continue;
+                                };
                                 if is_region_ping(data) {
                                     let _ = s.send_to(data, from);
                                 } else if matches!(
@@ -299,7 +304,9 @@ fn spawn_aux_udp(
                                 match s.recv_from(&mut buf) {
                                     Ok((_, from)) if !allowed.check(from) => {}
                                     Ok((n, from)) => {
-                                        let data = &buf[..n];
+                                        let Some(data) = buf.get(..n) else {
+                                            continue;
+                                        };
                                         if is_region_ping(data) {
                                             let _ = s.send_to(data, from);
                                         } else if matches!(
@@ -334,7 +341,9 @@ fn spawn_aux_udp(
                         match s.recv_from(&mut buf) {
                             Ok((_, from)) if !allowed.check(from) => {}
                             Ok((n, from)) => {
-                                if let Some(reply) = stun_binding_response(&buf[..n], from) {
+                                if let Some(pkt) = buf.get(..n)
+                                    && let Some(reply) = stun_binding_response(pkt, from)
+                                {
                                     let _ = s.send_to(&reply, from);
                                 }
                             }
@@ -384,8 +393,10 @@ where
                 continue;
             }
         };
-        if ports[r] == 0 {
-            ports[r] = l.local_addr()?.port();
+        if let Some(slot) = ports.get_mut(r)
+            && *slot == 0
+        {
+            *slot = l.local_addr()?.port();
         }
         l.set_nonblocking(true)?;
         let (tx, stop, active) = (ctx.tx.clone(), ctx.stop.clone(), ctx.active_conns.clone());
@@ -671,19 +682,29 @@ fn handle_input(
 }
 
 fn log_started(opt: &Options, ports: &[[u16; 3]; 2], tcp_ports: &[u16; 3], ws_ports: &[u16; 3]) {
-    let mut roles: Vec<String> = (0..6)
-        .filter(|i| ports[i / 3][i % 3] != 0)
-        .map(|i| format!("{} {}", socket_role(i).0.label(), ports[i / 3][i % 3]))
+    let mut roles: Vec<String> = ports
+        .iter()
+        .flatten()
+        .copied()
+        .enumerate()
+        .filter(|&(_, p)| p != 0)
+        .map(|(i, p)| format!("{} {p}", socket_role(i).0.label()))
         .collect();
     roles.extend(
-        (0..3)
-            .filter(|r| tcp_ports[*r] != 0)
-            .map(|r| format!("{} TCP {}", socket_role(r).0.label(), tcp_ports[r])),
+        tcp_ports
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, p)| p != 0)
+            .map(|(r, p)| format!("{} TCP {p}", socket_role(r).0.label())),
     );
     roles.extend(
-        (0..3)
-            .filter(|r| ws_ports[*r] != 0)
-            .map(|r| format!("{} WebSocket {}", socket_role(r).0.label(), ws_ports[r])),
+        ws_ports
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, p)| p != 0)
+            .map(|(r, p)| format!("{} WebSocket {p}", socket_role(r).0.label())),
     );
     (opt.log)(&format!(
         "photon: serving on {} ({})",
@@ -696,7 +717,9 @@ fn random_u32() -> u32 {
     let mut buf = [0u8; 4];
     let rand = crate::util::crypto::random_bytes(4);
     let n = rand.len().min(buf.len());
-    buf[..n].copy_from_slice(&rand[..n]);
+    if let (Some(dst), Some(src)) = (buf.get_mut(..n), rand.get(..n)) {
+        dst.copy_from_slice(src);
+    }
     u32::from_le_bytes(buf)
 }
 

@@ -68,7 +68,7 @@ pub fn valid_room_group_name(name: &str) -> bool {
         return false;
     }
     let bytes = name.as_bytes();
-    if !bytes[0].is_ascii_alphabetic() {
+    if !bytes.first().is_some_and(u8::is_ascii_alphabetic) {
         return false;
     }
     bytes

@@ -149,22 +149,18 @@ impl FireFrame {
 
     /// Parses a complete frame from a byte slice, returning `(frame, bytes_consumed)`.
     pub fn parse(buf: &[u8]) -> Option<(Self, usize)> {
-        if buf.len() < HEADER_LEN {
-            return None;
-        }
-        let len_lo = u16::from_be_bytes([buf[0], buf[1]]) as usize;
-        let component = u16::from_be_bytes([buf[2], buf[3]]);
-        let command = u16::from_be_bytes([buf[4], buf[5]]);
-        let error = u16::from_be_bytes([buf[6], buf[7]]);
-        let msg_type = MsgType::from_wire(buf[8])?;
-        let options = buf[9];
-        let seq = u16::from_be_bytes([buf[10], buf[11]]);
+        let (hdr, rest) = buf.split_first_chunk::<HEADER_LEN>()?;
+        let len_lo = u16::from_be_bytes([hdr[0], hdr[1]]) as usize;
+        let component = u16::from_be_bytes([hdr[2], hdr[3]]);
+        let command = u16::from_be_bytes([hdr[4], hdr[5]]);
+        let error = u16::from_be_bytes([hdr[6], hdr[7]]);
+        let msg_type = MsgType::from_wire(hdr[8])?;
+        let options = hdr[9];
+        let seq = u16::from_be_bytes([hdr[10], hdr[11]]);
 
         let (payload_len, header_end) = if (options & OPT_JUMBO_FRAME) != 0 {
-            if buf.len() < HEADER_LEN + 2 {
-                return None;
-            }
-            let len_hi = u16::from_be_bytes([buf[12], buf[13]]) as usize;
+            let (hi, _) = rest.split_first_chunk::<2>()?;
+            let len_hi = u16::from_be_bytes(*hi) as usize;
             ((len_hi << 16) | len_lo, HEADER_LEN + 2)
         } else {
             (len_lo, HEADER_LEN)
@@ -198,7 +194,10 @@ impl FireFrame {
         let mut read = 0usize;
         let mut deadline: Option<Instant> = None;
         while read < HEADER_LEN {
-            match reader.read(&mut hdr[read..]) {
+            let Some(tail) = hdr.get_mut(read..) else {
+                break;
+            };
+            match reader.read(tail) {
                 Ok(0) => {
                     if read == 0 {
                         return Ok(None);
@@ -293,7 +292,10 @@ fn read_exact_continuing<R: Read>(
 ) -> io::Result<()> {
     let mut read = 0usize;
     while read < buf.len() {
-        match reader.read(&mut buf[read..]) {
+        let Some(tail) = buf.get_mut(read..) else {
+            break;
+        };
+        match reader.read(tail) {
             Ok(0) => {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,

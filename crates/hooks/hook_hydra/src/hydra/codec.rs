@@ -66,21 +66,20 @@ pub fn encode_ws_push(val: &Json) -> Option<Vec<u8>> {
     framed.extend_from_slice(&[tag::WS_FRAME, 0, 0]);
     encode_into(val, &mut framed, 0);
     let len = u16::try_from(framed.len() - 3).ok()?;
-    framed[1..3].copy_from_slice(&len.to_be_bytes());
+    framed.get_mut(1..3)?.copy_from_slice(&len.to_be_bytes());
     Some(framed)
 }
 
 /// Extracts the UTF-8 session token from a Hydra Realtime WebSocket client's initial
 /// binary handshake frame (u16 BE length at offset `0x13..0x15`, token at `0x15..`).
 pub fn decode_ws_handshake_token(frame: &[u8]) -> Option<String> {
-    if frame.len() < 0x15 {
+    let len_bytes: [u8; 2] = frame.get(0x13..0x15)?.try_into().ok()?;
+    let len = u16::from_be_bytes(len_bytes) as usize;
+    if len == 0 || len > 4096 {
         return None;
     }
-    let len = u16::from_be_bytes([frame[0x13], frame[0x14]]) as usize;
-    if len == 0 || len > 4096 || 0x15 + len > frame.len() {
-        return None;
-    }
-    std::str::from_utf8(&frame[0x15..0x15 + len])
+    let end = 0x15usize.checked_add(len)?;
+    std::str::from_utf8(frame.get(0x15..end)?)
         .ok()
         .map(str::to_string)
 }
@@ -116,8 +115,9 @@ fn encode_into(val: &Json, out: &mut Vec<u8>, depth: usize) {
         }
         Json::Obj(pairs) => {
             // Check special single-key Hydra type wrappers.
-            if pairs.len() == 1 {
-                let (k, v) = &pairs[0];
+            if pairs.len() == 1
+                && let Some((k, v)) = pairs.first()
+            {
                 if k == "_hydra_unix_date"
                     && let Some(secs) = v.as_u64()
                 {
@@ -238,33 +238,28 @@ pub fn decode_value(data: &[u8]) -> Option<Json> {
 
 fn read_bytes<'a>(data: &'a [u8], pos: &mut usize, n: usize) -> Option<&'a [u8]> {
     let end = pos.checked_add(n)?;
-    if end > data.len() {
-        return None;
-    }
-    let slice = &data[*pos..end];
+    let slice = data.get(*pos..end)?;
     *pos = end;
     Some(slice)
 }
 
 fn read_u8(data: &[u8], pos: &mut usize) -> Option<u8> {
-    Some(read_bytes(data, pos, 1)?[0])
+    read_bytes(data, pos, 1)?.first().copied()
 }
 
 fn read_u16(data: &[u8], pos: &mut usize) -> Option<u16> {
-    let b = read_bytes(data, pos, 2)?;
-    Some(u16::from_be_bytes([b[0], b[1]]))
+    let b: [u8; 2] = read_bytes(data, pos, 2)?.try_into().ok()?;
+    Some(u16::from_be_bytes(b))
 }
 
 fn read_u32(data: &[u8], pos: &mut usize) -> Option<u32> {
-    let b = read_bytes(data, pos, 4)?;
-    Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    let b: [u8; 4] = read_bytes(data, pos, 4)?.try_into().ok()?;
+    Some(u32::from_be_bytes(b))
 }
 
 fn read_u64(data: &[u8], pos: &mut usize) -> Option<u64> {
-    let b = read_bytes(data, pos, 8)?;
-    Some(u64::from_be_bytes([
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-    ]))
+    let b: [u8; 8] = read_bytes(data, pos, 8)?.try_into().ok()?;
+    Some(u64::from_be_bytes(b))
 }
 
 fn decode_at(data: &[u8], pos: &mut usize, depth: usize) -> Option<Json> {
