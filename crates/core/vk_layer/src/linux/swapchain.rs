@@ -71,6 +71,8 @@ pub(super) fn drain_all_device_messages(inner: &mut DeviceInner) -> bool {
                             && cap.generation() == rel.generation
                         {
                             cap.on_release(rel.slot);
+                        } else if real.in_flight_generation == Some(rel.generation) {
+                            real.record_pending_release(rel.slot);
                         }
                     }
                     _ => {}
@@ -91,6 +93,10 @@ pub(super) fn drain_all_device_messages(inner: &mut DeviceInner) -> bool {
                             && cap.generation() == rej.generation
                         {
                             cap.on_surface_reject(rej.force_linear);
+                        } else if real.in_flight_generation == Some(rej.generation)
+                            && rej.force_linear
+                        {
+                            real.pending_force_linear = true;
                         }
                     }
                     _ => {}
@@ -371,13 +377,10 @@ ffi_fn! {
                         .swapchains
                         .insert(
                             *p_swapchain,
-                            SwapchainEntry::Real(RealSwapchainEntry {
+                            SwapchainEntry::Real(RealSwapchainEntry::new(
                                 meta,
-                                capture: None,
-                                capture_failed: false,
-                                capture_failures: 0,
-                                force_linear: inherited_force_linear,
-                            }),
+                                inherited_force_linear,
+                            )),
                         )
                         .is_none()
                     {

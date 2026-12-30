@@ -46,9 +46,60 @@ struct InstanceData {
 struct RealSwapchainEntry {
     meta: SwapchainMeta,
     capture: Option<SwapchainCapture>,
+    /// Generation of a capture currently checked out or being initialized off-lock.
+    in_flight_generation: Option<u32>,
+    /// True while a thread is running `SwapchainCapture::prepare` outside `state.inner`.
+    capture_in_flight: bool,
+    /// Bitmask of `Release` slot indices received while `capture` was checked out.
+    pending_release_mask: u8,
+    /// Whether a `SurfaceReject { force_linear: true }` arrived while `capture` was checked out.
+    pending_force_linear: bool,
     capture_failed: bool,
     capture_failures: u8,
     force_linear: bool,
+}
+
+impl RealSwapchainEntry {
+    fn new(meta: SwapchainMeta, force_linear: bool) -> Self {
+        Self {
+            meta,
+            capture: None,
+            in_flight_generation: None,
+            capture_in_flight: false,
+            pending_release_mask: 0,
+            pending_force_linear: false,
+            capture_failed: false,
+            capture_failures: 0,
+            force_linear,
+        }
+    }
+
+    fn record_pending_release(&mut self, slot: u8) {
+        if slot < u8::BITS as u8 {
+            self.pending_release_mask |= 1u8 << slot;
+        }
+    }
+
+    fn apply_pending_events(&mut self, cap: &mut SwapchainCapture) {
+        let mut mask = self.pending_release_mask;
+        self.pending_release_mask = 0;
+        while mask != 0 {
+            let bit = mask.trailing_zeros();
+            cap.on_release(bit as u8);
+            mask &= mask - 1;
+        }
+        if self.pending_force_linear {
+            self.pending_force_linear = false;
+            cap.on_surface_reject(true);
+        }
+    }
+
+    fn clear_checkout(&mut self) {
+        self.capture_in_flight = false;
+        self.in_flight_generation = None;
+        self.pending_release_mask = 0;
+        self.pending_force_linear = false;
+    }
 }
 
 enum SwapchainEntry {

@@ -764,3 +764,106 @@ fn virtual_swapchain_end_to_end_acquire_present_timeout_and_fallback() {
     assert_eq!(env.next_destroy_calls(), 0);
     assert!(!state.has_virtual_swapchain.load(Ordering::Acquire));
 }
+
+#[test]
+fn real_swapchain_pending_events_buffered_during_checkout() {
+    let (host_stream, layer_stream) = UnixStream::pair().expect("socketpair");
+    layer_stream.set_nonblocking(true).expect("nonblocking");
+    let client = DmabufClient::from_stream(layer_stream);
+
+    let sc: vk::VkSwapchainKHR = 0xCAFE;
+    let mut entry = RealSwapchainEntry::new(
+        SwapchainMeta {
+            width: 64,
+            height: 64,
+            vk_format: vk::VK_FORMAT_B8G8R8A8_UNORM,
+            color_space: 0,
+            images: vec![0x1001],
+        },
+        false,
+    );
+    entry.in_flight_generation = Some(7);
+
+    let mut inner = DeviceInner {
+        queue_families: HashMap::new(),
+        default_queue: None,
+        swapchains: HashMap::from([(sc, SwapchainEntry::Real(entry))]),
+        surface_force_linear: HashMap::new(),
+        client: Some(client),
+        client_attempted: true,
+        next_generation: 8,
+        next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
+    };
+
+    // Release for matching generation (slot 2) + non-matching gen (99).
+    // (Wire decode rejects slot >= frame_ring::SLOTS; test record_pending_release bounds directly below.)
+    for (generation, slot) in [(7, 2), (99, 1)] {
+        send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::Release(DmabufRelease { generation, slot }).encode(),
+            &[],
+        )
+        .expect("send release");
+    }
+    send_msg_with_fds(
+        host_stream.as_raw_fd(),
+        &DmabufMsg::SurfaceReject(DmabufSurfaceReject {
+            generation: 7,
+            force_linear: true,
+        })
+        .encode(),
+        &[],
+    )
+    .expect("send reject");
+
+    assert!(drain_all_device_messages(&mut inner));
+    let Some(SwapchainEntry::Real(real)) = inner.swapchains.get_mut(&sc) else {
+        panic!("expected real swapchain entry");
+    };
+    real.record_pending_release(9);
+    assert_eq!(real.pending_release_mask, 1u8 << 2);
+    assert!(real.pending_force_linear);
+
+    real.clear_checkout();
+    assert!(!real.capture_in_flight);
+    assert_eq!(real.in_flight_generation, None);
+    assert_eq!(real.pending_release_mask, 0);
+    assert!(!real.pending_force_linear);
+}
+
+#[test]
+fn real_swapchain_checkout_skips_when_already_in_flight() {
+    let (_host_stream, layer_stream) = UnixStream::pair().expect("socketpair");
+    layer_stream.set_nonblocking(true).expect("nonblocking");
+    let client = DmabufClient::from_stream(layer_stream);
+
+    let sc: vk::VkSwapchainKHR = 0xBEEF;
+    let mut entry = RealSwapchainEntry::new(
+        SwapchainMeta {
+            width: 64,
+            height: 64,
+            vk_format: vk::VK_FORMAT_B8G8R8A8_UNORM,
+            color_space: 0,
+            images: vec![0x2001],
+        },
+        false,
+    );
+    entry.capture_in_flight = true;
+    entry.in_flight_generation = Some(3);
+
+    let mut inner = DeviceInner {
+        queue_families: HashMap::new(),
+        default_queue: None,
+        swapchains: HashMap::from([(sc, SwapchainEntry::Real(entry))]),
+        surface_force_linear: HashMap::new(),
+        client: Some(client),
+        client_attempted: true,
+        next_generation: 4,
+        next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
+    };
+
+    // A second thread arriving while init is in flight must bail out without allocating a new gen.
+    let checkout = checkout_real_swapchain_locked(&mut inner, (sc, 0));
+    assert!(matches!(checkout, RealCheckout::Done(_)));
+    assert_eq!(inner.next_generation, 4);
+}
