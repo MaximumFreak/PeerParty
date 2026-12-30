@@ -361,14 +361,16 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
      - Add `DetectedSdk::{pascal}` filename/marker detection and unit test.
   8. docs/design/front-ends/*.md:
      - Add `### {display} (`crates/hooks/hook_{slug}/src/{slug}/`)` heading to the matching front-end family file (required by catalog-sync hygiene check).
-  9. docs/env-vars.md:
+  9. tools/workspace_graph/graph.py:
+     - Add "hook_{slug}" to `LINUX_HOOK_TEST_MEMBERS` if the crate stays `#![forbid(unsafe_code)]` / Linux-testable (done automatically by `--wire`).
+  10. docs/env-vars.md:
      - Document `MODE_{upper}` (`PEERPARTY_MODE_{upper}`) (required by env-vars-doc hygiene check).
-  10. AGENTS.md & docs/design.md:
+  11. AGENTS.md & docs/design.md:
      - Bump the workspace crate count in `AGENTS.md` (`The workspace has N crates` and `Scoped subsystem guides (N crates)`; done automatically by `--wire`). `docs/architecture-map.md` owns the per-crate guide index.
      - Bump the Tier 2c crate count in `docs/design.md` (done automatically by `--wire`).
-  11. docs/architecture-map.md:
+  12. docs/architecture-map.md:
      - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`.
-  12. Verify:
+  13. Verify:
      - python3 tools/verify.py  # or `just verify`
      - python3 tools/hygiene_check.py
      - python3 -m unittest discover -s tools -p 'test_*.py' -v
@@ -415,6 +417,11 @@ def format_remaining_checklist(
             f"     - Add `### {display} (`crates/hooks/hook_{slug}/src/{slug}/`)` heading to the matching front-end family file (required by catalog-sync hygiene check)."
         ),
     ]
+    if "tools/workspace_graph/graph.py" not in done_docs:
+        items.append(
+            "tools/workspace_graph/graph.py:\n"
+            f'     - Add "hook_{slug}" to `LINUX_HOOK_TEST_MEMBERS` if the crate stays `#![forbid(unsafe_code)]` / Linux-testable.'
+        )
     if "docs/env-vars.md" not in done_docs:
         items.append(
             "docs/env-vars.md:\n"

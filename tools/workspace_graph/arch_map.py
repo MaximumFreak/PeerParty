@@ -51,6 +51,9 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
     (0 -> 1 -> 2a/2b -> 2c -> 3), across app/hook sibling tracks (2a <-> 2b/2c),
     or between Tier 2c SDK stand-ins (2c -> 2c)."""
     t0, t1, t2a, t2b, t2c, t3 = _classify_tiers(graph)
+    protocol = graph.find_member("protocol")
+    base = graph.find_member("base")
+    vk_proto = graph.find_member("vk_proto")
 
     tier_rank: dict[str, int] = {}
     tier_label: dict[str, str] = {}
@@ -67,6 +70,19 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
             tier_label[m] = label
 
     errors: list[str] = []
+    if protocol is not None:
+        for dep in sorted(graph.deps.get(protocol, ())):
+            errors.append(
+                f"{protocol} (tier 0 foundation) must have zero workspace deps, found {dep}"
+            )
+    for t0_m in (base, vk_proto):
+        if t0_m is None:
+            continue
+        for dep in sorted(graph.deps.get(t0_m, ())):
+            if dep != protocol and (dep not in tier_rank or tier_rank[dep] == 0):
+                errors.append(
+                    f"{t0_m} (tier 0) may only depend on {protocol or 'protocol'}, found {dep}"
+                )
     for m in sorted(graph.members):
         if m not in tier_rank:
             errors.append(f"{m}: missing from architecture tier classification")

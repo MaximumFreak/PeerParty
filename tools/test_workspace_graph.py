@@ -441,6 +441,46 @@ class LiveWorkspaceTests(unittest.TestCase):
             seen, len(g.members), "Workspace non-dev dependency graph contains a cycle"
         )
 
+    def test_check_tier_direction_enforces_tier0_ordering(self) -> None:
+        g = wg.load_workspace()
+        self.assertEqual(wg.check_tier_direction(g), [])
+
+        def with_deps(overrides: dict[str, frozenset[str]]) -> wg.WorkspaceGraph:
+            deps = dict(g.deps)
+            deps.update(overrides)
+            return wg.WorkspaceGraph(
+                root=g.root,
+                members=g.members,
+                pkg_name=g.pkg_name,
+                deps=deps,
+                all_deps=g.all_deps,
+                rev_deps=g.rev_deps,
+            )
+
+        proto_errs = wg.check_tier_direction(
+            with_deps({"crates/core/protocol": frozenset({"crates/core/base"})})
+        )
+        self.assertTrue(
+            any("crates/core/protocol" in e and "zero workspace deps" in e for e in proto_errs),
+            proto_errs,
+        )
+
+        base_errs = wg.check_tier_direction(
+            with_deps({"crates/core/base": frozenset({"crates/core/vk_proto"})})
+        )
+        self.assertTrue(
+            any("crates/core/base" in e and "crates/core/vk_proto" in e for e in base_errs),
+            base_errs,
+        )
+
+        vk_errs = wg.check_tier_direction(
+            with_deps({"crates/core/vk_proto": frozenset({"crates/core/base"})})
+        )
+        self.assertTrue(
+            any("crates/core/vk_proto" in e and "crates/core/base" in e for e in vk_errs),
+            vk_errs,
+        )
+
     def test_fuzz_workflow_covers_transitive_deps(self) -> None:
         g = wg.load_workspace()
         root = g.root

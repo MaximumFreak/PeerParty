@@ -42,7 +42,7 @@ Flags (run `python3 tools/verify.py --help` for argparse details):
 - `--no-cargo`: run only non-Cargo hygiene checks, Python tool unit tests, and fixes without invoking Cargo.
 - `--skip-deny`: skip optional `cargo-deny` checks (workspace and fuzz).
 - `--skip-machete`: skip the optional `cargo-machete` check.
-- `--no-linters`: skip optional linters (`actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`; enabled by default unless `--no-cargo`).
+- `--no-linters`: skip optional linters (`actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`; enabled by default, including with `--no-cargo`).
 - `--skip-tests`: skip Rust test execution.
 - `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`) are missing.
 - `--fix`: auto-format code and regenerate `docs/architecture-map.md` before checks.

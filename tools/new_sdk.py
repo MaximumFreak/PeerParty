@@ -226,6 +226,43 @@ def _insert_agents_guide(
     return updated if updated != text else None
 
 
+def _insert_linux_hook_test_member(text: str, slug: str) -> str | None:
+    """Insert `"hook_<slug>",` into `LINUX_HOOK_TEST_MEMBERS` in `tools/workspace_graph/graph.py`."""
+    entry = f"hook_{slug}"
+    if f'"{entry}"' in text:
+        return None
+    m = re.search(
+        r"(LINUX_HOOK_TEST_MEMBERS\s*=\s*frozenset\s*\(\s*\{)([^}]*)(\}\s*\))",
+        text,
+        re.S,
+    )
+    if not m:
+        _warn_missing_anchor(
+            "tools/workspace_graph/graph.py",
+            "LINUX_HOOK_TEST_MEMBERS = frozenset({...})",
+        )
+        return None
+    body = m.group(2)
+    lines = body.splitlines(keepends=True)
+    entry_indices = [i for i, line in enumerate(lines) if re.match(r'^\s*"hook_[^"]+",\s*$', line)]
+    if not entry_indices:
+        _warn_missing_anchor(
+            "tools/workspace_graph/graph.py",
+            'LINUX_HOOK_TEST_MEMBERS "hook_*", entries',
+        )
+        return None
+    indent = re.match(r"^(\s*)", lines[entry_indices[0]]).group(1)  # type: ignore[union-attr]
+    new_line = f'{indent}"{entry}",\n'
+    insert_at = entry_indices[-1] + 1
+    for i in entry_indices:
+        cur = re.search(r'"(hook_[^"]+)"', lines[i])
+        if cur and cur.group(1) != "hook_rt" and cur.group(1) > entry:
+            insert_at = i
+            break
+    lines.insert(insert_at, new_line)
+    return text[: m.start(2)] + "".join(lines) + text[m.end(2) :]
+
+
 def _insert_env_vars_doc(text: str, slug: str, display: str) -> str | None:
     """Insert `MODE_<UPPER>` (`PEERPARTY_MODE_<UPPER>`) alphabetically among `MODE_*` rows."""
     upper = slug.upper()
@@ -346,6 +383,10 @@ def wire_workspace(
             "crates/core/protocol/src/catalog.rs",
             lambda t: _insert_catalog_entries(t, valid_slug, label),
         ),
+        (
+            "tools/workspace_graph/graph.py",
+            lambda t: _insert_linux_hook_test_member(t, valid_slug),
+        ),
         ("docs/env-vars.md", lambda t: _insert_env_vars_doc(t, valid_slug, label)),
         (
             "AGENTS.md",
@@ -450,7 +491,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Apply deterministic mechanical wiring edits (Cargo.toml, hook/Cargo.toml, "
             "hook/src/lib.rs, protocol/src/env.rs, protocol/src/catalog.rs, "
-            "docs/env-vars.md, AGENTS.md, docs/design.md, and docs/architecture-map.md) "
+            "tools/workspace_graph/graph.py, docs/env-vars.md, AGENTS.md, docs/design.md, "
+            "and docs/architecture-map.md) "
             "and print only the remaining domain-specific steps."
         ),
     )
@@ -458,8 +500,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> set[str]:
-    """Return doc paths managed by `--wire` that already match the workspace state."""
+    """Return doc/graph paths managed by `--wire` that already match the workspace state."""
     in_sync: set[str] = set()
+    graph_path = root / "tools" / "workspace_graph" / "graph.py"
+    if graph_path.is_file() and f'"hook_{slug}"' in graph_path.read_text(encoding="utf-8"):
+        in_sync.add("tools/workspace_graph/graph.py")
     env_doc_path = root / "docs" / "env-vars.md"
     if env_doc_path.is_file() and f"`MODE_{slug.upper()}`" in env_doc_path.read_text(
         encoding="utf-8"

@@ -115,9 +115,13 @@ folder holding several):
 | `PPTEST_GALAXY_DLL` | A 64-bit `Galaxy64.dll` (SDK 1.144 or newer; the cargo test wants 1.152.11) |
 | `PPTEST_GALAXY_1152_6_DLL` | A 64-bit `Galaxy64.dll`, SDK 1.152.6 (cargo test only) |
 | `PPTEST_PHOTON_DIR` | A folder with `Photon3Unity3D.dll`, `PhotonRealtime.dll` and, if the game has it, `PhotonChat.dll` |
+| `PPTEST_PHOTON_V5_DIR` | A folder with `PhotonClient.dll` and `Photon.Realtime.dll` (Photon Realtime v5 test) |
 | `PPTEST_VIVOX_DIR` | A folder with a Unity game's 64-bit `VivoxNative.dll` and `vivoxsdk.dll` (its `Plugins\x86_64`) |
 | `PPTEST_STEAM_DLL`, `PPTEST_STEAM_APPID` | A `steam_api64.dll` or 32-bit `steam_api.dll` (any SDK with the flat API), and the app id of a game the signed-in Steam account owns |
+| `PPTEST_STEAM_OWN_DLL` | A `steam_api64.dll` (or 32-bit `steam_api.dll`) for `steam_own_id` and `steam_own_id_classic` tests (requires `PPTEST_STEAM_APPID` and the Steam client running) |
+| `PPTEST_STARTER_DLL` | A `steam_api64.dll` (or 32-bit `steam_api.dll`) for the `starter` and `starter_menu` handover tests (optional; defaults to copies in `%LOCALAPPDATA%\peerparty\test-dlls\steam_own_id`) |
 | `PPTEST_STEAM_LEGACY_DLL` | A `steam_api64.dll` from an older SDK, one that exports `SteamMatchmaking()` (with any files it reads kept beside it) |
+| `PPTEST_PYTHON32` | Path to a 32-bit Python executable for 32-bit SDK DLL tests (defaults to `py -3-32` or `uv python find cpython-windows-x86-none`) |
 | `PPTEST_LIBCURL` | A 64-bit libcurl DLL (Git for Windows has `mingw64\bin\libcurl-4.dll`; cargo test only) |
 | `PPTEST_SDK_DLLS`, `PPTEST_SDK_DLLS_X86` | `;`-separated SDK DLLs the cargo test maps and hooks without running (64-bit, 32-bit) |
 

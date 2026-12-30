@@ -86,6 +86,7 @@ from hygiene import (  # noqa: E402, F401
     check_env_vars_doc,
     check_file_sizes,
     check_fn_sizes,
+    check_fuzz_deny_parity,
     check_indexing_slicing_policy,
     check_ip_redaction,
     check_last_error_guard,
@@ -365,6 +366,12 @@ def check_repo(
                 "CI Linux image tag drift",
                 check_ci_image_tags(root),
                 "Update peerparty-ci-linux:<tag> in .github/workflows/*.yml to match rust-toolchain.toml",
+            )
+            record(
+                "fuzz-deny-parity",
+                "fuzz/deny.toml policy drift relative to root deny.toml",
+                check_fuzz_deny_parity(root),
+                "Keep fuzz/deny.toml aligned with deny.toml (only NCSA allowed as extra license)",
             )
             record(
                 "nightly-pins",

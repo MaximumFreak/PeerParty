@@ -747,6 +747,50 @@ class HygieneCiTests(unittest.TestCase):
                 errs,
             )
 
+    def test_check_fuzz_deny_parity(self) -> None:
+        base_deny = (
+            "[graph]\n"
+            'targets = ["x86_64-unknown-linux-gnu"]\n\n'
+            "[advisories]\n"
+            "version = 2\n"
+            'yanked = "deny"\n\n'
+            "[licenses]\n"
+            "version = 2\n"
+            "confidence-threshold = 0.8\n"
+            'allow = ["MIT", "Apache-2.0"]\n\n'
+            "[bans]\n"
+            'multiple-versions = "deny"\n\n'
+            "[sources]\n"
+            'unknown-registry = "deny"\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            fuzz_dir = root / "fuzz"
+            fuzz_dir.mkdir()
+            (root / "deny.toml").write_text(base_deny, encoding="utf-8")
+            (fuzz_dir / "deny.toml").write_text(
+                base_deny.replace('"Apache-2.0"]', '"Apache-2.0", "NCSA"]'),
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_fuzz_deny_parity(root), [])
+
+            drifted = (
+                base_deny.replace('yanked = "deny"', 'yanked = "warn"')
+                .replace('"Apache-2.0"]', '"GPL-3.0-only"]')
+                .replace('unknown-registry = "deny"', 'unknown-registry = "warn"')
+            )
+            (fuzz_dir / "deny.toml").write_text(drifted, encoding="utf-8")
+            errs = hc.check_fuzz_deny_parity(root)
+            self.assertTrue(any("[advisories]" in e for e in errs), errs)
+            self.assertTrue(any("[sources]" in e for e in errs), errs)
+            self.assertTrue(
+                any("missing root license" in e and "Apache-2.0" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("unauthorized extra license" in e and "GPL-3.0-only" in e for e in errs),
+                errs,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
