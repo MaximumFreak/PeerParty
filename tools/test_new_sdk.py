@@ -667,6 +667,11 @@ class NewSdkTests(unittest.TestCase):
             self.assertEqual(err_buf.getvalue(), "")
             payload = json.loads(out_buf.getvalue())
             self.assertEqual(payload["wired_files"], [])
+            self.assertTrue(payload.get("warnings"), payload)
+            self.assertTrue(
+                any("crates/hooks/hook/src/lib.rs" in w for w in payload["warnings"]),
+                payload["warnings"],
+            )
 
             # Whitespace-only --display emits JSON error to stdout.
             bad_out = io.StringIO()
@@ -743,6 +748,44 @@ class NewSdkTests(unittest.TestCase):
                 (root / "crates" / "hooks" / "hook" / "Cargo.toml").read_text(encoding="utf-8"),
                 orig_hook_cargo,
             )
+
+    def test_main_wire_rolls_back_scaffold_when_wire_fails(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._make_wiring_repo(root)
+            orig_cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+            existing_agents = root / "crates" / "hooks" / "hook_joint" / "AGENTS.md"
+            existing_agents.parent.mkdir(parents=True)
+            existing_agents.write_text("ORIGINAL\n", encoding="utf-8")
+
+            def failing_wire(*args, **kwargs):
+                cargo = root / "Cargo.toml"
+                backups = kwargs.get("backups")
+                if backups is not None and cargo not in backups:
+                    backups[cargo] = cargo.read_bytes()
+                cargo.write_text("MODIFIED\n", encoding="utf-8")
+                raise OSError("wire boom")
+
+            with mock.patch.object(new_sdk, "wire_workspace", side_effect=failing_wire):
+                with self.assertRaises(OSError):
+                    new_sdk.main(
+                        [
+                            "--name",
+                            "joint",
+                            "--display",
+                            "Joint SDK",
+                            "--root",
+                            str(root),
+                            "--wire",
+                            "--force",
+                        ]
+                    )
+
+            self.assertEqual(existing_agents.read_text(encoding="utf-8"), "ORIGINAL\n")
+            self.assertFalse((root / "crates" / "hooks" / "hook_joint" / "Cargo.toml").exists())
+            self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
 
 
 if __name__ == "__main__":

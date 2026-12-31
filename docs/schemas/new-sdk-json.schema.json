@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://peerparty.local/schemas/new-sdk-json.schema.json",
   "title": "PeerParty tools/new_sdk.py --json Output",
-  "description": "Structured JSON output emitted by `python3 tools/new_sdk.py --json` (stdout success payload or stderr error payload).",
+  "description": "Structured JSON output emitted to stdout by `python3 tools/new_sdk.py --json` (both success and error payloads).",
   "oneOf": [
     { "$ref": "#/$defs/SuccessResult" },
     { "$ref": "#/$defs/ErrorResult" }
@@ -17,6 +17,10 @@
           "items": { "type": "string" }
         },
         "wired_files": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "warnings": {
           "type": "array",
           "items": { "type": "string" }
         },
