@@ -34,6 +34,9 @@ pub use match_friends::{
 
 /// Maximum time an HTTP join or search call waits for LAN completion.
 const LAN_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_ATTR_KEYS: usize = 64;
+const MAX_ATTR_BYTES: usize = 64 * 1024;
+const MAX_META_LEN: usize = 128;
 
 fn json_error(status: u16, code: i64, msg: &str) -> (u16, String) {
     (
@@ -245,19 +248,23 @@ fn create_lan_session(lan_ns: &str, default_max: u32, req: &Request) -> Option<L
                 .or_else(|| j.get("configuration").get_str("joinability"))
         })
         .unwrap_or("OPEN");
-    let config_name = body
-        .as_ref()
-        .and_then(|j| j.get_str("configurationName"))
-        .unwrap_or("");
-    let match_pool = body
-        .as_ref()
-        .and_then(|j| j.get_str("matchPool"))
-        .unwrap_or("");
+    let config_name = crate::util::baas::clamp_trimmed_chars(
+        body.as_ref()
+            .and_then(|j| j.get_str("configurationName"))
+            .unwrap_or(""),
+        MAX_META_LEN,
+    );
+    let match_pool = crate::util::baas::clamp_trimmed_chars(
+        body.as_ref()
+            .and_then(|j| j.get_str("matchPool"))
+            .unwrap_or(""),
+        MAX_META_LEN,
+    );
     let attrs_json = body
         .as_ref()
         .map(|j| j.get("attributes"))
         .filter(|a| !a.is_null())
-        .map(ToString::to_string)
+        .map(|a| merge_json_objects("{}", a))
         .unwrap_or_else(|| "{}".to_string());
 
     let id = uuid();
@@ -289,14 +296,14 @@ fn create_lan_session(lan_ns: &str, default_max: u32, req: &Request) -> Option<L
     if !config_name.is_empty() {
         lobby.attrs.push(Attr {
             key: "config_name".into(),
-            value: Value::Str(config_name.into()),
+            value: Value::Str(config_name),
             public: true,
         });
     }
     if !match_pool.is_empty() {
         lobby.attrs.push(Attr {
             key: "match_pool".into(),
-            value: Value::Str(match_pool.into()),
+            value: Value::Str(match_pool),
             public: true,
         });
     }
@@ -317,11 +324,17 @@ fn create_lan_session(lan_ns: &str, default_max: u32, req: &Request) -> Option<L
 
 fn require_leader(
     session_id: &str,
+    expected_ns: Option<&str>,
 ) -> Result<(&'static peerparty_core::Lan, Lobby), (u16, String)> {
     let lan = crate::net::lan().ok_or_else(|| json_error(503, 20000, "LAN engine unavailable"))?;
     let lobby = lan
         .lobby(session_id)
         .ok_or_else(|| json_error(404, 20041, "session not found"))?;
+    if let Some(ns) = expected_ns
+        && lobby.namespace != ns
+    {
+        return Err(json_error(404, 20041, "session not found"));
+    }
     if lobby.owner != lan.me()
         && !peer_user_id(lobby.owner).eq_ignore_ascii_case(&local_identity().0)
     {
@@ -332,10 +345,11 @@ fn require_leader(
 
 fn update_lan_session(
     lobby_id: &str,
+    expected_ns: &str,
     req: &Request,
     patch_merge: bool,
 ) -> Result<Lobby, (u16, String)> {
-    let (lan, mut lobby) = require_leader(lobby_id)?;
+    let (lan, mut lobby) = require_leader(lobby_id, Some(expected_ns))?;
     let body = std::str::from_utf8(&req.body).ok().and_then(Json::parse);
     if let Some(ref json) = body {
         if let Some(mp) = json.get("maxPlayers").as_i64() {
@@ -369,8 +383,6 @@ fn update_lan_session(
 }
 
 fn merge_json_objects(existing_raw: &str, patch: &Json) -> String {
-    const MAX_ATTR_KEYS: usize = 64;
-    const MAX_ATTR_BYTES: usize = 64 * 1024;
     let mut base_pairs = match Json::parse(existing_raw) {
         Some(Json::Obj(pairs)) => pairs,
         _ => Vec::new(),

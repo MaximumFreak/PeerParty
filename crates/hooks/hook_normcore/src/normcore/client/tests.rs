@@ -27,6 +27,16 @@ fn roundtrips_server_answer_token() {
     assert_eq!(decoded.owner_id, 42);
     assert_eq!(decoded.created_at, 1000);
     assert!(decode_server_answer("not-our-sdp").is_none());
+    let overflow_cid = format!(
+        r#"{{"ppnc":1,"room":"r","lanId":"l","clientId":{},"ownerId":1}}"#,
+        i64::from(i32::MAX) + 1
+    );
+    assert!(decode_server_answer(&overflow_cid).is_none());
+    let overflow_owner = format!(
+        r#"{{"ppnc":1,"room":"r","lanId":"l","clientId":1,"ownerId":{}}}"#,
+        i64::from(i32::MIN) - 1
+    );
+    assert!(decode_server_answer(&overflow_owner).is_none());
 }
 
 #[test]

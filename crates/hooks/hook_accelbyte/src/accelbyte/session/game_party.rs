@@ -61,7 +61,9 @@ pub fn my_game_sessions(ns: &str) -> (u16, String) {
 /// `GET /session/v1/public/namespaces/{ns}/gamesessions/{sessionId}`.
 pub fn get_game_session(ns: &str, session_id: &str) -> (u16, String) {
     note_namespace(ns);
-    if let Some(lobby) = crate::net::lan().and_then(|lan| lan.lobby(session_id)) {
+    if let Some(lobby) = crate::net::lan().and_then(|lan| lan.lobby(session_id))
+        && lobby.namespace == GAME_SESSION_NS
+    {
         return (200, lobby_to_game_session_json(ns, &lobby).to_string());
     }
     let found = search_lan_sync(GAME_SESSION_NS);
@@ -79,7 +81,7 @@ pub fn update_game_session(
     patch: bool,
 ) -> (u16, String) {
     note_namespace(ns);
-    match update_lan_session(session_id, req, patch) {
+    match update_lan_session(session_id, GAME_SESSION_NS, req, patch) {
         Ok(lobby) => (200, lobby_to_game_session_json(ns, &lobby).to_string()),
         Err(err) => err,
     }
@@ -174,7 +176,7 @@ pub fn invite_session(ns: &str, session_id: &str, is_party: bool, req: &Request)
 /// `DELETE .../kick` for both game sessions and parties.
 pub fn kick_member(ns: &str, session_id: &str, member_id: &str) -> (u16, String) {
     note_namespace(ns);
-    let (lan, _) = match require_leader(session_id) {
+    let (lan, _) = match require_leader(session_id, None) {
         Ok(pair) => pair,
         Err(err) => return err,
     };
@@ -189,7 +191,8 @@ pub fn kick_member(ns: &str, session_id: &str, member_id: &str) -> (u16, String)
 /// `POST .../leader` for both game sessions and parties.
 pub fn promote_leader(ns: &str, session_id: &str, is_party: bool, req: &Request) -> (u16, String) {
     note_namespace(ns);
-    let (lan, _) = match require_leader(session_id) {
+    let expected_ns = if is_party { PARTY_NS } else { GAME_SESSION_NS };
+    let (lan, _) = match require_leader(session_id, Some(expected_ns)) {
         Ok(pair) => pair,
         Err(err) => return err,
     };
@@ -217,7 +220,8 @@ pub fn promote_leader(ns: &str, session_id: &str, is_party: bool, req: &Request)
 /// `POST/DELETE .../code` for both game sessions and parties.
 pub fn manage_join_code(ns: &str, session_id: &str, is_party: bool, revoke: bool) -> (u16, String) {
     note_namespace(ns);
-    let (lan, mut lobby) = match require_leader(session_id) {
+    let expected_ns = if is_party { PARTY_NS } else { GAME_SESSION_NS };
+    let (lan, mut lobby) = match require_leader(session_id, Some(expected_ns)) {
         Ok(pair) => pair,
         Err(err) => return err,
     };
@@ -269,7 +273,9 @@ pub fn my_parties(ns: &str) -> (u16, String) {
 /// `GET /session/v1/public/namespaces/{ns}/parties/{partyId}`.
 pub fn get_party(ns: &str, party_id: &str) -> (u16, String) {
     note_namespace(ns);
-    if let Some(lobby) = crate::net::lan().and_then(|lan| lan.lobby(party_id)) {
+    if let Some(lobby) = crate::net::lan().and_then(|lan| lan.lobby(party_id))
+        && lobby.namespace == PARTY_NS
+    {
         return (200, lobby_to_party_json(ns, &lobby).to_string());
     }
     let found = search_lan_sync(PARTY_NS);
@@ -282,7 +288,7 @@ pub fn get_party(ns: &str, party_id: &str) -> (u16, String) {
 /// `PUT/PATCH /session/v1/public/namespaces/{ns}/parties/{partyId}`.
 pub fn update_party(ns: &str, party_id: &str, req: &Request, patch: bool) -> (u16, String) {
     note_namespace(ns);
-    match update_lan_session(party_id, req, patch) {
+    match update_lan_session(party_id, PARTY_NS, req, patch) {
         Ok(lobby) => (200, lobby_to_party_json(ns, &lobby).to_string()),
         Err(err) => err,
     }

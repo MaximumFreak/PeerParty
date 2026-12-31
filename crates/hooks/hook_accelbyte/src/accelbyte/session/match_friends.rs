@@ -22,11 +22,12 @@ pub fn create_match_ticket(ns: &str, req: &Request) -> (u16, String) {
     note_namespace(ns);
     ensure_pump();
     let body = std::str::from_utf8(&req.body).ok().and_then(Json::parse);
-    let match_pool = body
-        .as_ref()
-        .and_then(|j| j.get_str("matchPool"))
-        .unwrap_or("default")
-        .to_string();
+    let match_pool = crate::util::baas::clamp_trimmed_chars(
+        body.as_ref()
+            .and_then(|j| j.get_str("matchPool"))
+            .unwrap_or("default"),
+        super::MAX_META_LEN,
+    );
     let attrs_json = body
         .as_ref()
         .map(|j| j.get("attributes"))
