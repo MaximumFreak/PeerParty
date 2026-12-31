@@ -537,6 +537,9 @@ pub(super) fn default_luid() -> Option<Luid> {
 
 /// The adapter a shared texture lives on.
 pub(super) fn luid_of(handle: HANDLE) -> Option<Luid> {
+    if handle.is_null() {
+        return None;
+    }
     let f = factory()?;
     let f2 = f.query::<IDXGIFactory2>()?;
     f2.get_shared_resource_adapter_luid(handle)

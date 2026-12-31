@@ -635,11 +635,13 @@ impl LoopState {
                 dcomp_dev.commit();
                 r.needs_dcomp_commit = false;
             }
-            shared.presented_size.store(
-                ((r.size.0 as u64) << 32) | (r.size.1 as u64),
-                Ordering::Release,
-            );
-            shared.presented_rev.fetch_add(1, Ordering::Release);
+            if hr != DXGI_STATUS_OCCLUDED {
+                shared.presented_size.store(
+                    ((r.size.0 as u64) << 32) | (r.size.1 as u64),
+                    Ordering::Release,
+                );
+                shared.presented_rev.fetch_add(1, Ordering::Release);
+            }
         }
         self.vblank_at = None;
         let present_ms = present_at.elapsed().as_millis();
