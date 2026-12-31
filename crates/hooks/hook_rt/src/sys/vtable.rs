@@ -128,10 +128,12 @@ const STUB: usize = 16;
 pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>) -> usize {
     #[cfg(windows)]
     {
+        use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
         use windows_sys::Win32::System::Memory::{
             MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc,
             VirtualFree, VirtualProtect,
         };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
         let Some(size) = n.checked_mul(each).filter(|&s| s > 0) else {
             return 0;
         };
@@ -167,6 +169,11 @@ pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>)
             // SAFETY: `p` is a live allocation returned by `VirtualAlloc` above.
             unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
             return 0;
+        }
+        // SAFETY: `p` covers `size` committed executable bytes in the current process;
+        // flush the instruction cache so CPUs observe the freshly written stub bytes.
+        unsafe {
+            let _ = FlushInstructionCache(GetCurrentProcess(), p.cast(), size);
         }
         p as usize
     }
@@ -304,9 +311,10 @@ pub unsafe fn forwarded(vtable: *const usize, i: usize) {
     }
     // The tables are leaked heap memory of PeerParty's own: an aligned word, written
     // atomically, while other threads may be calling through it.
-    // SAFETY: Caller guarantees `vtable` is a leaked table from `build_noted` with `> i` slots;
-    // the slot is word-aligned and updated atomically.
-    let slot = unsafe { std::sync::atomic::AtomicUsize::from_ptr(vtable.add(i) as *mut usize) };
+    // SAFETY: Caller guarantees `vtable` is a leaked table from `build_noted` with `> i` slots.
+    // `Box::leak(table).as_mut_ptr()` retains mutable provenance across raw `*const usize`
+    // storage (no shared reference is formed before this call), and the slot is word-aligned.
+    let slot = unsafe { std::sync::atomic::AtomicUsize::from_ptr(vtable.add(i).cast_mut()) };
     slot.store(base + i * STUB, std::sync::atomic::Ordering::Release);
 }
 

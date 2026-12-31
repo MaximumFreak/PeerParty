@@ -80,6 +80,8 @@ runs:
         VK_LAYER_OUT_DIR: ${{ inputs.vk-layer-out-dir }}
       run: |
         set -euo pipefail
+        # --require-cet is omitted because stable rustc does not emit CET IBT+SHSTK notes
+        # on Linux GNU targets (-Zcf-protection=full is nightly-only).
         bash tools/elf_hardening.sh --max-glibc 2.35 "target/${APP_PROFILE}/peerparty"
         bash tools/elf_hardening.sh "${VK_LAYER_OUT_DIR}/libpeerparty_vk_layer.so"
         bash tools/elf_hardening.sh --elf32 "${VK_LAYER_OUT_DIR}/libpeerparty_vk_layer32.so"

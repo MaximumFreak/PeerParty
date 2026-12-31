@@ -14,7 +14,8 @@
         IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS (debug directory type 20)
     When -ForbidDynamicCrt is specified, parses IMAGE_DIRECTORY_ENTRY_IMPORT and
     IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT via the PE section table and asserts none
-    of vcruntime140.dll, vcruntime140_1.dll, or msvcp140.dll are imported.
+    of vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, msvcp140_1.dll,
+    msvcp140_2.dll, vcruntime140d.dll, msvcp140d.dll, or ucrtbased.dll are imported.
 #>
 [CmdletBinding()]
 param(
@@ -104,6 +105,7 @@ if ($ForbidDynamicCrt -or $RequireCet) {
     for ($i = 0; $i -lt $numSections; $i++) {
         $secOff = $sectionTableOffset + ($i * 40)
         $sections.Add([PSCustomObject]@{
+            VirtualSize      = [BitConverter]::ToUInt32($bytes, $secOff + 8)
             VirtualAddress   = [BitConverter]::ToUInt32($bytes, $secOff + 12)
             SizeOfRawData    = [BitConverter]::ToUInt32($bytes, $secOff + 16)
             PointerToRawData = [BitConverter]::ToUInt32($bytes, $secOff + 20)
@@ -117,8 +119,14 @@ if ($ForbidDynamicCrt -or $RequireCet) {
         }
         foreach ($sec in $sections) {
             if ($sec.SizeOfRawData -eq 0) { continue }
+            $mappedSize = if ($sec.VirtualSize -gt 0) {
+                [Math]::Min([int64]$sec.VirtualSize, [int64]$sec.SizeOfRawData)
+            } else {
+                [int64]$sec.SizeOfRawData
+            }
+            if ($mappedSize -eq 0) { continue }
             $start = [int64]$sec.VirtualAddress
-            $end = $start + [int64]$sec.SizeOfRawData
+            $end = $start + $mappedSize
             if ([int64]$Rva -ge $start -and [int64]$Rva -lt $end) {
                 $off = [int64]$sec.PointerToRawData + ([int64]$Rva - $start)
                 if ($off -ge 0 -and $off -lt $bytes.Length) {
@@ -200,13 +208,25 @@ if ($ForbidDynamicCrt) {
         while ($end -lt $maxEnd -and $bytes[$end] -ne 0) {
             $end++
         }
+        if ($end -ge $maxEnd) {
+            throw "PE import check failed: $label has unterminated ASCII DLL name at file offset 0x$($Offset.ToString('X'))"
+        }
         if ($end -eq $Offset) {
             return ""
         }
         return [Text.Encoding]::ASCII.GetString($bytes, [int]$Offset, [int]($end - $Offset))
     }
 
-    $forbidden = @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
+    $forbidden = @(
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_2.dll",
+        "vcruntime140d.dll",
+        "msvcp140d.dll",
+        "ucrtbased.dll"
+    )
     $importedDlls = New-Object System.Collections.Generic.List[string]
     $violations = New-Object System.Collections.Generic.List[string]
 

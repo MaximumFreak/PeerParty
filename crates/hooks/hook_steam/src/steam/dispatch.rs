@@ -242,7 +242,7 @@ fn try_typed<T>(
         return;
     };
     // SAFETY: `export.addr` is a resolved function pointer with ABI matching `T`.
-    let target: T = unsafe { mem::transmute_copy(&export.addr) };
+    let target: T = unsafe { T::from_ptr(export.addr) };
     remember(out, export.addr, arm(slot, target, detour, name));
 }
 
