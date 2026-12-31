@@ -381,7 +381,11 @@ impl FrameTap {
         let plane = s.planes[0];
         let stride = plane.stride as usize;
         let offset = plane.offset as usize;
-        let Some(map_len) = stride.checked_mul(h).and_then(|n| offset.checked_add(n)) else {
+        let Some(src_len) = stride.checked_mul(h) else {
+            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+            return None;
+        };
+        let Some(map_len) = offset.checked_add(src_len) else {
             dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
             return None;
         };
@@ -441,9 +445,8 @@ impl FrameTap {
         if self.scratch.len() != needed {
             self.scratch.resize(needed, 0);
         }
-        // SAFETY: `mapped` succeeded for `map_len` bytes and `offset + stride * h <= map_len`.
-        let src =
-            unsafe { std::slice::from_raw_parts(mapped.cast::<u8>().add(offset), stride * h) };
+        // SAFETY: `mapped` succeeded for `map_len` bytes and `offset + src_len == map_len`.
+        let src = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>().add(offset), src_len) };
         tonemap::to_bgra(
             s.dxgi_format,
             s.color_space,
