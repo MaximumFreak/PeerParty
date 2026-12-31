@@ -82,22 +82,47 @@ def _emit_error(
     return 1
 
 
-def _git_lines(root: pathlib.Path, args: list[str]) -> tuple[int, list[str]]:
-    res = subprocess.run(
-        ["git", "-C", str(root), *args],
-        capture_output=True,
-        text=True,
-    )
+DEFAULT_GIT_TIMEOUT_S = 15.0
+DEFAULT_RUSTUP_TIMEOUT_S = 15.0
+
+
+def _git_lines(
+    root: pathlib.Path,
+    args: list[str],
+    *,
+    timeout: float = DEFAULT_GIT_TIMEOUT_S,
+) -> tuple[int, list[str]]:
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return 124, []
     if res.returncode != 0:
         return res.returncode, []
     return 0, [line.strip() for line in res.stdout.splitlines() if line.strip()]
 
 
-def detect_changed_files(root: pathlib.Path, base: str) -> list[str]:
+def detect_changed_files(
+    root: pathlib.Path,
+    base: str,
+    *,
+    warnings: list[str] | None = None,
+    strict: bool = False,
+) -> list[str]:
     """Collect committed, staged, unstaged, and untracked paths relative to `base`."""
     changed: set[str] = set()
     rc, lines = _git_lines(root, ["diff", "--name-only", f"{base}...HEAD"])
     if rc != 0 and base != "HEAD":
+        if warnings is not None:
+            suffix = " (--strict)" if strict else ""
+            warnings.append(
+                f"git diff {base}...HEAD failed (rc={rc}; shallow clone or missing ref), "
+                f"fell back to HEAD — committed branch changes may be skipped{suffix}"
+            )
         _, lines = _git_lines(root, ["diff", "--name-only", "HEAD"])
     changed.update(lines)
     for extra in (
@@ -110,15 +135,19 @@ def detect_changed_files(root: pathlib.Path, base: str) -> list[str]:
     return sorted(changed)
 
 
-def detect_i686_target() -> bool:
+def detect_i686_target(*, timeout: float = DEFAULT_RUSTUP_TIMEOUT_S) -> bool:
     rustup = shutil.which("rustup")
     if not rustup:
         return False
-    res = subprocess.run(
-        [rustup, "target", "list", "--installed"],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            [rustup, "target", "list", "--installed"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     if res.returncode != 0:
         return False
     return "i686-pc-windows-msvc" in res.stdout.splitlines()

@@ -25,6 +25,9 @@ class NewSdkTests(unittest.TestCase):
         for bad in ["", "Acme", "hook_acme", "123sdk", "acme-net", "../evil"]:
             with self.assertRaises(ValueError, msg=bad):
                 new_sdk.validate_slug(bad)
+        for kw in ["async", "crate", "fn", "gen", "match", "mod", "self", "type", "try", "yield"]:
+            with self.assertRaisesRegex(ValueError, "reserved keyword", msg=kw):
+                new_sdk.validate_slug(kw)
 
     def test_dry_run_writes_nothing_and_prints_checklist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

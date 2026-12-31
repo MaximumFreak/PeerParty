@@ -95,7 +95,6 @@ _DEVCONTAINER_ARG_MAP: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^\s*ARG\s+ACTIONLINT_VERSION=([^\s#]+)"), "actionlint"),
     (re.compile(r"^\s*ARG\s+CARGO_DENY_VERSION=([^\s#]+)"), "cargo-deny"),
     (re.compile(r"^\s*ARG\s+CARGO_MACHETE_VERSION=([^\s#]+)"), "cargo-machete"),
-    (re.compile(r"^\s*ARG\s+RUFF_VERSION=([^\s#]+)"), "ruff"),
     (re.compile(r"^\s*ARG\s+TYPOS_VERSION=([^\s#]+)"), "typos"),
     (re.compile(r"^\s*ARG\s+JUST_VERSION=([^\s#]+)"), "just"),
 )
@@ -218,6 +217,8 @@ def _check_tool_versions_toml(
                 _record_sha("actionlint", dev_rel, ln, m.group(1))
             if "requirements-mypy.txt" in line and "mypy" in expected_versions:
                 seen_in_file.add(("mypy", dev_rel))
+            if "requirements-ruff.txt" in line and "ruff" in expected_versions:
+                seen_in_file.add(("ruff", dev_rel))
 
     for wf in scan_files:
         rel = wf.relative_to(root).as_posix()

@@ -521,6 +521,7 @@ def _build_workspace_symbol_index(
     dict[str, set[str]],
     dict[str, set[str]],
     dict[str, set[str]],
+    dict[str, dict[str, set[str]]],
 ]:
     """Build cached regex symbol/module index across workspace crates."""
     crate_to_member: dict[str, str] = {}
@@ -528,6 +529,7 @@ def _build_workspace_symbol_index(
     crate_symbols: dict[str, set[str]] = {}
     global_mod_symbols: dict[str, set[str]] = {}
     mod_children: dict[str, set[str]] = {}
+    crate_mod_children: dict[str, dict[str, set[str]]] = {}
 
     for member in members:
         member_dir = root / member
@@ -546,6 +548,7 @@ def _build_workspace_symbol_index(
         src_dir = member_dir / "src"
         mods: set[str] = set()
         syms: set[str] = set()
+        c_mod_children: dict[str, set[str]] = {}
         if src_dir.is_dir():
             for rs_file in sorted(src_dir.rglob("*.rs")):
                 if not rs_file.is_file():
@@ -561,8 +564,11 @@ def _build_workspace_symbol_index(
                     mod_chain = [*dir_mods, stem]
                 else:
                     mod_chain = list(dir_mods)
+                if mod_chain:
+                    c_mod_children.setdefault("", set()).add(mod_chain[0])
                 for parent_mod, child_mod in zip(mod_chain, mod_chain[1:], strict=False):
                     mod_children.setdefault(parent_mod, set()).add(child_mod)
+                    c_mod_children.setdefault(parent_mod, set()).add(child_mod)
                 text = read_cached_text(rs_file)
                 file_syms: set[str] = set()
                 for m in _RUST_PUB_ITEM_RE.finditer(text):
@@ -579,6 +585,9 @@ def _build_workspace_symbol_index(
                         file_syms.add(name)
                 if mod_chain:
                     mod_children.setdefault(mod_chain[-1], set()).update(file_syms)
+                    c_mod_children.setdefault(mod_chain[-1], set()).update(file_syms)
+                else:
+                    c_mod_children.setdefault("", set()).update(file_syms)
                 if stem not in ("lib", "main", "mod", "tests"):
                     global_mod_symbols.setdefault(stem, set()).update(file_syms)
                 elif len(rel_src.parts) >= 2 and rel_src.parts[-2] != "tests":
@@ -588,8 +597,40 @@ def _build_workspace_symbol_index(
                     global_mod_symbols.setdefault(m_name, set()).update(file_syms)
         crate_modules[member] = mods
         crate_symbols[member] = syms
+        crate_mod_children[member] = c_mod_children
 
-    return crate_to_member, crate_modules, crate_symbols, global_mod_symbols, mod_children
+    return (
+        crate_to_member,
+        crate_modules,
+        crate_symbols,
+        global_mod_symbols,
+        mod_children,
+        crate_mod_children,
+    )
+
+
+def _crate_path_exists(
+    rest: list[str],
+    mods: set[str],
+    syms: set[str],
+    c_mod_children: dict[str, set[str]],
+) -> bool:
+    """Validate a crate-qualified path `rest` using per-crate parent->child `mod_children`."""
+    if not rest:
+        return True
+    inter_ok = all(s in mods for s in rest[:-1])
+    leaf_ok = rest[-1] in syms or rest[-1] in mods
+    if not (inter_ok and leaf_ok):
+        return False
+    # Check parent->child chain inside this crate when children are indexed for the parent.
+    parent = ""
+    for i, seg in enumerate(rest):
+        children = c_mod_children.get(parent)
+        if children is not None and seg not in children:
+            return False
+        if i < len(rest) - 1:
+            parent = seg
+    return True
 
 
 def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
@@ -605,9 +646,14 @@ def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
     if not agents_files:
         return []
 
-    crate_to_member, crate_modules, crate_symbols, global_mod_symbols, mod_children = (
-        _build_workspace_symbol_index(root, members)
-    )
+    (
+        crate_to_member,
+        crate_modules,
+        crate_symbols,
+        global_mod_symbols,
+        mod_children,
+        crate_mod_children,
+    ) = _build_workspace_symbol_index(root, members)
     errors: list[str] = []
 
     for doc_path, owner_member in agents_files:
@@ -634,24 +680,18 @@ def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
                     target_member = owner_member
                     mods = crate_modules.get(target_member, set())
                     syms = crate_symbols.get(target_member, set())
+                    c_children = crate_mod_children.get(target_member, {})
                     rest = segs[1:]
-                    if not rest:
-                        continue
-                    inter_ok = all(s in mods for s in rest[:-1])
-                    leaf_ok = rest[-1] in syms or rest[-1] in mods
-                    if not (inter_ok and leaf_ok):
+                    if not _crate_path_exists(rest, mods, syms, c_children):
                         errors.append(f"{rel_doc}:{ln}: stale or unknown symbol `{raw}`")
                     continue
                 if head in crate_to_member:
                     target_member = crate_to_member[head]
                     mods = crate_modules.get(target_member, set())
                     syms = crate_symbols.get(target_member, set())
+                    c_children = crate_mod_children.get(target_member, {})
                     rest = segs[1:]
-                    if not rest:
-                        continue
-                    inter_ok = all(s in mods for s in rest[:-1])
-                    leaf_ok = rest[-1] in syms or rest[-1] in mods
-                    if not (inter_ok and leaf_ok):
+                    if not _crate_path_exists(rest, mods, syms, c_children):
                         errors.append(f"{rel_doc}:{ln}: stale or unknown symbol `{raw}`")
                     continue
                 if head.islower() and head in global_mod_symbols:

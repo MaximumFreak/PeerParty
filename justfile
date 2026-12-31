@@ -28,7 +28,7 @@ verify-json *args:
 
 # Scaffold a new BaaS hook crate (usage: just new-sdk my_sdk "My SDK" --wire; supports --dry-run)
 new-sdk name display *args:
-    {{python}} tools/new_sdk.py --name {{name}} --display "{{display}}" {{args}}
+    {{python}} tools/new_sdk.py --name {{quote(name)}} --display {{quote(display)}} {{args}}
 
 # Recompile Vulkan GLSL shaders to SPIR-V Rust modules
 shaders:

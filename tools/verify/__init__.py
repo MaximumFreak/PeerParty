@@ -180,7 +180,12 @@ def main(argv: list[str] | None = None) -> int:
 
     graph = wg.load_workspace(root)
     run_all = bool(args.all)
-    changed_files = None if run_all else detect_changed_files(root, args.base)
+    detect_warnings: list[str] = []
+    changed_files = (
+        None
+        if run_all
+        else detect_changed_files(root, args.base, warnings=detect_warnings, strict=args.strict)
+    )
     if args.no_cargo:
         has_nextest = False
         has_i686 = False
@@ -229,6 +234,8 @@ def main(argv: list[str] | None = None) -> int:
         check_linters=not args.no_linters,
         mypy_exe=mypy_exe,
     )
+    if detect_warnings:
+        warnings = [*detect_warnings, *warnings]
     strict_errors: list[str] = []
     if args.strict:
         strict_errors = [w for w in warnings if "(--strict)" in w]
