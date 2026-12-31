@@ -335,6 +335,17 @@ fn per_player_resolution_scale_overrides_virtual_size_independently() {
     assert_eq!(c.virtual_size(0), Some((960, 1080)));
     assert_eq!(c.virtual_size(1), Some((480, 540)));
 
+    // 0 normalizes to native 100% (matching set_quality and resolve_render_scale_for),
+    // while RENDER_SCALE_AUTO is preserved verbatim.
+    c.set_pane_render_scale(0, Some(0));
+    assert_eq!(c.pane_render_scale_override(0), Some(100));
+    assert_eq!(c.pane_render_scale(0), 100);
+    c.set_pane_render_scale(0, Some(peerparty_protocol::session::RENDER_SCALE_AUTO));
+    assert_eq!(
+        c.pane_render_scale_override(0),
+        Some(peerparty_protocol::session::RENDER_SCALE_AUTO)
+    );
+
     // Clearing P1 restores global 75%; clearing all resets both to global.
     c.set_pane_render_scale(0, None);
     assert_eq!(c.pane_render_scale(0), 75);
