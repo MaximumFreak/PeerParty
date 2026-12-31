@@ -7,8 +7,6 @@ use std::time::Duration;
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_protocol::ipc::{HookMsg, Notice};
-#[cfg(windows)]
-use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::types::{Front, HostRpcError, InviteDecision, Request, Waits};
 use crate::sys::pe::Export;
@@ -59,9 +57,8 @@ pub trait HttpsHost: Send + Sync {
         req: &Request,
         waits: Waits,
     ) -> Result<(u16, String), HostRpcError>;
-    /// Returns whether `context` is PeerParty's own local TLS certificate.
-    #[cfg(windows)]
-    fn tls_is_peerparty(&self, context: *const CERT_CONTEXT) -> bool;
+    /// Returns whether `cert_der` is PeerParty's own local TLS certificate.
+    fn tls_is_peerparty(&self, cert_der: &[u8]) -> bool;
     /// Performs a server-side TLS handshake on `stream`.
     fn tls_accept(&self, stream: TcpStream) -> io::Result<Box<dyn TlsConn>>;
     /// Returns whether Schannel interception is active.

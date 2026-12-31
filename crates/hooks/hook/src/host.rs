@@ -11,7 +11,6 @@ use peerparty_hook_rt::host::{
 };
 use peerparty_hook_rt::sys::pe::Export;
 use peerparty_protocol::ipc::{HookMsg, Notice};
-use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use crate::{
     child, config, https, hub, input, invite, ipc, net, overlapped, overlay, saves, screen_prefs,
@@ -104,8 +103,8 @@ impl HttpsHost for HookHost {
         https::client::pass_on(host, req, w).map_err(|e| HostRpcError::Transport(e.to_string()))
     }
 
-    fn tls_is_peerparty(&self, context: *const CERT_CONTEXT) -> bool {
-        https::tls::is_peerparty(context)
+    fn tls_is_peerparty(&self, cert_der: &[u8]) -> bool {
+        https::tls::is_peerparty(cert_der)
     }
 
     fn tls_accept(

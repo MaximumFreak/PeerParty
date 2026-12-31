@@ -63,16 +63,12 @@ pub mod tls {
     use std::io;
     use std::net::TcpStream;
 
-    #[cfg(windows)]
-    use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
-
     use crate::host::traits::HttpsHost;
     pub use crate::host::traits::TlsConn;
 
-    /// Returns whether `context` is PeerParty's own local TLS certificate.
-    #[cfg(windows)]
-    pub fn is_peerparty(context: *const CERT_CONTEXT) -> bool {
-        crate::host::host().is_some_and(|h| HttpsHost::tls_is_peerparty(h, context))
+    /// Returns whether `cert_der` is PeerParty's own local TLS certificate.
+    pub fn is_peerparty(cert_der: &[u8]) -> bool {
+        crate::host::host().is_some_and(|h| HttpsHost::tls_is_peerparty(h, cert_der))
     }
 
     /// Performs a server-side TLS handshake on `stream`.

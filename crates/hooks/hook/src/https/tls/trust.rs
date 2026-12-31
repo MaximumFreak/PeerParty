@@ -49,10 +49,10 @@ pub(crate) fn arm_crypt32() -> usize {
     )
 }
 
-/// Whether a certificate is the server's own (for the GDK's pin check, xboxlive/ui.rs,
-/// and the client's refusal to talk to itself).
-pub(crate) fn is_peerparty(context: *const CERT_CONTEXT) -> bool {
-    is_ours(context).is_some()
+/// Whether a DER-encoded certificate is the server's own (for the GDK's pin check,
+/// xboxlive/ui.rs, and the client's refusal to talk to itself).
+pub(crate) fn is_peerparty(cert_der: &[u8]) -> bool {
+    is_ours_der(cert_der).is_some()
 }
 
 /// The certificate's public key as curl's `CURLOPT_PINNEDPUBLICKEY` takes it: `sha256//`
@@ -117,6 +117,18 @@ pub(super) fn public_key_info(cert: &Cert) -> Option<Vec<u8>> {
     }
 }
 
+pub(super) fn is_ours_der(bytes: &[u8]) -> Option<isize> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if let Some(Some(ca)) = STATE.ca.get()
+        && ca.encoded.as_slice() == bytes
+    {
+        return Some(ca.engine);
+    }
+    crate::sys::lock(&STATE.cert).match_encoded(bytes)
+}
+
 pub(super) fn is_ours(context: *const CERT_CONTEXT) -> Option<isize> {
     if context.is_null() {
         return None;
@@ -128,12 +140,7 @@ pub(super) fn is_ours(context: *const CERT_CONTEXT) -> Option<isize> {
     }
     // SAFETY: `c.pbCertEncoded` points to `c.cbCertEncoded` initialized DER bytes owned by `context`.
     let bytes = unsafe { std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize) };
-    if let Some(Some(ca)) = STATE.ca.get()
-        && ca.encoded.as_slice() == bytes
-    {
-        return Some(ca.engine);
-    }
-    crate::sys::lock(&STATE.cert).match_encoded(bytes)
+    is_ours_der(bytes)
 }
 
 crate::sys::ffi::ffi_fn! {
