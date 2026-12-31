@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{MAX_SCAN_FILE_BYTES, MAX_SCAN_FILES, Service, sanitize_learned_host, split_http_url};
+use super::learn_match::{sanitize_learned_host, split_http_url};
+use super::{MAX_SCAN_FILE_BYTES, MAX_SCAN_FILES, Service};
 
 fn is_text_config_ext(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {

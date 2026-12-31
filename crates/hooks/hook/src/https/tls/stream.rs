@@ -9,12 +9,12 @@ use windows_sys::Win32::Security::Authentication::Identity::{
 };
 use windows_sys::Win32::Security::Credentials::SecHandle;
 
+use super::cache::{cert, cert_for_host};
 use super::types::{
     ASC_FLAGS, MAX_HANDSHAKE, SEC_E_INCOMPLETE_MESSAGE, SEC_E_OK, SEC_I_CONTEXT_EXPIRED,
     SEC_I_CONTINUE_NEEDED, SEC_I_RENEGOTIATE, SECBUFFER_DATA, SECBUFFER_EMPTY, SECBUFFER_EXTRA,
     SECBUFFER_STREAM_HEADER, SECBUFFER_STREAM_TRAILER, SECBUFFER_TOKEN, SECPKG_ATTR_STREAM_SIZES,
 };
-use super::{cert, cert_for_host};
 
 // ---- a server-side TLS stream ----
 

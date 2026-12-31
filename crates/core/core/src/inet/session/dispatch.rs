@@ -1,6 +1,6 @@
 //! Packet dispatch, handshake handlers, and per-session tick driver over `SessionRegistry`.
 
-use super::{SessionRegistry, SessionSlot};
+use super::registry::{SessionRegistry, SessionSlot};
 use crate::inet::session::packet::*;
 use crate::inet::session::state_machine::*;
 use crate::inet::*;

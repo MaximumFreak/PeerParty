@@ -523,6 +523,7 @@ def find_module_cycles(
     members: Iterable[str],
     *,
     include_inline_relative: bool = True,
+    include_parent_child: bool = False,
 ) -> dict[str, list[list[str]]]:
     """Find intra-crate module-level import cycles without cross-crate false positives.
 
@@ -530,6 +531,10 @@ def find_module_cycles(
     inline ``super::...::`` and ``self::...::`` paths outside ``use`` statements are
     also scanned. Pass ``include_inline_relative=False`` to scan only ``use`` statements
     and inline ``crate::`` paths.
+
+    When ``include_parent_child=True``, downward parent-to-child imports (including
+    ``pub(crate) use`` / ``pub(super) use`` and private ``use child::`` / ``use self::child::``)
+    are also included as edges; pure ``pub use`` facade re-exports remain skipped.
     """
     results: dict[str, list[list[str]]] = {}
     for member in sorted(members):
@@ -552,14 +557,14 @@ def find_module_cycles(
         file_to_mod = _resolve_module_map(default_file_mods, raw_texts, filtered_texts)
         mod_files: dict[str, pathlib.Path] = {m: p for p, m in file_to_mod.items()}
 
-        known_mods = {m for m in mod_files if m}
+        known_mods = set(mod_files)
         adj: dict[str, set[str]] = {m: set() for m in known_mods}
         for mod_name, rs_path in mod_files.items():
-            if not mod_name:
-                continue
             text = filtered_texts[rs_path][0]
             for match in _USE_STMT_RE.finditer(text):
                 vis = match.group("vis")
+                is_pub_facade = vis == "pub"
+                is_any_reexport = vis is not None
                 raw_expr = match.group("path").strip()
                 if raw_expr.startswith("crate::"):
                     anchor = "crate"
@@ -568,42 +573,46 @@ def find_module_cycles(
                     anchor = "super"
                     rest = raw_expr[len("super::") :]
                 elif raw_expr.startswith("self::"):
-                    if vis is not None:
+                    if include_parent_child:
+                        if is_pub_facade:
+                            continue
+                    elif is_any_reexport:
                         continue
                     anchor = "self"
                     rest = raw_expr[len("self::") :]
                 else:
-                    # Skip `pub(...) use child::...;` facade re-exports; check private child imports.
-                    if vis is not None:
+                    if include_parent_child:
+                        if is_pub_facade:
+                            continue
+                    elif is_any_reexport:
                         continue
                     anchor = "self"
                     rest = raw_expr
                 for expanded in _expand_use_paths(rest):
                     if anchor == "self" and not raw_expr.startswith("self::"):
                         first_seg = expanded.split("::", 1)[0].strip()
-                        if f"{mod_name}::{first_seg}" not in known_mods:
+                        child_mod = f"{mod_name}::{first_seg}" if mod_name else first_seg
+                        if child_mod not in known_mods:
                             continue
                     target = _resolve_target_module(mod_name, anchor, expanded, known_mods)
                     if not target or target == mod_name:
                         continue
-                    # Standard Rust parent/child submodule splits (`mod child; use [self::]child::...;`)
-                    # should not trigger false-positive cycles when the child uses `super::`.
-                    # Still record `self::` imports that navigate upward (e.g. `self::super::sibling`).
-                    if anchor == "self" and target.startswith(f"{mod_name}::"):
+                    if not include_parent_child and mod_name and target.startswith(f"{mod_name}::"):
                         continue
                     adj[mod_name].add(target)
+            inline_text = _USE_STMT_RE.sub(lambda m: " " * len(m.group(0)), text)
             inline_patterns = (
                 (_INLINE_CRATE_PATH_RE, _INLINE_REL_PATH_RE)
                 if include_inline_relative
                 else (_INLINE_CRATE_PATH_RE,)
             )
             for pattern in inline_patterns:
-                for match in pattern.finditer(text):
+                for match in pattern.finditer(inline_text):
                     anchor = match.group(1)
                     target = _resolve_target_module(mod_name, anchor, match.group(2), known_mods)
                     if not target or target == mod_name:
                         continue
-                    if anchor == "self" and target.startswith(f"{mod_name}::"):
+                    if not include_parent_child and mod_name and target.startswith(f"{mod_name}::"):
                         continue
                     adj[mod_name].add(target)
 

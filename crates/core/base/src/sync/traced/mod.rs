@@ -43,8 +43,8 @@ use std::time::{Duration, Instant};
 
 pub use registry::current_thread_id;
 use registry::{
-    Holder, MAX_CYCLE, ThreadSnap, UNKNOWN, Wait, cycle, fmt_duration, fnv, place, registry,
-    snap_thread, who,
+    HAS_SLEEPERS, Holder, MAX_CYCLE, OWNER_MASK, ThreadSnap, UNKNOWN, Wait, cycle, fmt_duration,
+    fnv, place, registry, snap_thread, who,
 };
 
 use super::primitives::Condvar;
@@ -69,10 +69,6 @@ const SPIN_POLLS: u32 = 32;
 const SPIN_ONLY: u32 = 8;
 const FIRST_SLEEP: Duration = Duration::from_micros(50);
 const MAX_SLEEP: Duration = Duration::from_millis(2);
-/// High bit packed into `Mutex::owner` when at least one waiter is entering/in `sleep()`.
-const HAS_SLEEPERS: u64 = 1u64 << 63;
-/// Mask for the 63-bit holder thread id stored in `Mutex::owner`.
-const OWNER_MASK: u64 = !HAS_SLEEPERS;
 
 static REPORTER: OnceLock<fn(&str)> = OnceLock::new();
 

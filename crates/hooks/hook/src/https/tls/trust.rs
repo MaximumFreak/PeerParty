@@ -6,7 +6,7 @@ use crate::log;
 use crate::sys::pe::Export;
 use crate::sys::win::LastErrorGuard;
 
-use super::cert;
+use super::cache::cert;
 use super::types::{Cert, STATE, X509_ASN_ENCODING};
 
 // ---- trust: crypt32's CertGetCertificateChain ----

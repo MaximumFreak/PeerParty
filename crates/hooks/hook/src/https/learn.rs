@@ -48,8 +48,9 @@ mod learn_match;
 #[path = "learn_scan.rs"]
 mod learn_scan;
 
+pub(super) type HandleHosts = (HashMap<usize, String>, VecDeque<usize>);
+
 pub use crate::util::baas::normalize_host;
-use learn_hooks::HandleHosts;
 pub use learn_hooks::{attach_winhttp, attach_wininet};
 pub use learn_match::{match_signature, sanitize_learned_host, split_http_url};
 #[cfg(test)]

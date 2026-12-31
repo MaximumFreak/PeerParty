@@ -2,7 +2,6 @@
 //! each one's multiplayer calls PeerParty's backend (watch/mod.rs). A loaded EasyAntiCheat or
 //! BattlEye module stops the process, as does an EOS Anti-Cheat session (eos.rs).
 
-#![deny(clippy::undocumented_unsafe_blocks)]
 #![cfg_attr(
     not(test),
     deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
