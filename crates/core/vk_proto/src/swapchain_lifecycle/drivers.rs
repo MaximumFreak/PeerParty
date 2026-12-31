@@ -312,8 +312,13 @@ impl<Q: Copy, P, E: Copy> VirtualSwapchainCore<Q, P, E> {
             self.ring.cancel_acquired(slot_idx);
             return None;
         }
-        let image = *self.images.get(slot_idx)?;
-        let cmd_entry = *self.cmd_entries.get(slot_idx)?;
+        let (Some(image), Some(cmd_entry)) = (
+            self.images.get(slot_idx).copied(),
+            self.cmd_entries.get(slot_idx).copied(),
+        ) else {
+            self.ring.cancel_acquired(slot_idx);
+            return None;
+        };
         let gpu_pending = self.ring.slot(slot_idx).is_some_and(|s| s.gpu_pending);
         Some(PresentSlotPlan {
             slot_idx,

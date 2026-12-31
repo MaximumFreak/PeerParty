@@ -193,14 +193,18 @@ pub(in crate::inet) fn frames(
                         .filter(|a| usable_v6(*a, cx.allow_private))
                         .take(MAX_ALT)
                         .collect();
-                    if new_alt != s.alt {
+                    let alt_changed = new_alt != s.alt;
+                    if alt_changed {
                         s.alt = new_alt;
                         s.alt_gen = s.alt_gen.wrapping_add(1);
                     }
                     if s.path != s.addr && !s.alt.contains(&s.path) {
                         s.set_path(s.addr);
                     }
-                    if s.path == s.addr && !s.alt.is_empty() {
+                    if s.path == s.addr
+                        && !s.alt.is_empty()
+                        && (alt_changed || s.probe_until.is_none())
+                    {
                         s.probe_until = Some(now + PROBE_FOR);
                         s.next_probe = now;
                     }

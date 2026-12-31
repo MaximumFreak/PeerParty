@@ -262,6 +262,9 @@ impl Forwarder {
         }
     }
 
+    /// Counts active and pending TCP streams for `peer` (and across public peers when
+    /// `is_public`). Lock order: callers hold `fwd.st`, and this acquires `lan.state`
+    /// (`fwd.st -> lan.state`) via `self.lan.peer_trust`.
     fn tcp_counts(&self, st: &St, is_public: bool, peer: PeerId) -> (usize, usize) {
         let count = st
             .tcp
@@ -615,6 +618,7 @@ impl Forwarder {
                 }
             }
         }
+        let mut closed_lan = false;
         {
             let mut f = t.flow.lock();
             f.reading = false;
@@ -624,13 +628,16 @@ impl Forwarder {
             if f.state != FlowState::Closed {
                 drop(f);
                 self.lan.close(peer, Some(&socket));
+                closed_lan = true;
             }
         }
         t.kill();
         if let Ok(h) = writer {
             let _ = h.join();
         }
-        self.lan.close(peer, Some(&socket));
+        if !closed_lan {
+            self.lan.close(peer, Some(&socket));
+        }
         let mut st = self.st.lock();
         let key = (peer, socket);
         // Only this stream's entry: a later one under the same name isn't ours to drop.

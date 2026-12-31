@@ -33,6 +33,11 @@ impl Session {
                 let old_bridge = self.bridge.take_bridge();
                 return InitOutcome::ReplaceConfirmed { old_bridge };
             }
+            if matches!(self.handshake, Handshake::Derived { .. }) {
+                // Do not let an unauthenticated T_INIT with a differing blob overwrite
+                // derived keys before T_CONFIRM authenticates or the half-open timer expires.
+                return InitOutcome::Ignore;
+            }
             if !self.set_peer(cx, blob) {
                 return InitOutcome::Ignore;
             }
@@ -220,7 +225,7 @@ impl Session {
         self.last_rx = pkt.now;
         if pkt.from == self.path {
             self.path_rx = pkt.now;
-        } else if pkt.from != self.addr && !self.path.is_ipv6() {
+        } else if pkt.from != self.addr && !self.path.is_ipv6() && pkt.from.is_ipv6() {
             // It decrypted, so it's the peer: prefer the direct IPv6 path.
             self.set_path(pkt.from);
             self.path_rx = pkt.now;

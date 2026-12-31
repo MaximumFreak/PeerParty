@@ -499,6 +499,9 @@ fn normalize_cow_borrows_clean_paths_and_matches_slow_path() {
         );
         assert_eq!(got.as_ref(), normalize_slow(dirty), "{dirty:?}");
     }
+    assert_eq!(normalize("/a/b/../c"), r"\a\c");
+    assert_eq!(normalize("/a/.."), r"\");
+    assert_eq!(normalize(r"\foo\bar"), r"\foo\bar");
 }
 
 #[test]

@@ -142,6 +142,7 @@ fn urls_and_xml() {
     assert_eq!(parse_url("https://10.0.0.1/x"), None);
     assert_eq!(parse_url("http://10.0.0.1/a b"), None);
     assert_eq!(parse_url("http://10.0.0.1/a\r\nX: y"), None);
+    assert_eq!(parse_url("http://10.0.0.1:0/igd.xml"), None);
     let x = "<root><s:service><serviceType>A</serviceType></s:service><service/><service><serviceType> B </serviceType></service></root>";
     assert_eq!(elements(x, "service").len(), 2);
     assert_eq!(element(x, "serviceType"), Some("A"));
@@ -462,4 +463,28 @@ fn next_element_terminates_linearly_on_many_unclosed_tags() {
         "unclosed tag scan took too long: {:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn complete_caps_header_scan_at_16kib() {
+    let mut raw = vec![b'A'; 20 << 10];
+    raw.extend_from_slice(b"\r\n\r\nok");
+    assert!(!complete(&raw));
+}
+
+#[test]
+fn http_errors_on_mid_body_timeout_instead_of_truncating() {
+    let l = TcpListener::bind((LO, 0)).unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = l.accept() {
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart");
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    });
+    let req = format!("GET /desc.xml HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let res = upnp::http(addr, &req, Duration::from_millis(150));
+    assert!(res.is_err(), "expected timeout error, got {res:?}");
 }
