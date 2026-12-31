@@ -1,0 +1,143 @@
+"""Unit tests for tools/ci_mtime_cache.py."""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+import ci_mtime_cache as cmc  # noqa: E402
+
+
+class CiMtimeCacheTests(unittest.TestCase):
+    def _make_mini_workspace(self, root: pathlib.Path) -> None:
+        (root / "Cargo.toml").write_text(
+            '[workspace]\nresolver = "3"\nmembers = ["crates/a", "crates/b"]\n',
+            encoding="utf-8",
+        )
+        (root / "crates" / "a" / "src").mkdir(parents=True)
+        (root / "crates" / "a" / "Cargo.toml").write_text(
+            '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2024"\n',
+            encoding="utf-8",
+        )
+        (root / "crates" / "a" / "src" / "lib.rs").write_text(
+            "pub fn val() -> u32 { 1 }\n",
+            encoding="utf-8",
+        )
+        (root / "crates" / "b" / "src").mkdir(parents=True)
+        (root / "crates" / "b" / "Cargo.toml").write_text(
+            '[package]\nname = "b"\nversion = "0.1.0"\nedition = "2024"\n'
+            '[dependencies]\na = { path = "../a" }\n',
+            encoding="utf-8",
+        )
+        (root / "crates" / "b" / "src" / "lib.rs").write_text(
+            "pub fn val2() -> u32 { a::val() + 1 }\n"
+            "#[test]\nfn check_val() { assert_eq!(val2(), 2); }\n",
+            encoding="utf-8",
+        )
+
+    def test_missing_or_corrupt_manifest_fails_open(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._make_mini_workspace(root)
+            manifest = root / ".ci-mtime-cache" / "source-hashes.json"
+            self.assertEqual(cmc.restore_mtimes(root, manifest), (0, 0, 0))
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("{corrupt json", encoding="utf-8")
+            self.assertEqual(cmc.restore_mtimes(root, manifest), (0, 0, 0))
+            manifest.write_text('{"version": 999, "files": {}}', encoding="utf-8")
+            self.assertEqual(cmc.restore_mtimes(root, manifest), (0, 0, 0))
+
+    def test_deleted_file_touches_owning_crate_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._make_mini_workspace(root)
+            extra = root / "crates" / "b" / "src" / "extra.rs"
+            extra.write_text("pub fn helper() {}\n", encoding="utf-8")
+            manifest = root / ".ci-mtime-cache" / "source-hashes.json"
+            cmc.save_manifest(root, manifest)
+
+            b_toml = root / "crates" / "b" / "Cargo.toml"
+            old_mtime = b_toml.stat().st_mtime_ns
+            extra.unlink()
+            restored, dirty, deleted = cmc.restore_mtimes(root, manifest)
+            self.assertEqual(deleted, 1)
+            self.assertGreater(restored, 0)
+            self.assertEqual(dirty, 0)
+            self.assertGreater(b_toml.stat().st_mtime_ns, old_mtime)
+
+    def test_cargo_incremental_reuse_and_invalidation(self) -> None:
+        if shutil.which("cargo") is None:
+            self.skipTest("cargo not installed")
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._make_mini_workspace(root)
+            manifest = root / ".ci-mtime-cache" / "source-hashes.json"
+            env = dict(os.environ, CARGO_INCREMENTAL="0", CARGO_PROFILE_DEV_DEBUG="0")
+
+            # 1. Cold build + snapshot manifest
+            r1 = subprocess.run(
+                ["cargo", "test"], cwd=root, env=env, capture_output=True, text=True
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            count = cmc.save_manifest(root, manifest)
+            self.assertGreaterEqual(count, 5)
+
+            # 2. Simulate fresh checkout (all mtimes bumped) with NO edits -> 0 crates recompiled
+            future = time.time_ns() + 10_000_000_000
+            for p in cmc.iter_tracked_files(root):
+                os.utime(p, ns=(future, future))
+            restored, dirty, deleted = cmc.restore_mtimes(root, manifest)
+            self.assertEqual((restored, dirty, deleted), (count, 0, 0))
+            r2 = subprocess.run(
+                ["cargo", "test"], cwd=root, env=env, capture_output=True, text=True
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertNotIn("Compiling a", r2.stderr)
+            self.assertNotIn("Compiling b", r2.stderr)
+
+            # 3. Same-length edit in leaf crate `b` -> ONLY `b` recompiles, `a` stays cached
+            (root / "crates" / "b" / "src" / "lib.rs").write_text(
+                "pub fn val2() -> u32 { a::val() + 2 }\n"
+                "#[test]\nfn check_val() { assert_eq!(val2(), 3); }\n",
+                encoding="utf-8",
+            )
+            for p in cmc.iter_tracked_files(root):
+                os.utime(p, ns=(future + 5_000_000_000, future + 5_000_000_000))
+            restored, dirty, deleted = cmc.restore_mtimes(root, manifest)
+            self.assertEqual((restored, dirty, deleted), (count - 1, 1, 0))
+            r3 = subprocess.run(
+                ["cargo", "test"], cwd=root, env=env, capture_output=True, text=True
+            )
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertNotIn("Compiling a", r3.stderr)
+            self.assertIn("Compiling b", r3.stderr)
+
+            # 4. Edit upstream crate `a` -> BOTH `a` and `b` recompile and test catches change
+            (root / "crates" / "a" / "src" / "lib.rs").write_text(
+                "pub fn val() -> u32 { 9 }\n",
+                encoding="utf-8",
+            )
+            for p in cmc.iter_tracked_files(root):
+                os.utime(p, ns=(future + 10_000_000_000, future + 10_000_000_000))
+            restored, dirty, deleted = cmc.restore_mtimes(root, manifest)
+            self.assertEqual((restored, dirty, deleted), (count - 2, 2, 0))
+            r4 = subprocess.run(
+                ["cargo", "test"], cwd=root, env=env, capture_output=True, text=True
+            )
+            self.assertNotEqual(r4.returncode, 0)
+            self.assertIn("Compiling a", r4.stderr)
+            self.assertIn("Compiling b", r4.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
