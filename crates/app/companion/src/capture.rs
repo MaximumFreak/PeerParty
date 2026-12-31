@@ -754,19 +754,6 @@ mod win_d3d {
             if hr < 0 || mapped.data.is_null() {
                 return None;
             }
-            // Signal the release fence only after `Map` succeeds so a failed map
-            // never desynchronizes `hdr.release(...)` from `hdr.stop_reading()`.
-            let rel_val = if signal_release {
-                let completed = o.release.completed_value();
-                if completed != u64::MAX {
-                    self.release_val = self.release_val.max(completed);
-                }
-                self.release_val = self.release_val.wrapping_add(1);
-                self.ctx4.signal(&o.release, self.release_val);
-                self.release_val
-            } else {
-                0
-            };
             struct UnmapGuard {
                 ctx: usize,
                 staging: usize,
@@ -824,6 +811,21 @@ mod win_d3d {
                     }
                 }
                 matches!(o.format, 87 | 91)
+            };
+            drop(_unmap);
+            // Signal the release fence only after all validation checks and copy/tonemap
+            // succeed so returning `None` never desynchronizes `hdr.release(...)` from
+            // `hdr.stop_reading()`.
+            let rel_val = if signal_release {
+                let completed = o.release.completed_value();
+                if completed != u64::MAX {
+                    self.release_val = self.release_val.max(completed);
+                }
+                self.release_val = self.release_val.wrapping_add(1);
+                self.ctx4.signal(&o.release, self.release_val);
+                self.release_val
+            } else {
+                0
             };
             Some((o.width, o.height, is_bgra, rel_val))
         }

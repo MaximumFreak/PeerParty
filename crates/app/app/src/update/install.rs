@@ -136,7 +136,7 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_install_target() -> Result<PathBuf, UpdateError> {
+pub(super) fn linux_install_target() -> Result<PathBuf, UpdateError> {
     if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(appimage));
     }

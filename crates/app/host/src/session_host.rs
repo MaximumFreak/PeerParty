@@ -525,8 +525,7 @@ impl SessionHost {
     }
 }
 
-const FNV1A64_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV1A64_PRIME: u64 = 0x0100_0000_01b3;
+use peerparty_core::hash::{FNV1A64_OFFSET, FNV1A64_PRIME};
 
 fn fnv1a_mix_u64(mut hash: u64, value: u64) -> u64 {
     for b in value.to_le_bytes() {

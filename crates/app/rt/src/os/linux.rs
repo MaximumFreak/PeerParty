@@ -17,6 +17,18 @@ pub fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
         .or_else(|| home().map(|h| h.join(fallback)))
 }
 
+/// Resolves the user's existing tmpfs runtime directory (`$XDG_RUNTIME_DIR`, or
+/// `/run/user/<euid>` if it exists as a directory).
+#[cfg(unix)]
+pub fn existing_runtime_dir() -> Option<PathBuf> {
+    if let Some(v) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(v));
+    }
+    let uid = effective_user_id();
+    let p = PathBuf::from(format!("/run/user/{uid}"));
+    p.is_dir().then_some(p)
+}
+
 /// Where this run's private files go (control sockets, launcher lock):
 /// `$XDG_RUNTIME_DIR/peerparty`, only this user's (mode 0700), made if need be. Without
 /// a runtime folder, a folder of this user's own in the temp folder.

@@ -214,9 +214,11 @@ impl PeerXidGuard {
 impl Drop for PeerXidGuard {
     fn drop(&mut self) {
         if self.0 != 0 {
+            let _focus_guard = lock(&WAYLAND_FOCUS_LOCK);
             let mut list = lock(&PEER_XIDS);
             list.retain(|&w| w != self.0);
             if list.is_empty() && WAYLAND_WINDOWS.load(Ordering::Acquire) == 0 {
+                WAYLAND_FOCUS_SEQ.fetch_add(1, Ordering::AcqRel);
                 PEER_FOCUSED.store(true, Ordering::Release);
                 lock(&SESSION_PIDS).clear();
             }

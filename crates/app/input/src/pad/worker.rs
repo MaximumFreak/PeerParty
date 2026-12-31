@@ -103,8 +103,14 @@ impl ScanWorker {
     }
 
     pub(super) fn stop(&mut self, wait: Duration) {
+        // Rotate to a fresh state Arc so a detached worker still inside `hid::scan_hid`
+        // can never have its `stop` flag cleared by a subsequent `trigger()`.
+        let old_state = std::mem::replace(
+            &mut self.state,
+            Arc::new((Mutex::new(ScanState::default()), Condvar::new())),
+        );
         {
-            let (lock, cv) = &*self.state;
+            let (lock, cv) = &*old_state;
             let mut st = lock.lock();
             st.stop = true;
             cv.notify_one();
