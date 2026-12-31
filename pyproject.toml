@@ -1,7 +1,7 @@
 # Local Python tooling (`tools/verify.py`, `tools/hygiene_check.py`, `tools/check_notices.py`)
 # requires Python 3.11+ (stdlib `tomllib`). `ruff.toml` retains `target-version = "py310"`
 # so `tools/workspace_graph.py` CI planners stay compatible with Python 3.10 runners.
-# Install the pinned type checker with: pip install mypy==2.5.0
+# Install the pinned type checker with: pip install --require-hashes -r .github/requirements-mypy.txt
 
 [tool.mypy]
 mypy_path = "tools"

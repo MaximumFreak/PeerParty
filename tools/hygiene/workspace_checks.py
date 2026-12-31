@@ -497,6 +497,7 @@ def check_module_cycles(
     members: list[str],
     *,
     baseline_path: pathlib.Path | None = None,
+    require_empty_baseline: bool = False,
 ) -> list[str]:
     """Ratchet intra-crate module import cycles against `tools/module_cycles_baseline.json`."""
     bp = baseline_path if baseline_path is not None else (root / MODULE_CYCLES_BASELINE_REL)
@@ -526,6 +527,12 @@ def check_module_cycles(
     }
 
     errors: list[str] = []
+    if require_empty_baseline and baseline:
+        entries = ", ".join(sorted(baseline.keys()))
+        errors.append(
+            f"{MODULE_CYCLES_BASELINE_REL}: baseline must remain empty "
+            f"(0 entries; found {len(baseline)}: {entries})"
+        )
     for crate, sccs in sorted(actual.items()):
         allowed = baseline.get(crate, set())
         for scc in sorted(sccs - allowed):

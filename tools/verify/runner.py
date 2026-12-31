@@ -90,6 +90,7 @@ _DIAG_PARSERS: dict[str, tuple[_DiagParser, Callable[[str], bool] | None]] = {
         None,
     ),
     "tests": (lambda out, root: parse_test_diagnostics(out, root=root), None),
+    "tests-core": (lambda out, root: parse_test_diagnostics(out, root=root), None),
     "tests-x86": (lambda out, root: parse_test_diagnostics(out, root=root), None),
     "doctests": (lambda out, root: parse_test_diagnostics(out, root=root), None),
     "vk-layer-probe": (lambda out, root: parse_vk_layer_probe_diagnostics(out, root=root), None),

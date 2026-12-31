@@ -1,7 +1,7 @@
 {
-  "name": "PeerParty (Linux CI image)",
+  "name": "PeerParty (Linux Dev Container)",
   "build": {
-    "dockerfile": "../.github/ci/Dockerfile.linux",
+    "dockerfile": "Dockerfile",
     "context": ".."
   },
   "customizations": {

@@ -12,9 +12,11 @@ _REQUIRED_CLIPPY_FLAGS = ("-D warnings", "-D dead_code", "-D unused_imports")
 
 
 def check_agents_clippy_flags(root: pathlib.Path) -> list[str]:
-    """Verify every `cargo clippy` command in `crates/*/*/AGENTS.md` includes CI deny flags."""
+    """Verify every `cargo clippy` command in root and crate `AGENTS.md` / `CONTRIBUTING.md` includes CI deny flags."""
     errors: list[str] = []
-    for path in sorted(p for p in root.glob("crates/*/*/AGENTS.md") if p.is_file()):
+    paths = [p for name in ("AGENTS.md", "CONTRIBUTING.md") if (p := root / name).is_file()]
+    paths.extend(sorted(p for p in root.glob("crates/*/*/AGENTS.md") if p.is_file()))
+    for path in paths:
         rel = path.relative_to(root).as_posix()
         for ln, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             for match in _CLIPPY_CMD_RE.finditer(line):
