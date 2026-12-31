@@ -187,7 +187,7 @@ def _crate_weight(graph: WorkspaceGraph, pkg: str) -> int:
     # `peerparty_hook` transitively compiles all 33 hook library crates before linking
     # its own test binary, so weight it heavier so LPT isolates it from other big crates.
     if pkg == "peerparty_hook":
-        weight = int(weight * 3.5)
+        weight = int(weight * 4.5)
     elif pkg == "peerparty_core":
         weight = int(weight * 1.5)
     return weight
@@ -234,6 +234,8 @@ def compute_ci_plan(
     changed_members: set[str] = set()
     core_tests_only = False
     win_dll_check = False
+    win_probe_tests = False
+    linux_probe_tests = False
 
     if not run_all:
         for f in norm_files:
@@ -242,6 +244,14 @@ def compute_ci_plan(
                 break
             elif f == "tools/dll-search-check.ps1":
                 win_dll_check = True
+                continue
+            elif f == "tests/run_all.ps1" or f.startswith("tests/sdk/"):
+                # Windows headless runtime probes execute in `win-build` only.
+                win_probe_tests = True
+                continue
+            elif f == "tests/linux_runtime_probe.py":
+                # Linux runtime probe executes in `linux-app` (vk_layer) and `linux-build`.
+                linux_probe_tests = True
                 continue
             elif f.startswith("crates/core/core/tests/"):
                 core_tests_only = True
@@ -255,8 +265,8 @@ def compute_ci_plan(
                 hook_rh = graph.find_member("hook_rallyhere")
                 if hook_rh:
                     changed_members.add(hook_rh)
-            elif NON_CODE_RE.match(f) or f.startswith("tools/"):
-                # Standalone tools/ scripts are gated via run_tools_tests; hygiene runs unconditionally.
+            elif NON_CODE_RE.match(f) or f.startswith(("tools/", "tests/")):
+                # Standalone tools/ and other tests/ scripts are gated via lint/tools tests.
                 continue
             else:
                 owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
@@ -324,10 +334,13 @@ def compute_ci_plan(
             win_full_build = (
                 ("build-exe" in pr_labels)
                 or win_dll_check
+                or win_probe_tests
                 or any(WIN_FULL_BUILD_RE.match(f) for f in norm_files)
             )
-            linux_full_build = ("build-exe" in pr_labels) or any(
-                LINUX_FULL_BUILD_RE.match(f) for f in norm_files
+            linux_full_build = (
+                ("build-exe" in pr_labels)
+                or linux_probe_tests
+                or any(LINUX_FULL_BUILD_RE.match(f) for f in norm_files)
             )
 
         has_rs = any(p.endswith(".rs") for p in norm_files)
@@ -349,7 +362,7 @@ def compute_ci_plan(
     test_core = bool(core_pkgs)
     test_hook = bool(hook_pkgs)
     test_app = bool(app_pkgs)
-    linux_ci = bool(core_pkgs or linux_pkgs)
+    linux_ci = bool(core_pkgs or linux_pkgs or linux_full_build)
     hook_x64_shards = list(range(choose_hook_shard_count(len(hook_pkgs))))
     hook_x86_shards = list(range(choose_hook_shard_count(len(hook_x86_pkgs))))
 
@@ -553,7 +566,7 @@ def compute_miri_plan(
     changed_files: list[str] | None,
 ) -> dict[str, object]:
     """Compute affected Miri matrix shards for `.github/workflows/miri.yml`."""
-    run_all = event_name != "pull_request" or changed_files is None
+    run_all = event_name not in ("pull_request", "push") or changed_files is None
     if not run_all and changed_files is not None:
         norm_files = [normalize_path(f) for f in changed_files if f.strip()]
         members_by_len = sorted(graph.members, key=len, reverse=True)

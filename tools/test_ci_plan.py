@@ -170,6 +170,34 @@ class CiPlanTriggerTests(unittest.TestCase):
                 self.assertEqual(sorted(seen), sorted(pkgs))
                 self.assertEqual(len(seen), len(set(seen)))
 
+    def test_tests_paths_scope_without_running_all_crates(self) -> None:
+        win_probe_pr = self._plan(["tests/run_all.ps1", "tests/sdk/ipfwd_test.py"])
+        self.assertFalse(win_probe_pr["run_all"])
+        self.assertFalse(win_probe_pr["test_core"])
+        self.assertFalse(win_probe_pr["test_hook"])
+        self.assertFalse(win_probe_pr["test_app"])
+        self.assertFalse(win_probe_pr["linux_ci"])
+        self.assertTrue(win_probe_pr["win_full_build"])
+        self.assertFalse(win_probe_pr["linux_full_build"])
+        self.assertTrue(win_probe_pr["run_ruff"])
+
+        win_probe_push = wg.compute_ci_plan(
+            self.graph,
+            event_name="push",
+            changed_files=["tests/run_all.ps1", "tests/sdk/ipfwd_test.py"],
+            pr_labels=set(),
+        )
+        self.assertFalse(win_probe_push["run_all"])
+        self.assertFalse(win_probe_push["win_full_build"])
+        self.assertFalse(win_probe_push["linux_full_build"])
+
+        linux_probe_pr = self._plan(["tests/linux_runtime_probe.py"])
+        self.assertFalse(linux_probe_pr["run_all"])
+        self.assertFalse(linux_probe_pr["test_core"])
+        self.assertFalse(linux_probe_pr["win_full_build"])
+        self.assertTrue(linux_probe_pr["linux_ci"])
+        self.assertTrue(linux_probe_pr["linux_full_build"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -98,7 +98,7 @@ def compute_fuzz_plan(
     if not all_targets:
         raise RuntimeError("No fuzz targets found in fuzz/fuzz_targets/*.rs")
 
-    run_all = event_name != "pull_request" or changed_files is None
+    run_all = event_name not in ("pull_request", "push") or changed_files is None
     selected: set[str] = set()
     members_by_len = sorted(graph.members, key=len, reverse=True)
 
@@ -176,6 +176,10 @@ def main(argv: list[str] | None = None) -> int:
         pr_num = os.environ.get("PR_NUMBER", "")
         repo = os.environ.get("REPO", "")
         changed_files = fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
+    elif event == "push" and "CHANGED" in os.environ:
+        raw_changed = os.environ.get("CHANGED", "")
+        lines = [line.strip() for line in raw_changed.splitlines() if line.strip()]
+        changed_files = lines or None
     else:
         changed_files = None
 
