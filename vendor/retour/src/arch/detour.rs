@@ -3,6 +3,7 @@ use crate::error::{Error, Result};
 use crate::{alloc, arch, util};
 use std::cell::UnsafeCell;
 use std::fmt;
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// An architecture-independent implementation of a base detour.
@@ -11,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// available through it's descendants.
 pub struct Detour {
   #[allow(dead_code)]
-  relay: Option<alloc::ExecutableMemory>,
-  trampoline: alloc::ExecutableMemory,
+  relay: ManuallyDrop<Option<alloc::ExecutableMemory>>,
+  trampoline: ManuallyDrop<alloc::ExecutableMemory>,
   patcher: UnsafeCell<arch::Patcher>,
   enabled: AtomicBool,
 }
@@ -53,9 +54,13 @@ impl Detour {
         detour,
         trampoline.prolog_size(),
       )?),
-      trampoline: memory::allocate_pic(&mut pool, trampoline.emitter(), target)?,
+      trampoline: ManuallyDrop::new(memory::allocate_pic(
+        &mut pool,
+        trampoline.emitter(),
+        target,
+      )?),
       enabled: AtomicBool::default(),
-      relay,
+      relay: ManuallyDrop::new(relay),
     })
   }
 
@@ -190,7 +195,8 @@ mod protect {
         let (addr, len, old) = self.pages[i];
         let mut dummy = 0u32;
         unsafe {
-          VirtualProtect(addr as *const c_void, len, old, &mut dummy);
+          let ok = VirtualProtect(addr as *const c_void, len, old, &mut dummy);
+          debug_assert!(ok != 0);
         }
       }
     }
@@ -230,6 +236,16 @@ impl Drop for Detour {
     // release builds, leaving the patch pointing at a freed trampoline.
     let disabled = unsafe { self.disable() };
     debug_assert!(disabled.is_ok());
+    if disabled.is_ok() {
+      // SAFETY: `disable()` succeeded, so live callers can no longer jump into the
+      // trampoline or relay; each `ManuallyDrop` field is dropped once here. If
+      // `disable()` failed, we intentionally leak both allocations instead of freeing
+      // executable memory that a live caller may still execute.
+      unsafe {
+        ManuallyDrop::drop(&mut self.trampoline);
+        ManuallyDrop::drop(&mut self.relay);
+      }
+    }
   }
 }
 

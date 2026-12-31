@@ -8,7 +8,8 @@ use crate::log;
 use crate::sys::pe::Export;
 use crate::sys::win::LastErrorGuard;
 
-use super::{CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY, RootCa, STATE, root_ca};
+use super::root_ca;
+use super::types::{CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY, RootCa, STATE};
 
 // ---- trust for Unity's own TLS: the game's view of the ROOT store ----
 //
@@ -23,14 +24,6 @@ use super::{CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY, RootCa, STATE, root_c
 // to) plus an in-memory store holding PeerParty's certificate (CertAddStoreToCollection,
 // learn.microsoft.com/windows/win32/api/wincrypt/nf-wincrypt-certaddstoretocollection).
 // Nothing is written to any store; other processes and other stores are untouched.
-
-pub(super) type OpenStoreFn = unsafe extern "system" fn(
-    *const u8,
-    u32,
-    usize,
-    u32,
-    *const core::ffi::c_void,
-) -> *mut core::ffi::c_void;
 
 pub(super) const CERT_STORE_PROV_SYSTEM_A: usize = 9;
 pub(super) const CERT_STORE_PROV_SYSTEM_W: usize = 10;

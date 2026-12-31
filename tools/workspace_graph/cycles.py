@@ -8,7 +8,7 @@ from collections.abc import Iterable
 
 from .graph import WorkspaceGraph
 
-_USE_STMT_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?use\s+(crate|super)::([^;]+);")
+_USE_STMT_RE = re.compile(r"\b(?:(?P<vis>pub(?:\([^)]*\))?)\s+)?use\s+(?P<path>[^;]+);")
 _INLINE_CRATE_PATH_RE = re.compile(
     r"\bcrate::([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::"
 )
@@ -400,12 +400,14 @@ def _resolve_target_module(
     use_path: str,
     known_mods: set[str],
 ) -> str | None:
-    """Resolve a `crate::...` or `super::...` import to the longest matching intra-crate module."""
+    """Resolve a `crate::...`, `super::...`, or `self::...` import to the longest matching intra-crate module."""
     segs = [s.strip() for s in use_path.split("::") if s.strip()]
     if not segs:
         return None
     if anchor == "crate":
         base: list[str] = []
+    elif anchor == "self":
+        base = src_mod.split("::") if src_mod else []
     else:
         if not src_mod:
             return None
@@ -508,12 +510,39 @@ def find_module_cycles(
                 continue
             text = filtered_texts[rs_path][0]
             for match in _USE_STMT_RE.finditer(text):
-                anchor = match.group(1)
-                raw_expr = match.group(2)
-                for expanded in _expand_use_paths(raw_expr):
+                vis = match.group("vis")
+                raw_expr = match.group("path").strip()
+                if raw_expr.startswith("crate::"):
+                    anchor = "crate"
+                    rest = raw_expr[len("crate::") :]
+                elif raw_expr.startswith("super::"):
+                    anchor = "super"
+                    rest = raw_expr[len("super::") :]
+                elif raw_expr.startswith("self::"):
+                    if vis is not None:
+                        continue
+                    anchor = "self"
+                    rest = raw_expr[len("self::") :]
+                else:
+                    # Skip `pub(...) use child::...;` facade re-exports; check private child imports.
+                    if vis is not None:
+                        continue
+                    anchor = "self"
+                    rest = raw_expr
+                for expanded in _expand_use_paths(rest):
+                    if anchor == "self" and not raw_expr.startswith("self::"):
+                        first_seg = expanded.split("::", 1)[0].strip()
+                        if f"{mod_name}::{first_seg}" not in known_mods:
+                            continue
                     target = _resolve_target_module(mod_name, anchor, expanded, known_mods)
-                    if target and target != mod_name:
-                        adj[mod_name].add(target)
+                    if not target or target == mod_name:
+                        continue
+                    # Standard Rust parent/child submodule splits (`mod child; use [self::]child::...;`)
+                    # should not trigger false-positive cycles when the child uses `super::`.
+                    # Still record `self::` imports that navigate upward (e.g. `self::super::sibling`).
+                    if anchor == "self" and target.startswith(f"{mod_name}::"):
+                        continue
+                    adj[mod_name].add(target)
             for match in _INLINE_CRATE_PATH_RE.finditer(text):
                 target = _resolve_target_module(mod_name, "crate", match.group(1), known_mods)
                 if target and target != mod_name:

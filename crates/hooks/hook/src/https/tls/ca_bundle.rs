@@ -5,8 +5,9 @@ use windows_sys::Win32::Security::Cryptography::{CERT_CONTEXT, CertCloseStore, C
 
 use crate::sys::win::wide;
 
+use super::root_ca;
 use super::root_store::{CERT_STORE_PROV_SYSTEM_W, enter_making_guard};
-use super::{RootCa, root_ca};
+use super::types::RootCa;
 
 // ---- PEM CA bundle export for OpenSSL / statically-linked libcurl ----
 //
