@@ -458,6 +458,7 @@ fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
         let mut t = crate::sys::lock(&OSSL.tracked);
         let our_cb = detour_verify_cb as *const () as usize;
         if cb != 0 && cb != our_cb {
+            t.ctx_ca_loaded.remove(&ctx);
             // Never clear existing ctx_verify_cb entries: their SSL_CTX still holds
             // detour_verify_cb, and dropping their callback would silently bypass pinning
             // on external hosts. When full, leave new contexts unwrapped instead.
@@ -470,6 +471,8 @@ fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
             }
         } else if cb == 0 {
             t.ctx_verify_cb.remove(&ctx);
+            t.ctx_app_verify.remove(&ctx);
+            t.ctx_ca_loaded.remove(&ctx);
             if let Some(mask) = zero_word_mask(ctx) {
                 let t = &mut *t;
                 track_fifo(&mut t.ctx_zero_mask, &mut t.ctx_zero_mask_order, ctx, mask);
