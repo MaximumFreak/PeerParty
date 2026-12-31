@@ -521,7 +521,7 @@ def check_module_cycles(
             return [f"{MODULE_CYCLES_BASELINE_REL}: expected list of cycles for `{crate}`"]
         baseline[str(crate)] = {tuple(sorted(str(m) for m in scc)) for scc in sccs}
 
-    actual_raw = wg.find_module_cycles(root, members)
+    actual_raw = wg.find_module_cycles(root, members, include_inline_relative=True)
     actual: dict[str, set[tuple[str, ...]]] = {
         crate: {tuple(sorted(scc)) for scc in sccs} for crate, sccs in actual_raw.items()
     }

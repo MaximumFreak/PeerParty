@@ -16,6 +16,23 @@ pub(super) struct PollPadsOutcome {
     pub seat_toasts: Vec<(usize, String)>,
 }
 
+/// Arguments passed to `InputRoutingState::poll_pads`.
+pub(super) struct PollPadsArgs<'a> {
+    pub(super) focus: usize,
+    pub(super) stagger_total: usize,
+    pub(super) has_compositor: bool,
+    pub(super) toasts_enabled: bool,
+    pub(super) instances: &'a [InstanceConn],
+    pub(super) input: &'a mut InputHub,
+    pub(super) pads_out: &'a mut PadFrame,
+}
+
+/// Whether controller seats are opened ahead of a first press: always with several
+/// players, and for one alone only when it has several ports to seat them in.
+pub(super) fn seats_held_open(players: usize, profiles: &[InstanceInputs]) -> bool {
+    players > 1 || profiles.iter().any(|p| p.pads.len() > 1)
+}
+
 /// Flattened per-port seat metadata derived from per-instance input profiles.
 pub(super) struct FlattenedSeats {
     pub(super) seat_map: Vec<Vec<usize>>,
@@ -170,16 +187,15 @@ impl InputController {
         toasts_enabled: bool,
         instances: &[InstanceConn],
     ) -> PollPadsOutcome {
-        self.routing
-            .poll_pads(super::session_input_seats::PollPadsArgs {
-                focus,
-                stagger_total: total_count,
-                has_compositor,
-                toasts_enabled,
-                instances,
-                input: &mut self.hub,
-                pads_out: &mut self.pads,
-            })
+        self.routing.poll_pads(PollPadsArgs {
+            focus,
+            stagger_total: total_count,
+            has_compositor,
+            toasts_enabled,
+            instances,
+            input: &mut self.hub,
+            pads_out: &mut self.pads,
+        })
     }
 
     #[cfg(test)]

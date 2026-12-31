@@ -104,21 +104,24 @@ fn handheld_zoom_and_steam_osk_rules() {
         );
     }
 
-    assert!(peerparty_steamos::should_open_steam_keyboard(
-        true, true, false, true
-    ));
-    assert!(peerparty_steamos::should_open_steam_keyboard(
-        true, false, true, true
-    ));
-    assert!(!peerparty_steamos::should_open_steam_keyboard(
-        false, true, true, true
-    ));
-    assert!(!peerparty_steamos::should_open_steam_keyboard(
-        true, false, false, true
-    ));
-    assert!(!peerparty_steamos::should_open_steam_keyboard(
-        true, true, true, false
-    ));
+    #[cfg(unix)]
+    {
+        assert!(peerparty_steamos::should_open_steam_keyboard(
+            true, true, false, true
+        ));
+        assert!(peerparty_steamos::should_open_steam_keyboard(
+            true, false, true, true
+        ));
+        assert!(!peerparty_steamos::should_open_steam_keyboard(
+            false, true, true, true
+        ));
+        assert!(!peerparty_steamos::should_open_steam_keyboard(
+            true, false, false, true
+        ));
+        assert!(!peerparty_steamos::should_open_steam_keyboard(
+            true, true, true, false
+        ));
+    }
     assert!(IdleShellUi::can_open_osk_for(true, true));
     assert!(!IdleShellUi::can_open_osk_for(false, true));
 

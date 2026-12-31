@@ -1,5 +1,6 @@
 //! Unix startup handoff handling and PID file verification for Steam-launched sessions.
 
+#[cfg(unix)]
 pub use peerparty_steamos::handoff::*;
 
 #[cfg(unix)]

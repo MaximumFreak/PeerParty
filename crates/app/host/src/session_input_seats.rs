@@ -5,16 +5,6 @@ use peerparty_display::desktop;
 use peerparty_input::pad;
 use peerparty_overlay as ui;
 
-pub(super) struct PollPadsArgs<'a> {
-    pub(super) focus: usize,
-    pub(super) stagger_total: usize,
-    pub(super) has_compositor: bool,
-    pub(super) toasts_enabled: bool,
-    pub(super) instances: &'a [InstanceConn],
-    pub(super) input: &'a mut InputHub,
-    pub(super) pads_out: &'a mut PadFrame,
-}
-
 impl InputRoutingState {
     /// Whether a mouse click on pane `i` may switch keyboard-and-mouse focus to it.
     /// When a player explicitly chose keyboard and mouse, clicking an explicit
@@ -38,7 +28,7 @@ impl InputRoutingState {
         has_compositor: bool,
     ) -> Option<Vec<pad::Open>> {
         let total = stagger_total.max(instances.len());
-        if !has_compositor || !crate::session_launch::seats_held_open(total, &self.profiles) {
+        if !has_compositor || !session_input::seats_held_open(total, &self.profiles) {
             return None;
         }
         let flat_count = self
@@ -89,8 +79,11 @@ impl InputRoutingState {
 
     /// Reads the controllers once for the tick, returning view-invalidation and newly
     /// seated controller toast payloads for the host to dispatch.
-    pub(super) fn poll_pads(&mut self, args: PollPadsArgs<'_>) -> session_input::PollPadsOutcome {
-        let PollPadsArgs {
+    pub(super) fn poll_pads(
+        &mut self,
+        args: session_input::PollPadsArgs<'_>,
+    ) -> session_input::PollPadsOutcome {
+        let session_input::PollPadsArgs {
             focus,
             stagger_total,
             has_compositor,

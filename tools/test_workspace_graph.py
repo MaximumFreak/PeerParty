@@ -925,6 +925,64 @@ class WorkspaceGraphCliTests(unittest.TestCase):
         ):
             self.assertIsNone(wg_cli.fetch_pr_files("owner/repo", "123"))
 
+    def test_classify_target_cfg_compound_expressions(self) -> None:
+        from workspace_graph.graph import classify_target_cfg
+
+        cases = [
+            ("cfg(windows)", "windows"),
+            ("cfg(unix)", "unix"),
+            ("cfg(not(unix))", "windows"),
+            ("cfg(not(windows))", "unix"),
+            ("cfg(any(windows, unix))", "always"),
+            ("cfg(all(windows, not(unix)))", "windows"),
+            ("cfg(all(unix, not(windows)))", "unix"),
+            ('cfg(target_os = "windows")', "windows"),
+            ('cfg(target_os = "linux")', "unix"),
+            ('cfg(all(windows, target_arch = "x86_64"))', "windows"),
+            ('cfg(target_arch = "x86_64")', "always"),
+            ('cfg(not(target_os = "windows"))', "unix"),
+            ('cfg(not(target_os = "linux"))', "windows"),
+            ('cfg(any(target_os = "linux", target_os = "macos"))', "unix"),
+            ('cfg(all(target_os != "windows", target_arch = "x86_64"))', "unix"),
+            ('cfg(target_os != "windows")', "unix"),
+            ('cfg(not(any(unix, target_os = "macos")))', "windows"),
+            ('cfg(any(windows, target_arch = "x86_64"))', "always"),
+            ("cfg(all(windows, unix))", "always"),
+            ("x86_64-pc-windows-msvc", "windows"),
+            ("x86_64-unknown-linux-gnu", "unix"),
+        ]
+        for expr, expected in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(classify_target_cfg(expr), expected)
+
+    def test_tier1_and_tier2b_subranks_enforced(self) -> None:
+        from dataclasses import replace
+
+        from workspace_graph import check_dev_tier_direction, check_tier_direction, load_workspace
+
+        g = load_workspace()
+        self.assertEqual(check_tier_direction(g), [])
+        self.assertEqual(check_dev_tier_direction(g), [])
+        core, hook_rt, vk_layer = (g.find_member(n) for n in ("core", "hook_rt", "vk_layer"))
+        hook_input, hook_window, hook_saves = (
+            g.find_member(n) for n in ("hook_input", "hook_window", "hook_saves")
+        )
+        assert core and hook_rt and vk_layer and hook_input and hook_window and hook_saves
+
+        # Tier 1: core -> hook_rt forbidden; vk_layer must remain isolated.
+        bad_t1 = replace(g, deps={**g.deps, core: g.deps[core] | frozenset({hook_rt})})
+        self.assertTrue(any("higher Tier 1 sub-rank" in e for e in check_tier_direction(bad_t1)))
+        bad_vk = replace(g, deps={**g.deps, vk_layer: g.deps[vk_layer] | frozenset({core})})
+        self.assertTrue(any("isolated/sibling Tier 1" in e for e in check_tier_direction(bad_vk)))
+        # Tier 2b: hook_input -> hook_window and hook_window -> hook_saves forbidden.
+        up_2b = g.deps[hook_input] | frozenset({hook_window})
+        bad_2b = replace(g, deps={**g.deps, hook_input: up_2b})
+        self.assertTrue(any("higher Tier 2b sub-rank" in e for e in check_tier_direction(bad_2b)))
+        dev_saves = g.dev_deps.get(hook_window, frozenset()) | frozenset({hook_saves})
+        bad_dev = replace(g, dev_deps={**g.dev_deps, hook_window: dev_saves})
+        errs_dev = check_dev_tier_direction(bad_dev)
+        self.assertTrue(any("higher Tier 2b sub-rank" in e for e in errs_dev))
+
 
 if __name__ == "__main__":
     unittest.main()

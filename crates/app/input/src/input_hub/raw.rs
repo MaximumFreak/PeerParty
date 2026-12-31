@@ -329,6 +329,7 @@ pub(crate) mod raw_win {
 
     pub(crate) fn refresh_routing(st: &mut ThreadState) {
         st.engine.refresh_routing(
+            crate::input_hub::session::generation(),
             |cur, old| cur.hwnd == old.hwnd,
             |cur, old| {
                 std::sync::Arc::ptr_eq(&cur.mapping, &old.mapping)

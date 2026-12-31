@@ -1,12 +1,11 @@
-use eframe::egui::{
-    self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, vec2,
-};
+use eframe::egui::{self, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, vec2};
 
-use super::chrome::take_panel_focus;
 use super::input_widgets::{
     DeviceCardBody, device_card_tooltip, draw_device_section_header, kbm_section_meta,
     paint_device_card_body, player_color, stage_device_for_kbm, stage_device_for_pad,
 };
+use super::inputs_stage_chips::{assign_toast_msg, effective_profiles};
+use super::state::take_panel_focus;
 use super::{DragPhase, InputDrag, ShellAction, ShellSessionView, ShellUi};
 use peerparty_input::input_hub::{KbmDeviceInfo, KbmKind};
 use peerparty_input::stage::{StageDevice, apply_preset_pads_only, multi_mouse_in};
@@ -621,26 +620,4 @@ fn paint_sidebar_device_card(
             active_border_w: 1.5,
         },
     );
-}
-
-pub(super) struct PaneChip {
-    pub(super) icon: Icon,
-    pub(super) label: String,
-    pub(super) active: bool,
-    pub(super) accent: Color32,
-    pub(super) pinned_dev: Option<StageDevice>,
-}
-
-pub(super) fn effective_profiles(view: &ShellSessionView, count: usize) -> Vec<InstanceInputs> {
-    let mut out = view.input.profiles.clone();
-    out.resize_with(count, InstanceInputs::auto);
-    out
-}
-
-pub(crate) fn assign_toast_msg(label: &str, target: usize, moved: bool) -> String {
-    if moved {
-        t!("shell.inputs_toast_moved", dev = label, n = target + 1)
-    } else {
-        t!("shell.inputs_toast_assigned", dev = label, n = target + 1)
-    }
 }

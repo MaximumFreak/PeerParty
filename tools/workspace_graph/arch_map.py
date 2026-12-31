@@ -10,10 +10,16 @@ from .graph import WorkspaceGraph
 ARCHITECTURE_MAP_REL = "docs/architecture-map.md"
 TIER0_MEMBERS = ("base", "protocol", "vk_proto")
 TIER1_MEMBERS = ("core", "rt", "hook_rt", "vk_layer")
+TIER1_CORE_MEMBERS = ("core", "rt")
+TIER1_HOOK_RT_MEMBERS = ("hook_rt",)
+TIER1_ISOLATED_MEMBERS = ("vk_layer",)
 TIER2A_CORE_MEMBERS = ("input", "sys", "gfx", "ui_kit")
 TIER2A_PLATFORM_MEMBERS = ("display", "scan", "steamos", "companion")
 TIER2A_FEATURE_MEMBERS = ("layout", "perf", "overlay")
 TIER2A_SHELL_MEMBERS = ("shell_ui",)
+TIER2B_BASE_MEMBERS = ("hook_input", "hook_video")
+TIER2B_WINDOW_MEMBERS = ("hook_window",)
+TIER2B_TOP_MEMBERS = ("hook_voice", "hook_saves")
 TIER2B_MEMBERS = ("hook_input", "hook_video", "hook_window", "hook_voice", "hook_saves")
 TIER3_MEMBERS = ("host", "hook", "app")
 
@@ -50,6 +56,22 @@ def _classify_tiers(
     return t0, t1, t2a, t2b, t2c, t3
 
 
+def _tier1_subranks(graph: WorkspaceGraph, t1: list[str]) -> dict[str, tuple[int, str]]:
+    """Classify Tier 1 crates into ordered sub-ranks (`{core, rt} -> hook_rt`) with
+    `vk_layer` isolated (rank -1)."""
+    t1_set = set(t1)
+    result: dict[str, tuple[int, str]] = {}
+    for sub_rank, sub_label, names in (
+        (0, "1-core", TIER1_CORE_MEMBERS),
+        (1, "1-hook-rt", TIER1_HOOK_RT_MEMBERS),
+        (-1, "1-isolated", TIER1_ISOLATED_MEMBERS),
+    ):
+        for name in names:
+            if (m := graph.find_member(name)) and m in t1_set:
+                result[m] = (sub_rank, sub_label)
+    return result
+
+
 def _tier2a_subranks(graph: WorkspaceGraph, t2a: list[str]) -> dict[str, tuple[int, str]]:
     """Classify Tier 2a crates into ordered sub-ranks:
     2a-core -> 2a-platform -> 2a-feature -> 2a-shell."""
@@ -67,6 +89,22 @@ def _tier2a_subranks(graph: WorkspaceGraph, t2a: list[str]) -> dict[str, tuple[i
     return result
 
 
+def _tier2b_subranks(graph: WorkspaceGraph, t2b: list[str]) -> dict[str, tuple[int, str]]:
+    """Classify Tier 2b crates into ordered sub-ranks:
+    `{hook_input, hook_video} -> hook_window -> {hook_voice, hook_saves}`."""
+    t2b_set = set(t2b)
+    result: dict[str, tuple[int, str]] = {}
+    for sub_rank, sub_label, names in (
+        (0, "2b-base", TIER2B_BASE_MEMBERS),
+        (1, "2b-window", TIER2B_WINDOW_MEMBERS),
+        (2, "2b-top", TIER2B_TOP_MEMBERS),
+    ):
+        for name in names:
+            if (m := graph.find_member(name)) and m in t2b_set:
+                result[m] = (sub_rank, sub_label)
+    return result
+
+
 def _check_edges_tier_direction(
     graph: WorkspaceGraph,
     edge_map: dict[str, frozenset[str]],
@@ -74,11 +112,15 @@ def _check_edges_tier_direction(
     edge_label: str = "depends on",
 ) -> list[str]:
     """Verify no edge in `edge_map` points to a strictly higher tier
-    (0 -> 1 -> 2a/2b -> 2c -> 3), across Tier 2a sub-ranks
-    (2a-core -> 2a-platform -> 2a-feature -> 2a-shell), across app/hook sibling
-    tracks (2a <-> 2b/2c), or between Tier 2c SDK stand-ins (2c -> 2c)."""
+    (0 -> 1 -> 2a/2b -> 2c -> 3), across Tier 1 sub-ranks (`{core, rt} -> hook_rt`,
+    `vk_layer` isolated), Tier 2a sub-ranks (2a-core -> 2a-platform -> 2a-feature ->
+    2a-shell), Tier 2b sub-ranks (`{hook_input, hook_video} -> hook_window ->
+    {hook_voice, hook_saves}`), across app/hook sibling tracks (2a <-> 2b/2c), or
+    between Tier 2c SDK stand-ins (2c -> 2c)."""
     t0, t1, t2a, t2b, t2c, t3 = _classify_tiers(graph)
+    t1_sub = _tier1_subranks(graph, t1)
     t2a_sub = _tier2a_subranks(graph, t2a)
+    t2b_sub = _tier2b_subranks(graph, t2b)
     protocol = graph.find_member("protocol")
     base = graph.find_member("base")
     vk_proto = graph.find_member("vk_proto")
@@ -115,8 +157,14 @@ def _check_edges_tier_direction(
         if m not in tier_rank:
             errors.append(f"{m}: missing from architecture tier classification")
             continue
+        if tier_label[m] == "1" and m not in t1_sub:
+            errors.append(f"{m}: missing from Tier 1 sub-rank classification")
+            continue
         if tier_label[m] == "2a" and m not in t2a_sub:
             errors.append(f"{m}: missing from Tier 2a sub-rank classification")
+            continue
+        if tier_label[m] == "2b" and m not in t2b_sub:
+            errors.append(f"{m}: missing from Tier 2b sub-rank classification")
             continue
         for dep in sorted(edge_map.get(m, ())):
             if dep not in tier_rank:
@@ -136,12 +184,33 @@ def _check_edges_tier_direction(
                     f"{m} (tier {tier_label[m]}) {edge_label} sibling tier"
                     f" {dep} (tier {tier_label[dep]})"
                 )
+            elif tier_label[m] == "1" and tier_label[dep] == "1" and dep in t1_sub:
+                src_rank, src_sub = t1_sub[m]
+                dst_rank, dst_sub = t1_sub[dep]
+                if src_rank == -1 or dst_rank == -1:
+                    errors.append(
+                        f"{m} (tier {src_sub}) {edge_label} isolated/sibling Tier 1"
+                        f" {dep} (tier {dst_sub})"
+                    )
+                elif dst_rank > src_rank:
+                    errors.append(
+                        f"{m} (tier {src_sub}) {edge_label} higher Tier 1 sub-rank"
+                        f" {dep} (tier {dst_sub})"
+                    )
             elif tier_label[m] == "2a" and tier_label[dep] == "2a":
                 if dep in t2a_sub and t2a_sub[dep][0] > t2a_sub[m][0]:
                     src_sub = t2a_sub[m][1]
                     dst_sub = t2a_sub[dep][1]
                     errors.append(
                         f"{m} (tier {src_sub}) {edge_label} higher Tier 2a sub-rank"
+                        f" {dep} (tier {dst_sub})"
+                    )
+            elif tier_label[m] == "2b" and tier_label[dep] == "2b":
+                if dep in t2b_sub and t2b_sub[dep][0] > t2b_sub[m][0]:
+                    src_sub = t2b_sub[m][1]
+                    dst_sub = t2b_sub[dep][1]
+                    errors.append(
+                        f"{m} (tier {src_sub}) {edge_label} higher Tier 2b sub-rank"
                         f" {dep} (tier {dst_sub})"
                     )
             elif tier_label[m] == "2c" and tier_label[dep] == "2c":
