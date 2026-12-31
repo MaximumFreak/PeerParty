@@ -106,8 +106,8 @@ fn fast_dispatch_table_device_override_global_fallback_overflow_and_eviction() {
     assert!(table.is_in_fast_table(0xD1));
     assert_eq!(table.get(Some(0xD1), 0), 0x2000);
     assert_eq!(table.get(Some(0xD1), 1), 0x1001);
-    // `set` also updates global fallback (matching `ours()` semantics).
-    assert_eq!(table.get(None, 0), 0x2000);
+    // `set(Some(_), ..)` does not clobber an already-populated global fallback.
+    assert_eq!(table.get(None, 0), 0x1000);
 
     // Fill second inline slot and spill third device into overflow.
     table.set(Some(0xD2), 0, 0x3000);
@@ -123,7 +123,7 @@ fn fast_dispatch_table_device_override_global_fallback_overflow_and_eviction() {
     table.remove_device(0xD1);
     assert!(!table.is_in_fast_table(0xD1));
     // Removed device falls back to global.
-    assert_eq!(table.get(Some(0xD1), 0), 0x4000);
+    assert_eq!(table.get(Some(0xD1), 0), 0x1000);
 
     table.set(Some(0xD4), 2, 0x5002);
     assert!(table.is_in_fast_table(0xD4));
@@ -131,11 +131,32 @@ fn fast_dispatch_table_device_override_global_fallback_overflow_and_eviction() {
 
     // Evict overflow device 0xD3.
     table.remove_device(0xD3);
-    assert_eq!(table.get(Some(0xD3), 0), 0x4000);
+    assert_eq!(table.get(Some(0xD3), 0), 0x1000);
 
     table.clear();
     assert_eq!(table.get(None, 0), 0);
     assert_eq!(table.get(Some(0xD4), 2), 0);
+}
+
+#[test]
+fn fast_dispatch_table_multi_device_set_seeds_empty_global_without_clobbering() {
+    let table = FastDispatchTable::<2, 2>::new();
+    // First device lazily seeds the empty global fallback.
+    table.set(Some(0xD1), 0, 0x2000);
+    assert_eq!(table.get(None, 0), 0x2000);
+    assert_eq!(table.get(Some(0xD1), 0), 0x2000);
+
+    // Second device gets its own entry and does not clobber the global fallback.
+    table.set(Some(0xD2), 0, 0x3000);
+    assert_eq!(table.get(None, 0), 0x2000);
+    assert_eq!(table.get(Some(0xD1), 0), 0x2000);
+    assert_eq!(table.get(Some(0xD2), 0), 0x3000);
+
+    // Explicit `None` update still overwrites the global fallback unconditionally.
+    table.set(None, 0, 0x9000);
+    assert_eq!(table.get(None, 0), 0x9000);
+    assert_eq!(table.get(Some(0xD1), 0), 0x2000);
+    assert_eq!(table.get(Some(0xD2), 0), 0x3000);
 }
 
 #[test]
@@ -419,8 +440,8 @@ fn fast_dispatch_table_concurrent_readers_and_writers_stay_consistent() {
             while !s.load(Ordering::Relaxed) {
                 for dev in 1..=6usize {
                     let pfn = t.get(Some(dev), 0);
-                    // `set` also updates the global fallback, so a reader sees either the initial
-                    // global value or one of the valid device pointers (`k * 0x1000`, `k in 1..=6`).
+                    // `set(Some(dev), ..)` preserves the already-seeded global fallback, so a
+                    // reader sees either the initial global value or a valid device pointer.
                     let is_valid_dev_ptr =
                         (0x1000..=6 * 0x1000).contains(&pfn) && pfn.is_multiple_of(0x1000);
                     assert!(

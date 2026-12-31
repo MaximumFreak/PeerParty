@@ -320,11 +320,17 @@ impl<const N: usize, const M: usize> FastDispatchTable<N, M> {
         }
     }
 
-    /// Records `pfn` as the global fallback at `idx`, and when `dev` is `Some(d)`, also
-    /// records it in `d`'s per-device dispatch entry.
+    /// Records `pfn` at `idx`: when `dev` is `None`, updates the global fallback
+    /// unconditionally; when `dev` is `Some(d)`, records `pfn` in `d`'s per-device
+    /// dispatch entry and seeds the global fallback only if currently empty (`0`).
     pub fn set(&self, dev: Option<usize>, idx: usize, pfn: usize) {
-        self.set_global(idx, pfn);
-        let Some(d) = dev else { return };
+        let Some(d) = dev else {
+            self.set_global(idx, pfn);
+            return;
+        };
+        if let Some(a) = self.global.get(idx) {
+            let _ = a.compare_exchange(0, pfn, Ordering::AcqRel, Ordering::Acquire);
+        }
         let mut map = write_unpoison(self.overflow());
         if d != 0 {
             for slot in &self.slots {
