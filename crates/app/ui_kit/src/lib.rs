@@ -1,6 +1,6 @@
 //! Shared egui UI primitives modularized from `app`: theme tokens and font loading,
 //! vector icons, reusable widgets, animation helpers, shared dialogs/headers, gamepad
-//! navigation and debounce gating, and lightweight pattern matching.
+//! navigation, and debounce gating.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
