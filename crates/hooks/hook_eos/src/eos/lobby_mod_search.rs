@@ -16,16 +16,8 @@ use super::{H, ModObj, NS, call, complete, hand_out_attr, lobby_error};
 
 pub(super) fn hand_out_details(lobby: Lobby, out: *mut usize) -> i32 {
     let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
-    let h = &mut *h;
     // SAFETY: `out` is checked non-null inside `hand_out_details_fifo` and caller passes valid out-pointer.
-    unsafe {
-        crate::eos::shared_handles::hand_out_details_fifo(
-            &mut h.details,
-            &mut h.details_order,
-            lobby,
-            out,
-        )
-    }
+    unsafe { crate::eos::shared_handles::hand_out_details_fifo(&mut h.details, lobby, out) }
 }
 
 eos_fn! {
@@ -70,9 +62,7 @@ eos_fn! {
         let h = &mut *h;
         match h.invites.by_invite_id(&id) {
             // SAFETY: `out` is a valid non-null out-pointer checked above.
-            Some(l) => unsafe {
-                hand_out_details_fifo(&mut h.details, &mut h.details_order, l, out)
-            },
+            Some(l) => unsafe { hand_out_details_fifo(&mut h.details, l, out) },
             None => NOT_FOUND,
         }
     };
@@ -88,9 +78,7 @@ eos_fn! {
         let h = &mut *h;
         match h.invites.by_ui_event(ev) {
             // SAFETY: `out` is a valid non-null out-pointer checked above.
-            Some(l) => unsafe {
-                hand_out_details_fifo(&mut h.details, &mut h.details_order, l, out)
-            },
+            Some(l) => unsafe { hand_out_details_fifo(&mut h.details, l, out) },
             None => NOT_FOUND,
         }
     };
@@ -365,9 +353,7 @@ eos_fn! {
         // SAFETY: `o` is checked non-null above.
         match unsafe { hs.search.get_result(h, o, INVALID_PARAMETERS) } {
             // SAFETY: `out` is checked non-null above.
-            Ok(lobby) => unsafe {
-                hand_out_details_fifo(&mut hs.details, &mut hs.details_order, lobby, out)
-            },
+            Ok(lobby) => unsafe { hand_out_details_fifo(&mut hs.details, lobby, out) },
             Err(code) => code,
         }
     };

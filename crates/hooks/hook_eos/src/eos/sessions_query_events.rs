@@ -21,16 +21,8 @@ use super::state::{
 
 pub(super) fn hand_out_details(l: Lobby, out: *mut usize) -> i32 {
     let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
-    let h = &mut *h;
     // SAFETY: `hand_out_details_fifo` validates `out` before dereferencing.
-    unsafe {
-        crate::eos::shared_handles::hand_out_details_fifo(
-            &mut h.details,
-            &mut h.details_order,
-            l,
-            out,
-        )
-    }
+    unsafe { crate::eos::shared_handles::hand_out_details_fifo(&mut h.details, l, out) }
 }
 
 eos_fn! {
@@ -74,9 +66,7 @@ eos_fn! {
         let h = &mut *h;
         match h.invites.by_invite_id(&id) {
             // SAFETY: `out` is checked non-null above.
-            Some(l) => unsafe {
-                hand_out_details_fifo(&mut h.details, &mut h.details_order, l, out)
-            },
+            Some(l) => unsafe { hand_out_details_fifo(&mut h.details, l, out) },
             None => NOT_FOUND,
         }
     };
@@ -90,9 +80,7 @@ eos_fn! {
         let h = &mut *h;
         match h.invites.by_ui_event(ev) {
             // SAFETY: `out` is checked non-null above.
-            Some(l) => unsafe {
-                hand_out_details_fifo(&mut h.details, &mut h.details_order, l, out)
-            },
+            Some(l) => unsafe { hand_out_details_fifo(&mut h.details, l, out) },
             None => NOT_FOUND,
         }
     };
@@ -254,9 +242,7 @@ eos_fn! {
         // SAFETY: `o` is checked non-null above.
         match unsafe { hs.search.get_result(h, o, NOT_FOUND) } {
             // SAFETY: `out` is checked non-null above.
-            Ok(l) => unsafe {
-                hand_out_details_fifo(&mut hs.details, &mut hs.details_order, l, out)
-            },
+            Ok(l) => unsafe { hand_out_details_fifo(&mut hs.details, l, out) },
             Err(code) => code,
         }
     };
@@ -440,7 +426,7 @@ eos_fn! {
             return INVALID_PARAMETERS;
         };
         let p = hand_out_details_info(&l);
-        if p == 0 { return INVALID_PARAMETERS; }
+        if p == 0 { return LIMIT_EXCEEDED; }
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = p };
         SUCCESS
@@ -549,10 +535,7 @@ eos_release! {
     };
     pub(super) search_release(h) => { super::super::lock_sdk(&H, "eos.sessions.h").search.release(h); };
     pub(super) details_release(h) => {
-        let mut st = super::super::lock_sdk(&H, "eos.sessions.h");
-        if st.details.remove(&h).is_some() {
-            st.details_order.retain(|&x| x != h);
-        }
+        super::super::lock_sdk(&H, "eos.sessions.h").details.remove(&h);
     };
     pub(super) active_release(h) => {
         let mut st = super::super::lock_sdk(&H, "eos.sessions.h");

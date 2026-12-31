@@ -181,12 +181,13 @@ pub fn on_event(ev: &Event) {
                     let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
                     let same = st.servers.get(&lobby) == Some(&v);
                     let st = &mut *st;
-                    super::bounded_insert(
+                    crate::util::baas::bounded_fifo_insert(
                         &mut st.servers,
                         &mut st.servers_order,
                         lobby,
                         v.clone(),
                         super::MAX_TRACKED_LOBBIES,
+                        false,
                     );
                     !same
                 };
