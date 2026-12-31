@@ -133,7 +133,15 @@ is_excluded() {
 # so cargo does not reject combining -p with --exclude).
 target_pkgs=()
 if [ "$has_target" -eq 0 ]; then
-    mapfile -t default_toks < <(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args | tr ' ' '\n')
+    raw_toks="$(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args)" || {
+        echo "error: failed to resolve Linux test packages via tools/workspace_graph.py" >&2
+        exit 1
+    }
+    if [ -z "${raw_toks//[[:space:]]/}" ]; then
+        echo "error: tools/workspace_graph.py linux-test-pkgs returned no packages" >&2
+        exit 1
+    fi
+    mapfile -t default_toks < <(printf '%s\n' "$raw_toks" | tr '[:space:]' '\n')
     j=0
     while [ "$j" -lt "${#default_toks[@]}" ]; do
         tok="${default_toks[$j]}"

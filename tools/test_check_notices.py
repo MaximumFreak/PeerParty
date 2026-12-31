@@ -206,6 +206,17 @@ class CheckNoticesTests(unittest.TestCase):
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload, {"ok": True, "count": 1, "errors": []})
 
+            from unittest import mock
+
+            buf = io.StringIO()
+            with (
+                mock.patch.object(cn, "parse_notices", wraps=cn.parse_notices) as spy,
+                contextlib.redirect_stdout(buf),
+            ):
+                rc = cn.main(["--root", str(root), "--json"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(spy.call_count, 1)
+
             (root / "Cargo.lock").write_text(
                 '[[package]]\nname = "alpha"\nversion = "2.0.0"\n',
                 encoding="utf-8",

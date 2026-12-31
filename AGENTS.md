@@ -35,7 +35,7 @@ edge:
   `internet-dht.md`, `lan-wire-format.md`, `public-sessions.md`, `testing.md`.
 - `justfile`: task runner wrapping `tools/verify.py` and `tools/new_sdk.py` (`verify`, `verify-all`, `verify-agent`, `fix`,
   `verify-linux`, `verify-json`, `hygiene`, `map`, `check-cycles`, `new-sdk`, `shaders`,
-  `install-hooks`, `unit`).
+  `shaders-check`, `install-hooks`, `unit`).
 
 Scoped subsystem guides (54 crates) live beside each crate as `crates/*/*/AGENTS.md` and
 are indexed in the **Local Guide** column of `docs/architecture-map.md` (enforced by
@@ -68,7 +68,7 @@ over broad grep/read loops when starting cold:
   reference.
 - On non-Cargo environments, run `python3 tools/verify.py --no-cargo` for fast local hygiene checks.
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
-  `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
+  `tests\unit.ps1` (Windows) or `tests/unit.sh` (Linux/Unix) (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
   pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `crates/app/app/build.rs`
   rebuilding the x64 and x86 hook DLLs during unit tests (app tests never inject).
   `cargo nextest` skips doctests; run `cargo test --doc --locked` (or `python3 tools/verify.py`) to check them.

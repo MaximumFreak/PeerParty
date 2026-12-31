@@ -565,6 +565,54 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertNotIn("--format", tmap["cargo-deny"])
         self.assertNotIn("--format", tmap["cargo-deny-fuzz"])
 
+    def test_resolve_target_dir_precedence_and_vk_layer_probe_cmd(self) -> None:
+        import json
+        import subprocess
+
+        with mock.patch.dict(vp.os.environ, {"CARGO_TARGET_DIR": "/custom/target/"}, clear=False):
+            self.assertEqual(vp.resolve_target_dir(), "/custom/target")
+            _, steps, _ = vp.build_plan(
+                self.graph,
+                platform_name="linux",
+                changed_files=None,
+                run_all=True,
+                include_x86=False,
+                skip_tests=False,
+                has_nextest=True,
+                has_i686_target=False,
+                skip_deny=True,
+                skip_machete=True,
+                check_linters=False,
+                python_exe="python3",
+            )
+            vk_probe = next(s for s in steps if s.name == "vk-layer-probe")
+            self.assertEqual(
+                vk_probe.cmd,
+                (
+                    "python3",
+                    "tests/linux_runtime_probe.py",
+                    "--vk-layer",
+                    "/custom/target/debug/libpeerparty_vk_layer.so",
+                ),
+            )
+
+        meta_stdout = json.dumps({"target_directory": "/meta/target/"})
+        fake_res = subprocess.CompletedProcess(
+            args=["cargo", "metadata"], returncode=0, stdout=meta_stdout, stderr=""
+        )
+        with (
+            mock.patch.dict(vp.os.environ, {"CARGO_TARGET_DIR": ""}, clear=False),
+            mock.patch.object(vp.shutil, "which", return_value="/usr/bin/cargo"),
+            mock.patch.object(vp.subprocess, "run", return_value=fake_res),
+        ):
+            self.assertEqual(vp.resolve_target_dir(), "/meta/target")
+
+        with (
+            mock.patch.dict(vp.os.environ, {"CARGO_TARGET_DIR": ""}, clear=False),
+            mock.patch.object(vp.shutil, "which", return_value=None),
+        ):
+            self.assertEqual(vp.resolve_target_dir(), "target")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,7 +29,13 @@ $explicitPkgs = [System.Collections.Generic.List[string]]::new()
 $restArgs = [System.Collections.Generic.List[string]]::new()
 for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
     $a = $CargoArgs[$i]
-    if ($a -eq '-p' -or $a -eq '--package') {
+    if ($a -eq '--') {
+        for ($j = $i; $j -lt $CargoArgs.Count; $j++) {
+            $restArgs.Add($CargoArgs[$j])
+        }
+        break
+    }
+    elseif ($a -eq '-p' -or $a -eq '--package') {
         $hasTarget = $true
         if ($i + 1 -lt $CargoArgs.Count) {
             $pkg = $CargoArgs[$i + 1]

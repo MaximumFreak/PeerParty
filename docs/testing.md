@@ -62,13 +62,17 @@
 
 ### Faster builds and test runs (optional)
 
+- **CI-parity verifier (`tools/verify.py` / `just verify-agent`)**: for fast affected-crate
+  verification (hygiene, Python tool tests, `rustfmt`, `clippy`, doctests, and unit tests),
+  run `python3 tools/verify.py` or `just verify-agent` (`--changed --json --strict`). See
+  [CONTRIBUTING.md](../CONTRIBUTING.md#development--verification) for all flags.
 - **Skip embedded hook builds during unit tests**: `crates/app/app/build.rs` spawns a nested
   build of both x64 and x86 `peerparty_hook` DLLs whenever `crates/core/core/`, `crates/core/protocol/`, or
-  `crates/hooks/hook/` changes. App unit tests never inject, so run `just unit` or
-  `tests\unit.ps1` (which sets
-  `PEERPARTY_HOOKS=none` and uses `cargo-nextest` if installed, forwarding any extra
-  arguments like `tests\unit.ps1 -p peerparty_hook log::`) or set `PEERPARTY_HOOKS=none`
-  before `cargo test --workspace --locked`. `tests\run_all.ps1 -Only cargo` also sets
+  `crates/hooks/hook/` changes. App unit tests never inject, so run `just unit`,
+  `tests\unit.ps1` (Windows), or `tests/unit.sh` (Linux/Unix) (which set
+  `PEERPARTY_HOOKS=none` and use `cargo-nextest` if installed, forwarding any extra
+  arguments like `tests\unit.ps1 -p peerparty_hook log::` or `tests/unit.sh -p peerparty_core -- --nocapture`)
+  or set `PEERPARTY_HOOKS=none` before `cargo test --workspace --locked`. `tests\run_all.ps1 -Only cargo` also sets
   `PEERPARTY_HOOKS=none` and includes the 32-bit `core`/`hook` test pass.
 - **cargo-nextest** (`cargo install cargo-nextest`, or the binary from
   https://get.nexte.st): `cargo nextest run --workspace` runs every test in a process of

@@ -129,17 +129,25 @@ def _insert_env_mode_const(text: str, slug: str, display: str) -> str | None:
     if re.search(rf"(?m)^pub\s+const\s+{re.escape(const_name)}\s*:", text):
         return None
     lines = text.splitlines(keepends=True)
-    insert_at = None
+    mode_consts: list[tuple[int, str]] = []
     for i, line in enumerate(lines):
-        if (
-            line.startswith("pub const MODE_")
-            and "MODE_STEAMID" not in line
-            and "MODE_PREFIX" not in line
-        ):
-            insert_at = i + 1
-    if insert_at is None:
+        m = re.match(r"^pub\s+const\s+(MODE_[A-Z0-9_]+)\s*:", line)
+        if not m:
+            continue
+        name = m.group(1)
+        if name in ("MODE_STEAMID", "MODE_PREFIX"):
+            continue
+        mode_consts.append((i, name))
+    if not mode_consts:
         _warn_missing_anchor("crates/core/protocol/src/env.rs", "pub const MODE_* constants")
         return None
+    insert_at = mode_consts[-1][0] + 1
+    for idx, name in mode_consts:
+        if name > const_name:
+            insert_at = idx
+            while insert_at > 0 and lines[insert_at - 1].lstrip().startswith("///"):
+                insert_at -= 1
+            break
     entry = f'/// Mode override for {display}.\npub const {const_name}: &str = "PEERPARTY_{const_name}";\n'
     lines.insert(insert_at, entry)
     return "".join(lines)
