@@ -53,6 +53,7 @@ use crate::{Event, Lan, Packet, PeerId, SendResult, Trust};
 
 mod lan_beacon;
 mod owned;
+mod relay;
 mod tcp;
 #[cfg(test)]
 mod tests;
@@ -64,6 +65,7 @@ pub use lan_beacon::{
 };
 use owned::*;
 pub use owned::{is_routable, is_stand_in, is_vlan_backing, is_vlan_ip};
+use relay::{detect_primary_net, should_relay_peer};
 use tcp::*;
 use udp::*;
 pub use udp::{is_excluded_broadcast, parse_udp_frame};
@@ -241,8 +243,12 @@ pub struct Forwarder {
     /// Count of connecting + active server-side (`!opener`) TCP streams for lock-free fast paths.
     incoming_tcp: AtomicUsize,
     /// Fast lock-free check: true when broadcasts should be relayed (internet peers, or
-    /// remote-PC LAN peers while `vlan_mode` is active).
+    /// remote-PC LAN peers while `vlan_mode` is active or outside our primary subnet).
     has_relay: AtomicBool,
+    /// Monotonic origin for `relay_checked_ms`.
+    born: Instant,
+    /// Elapsed ms since `born` when `has_relay` was last computed.
+    relay_checked_ms: AtomicU64,
     /// Virtual LAN mode (`hook/src/net/vlan.rs`): remote peers display in `10.240.0.0/12`
     /// and broadcasts also relay to remote-PC LAN peers.
     vlan_mode: AtomicBool,
@@ -280,68 +286,6 @@ impl Refused {
     }
 }
 
-/// Detects this PC's primary default-route IPv4 address and its subnet mask (falling back
-/// to `/24` if the interface table does not list a non-zero mask for it).
-fn detect_primary_net() -> Option<(Ipv4Addr, Ipv4Addr)> {
-    let primary = crate::inet::lan_ipv4()?;
-    let mask = crate::sys::ipv4_networks()
-        .into_iter()
-        .find_map(|(a, m)| {
-            let m_bits = u32::from_be_bytes(m);
-            (Ipv4Addr::from(a) == primary && m_bits != 0).then(|| Ipv4Addr::from(m))
-        })
-        .unwrap_or(Ipv4Addr::new(255, 255, 255, 0));
-    Some((primary, mask))
-}
-
-/// Whether `peer_ip` is a non-loopback, non-unspecified IPv4 address outside the primary
-/// default-route subnet (so OS `255.255.255.255` won't reach it on a secondary NIC / VPN /
-/// virtual LAN adapter).
-fn is_off_primary_subnet(
-    peer_ip: Option<IpAddr>,
-    primary_net: Option<(Ipv4Addr, Ipv4Addr)>,
-) -> bool {
-    let ip = match peer_ip {
-        Some(IpAddr::V4(v4)) => v4,
-        Some(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
-            Some(v4) => v4,
-            None => return false,
-        },
-        None => return false,
-    };
-    if ip.is_loopback() || ip.is_unspecified() {
-        return false;
-    }
-    let Some((primary_ip, mask)) = primary_net else {
-        return false;
-    };
-    let mask_bits = u32::from(mask);
-    (u32::from(ip) & mask_bits) != (u32::from(primary_ip) & mask_bits)
-}
-
-/// Whether a peer should receive relayed broadcasts given its trust class, direct/shown
-/// IP, local-slot membership, virtual LAN mode, and our primary default-route subnet.
-pub(super) fn should_relay_peer(
-    is_internet: bool,
-    peer_ip: Option<IpAddr>,
-    is_local_slot: bool,
-    vlan: bool,
-    primary_net: Option<(Ipv4Addr, Ipv4Addr)>,
-) -> bool {
-    if is_internet {
-        return true;
-    }
-    if is_local_slot {
-        return false;
-    }
-    if vlan {
-        // Without a local peer list (or before a same-PC copy registers), loopback LAN
-        // peers on non-test runs are already on this PC.
-        return crate::loopback_only() || peer_ip.is_none_or(|ip| !ip.is_loopback());
-    }
-    is_off_primary_subnet(peer_ip, primary_net)
-}
-
 impl Forwarder {
     /// `tick` runs every few ms on the pump thread; it should tick the engine and pass
     /// prefixed channel events and `PeerLeft` to `event`. With `None` the forwarder ticks
@@ -371,6 +315,8 @@ impl Forwarder {
             tcp_cv: Condvar::new(),
             incoming_tcp: AtomicUsize::new(0),
             has_relay: AtomicBool::new(false),
+            born: Instant::now(),
+            relay_checked_ms: AtomicU64::new(0),
             vlan_mode: AtomicBool::new(false),
             log,
         });
@@ -410,8 +356,24 @@ impl Forwarder {
     /// Fast check on the hook's broadcast path: true when at least one peer should
     /// receive relayed broadcasts (any internet peer, any remote-PC LAN peer in virtual
     /// LAN mode, or any non-loopback LAN peer outside our primary default-route subnet).
+    /// When `false`, re-checks at most once per `SUBNETS_FRESH` so `primary_net` or
+    /// peer-IP changes are picked up without another `PeerJoined` event.
     pub fn has_relay_peers(&self) -> bool {
-        self.has_relay.load(Ordering::Relaxed)
+        if self.has_relay.load(Ordering::Relaxed) {
+            return true;
+        }
+        let now_ms = self.born.elapsed().as_millis() as u64;
+        let last_ms = self.relay_checked_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(last_ms) >= SUBNETS_FRESH.as_millis() as u64
+            && self
+                .relay_checked_ms
+                .compare_exchange(last_ms, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            self.refresh_relay_flags();
+            return self.has_relay.load(Ordering::Relaxed);
+        }
+        false
     }
 
     fn primary_net(st: &mut St) -> Option<(Ipv4Addr, Ipv4Addr)> {
@@ -460,6 +422,8 @@ impl Forwarder {
                 .any(|p| self.should_relay_to(*p, &st.local_peers, vlan, primary_net))
         };
         self.has_relay.store(any_relay, Ordering::Relaxed);
+        self.relay_checked_ms
+            .store(self.born.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
 
     fn refresh_relay_flags(&self) {
