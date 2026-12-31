@@ -129,15 +129,13 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: sanitizers-asan-v1
+          shared-key: sanitizers-asan-v2
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Run AddressSanitizer tests
         env:
           PEERPARTY_LOOPBACK: "1"
-          # Disable LeakSanitizer: Rust's test harness and intentionally leaked
-          # static/OnceLock allocations trigger false positives under ASan.
-          ASAN_OPTIONS: "detect_leaks=0"
+          ASAN_OPTIONS: "detect_leaks=1"
           RUSTFLAGS: "-Zsanitizer=address"
           CORE_PKGS: ${{ needs.changes.outputs.sanitizer_core_pkgs }}
           RUN_HOOK_RT: ${{ needs.changes.outputs.sanitizer_hook_rt }}
@@ -148,12 +146,12 @@ jobs:
             CORE_ARGS+=(-p "$pkg")
           done
           if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
-            cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib "${CORE_ARGS[@]}"
+            cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib "${CORE_ARGS[@]}"
           fi
-          cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
+          cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
             -p peerparty_companion -p peerparty_scan
           if [ "$RUN_HOOK_RT" = "true" ]; then
-            cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
+            cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
               -p peerparty_hook_rt -- sys::pe::tests sys::ffi::tests sys::read::pure_tests sys::linux_mem::tests util::ws::tests util::http::tests
           fi
 

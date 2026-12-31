@@ -9,6 +9,9 @@ ARG CARGO_DENY_VERSION=0.22.3
 ARG CARGO_MACHETE_VERSION=0.10.1
 ARG TYPOS_VERSION=1.53.0
 ARG JUST_VERSION=1.60.0
+# Ubuntu 22.04 ships Python 3.10; pin the Launchpad deadsnakes/ppa signing key fingerprint
+# to install Python 3.11+ (required for stdlib `tomllib`) without legacy trusted.gpg.d.
+ARG DEADSNAKES_GPG_FPR=F23C5A6CF475977595C89F51BA6932366A755776
 
 COPY .github/requirements-mypy.txt /tmp/requirements-mypy.txt
 COPY .github/requirements-ruff.txt /tmp/requirements-ruff.txt
@@ -16,8 +19,20 @@ COPY .github/requirements-ruff.txt /tmp/requirements-ruff.txt
 RUN apt-get update -qq -o Acquire::Retries=3 \
     && apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 \
       shellcheck \
-      software-properties-common \
-    && add-apt-repository -y ppa:deadsnakes/ppa \
+      ca-certificates \
+      curl \
+      gnupg \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && curl -fsSL --retry 4 --retry-all-errors \
+      "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x${DEADSNAKES_GPG_FPR}" \
+      -o /tmp/deadsnakes.asc \
+    && actual_fpr="$(gpg --batch --show-keys --with-colons /tmp/deadsnakes.asc | awk -F: '/^fpr:/ {print $10; exit}')" \
+    && test "${actual_fpr}" = "${DEADSNAKES_GPG_FPR}" \
+    && gpg --batch --dearmor -o /etc/apt/keyrings/deadsnakes.gpg /tmp/deadsnakes.asc \
+    && chmod 0644 /etc/apt/keyrings/deadsnakes.gpg \
+    && rm -f /tmp/deadsnakes.asc \
+    && echo "deb [signed-by=/etc/apt/keyrings/deadsnakes.gpg] https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main" \
+      > /etc/apt/sources.list.d/deadsnakes.list \
     && apt-get update -qq -o Acquire::Retries=3 \
     && apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 \
       python3.11 \
