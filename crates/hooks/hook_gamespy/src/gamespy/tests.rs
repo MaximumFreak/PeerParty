@@ -495,3 +495,26 @@ fn gp_format_buddy_list_handles_empty_single_and_multiple() {
         "1,1000,4294967295"
     );
 }
+
+#[test]
+fn master_server_v2_truncates_embedded_nul_in_field_values() {
+    let mut keys = HashMap::new();
+    keys.insert("hostname".into(), "Good\0Evil".into());
+    keys.insert("mapname".into(), "arena01".into());
+    let srv = qr::GameServer {
+        gamename: "testgame_nul".into(),
+        public_ip: Ipv4Addr::new(10, 0, 0, 9),
+        query_port: 7780,
+        local_ip: None,
+        local_port: None,
+        keys,
+        updated: std::time::Instant::now(),
+        lobby_id: None,
+    };
+    let fields = vec!["hostname".to_string(), "mapname".to_string()];
+    let list = ms::encode_v2_server_list(Ipv4Addr::LOCALHOST, &fields, &[srv]);
+    // Header: ip(4) + default_port(2) + field_count(1) + "\0hostname\0"(10) + "\0mapname\0"(9) + popular_count(1) = 27.
+    // Entry: flags(1) + ip(4) + port(2) = 7. Inline fields start at offset 34.
+    let expected = b"\xFFGood\0\xFFarena01\0\x00\xFF\xFF\xFF\xFF";
+    assert_eq!(&list[34..], expected);
+}
