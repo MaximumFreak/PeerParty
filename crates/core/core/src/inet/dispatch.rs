@@ -169,7 +169,7 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
                     if let Some(e) = x.external
                         && before != Some(e)
                     {
-                        disc.selves.insert(e);
+                        record_self(&mut disc.selves, e);
                     }
                 }
             }

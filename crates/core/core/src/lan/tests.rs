@@ -80,6 +80,39 @@ fn a_strangers_held_back_snapshot_goes_out_later() {
     assert!(s.stranger_casts.is_empty(), "quiet for a while: forgotten");
 }
 
+#[test]
+fn member_attrs_deduplicates_queued_member_updated_events() {
+    let mut l = Lobby::new("eos.lobby");
+    l.id = "x".into();
+    let (me, peer) = (PeerId([1; 16]), PeerId([2; 16]));
+    l.members.push(Member {
+        id: peer,
+        attrs: Vec::new(),
+    });
+    let mut s = State::default();
+    s.lobbies.insert("x".into(), Held::new(l, Role::Hosting));
+    for i in 0..5u8 {
+        s.handle_lobby(
+            me,
+            peer,
+            Msg::MemberAttrs {
+                lobby: "x".into(),
+                attrs: vec![Attr {
+                    key: "k".into(),
+                    value: crate::lobby::Value::Str(format!("{i}")),
+                    public: true,
+                }],
+            },
+        );
+    }
+    let updated = s
+        .events
+        .iter()
+        .filter(|e| matches!(e, Event::MemberUpdated { lobby, member } if lobby == "x" && *member == peer))
+        .count();
+    assert_eq!(updated, 1);
+}
+
 /// A stranger's join that waits for a lobby closed meanwhile, or from a player who
 /// left, is let go: it doesn't keep one of the JOINS_WAITING places for good.
 #[test]

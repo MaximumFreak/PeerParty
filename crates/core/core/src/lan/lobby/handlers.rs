@@ -470,9 +470,13 @@ impl State {
                 Self::broadcast_peers(&mut self.peers, &held.lobby, held.secret);
             }
         }
-        self.events.push_back(Event::MemberUpdated {
-            lobby: id,
-            member: from,
-        });
+        if !self.events.iter().any(|e| {
+            matches!(e, Event::MemberUpdated { lobby, member } if *lobby == id && *member == from)
+        }) {
+            self.events.push_back(Event::MemberUpdated {
+                lobby: id,
+                member: from,
+            });
+        }
     }
 }
