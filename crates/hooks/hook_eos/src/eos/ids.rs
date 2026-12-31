@@ -38,11 +38,18 @@ struct Registry {
 static REG: LazyLock<Mutex<Registry>> =
     LazyLock::new(|| Mutex::new("eos.ids.reg", Default::default()));
 
-/// The handle for a peer's id of that kind.
-pub fn handle(kind: Kind, peer: PeerId) -> usize {
-    let mut r = crate::sys::lock(&REG);
+/// Maximum number of permanently leaked `IdObj` handles kept in [`Registry::by_peer`].
+const MAX_ID_HANDLES: usize = 16_384;
+
+fn handle_in(r: &mut Registry, kind: Kind, peer: PeerId, cap: usize) -> usize {
     if let Some(p) = r.by_peer.get(&(kind, peer)) {
         return *p;
+    }
+    if r.by_peer.len() >= cap {
+        crate::log::throttled("eos.ids.handle_full", 1, |n| {
+            crate::log!("eos-lan id handle table full ({cap}), refusing new handle n={n}");
+        });
+        return 0;
     }
     let obj = Box::leak(Box::new(IdObj {
         magic: MAGIC,
@@ -54,6 +61,12 @@ pub fn handle(kind: Kind, peer: PeerId) -> usize {
     r.by_peer.insert((kind, peer), p);
     r.by_ptr.insert(p, (kind, peer));
     p
+}
+
+/// The handle for a peer's id of that kind (`0` when the handle table is full).
+pub fn handle(kind: Kind, peer: PeerId) -> usize {
+    let mut r = crate::sys::lock(&REG);
+    handle_in(&mut r, kind, peer, MAX_ID_HANDLES)
 }
 
 /// The string form of a peer's ids (`EOS_*_ToString`).
@@ -565,5 +578,26 @@ mod tests {
         assert_eq!(peer_pair(Kind::Product, 0, pb), (None, Some(b)));
         assert_eq!(peer_pair(Kind::Product, 0xBAD, 0), (None, None));
         assert_eq!(peer_pair(Kind::Epic, ea, pb), (Some(a), None));
+    }
+
+    #[test]
+    fn handle_in_enforces_cap_and_returns_zero_when_full() {
+        let mut reg = Registry::default();
+        let p1 = PeerId([0x01; 16]);
+        let p2 = PeerId([0x02; 16]);
+        let p3 = PeerId([0x03; 16]);
+        let h1 = handle_in(&mut reg, Kind::Product, p1, 2);
+        let h2 = handle_in(&mut reg, Kind::Epic, p2, 2);
+        assert_ne!(h1, 0);
+        assert_ne!(h2, 0);
+        assert_eq!(reg.by_peer.len(), 2);
+        assert_eq!(reg.by_ptr.len(), 2);
+        // Existing handle still resolves when full.
+        assert_eq!(handle_in(&mut reg, Kind::Product, p1, 2), h1);
+        // New handle returns 0 and is not inserted.
+        assert_eq!(handle_in(&mut reg, Kind::Product, p3, 2), 0);
+        assert_eq!(handle_in(&mut reg, Kind::Epic, p1, 2), 0);
+        assert_eq!(reg.by_peer.len(), 2);
+        assert_eq!(reg.by_ptr.len(), 2);
     }
 }
