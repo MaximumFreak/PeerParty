@@ -156,7 +156,10 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
         }
         assert!(Instant::now() < deadline, "the datagram never arrived");
     };
-    assert_eq!(fb.udp_from(from), Some(SocketAddrV4::new(sa, pa)));
+    assert_eq!(
+        fb.udp_from(from),
+        Some(SocketAddrV4::new(fb.display_address_of(a.me()), pa))
+    );
     let reply_via = fb.udp_dest(SocketAddrV4::new(sa, pa), pb).unwrap();
     assert_eq!(reply_via, from, "replies should leave by the same alias");
     let deadline = Instant::now() + Duration::from_secs(10);

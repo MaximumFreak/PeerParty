@@ -245,7 +245,7 @@ pub(super) unsafe fn broadcast_target(
     }
     // SAFETY: Caller guarantees `to` is readable for `len.min(28)` bytes when non-null and `len >= 16`.
     let (dest, v6) = unsafe { parse(to, len) }?;
-    if fwd::is_routable(*dest.ip())
+    if f.is_routable_ip(*dest.ip())
         || fwd::is_excluded_broadcast(dest)
         || !f.is_broadcast_dest(*dest.ip())
         // SAFETY: Caller guarantees `s` is a valid socket handle.
@@ -270,6 +270,9 @@ pub(super) unsafe fn udp_target(s: usize, to: *const u8, len: i32) -> Option<[u8
         return None;
     }
     let f = STATE.forwarder_soon()?;
+    if !f.is_routable_ip(*dest.ip()) {
+        return None;
+    }
     // SAFETY: Caller guarantees `s` is a valid socket handle.
     let local = unsafe { local_port(s, v6) }?;
     let via = f.udp_dest(dest, local)?;
@@ -294,6 +297,9 @@ pub(super) unsafe fn tcp_target(to: *const u8, len: i32) -> Option<[u8; 28]> {
         return None;
     }
     let f = STATE.forwarder_soon()?;
+    if !f.is_routable_ip(*dest.ip()) {
+        return None;
+    }
     let via = f.tcp_dest(dest)?;
     log!("ipfwd: a connection to {dest} goes over peerparty");
     // SAFETY: `parse` succeeded so `to` is readable for `len.min(28)` bytes and matches `v6`.

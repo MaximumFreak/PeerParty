@@ -673,3 +673,116 @@ fn loopback_lan_peer_does_not_set_has_relay_peers_without_vlan() {
     a.shutdown();
     b.shutdown();
 }
+
+#[test]
+fn vlan_overlap_detection_matches_rfc1918_conflicts_only() {
+    let net = |ip: [u8; 4], mask: [u8; 4]| (ip, mask);
+    // Unrelated LAN / loopback / backing / unspecified addresses must not trigger fallback.
+    assert!(!ipv4_networks_overlap_vlan(&[]));
+    assert!(!ipv4_networks_overlap_vlan(&[
+        net([192, 168, 1, 10], [255, 255, 255, 0]),
+        net([10, 0, 0, 5], [255, 255, 255, 0]),
+        net([10, 1, 0, 5], [255, 255, 0, 0]),
+        net([10, 239, 255, 1], [255, 255, 255, 0]),
+        net([172, 16, 0, 5], [255, 240, 0, 0]),
+        net([127, 0, 0, 1], [255, 0, 0, 0]),
+        net([127, 100, 0, 1], [255, 255, 255, 255]),
+        net([0, 0, 0, 0], [0, 0, 0, 0]),
+        net([192, 168, 1, 1], [0, 0, 0, 0]),
+    ]));
+    // Direct subnet inside 10.240.0.0/12 overlaps.
+    assert!(ipv4_networks_overlap_vlan(&[net(
+        [10, 240, 0, 1],
+        [255, 255, 255, 0]
+    )]));
+    assert!(ipv4_networks_overlap_vlan(&[net(
+        [10, 241, 5, 2],
+        [255, 255, 255, 0]
+    )]));
+    assert!(ipv4_networks_overlap_vlan(&[net(
+        [10, 255, 255, 1],
+        [255, 255, 255, 0]
+    )]));
+    // Supernet covering 10.240.0.0/12 (e.g. corporate 10.0.0.0/8 VPN) overlaps.
+    assert!(ipv4_networks_overlap_vlan(&[net(
+        [10, 0, 0, 5],
+        [255, 0, 0, 0]
+    )]));
+    // Zero netmask falls back to checking membership in 10.240.0.0/12.
+    assert!(ipv4_networks_overlap_vlan(&[net(
+        [10, 241, 0, 1],
+        [0, 0, 0, 0]
+    )]));
+}
+
+#[test]
+fn rfc1918_stand_in_mode_is_separate_from_vlan_mode_and_fallback_avoids_hijack() {
+    fn quiet(_: &str) {}
+    let lan = Lan::start(crate::Options {
+        game: format!("fwdtest:rfc1918:{}", std::process::id()),
+        identity: crate::Identity::ephemeral("a"),
+        discovery_port: crate::test_ports::claim(1),
+        extra_targets: Vec::new(),
+        log: quiet,
+        internet: None,
+        public: None,
+        lan_discovery: false,
+        public_voice: None,
+    })
+    .expect("start");
+    let f = Forwarder::new(lan.clone(), None, quiet);
+    let peer = PeerId([0x77; 16]);
+    let stand = Forwarder::address_of(peer);
+    let vlan = Forwarder::vlan_address_of(peer);
+    assert!(is_stand_in(stand));
+    assert!(is_vlan_ip(vlan));
+    {
+        let mut cache = f.peer_cache.write();
+        cache.peers = vec![(stand, peer)];
+        cache.vlan_peers = vec![(vlan, peer)];
+        cache.peers_at = Some(Instant::now());
+    }
+
+    // 1. Default RFC 1918 stand-in mode with vlan_mode off: displays and routes 10.240/12
+    // AND keeps 198.18/15 routable, without turning on multi-instance vlan_mode.
+    f.set_vlan_mode(false);
+    f.set_rfc1918_stand_in(true);
+    assert!(!f.vlan_mode());
+    assert!(f.rfc1918_stand_in());
+    assert!(f.routes_vlan_ip());
+    assert_eq!(f.display_address_of(peer), vlan);
+    assert!(f.is_routable_ip(stand));
+    assert!(f.is_routable_ip(vlan));
+    assert_eq!(f.peer_at(stand), Some(peer));
+    assert_eq!(f.peer_at(vlan), Some(peer));
+    assert!(f.udp_dest(SocketAddrV4::new(vlan, 7777), 12345).is_some());
+    assert!(f.udp_dest(SocketAddrV4::new(stand, 7777), 12346).is_some());
+
+    // 2. Fallback mode (local adapter overlaps 10.240/12, vlan_mode off): displays 198.18/15
+    // and does NOT hijack 10.240/12 traffic.
+    f.set_rfc1918_stand_in(false);
+    assert!(!f.vlan_mode());
+    assert!(!f.rfc1918_stand_in());
+    assert!(!f.routes_vlan_ip());
+    assert_eq!(f.display_address_of(peer), stand);
+    assert!(f.is_routable_ip(stand));
+    assert!(!f.is_routable_ip(vlan));
+    assert_eq!(f.peer_at(stand), Some(peer));
+    assert_eq!(f.peer_at(vlan), None);
+    assert!(f.udp_dest(SocketAddrV4::new(vlan, 7777), 12347).is_none());
+    assert!(f.udp_dest(SocketAddrV4::new(stand, 7777), 12348).is_some());
+
+    // 3. Explicit vlan_mode overrides fallback: displays and routes 10.240/12 again.
+    f.set_vlan_mode(true);
+    assert!(f.vlan_mode());
+    assert!(!f.rfc1918_stand_in());
+    assert!(f.routes_vlan_ip());
+    assert_eq!(f.display_address_of(peer), vlan);
+    assert!(f.is_routable_ip(stand));
+    assert!(f.is_routable_ip(vlan));
+    assert_eq!(f.peer_at(vlan), Some(peer));
+    assert_eq!(f.peer_at(stand), Some(peer));
+
+    drop(f);
+    lan.shutdown();
+}

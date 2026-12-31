@@ -1,8 +1,9 @@
 //! Games where a player types the host's IP address (no lobby SDK): the forwarder carries
 //! their plain UDP and TCP traffic over the mesh, so they work with internet peers too.
 //!
-//! Each peer has a stand-in address (`redact::stand_in`, in 198.18.0.0/15, never
-//! routed and never its real address). The hook rewrites the game's socket calls:
+//! Each peer has a synthetic stand-in address (RFC 1918 `10.240.0.0/12` by default when
+//! no local network adapter overlaps it, falling back to `198.18.0.0/15` on overlap; never
+//! its real address). The hook rewrites the game's socket calls:
 //!
 //! - UDP: a `sendto` to stand-in:P goes to a local "alias" socket instead
 //!   (`udp_dest`), which carries the datagram to the peer with a `[dst, src]` port
@@ -64,7 +65,10 @@ pub use lan_beacon::{
     rewrite_lan_beacon_host_ip,
 };
 use owned::*;
-pub use owned::{is_routable, is_stand_in, is_vlan_backing, is_vlan_ip};
+pub use owned::{
+    default_rfc1918_stand_in, is_routable, is_stand_in, is_vlan_backing, is_vlan_ip,
+    local_overlaps_vlan_range,
+};
 use relay::{detect_primary_net, should_relay_peer};
 use tcp::*;
 use udp::*;
@@ -252,6 +256,9 @@ pub struct Forwarder {
     /// Virtual LAN mode (`hook/src/net/vlan.rs`): remote peers display in `10.240.0.0/12`
     /// and broadcasts also relay to remote-PC LAN peers.
     vlan_mode: AtomicBool,
+    /// RFC 1918 internet stand-in mode: defaults `true` unless a local adapter overlaps
+    /// `10.240.0.0/12`, kept separate from `vlan_mode` relay and vLAN fan-out behavior.
+    rfc1918_stand_in: AtomicBool,
     log: fn(&str),
 }
 
@@ -292,6 +299,10 @@ impl Forwarder {
     /// and polls `lan` itself (it then sees every event; only for a process with no
     /// other user of `lan`).
     pub fn new(lan: Lan, tick: Option<fn()>, log: fn(&str)) -> Arc<Forwarder> {
+        let rfc1918 = default_rfc1918_stand_in();
+        if !rfc1918 {
+            log("ipfwd: local adapter overlaps 10.240.0.0/12; falling back to 198.18.0.0/15");
+        }
         let fwd = Arc::new_cyclic(|me| Forwarder {
             lan,
             st: Mutex::new(St::default()),
@@ -318,15 +329,14 @@ impl Forwarder {
             born: Instant::now(),
             relay_checked_ms: AtomicU64::new(0),
             vlan_mode: AtomicBool::new(false),
+            rfc1918_stand_in: AtomicBool::new(rfc1918),
             log,
         });
         fwd.refresh_relay_flags();
         fwd
     }
 
-    /// Enables or disables virtual LAN mode: remote peers are shown in `10.240.0.0/12`
-    /// (same subnet as local virtual adapters) and broadcasts also relay to remote-PC
-    /// LAN peers that cannot see local loopback-backed sockets directly.
+    /// Enables or disables virtual LAN mode (`10.240.0.0/12` and remote-PC broadcast relay).
     pub fn set_vlan_mode(&self, on: bool) {
         self.vlan_mode.store(on, Ordering::Relaxed);
         self.refresh_relay_flags();
@@ -335,6 +345,28 @@ impl Forwarder {
     /// Returns whether virtual LAN mode is currently enabled.
     pub fn vlan_mode(&self) -> bool {
         self.vlan_mode.load(Ordering::Relaxed)
+    }
+
+    /// Returns whether RFC 1918 (`10.240.0.0/12`) internet stand-in mode is enabled.
+    pub fn rfc1918_stand_in(&self) -> bool {
+        self.rfc1918_stand_in.load(Ordering::Relaxed)
+    }
+
+    /// Overrides RFC 1918 internet stand-in mode (tests only; leaves `vlan_mode` untouched).
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn set_rfc1918_stand_in(&self, on: bool) {
+        self.rfc1918_stand_in.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether `10.240.0.0/12` is actively used and routed (`vlan_mode` or RFC 1918 stand-in).
+    pub fn routes_vlan_ip(&self) -> bool {
+        self.vlan_mode.load(Ordering::Relaxed) || self.rfc1918_stand_in.load(Ordering::Relaxed)
+    }
+
+    /// Always routes `198.18.0.0/15`; routes `10.240.0.0/12` only when `routes_vlan_ip()`.
+    pub fn is_routable_ip(&self, ip: Ipv4Addr) -> bool {
+        is_stand_in(ip) || (is_vlan_ip(ip) && self.routes_vlan_ip())
     }
 
     /// Records the `PeerId`s of copies running on this PC's local virtual LAN board so
@@ -463,10 +495,11 @@ impl Forwarder {
     }
 
     /// The peer behind a stand-in (`198.18.0.0/15`) or virtual LAN (`10.240.0.0/12`) address.
+    /// `10.240.0.0/12` is only matched when `routes_vlan_ip()` is true.
     pub fn peer_at(&self, ip: Ipv4Addr) -> Option<PeerId> {
         let vlan_lookup = if is_stand_in(ip) {
             false
-        } else if is_vlan_ip(ip) {
+        } else if is_vlan_ip(ip) && self.routes_vlan_ip() {
             true
         } else {
             return None;
@@ -513,9 +546,10 @@ impl Forwarder {
     }
 
     /// The synthetic address this forwarder presents for `peer` on incoming connections
-    /// and unsolicited datagrams (`10.240/12` in virtual LAN mode, `198.18/15` otherwise).
+    /// and unsolicited datagrams (`10.240/12` in virtual LAN mode or RFC 1918 stand-in
+    /// mode, `198.18/15` on local-adapter overlap fallback).
     pub fn display_address_of(&self, peer: PeerId) -> Ipv4Addr {
-        if self.vlan_mode.load(Ordering::Relaxed) {
+        if self.routes_vlan_ip() {
             vlan_ip(&peer.0)
         } else {
             stand_in(&peer.0)

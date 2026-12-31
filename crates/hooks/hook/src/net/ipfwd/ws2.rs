@@ -424,7 +424,9 @@ unsafe fn log_connect_diag(
     // SAFETY: Caller guarantees `name` is readable for `len.min(28)` bytes when non-null.
     if let Some((dest, v6)) = unsafe { parse(name, len) } {
         let ip = *dest.ip();
-        let routable = fwd::is_routable(ip);
+        let routable = STATE
+            .fwd()
+            .map_or_else(|| fwd::is_routable(ip), |f| f.is_routable_ip(ip));
         let photon = crate::photon::gave(ip);
         if (routable && plan != "rewrite") || ((routable || photon) && failed) {
             // SAFETY: Caller guarantees `s` is a valid Winsock socket handle.
