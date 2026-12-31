@@ -267,10 +267,6 @@ else:
 
 log("stats answers:", seen)
 check(
-    "UserStatsReceived_t arrived",
-    any(h == "callback" for h, _ in seen) or any(h == "call result" for h, _ in seen),
-)
-check(
     "the call result for RequestUserStats(ours) arrived", any(h == "call result" for h, _ in seen)
 )
 check("every answer names our SteamID", seen and all(ids == {me} for _, ids in seen))

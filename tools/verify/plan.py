@@ -48,11 +48,6 @@ _TYPOS_RE = re.compile(
 )
 
 
-def _needs_actionlint(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect `actionlint`."""
-    return any(wg.normalize_path(raw).startswith(".github/") for raw in changed_files)
-
-
 _SHELLCHECK_RE = re.compile(
     r"(?:^\.githooks/|\.sh$|^\.github/workflows/[^/]+\.yml$|^\.github/actions/[^/]+/action\.yml$)"
 )
@@ -73,24 +68,9 @@ def _needs_mypy(changed_files: list[str]) -> bool:
     return _needs_ruff(changed_files)
 
 
-def _needs_typos(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect `typos`."""
-    return any(_TYPOS_RE.match(wg.normalize_path(raw)) for raw in changed_files)
-
-
-def _needs_tools_tests(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect `tools/` unit tests."""
-    return any(is_tools_test_path(wg.normalize_path(raw)) for raw in changed_files)
-
-
 def _needs_rustfmt_fuzz(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect `fuzz/` formatting."""
     return any(is_rustfmt_fuzz_path(wg.normalize_path(raw)) for raw in changed_files)
-
-
-def _needs_supply_chain(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect `cargo-deny` or `cargo-machete`."""
-    return any(is_supply_chain_path(wg.normalize_path(raw)) for raw in changed_files)
 
 
 _SHADER_PREFIXES = (
@@ -170,11 +150,6 @@ def _clippy_step(
         ),
         cargo_env,
     )
-
-
-def _needs_rustfmt_workspace(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect workspace `cargo fmt --check`."""
-    return any(is_rustfmt_workspace_path(wg.normalize_path(raw)) for raw in changed_files)
 
 
 def _append_linter_steps(
@@ -576,18 +551,22 @@ def build_plan(
         [wg.normalize_path(p) for p in changed_files] if gate_steps and changed_files else []
     )
     # Gate checks by exact path rather than compute_ci_plan() flags, since FULL_TRIGGER_RE turns them all on for CI.
-    run_tools_tests = True if not gate_steps else _needs_tools_tests(norm_changed)
-    run_rustfmt = True if not gate_steps else _needs_rustfmt_workspace(norm_changed)
+    run_tools_tests = True if not gate_steps else any(is_tools_test_path(p) for p in norm_changed)
+    run_rustfmt = (
+        True if not gate_steps else any(is_rustfmt_workspace_path(p) for p in norm_changed)
+    )
     run_rustfmt_fuzz = True if not gate_steps else _needs_rustfmt_fuzz(norm_changed)
-    run_supply_chain = True if not gate_steps else _needs_supply_chain(norm_changed)
+    run_supply_chain = (
+        True if not gate_steps else any(is_supply_chain_path(p) for p in norm_changed)
+    )
     run_shaders = True if not gate_steps else _needs_shaders(norm_changed)
     has_rs = True if not gate_steps else any(p.endswith(".rs") for p in norm_changed)
     run_machete = True if not gate_steps else (run_supply_chain or has_rs)
-    run_actionlint = True if not gate_steps else _needs_actionlint(norm_changed)
+    run_actionlint = True if not gate_steps else any(p.startswith(".github/") for p in norm_changed)
     run_shellcheck = True if not gate_steps else _needs_shellcheck(norm_changed)
     run_ruff = True if not gate_steps else _needs_ruff(norm_changed)
     run_mypy = True if not gate_steps else _needs_mypy(norm_changed)
-    run_typos = True if not gate_steps else _needs_typos(norm_changed)
+    run_typos = True if not gate_steps else any(_TYPOS_RE.match(p) for p in norm_changed)
 
     cargo_env = _cargo_env()
     hygiene_cmd = (
