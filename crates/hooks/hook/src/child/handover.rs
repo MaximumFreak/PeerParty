@@ -61,8 +61,15 @@ pub(super) fn make_follow_event(pid: u32) -> Option<usize> {
 }
 
 /// In the parent: once the child `pid` signals `event` (it is the game), let the
-/// launcher's pipe go to it. A child that ends without becoming the game ends the wait.
-pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, image: &str) {
+/// launcher's pipe go to it (or share the overlay while keeping LAN alive when `share`
+/// is true). A child that ends without becoming the game ends the wait.
+pub(super) fn hand_over_when_claimed(
+    event: usize,
+    process: usize,
+    pid: u32,
+    image: &str,
+    share: bool,
+) {
     use windows_sys::Win32::Foundation::{
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE,
     };
@@ -133,15 +140,25 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
                         "child: {image} (pid {pid}) looks like the game too, but the overlay went to another program already"
                     );
                 } else {
-                    log!("child: {image} (pid {pid}) is the game: the launcher goes to it");
-                    give_up_lan();
+                    if share {
+                        log!(
+                            "child: {image} (pid {pid}) is the game: sharing the overlay while keeping this process's LAN bridge"
+                        );
+                    } else {
+                        log!("child: {image} (pid {pid}) is the game: the launcher goes to it");
+                        give_up_lan();
+                    }
                     // Its frames aren't the game's: the game's copy of the hook shares its own
                     // into the same ring once it's told to (the session sends it again).
                     if crate::video::capture::enabled() {
                         log!("child: this starter's frames stop going to the split-screen window");
                         crate::video::set_capture(false, None, None, None, false);
                     }
-                    crate::ipc::hand_over();
+                    if share {
+                        crate::ipc::share_with_child();
+                    } else {
+                        crate::ipc::hand_over();
+                    }
                     if let Some(g) = grant {
                         // SAFETY: `g` is a valid event handle removed from `STATE`.
                         unsafe { windows_sys::Win32::System::Threading::SetEvent(g as _) };

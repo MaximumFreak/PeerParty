@@ -329,3 +329,45 @@ fn input_controller_initializes_consistent_slot_vectors() {
     );
     assert!(ic.routing.kbm_player.iter().all(|&b| !b));
 }
+
+#[test]
+fn bridge_state_keeps_peers_and_virtual_ips_without_clobbering_child_pid() {
+    let mut host = session(1);
+    host.instances[0].pid = 0;
+
+    // 1. Child connects and reports its PID + rendering API with no LAN state.
+    let child_state = Json::parse(
+        r#"{"t":"state","pid":300,"present":"d3d11","prefer_ingame":true,"peers":[],"internet":[]}"#,
+    )
+    .expect("child state json");
+    host.message(0, HookMsg::State(child_state));
+    assert_eq!(host.instances[0].pid, 300);
+    assert!(host.instances[0].ingame);
+    assert!(host.instances[0].prefer_ingame);
+
+    // 2. Parent bridge reports live peers + synthetic 198.18.x.y address.
+    let bridge_state = Json::parse(
+        r#"{"t":"state","pid":100,"bridge":true,"present":"","me":{"id":"aa11","name":"Host","slot":0},"peers":[{"id":"bb22","name":"Friend","via":"room"}],"internet":[{"mode":"room","room":"r1","online":true,"nat":"open","peers":[{"name":"Friend","rtt_ms":24,"address":"198.18.0.2"}]}]}"#,
+    )
+    .expect("bridge state json");
+    host.message(0, HookMsg::State(bridge_state));
+    assert!(host.instances[0].bridge_active);
+    assert_eq!(host.instances[0].pid, 300, "bridge must not pull pid back");
+    assert!(host.instances[0].ingame, "bridge must not clear ingame");
+    assert!(host.instances[0].prefer_ingame);
+    assert_eq!(host.instances[0].state.me_id, "aa11");
+    assert_eq!(host.instances[0].state.peers.len(), 1);
+    assert_eq!(host.instances[0].state.internet.len(), 1);
+    assert_eq!(host.instances[0].state.internet[0].peers[0].3, "198.18.0.2");
+
+    // 3. Subsequent empty child state preserves the bridge's live peers and virtual IPs.
+    let child_refresh = Json::parse(
+        r#"{"t":"state","pid":300,"present":"d3d11","prefer_ingame":true,"peers":[],"internet":[]}"#,
+    )
+    .expect("child refresh json");
+    host.message(0, HookMsg::State(child_refresh));
+    assert_eq!(host.instances[0].pid, 300);
+    assert_eq!(host.instances[0].state.me_id, "aa11");
+    assert_eq!(host.instances[0].state.peers.len(), 1);
+    assert_eq!(host.instances[0].state.internet[0].peers[0].3, "198.18.0.2");
+}

@@ -46,6 +46,7 @@ enum IpcPhase {
     Disconnected = 0,
     Connected = 1,
     HandedOver = 2,
+    Shared = 3,
 }
 
 impl IpcPhase {
@@ -53,6 +54,7 @@ impl IpcPhase {
         match v {
             1 => IpcPhase::Connected,
             2 => IpcPhase::HandedOver,
+            3 => IpcPhase::Shared,
             _ => IpcPhase::Disconnected,
         }
     }
@@ -156,9 +158,25 @@ pub fn hand_over() {
     *out = None;
 }
 
-/// Whether this process has let the host go to a program it started.
+/// This bridge/wrapper process spawned the rendered game (`Follow::Share`): stop
+/// handling overlay commands here, but keep the `up` channel open so the writer
+/// thread continues forwarding live LAN/internet peer state (`bridge: true`) to
+/// the host overlay.
+pub fn share_with_child() {
+    let prev = IpcPhase::from_u8(STATE.phase.swap(IpcPhase::Shared as u8, Ordering::AcqRel));
+    if prev == IpcPhase::Connected {
+        log!(
+            "ipc: sharing host with the game this bridge started; keeping network state updates live"
+        );
+    }
+}
+
+/// Whether this process has let the host go (or shared it) with a program it started.
 pub fn handed_over() -> bool {
-    phase(Ordering::Relaxed) == IpcPhase::HandedOver
+    matches!(
+        phase(Ordering::Relaxed),
+        IpcPhase::HandedOver | IpcPhase::Shared
+    )
 }
 
 /// Sends one message to the host (dropped when there's none or the queue is full).
@@ -392,7 +410,10 @@ fn serve(up: Up, down: impl Read) {
     let mut reader = BufReader::new(down);
     let mut line = Vec::new();
     while read_line_capped(&mut reader, &mut line, MAX_HOST_LINE) {
-        if phase(Ordering::Relaxed) == IpcPhase::HandedOver {
+        if matches!(
+            phase(Ordering::Relaxed),
+            IpcPhase::HandedOver | IpcPhase::Shared
+        ) {
             return;
         }
         if let Some(msg) = std::str::from_utf8(&line).ok().and_then(Json::parse) {
@@ -405,7 +426,10 @@ fn serve(up: Up, down: impl Read) {
             }
         }
     }
-    if phase(Ordering::Relaxed) == IpcPhase::HandedOver {
+    if matches!(
+        phase(Ordering::Relaxed),
+        IpcPhase::HandedOver | IpcPhase::Shared
+    ) {
         return;
     }
     log!("ipc: the host went away");
@@ -425,7 +449,8 @@ fn writer(mut up: Up, rx: Receiver<String>) {
     let mut last_state = String::new();
     let mut last_sent: Option<Instant> = None;
     loop {
-        if phase(Ordering::Acquire) == IpcPhase::HandedOver {
+        let p = phase(Ordering::Acquire);
+        if p == IpcPhase::HandedOver {
             return;
         }
         match rx.recv_timeout(STATE_EVERY) {
@@ -440,7 +465,8 @@ fn writer(mut up: Up, rx: Receiver<String>) {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
-        let mut state = std::panic::catch_unwind(state).unwrap_or_default();
+        let bridge = p == IpcPhase::Shared;
+        let mut state = std::panic::catch_unwind(|| state_with_role(bridge)).unwrap_or_default();
         if state.is_empty() {
             continue;
         }
@@ -642,7 +668,7 @@ fn set_internet(value: &str) {
 mod ipc_state;
 
 pub(crate) use ipc_state::on_this_pc;
-use ipc_state::state;
+use ipc_state::state_with_role;
 #[cfg(test)]
 use ipc_state::{
     detect_foreign_overlays, probe_foreign_overlays, seen_on_pc_cached, steam_overlay_env_active,

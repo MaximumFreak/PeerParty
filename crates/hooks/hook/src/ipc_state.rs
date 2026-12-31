@@ -426,10 +426,14 @@ fn build_internet_json(
     internet
 }
 
-/// What the overlay shows, as one line of JSON.
-pub(super) fn state() -> String {
-    let mut fields: Vec<(&str, Json)> = Vec::with_capacity(25);
+/// What the overlay shows, as one line of JSON, tagging it with `"bridge": true` when
+/// this process is sharing the host IPC pipe with a spawned game (`Follow::Share`).
+pub(super) fn state_with_role(bridge: bool) -> String {
+    let mut fields: Vec<(&str, Json)> = Vec::with_capacity(26);
     fields.push(("pid", Json::u64(u64::from(std::process::id()))));
+    if bridge {
+        fields.push(("bridge", Json::Bool(true)));
+    }
     fields.push((
         "lan",
         Json::Bool(crate::net::enabled() && !crate::net::official_servers()),
