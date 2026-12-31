@@ -90,7 +90,6 @@ struct PushState {
     joined_parties_order: VecDeque<String>,
     user_static_data: String,
     user_dynamic_data: String,
-    key_values: HashMap<String, String>,
 }
 
 fn state() -> &'static Mutex<PushState> {
@@ -441,13 +440,7 @@ fn handle_client_binary(payload: &[u8], tx: &SyncSender<Out>, authed: &mut bool)
                 }
             }
         }
-        CLIENT_MSG_SET_KEY_VALUES => {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-            if st.key_values.len() < 64 {
-                st.key_values
-                    .insert("last_update".to_string(), payload.len().to_string());
-            }
-        }
+        CLIENT_MSG_SET_KEY_VALUES => {}
         _ => {}
     }
 }

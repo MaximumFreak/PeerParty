@@ -104,16 +104,7 @@ pub fn kernel_session_id() -> String {
     format!("pp-{short}")
 }
 
-fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
-    let nb = needle.as_bytes();
-    if nb.is_empty() {
-        return true;
-    }
-    haystack
-        .as_bytes()
-        .windows(nb.len())
-        .any(|w| w.eq_ignore_ascii_case(nb))
-}
+use crate::util::baas::contains_ascii_ci;
 
 /// Shared commerce/entitlement keyword denylist (`LEGAL.md`).
 fn is_blocked_commerce_name(name: &str) -> bool {

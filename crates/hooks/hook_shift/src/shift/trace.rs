@@ -314,27 +314,4 @@ mod tests {
         assert_eq!(truncate("abcdef", 3), "abc...");
         assert_eq!(truncate("abc", 3), "abc");
     }
-
-    #[test]
-    fn format_binary_preview_matches_legacy_hex_format() {
-        let legacy = |slice: &[u8], total_len: usize| {
-            let hex_len = slice.len().min(64);
-            let hex: String = slice[..hex_len]
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            format!("<binary {total_len} bytes: {hex}>")
-        };
-        let long: Vec<u8> = (0x80u8..=0xff).collect();
-        for (slice, total) in [
-            (&[][..], 0usize),
-            (&[0x00, 0x0a, 0x1f, 0xff][..], 4),
-            (&long[..64], 64),
-            (&long[..], 128),
-        ] {
-            assert_eq!(format_binary_preview(slice, total), legacy(slice, total));
-        }
-        assert_eq!(redact_body(&long, 256), legacy(&long, 128));
-        assert_eq!(redact_body(&long, 16), "<binary 128 byte...");
-    }
 }

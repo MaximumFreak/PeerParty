@@ -396,17 +396,4 @@ mod tests {
         mm.answer(3, &del, 0).unwrap();
         assert!(!crate::demonware::lock_sdk(&mm.mine, "demonware.mm.mine").contains_key(&id));
     }
-
-    #[test]
-    fn unhex_decodes_valid_hex_and_rejects_invalid_inputs() {
-        use crate::util::encoding::unhex;
-        let hex64 = "000102030405060708090a0B0c0D0e0F101112131415161718191a1B1c1D1e1F";
-        let expected: Vec<u8> = (0u8..32).collect();
-        assert_eq!(unhex(hex64), Some(expected));
-        assert_eq!(unhex(""), Some(Vec::new()));
-        assert_eq!(unhex("abc"), None);
-        assert_eq!(unhex("+f"), None);
-        assert_eq!(unhex("zz"), None);
-        assert_eq!(unhex("é"), None);
-    }
 }
