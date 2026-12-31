@@ -14,4 +14,4 @@ brainCloud local LAN stand-in (`peerparty_hook_braincloud`).
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_braincloud -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_braincloud`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_braincloud`

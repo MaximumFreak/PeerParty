@@ -19,4 +19,4 @@ Discord Game SDK (`discord_game_sdk.dll` v2/v3) and Discord Social SDK (`discord
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_discord -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_discord`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_discord`

@@ -20,4 +20,4 @@ Low-level primitives shared across hooks, app crates, and the LAN engine (`peerp
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_base -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_base`
+- `cargo nextest run --profile ci --locked -p peerparty_base`

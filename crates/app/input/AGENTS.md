@@ -15,4 +15,4 @@ Host-side controller polling, HID/WGI/evdev/Steam Deck hidraw drivers, Windows l
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_input -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_input`
+- `cargo nextest run --profile ci --locked -p peerparty_input`

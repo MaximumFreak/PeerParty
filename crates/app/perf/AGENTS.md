@@ -18,4 +18,4 @@ Live performance telemetry, bottleneck diagnostics, CPU affinity/priority contro
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_perf -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_perf`
+- `cargo nextest run --profile ci --locked -p peerparty_perf`

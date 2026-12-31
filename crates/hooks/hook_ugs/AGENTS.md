@@ -16,4 +16,4 @@ Unity Gaming Services (UGS) auth, lobby, relay, Wire, and cloud-save layer (`pee
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_ugs -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_ugs`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_ugs`

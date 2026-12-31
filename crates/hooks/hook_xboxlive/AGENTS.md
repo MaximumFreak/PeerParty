@@ -21,4 +21,4 @@ Xbox Live / Microsoft Store (GDK) interception layer: social/profile/presence/pr
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_xboxlive -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_xboxlive`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_xboxlive`

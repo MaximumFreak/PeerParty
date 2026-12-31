@@ -477,6 +477,11 @@ def format_remaining_checklist(
         f"     - cargo nextest run --profile ci --locked -p peerparty_hook_{slug}"
     )
     numbered = "".join(f"  {idx}. {body}\n" for idx, body in enumerate(items, 1))
-    return f"""{wired_note}
+    note = (
+        f"\nNote: `hygiene_check.py` (`catalog-sync`) and `cargo-machete` will fail until "
+        f"the remaining manual steps (`crates/hooks/hook/src/{slug}.rs`, "
+        "`crates/hooks/hook/src/hub/mod.rs`, `docs/design/front-ends/*.md`) are completed.\n"
+    )
+    return f"""{wired_note}{note}
 Remaining domain-specific steps for `peerparty_hook_{slug}` ({display}):
 {numbered}"""

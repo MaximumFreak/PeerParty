@@ -17,4 +17,4 @@ Display, windowing, overlay window, and Linux presentation backends (`peerparty_
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_display -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_display`
+- `cargo nextest run --profile ci --locked -p peerparty_display`

@@ -15,4 +15,4 @@ Shared `egui` UI primitives modularized from `app` (`peerparty_ui_kit`): theme t
 
 ## Verification
 - `PEERPARTY_HOOKS=none cargo clippy --locked --no-deps --all-targets -p peerparty_ui_kit -- -D warnings -D dead_code -D unused_imports`
-- `PEERPARTY_HOOKS=none cargo nextest run --locked -p peerparty_ui_kit`
+- `PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked -p peerparty_ui_kit`

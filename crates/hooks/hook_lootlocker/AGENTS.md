@@ -15,4 +15,4 @@ LootLocker Game API local LAN stand-in (`peerparty_hook_lootlocker`).
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_lootlocker -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_lootlocker`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_lootlocker`

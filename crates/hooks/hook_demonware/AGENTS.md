@@ -21,4 +21,4 @@ Demonware online service interception layer (`*.demonware.net`): auth3 JSON HTTP
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_demonware -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_demonware`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_demonware`

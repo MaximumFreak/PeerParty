@@ -765,7 +765,10 @@ def build_fix_steps(
     """Return auto-fix steps executed before verification when `--fix` is supplied."""
     steps: list[Step] = []
     if not no_cargo:
-        steps.append(Step("fix-fmt", ("cargo", "fmt", "--all")))
+        if changed_files is None or any(
+            is_rustfmt_workspace_path(wg.normalize_path(p)) for p in changed_files
+        ):
+            steps.append(Step("fix-fmt", ("cargo", "fmt", "--all")))
         if changed_files is None or _needs_rustfmt_fuzz(changed_files):
             steps.append(
                 Step("fix-fmt-fuzz", ("cargo", "fmt", "--manifest-path", "fuzz/Cargo.toml"))

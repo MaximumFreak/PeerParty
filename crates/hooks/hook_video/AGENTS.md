@@ -20,4 +20,4 @@ Graphics API interception, overlay blitting, fullscreen containment, VRAM budget
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_video -- -D warnings -D dead_code -D unused_imports`
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_video --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_video`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_video`

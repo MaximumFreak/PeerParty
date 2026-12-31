@@ -337,6 +337,8 @@ class NewSdkTests(unittest.TestCase):
             self.assertIn("Would wire: docs/env-vars.md", out)
             self.assertIn("Would wire: AGENTS.md", out)
             self.assertIn("Remaining domain-specific steps", out)
+            self.assertIn("`catalog-sync`", out)
+            self.assertIn("`cargo-machete`", out)
 
     def test_wire_applies_edits_and_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

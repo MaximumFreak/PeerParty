@@ -16,4 +16,4 @@ OS/system services, split-screen audio routing, Windows Firewall policy checks, 
 
 ## Verification
 - `PEERPARTY_HOOKS=none cargo clippy --locked --no-deps --all-targets -p peerparty_sys -- -D warnings -D dead_code -D unused_imports`
-- `PEERPARTY_HOOKS=none cargo nextest run --locked -p peerparty_sys`
+- `PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked -p peerparty_sys`
