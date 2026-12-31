@@ -870,6 +870,30 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertEqual(len(data["steps"][0]["diagnostics"]), 1)
         self.assertEqual(data["steps"][0]["diagnostics"][0]["file"], "crates/core/core/src/lib.rs")
 
+    def test_run_steps_handles_missing_executable_oserror_in_json_and_parallel(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        steps = [
+            verify.Step("hygiene", ("nonexistent-peerparty-tool-xyz", "--check")),
+            verify.Step("ruff", (sys.executable, "-c", "print('ok')")),
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = verify.run_steps(
+                steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+            )
+        self.assertEqual(rc, 127)
+        data = json.loads(buf.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["steps"][0]["name"], "hygiene")
+        self.assertFalse(data["steps"][0]["ok"])
+        self.assertEqual(data["steps"][0]["rc"], 127)
+        self.assertIn("failed to execute", data["steps"][0]["tail"])
+        self.assertTrue(data["steps"][1]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

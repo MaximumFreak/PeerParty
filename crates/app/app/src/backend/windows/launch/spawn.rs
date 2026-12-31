@@ -395,12 +395,12 @@ impl SpawnCtx {
             &expanded_args,
             &self.log_dir,
             &self.stamp,
-            slot + 1,
+            player + 1,
             self.count,
         ) {
             launch::shell_note(&format!(
                 "player {}'s Unity log is {}",
-                slot + 1,
+                player + 1,
                 unity_log.display()
             ));
             line.push(" -logFile ");

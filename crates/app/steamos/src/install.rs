@@ -71,22 +71,32 @@ fn copy_atomic(src: &Path, dst: &Path, executable: bool) -> Result<(), SteamosEr
     })
 }
 
-pub(crate) fn desktop_entry_content(install_dir: &Path) -> String {
-    let dir = install_dir.display();
-    let exec_path = format!("{dir}/peerparty");
+pub(crate) fn desktop_entry_content(install_dir: &Path) -> Result<String, SteamosError> {
+    let raw_dir = install_dir.to_string_lossy();
+    if raw_dir.contains(['\n', '\r']) {
+        return Err(SteamosError::Install {
+            path: raw_dir.into_owned(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "install directory path must not contain newline characters",
+            ),
+        });
+    }
+    let exec_path = format!("{raw_dir}/peerparty");
     let exec_bin = handoff::desktop_exec_arg(Path::new(&exec_path));
-    format!(
+    let escaped_dir = raw_dir.replace('%', "%%");
+    Ok(format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=PeerParty\n\
          Comment=Local LAN, split-screen, and internet co-op\n\
          Exec={exec_bin}\n\
-         Path={dir}\n\
-         Icon={dir}/peerparty.png\n\
+         Path={escaped_dir}\n\
+         Icon={escaped_dir}/peerparty.png\n\
          Terminal=false\n\
          Categories=Game;Utility;\n\
          StartupWMClass=peerparty\n"
-    )
+    ))
 }
 
 fn write_version_stamp(install_dir: &Path, build_id: &str) -> Result<(), SteamosError> {
@@ -335,8 +345,9 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, SteamosError> {
     write_artwork(&paths.install_dir, &paths.icon_dir)?;
 
     let desktop_path = paths.apps_dir.join("peerparty.desktop");
+    let desktop_content = desktop_entry_content(&paths.install_dir)?;
     let desktop_tmp = unique_tmp_path(&desktop_path);
-    if let Err(e) = fs::write(&desktop_tmp, desktop_entry_content(&paths.install_dir)) {
+    if let Err(e) = fs::write(&desktop_tmp, desktop_content) {
         let _ = fs::remove_file(&desktop_tmp);
         return Err(SteamosError::io(&desktop_path, e));
     }

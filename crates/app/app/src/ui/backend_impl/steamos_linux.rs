@@ -103,7 +103,7 @@ pub(super) fn linux_connected_drm_displays() -> Vec<peerparty_rt::display::Monit
                     height: d.height,
                     dpi: 96,
                 };
-                x = x.saturating_add(d.width as i32);
+                x = x.saturating_add(i32::try_from(d.width).unwrap_or(i32::MAX));
                 peerparty_host::MonitorInfo {
                     bounds: b,
                     name: label,

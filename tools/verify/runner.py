@@ -112,19 +112,31 @@ def _execute_step(
     diagnostics: list[dict[str, object]] | None = None
     captured_out = ""
     res: subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]
-    if capture or as_json:
-        res = subprocess.run(
-            s.cmd,
-            cwd=root,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-        )
-        captured_out = res.stdout or ""
-    else:
-        res = subprocess.run(s.cmd, cwd=root, env=env)
+    try:
+        if capture or as_json:
+            res = subprocess.run(
+                s.cmd,
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            captured_out = res.stdout or ""
+        else:
+            res = subprocess.run(s.cmd, cwd=root, env=env)
+    except OSError as exc:
+        dt = time.monotonic() - t0
+        err_msg = f"failed to execute `{_format_cmd(s.cmd)}`: {exc}"
+        err_entry: dict[str, object] = {
+            "name": s.name,
+            "ok": False,
+            "rc": 127 if isinstance(exc, FileNotFoundError) else 1,
+            "duration_s": round(dt, 2),
+            "tail": err_msg,
+        }
+        return err_entry, err_msg
     if as_json:
         violations = _extract_hygiene_violations(captured_out) if s.name == "hygiene" else None
         has_error_diag = False

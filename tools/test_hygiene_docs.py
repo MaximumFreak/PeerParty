@@ -560,6 +560,24 @@ class HygieneDocsTests(unittest.TestCase):
                 any("docs/guide.md:1:" in e and "launcher_core/src/" in e for e in errs)
             )
 
+    def test_check_agents_crate_count_skips_fenced_code_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/a"]\n', encoding="utf-8"
+            )
+            (root / "crates" / "a" / "src").mkdir(parents=True)
+            (root / "crates" / "a" / "Cargo.toml").write_text(
+                '[package]\nname = "a"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            (root / "AGENTS.md").write_text(
+                "Workspace has 1 crates.\n```text\nExample output: 99 crates\n```\n",
+                encoding="utf-8",
+            )
+            from hygiene.agents_checks import check_agents_crate_count
+
+            self.assertEqual(check_agents_crate_count(root), [])
+
 
 if __name__ == "__main__":
     unittest.main()
