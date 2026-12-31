@@ -320,6 +320,7 @@ impl Session {
                 && self.handshake.peer().is_none()
                 && self.relay_token.is_none()
                 && self.addr.is_ipv4()
+                && !self.addr.ip().is_loopback()
                 && now.duration_since(self.created) >= PREDICT_AFTER
             {
                 self.punch_fanned = true;

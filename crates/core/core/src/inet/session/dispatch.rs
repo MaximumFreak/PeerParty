@@ -308,9 +308,6 @@ fn handle_confirm_packet(
             ConfirmVerify::RejectAndBan { log } => {
                 drop(s);
                 sh.reject_addr(from, REJECT_COOLDOWN, false, now);
-                if key_addr != from {
-                    sh.reject_addr(key_addr, REJECT_COOLDOWN, false, now);
-                }
                 reg.ban_and_remove(key_addr, from, &slot, acts);
                 if sh.allow_punch_log(from, PunchLogKind::Rejected, now) {
                     acts.push(Act::Log(log));
@@ -405,9 +402,6 @@ fn handle_confirm_packet(
             slot.notify_all();
             reg.remove_slot(key_addr, &slot);
             sh.reject_addr(from, DUP_COOLDOWN, true, now);
-            if key_addr != from {
-                sh.reject_addr(key_addr, DUP_COOLDOWN, true, now);
-            }
             if sh.allow_punch_log(from, PunchLogKind::Duplicate, now) {
                 acts.push(Act::Log(format!(
                     "{} is {} again (already connected at {at})",

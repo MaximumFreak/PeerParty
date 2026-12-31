@@ -145,3 +145,65 @@ fn normal_inbound_punch_and_reconnect_still_work() {
     let _ = on_packet(&sh, from, &mut init, now + Duration::from_millis(50));
     assert!(sh.sessions.read().contains_key(&from));
 }
+
+#[test]
+fn predicted_port_ourselves_confirm_does_not_reject_original_addr() {
+    let now = Instant::now();
+    let sh = test_shared(now);
+    let orig: SocketAddr = "127.0.0.1:45730".parse().unwrap();
+    let predicted: SocketAddr = "127.0.0.1:45731".parse().unwrap();
+
+    let mut s = Session::new(orig, 1, now, false, Mode::Room);
+    s.punch_fanned = true;
+    s.punch_alts = vec![predicted];
+    let our_blob = s.eph.blob;
+    sh.sessions.write().insert(orig, SessionSlot::new(s));
+
+    // A stray predicted-port CONFIRM advertising ourselves arrives from `predicted != orig`.
+    let peer_eph = Ephemeral::new();
+    let self_key = public::IdentityKey::generate();
+    let self_info = PeerInfo {
+        id: sh.me.id,
+        game: "test:g".into(),
+        name: "me".into(),
+    };
+    let body = public::advert(
+        &self_key,
+        &sh.cfg.room.room_id(),
+        &peer_eph.blob,
+        &our_blob,
+        &self_info.encode(),
+    );
+    let mut confirm =
+        crate::inet::testing::confirm(&sh.cfg.room, &peer_eph, &our_blob, &body).unwrap();
+    let acts = on_packet(&sh, predicted, &mut confirm, now);
+
+    assert!(sh.sessions.read().is_empty());
+    assert!(
+        acts.iter()
+            .any(|a| matches!(a, Act::Ban(a) if *a == predicted))
+    );
+    assert!(acts.iter().any(|a| matches!(a, Act::Ban(a) if *a == orig)));
+
+    // Follow-up INITs from the offending `predicted` endpoint must be dropped.
+    let init = crate::inet::testing::init(&sh.cfg.room, &peer_eph);
+    let acts_pred = on_packet(
+        &sh,
+        predicted,
+        &mut init.clone(),
+        now + Duration::from_secs(1),
+    );
+    assert!(acts_pred.is_empty());
+    assert!(!sh.sessions.read().contains_key(&predicted));
+
+    // The original target `orig` must NOT be poisoned with a 600s inbound-drop cooldown.
+    let orig_eph = Ephemeral::new();
+    let mut orig_init = crate::inet::testing::init(&sh.cfg.room, &orig_eph);
+    let acts_orig = on_packet(&sh, orig, &mut orig_init, now + Duration::from_secs(1));
+    assert!(sh.sessions.read().contains_key(&orig));
+    assert!(
+        acts_orig
+            .iter()
+            .any(|a| matches!(a, Act::Log(s) if s.contains("is punching through to us")))
+    );
+}
