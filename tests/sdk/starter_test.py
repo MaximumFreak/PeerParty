@@ -49,7 +49,10 @@ time.sleep(0.5)
 
 def log_of(pid):
     found = glob.glob(os.path.join(DIR, "logs", f"*-{pid}.log"))
-    return open(found[0], encoding="utf-8", errors="replace").read() if found else None
+    if not found:
+        return None
+    with open(found[0], encoding="utf-8", errors="replace") as fh:
+        return fh.read()
 
 
 mine, theirs = log_of(os.getpid()), log_of(game.pid)

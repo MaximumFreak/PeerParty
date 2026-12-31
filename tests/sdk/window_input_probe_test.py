@@ -35,6 +35,7 @@ ROLE = sys.argv[1]
 HERE = os.path.abspath(__file__)
 sys.path.insert(0, os.path.dirname(HERE))
 from _win32_capture import (  # noqa: E402
+    NO_WINDOW,
     RECT,
     WNDCLASSEXW,
     WNDPROC,
@@ -49,8 +50,6 @@ from _win32_capture import (  # noqa: E402
     wait_for_hooks_ready,
     write_json_atomic,
 )
-
-NO_WINDOW = 0x08000000
 
 WM_ACTIVATE = 0x0006
 WM_KILLFOCUS = 0x0008

@@ -43,8 +43,6 @@ from _win32_capture import (  # noqa: E402
     write_json_atomic,
 )
 
-NO_WINDOW = 0x08000000
-
 D3D_DRIVER_TYPE_WARP = 5
 D3D11_CREATE_DEVICE_BGRA_SUPPORT = 0x20
 D3D11_SDK_VERSION = 7

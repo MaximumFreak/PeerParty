@@ -143,7 +143,11 @@ if ROLE == "A":
         data,
     )
     saved = os.path.join(os.environ["PEERPARTY_PLAYFAB_DIR"], me["Id"] + ".json")
-    check("player data on disk", os.path.isfile(saved) and '"score"' in open(saved).read())
+    has_score = False
+    if os.path.isfile(saved):
+        with open(saved, encoding="utf-8", errors="replace") as fh:
+            has_score = '"score"' in fh.read()
+    check("player data on disk", has_score)
     st, fr = call("/Client/GetFriendsList", {})
     check("B is a friend", st == 200 and len(fr.get("Friends", [])) >= 1, fr)
 

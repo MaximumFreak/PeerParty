@@ -43,8 +43,6 @@ from _win32_capture import (  # noqa: E402
     write_json_atomic,
 )
 
-NO_WINDOW = 0x08000000
-
 D3D_FEATURE_LEVEL_11_0 = 0xB000
 DXGI_FORMAT_B8G8R8A8_UNORM = 87
 DXGI_FORMAT_B8G8R8A8_TYPELESS = 90
