@@ -52,16 +52,26 @@ def check_agents_clippy_flags(root: pathlib.Path) -> list[str]:
     return errors
 
 
+_CORE_PKG_RE = re.compile(r"(?:-p|--package)(?:=|\s+)peerparty_core\b")
+_CORE_TEST_THREADS_RE = re.compile(r"--test-threads(?:=|\s+)6\b")
+
+
 def check_agents_nextest_profile(root: pathlib.Path) -> list[str]:
-    """Verify every `cargo nextest run` command in root and crate `AGENTS.md` / `CONTRIBUTING.md` includes `--profile ci`."""
+    """Verify every `cargo nextest run` command in root and crate `AGENTS.md` / `CONTRIBUTING.md` includes `--profile ci` and `--test-threads 6` for `peerparty_core`."""
     errors: list[str] = []
     for path in _agent_doc_paths(root):
         rel = path.relative_to(root).as_posix()
         for ln, cmd in _iter_doc_commands(path.read_text(encoding="utf-8")):
             for match in _NEXTEST_CMD_RE.finditer(cmd):
-                if _REQUIRED_NEXTEST_FLAG not in match.group(0):
+                snippet = match.group(0)
+                if _REQUIRED_NEXTEST_FLAG not in snippet:
                     errors.append(
                         f"{rel}:{ln}: cargo nextest run snippet missing {_REQUIRED_NEXTEST_FLAG}"
+                    )
+                if _CORE_PKG_RE.search(snippet) and not _CORE_TEST_THREADS_RE.search(snippet):
+                    errors.append(
+                        f"{rel}:{ln}: peerparty_core cargo nextest run snippet missing "
+                        "--test-threads 6"
                     )
     return errors
 

@@ -583,6 +583,16 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertTrue(any("AGENTS.md:2:" in e for e in nextest_errs), nextest_errs)
             self.assertTrue(any("AGENTS.md:4:" in e for e in nextest_errs), nextest_errs)
 
+            a.write_text(
+                "# alpha\n"
+                "- `cargo nextest run --profile ci --locked -p peerparty_core`\n"
+                "- `cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_core`\n",
+                encoding="utf-8",
+            )
+            core_errs = hc.check_agents_guide_sync(root)
+            self.assertEqual(len(core_errs), 1, core_errs)
+            self.assertIn("missing --test-threads 6", core_errs[0])
+
     def test_check_repo_emits_non_empty_fix_cmd_for_all_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

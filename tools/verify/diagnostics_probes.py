@@ -6,8 +6,6 @@ import pathlib
 import re
 from collections.abc import Callable
 
-from .plan import resolve_target_dir
-
 _RUSTC_ERROR_HDR_RE = re.compile(r"^error(?:\[([A-Za-z0-9_]+)\])?:\s+(.+)$")
 _RUSTC_SPAN_ARROW_RE = re.compile(r"^\s*-->\s+([^:\s]+):(\d+):(\d+)\s*$")
 _VK_PROBE_FAIL_RE = re.compile(r"^FAIL:\s+(.+)$")
@@ -104,8 +102,6 @@ def parse_vk_layer_probe_diagnostics(
     """Parse `tests/linux_runtime_probe.py --vk-layer ...` FAIL output into diagnostics."""
     diags: list[dict[str, object]] = []
     seen: set[tuple[str, int | None, str, str]] = set()
-    vk_layer_path = f"{resolve_target_dir()}/debug/libpeerparty_vk_layer.so"
-    suggestion = f"Re-run: python3 tests/linux_runtime_probe.py --vk-layer {vk_layer_path}"
     for raw_line in (stdout or "").splitlines():
         m = _VK_PROBE_FAIL_RE.match(raw_line.strip())
         if not m:
@@ -114,7 +110,13 @@ def parse_vk_layer_probe_diagnostics(
         if not message:
             continue
         pm = _VK_PROBE_PATH_RE.search(message)
-        file_name = normalize_path(pm.group(1), root) if pm else "tests/linux_runtime_probe.py"
+        if pm:
+            file_name = normalize_path(pm.group(1), root)
+            vk_layer_path = file_name
+        else:
+            file_name = "tests/linux_runtime_probe.py"
+            vk_layer_path = "target/debug/libpeerparty_vk_layer.so"
+        suggestion = f"Re-run: python3 tests/linux_runtime_probe.py --vk-layer {vk_layer_path}"
         dedup_append(
             diags,
             seen,

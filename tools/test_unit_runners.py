@@ -130,11 +130,50 @@ class UnitRunnersTests(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertFalse(log_file.is_file())
 
+    def test_unit_sh_resolves_repo_root_and_sets_no_build_sha(self) -> None:
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("bash not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = pathlib.Path(tmp) / "bin"
+            bin_dir.mkdir()
+            sub_dir = pathlib.Path(tmp) / "elsewhere"
+            sub_dir.mkdir()
+            log_file = pathlib.Path(tmp) / "cargo.log"
+            stub = (
+                "#!/usr/bin/env bash\n"
+                f'printf "%s|%s\\n" "$PWD" "${{PEERPARTY_NO_BUILD_SHA:-}}" >> "{log_file}"\n'
+                "exit 0\n"
+            )
+            cargo_path = bin_dir / "cargo"
+            cargo_path.write_text(stub, encoding="utf-8")
+            cargo_path.chmod(cargo_path.stat().st_mode | stat.S_IXUSR)
+            nextest_path = bin_dir / "cargo-nextest"
+            nextest_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            nextest_path.chmod(nextest_path.stat().st_mode | stat.S_IXUSR)
+            env = os.environ.copy()
+            env.pop("PEERPARTY_NO_BUILD_SHA", None)
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+            proc = subprocess.run(
+                [bash, str(UNIT_SH), "-p", "peerparty_base"],
+                cwd=sub_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                log_file.read_text(encoding="utf-8").splitlines(),
+                [f"{REPO_ROOT}|1"],
+            )
+
     def test_unit_ps1_contract_parity(self) -> None:
         text = UNIT_PS1.read_text(encoding="utf-8")
         self.assertIn("$env:PEERPARTY_HOOKS = 'none'", text)
         self.assertIn("$env:PEERPARTY_LOOPBACK = '1'", text)
         self.assertIn("$env:PEERPARTY_TEST_TURNS = '10'", text)
+        self.assertIn("$env:PEERPARTY_NO_BUILD_SHA = '1'", text)
+        self.assertIn("Env:\\PEERPARTY_NO_BUILD_SHA", text)
         self.assertIn("if ($a -eq '--')", text)
         self.assertIn("elseif ($a -eq '-p' -or $a -eq '--package')", text)
         self.assertLess(

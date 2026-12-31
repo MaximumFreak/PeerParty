@@ -46,6 +46,7 @@ installer = "pip install --require-hashes -r .github/requirements-mypy.txt"
 locations = [
   ".github/workflows/ci.yml",
   ".github/requirements-mypy.txt",
+  ".devcontainer/Dockerfile",
 ]
 
 [tools.typos]

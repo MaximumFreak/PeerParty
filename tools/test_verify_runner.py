@@ -193,18 +193,8 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertEqual(
             [s["name"] for s in data["steps"]],
             [
-                "fix-ruff-check",
-                "fix-ruff-fmt",
-                "fix-map",
                 "hygiene",
-                "tools-tests",
                 "check-vendor-retour",
-                "actionlint",
-                "shellcheck",
-                "ruff",
-                "ruff-format",
-                "mypy",
-                "typos",
             ],
         )
         self.assertTrue(all("naga" in w for w in data["warnings"]), data["warnings"])
@@ -410,6 +400,7 @@ class VerifyRunnerTests(unittest.TestCase):
         with (
             mock.patch.object(verify.os, "name", "posix"),
             mock.patch.object(verify.sys, "platform", "linux"),
+            mock.patch.object(verify, "detect_changed_files", return_value=None),
             mock.patch.object(verify, "detect_nextest", return_value=False),
             mock.patch.object(verify, "detect_cargo_deny", return_value=False),
             mock.patch.object(verify, "detect_cargo_machete", return_value=False),
@@ -434,6 +425,7 @@ class VerifyRunnerTests(unittest.TestCase):
         out_buf = io.StringIO()
         err_buf = io.StringIO()
         with (
+            mock.patch.object(verify, "detect_changed_files", return_value=None),
             mock.patch.object(verify, "detect_actionlint", return_value=False),
             mock.patch.object(verify, "detect_shellcheck", return_value=False),
             mock.patch.object(verify, "detect_ruff", return_value=False),
@@ -664,7 +656,10 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertEqual(diags[0]["line"], 14)
         self.assertEqual(diags[0]["code"], "AssertionError")
         self.assertIn("1 != 2", str(diags[0]["message"]))
-        self.assertIn("test_demo.DemoTests.test_fail", str(diags[0]["suggestion"]))
+        self.assertIn(
+            'python3 -m unittest discover -s tools -p "test_demo.py" -k test_fail',
+            str(diags[0]["suggestion"]),
+        )
         self.assertEqual(diags[1]["line"], 22)
         self.assertEqual(diags[1]["code"], "ValueError")
 

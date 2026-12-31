@@ -21,4 +21,4 @@ Top-level `peerparty` / `peerparty.exe` binary composition root: CLI dispatch, g
 ## Verification
 - `PEERPARTY_HOOKS=none cargo clippy --locked --no-deps --all-targets -p peerparty -- -D warnings -D dead_code -D unused_imports`
 - `PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked -p peerparty`
-- Windows binary check (with hooks): `cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports`
+- Windows binary check (with hooks): `cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D warnings`

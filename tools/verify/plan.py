@@ -30,16 +30,20 @@ from .common import (
 _LINUX_LVP_ICD_PATH = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
 
 
-def resolve_target_dir() -> str:
+def resolve_target_dir(root: pathlib.Path | None = None) -> str:
     """Resolve Cargo's target directory: CARGO_TARGET_DIR, cargo metadata, or 'target'."""
     env_dir = os.environ.get("CARGO_TARGET_DIR", "").strip()
     if env_dir:
         return env_dir.rstrip("/\\") or env_dir
     cargo = shutil.which("cargo")
     if cargo:
+        cmd = [cargo, "metadata", "--format-version", "1", "--no-deps", "--offline"]
+        if root is not None:
+            cmd.extend(["--manifest-path", str(root / "Cargo.toml")])
         try:
             res = subprocess.run(
-                [cargo, "metadata", "--format-version", "1", "--no-deps", "--offline"],
+                cmd,
+                cwd=root,
                 capture_output=True,
                 text=True,
             )
@@ -509,7 +513,7 @@ def _append_linux_steps(
                 )
             )
             probe_env = {"VK_ICD_FILENAMES": _LINUX_LVP_ICD_PATH} if has_lvp_icd else {}
-            vk_layer_path = f"{resolve_target_dir()}/debug/libpeerparty_vk_layer.so"
+            vk_layer_path = f"{resolve_target_dir(graph.root)}/debug/libpeerparty_vk_layer.so"
             steps.append(
                 Step(
                     "vk-layer-probe",
@@ -554,12 +558,13 @@ def build_plan(
 ) -> tuple[dict[str, object], list[Step], list[str]]:
     """Build the ordered CI-parity verification step list without executing anything.
 
-    When ``gate_by_paths=True`` (default) and ``run_all=False`` with a non-empty
+    When ``gate_by_paths=True`` (default) and ``run_all=False`` with a non-None
     ``changed_files`` list, unrelated checks (``tools-tests``, ``rustfmt``,
     ``rustfmt-fuzz``, ``cargo-deny``, ``cargo-machete``, ``actionlint``,
     ``shellcheck``, ``ruff``, ``mypy``, ``typos``) are skipped based on normalized
-    POSIX paths. Pass ``run_all=True`` or ``gate_by_paths=False`` to run all checks
-    regardless of changed paths.
+    POSIX paths (an empty list ``[]`` skips all path-gated checks). Pass
+    ``run_all=True`` or ``gate_by_paths=False`` to run all checks regardless of
+    changed paths.
     """
     event_name = "push" if run_all else "pull_request"
     plan = wg.compute_ci_plan(
@@ -574,7 +579,7 @@ def build_plan(
     app_pkgs: list[str] = list(plan["app_pkgs"])  # type: ignore[call-overload]
     linux_pkgs: list[str] = list(plan["linux_pkgs"])  # type: ignore[call-overload]
 
-    gate_steps = gate_by_paths and not run_all and bool(changed_files)
+    gate_steps = gate_by_paths and not run_all and changed_files is not None
     norm_changed = (
         [wg.normalize_path(p) for p in changed_files] if gate_steps and changed_files else []
     )
@@ -788,6 +793,17 @@ def build_plan(
     return plan, steps, warnings
 
 
+_MAP_REGEN_RE = re.compile(
+    r"^(?:Cargo\.toml|crates/[^/]+/[^/]+/(?:Cargo\.toml|src/(?:lib|main)\.rs|AGENTS\.md)"
+    r"|tools/workspace_graph/)"
+)
+
+
+def _needs_map_regen(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect `docs/architecture-map.md`."""
+    return any(_MAP_REGEN_RE.match(wg.normalize_path(raw)) for raw in changed_files)
+
+
 def build_fix_steps(
     python_exe: str = sys.executable,
     *,
@@ -806,8 +822,9 @@ def build_fix_steps(
             steps.append(
                 Step("fix-fmt-fuzz", ("cargo", "fmt", "--manifest-path", "fuzz/Cargo.toml"))
             )
-    if has_ruff:
+    if has_ruff and (changed_files is None or _needs_ruff(changed_files)):
         steps.append(Step("fix-ruff-check", ("ruff", "check", "--fix", "tools", "tests")))
         steps.append(Step("fix-ruff-fmt", ("ruff", "format", "tools", "tests")))
-    steps.append(Step("fix-map", (python_exe, "tools/workspace_graph.py", "map", "--write")))
+    if changed_files is None or _needs_map_regen(changed_files):
+        steps.append(Step("fix-map", (python_exe, "tools/workspace_graph.py", "map", "--write")))
     return steps

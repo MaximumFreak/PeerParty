@@ -291,9 +291,11 @@ class VerifyPlanTests(unittest.TestCase):
         steps = verify.build_fix_steps("python")
         self.assertEqual([s.name for s in steps], ["fix-fmt", "fix-fmt-fuzz", "fix-map"])
         fuzz_steps = verify.build_fix_steps("python", changed_files=["fuzz/fuzz_targets/a.rs"])
-        self.assertEqual([s.name for s in fuzz_steps], ["fix-fmt", "fix-fmt-fuzz", "fix-map"])
+        self.assertEqual([s.name for s in fuzz_steps], ["fix-fmt", "fix-fmt-fuzz"])
         non_fuzz_steps = verify.build_fix_steps("python", changed_files=["README.md"])
-        self.assertEqual([s.name for s in non_fuzz_steps], ["fix-map"])
+        self.assertEqual([s.name for s in non_fuzz_steps], [])
+        ws_steps = verify.build_fix_steps("python", changed_files=["Cargo.toml"])
+        self.assertEqual([s.name for s in ws_steps], ["fix-fmt", "fix-map"])
 
     def test_no_cargo_plan_and_fix_steps(self) -> None:
         _, steps, warnings = verify.build_plan(
