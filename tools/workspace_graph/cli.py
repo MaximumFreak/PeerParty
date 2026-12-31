@@ -469,6 +469,10 @@ def main(argv: list[str] | None = None) -> int:
             pr_num = os.environ.get("PR_NUMBER", "")
             repo = os.environ.get("REPO", "")
             changed_files = fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
+        elif event == "push" and "CHANGED" in os.environ:
+            raw_changed = os.environ.get("CHANGED", "")
+            lines = [line.strip() for line in raw_changed.splitlines() if line.strip()]
+            changed_files = lines or None
         else:
             changed_files = None
         plan = compute_miri_plan(

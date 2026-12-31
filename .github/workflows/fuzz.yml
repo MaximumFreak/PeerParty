@@ -141,15 +141,30 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ github.event_name == 'push' && 0 || 1 }}
           persist-credentials: false
       - name: Compute affected fuzz targets
         id: plan
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 tools/fuzz_plan.py --github-output
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            if [ -n "${BEFORE_SHA:-}" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              CHANGED="$(git diff --name-only "${BEFORE_SHA}..${AFTER_SHA}")"
+              if [ -n "$CHANGED" ]; then
+                export CHANGED
+              fi
+            fi
+          fi
+          python3 tools/fuzz_plan.py --github-output
 
   clippy:
     name: Clippy (fuzz)

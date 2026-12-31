@@ -184,6 +184,26 @@ class FuzzPlanTests(unittest.TestCase):
             expected_deps = {f"dep:{pkg}" for s in sources for pkg in pat.findall(s)}
             self.assertEqual(set(features[name]), expected_deps, name)
 
+    def test_push_with_scoped_diff_only_fuzzes_affected_targets(self) -> None:
+        plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="push",
+            changed_files=["crates/hooks/hook_photon/src/photon/ws.rs"],
+        )
+        self.assertFalse(plan["run_all"])
+        self.assertTrue(plan["run_fuzz"])
+        self.assertEqual(plan["targets"], ["photon_proto"])
+        self.assertEqual(plan["shards"], [0])
+
+        skip = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="push",
+            changed_files=["docs/usage.md", "tools/hygiene_check.py"],
+        )
+        self.assertFalse(skip["run_all"])
+        self.assertFalse(skip["run_fuzz"])
+        self.assertEqual(skip["targets"], [])
+
     def test_discover_follows_path_module_refs(self) -> None:
         import dataclasses
         import tempfile

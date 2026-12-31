@@ -875,6 +875,22 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertTrue(data["run_miri"])
         self.assertIn("vk_proto", data["shards"])
 
+        buf_miri_push = io.StringIO()
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"EVENT_NAME": "push", "CHANGED": "crates/core/vk_proto/src/lib.rs\n"},
+                clear=False,
+            ),
+            contextlib.redirect_stdout(buf_miri_push),
+        ):
+            rc = wg.main(["miri-plan", "--dry-run"])
+        self.assertEqual(rc, 0)
+        push_data = json.loads(buf_miri_push.getvalue())
+        self.assertFalse(push_data["run_all"])
+        self.assertTrue(push_data["run_miri"])
+        self.assertEqual(push_data["shards"], ["vk_proto"])
+
 
 if __name__ == "__main__":
     unittest.main()
