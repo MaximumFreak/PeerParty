@@ -562,12 +562,13 @@ impl Dht {
             .get("id")
             .and_then(B::bytes)
             .and_then(|i| <[u8; 20]>::try_from(i).ok());
-        if !self.allow_private
-            && let Some(n) = node
-        {
+        if !self.allow_private {
             let expected = cand.as_ref().and_then(|c| c.expected_id);
-            let dist = xor_dist(n, lookup.target);
-            if expected.is_some_and(|exp| n != exp) || impossibly_close(&dist) {
+            let bad = node.is_none_or(|n| {
+                expected.is_some_and(|exp| n != exp)
+                    || impossibly_close(&xor_dist(n, lookup.target))
+            });
+            if bad {
                 if let Some(c) = cand {
                     c.ask = Ask::Failed;
                 }
