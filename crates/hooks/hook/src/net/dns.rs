@@ -248,28 +248,53 @@ fn services() -> &'static [&'static DnsService] {
     SERVICES.get().copied().unwrap_or(&[])
 }
 
+/// Strips the `:port` suffix when a PeerParty virtual address (`198.18.0.0/15` stand-in
+/// or `10.240.0.0/12` virtual LAN) is pasted into a host-only address field.
+fn strip_peer_ip_port(host: &str) -> Option<String> {
+    let addr: std::net::SocketAddrV4 = host.trim().parse().ok()?;
+    if addr.port() == 0 {
+        return None;
+    }
+    let ip = *addr.ip();
+    (peerparty_core::fwd::is_stand_in(ip) || peerparty_core::fwd::is_vlan_ip(ip))
+        .then(|| ip.to_string())
+}
+
 /// Where a lookup of `host` goes instead: the first service in `services()` whose
 /// host it is and that redirects it (PeerParty's web stand-ins on its HTTPS server, or
-/// the copy of PeerParty on the LAN that hosts Photon's servers), or this slot's virtual
-/// LAN IP when a split-screen copy looks up its own hostname.
-fn redirect(host: &str) -> Option<String> {
+/// the copy of PeerParty on the LAN that hosts Photon's servers), this slot's virtual
+/// LAN IP when a split-screen copy looks up its own hostname, or a bare PeerParty
+/// virtual IP when `IP:port` is pasted into a host-only address field.
+/// Returns `(ip, is_peer_ip_port)`.
+fn redirect_kind(host: &str) -> Option<(String, bool)> {
     if BYPASS.with(|b| b.get()) {
         return None;
     }
     if let Some(ip) = crate::net::vlan::local_dns_ip(host) {
-        return Some(ip);
+        return Some((ip, false));
+    }
+    if let Some(ip) = strip_peer_ip_port(host) {
+        return Some((ip, true));
     }
     if crate::net::skip("dns") {
         return None;
     }
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    services().iter().filter(|s| (s.is_host)(&h)).find_map(|s| {
-        // A service the player turned off for this game: the overlay says what that costs.
-        if crate::net::enabled() {
-            crate::net::needed_but_off(s.layer);
-        }
-        (s.redirect)(host)
-    })
+    let ip = services()
+        .iter()
+        .filter(|s| (s.is_host)(&h))
+        .find_map(|s| {
+            // A service the player turned off for this game: the overlay says what that costs.
+            if crate::net::enabled() {
+                crate::net::needed_but_off(s.layer);
+            }
+            (s.redirect)(host)
+        })?;
+    Some((ip, false))
+}
+
+fn redirect(host: &str) -> Option<String> {
+    redirect_kind(host).map(|(ip, _)| ip)
 }
 
 /// Whether a lookup of `host` comes to PeerParty's own HTTPS server (https/), so a
@@ -320,6 +345,10 @@ pub fn bypass_this_thread() {
     BYPASS.with(|b| b.set(true));
 }
 
+/// Cap on interned redirect strings when an overlapped `GetAddrInfoEx*` looks up
+/// stripped PeerParty virtual `IP:port` addresses.
+const MAX_INTERNED_TEXTS: usize = 128;
+
 /// Each redirect address as a C string and a wide string, kept for the whole run so
 /// lookups that finish later can keep pointing at it (a handful of addresses at most).
 fn interned(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
@@ -334,12 +363,46 @@ fn interned(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
     Some((a, w))
 }
 
-fn redirect_a(host: &str) -> Option<*const i8> {
-    Some(interned(redirect(host)?)?.0.as_ptr())
+fn interned_if_room(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
+    let mut t = lock_ordered(&STATE.texts, LockLevel::Net, "dns.texts");
+    if let Some((_, a, w)) = t.iter().find(|(s, _, _)| *s == ip) {
+        return Some((a, w));
+    }
+    if t.len() >= MAX_INTERNED_TEXTS {
+        return None;
+    }
+    let cstr = std::ffi::CString::new(ip.clone()).ok()?;
+    let a: &'static std::ffi::CStr = Box::leak(cstr.into_boxed_c_str());
+    let w: &'static [u16] = Box::leak(crate::sys::win::wide(&ip).into_boxed_slice());
+    t.push((ip, a, w));
+    Some((a, w))
 }
 
-fn redirect_w(host: &str) -> Option<*const u16> {
-    Some(interned(redirect(host)?)?.1.as_ptr())
+enum RedirectBuf<C> {
+    Static(*const C),
+    Owned(Vec<C>),
+}
+
+impl<C: Copy> RedirectBuf<C> {
+    fn as_ptr(&self) -> *const C {
+        match self {
+            Self::Static(p) => *p,
+            Self::Owned(v) => v.as_ptr(),
+        }
+    }
+}
+
+fn resolve_redirect<C: DnsChar>(host: &str, synchronous: bool) -> Option<RedirectBuf<C>> {
+    let (ip, is_peer_ip_port) = redirect_kind(host)?;
+    if is_peer_ip_port {
+        if synchronous {
+            return C::owned_buf(&ip).map(RedirectBuf::Owned);
+        }
+        let (a, w) = interned_if_room(ip)?;
+        return Some(RedirectBuf::Static(C::static_ptr(a, w)));
+    }
+    let (a, w) = interned(ip)?;
+    Some(RedirectBuf::Static(C::static_ptr(a, w)))
 }
 
 fn probe_a(host: &str) -> Option<*const i8> {
@@ -369,7 +432,8 @@ fn host_w(p: *const u16) -> String {
 trait DnsChar: Copy {
     const CHARSET: u32;
     fn read_host(p: *const Self) -> String;
-    fn redirect_ptr(host: &str) -> Option<*const Self>;
+    fn static_ptr(a: &'static std::ffi::CStr, w: &'static [u16]) -> *const Self;
+    fn owned_buf(ip: &str) -> Option<Vec<Self>>;
     fn probe_ptr(host: &str) -> Option<*const Self>;
 }
 
@@ -378,8 +442,17 @@ impl DnsChar for i8 {
     fn read_host(p: *const Self) -> String {
         host_a(p)
     }
-    fn redirect_ptr(host: &str) -> Option<*const Self> {
-        redirect_a(host)
+    fn static_ptr(a: &'static std::ffi::CStr, _w: &'static [u16]) -> *const Self {
+        a.as_ptr()
+    }
+    fn owned_buf(ip: &str) -> Option<Vec<Self>> {
+        let c = std::ffi::CString::new(ip).ok()?;
+        Some(
+            c.into_bytes_with_nul()
+                .into_iter()
+                .map(|b| b as i8)
+                .collect(),
+        )
     }
     fn probe_ptr(host: &str) -> Option<*const Self> {
         probe_a(host)
@@ -391,8 +464,11 @@ impl DnsChar for u16 {
     fn read_host(p: *const Self) -> String {
         host_w(p)
     }
-    fn redirect_ptr(host: &str) -> Option<*const Self> {
-        redirect_w(host)
+    fn static_ptr(_a: &'static std::ffi::CStr, w: &'static [u16]) -> *const Self {
+        w.as_ptr()
+    }
+    fn owned_buf(ip: &str) -> Option<Vec<Self>> {
+        Some(crate::sys::win::wide(ip))
     }
     fn probe_ptr(host: &str) -> Option<*const Self> {
         probe_w(host)
@@ -415,9 +491,9 @@ unsafe fn gai_impl<C: DnsChar>(
     let redirected = if node.is_null() {
         None
     } else {
-        C::redirect_ptr(&host)
+        resolve_redirect::<C>(&host, true)
     };
-    let mut rc = call(redirected.unwrap_or(node));
+    let mut rc = call(redirected.as_ref().map_or(node, RedirectBuf::as_ptr));
     if rc != 0
         && redirected.is_none()
         && !node.is_null()
@@ -456,9 +532,9 @@ unsafe fn gaiex_impl<C: DnsChar>(
     let redirected = if name.is_null() {
         None
     } else {
-        C::redirect_ptr(&host)
+        resolve_redirect::<C>(&host, overlapped.is_null())
     };
-    let mut rc = call(redirected.unwrap_or(name));
+    let mut rc = call(redirected.as_ref().map_or(name, RedirectBuf::as_ptr));
     if rc != 0
         && redirected.is_none()
         && overlapped.is_null()
