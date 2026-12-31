@@ -85,8 +85,13 @@ pub fn init() {
         (Some(n), Some(f)) if n == f => Mode::Portable,
         (Some(_), _) => Mode::Named,
         (None, Some(f)) if f.is_dir() => {
-            // SAFETY: main calls this before any thread starts, so nothing else reads or
-            // writes the environment meanwhile.
+            // `PEERPARTY_DATA_DIR` is a cross-crate/cross-process contract read by
+            // `peerparty_core::sys::data_dir_override`, injected hook DLLs
+            // (`hook/src/watch/mod.rs`), and spawned child/game/Proton processes, so it
+            // must be populated in the process environment rather than kept in `MODE` alone.
+            //
+            // SAFETY: `main()` calls `portable::init()` before spawning any threads, so no
+            // concurrent reads or writes to the process environment can occur.
             unsafe { std::env::set_var(penv::DATA_DIR, &f) };
             Mode::Portable
         }

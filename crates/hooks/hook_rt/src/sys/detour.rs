@@ -156,11 +156,17 @@ impl<T: retour::Function> RewrapSlot<T> {
         let Some(expected) = self.prologue.get() else {
             return false;
         };
-        if addr == 0 || !crate::sys::read::readable(addr, expected.len()) {
+        if addr == 0 {
+            return false;
+        }
+        #[cfg(windows)]
+        let _pin = crate::sys::win::pin_module_at(addr);
+        if !crate::sys::read::readable(addr, expected.len()) {
             return false;
         }
         let mut now = [0u8; 14];
-        // SAFETY: `readable` verified 14 readable bytes at `addr`.
+        // SAFETY: `readable` verified 14 readable bytes at `addr`, and `_pin` keeps the
+        // owning module mapped (when module-backed and outside the loader lock).
         unsafe { std::ptr::copy_nonoverlapping(addr as *const u8, now.as_mut_ptr(), now.len()) };
         &now != expected
     }
@@ -184,9 +190,12 @@ where
         if ok {
             let addr = target.to_ptr() as usize;
             self.target.store(addr, Ordering::Release);
+            #[cfg(windows)]
+            let _pin = crate::sys::win::pin_module_at(addr);
             if crate::sys::read::readable(addr, 14) {
                 let mut bytes = [0u8; 14];
-                // SAFETY: `readable` verified 14 readable bytes at `addr`.
+                // SAFETY: `readable` verified 14 readable bytes at `addr`, and `_pin` keeps
+                // the owning module mapped (when module-backed and outside the loader lock).
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         addr as *const u8,
@@ -205,11 +214,15 @@ where
     /// PeerParty's local/LAN traffic can bypass third-party blockers while external calls
     /// still chain cleanly through the other module.
     pub fn rewrap_if_overwritten(&self, outer_detour: T, tag: &str, label: &str) -> bool {
+        let addr = self.target.load(Ordering::Acquire);
+        #[cfg(windows)]
+        let _pin = crate::sys::win::pin_module_at(addr);
         if !self.is_overwritten() {
             return false;
         }
-        let addr = self.target.load(Ordering::Acquire);
-        // SAFETY: `self.target` was populated by `Self::arm` from a validated `T` function pointer.
+        // SAFETY: `self.target` was populated by `Self::arm` from a validated `T` function
+        // pointer, and `_pin` keeps the owning module mapped (when module-backed and outside
+        // the loader lock) across both the overwrite check and detour arming.
         let armed = unsafe { self.outer.try_arm_at(addr, outer_detour, tag, label, true) };
         if armed == Armed::Hooked {
             log!("{tag}: {label} was patched by another module; re-wrapped for PeerParty traffic");

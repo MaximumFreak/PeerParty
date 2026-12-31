@@ -197,6 +197,9 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
             return None;
         }
         // SAFETY: `readable` verified all pointer bytes are committed, non-guard, and readable.
+        // Callers reading module-backed memory (such as vtable slots) pin the owning module via
+        // `pin_module_at` beforehand; for heap/COM object memory, the caller guarantees `obj`
+        // remains live for the duration of `resolve_hook_target`.
         Some(unsafe { std::ptr::with_exposed_provenance::<usize>(addr).read_unaligned() })
     }
 
@@ -204,6 +207,9 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
         let vtbl = read_ptr(obj)?;
         let off = slot_idx.checked_mul(std::mem::size_of::<usize>())?;
         let entry = vtbl.checked_add(off)?;
+        // Pin the module backing the vtable (when module-owned and outside the loader lock)
+        // so a concurrent `FreeLibrary` cannot unmap it between `VirtualQuery` and the read.
+        let _vtbl_pin = crate::sys::win::pin_module_at(entry);
         read_ptr(entry)
     }
 
@@ -215,7 +221,14 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
     };
     let mut cur_obj = obj;
     for _ in 0..MAX_DEPTH {
-        if cur_fn == 0 || !crate::sys::win::executable(cur_fn) {
+        if cur_fn == 0 {
+            break;
+        }
+        // Pin the module holding `cur_fn` (when module-owned and outside the loader lock)
+        // before probing and slicing its entry bytes, narrowing the `VirtualQuery`-then-read
+        // TOCTOU window against concurrent unloads.
+        let _code_pin = crate::sys::win::pin_module_at(cur_fn);
+        if !crate::sys::win::executable(cur_fn) {
             break;
         }
         let Some(end) = crate::sys::win::readable_end(cur_fn) else {
@@ -225,7 +238,10 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
         if len < 6 {
             break;
         }
-        // SAFETY: `readable_end` verified `len` bytes from `cur_fn` lie in a committed readable region.
+        // SAFETY: `readable_end` verified `len` bytes from `cur_fn` lie in a committed readable
+        // region, and `_code_pin` keeps the owning module mapped (when module-backed and
+        // outside the loader lock). Callers outside a thread-freeze still rely on non-module
+        // thunk pages not being concurrently freed via `VirtualFree`.
         let code = unsafe {
             std::slice::from_raw_parts(std::ptr::with_exposed_provenance::<u8>(cur_fn), len)
         };
