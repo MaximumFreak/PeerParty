@@ -60,6 +60,7 @@ use std::time::{Duration, Instant, SystemTime};
 pub use crate::{crypto, redact};
 pub use bridge::{DirectControl, DirectTunnel, DirectWriter, PipeReader};
 pub use code::RoomCode;
+pub(crate) use probe::lan_ipv4;
 pub use probe::{Probe, probe};
 pub use relay::RelayServer;
 pub use stun::Nat;

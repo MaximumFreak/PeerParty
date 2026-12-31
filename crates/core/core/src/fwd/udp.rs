@@ -617,8 +617,13 @@ impl Forwarder {
         let mut n_peers = 0usize;
         {
             let mut st = self.st.lock();
+            let primary_net = if vlan {
+                None
+            } else {
+                Self::primary_net(&mut st)
+            };
             for p in standing {
-                if self.should_relay_to(p, &st.local_peers, vlan) {
+                if self.should_relay_to(p, &st.local_peers, vlan, primary_net) {
                     let Some(slot) = peers.get_mut(n_peers) else {
                         break;
                     };

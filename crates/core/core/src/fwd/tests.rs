@@ -561,3 +561,115 @@ fn listening_ports_filters_own_infra_loopback_and_ephemeral_udp() {
     assert_eq!(capped.len(), MAX_LISTENING_PORTS);
     assert_eq!(capped.first(), Some(&(true, 55435)));
 }
+
+#[test]
+fn off_primary_subnet_lan_peers_get_broadcast_relay() {
+    let primary = Some((
+        Ipv4Addr::new(192, 168, 0, 101),
+        Ipv4Addr::new(255, 255, 255, 0),
+    ));
+    let same_subnet = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 0, 50)));
+    let off_subnet = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 218, 11)));
+    let mapped_same = Some(IpAddr::V6(Ipv4Addr::new(192, 168, 0, 50).to_ipv6_mapped()));
+    let mapped_off = Some(IpAddr::V6(
+        Ipv4Addr::new(192, 168, 218, 11).to_ipv6_mapped(),
+    ));
+    let loopback = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let unspec = Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+
+    // Same-subnet LAN peer is already reached by OS 255.255.255.255 broadcast.
+    assert!(!should_relay_peer(
+        false,
+        same_subnet,
+        false,
+        false,
+        primary
+    ));
+    assert!(!should_relay_peer(
+        false,
+        mapped_same,
+        false,
+        false,
+        primary
+    ));
+
+    // Off-primary-subnet LAN peer (secondary NIC / VPN / virtual LAN) needs relay.
+    assert!(should_relay_peer(false, off_subnet, false, false, primary));
+    assert!(should_relay_peer(false, mapped_off, false, false, primary));
+
+    // Loopback, unspecified, missing peer IP, or unknown primary route do not relay when vlan is off.
+    assert!(!should_relay_peer(false, loopback, false, false, primary));
+    assert!(!should_relay_peer(false, unspec, false, false, primary));
+    assert!(!should_relay_peer(false, None, false, false, primary));
+    assert!(!should_relay_peer(false, off_subnet, false, false, None));
+
+    // Local virtual LAN slots never relay even if off-subnet.
+    assert!(!should_relay_peer(false, off_subnet, true, false, primary));
+    assert!(!should_relay_peer(false, off_subnet, true, true, primary));
+
+    // Internet peers always relay; vlan mode relays non-local peers including same-subnet.
+    assert!(should_relay_peer(true, same_subnet, false, false, primary));
+    assert!(should_relay_peer(false, same_subnet, false, true, primary));
+
+    // Subnet mask is respected (same /16 vs different /24).
+    let primary_16 = Some((Ipv4Addr::new(10, 10, 1, 5), Ipv4Addr::new(255, 255, 0, 0)));
+    let peer_10_10 = Some(IpAddr::V4(Ipv4Addr::new(10, 10, 2, 5)));
+    assert!(!should_relay_peer(
+        false, peer_10_10, false, false, primary_16
+    ));
+    let primary_24 = Some((Ipv4Addr::new(10, 10, 1, 5), Ipv4Addr::new(255, 255, 255, 0)));
+    assert!(should_relay_peer(
+        false, peer_10_10, false, false, primary_24
+    ));
+}
+
+#[test]
+fn loopback_lan_peer_does_not_set_has_relay_peers_without_vlan() {
+    fn quiet(_: &str) {}
+    let port = crate::test_ports::claim(1);
+    let game = format!("fwdtest:relayflag:{}", std::process::id());
+    let mk = |name: &str| {
+        Lan::start(crate::Options {
+            game: game.clone(),
+            identity: crate::Identity::ephemeral(name),
+            discovery_port: port,
+            extra_targets: Vec::new(),
+            log: quiet,
+            internet: None,
+            public: None,
+            lan_discovery: true,
+            public_voice: None,
+        })
+        .expect("start")
+    };
+    let a = mk("a");
+    let b = mk("b");
+    let (mut ma, mut mb) = (false, false);
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            a.tick();
+            b.tick();
+            ma |= a.poll().contains(&Event::PeerJoined(b.me()));
+            mb |= b.poll().contains(&Event::PeerJoined(a.me()));
+            ma && mb
+        }),
+        "engines didn't meet"
+    );
+    let fa = Forwarder::new(a.clone(), None, quiet);
+    {
+        let mut st = fa.st.lock();
+        st.primary_net = Some((
+            Ipv4Addr::new(192, 168, 0, 101),
+            Ipv4Addr::new(255, 255, 255, 0),
+        ));
+        st.primary_net_at = Some(Instant::now());
+    }
+    fa.refresh_relay_flags();
+    assert!(
+        !fa.has_relay_peers(),
+        "loopback LAN peer must not trigger broadcast relay when vlan is off"
+    );
+    drop(fa);
+    a.shutdown();
+    b.shutdown();
+}
