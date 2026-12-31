@@ -20,7 +20,7 @@ pub(crate) use peerparty_hook_rt::host::{https, modes, net};
 )]
 mod photon;
 
-pub use peerparty_hook_rt::host::{HostServices as PhotonHost, set_host};
+pub use peerparty_hook_rt::host::set_host;
 pub use photon::{
     RoomView, gave, in_use, is_photon_host, is_server_target, local_room, redirect, room_view,
     wanted,

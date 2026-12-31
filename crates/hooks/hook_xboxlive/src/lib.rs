@@ -25,9 +25,15 @@ pub struct CurlHooks {
 
 static CURL_HOOKS: std::sync::OnceLock<CurlHooks> = std::sync::OnceLock::new();
 
-/// Registers HTTP trace callbacks from the Tier 3 composition root. Safe to call more than once.
+/// Registers HTTP trace callbacks from the Tier 3 composition root.
+///
+/// Only the first registration takes effect; subsequent calls are ignored with a warning log.
 pub fn set_curl_hooks(hooks: CurlHooks) {
-    let _ = CURL_HOOKS.set(hooks);
+    if CURL_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: hook_xboxlive::set_curl_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 pub(crate) mod curl {
@@ -42,7 +48,7 @@ pub(crate) mod curl {
 
 mod xboxlive;
 
-pub use peerparty_hook_rt::host::{HostServices as XboxLiveHost, Request, Waits, set_host};
+pub use peerparty_hook_rt::host::{Request, Waits, set_host};
 pub use xboxlive::{
     HOSTS, Title, XboxLiveState, handle, is_host, learn, mpa, mpsd, my_xuid, own_xuid_in, peer_of,
     real, redirect, rta, service_of, shape, state, title, ui, wanted, winhttp, xuid_of,

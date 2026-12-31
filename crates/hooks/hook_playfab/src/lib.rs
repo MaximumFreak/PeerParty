@@ -28,9 +28,15 @@ pub struct XboxLiveHooks {
 
 static XBOXLIVE_HOOKS: std::sync::OnceLock<XboxLiveHooks> = std::sync::OnceLock::new();
 
-/// Registers Xbox Live identity callbacks from the Tier 3 composition root. Safe to call more than once.
+/// Registers Xbox Live identity callbacks from the Tier 3 composition root.
+///
+/// Only the first registration takes effect; subsequent calls are ignored with a warning log.
 pub fn set_xboxlive_hooks(hooks: XboxLiveHooks) {
-    let _ = XBOXLIVE_HOOKS.set(hooks);
+    if XBOXLIVE_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: hook_playfab::set_xboxlive_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 pub(crate) mod xboxlive {
@@ -106,7 +112,7 @@ mod tests {
 mod playfab;
 
 pub use peerparty_hook_rt::host::https::server::Request;
-pub use peerparty_hook_rt::host::{HostServices as PlayFabHost, set_host};
+pub use peerparty_hook_rt::host::set_host;
 pub use playfab::{
     HOST_SUFFIX, core_loaded, entity_id, entity_of, game_wants, is_host, redirect, wanted,
 };

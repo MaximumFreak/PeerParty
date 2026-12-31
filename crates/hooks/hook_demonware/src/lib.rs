@@ -18,4 +18,4 @@ pub use demonware::{
     DemonwareState, active, auth, crypto, is_host, lobby, mm, redirect, schannel, state, storage,
     stun, wanted,
 };
-pub use peerparty_hook_rt::host::{HostServices as DemonwareHost, Request, set_host};
+pub use peerparty_hook_rt::host::{Request, set_host};

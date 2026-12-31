@@ -13,7 +13,7 @@ pub(crate) use peerparty_hook_rt::host::{https, ipc, modes, net, saves};
 
 mod ugs;
 
-pub use peerparty_hook_rt::host::{HostServices as UgsHost, Request, set_host};
+pub use peerparty_hook_rt::host::{Request, set_host};
 pub use ugs::{UgsState, handle, is_host, redirect, state, wanted};
 
 /// UGS lobby namespace constants.

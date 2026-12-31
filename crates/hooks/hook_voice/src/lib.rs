@@ -33,9 +33,13 @@ pub struct UgsHooks {
 
 static UGS_HOOKS: std::sync::OnceLock<UgsHooks> = std::sync::OnceLock::new();
 
-/// Registers the UGS status callback from the Tier 3 composition root. Safe to call more than once.
+/// Registers the UGS status callback from the Tier 3 composition root.
+///
+/// Only the first registration takes effect; subsequent calls are ignored with a warning log.
 pub fn set_ugs_hooks(hooks: UgsHooks) {
-    let _ = UGS_HOOKS.set(hooks);
+    if UGS_HOOKS.set(hooks).is_err() {
+        crate::log!("warning: hook_voice::set_ugs_hooks called more than once; ignoring duplicate");
+    }
 }
 
 #[cfg_attr(
@@ -52,7 +56,7 @@ pub(crate) use peerparty_hook_window as window;
 
 mod voice;
 
-pub use peerparty_hook_rt::host::{HostServices as VoiceHost, set_host};
+pub use peerparty_hook_rt::host::set_host;
 pub use voice::{
     Choice, DEVICE_RATE, Endpoint, Frame, RoomEvent, SOCKET_PREFIX, choose_device, devices_allowed,
     devices_version, in_use, join, joined, leave, members, mic_on, on_event, pan_gains, play_local,

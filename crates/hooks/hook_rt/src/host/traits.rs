@@ -335,6 +335,3 @@ impl<T> Host for T where
         + 'static
 {
 }
-
-/// Compatibility alias re-exported by extracted `hook_*` crates as `<Sdk>Host`.
-pub use Host as HostServices;

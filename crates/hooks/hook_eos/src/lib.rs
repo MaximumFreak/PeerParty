@@ -25,4 +25,4 @@ pub use eos::{
     is_request_response, is_request_to_join, join_info, on_overlay_visible, product_user_id,
     reject_request_to_join, takes_presence_joins,
 };
-pub use peerparty_hook_rt::host::{HostServices as EosHost, InviteDecision, set_host};
+pub use peerparty_hook_rt::host::{InviteDecision, set_host};

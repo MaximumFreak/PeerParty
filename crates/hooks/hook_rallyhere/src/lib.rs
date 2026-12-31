@@ -19,9 +19,15 @@ pub struct EosHooks {
 
 static EOS_HOOKS: std::sync::OnceLock<EosHooks> = std::sync::OnceLock::new();
 
-/// Registers the EOS identity callback from the Tier 3 composition root. Safe to call more than once.
+/// Registers the EOS identity callback from the Tier 3 composition root.
+///
+/// Only the first registration takes effect; subsequent calls are ignored with a warning log.
 pub fn set_eos_hooks(hooks: EosHooks) {
-    let _ = EOS_HOOKS.set(hooks);
+    if EOS_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: hook_rallyhere::set_eos_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 pub(crate) mod eos {
@@ -37,7 +43,7 @@ pub(crate) mod eos {
 mod rallyhere;
 
 pub use peerparty_hook_rt::host::https::server::Request;
-pub use peerparty_hook_rt::host::{HostServices as RallyHereHost, set_host};
+pub use peerparty_hook_rt::host::set_host;
 pub use rallyhere::{handle, is_host, redirect, wanted};
 
 /// RallyHere config-harvesting helpers.

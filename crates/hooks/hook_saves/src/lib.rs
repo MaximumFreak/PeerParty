@@ -31,9 +31,15 @@ pub struct PeerHooks {
 
 static PEER_HOOKS: std::sync::OnceLock<PeerHooks> = std::sync::OnceLock::new();
 
-/// Registers cross-SDK callbacks from the Tier 3 composition root. Safe to call more than once.
+/// Registers cross-SDK callbacks from the Tier 3 composition root.
+///
+/// Only the first registration takes effect; subsequent calls are ignored with a warning log.
 pub fn set_peer_hooks(hooks: PeerHooks) {
-    let _ = PEER_HOOKS.set(hooks);
+    if PEER_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: hook_saves::set_peer_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 fn fallback_playfab_entity_of(peer: peerparty_core::PeerId) -> String {
@@ -138,4 +144,4 @@ pub(crate) use peerparty_hook_window as window;
 
 pub mod saves;
 
-pub use peerparty_hook_rt::host::{HostServices as SavesHost, set_host};
+pub use peerparty_hook_rt::host::{SavesHost, set_host};
