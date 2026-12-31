@@ -425,7 +425,10 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertIn("required-files", rules)
             self.assertIn("doc-paths", rules)
             for v in payload["violations"]:
-                self.assertEqual(set(v.keys()), {"rule", "file", "line", "message", "fix_cmd"})
+                self.assertEqual(
+                    set(v.keys()), {"rule", "file", "line", "message", "fix_cmd", "severity"}
+                )
+                self.assertEqual(v["severity"], "error")
             doc_v = next(v for v in payload["violations"] if v["rule"] == "doc-paths")
             self.assertEqual(doc_v["file"], "CONTRIBUTING.md")
             self.assertEqual(doc_v["line"], 1)

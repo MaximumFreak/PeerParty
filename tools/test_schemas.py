@@ -289,6 +289,8 @@ class SchemaValidationTests(unittest.TestCase):
         self.assertEqual(
             [p.name for p in schemas],
             [
+                "check-notices-json.schema.json",
+                "check-vendor-retour-json.schema.json",
                 "hygiene-json.schema.json",
                 "ipc.schema.json",
                 "libcurl-pattern.schema.json",
@@ -343,6 +345,7 @@ class SchemaValidationTests(unittest.TestCase):
                 "line": 12,
                 "message": "broken path",
                 "fix_cmd": "Fix it",
+                "severity": "error",
             },
         )
         fallback_v = _make_violation("required-files", "LICENSE", "Restore it")
@@ -354,6 +357,7 @@ class SchemaValidationTests(unittest.TestCase):
                 "line": None,
                 "message": "LICENSE",
                 "fix_cmd": "Restore it",
+                "severity": "error",
             },
         )
         with_violations = {"ok": False, "violations": [loc_v, fallback_v]}
@@ -377,8 +381,16 @@ class SchemaValidationTests(unittest.TestCase):
         del missing_v_field["violations"][0]["fix_cmd"]
         self.assertTrue(validate_json_schema(missing_v_field, schema))
 
+        missing_severity = json.loads(json.dumps(with_violations))
+        del missing_severity["violations"][0]["severity"]
+        self.assertTrue(validate_json_schema(missing_severity, schema))
+
+        bad_severity = json.loads(json.dumps(with_violations))
+        bad_severity["violations"][0]["severity"] = "info"
+        self.assertTrue(validate_json_schema(bad_severity, schema))
+
         extra_v_field = json.loads(json.dumps(with_violations))
-        extra_v_field["violations"][1]["severity"] = "error"
+        extra_v_field["violations"][1]["extra"] = "nope"
         self.assertTrue(validate_json_schema(extra_v_field, schema))
 
         bad_line = json.loads(json.dumps(with_violations))
@@ -641,9 +653,13 @@ class SchemaValidationTests(unittest.TestCase):
             self.assertEqual(validate_json_schema(payload_wire, schema), [])
             self.assertIn("wired_files", payload_wire)
 
-            # Error payload on stderr
-            err_buf = io.StringIO()
-            with contextlib.redirect_stderr(err_buf):
+            # Error payload on stdout (matching verify.py), stderr silent
+            err_out_buf = io.StringIO()
+            err_stderr_buf = io.StringIO()
+            with (
+                contextlib.redirect_stdout(err_out_buf),
+                contextlib.redirect_stderr(err_stderr_buf),
+            ):
                 rc_err = new_sdk.main(
                     [
                         "--name",
@@ -656,7 +672,8 @@ class SchemaValidationTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(rc_err, 2)
-            err_payload = json.loads(err_buf.getvalue())
+            self.assertEqual(err_stderr_buf.getvalue(), "")
+            err_payload = json.loads(err_out_buf.getvalue())
             self.assertEqual(validate_json_schema(err_payload, schema), [])
 
         # Negative cases
@@ -669,6 +686,71 @@ class SchemaValidationTests(unittest.TestCase):
         )
         self.assertTrue(validate_json_schema({"error": "bad", "checklist": "ok"}, schema))
         self.assertTrue(validate_json_schema({"error": 123}, schema))
+
+    def test_check_notices_json_output_conforms_to_schema(self) -> None:
+        import check_notices
+
+        schema = json.loads(
+            (ROOT / "docs" / "schemas" / "check-notices-json.schema.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = check_notices.main(["--root", tmp, "--json"])
+            self.assertEqual(rc, 1)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(validate_json_schema(payload, schema), [])
+            self.assertIs(payload["ok"], False)
+            self.assertEqual(payload["resolution_mode"], "lockfile-bfs")
+
+        self.assertEqual(
+            validate_json_schema(
+                {
+                    "ok": True,
+                    "count": 10,
+                    "resolution_mode": "cargo-metadata",
+                    "errors": [],
+                },
+                schema,
+            ),
+            [],
+        )
+        self.assertTrue(
+            validate_json_schema(
+                {
+                    "ok": True,
+                    "count": 10,
+                    "resolution_mode": "unknown-mode",
+                    "errors": [],
+                },
+                schema,
+            )
+        )
+
+    def test_check_vendor_retour_json_output_conforms_to_schema(self) -> None:
+        import check_vendor_retour
+
+        schema = json.loads(
+            (ROOT / "docs" / "schemas" / "check-vendor-retour-json.schema.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check_vendor_retour.main(["--root", str(ROOT), "--json"])
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(validate_json_schema(payload, schema), [])
+        self.assertIs(payload["ok"], True)
+
+        self.assertTrue(
+            validate_json_schema(
+                {"ok": False, "version": "", "count": -1, "errors": []},
+                schema,
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -414,11 +414,15 @@ def build_wsl_command(
     return cmd
 
 
+DEFAULT_WSL_TIMEOUT_S = 1800.0
+
+
 def dispatch_to_wsl(
     root: pathlib.Path,
     args: argparse.Namespace,
     *,
     as_json: bool,
+    timeout_s: float = DEFAULT_WSL_TIMEOUT_S,
 ) -> int:
     """Run Linux verification inside WSL when invoked on Windows."""
     wsl_exe = shutil.which("wsl")
@@ -441,5 +445,59 @@ def dispatch_to_wsl(
     cmd = build_wsl_command(args, wsl_exe=wsl_exe, wsl_root=wsl_root)
     if not as_json:
         print(f"==> [wsl] {_format_cmd(tuple(cmd))}", flush=True)
-    res = subprocess.run(cmd)
-    return res.returncode
+        try:
+            res = subprocess.run(cmd, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return _emit_error(
+                f"WSL verification timed out after {timeout_s:g}s: `{_format_cmd(tuple(cmd))}`",
+                platform_name="linux",
+                as_json=False,
+            )
+        except OSError as exc:
+            return _emit_error(
+                f"Failed to execute WSL verification `{_format_cmd(tuple(cmd))}`: {exc}",
+                platform_name="linux",
+                as_json=False,
+            )
+        return res.returncode
+
+    try:
+        res_json = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired:
+        return _emit_error(
+            f"WSL verification timed out after {timeout_s:g}s: `{_format_cmd(tuple(cmd))}`",
+            platform_name="linux",
+            as_json=True,
+        )
+    except OSError as exc:
+        return _emit_error(
+            f"Failed to execute WSL verification `{_format_cmd(tuple(cmd))}`: {exc}",
+            platform_name="linux",
+            as_json=True,
+        )
+
+    stdout = (res_json.stdout or "").strip()
+    if stdout:
+        try:
+            json.loads(stdout)
+        except json.JSONDecodeError:
+            pass
+        else:
+            print(stdout)
+            return res_json.returncode
+
+    stderr = (res_json.stderr or "").strip()
+    detail_parts = [p for p in (stdout, stderr) if p]
+    detail = "\n".join(detail_parts)
+    tail = "\n".join(detail.splitlines()[-20:]) if detail else "no output"
+    return _emit_error(
+        f"WSL verification failed (rc={res_json.returncode}) without valid JSON output: {tail}",
+        platform_name="linux",
+        as_json=True,
+    )

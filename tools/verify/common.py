@@ -112,25 +112,47 @@ def detect_changed_files(
     *,
     warnings: list[str] | None = None,
     strict: bool = False,
+    strict_errors: list[str] | None = None,
 ) -> list[str]:
     """Collect committed, staged, unstaged, and untracked paths relative to `base`."""
     changed: set[str] = set()
     rc, lines = _git_lines(root, ["diff", "--name-only", f"{base}...HEAD"])
     if rc != 0 and base != "HEAD":
+        msg = (
+            f"git diff {base}...HEAD failed (rc={rc}; shallow clone or missing ref), "
+            "fell back to HEAD — committed branch changes may be skipped"
+        )
         if warnings is not None:
-            suffix = " (--strict)" if strict else ""
-            warnings.append(
-                f"git diff {base}...HEAD failed (rc={rc}; shallow clone or missing ref), "
-                f"fell back to HEAD — committed branch changes may be skipped{suffix}"
-            )
-        _, lines = _git_lines(root, ["diff", "--name-only", "HEAD"])
+            warnings.append(f"{msg} (--strict)" if strict else msg)
+        if strict and strict_errors is not None:
+            strict_errors.append(msg)
+        rc_head, lines = _git_lines(root, ["diff", "--name-only", "HEAD"])
+        if rc_head != 0:
+            head_msg = f"git diff --name-only HEAD failed (rc={rc_head})"
+            if warnings is not None:
+                warnings.append(f"{head_msg} (--strict)" if strict else head_msg)
+            if strict and strict_errors is not None:
+                strict_errors.append(head_msg)
+    elif rc != 0:
+        head_msg = f"git diff --name-only {base}...HEAD failed (rc={rc})"
+        if warnings is not None:
+            warnings.append(f"{head_msg} (--strict)" if strict else head_msg)
+        if strict and strict_errors is not None:
+            strict_errors.append(head_msg)
     changed.update(lines)
     for extra in (
         ["diff", "--name-only"],
         ["diff", "--cached", "--name-only"],
         ["ls-files", "--others", "--exclude-standard"],
     ):
-        _, lines = _git_lines(root, extra)
+        rc_extra, lines = _git_lines(root, extra)
+        if rc_extra != 0:
+            extra_msg = f"git {' '.join(extra)} failed (rc={rc_extra})"
+            if warnings is not None:
+                warnings.append(f"{extra_msg} (--strict)" if strict else extra_msg)
+            if strict and strict_errors is not None:
+                strict_errors.append(extra_msg)
+            continue
         changed.update(lines)
     return sorted(changed)
 

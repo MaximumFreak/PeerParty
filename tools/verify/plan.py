@@ -128,6 +128,39 @@ def _needs_shaders(changed_files: list[str]) -> bool:
     return False
 
 
+class PlanResult(tuple[dict[str, object], list[Step], list[str]]):
+    """Verification plan result carrying typed `strict_errors`.
+
+    Subclasses ``tuple[dict[str, object], list[Step], list[str]]`` so unpacking
+    as ``plan, steps, warnings = result`` preserves exact static types.
+    """
+
+    strict_errors: list[str]
+
+    def __new__(
+        cls,
+        plan: dict[str, object],
+        steps: list[Step],
+        warnings: list[str],
+        strict_errors: list[str] | None = None,
+    ) -> PlanResult:
+        obj = super().__new__(cls, (plan, steps, warnings))
+        obj.strict_errors = list(strict_errors) if strict_errors is not None else []
+        return obj
+
+    @property
+    def plan(self) -> dict[str, object]:
+        return self[0]
+
+    @property
+    def steps(self) -> list[Step]:
+        return self[1]
+
+    @property
+    def warnings(self) -> list[str]:
+        return self[2]
+
+
 def _missing_tool_warning(tool: str, *, strict: bool) -> str:
     return (
         f"Missing required optional tool `{tool}` (--strict)."
@@ -144,11 +177,15 @@ def _add_optional_tool(
     available: bool,
     strict: bool,
     tool_steps: list[Step],
+    strict_errors: list[str] | None = None,
 ) -> None:
     if available:
         steps.extend(tool_steps)
     else:
-        warnings.append(_missing_tool_warning(tool, strict=strict))
+        msg = _missing_tool_warning(tool, strict=strict)
+        warnings.append(msg)
+        if strict and strict_errors is not None:
+            strict_errors.append(msg)
 
 
 def _clippy_step(
@@ -203,6 +240,7 @@ def _append_linter_steps(
     strict: bool,
     as_json: bool = False,
     mypy_exe: str = "mypy",
+    strict_errors: list[str] | None = None,
 ) -> None:
     if run_actionlint:
         actionlint_cmd = ("actionlint", "-format", "{{json .}}") if as_json else ("actionlint",)
@@ -213,10 +251,14 @@ def _append_linter_steps(
             available=has_actionlint,
             strict=strict,
             tool_steps=[Step("actionlint", actionlint_cmd)],
+            strict_errors=strict_errors,
         )
     if run_shellcheck:
         if not has_shellcheck:
-            warnings.append(_missing_tool_warning("shellcheck", strict=strict))
+            msg = _missing_tool_warning("shellcheck", strict=strict)
+            warnings.append(msg)
+            if strict and strict_errors is not None:
+                strict_errors.append(msg)
         elif shellcheck_files:
             sc_fmt = ("-f", "json") if as_json else ()
             steps.append(Step("shellcheck", ("shellcheck", *sc_fmt, *shellcheck_files)))
@@ -234,6 +276,7 @@ def _append_linter_steps(
                 Step("ruff", ("ruff", "check", *ruff_fmt, "tools", "tests")),
                 Step("ruff-format", ("ruff", "format", "--check", "tools", "tests")),
             ],
+            strict_errors=strict_errors,
         )
     if run_mypy:
         _add_optional_tool(
@@ -243,6 +286,7 @@ def _append_linter_steps(
             available=has_mypy,
             strict=strict,
             tool_steps=[Step("mypy", (mypy_exe, "tools", "tests"))],
+            strict_errors=strict_errors,
         )
     if run_typos:
         typos_fmt = ("--format", "json") if as_json else ()
@@ -253,6 +297,7 @@ def _append_linter_steps(
             available=has_typos,
             strict=strict,
             tool_steps=[Step("typos", ("typos", *typos_fmt, *_TYPOS_PATHS))],
+            strict_errors=strict_errors,
         )
 
 
@@ -561,7 +606,7 @@ def build_plan(
     check_linters: bool = True,
     mypy_exe: str = "mypy",
     dry_run: bool = False,
-) -> tuple[dict[str, object], list[Step], list[str]]:
+) -> PlanResult:
     """Build the ordered CI-parity verification step list without executing anything.
 
     When ``gate_by_paths=True`` (default) and ``run_all=False`` with a non-None
@@ -629,6 +674,7 @@ def build_plan(
     )
     steps.append(Step("check-vendor-retour", vendor_retour_cmd))
     warnings: list[str] = []
+    strict_errors: list[str] = []
     if run_shaders:
         # CI does not run `naga`, so keep strict=False to match CI behavior.
         _add_optional_tool(
@@ -667,8 +713,9 @@ def build_plan(
                 strict=strict,
                 as_json=as_json,
                 mypy_exe=mypy_exe,
+                strict_errors=strict_errors,
             )
-        return plan, steps, warnings
+        return PlanResult(plan, steps, warnings, strict_errors)
 
     if run_rustfmt:
         steps.append(Step("rustfmt", ("cargo", "fmt", "--all", "--", "--check")))
@@ -688,6 +735,7 @@ def build_plan(
             tool="cargo-deny",
             available=has_cargo_deny,
             strict=strict,
+            strict_errors=strict_errors,
             tool_steps=[
                 Step(
                     "cargo-deny",
@@ -744,6 +792,7 @@ def build_plan(
             tool="cargo-machete",
             available=has_cargo_machete,
             strict=strict,
+            strict_errors=strict_errors,
             tool_steps=[Step("cargo-machete", ("cargo", "machete"))],
         )
 
@@ -765,6 +814,7 @@ def build_plan(
             strict=strict,
             as_json=as_json,
             mypy_exe=mypy_exe,
+            strict_errors=strict_errors,
         )
 
     is_windows = platform_name.startswith("win")
@@ -810,7 +860,7 @@ def build_plan(
             f"Unsupported platform `{platform_name}`: ran hygiene, tools-tests, and rustfmt only."
         )
 
-    return plan, steps, warnings
+    return PlanResult(plan, steps, warnings, strict_errors)
 
 
 _MAP_REGEN_RE = re.compile(

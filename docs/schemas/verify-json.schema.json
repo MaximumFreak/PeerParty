@@ -23,13 +23,14 @@
     },
     "Violation": {
       "type": "object",
-      "required": ["rule", "file", "line", "message", "fix_cmd"],
+      "required": ["rule", "file", "line", "message", "fix_cmd", "severity"],
       "properties": {
         "rule": { "type": "string" },
         "file": { "type": "string" },
         "line": { "type": ["integer", "null"] },
         "message": { "type": "string" },
-        "fix_cmd": { "type": "string" }
+        "fix_cmd": { "type": "string" },
+        "severity": { "type": "string", "enum": ["error", "warning"] }
       },
       "additionalProperties": false
     },

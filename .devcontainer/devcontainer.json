@@ -16,5 +16,5 @@
       }
     }
   },
-  "postCreateCommand": "git --version && rustc --version && cargo nextest --version && echo 'Primary verifier (no extra tools required): python3 tools/verify.py (agents: python3 tools/verify.py --changed --json --strict)' && (command -v just >/dev/null 2>&1 || echo 'Optional: install the just task runner') && missing=''; for t in cargo-deny cargo-machete actionlint shellcheck ruff mypy typos; do command -v \"$t\" >/dev/null 2>&1 || missing=\"$missing $t\"; done; [ -z \"$missing\" ] || echo \"Missing optional --strict verifier tools:$missing\""
+  "postCreateCommand": "git --version && rustc --version && cargo nextest --version && echo 'Primary verifier (no extra tools required): python3 tools/verify.py (agents: python3 tools/verify.py --changed --json --strict)' && echo 'Optional git hook: just install-hooks (or git config core.hooksPath .githooks)' && (command -v just >/dev/null 2>&1 || echo 'Optional: install the just task runner') && missing=''; for t in cargo-deny cargo-machete actionlint shellcheck ruff mypy typos; do command -v \"$t\" >/dev/null 2>&1 || missing=\"$missing $t\"; done; [ -z \"$missing\" ] || echo \"Missing optional --strict verifier tools:$missing\""
 }

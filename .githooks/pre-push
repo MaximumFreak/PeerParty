@@ -31,4 +31,9 @@ else
     PYTHON=python
 fi
 
+if ! "$PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+    echo "pre-push: PeerParty tooling requires Python 3.11+ (check \`python3 --version\`)." >&2
+    exit 1
+fi
+
 exec "$PYTHON" tools/verify.py --changed --no-cargo
