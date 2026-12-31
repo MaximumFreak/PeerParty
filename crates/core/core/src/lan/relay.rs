@@ -389,7 +389,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             continue;
         };
         if s.relay.ends.len() >= ENDS_MAX {
-            break;
+            continue;
         }
         t.tried.push(hop);
         let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) {
