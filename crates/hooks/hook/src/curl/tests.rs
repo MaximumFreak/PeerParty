@@ -433,6 +433,10 @@ fn an_official_call_to_the_title_reaches_the_harvest_through_the_hooked_curl() {
         br#"{"regions":[{"region_id":"eu","ping_host":"x"}],"cursor":0}"#,
     );
     assert!(!crate::rallyhere::config::REGIONS_FILE.path(&dir).exists());
+    let slot_before = *crate::sys::lock(&STATE.calls)
+        .slots
+        .get(&h)
+        .expect("slot before reset");
     // SAFETY: `fake_reset` accepts any synthetic handle ID in tests.
     unsafe { reset(h) };
     assert_eq!(
@@ -441,10 +445,9 @@ fn an_official_call_to_the_title_reaches_the_harvest_through_the_hooked_curl() {
     );
     {
         let calls = crate::sys::lock(&STATE.calls);
-        let slot = calls.slots.get(&h).expect("reset retains slot entry");
-        assert!(!crate::sys::lock(&slot.read).wrapped());
-        assert!(!crate::sys::lock(&slot.write).wrapped());
+        assert!(!calls.slots.contains_key(&h));
     }
+    assert!(crate::sys::lock(&slot_before.write).wrapped());
     // SAFETY: `fake_cleanup` accepts any synthetic handle ID in tests.
     unsafe { cleanup(h) };
 
