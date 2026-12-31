@@ -44,7 +44,7 @@ runs:
         out-path: release-assets/peerparty-windows-sbom.cdx.json
         version: nightly-${{ inputs.target-sha }}
         target: x86_64-pc-windows-msvc
-        profile: testexe
+        profile: nightly
         artifacts: peerparty.exe=${{ steps.win_sha.outputs.sha256 }}
         extra-artifacts-dir: hook-dlls
 
@@ -54,7 +54,7 @@ runs:
         out-path: release-assets/peerparty-linux-sbom.cdx.json
         version: nightly-${{ inputs.target-sha }}
         target: x86_64-unknown-linux-gnu
-        profile: testexe
+        profile: nightly
         artifacts: PeerParty-Linux-SteamOS.AppImage=${{ steps.package.outputs.sha256 }}
         extra-artifacts-dir: linux-bin
 

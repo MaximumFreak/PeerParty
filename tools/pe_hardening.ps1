@@ -8,10 +8,13 @@
       - PE32+ (0x020B): HIGHENTROPYVA (0x0020), DYNAMICBASE (0x0040), NXCOMPAT (0x0100)
       - PE32  (0x010B): DYNAMICBASE (0x0040), NXCOMPAT (0x0100)
     Optional switches:
-      - -RequireCfg: requires IMAGE_DLLCHARACTERISTICS_GUARD_CF (0x4000)
+      - -RequireCfg: requires IMAGE_DLLCHARACTERISTICS_GUARD_CF (0x4000) and
+        LOAD_CONFIG GuardFlags (IMAGE_GUARD_CF_INSTRUMENTED | IMAGE_GUARD_CF_FUNCTION_TABLE_PRESENT)
       - -RequireNoSeh: requires IMAGE_DLLCHARACTERISTICS_NO_SEH (0x0400)
       - -RequireCet: requires IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT (0x0001) in
         IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS (debug directory type 20)
+    On PE32 (x86), also validates /SAFESEH (SEHandlerTable != 0 && SEHandlerCount > 0
+    in IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG) unless IMAGE_DLLCHARACTERISTICS_NO_SEH is set.
     When -ForbidDynamicCrt is specified, parses IMAGE_DIRECTORY_ENTRY_IMPORT and
     IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT via the PE section table and asserts none
     of vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, msvcp140_1.dll,
@@ -92,7 +95,7 @@ foreach ($item in $requiredFlags) {
 $flagNames = ($requiredFlags | ForEach-Object { $_[0] }) -join ", "
 Write-Host "Verified $Format DllCharacteristics on ${label}: 0x$($dllChars.ToString('X4')) ($flagNames)"
 
-if ($ForbidDynamicCrt -or $RequireCet) {
+if ($ForbidDynamicCrt -or $RequireCet -or $RequireCfg -or $Format -eq "PE32") {
     $numSections = [BitConverter]::ToUInt16($bytes, $peOffset + 6)
     $sizeOfOptHdr = [BitConverter]::ToUInt16($bytes, $peOffset + 20)
     $sizeOfHeaders = [BitConverter]::ToUInt32($bytes, $optOffset + 60)
@@ -150,6 +153,55 @@ if ($ForbidDynamicCrt -or $RequireCet) {
         throw "PE hardening check failed: $label has truncated OptionalHeader data directory count"
     }
     $numRvaAndSizes = [BitConverter]::ToUInt32($bytes, $numRvaAndSizesOffset)
+}
+
+if ($RequireCfg -or $Format -eq "PE32") {
+    $loadCfgOff = -1
+    $loadCfgStructSize = [UInt32]0
+    # IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG (index 10)
+    if ($numRvaAndSizes -gt 10 -and ($dataDirStart + 11 * 8) -le $bytes.Length) {
+        $lcRva = [BitConverter]::ToUInt32($bytes, $dataDirStart + 10 * 8)
+        $lcDirSize = [BitConverter]::ToUInt32($bytes, $dataDirStart + 10 * 8 + 4)
+        if ($lcRva -ne 0 -and $lcDirSize -ge 4) {
+            $off = Convert-RvaToOffset $lcRva
+            if ($off -lt 0 -or ($off + 4) -gt $bytes.Length) {
+                throw "PE LOAD_CONFIG check failed: $label has unmapped or truncated LOAD_CONFIG directory"
+            }
+            $loadCfgOff = $off
+            $loadCfgStructSize = [BitConverter]::ToUInt32($bytes, [int]$loadCfgOff)
+        }
+    }
+
+    if ($RequireCfg) {
+        $guardFlagsOff = if ($expectedMagic -eq 0x020B) { 144 } else { 88 }
+        $minCfgSize = [UInt32]($guardFlagsOff + 4)
+        if ($loadCfgOff -lt 0 -or $loadCfgStructSize -lt $minCfgSize -or ($loadCfgOff + $minCfgSize) -gt $bytes.Length) {
+            throw "PE CFG check failed: $label is missing a valid LOAD_CONFIG directory with GuardFlags (Size=$loadCfgStructSize, need >= $minCfgSize)"
+        }
+        $guardFlags = [BitConverter]::ToUInt32($bytes, [int]($loadCfgOff + $guardFlagsOff))
+        # IMAGE_GUARD_CF_INSTRUMENTED (0x00000100) | IMAGE_GUARD_CF_FUNCTION_TABLE_PRESENT (0x00000400)
+        $requiredGuardFlags = [UInt32]0x00000500
+        if (($guardFlags -band $requiredGuardFlags) -ne $requiredGuardFlags) {
+            throw "PE CFG check failed: $label LOAD_CONFIG GuardFlags=0x$($guardFlags.ToString('X8')) is missing IMAGE_GUARD_CF_INSTRUMENTED|IMAGE_GUARD_CF_FUNCTION_TABLE_PRESENT (0x00000500)"
+        }
+        Write-Host "Verified $Format LOAD_CONFIG CFG GuardFlags on ${label}: 0x$($guardFlags.ToString('X8'))"
+    }
+
+    if ($Format -eq "PE32") {
+        if (($dllChars -band 0x0400) -ne 0) {
+            Write-Host "Verified PE32 SEH policy on ${label}: NO_SEH (0x0400)"
+        } else {
+            if ($loadCfgOff -lt 0 -or $loadCfgStructSize -lt 72 -or ($loadCfgOff + 72) -gt $bytes.Length) {
+                throw "PE SAFESEH check failed: $label is missing NO_SEH and valid LOAD_CONFIG SEHandlerTable/SEHandlerCount (Size=$loadCfgStructSize)"
+            }
+            $sehTable = [BitConverter]::ToUInt32($bytes, [int]($loadCfgOff + 64))
+            $sehCount = [BitConverter]::ToUInt32($bytes, [int]($loadCfgOff + 68))
+            if ($sehTable -eq 0 -or $sehCount -eq 0) {
+                throw "PE SAFESEH check failed: $label is missing /SAFESEH (SEHandlerTable=0x$($sehTable.ToString('X8')), SEHandlerCount=$sehCount)"
+            }
+            Write-Host "Verified PE32 /SAFESEH on ${label}: SEHandlerTable=0x$($sehTable.ToString('X8')), SEHandlerCount=$sehCount"
+        }
+    }
 }
 
 if ($RequireCet) {
