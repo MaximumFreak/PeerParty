@@ -274,3 +274,19 @@ fn short_sink_label_extracts_bracketed_hdmi_monitor_name() {
     };
     assert_eq!(short_sink_label(&deck), "Deck Speakers");
 }
+
+#[test]
+fn parse_pactl_sinks_text_marks_unavailable_when_no_active_port_line() {
+    let text = "\
+Sink #7
+\tName: alsa_output.pci-hdmi
+\tDescription: HDMI Output
+\tPorts:
+\t\thdmi-output-0: HDMI / DisplayPort (type: HDMI, priority: 5900, not available)
+\t\thdmi-output-1: HDMI / DisplayPort 2 (type: HDMI, priority: 5800, not available)
+";
+    let sinks = parse_pactl_sinks_text(text);
+    assert_eq!(sinks.len(), 1);
+    assert!(sinks[0].active_port.is_empty());
+    assert!(!sinks[0].active_port_available);
+}

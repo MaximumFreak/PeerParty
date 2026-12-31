@@ -172,10 +172,12 @@ pub fn parse_pactl_sinks_text(text: &str) -> Vec<AudioSink> {
                  cur: &mut Option<AudioSink>,
                  port_avail: &mut Vec<(String, bool)>| {
         if let Some(mut s) = cur.take() {
-            if !s.active_port.is_empty()
-                && let Some((_, avail)) = port_avail.iter().find(|(p, _)| p == &s.active_port)
-            {
-                s.active_port_available = *avail;
+            if !s.active_port.is_empty() {
+                if let Some((_, avail)) = port_avail.iter().find(|(p, _)| p == &s.active_port) {
+                    s.active_port_available = *avail;
+                }
+            } else if !port_avail.is_empty() {
+                s.active_port_available = port_avail.iter().any(|(_, avail)| *avail);
             }
             if s.node_name.is_empty() {
                 s.node_name = s.name.clone();

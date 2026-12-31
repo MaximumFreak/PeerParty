@@ -96,7 +96,15 @@ fn match_steam_app_with_root(
         for entry in rd.flatten() {
             let name = entry.file_name();
             let s = name.to_string_lossy();
-            if !(s.starts_with("appmanifest_") && s.ends_with(".acf")) {
+            let bytes = s.as_bytes();
+            let is_manifest = bytes.len() >= 16
+                && bytes
+                    .get(..12)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"appmanifest_"))
+                && bytes
+                    .get(bytes.len() - 4..)
+                    .is_some_and(|x| x.eq_ignore_ascii_case(b".acf"));
+            if !is_manifest {
                 continue;
             }
             let Ok(text) = fs::read_to_string(entry.path()) else {

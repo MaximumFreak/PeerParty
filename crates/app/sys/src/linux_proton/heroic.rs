@@ -32,8 +32,8 @@ fn heroic_config_dirs(home: &Path, xdg_config_home: Option<&Path>) -> Vec<PathBu
     dirs
 }
 
-struct HeroicAppMatch {
-    app_name: String,
+pub(super) struct HeroicAppMatch {
+    pub(super) app_name: String,
     install_path: Option<PathBuf>,
     config_path: Option<PathBuf>,
 }
@@ -102,7 +102,11 @@ fn find_heroic_app_by_target_exe(
     None
 }
 
-fn find_heroic_app(exe: &Path, home: &Path, heroic_dir: &Path) -> Option<HeroicAppMatch> {
+pub(super) fn find_heroic_app(
+    exe: &Path,
+    home: &Path,
+    heroic_dir: &Path,
+) -> Option<HeroicAppMatch> {
     // 1. Explicit per-game `targetExe` override in `GamesConfig/<appName>.json`.
     if let Some(matched) = find_heroic_app_by_target_exe(exe, home, heroic_dir) {
         return Some(matched);
@@ -160,11 +164,25 @@ fn find_heroic_app(exe: &Path, home: &Path, heroic_dir: &Path) -> Option<HeroicA
         }
     }
 
-    // 5. Sideload (`sideload_apps/library.json`): `{ "apps": [{ "app_name", "folder_name", "install": { "executable" } }] }`.
-    if let Ok(text) = fs::read_to_string(heroic_dir.join("sideload_apps/library.json"))
-        && let Some(json) = peerparty_protocol::Json::parse(&text)
-    {
-        for item in json.get("apps").as_arr() {
+    // 5. Sideload (`store/sideload_apps/library.json` or `sideload_apps/library.json`):
+    // `{ "games"|"apps": [{ "app_name", "folder_name", "install": { "executable" } }] }`.
+    for rel in [
+        "store/sideload_apps/library.json",
+        "sideload_apps/library.json",
+    ] {
+        let Ok(text) = fs::read_to_string(heroic_dir.join(rel)) else {
+            continue;
+        };
+        let Some(json) = peerparty_protocol::Json::parse(&text) else {
+            continue;
+        };
+        let games = json.get("games").as_arr();
+        let items = if games.is_empty() {
+            json.get("apps").as_arr()
+        } else {
+            games
+        };
+        for item in items {
             let Some(app_name) = item
                 .get_str("app_name")
                 .or_else(|| item.get_str("appName"))
@@ -194,6 +212,9 @@ fn find_heroic_app(exe: &Path, home: &Path, heroic_dir: &Path) -> Option<HeroicA
             if let Some(folder_raw) = folder {
                 record_heroic_dir_match(&mut best_dir, exe, home, app_name, folder_raw);
             }
+        }
+        if best_exact.is_some() {
+            break;
         }
     }
 

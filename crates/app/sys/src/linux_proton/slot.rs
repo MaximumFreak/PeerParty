@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::common::{is_container_reserved_path, prefix_slug};
 
@@ -197,8 +198,10 @@ pub fn seed_vkd3d_slot_cache(exe: &Path, data_dir: &Path, slot: u32) {
             let file_name = entry.file_name();
             let dst = dst_dir.join(&file_name);
             if !dst.exists() {
+                static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+                let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
                 let mut tmp_name = file_name;
-                tmp_name.push(format!(".tmp.{}", std::process::id()));
+                tmp_name.push(format!(".tmp.{}.{}", std::process::id(), seq));
                 let tmp = dst_dir.join(tmp_name);
                 if fs::copy(&path, &tmp).is_ok() {
                     if fs::rename(&tmp, &dst).is_err() {
