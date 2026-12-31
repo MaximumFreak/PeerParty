@@ -171,8 +171,8 @@ pub(crate) struct SeqLock<'a>(pub &'a AtomicU32);
 impl SeqLock<'_> {
     pub(crate) fn begin_write(&self) -> u32 {
         let odd = self.0.load(Ordering::Relaxed).wrapping_add(1) | 1;
-        self.0.store(odd, Ordering::Relaxed);
-        fence(Ordering::Release);
+        self.0.store(odd, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
         odd
     }
 

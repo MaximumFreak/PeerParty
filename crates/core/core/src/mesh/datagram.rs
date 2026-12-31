@@ -155,7 +155,10 @@ pub(super) fn handle_datagram_into<'a>(
                 conn.set_udp(Some(from));
             }
             let echo = parse_caps(body).map(|(_, epoch, _)| {
-                conn.seq_in.lock().set_epoch(epoch);
+                let mut seq_in = conn.seq_in.lock();
+                if !conn.udp_ok.load(Ordering::Acquire) || seq_in.epoch().is_none() {
+                    seq_in.set_epoch(epoch);
+                }
                 epoch
             });
             // An older copy pings with an empty body and gets an empty pong

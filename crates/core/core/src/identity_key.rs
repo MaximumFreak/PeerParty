@@ -55,7 +55,10 @@ impl IdentityKey {
     /// The key in a key file's text (its 32-byte seed in hex), as `load_or_create`
     /// reads it.
     pub fn from_text(text: &str) -> Option<IdentityKey> {
-        unhex::<32>(text).map(IdentityKey::from_seed)
+        let mut seed = unhex::<32>(text)?;
+        let key = IdentityKey::from_seed(seed);
+        seed.zeroize();
+        Some(key)
     }
 
     /// Loads the key at `path`, or makes one and saves it there. A key that can't be
@@ -68,8 +71,10 @@ impl IdentityKey {
     /// whole or not at all.
     pub fn load_or_create(path: &Path) -> IdentityKey {
         match std::fs::read_to_string(path) {
-            Ok(s) => {
-                if let Some(k) = IdentityKey::from_text(&s) {
+            Ok(mut s) => {
+                let parsed = IdentityKey::from_text(&s);
+                s.zeroize();
+                if let Some(k) = parsed {
                     tighten_private_permissions(path);
                     return k;
                 }
@@ -109,18 +114,21 @@ impl IdentityKey {
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let _ = std::fs::remove_file(&tmp);
-                if let Ok(s) = std::fs::read_to_string(path)
-                    && let Some(existing) = IdentityKey::from_text(&s)
-                {
-                    tighten_private_permissions(path);
-                    return existing;
+                if let Ok(mut s) = std::fs::read_to_string(path) {
+                    let parsed = IdentityKey::from_text(&s);
+                    s.zeroize();
+                    if let Some(existing) = parsed {
+                        tighten_private_permissions(path);
+                        return existing;
+                    }
                 }
                 k
             }
             Err(_) => {
-                if std::fs::rename(&tmp, path).is_err() {
-                    let _ = std::fs::remove_file(&tmp);
+                if !path.exists() {
+                    let _ = std::fs::rename(&tmp, path);
                 }
+                let _ = std::fs::remove_file(&tmp);
                 k
             }
         }
