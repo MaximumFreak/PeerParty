@@ -220,10 +220,18 @@ pub fn read_properties(props: Discord_Properties) -> BTreeMap<String, String> {
     if props.size == 0 || props.keys.is_null() || props.values.is_null() || props.size > 4096 {
         return map;
     }
+    let Some(bytes) = props.size.checked_mul(size_of::<Discord_String>()) else {
+        return map;
+    };
+    if !crate::sys::read::readable(props.keys as usize, bytes)
+        || !crate::sys::read::readable(props.values as usize, bytes)
+    {
+        return map;
+    }
     for i in 0..props.size {
-        // SAFETY: Caller provided `props.keys` with at least `props.size` initialized entries.
+        // SAFETY: `readable` confirmed `props.keys` spans at least `props.size` `Discord_String` entries.
         let k = read_string(unsafe { *props.keys.add(i) });
-        // SAFETY: Caller provided `props.values` with at least `props.size` initialized entries.
+        // SAFETY: `readable` confirmed `props.values` spans at least `props.size` `Discord_String` entries.
         let v = read_string(unsafe { *props.values.add(i) });
         if !k.is_empty() {
             map.insert(k, v);
