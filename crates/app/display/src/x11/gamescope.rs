@@ -2,7 +2,7 @@
 //! XWayland game window demotion, Steam window minimization, and stacking reclaim.
 
 use std::ffi::{CStr, c_int, c_long, c_uint, c_ulong};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::common::{is_peer_xid, is_session_pid, lock};
 use super::ffi::{
@@ -19,10 +19,7 @@ pub(super) use super::gamescope_types::{
 /// shortcut appid is present in the upper 32 bits of `SteamGameId`.
 pub(super) const GAMESCOPE_NON_STEAM_GAME_ID: u32 = 769;
 
-/// Decodes the 32-bit `STEAM_GAME` X11 cardinal from `SteamAppId` / `SteamGameId`.
-/// Handles normal 32-bit Steam AppIDs as well as 64-bit `CGameID` values for Non-Steam
-/// shortcuts (`type == 2`, where the 32-bit shortcut AppID sits in the upper 32 bits
-/// rather than the low 32 bits `0x0200_0000`).
+/// Decodes the 32-bit `STEAM_GAME` cardinal from `SteamAppId` / `SteamGameId` (including Non-Steam shortcuts).
 pub(super) fn gamescope_steam_game_id(
     steam_app_id: Option<&str>,
     steam_game_id: Option<&str>,
@@ -56,12 +53,7 @@ pub(super) fn gamescope_steam_game_id(
     Some(GAMESCOPE_NON_STEAM_GAME_ID)
 }
 
-/// Resolves the `STEAM_GAME` X11 cardinal for the compositor window.
-///
-/// Under Gamescope (SteamOS Game Mode), prefers the live `GAMESCOPE_FOCUSED_APP` cardinal
-/// read from the X11 root window so Gamescope unambiguously treats PeerParty's compositor
-/// as the primary focused app window (never an `EXTERNAL_OVERLAY`), falling back to
-/// `SteamAppId` / `SteamGameId` and finally `GAMESCOPE_NON_STEAM_GAME_ID` (`769`).
+/// Resolves the `STEAM_GAME` cardinal (prefers live `GAMESCOPE_FOCUSED_APP` under Gamescope).
 pub(super) fn resolve_gamescope_steam_game_id(
     focused_app: Option<u32>,
     steam_app_id: Option<&str>,
@@ -78,13 +70,10 @@ pub(super) fn resolve_gamescope_steam_game_id(
     }
 }
 
-/// Cached `STEAM_GAME` cardinal for the PeerParty launcher window captured before yielding
-/// focus to a child session, so restoring focus after teardown cannot be clobbered by a
-/// transient `GAMESCOPE_FOCUSED_APP` value.
+/// Cached `STEAM_GAME` cardinal captured before yielding focus to a child session.
 static LAUNCHER_STEAM_GAME: AtomicU32 = AtomicU32::new(0);
 
-/// Parses `PEERPARTY_LAUNCHER_PID` passed from the PeerParty UI launcher to child session
-/// processes so the compositor only hands focus back to an explicit launcher parent.
+/// Parses `PEERPARTY_LAUNCHER_PID` passed from the launcher to child session processes.
 pub(super) fn parse_host_pid(raw: Option<&str>) -> Option<u32> {
     raw.and_then(|s| s.trim().parse::<u32>().ok())
         .filter(|&p| p > 1)
@@ -260,10 +249,7 @@ pub(super) unsafe fn set_gamescope_pid_window_focus(
     updated
 }
 
-/// Yields (`active = false`) or restores (`active = true`) Gamescope focus on the current
-/// launcher process's X11 window without unmapping it. Keeping the launcher mapped avoids
-/// Gamescope dropping back to Steam Gaming Mode (or winit/eframe stalling on an unmapped
-/// root viewport) when a child session closes.
+/// Yields (`false`) or restores (`true`) Gamescope focus on the launcher window without unmapping.
 pub fn set_gamescope_app_focus(active: bool) -> usize {
     if !peerparty_rt::linux_display::in_gamescope() {
         return 0;
@@ -313,6 +299,11 @@ pub fn set_gamescope_app_focus(active: bool) -> usize {
 
 static GAMESCOPE_STEAM_OVERLAY: AtomicBool = AtomicBool::new(false);
 static GAMESCOPE_OVERLAY_WATCHER: AtomicBool = AtomicBool::new(false);
+static GAMESCOPE_OVERLAY_RETRY_SECS: AtomicU64 = AtomicU64::new(0);
+fn gs_secs() -> u64 {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_secs()
+}
 
 /// Whether Gamescope root focus properties indicate Steam's system UI currently holds focus.
 /// Fails open (`false`) when `GAMESCOPE_FOCUSED_APP` is absent or zero.
@@ -343,32 +334,41 @@ pub fn gamescope_steam_overlay_active() -> bool {
     if !peerparty_rt::linux_display::in_gamescope() {
         return false;
     }
-    if GAMESCOPE_OVERLAY_WATCHER
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
-        && std::thread::Builder::new()
-            .name("peerparty-gs-focus".into())
-            .spawn(watch_gamescope_overlay)
-            .is_err()
+    let now = gs_secs();
+    if now >= GAMESCOPE_OVERLAY_RETRY_SECS.load(Ordering::Acquire)
+        && GAMESCOPE_OVERLAY_WATCHER
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        && (now < GAMESCOPE_OVERLAY_RETRY_SECS.load(Ordering::Acquire)
+            || std::thread::Builder::new()
+                .name("peerparty-gs-focus".into())
+                .spawn(watch_gamescope_overlay)
+                .is_err())
     {
+        GAMESCOPE_OVERLAY_RETRY_SECS.fetch_max(now.saturating_add(15), Ordering::Release);
         GAMESCOPE_OVERLAY_WATCHER.store(false, Ordering::Release);
     }
     GAMESCOPE_STEAM_OVERLAY.load(Ordering::Acquire)
 }
 
 fn watch_gamescope_overlay() {
-    struct Reset;
+    struct Reset(bool);
     impl Drop for Reset {
         fn drop(&mut self) {
-            GAMESCOPE_OVERLAY_WATCHER.store(false, Ordering::Release);
+            if self.0 {
+                GAMESCOPE_OVERLAY_RETRY_SECS
+                    .fetch_max(gs_secs().saturating_add(15), Ordering::Release);
+                GAMESCOPE_OVERLAY_WATCHER.store(false, Ordering::Release);
+            }
         }
     }
-    let _reset = Reset;
+    let mut reset = Reset(false);
     let Some(x) = X::get() else { return };
     ensure_nonfatal_x11_errors(x);
     let Some(conn_fn) = x.connection_number else {
         return;
     };
+    reset.0 = true;
 
     // Probe DISPLAY=:0 (SteamOS Game Mode control root) first, then current DISPLAY.
     let cur_display = std::env::var("DISPLAY").ok();
