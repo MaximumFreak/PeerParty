@@ -1418,7 +1418,7 @@ jobs:
     name: Release Profile Build Check (Windows)
     needs: changes
     if: >-
-      always() && (
+      always() && needs.changes.result == 'success' && (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.run_release_check == 'true')
@@ -1600,12 +1600,20 @@ jobs:
           name: peerparty-exe
           path: release-assets
 
-      - name: Restore cached hook DLLs for SBOM
-        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hooks_cached == 'true'
+      - name: Restore cached x64 hook DLL for SBOM
+        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hook_x64_cached == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: hook-dlls
-          key: hooks-testexe-v5-${{ needs.changes.outputs.hook_hash }}
+          path: hook-dlls/peerparty_hook64.dll
+          key: hooks-testexe-v5-x64-${{ needs.changes.outputs.hook_hash }}
+          enableCrossOsArchive: true
+
+      - name: Restore cached x86 hook DLL for SBOM
+        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hook_x86_cached == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/peerparty_hook32.dll
+          key: hooks-testexe-v5-x86-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built hook DLLs for SBOM

@@ -6,7 +6,7 @@ import pathlib
 import re
 import tomllib
 
-_HOOK_CACHE_KEY_RE = re.compile(r"\bhooks-testexe-(v\d+)-")
+_HOOK_CACHE_KEY_RE = re.compile(r"\bhooks-testexe-(v\d+)-(?:x64|x86|\$\{\{\s*matrix\.arch\s*\}\})-")
 _ACTION_SHA_PIN_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s@]+)?@[0-9a-fA-F]{40}$")
 _STEP_NAME_RE = re.compile(r"^(\s*)-\s+name:\s*(.+)$")
 _STEP_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)")

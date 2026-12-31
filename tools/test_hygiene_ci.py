@@ -12,7 +12,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import hygiene_check as hc  # noqa: E402
 
 _SHA = "a" * 40
-_HOOK_KEY = "key: hooks-testexe-v5-test\n"
+_HOOK_KEY = "key: hooks-testexe-v5-x64-test\n"
 
 
 class HygieneCiTests(unittest.TestCase):

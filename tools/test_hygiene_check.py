@@ -875,17 +875,17 @@ class HygieneCheckTests(unittest.TestCase):
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
-                "key: hooks-testexe-v5-abc\nkey: hooks-testexe-v5-def\n",
+                "key: hooks-testexe-v5-x64-abc\nkey: hooks-testexe-v5-${{ matrix.arch }}-def\n",
                 encoding="utf-8",
             )
             (wf / "nightly.yml").write_text(
-                "key: hooks-testexe-v5-abc\n",
+                "key: hooks-testexe-v5-x86-abc\n",
                 encoding="utf-8",
             )
             self.assertEqual(ci_checks.check_hook_cache_key_parity(root), [])
 
             (wf / "nightly.yml").write_text(
-                "key: hooks-testexe-v4-abc\n",
+                "key: hooks-testexe-v4-x86-abc\n",
                 encoding="utf-8",
             )
             errs = ci_checks.check_hook_cache_key_parity(root)
@@ -893,6 +893,14 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertIn("nightly.yml:1", errs[0])
             self.assertIn("hooks-testexe-v4-", errs[0])
             self.assertIn("hooks-testexe-v5-", errs[0])
+
+            (wf / "nightly.yml").write_text(
+                "key: hooks-testexe-v5-abc\n",
+                encoding="utf-8",
+            )
+            errs = ci_checks.check_hook_cache_key_parity(root)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("no hooks-testexe-vN- cache key found", errs[0])
 
     def test_check_action_sha_pinning(self) -> None:
         from hygiene import ci_checks
