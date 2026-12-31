@@ -338,7 +338,7 @@ pub(super) fn run_ws_session(
 
     while !stop.load(Ordering::Acquire) && !rx_closed.load(Ordering::Acquire) {
         let wake_seq = session_wake.snapshot();
-        if !sync_host_changes(&shared, &source_ack, &source_ack_cv, &mut st) {
+        if !sync_host_changes(&mut writer, &shared, &source_ack, &source_ack_cv, &mut st) {
             break;
         }
         if !drain_mailbox(&mut writer, &shared, &mailbox, &mut st) {
@@ -558,30 +558,39 @@ fn dispatch_rx_msg(
 }
 
 fn sync_host_changes(
+    writer: &mut MaybeTlsWriter,
     shared: &Arc<Mutex<SharedState>>,
     source_ack: &AtomicU64,
     source_ack_cv: &Condvar,
     st: &mut SessionLoopState,
 ) -> bool {
-    let g = shared.lock();
-    if g.disconnect_gen != st.my_gen {
-        return false;
-    }
-    if g.source_rev != st.last_source_rev {
-        st.last_source_rev = g.source_rev;
-        st.tap.release_active_ring();
-        st.cached_source = g.source.clone();
-        st.tap.reset();
-        st.abr.request_keyframe();
-        source_ack.store(st.last_source_rev, Ordering::Release);
-        source_ack_cv.notify_all();
-    }
-    if g.config.preset != st.last_preset {
-        st.last_preset = g.config.preset;
-        st.abr.set_preset(st.last_preset);
-    }
-    st.input_enabled = g.config.input_enabled;
-    true
+    let state_changed = {
+        let g = shared.lock();
+        if g.disconnect_gen != st.my_gen {
+            return false;
+        }
+        if g.source_rev != st.last_source_rev {
+            st.last_source_rev = g.source_rev;
+            st.tap.release_active_ring();
+            st.cached_source = g.source.clone();
+            st.tap.reset();
+            st.abr.request_keyframe();
+            source_ack.store(st.last_source_rev, Ordering::Release);
+            source_ack_cv.notify_all();
+        }
+        let mut changed = false;
+        if g.config.preset != st.last_preset {
+            st.last_preset = g.config.preset;
+            st.abr.set_preset(st.last_preset);
+            changed = true;
+        }
+        if g.config.input_enabled != st.input_enabled {
+            st.input_enabled = g.config.input_enabled;
+            changed = true;
+        }
+        changed
+    };
+    !state_changed || send_server_state(writer, st)
 }
 
 fn drain_mailbox(

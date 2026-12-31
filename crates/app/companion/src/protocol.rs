@@ -231,15 +231,6 @@ pub fn encode_video_header(header: VideoPacketHeader) -> [u8; 22] {
     out
 }
 
-/// Encodes a video packet header + payload into `out` (reusing allocation).
-pub fn encode_video_packet(header: VideoPacketHeader, payload: &[u8], out: &mut Vec<u8>) {
-    let hdr = encode_video_header(header);
-    out.clear();
-    out.reserve(hdr.len() + payload.len());
-    out.extend_from_slice(&hdr);
-    out.extend_from_slice(payload);
-}
-
 /// Encodes an NTP-style 4-timestamp clock sync Pong frame (25 bytes).
 pub fn encode_pong(client_send_us: u64, host_recv_us: u64, host_send_us: u64) -> [u8; 25] {
     let mut out = [0u8; 25];

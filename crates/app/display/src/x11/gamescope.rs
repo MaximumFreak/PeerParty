@@ -504,6 +504,19 @@ fn watch_gamescope_overlay() {
     unsafe { (x.close)(dpy) };
 }
 
+/// Returns `true` when an XWayland window should be demoted below PeerParty's native
+/// Wayland compositor windows. Strictly scoped to tracked PeerParty session PIDs so
+/// unrelated Wine/Proton windows on the desktop are never pushed behind other apps.
+pub(super) fn should_demote_xwayland_window(
+    is_peer: bool,
+    is_self: bool,
+    is_steam: bool,
+    is_session: bool,
+    viewable: bool,
+) -> bool {
+    !is_peer && !is_self && !is_steam && is_session && viewable
+}
+
 /// Pushes viewable Proton/Wine XWayland child game windows below PeerParty's native
 /// Wayland compositor windows on Plasma/GNOME Wayland (setting `_NET_WM_STATE_BELOW`,
 /// `_NET_WM_STATE_SKIP_TASKBAR`, `_NET_WM_STATE_SKIP_PAGER`, and lowering them in X11
@@ -514,8 +527,6 @@ pub fn demote_xwayland_game_windows() -> usize {
             // SAFETY: `dpy` is valid and `name` is a static NUL-terminated C string.
             unsafe { (x.intern)(dpy, name.as_ptr(), 0) }
         };
-        let wine_style = a(c"_WINE_HWND_STYLE");
-        let wine_exstyle = a(c"_WINE_HWND_EXSTYLE");
         let net_wm_pid = a(c"_NET_WM_PID");
         let net_wm_state = a(c"_NET_WM_STATE");
         let below = a(c"_NET_WM_STATE_BELOW");
@@ -527,18 +538,18 @@ pub fn demote_xwayland_game_windows() -> usize {
             with_root_children(x, dpy, root_win, |slice| {
                 let mut demoted = 0usize;
                 for &child in slice {
-                    if child == 0 || is_peer_xid(child) {
+                    if child == 0 {
                         continue;
                     }
                     let pid = window_net_wm_pid(x, dpy, child, net_wm_pid);
-                    if pid == Some(self_pid) || pid.is_some_and(is_steam_process) {
-                        continue;
-                    }
-                    let has_wine = read_cardinal_property_raw(x, dpy, child, wine_style).is_some()
-                        || read_cardinal_property_raw(x, dpy, child, wine_exstyle).is_some();
+                    let is_peer = is_peer_xid(child);
+                    let is_self = pid == Some(self_pid);
+                    let is_steam = pid.is_some_and(is_steam_process);
                     let is_session = pid.is_some_and(is_session_pid);
-                    if (!has_wine && !is_session) || viewable_window_attrs(x, dpy, child).is_none()
-                    {
+                    let viewable = viewable_window_attrs(x, dpy, child).is_some();
+                    if !should_demote_xwayland_window(
+                        is_peer, is_self, is_steam, is_session, viewable,
+                    ) {
                         continue;
                     }
                     if net_wm_state != 0 {

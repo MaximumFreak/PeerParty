@@ -436,8 +436,11 @@
 
     if (tag === 0x06 && u8.byteLength >= 25) {
       const sentUs = Number(dv.getBigUint64(1, true));
+      const hostRecvUs = Number(dv.getBigUint64(9, true));
+      const hostSendUs = Number(dv.getBigUint64(17, true));
       const nowUs = Math.round(performance.now() * 1000);
-      const sample = Math.max(200, nowUs - sentUs);
+      const serverProcUs = Math.max(0, hostSendUs - hostRecvUs);
+      const sample = Math.max(200, (nowUs - sentUs) - serverProcUs);
       jitterUs = jitterUs === 0 ? 0 : jitterUs * 0.8 + Math.abs(sample - prevRttUs) * 0.2;
       prevRttUs = sample;
       rttUs = rttUs === 0 ? sample : rttUs * 0.75 + sample * 0.25;
