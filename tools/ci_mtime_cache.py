@@ -28,10 +28,13 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
 import sys
 import time
 
 MANIFEST_VERSION = 1
+BUCKET_DIR = "_ci_cache_bucket"
+BUCKET_FILE = "rust-toolchain"
 
 # Top-level files and directories whose contents can affect Cargo builds or `include_*!` macros.
 TRACKED_ROOT_FILES = (
@@ -47,7 +50,25 @@ TRACKED_DIRS = (
     "docs/examples/patterns",
     "docs/examples/rallyhere",
 )
-SKIP_DIR_NAMES = frozenset({".git", "target", "__pycache__", ".ci-mtime-cache"})
+SKIP_DIR_NAMES = frozenset({".git", "target", "__pycache__", ".ci-mtime-cache", BUCKET_DIR})
+
+
+def stamp_bucket(root: pathlib.Path, bucket: str) -> pathlib.Path:
+    """Write a rolling cache-bucket marker hashed by `Swatinem/rust-cache` into `lockHash`.
+
+    `Swatinem/rust-cache` computes `restoreKey` before hashing `**/rust-toolchain` into
+    `lockHash`. Writing the bucket marker here before `rust-cache` runs causes the primary
+    key to roll over on schedule while still prefix-restoring the previous bucket cleanly.
+    """
+    marker = root / BUCKET_DIR / BUCKET_FILE
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(f"{bucket.strip()}\n", encoding="utf-8")
+    return marker
+
+
+def clean_bucket(root: pathlib.Path) -> None:
+    """Remove the temporary rolling bucket marker directory so the checkout stays clean."""
+    shutil.rmtree(root / BUCKET_DIR, ignore_errors=True)
 
 
 def iter_tracked_files(root: pathlib.Path) -> list[pathlib.Path]:
@@ -212,6 +233,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("save", help="Record current tracked file hashes and mtimes")
+    p_stamp = sub.add_parser(
+        "stamp", help="Write rolling cache-bucket marker before Swatinem/rust-cache runs"
+    )
+    p_stamp.add_argument("bucket", help="Rolling bucket identifier (e.g. b-20261231-04)")
     p_restore = sub.add_parser("restore", help="Restore cached mtimes for unchanged files")
     p_restore.add_argument(
         "--target-dir",
@@ -224,12 +249,26 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     manifest = args.manifest if args.manifest.is_absolute() else (root / args.manifest)
 
+    if args.cmd == "stamp":
+        bucket = args.bucket.strip()
+        if not bucket:
+            clean_bucket(root)
+            print("ci_mtime_cache stamp: empty bucket; skipped.")
+            return 0
+        marker = stamp_bucket(root, bucket)
+        print(f"ci_mtime_cache stamp: wrote rolling bucket '{bucket}' to {marker}")
+        return 0
+
     if args.cmd == "save":
+        clean_bucket(root)
         count = save_manifest(root, manifest)
         print(f"ci_mtime_cache save: recorded {count} workspace files to {manifest}")
         return 0
 
     if args.cmd == "restore":
+        # Always remove the temporary bucket marker before Cargo or tests run,
+        # even when mtime restoration itself is skipped.
+        clean_bucket(root)
         if os.environ.get("PEERPARTY_NO_BUILD_SHA") != "1":
             print(
                 "ci_mtime_cache restore: PEERPARTY_NO_BUILD_SHA=1 is not set; "
