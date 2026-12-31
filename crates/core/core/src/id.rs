@@ -115,11 +115,16 @@ impl Identity {
     }
 
     /// As `claim_server`, held per game.
+    ///
+    /// When `PEERPARTY_COMPANION_SLOT` names a valid slot, that server slot is tried first
+    /// so sibling companion processes get unique, deterministic `PeerId`s regardless of
+    /// startup race order.
     pub fn claim_server_for(dir: &Path, game: &str) -> Identity {
-        Self::claim_as(dir, true, Some(game), None)
+        Self::claim_as(dir, true, Some(game), wanted_server_slot())
     }
 
-    /// `want`: the slot to try first (`want_slot`).
+    /// `want`: the slot to try first (`want_slot` for players, `PEERPARTY_COMPANION_SLOT`
+    /// for companion servers).
     fn claim_as(dir: &Path, server: bool, game: Option<&str>, want: Option<u32>) -> Identity {
         let tag = game
             .map(|g| format!(".{}", game_tag(g)))
@@ -137,10 +142,11 @@ impl Identity {
             ("slot", user)
         };
         if fs::create_dir_all(dir).is_ok() {
-            // A split-screen session's copy tries the slot the session gave it first
-            // (`want_slot`), so its player is the same one each run whichever copy
-            // starts first; taken, it takes the first free one as any copy does.
-            let first = want.filter(|&w| !server && w < SLOTS);
+            // A split-screen session's copy (or a companion server with
+            // `PEERPARTY_COMPANION_SLOT`) tries the assigned slot first so its identity is
+            // deterministic across runs whichever copy starts first; taken, it takes the
+            // first free one as any copy does.
+            let first = want.filter(|&w| w < SLOTS);
             for slot in first
                 .into_iter()
                 .chain((0..SLOTS).filter(|s| Some(*s) != first))
@@ -341,6 +347,14 @@ pub fn want_slot(slot: u32) {
 /// The slot `want_slot` asked for, if any.
 fn wanted() -> Option<u32> {
     Some(WANTED.load(std::sync::atomic::Ordering::Relaxed)).filter(|&s| s != u32::MAX)
+}
+
+/// Preferred companion server slot from `PEERPARTY_COMPANION_SLOT`, if set and valid.
+fn wanted_server_slot() -> Option<u32> {
+    std::env::var(crate::env::COMPANION_SLOT)
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&s| s < SLOTS)
 }
 
 /// The process (the game's starter) whose slot this one takes over: 0 for none.

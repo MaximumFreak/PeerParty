@@ -1238,8 +1238,10 @@ unit.min_short = {n} хв
 unit.hour_short = {n} год
 unit.day_short = {n} дн.
 
-game.adv_companion_server = Супутній виділений сервер
+game.adv_companion_server = Супутні програми
 game.adv_companion_server_none = Немає
 game.adv_companion_server_browse = Огляд…
+game.adv_companion_server_add = Додати…
+game.adv_companion_server_remove = Видалити
 game.adv_companion_server_clear = Очистити
-game.adv_companion_server_sub = Запускає цей виділений сервер разом із грою в тій самій кімнаті, щоб друзі могли підключатися без пробросу портів.
+game.adv_companion_server_sub = Запускає ці супутні програми (помічники або виділені сервери) разом із грою в тій самій кімнаті, щоб друзі могли підключатися без пробросу портів.

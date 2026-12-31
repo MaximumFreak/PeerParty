@@ -510,23 +510,67 @@ fn recent_handles_empty_input_and_preserves_key_of_semantics() {
 fn companion_server_option_serde_omits_none_and_round_trips_some() {
     let default = GameOptions::default();
     assert_eq!(default.companion_server, None);
+    assert!(default.companion_servers.is_empty());
+    assert!(!default.has_companion_servers());
     let json_default = serde_json::to_string(&default).unwrap();
     assert!(
         !json_default.contains("companion_server"),
-        "None should be omitted: {json_default}"
+        "empty companion config should be omitted: {json_default}"
     );
     let parsed_missing: GameOptions = serde_json::from_str(r#"{"players": 1}"#).unwrap();
     assert_eq!(parsed_missing.companion_server, None);
+    assert!(parsed_missing.companion_servers.is_empty());
 
-    let with_srv = GameOptions {
-        companion_server: Some("C:\\Games\\Server\\AppServer.exe".into()),
-        ..GameOptions::default()
-    };
-    let json_with = serde_json::to_string(&with_srv).unwrap();
-    assert!(json_with.contains("companion_server"), "{json_with}");
-    let round_trip: GameOptions = serde_json::from_str(&json_with).unwrap();
+    // Legacy single-string config remains 100% backwards-compatible on read.
+    let parsed_legacy: GameOptions = serde_json::from_str(
+        r#"{"players": 1, "companion_server": "C:\\Games\\Server\\AppServer.exe"}"#,
+    )
+    .unwrap();
     assert_eq!(
-        round_trip.companion_server.as_deref(),
-        Some("C:\\Games\\Server\\AppServer.exe")
+        parsed_legacy.effective_companion_servers(),
+        vec!["C:\\Games\\Server\\AppServer.exe"]
+    );
+    assert!(parsed_legacy.has_companion_servers());
+    let reserialized = serde_json::to_string(&parsed_legacy).unwrap();
+    assert!(
+        !reserialized.contains(r#""companion_server":"#),
+        "legacy field must not be re-emitted: {reserialized}"
+    );
+
+    // Multi-entry config round-trips, deduplicates case-insensitively, skips empty, and caps.
+    let mut multi = GameOptions::default();
+    assert!(multi.add_companion_server("  C:\\Apps\\BridgeHelper.exe  "));
+    assert!(!multi.add_companion_server("   "));
+    assert!(!multi.add_companion_server("c:\\apps\\bridgehelper.exe"));
+    assert!(multi.add_companion_server("C:\\Apps\\AppServer.exe"));
+    assert!(multi.add_companion_server("C:\\Apps\\Tool3.exe"));
+    assert!(multi.add_companion_server("C:\\Apps\\Tool4.exe"));
+    assert!(!multi.add_companion_server("C:\\Apps\\Tool5.exe"));
+    assert_eq!(multi.companion_servers.len(), MAX_COMPANION_SERVERS);
+
+    let json_multi = serde_json::to_string(&multi).unwrap();
+    assert!(json_multi.contains("companion_servers"), "{json_multi}");
+    let round_trip: GameOptions = serde_json::from_str(&json_multi).unwrap();
+    assert_eq!(round_trip.companion_servers, multi.companion_servers);
+
+    // Remove and clear update the normalized list cleanly.
+    assert_eq!(
+        multi.remove_companion_server(1).as_deref(),
+        Some("C:\\Apps\\AppServer.exe")
+    );
+    assert_eq!(multi.companion_servers.len(), 3);
+    assert_eq!(multi.remove_companion_server(99), None);
+    multi.clear_companion_servers();
+    assert!(!multi.has_companion_servers());
+    assert_eq!(multi.companion_server, None);
+
+    // Merging legacy + list places legacy first, deduplicates, and enforces cap.
+    let merged: GameOptions = serde_json::from_str(
+        r#"{"companion_server": "a.exe", "companion_servers": ["", "A.EXE", "b.exe", "c.exe", "d.exe", "e.exe"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        merged.effective_companion_servers(),
+        vec!["a.exe", "b.exe", "c.exe", "d.exe"]
     );
 }

@@ -1215,8 +1215,10 @@ unit.min_short = {n} min
 unit.hour_short = {n} h
 unit.day_short = {n} j
 
-game.adv_companion_server = Serveur dédié compagnon
+game.adv_companion_server = Programmes compagnons
 game.adv_companion_server_none = Aucun
 game.adv_companion_server_browse = Parcourir…
+game.adv_companion_server_add = Ajouter…
+game.adv_companion_server_remove = Retirer
 game.adv_companion_server_clear = Effacer
-game.adv_companion_server_sub = Démarre ce serveur dédié avec le jeu dans la même salle afin que vos amis puissent se connecter sans redirection de port.
+game.adv_companion_server_sub = Démarre ces programmes compagnons (utilitaires ou serveurs dédiés) avec le jeu dans la même salle afin que vos amis puissent se connecter sans redirection de port.

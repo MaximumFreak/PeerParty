@@ -176,6 +176,10 @@ pub const DEDICATED: &str = "PEERPARTY_DEDICATED";
 /// published in LAN presence (`peerparty:host`) so the parent game can invite players
 /// to lobbies or game servers its companion hosts.
 pub const COMPANION_OF: &str = "PEERPARTY_COMPANION_OF";
+/// Preferred server identity slot (`0`..`MAX_COMPANION_SERVERS - 1`) for a companion
+/// process launched alongside a game, keeping sibling companions' `PeerId`s unique and
+/// deterministic across launches.
+pub const COMPANION_SLOT: &str = "PEERPARTY_COMPANION_SLOT";
 /// `inline`: the `swap` layer hooks the loader's lookup inline.
 pub const SWAP: &str = "PEERPARTY_SWAP";
 

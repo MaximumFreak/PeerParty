@@ -166,54 +166,75 @@ impl App {
                 .size(13.0)
                 .color(TEXT2),
         );
-        let display_name = match o
-            .companion_server
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(path) => std::path::Path::new(path)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.to_string()),
-            None => t!("game.adv_companion_server_none").to_string(),
-        };
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.add(
-                egui::Label::new(
-                    egui::RichText::new(display_name)
-                        .monospace()
-                        .size(12.0)
-                        .color(if o.companion_server.is_some() {
-                            TEXT2
-                        } else {
-                            TEXT3
-                        }),
-                )
-                .wrap(),
+        let entries = o.effective_companion_servers();
+        let mut remove_idx: Option<usize> = None;
+        if entries.is_empty() {
+            ui.label(
+                egui::RichText::new(t!("game.adv_companion_server_none"))
+                    .monospace()
+                    .size(12.0)
+                    .color(TEXT3),
             );
-            if let Some(full) = o.companion_server.as_deref() {
-                label.on_hover_text(full);
+        } else {
+            for (idx, path) in entries.iter().enumerate() {
+                let display_name = std::path::Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.clone());
+                ui.push_id(("companion_server", idx), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(display_name)
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(TEXT2),
+                            )
+                            .wrap(),
+                        );
+                        label.on_hover_text(path);
+                        if widgets::button(
+                            ui,
+                            None,
+                            t!("game.adv_companion_server_remove"),
+                            Kind::Ghost,
+                        )
+                        .clicked()
+                        {
+                            remove_idx = Some(idx);
+                        }
+                    });
+                });
             }
-            if widgets::button(
-                ui,
-                None,
-                t!("game.adv_companion_server_browse"),
-                Kind::Secondary,
-            )
-            .clicked()
+        }
+        if let Some(idx) = remove_idx {
+            o.remove_companion_server(idx);
+        }
+        ui.horizontal_wrapped(|ui| {
+            let can_add = entries.len() < peerparty_rt::store::MAX_COMPANION_SERVERS;
+            if ui
+                .add_enabled_ui(can_add, |ui| {
+                    widgets::button(
+                        ui,
+                        None,
+                        t!("game.adv_companion_server_add"),
+                        Kind::Secondary,
+                    )
+                })
+                .inner
+                .clicked()
             {
                 if self.shell.embedded_live_session {
                     self.say(t!("shell.file_dialogs_desktop"), false);
                 } else if let Some(p) = self.backend.pick_exe(Some(&g.dir), t!("dialog.programs")) {
-                    o.companion_server = Some(p.to_string_lossy().into_owned());
+                    o.add_companion_server(p.to_string_lossy().into_owned());
                 }
             }
-            if o.companion_server.is_some()
+            if !entries.is_empty()
                 && widgets::button(ui, None, t!("game.adv_companion_server_clear"), Kind::Ghost)
                     .clicked()
             {
-                o.companion_server = None;
+                o.clear_companion_servers();
             }
         });
         ui.add(
@@ -645,7 +666,7 @@ pub(super) fn advanced_changed(o: &GameOptions) -> bool {
         || !o.skip.is_empty()
         || !o.screen_off.is_empty()
         || !o.game_key.is_empty()
-        || o.companion_server.is_some()
+        || o.has_companion_servers()
         || o.exe.is_some()
         || !o.args.trim().is_empty()
         || !o.compositor.is_empty()

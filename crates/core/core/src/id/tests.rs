@@ -330,3 +330,26 @@ fn identity_key_file_name_matches_slots_and_servers_without_allocating() {
     assert!(!is_identity_key_file_name(OsStr::new("a")));
     assert!(!is_identity_key_file_name(OsStr::new(".ed25519")));
 }
+
+#[test]
+fn server_claim_honors_preferred_slot_deterministically() {
+    let dir = TestDir::new("server-preferred-slot");
+    let player = Identity::claim_for(&dir, "alpha");
+    let second = Identity::claim_as(&dir, true, Some("alpha"), Some(1));
+    let first = Identity::claim_as(&dir, true, Some("alpha"), Some(0));
+
+    assert_eq!(second.slot, 1);
+    assert_eq!(first.slot, 0);
+    assert!(first.server && second.server);
+    assert_ne!(first.id, second.id);
+    assert_ne!(first.id, player.id);
+    assert_ne!(second.id, player.id);
+    assert_eq!(first.id, Identity::server_peer_id(&dir, 0));
+    assert_eq!(second.id, Identity::server_peer_id(&dir, 1));
+
+    // When preferred slot is already held, falls back to next free server slot.
+    let overflow = Identity::claim_as(&dir, true, Some("alpha"), Some(0));
+    assert_eq!(overflow.slot, 2);
+    assert_ne!(overflow.id, first.id);
+    assert_ne!(overflow.id, second.id);
+}
