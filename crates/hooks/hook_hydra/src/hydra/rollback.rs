@@ -488,11 +488,34 @@ pub fn ensure_started() -> u16 {
     })
 }
 
+fn is_transient_recv_err(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionReset
+    ) || err.raw_os_error() == Some(10054)
+}
+
 fn serve_loop(sock: UdpSocket) {
     let mut buf = [0u8; 2048];
     loop {
-        let Ok((n, src)) = sock.recv_from(&mut buf) else {
-            continue;
+        let (n, src) = match sock.recv_from(&mut buf) {
+            Ok(v) => v,
+            Err(e) if is_transient_recv_err(&e) => {
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                continue;
+            }
+            Err(e) => {
+                crate::log!("hydra rollback server: fatal recv error, stopping loop: {e}");
+                break;
+            }
         };
         let Some((_seq, pkt)) = buf.get(..n).and_then(parse_client_packet) else {
             continue;

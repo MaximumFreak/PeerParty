@@ -49,11 +49,34 @@ pub fn ensure_udp_server(ip: Ipv4Addr) -> u16 {
     })
 }
 
+fn is_transient_recv_err(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionReset
+    ) || err.raw_os_error() == Some(10054)
+}
+
 fn serve_udp_loop(sock: UdpSocket) {
     let mut buf = [0u8; 2048];
     loop {
-        let Ok((n, peer)) = sock.recv_from(&mut buf) else {
-            continue;
+        let (n, peer) = match sock.recv_from(&mut buf) {
+            Ok(v) => v,
+            Err(e) if is_transient_recv_err(&e) => {
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                continue;
+            }
+            Err(e) => {
+                crate::log!("blaze qos udp: fatal recv error, stopping loop: {e}");
+                break;
+            }
         };
         let Some(pkt) = buf.get(..n) else {
             continue;

@@ -19,10 +19,29 @@ impl ExtUdp {
                         let _bypass = BypassGuard::enter();
                         let mut buf = vec![0u8; 65536];
                         while !dead.load(Ordering::Relaxed) {
-                            let Ok(n) = rx_local.recv(&mut buf) else {
-                                continue;
-                            };
-                            let _ = tx_ext.send_to(buf.get(..n).unwrap_or(&buf), dest);
+                            match rx_local.recv(&mut buf) {
+                                Ok(n) => {
+                                    let _ = tx_ext.send_to(buf.get(..n).unwrap_or(&buf), dest);
+                                }
+                                Err(e) if is_transient_recv_err(e.kind()) => {
+                                    if !matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::WouldBlock
+                                            | std::io::ErrorKind::TimedOut
+                                    ) {
+                                        std::thread::sleep(Duration::from_millis(1));
+                                    }
+                                    continue;
+                                }
+                                Err(e) => {
+                                    crate::log_throttled!(4, |n| {
+                                        log!(
+                                            "vlan: external UDP TX relay exiting after fatal recv error: {e} (n={n})"
+                                        );
+                                    });
+                                    break;
+                                }
+                            }
                         }
                     })
                     .ok()?;

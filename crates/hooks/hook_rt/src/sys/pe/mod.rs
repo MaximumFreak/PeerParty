@@ -624,7 +624,12 @@ pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
                 return false;
             }
             AtomicUsize::from_ptr(slot).store(value, Ordering::Release);
-            VirtualProtect(slot.cast(), size_of::<usize>(), old, &mut old);
+            let mut restored = 0u32;
+            if VirtualProtect(slot.cast(), size_of::<usize>(), old, &mut restored) == 0 {
+                crate::log!(
+                    "pe::write_slot: failed to restore page protection ({old:#x}) at {slot:p}"
+                );
+            }
             true
         }
     }
