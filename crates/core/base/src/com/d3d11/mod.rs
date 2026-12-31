@@ -10,7 +10,7 @@ pub(super) mod types;
 
 pub use types::{ID3D11Device, ID3D11Texture2D};
 
-use super::{ComIid, ComInterface, ComPtr, E_POINTER, Guid, finish_out};
+use super::{ComIid, ComInterface, ComPtr, Guid, finish_out};
 
 /// `D3D11_TEXTURE2D_DESC` (11 × `u32`).
 #[repr(C)]
@@ -562,20 +562,8 @@ impl ComPtr<ID3D11Fence> {
     /// `ID3D11Fence::CreateSharedHandle` (slot 7).
     #[inline]
     pub fn create_shared_handle(&self, access: u32) -> Result<*mut c_void, i32> {
-        let mut handle: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `self.ptr` is a valid `ID3D11Fence` whose vtable slot 7 is `CreateSharedHandle`, and all borrowed arguments/out-pointers stay valid for the call.
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(usize, usize, u32, usize, *mut *mut c_void) -> i32 =
-                std::mem::transmute(self.vtable_slot(7));
-            f(self.as_raw(), 0, access, 0, &mut handle)
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        if handle.is_null() {
-            return Err(E_POINTER);
-        }
-        Ok(handle)
+        // SAFETY: `self.ptr` is a valid `ID3D11Fence` whose vtable slot 7 is `CreateSharedHandle`.
+        unsafe { crate::com::create_shared_handle_at(self, 7, access) }
     }
 
     /// `ID3D11Fence::GetCompletedValue` (slot 8).

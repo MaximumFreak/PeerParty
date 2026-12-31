@@ -171,8 +171,8 @@ impl PeerCache {
 #[derive(Default)]
 struct St {
     tcp: HashMap<(PeerId, String), Arc<Tcp>>,
-    /// Client-side TCP listeners handed out by `tcp_dest`: local listener addr -> (id, original stand-in dest).
-    tcp_dests: HashMap<SocketAddrV4, (u64, SocketAddrV4)>,
+    /// Client-side TCP listeners handed out by `tcp_dest`: local listener addr -> (id, original stand-in dest, pending peer until accepted into `tcp`).
+    tcp_dests: HashMap<SocketAddrV4, (u64, SocketAddrV4, Option<PeerId>)>,
     /// Streams a peer asked for that are still connecting to the game: they count toward
     /// its limit, and one closed (or whose peer left) meanwhile is dropped once connected.
     connecting: HashSet<(PeerId, String)>,

@@ -39,6 +39,36 @@ pub use peer_id::PeerId;
 #[cfg(windows)]
 pub use wake::WakeHandle;
 
+/// Feeds `data` into `compress` as 64-byte Merkle–Damgård blocks with `0x80` padding,
+/// zero fill, and the caller-encoded 8-byte bit-length trailer.
+pub(crate) fn for_each_padded_block(
+    data: &[u8],
+    len_bytes: [u8; 8],
+    mut compress: impl FnMut(&[u8; 64]),
+) {
+    let (blocks, rem) = data.as_chunks::<64>();
+    for block in blocks {
+        compress(block);
+    }
+    let mut tail = [0u8; 128];
+    if let Some(dst) = tail.get_mut(..rem.len()) {
+        dst.copy_from_slice(rem);
+    }
+    if let Some(slot) = tail.get_mut(rem.len()) {
+        *slot = 0x80;
+    }
+    let total_tail_len = if rem.len() < 56 { 64 } else { 128 };
+    if let Some(dst) = tail.get_mut(total_tail_len - 8..total_tail_len) {
+        dst.copy_from_slice(&len_bytes);
+    }
+    if let Some(active) = tail.get(..total_tail_len) {
+        let (tail_blocks, _) = active.as_chunks::<64>();
+        for block in tail_blocks {
+            compress(block);
+        }
+    }
+}
+
 /// Fills `buf` from the OS's secure random source.
 pub fn random(buf: &mut [u8]) {
     #[expect(clippy::expect_used, reason = "OS CSPRNG failure is unrecoverable")]
