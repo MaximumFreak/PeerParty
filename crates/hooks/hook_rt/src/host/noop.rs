@@ -344,8 +344,12 @@ impl ProcessHost for NoopHost {
         0
     }
 
-    fn watch_stop(&self, _: &str) -> ! {
-        std::process::exit(1)
+    #[expect(
+        clippy::panic,
+        reason = "NoopHost is a test-only host; unwinding via panic avoids exiting the test runner"
+    )]
+    fn watch_stop(&self, what: &str) -> ! {
+        panic!("NoopHost::watch_stop called: {what}");
     }
 
     fn watch_in_loader(&self) -> bool {
@@ -411,4 +415,15 @@ impl WindowStateHost for NoopHost {
 
 impl InputStateHost for NoopHost {
     fn log_summary(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "NoopHost::watch_stop called: boom")]
+    fn watch_stop_panics_instead_of_exiting_process() {
+        NoopHost.watch_stop("boom");
+    }
 }

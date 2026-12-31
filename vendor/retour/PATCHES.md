@@ -3,7 +3,7 @@
 This directory vendors `retour` 0.3.1 (BSD-2-Clause, see [LICENSE](LICENSE)) via
 `[patch.crates-io]` in the workspace `Cargo.toml`.
 
-PeerParty carries eight local fixes over upstream `retour` 0.3.1:
+PeerParty carries nine local fixes over upstream `retour` 0.3.1:
 
 1. **Locate the real RIP-relative displacement offset**
    - Files: `src/arch/x86/trampoline/disasm.rs`, `src/arch/x86/trampoline/mod.rs`
@@ -77,6 +77,16 @@ PeerParty carries eight local fixes over upstream `retour` 0.3.1:
    - Upstream stored `bytes: &'static [u8]` via `slice::from_raw_parts`.
    - Replaced with an owned inline `[u8; 15]` stack buffer and `len: u8` (guarding
      `1..=15` bytes) with a safe `Instruction::as_slice(&self) -> &[u8]`.
+
+9. **Eliminate second live-memory read in `Instruction::new`**
+   - File: `src/arch/x86/trampoline/disasm.rs`
+   - Upstream called `udis::ud_disassemble` (reading bytes via `udis_read_address`)
+     and then re-read live executable memory with `slice::from_raw_parts`.
+   - `ReadCursor` now records every byte read by `udis_read_address` into its
+     bounded `[u8; MAX_READ_BYTES]` buffer and tracks `target` + `read`, so
+     `Instruction::new` copies directly from the bytes `udis` actually decoded
+     without issuing a second read of live executable memory (and handles any
+     `udis` lookahead/peek caching across consecutive instructions).
 
 ## Toolchain Compatibility Note
 

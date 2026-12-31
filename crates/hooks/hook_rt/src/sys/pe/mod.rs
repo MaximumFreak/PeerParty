@@ -598,7 +598,27 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
 static WRITE_SLOT_LOCK: peerparty_core::sync::traced::Mutex<()> =
     peerparty_core::sync::traced::Mutex::new("rt.pe.write_slot", ());
 
-/// Overwrites one import slot, which normally sits in a read-only page.
+/// Outcome of an IAT slot write via [`write_slot_status`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteSlotStatus {
+    /// Slot was written and the page's original protection was restored.
+    Ok,
+    /// Slot was written, but restoring the page's original protection failed.
+    WrittenRestoreFailed,
+    /// Slot was not written (null/unaligned pointer, non-Windows target, or initial `VirtualProtect` failed).
+    Failed,
+}
+
+impl WriteSlotStatus {
+    /// Returns `true` if the replacement pointer was stored in the slot.
+    pub fn written(self) -> bool {
+        matches!(self, Self::Ok | Self::WrittenRestoreFailed)
+    }
+}
+
+/// Overwrites one import slot, which normally sits in a read-only page, returning
+/// the full [`WriteSlotStatus`] so callers can distinguish a failed restore from a
+/// successful write or a failed write.
 ///
 /// Serializes `VirtualProtect` page-permission transitions across threads so two
 /// concurrent IAT writes on the same page cannot restore `PAGE_READONLY` while
@@ -607,13 +627,13 @@ static WRITE_SLOT_LOCK: peerparty_core::sync::traced::Mutex<()> =
 ///
 /// # Safety
 /// `slot` must point to a valid, aligned IAT slot in the current process.
-pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
+pub unsafe fn write_slot_status(slot: *mut usize, value: usize) -> WriteSlotStatus {
     #[cfg(windows)]
     {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
         if slot.is_null() || !slot.is_aligned() {
-            return false;
+            return WriteSlotStatus::Failed;
         }
         let _guard = WRITE_SLOT_LOCK.lock();
         // SAFETY: Caller guarantees `slot` is a valid aligned IAT slot (null/alignment checked
@@ -621,7 +641,7 @@ pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
         unsafe {
             let mut old = 0u32;
             if VirtualProtect(slot.cast(), size_of::<usize>(), PAGE_READWRITE, &mut old) == 0 {
-                return false;
+                return WriteSlotStatus::Failed;
             }
             AtomicUsize::from_ptr(slot).store(value, Ordering::Release);
             let mut restored = 0u32;
@@ -629,15 +649,28 @@ pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
                 crate::log!(
                     "pe::write_slot: failed to restore page protection ({old:#x}) at {slot:p}"
                 );
+                return WriteSlotStatus::WrittenRestoreFailed;
             }
-            true
+            WriteSlotStatus::Ok
         }
     }
     #[cfg(not(windows))]
     {
         let _ = (slot, value);
-        false
+        WriteSlotStatus::Failed
     }
+}
+
+/// Overwrites one import slot, which normally sits in a read-only page.
+///
+/// Returns `true` if the replacement pointer was written. Callers that need to
+/// distinguish a page-protection restore failure should use [`write_slot_status`].
+///
+/// # Safety
+/// `slot` must point to a valid, aligned IAT slot in the current process.
+pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
+    // SAFETY: Forwarded directly to `write_slot_status` with the same contract.
+    unsafe { write_slot_status(slot, value) }.written()
 }
 
 /// The name at `rva`, read no further than the image's `size` (a name left without

@@ -423,7 +423,7 @@ mod tests {
     #[test]
     fn bounded_slice_mut_handles_null_zero_unaligned_oversized_and_valid() {
         let mut data = [1u32, 2, 3];
-        let mut raw = [0u8; 16];
+        let mut raw = [0u32; 4];
         // SAFETY: Invalid calls return `None` before dereferencing; valid call borrows `data`
         // exclusively within this test.
         unsafe {
@@ -434,7 +434,7 @@ mod tests {
             assert_eq!(bounded_slice_mut::<u32>(std::ptr::null_mut(), 1, 8), None);
             assert_eq!(bounded_slice_mut(data.as_mut_ptr(), 4, 3), None);
 
-            let unaligned = raw.as_mut_ptr().add(1).cast::<u32>();
+            let unaligned = raw.as_mut_ptr().cast::<u8>().add(1).cast::<u32>();
             assert_eq!(bounded_slice_mut(unaligned, 1, 4), None);
 
             let slice = bounded_slice_mut(data.as_mut_ptr(), 3, 3).unwrap();
