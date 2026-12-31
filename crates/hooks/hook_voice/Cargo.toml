@@ -15,7 +15,7 @@ test-util = []
 peerparty_core = { path = "../../core/core" }
 peerparty_hook_rt = { path = "../hook_rt" }
 # Opus in pure Rust, so the hook needs no C toolchain or codec DLL.
-rusty-opus = "=1.1.1"
+rusty-opus = "=1.2.2"
 
 [target.'cfg(windows)'.dependencies]
 peerparty_hook_input = { path = "../hook_input" }
