@@ -111,6 +111,7 @@ impl TlsStream {
                 needs_more_input: false,
                 nonblocking: false,
                 eof: false,
+                server_cert: None,
                 client: Some((creds, target)),
             }),
             Err(e) => {
