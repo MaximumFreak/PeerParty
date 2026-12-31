@@ -1,0 +1,22 @@
+name: CI Workspace Mtime Cache
+description: Restores or saves SHA-256-verified source mtimes alongside Swatinem/rust-cache workspace artifacts.
+
+inputs:
+  mode:
+    description: "'restore' before cargo builds, or 'save' after cargo builds on cache miss"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Run ci_mtime_cache (${{ inputs.mode }})
+      shell: bash
+      env:
+        MTIME_MODE: ${{ inputs.mode }}
+      run: |
+        set -euo pipefail
+        py=python3
+        if ! command -v "$py" >/dev/null 2>&1; then
+          py=python
+        fi
+        "$py" tools/ci_mtime_cache.py "$MTIME_MODE"

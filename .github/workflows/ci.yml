@@ -389,10 +389,18 @@ jobs:
           component: clippy
 
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-dev-core
+          shared-key: ci-win-dev-core-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Install cargo-nextest
         uses: ./.github/actions/install-nextest
@@ -418,6 +426,12 @@ jobs:
           cargo nextest run --profile ci --test-threads 6 --locked @coreArgs
           if ($LASTEXITCODE -ne 0) { throw "core/shared nextest failed" }
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
   win-hook-x64:
     name: Windows Checks & Tests (hook x64)
     needs: changes
@@ -439,10 +453,18 @@ jobs:
           component: clippy
 
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-dev-hook-x64-v1
+          shared-key: ci-win-dev-hook-x64-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Install cargo-nextest
         uses: ./.github/actions/install-nextest
@@ -510,6 +532,12 @@ jobs:
             Write-Host "No Windows-only hook doctests present in selected crates; skipping cargo test --doc."
           }
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
   win-hook-x86:
     name: Windows Checks & Tests (hook x86)
     needs: changes
@@ -532,10 +560,18 @@ jobs:
           component: clippy
 
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-dev-hook-x86-v1
+          shared-key: ci-win-dev-hook-x86-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Install cargo-nextest
         uses: ./.github/actions/install-nextest
@@ -560,6 +596,12 @@ jobs:
           cargo nextest run --profile ci --locked --lib @x86Args --target i686-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "x86 unit tests failed" }
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
   win-app:
     name: Windows Checks & Tests (app)
     needs: changes
@@ -581,10 +623,18 @@ jobs:
           component: clippy
 
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-dev-app
+          shared-key: ci-win-dev-app-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Install cargo-nextest
         uses: ./.github/actions/install-nextest
@@ -640,6 +690,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "app doctests failed" }
           }
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
   win-build-hook:
     name: Windows Hook Build (${{ matrix.arch }})
     needs: changes
@@ -665,16 +721,30 @@ jobs:
           target: ${{ matrix.arch == 'x86' && 'i686-pc-windows-msvc' || '' }}
 
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-hook-${{ matrix.arch }}-v4
+          shared-key: ci-win-testexe-hook-${{ matrix.arch }}-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Build and verify ${{ matrix.arch }} hook DLL
         uses: ./.github/actions/build-win-hook
         with:
           arch: ${{ matrix.arch }}
           profile: testexe
+
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
 
       - name: Upload ${{ matrix.arch }} hook DLL
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -739,10 +809,18 @@ jobs:
           target: ${{ steps.hooks_check.outputs.need_i686 }}
 
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-app-v2
+          shared-key: ci-win-testexe-app-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Build app (with non-test warning check)
         uses: ./.github/actions/build-win-app
@@ -751,6 +829,12 @@ jobs:
           channel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
           no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '' }}
           strict-warnings: "true"
+
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         uses: ./.github/actions/verify-win-exe
@@ -803,10 +887,18 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-linux-dev-core-hooks-v1
+          shared-key: ci-linux-dev-core-hooks-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Install cargo-nextest
         uses: ./.github/actions/install-nextest
@@ -896,6 +988,12 @@ jobs:
             cargo check --locked -p "$crate" --all-features
           done
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
   verify-ci-image:
     name: Verify Linux CI Image Signature (Cosign)
     needs: changes
@@ -946,10 +1044,18 @@ jobs:
           persist-credentials: false
 
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-linux-dev-app-v1
+          shared-key: ci-linux-dev-app-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Install headless Vulkan ICD (Lavapipe)
         if: >-
@@ -1019,6 +1125,12 @@ jobs:
           cargo build --locked -p peerparty_vk_layer
           python3 tests/linux_runtime_probe.py --vk-layer target/debug/libpeerparty_vk_layer.so
 
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
   linux-build:
     name: Linux Build (SteamOS / x86_64)
     needs: [changes, verify-ci-image]
@@ -1041,10 +1153,18 @@ jobs:
           persist-credentials: false
 
       - name: Cache Cargo artifacts
+        id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-linux-testexe-app-v3
+          shared-key: ci-linux-testexe-app-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
 
       - name: Build Linux / SteamOS app and Vulkan capture layers (with non-test warning check)
         uses: ./.github/actions/build-linux-app
@@ -1055,6 +1175,12 @@ jobs:
           strict-warnings: "true"
           icon-out: linux-out/peerparty.png
           vk-layer-out-dir: linux-out/vk-layer
+
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
 
       - name: Summarize and check Linux binary sizes
         uses: ./.github/actions/check-binary-sizes
