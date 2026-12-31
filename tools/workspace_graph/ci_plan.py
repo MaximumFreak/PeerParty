@@ -155,6 +155,67 @@ LINUX_FULL_BUILD_RE = re.compile(
 )
 
 
+def choose_hook_shard_count(pkg_count: int) -> int:
+    """Choose 0, 1, 2, or 3 Windows hook test shards based on affected crate count.
+
+    Small PRs (<=8 crates) stay on a single runner to avoid runner allocation overhead,
+    while large or full runs fan out across up to 3 balanced parallel shards.
+    """
+    if pkg_count <= 0:
+        return 0
+    if pkg_count <= 8:
+        return 1
+    if pkg_count <= 18:
+        return 2
+    return 3
+
+
+def _crate_weight(graph: WorkspaceGraph, pkg: str) -> int:
+    """Estimate compile+test weight for a workspace package from its Rust source bytes."""
+    rev = {name: member for member, name in graph.pkg_name.items()}
+    member = rev.get(pkg)
+    total = 0
+    if member is not None:
+        src_dir = graph.root / member / "src"
+        if src_dir.is_dir():
+            for p in src_dir.rglob("*.rs"):
+                try:
+                    total += p.stat().st_size
+                except OSError:
+                    continue
+    weight = max(total, 1)
+    # `peerparty_hook` transitively compiles all 33 hook library crates before linking
+    # its own test binary, so weight it heavier so LPT isolates it from other big crates.
+    if pkg == "peerparty_hook":
+        weight = int(weight * 3.5)
+    elif pkg == "peerparty_core":
+        weight = int(weight * 1.5)
+    return weight
+
+
+def shard_packages(graph: WorkspaceGraph, pkgs: list[str], total_shards: int) -> list[list[str]]:
+    """Partition `pkgs` into `total_shards` weight-balanced, deterministic shards (LPT)."""
+    if total_shards <= 0:
+        raise ValueError(f"total_shards must be >= 1, got {total_shards}")
+    unique = sorted(dict.fromkeys(pkgs))
+    if not unique:
+        return [[] for _ in range(total_shards)]
+    if total_shards == 1:
+        return [unique]
+
+    weighted = sorted(
+        ((_crate_weight(graph, pkg), pkg) for pkg in unique),
+        key=lambda item: (-item[0], item[1]),
+    )
+    bins: list[list[str]] = [[] for _ in range(total_shards)]
+    loads = [0] * total_shards
+    for weight, pkg in weighted:
+        idx = min(range(total_shards), key=lambda i: (loads[i], len(bins[i]), i))
+        bins[idx].append(pkg)
+        loads[idx] += weight
+    return [sorted(b) for b in bins]
+
+
 def compute_ci_plan(
     graph: WorkspaceGraph,
     *,
@@ -289,6 +350,8 @@ def compute_ci_plan(
     test_hook = bool(hook_pkgs)
     test_app = bool(app_pkgs)
     linux_ci = bool(core_pkgs or linux_pkgs)
+    hook_x64_shards = list(range(choose_hook_shard_count(len(hook_pkgs))))
+    hook_x86_shards = list(range(choose_hook_shard_count(len(hook_x86_pkgs))))
 
     return {
         "run_all": run_all,
@@ -298,6 +361,8 @@ def compute_ci_plan(
         "core_pkgs": core_pkgs,
         "hook_pkgs": hook_pkgs,
         "hook_x86_pkgs": hook_x86_pkgs,
+        "hook_x64_shards": hook_x64_shards,
+        "hook_x86_shards": hook_x86_shards,
         "app_pkgs": app_pkgs,
         "linux_app_pkgs": linux_app_pkgs,
         "linux_hook_pkgs": linux_hook_pkgs,

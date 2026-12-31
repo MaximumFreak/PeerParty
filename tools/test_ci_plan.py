@@ -146,6 +146,30 @@ class CiPlanTriggerTests(unittest.TestCase):
         self.assertTrue(plan["win_full_build"])
         self.assertTrue(plan["linux_full_build"])
 
+    def test_hook_sharding_scales_and_covers_all_crates_disjointly(self) -> None:
+        small = self._plan(["crates/hooks/hook_steam/src/lib.rs"])
+        self.assertEqual(small["hook_x64_shards"], [0])
+        self.assertEqual(small["hook_x86_shards"], [0])
+
+        full = wg.compute_ci_plan(
+            self.graph, event_name="push", changed_files=None, pr_labels=set()
+        )
+        self.assertEqual(full["hook_x64_shards"], [0, 1, 2])
+        self.assertEqual(full["hook_x86_shards"], [0, 1, 2])
+
+        for key in ("hook_pkgs", "hook_x86_pkgs"):
+            pkgs = full[key]
+            assert isinstance(pkgs, list)
+            for total in (1, 2, 3):
+                bins = wg.shard_packages(self.graph, pkgs, total)
+                self.assertEqual(len(bins), total)
+                seen: list[str] = []
+                for b in bins:
+                    self.assertTrue(b, f"Empty shard in {key} with total={total}")
+                    seen.extend(b)
+                self.assertEqual(sorted(seen), sorted(pkgs))
+                self.assertEqual(len(seen), len(set(seen)))
+
 
 if __name__ == "__main__":
     unittest.main()
