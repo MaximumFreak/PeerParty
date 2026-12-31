@@ -96,18 +96,8 @@ impl Drop for Joining {
 /// A search on the LAN, waited for until `deadline`; empty when nobody answers.
 pub(crate) fn search(lan: &Lan, query: Query, deadline: Instant) -> Vec<Lobby> {
     let key = (lan.me(), lan.search(query));
-    let (m, cv) = &*WAITS;
-    let mut w = crate::sys::lock(m);
-    loop {
-        if let Some(r) = w.take_search(&key) {
-            return r;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Vec::new();
-        }
-        w = w.wait_timeout(cv, left);
-    }
+    peerparty_hook_rt::util::baas::wait_until(&WAITS, deadline, |w| w.take_search(&key))
+        .unwrap_or_default()
 }
 
 /// The end of a join the LAN is running, waited for until `deadline`.
@@ -117,18 +107,8 @@ pub(in crate::rallyhere::session) fn wait_join(
     deadline: Instant,
 ) -> JoinResult {
     let key = (lan.me(), lobby.to_string());
-    let (m, cv) = &*WAITS;
-    let mut w = crate::sys::lock(m);
-    loop {
-        if let Some(r) = w.take_join(&key) {
-            return r;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return JoinResult::TimedOut;
-        }
-        w = w.wait_timeout(cv, left);
-    }
+    peerparty_hook_rt::util::baas::wait_until(&WAITS, deadline, |w| w.take_join(&key))
+        .unwrap_or(JoinResult::TimedOut)
 }
 
 /// The leader's copy decides who joins (`Lan::set_join_check`): the session must be
