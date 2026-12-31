@@ -163,8 +163,13 @@ def login(plat):
     fn("EOS_Connect_Login", None, C.c_void_p, C.c_void_p, C.c_void_p, CB)(
         conn, C.byref(lo), None, f
     )
-    tick_until(plat, lambda: "r" in done, 10, "Connect_Login")
+    if not tick_until(plat, lambda: "r" in done, 10, "Connect_Login"):
+        check("Connect_Login completed", False, "timeout")
+        finish()
     me = done.get("id")
+    if not me:
+        check("Connect_Login returned LocalUserId", False, done.get("r"))
+        finish()
     buf = C.create_string_buffer(64)
     n = C.c_int32(64)
     fn("EOS_ProductUserId_ToString", C.c_int32, C.c_void_p, C.c_char_p, C.POINTER(C.c_int32))(

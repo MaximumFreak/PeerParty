@@ -49,7 +49,6 @@ jobs:
       app_pkgs: ${{ steps.plan.outputs.app_pkgs }}
       linux_app_pkgs: ${{ steps.plan.outputs.linux_app_pkgs }}
       linux_hook_pkgs: ${{ steps.plan.outputs.linux_hook_pkgs }}
-      linux_pkgs: ${{ steps.plan.outputs.linux_pkgs }}
       hook_hash: ${{ steps.plan.outputs.hook_hash }}
       hooks_cached: ${{ steps.hook_cache.outputs.cache-hit == 'true' }}
 
@@ -288,6 +287,7 @@ jobs:
           export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
           export RUSTUP_TOOLCHAIN="$RUST_CHANNEL"
           log_dir="$(mktemp -d)"
+          trap 'rm -rf "$log_dir"' EXIT
           pids=()
           titles=()
 

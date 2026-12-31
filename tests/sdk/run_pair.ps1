@@ -162,6 +162,10 @@ try {
             }
             $p = if ($Direct) {
                 # The role starts peerparty (one session for every copy), so it needs the exe.
+                if (-not $savedEnv.ContainsKey('PPTEST_PEERPARTY')) {
+                    $prev = Get-Item 'env:PPTEST_PEERPARTY' -ErrorAction SilentlyContinue
+                    $savedEnv['PPTEST_PEERPARTY'] = if ($null -ne $prev) { $prev.Value } else { $null }
+                }
                 $env:PPTEST_PEERPARTY = $pp
                 Start-Process -FilePath $py -ArgumentList @("`"$runTest`"", $role) `
                     -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory $stageDir

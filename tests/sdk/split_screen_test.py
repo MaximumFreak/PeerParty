@@ -179,7 +179,6 @@ from _common import Harness  # noqa: E402
 from _win32_capture import open_k32_session_api, pid_alive, wait_for  # noqa: E402
 
 _H = Harness(DIR, ROLE)
-_H.install_excepthook()
 log, check, finish, skip = _H.log, _H.check, _H.finish, _H.skip
 
 k32 = open_k32_session_api()
@@ -242,7 +241,18 @@ def own_keys():
     return found
 
 
+session = None
+solo = None
+
+
 def clean():
+    for proc in (session, solo):
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
     shutil.rmtree(os.path.dirname(SAVE_DIR), ignore_errors=True)
     shutil.rmtree(os.path.dirname(os.path.dirname(GAME_FILE)), ignore_errors=True)
     for path in [rf"Software\PeerPartyTest{TAG}\Game", rf"Software\PeerPartyTest{TAG}"]:
@@ -263,6 +273,7 @@ def clean():
 import atexit
 
 atexit.register(clean)
+_H.install_excepthook(on_crash=clean)
 
 # The copy is the programs started from the game's folder (tree.rs). Both the starter
 # and the game it starts are this interpreter, so that folder is the interpreter's:
@@ -564,4 +575,4 @@ with open(os.path.join(DIR, "solo.err"), "w") as solo_err:
         solo.wait(timeout=60)
     except subprocess.TimeoutExpired:
         solo.kill()
-finish()
+finish(before_exit=clean)

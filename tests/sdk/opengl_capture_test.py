@@ -27,6 +27,7 @@ ROLE = sys.argv[1]
 HERE = os.path.abspath(__file__)
 sys.path.insert(0, os.path.dirname(HERE))
 from _win32_capture import (  # noqa: E402
+    NO_WINDOW,
     RECT,
     WNDCLASSEXW,
     WNDPROC,
@@ -42,8 +43,6 @@ from _win32_capture import (  # noqa: E402
     wait_for_hooks_ready,
     write_json_atomic,
 )
-
-NO_WINDOW = 0x08000000
 
 CS_OWNDC = 0x0020
 WS_OVERLAPPEDWINDOW = 0x00CF0000
