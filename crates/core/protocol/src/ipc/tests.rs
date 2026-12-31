@@ -560,3 +560,17 @@ fn adversarial_ipc_lines_and_boundaries_reject_cleanly() {
     let n = Notice::from_json(&empty_obj);
     assert_eq!(n.code, NoticeCode::Text);
 }
+
+#[test]
+fn hotkeys_are_bounded_to_max_hotkeys() {
+    let vks: Vec<u32> = (1..=100).collect();
+    let msg = HostMsg::from_json(&HostMsg::Hotkeys { vks }.to_json());
+    match msg {
+        Some(HostMsg::Hotkeys { vks }) => {
+            assert_eq!(vks.len(), 64);
+            assert_eq!(vks.first().copied(), Some(1));
+            assert_eq!(vks.last().copied(), Some(64));
+        }
+        other => panic!("expected bounded Hotkeys, got {other:?}"),
+    }
+}

@@ -144,6 +144,12 @@ impl Conn {
         }
     }
 
+    /// Outbound send queue cap for this connection: four of its maximum frames
+    /// (`64 MiB` for friends/LAN, `8 MiB` for public strangers).
+    pub(crate) fn send_queue_max(&self) -> usize {
+        4 * self.frame_max()
+    }
+
     /// Queues a message. Never blocks; a dead connection drops it. False only when it was
     /// dropped as too big for this connection (the peer would never get it, connected or
     /// not).
@@ -214,7 +220,7 @@ impl Conn {
             return;
         };
         let len = frame.len();
-        if self.queued.fetch_add(len, Ordering::Relaxed) + len > SEND_QUEUE_MAX {
+        if self.queued.fetch_add(len, Ordering::Relaxed) + len > self.send_queue_max() {
             self.queued.fetch_sub(len, Ordering::Relaxed);
             drop(guard);
             if !self.overflowed.swap(true, Ordering::Relaxed) {

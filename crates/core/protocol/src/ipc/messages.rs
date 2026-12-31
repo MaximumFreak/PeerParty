@@ -4,6 +4,9 @@ use crate::json::{Json, json_obj};
 
 use super::notice::{MAX_TEXT, Notice, flag, msg_type, text};
 
+/// Maximum number of reserved hotkey virtual-key codes accepted from IPC.
+const MAX_HOTKEYS: usize = 64;
+
 /// The launcher's commands to the hook.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostMsg {
@@ -314,6 +317,7 @@ impl HostMsg {
                     .get("vks")
                     .as_arr()
                     .iter()
+                    .take(MAX_HOTKEYS)
                     .filter_map(|x| x.as_u64().and_then(|n| u32::try_from(n).ok()))
                     .collect(),
             },

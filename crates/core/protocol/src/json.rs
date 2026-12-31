@@ -575,8 +575,16 @@ impl Parser<'_> {
 }
 
 /// A number's text: an integer when it has no fraction or exponent and fits 64 bits,
-/// else an `f64`.
+/// else a finite `f64`. Rejects non-RFC-8259 leading `+`, leading zeros, and overflow.
 fn number(text: &str) -> Option<Json> {
+    if text.starts_with('+') {
+        return None;
+    }
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let int_part = unsigned.split(['.', 'e', 'E']).next().unwrap_or("");
+    if int_part.is_empty() || (int_part.len() > 1 && int_part.starts_with('0')) {
+        return None;
+    }
     if !text.contains(['.', 'e', 'E']) {
         if text.starts_with('-') {
             if let Ok(n) = text.parse::<i64>() {
@@ -586,7 +594,10 @@ fn number(text: &str) -> Option<Json> {
             return Some(Json::U64(n));
         }
     }
-    text.parse().ok().map(Json::Num)
+    text.parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
+        .map(Json::Num)
 }
 
 #[cfg(test)]
@@ -610,9 +621,15 @@ mod tests {
         assert!(v.get("missing").is_null());
         assert_eq!(Json::parse(&v.to_string()), Some(v));
         assert_eq!(Json::parse("{\"a\":1} x"), None);
-        // An out-of-range number reads as infinity, and is written as null, not "inf".
-        let big = Json::parse("{\"v\":1e999}").unwrap();
-        assert_eq!(big.to_string(), "{\"v\":null}");
+        // Out-of-range numbers are rejected at parse time; manually constructed
+        // non-finite values still serialize as null, not "inf".
+        assert_eq!(Json::parse("{\"v\":1e999}"), None);
+        assert_eq!(Json::Num(f64::INFINITY).to_string(), "null");
+        assert_eq!(Json::Num(f64::NAN).to_string(), "null");
+        // Non-RFC-8259 leading `+` and invalid leading zeros are rejected.
+        for bad in ["+1", "+0", "007", "01", "-01", "00.5", ".5", "-", "+"] {
+            assert_eq!(Json::parse(bad), None, "bad number={bad}");
+        }
     }
 
     /// 64-bit ids come back to the last digit; through an f64 they didn't.

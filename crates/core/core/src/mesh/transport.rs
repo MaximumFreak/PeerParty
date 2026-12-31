@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::conn::{Conn, SEND_QUEUE_MAX, pack_udp_v4};
+use super::conn::{Conn, pack_udp_v4};
 use super::framing::{read_frame_into, read_frame_max, run_writer, write_frame};
 use super::sink::Sink;
 use super::types::{Config, PeerSeq, TransportHandle, WireFrame};
@@ -365,7 +365,7 @@ fn spawn_conn_threads(
                 sink_recv.log(&format!(
                     "lan cut {}: it stopped taking data ({} MiB queued)",
                     conn_recv.peer,
-                    SEND_QUEUE_MAX >> 20
+                    conn_recv.send_queue_max() >> 20
                 ));
             }
             sink_recv.disconnected(&conn_recv);
