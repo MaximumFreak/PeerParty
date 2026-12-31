@@ -352,8 +352,14 @@ impl TlsStream {
         }
         let base = self.incoming.as_ptr() as usize;
         match extra {
-            Some((at, n)) if at >= base && at - base + n <= self.incoming.len() => {
-                self.incoming.copy_within(at - base..at - base + n, 0);
+            Some((at, n))
+                if at
+                    .checked_sub(base)
+                    .and_then(|o| o.checked_add(n))
+                    .is_some_and(|end| end <= self.incoming.len()) =>
+            {
+                let start = at - base;
+                self.incoming.copy_within(start..start + n, 0);
                 self.incoming.truncate(n);
             }
             Some((at, n)) => {

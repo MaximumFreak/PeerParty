@@ -245,7 +245,7 @@ pub fn serve_ws<S: Read + Write>(
             match opcode {
                 OP_PING => {
                     if payload.len() > 125 {
-                        send_ws_close(&mut stream, None);
+                        send_ws_close(&mut stream, Some(1002));
                         return;
                     }
                     let pong = frame(OP_PONG, &payload);
@@ -277,7 +277,10 @@ pub fn serve_ws<S: Read + Write>(
                         frag_op = 0;
                     }
                 }
-                _ => {}
+                _ => {
+                    send_ws_close(&mut stream, Some(1002));
+                    return;
+                }
             }
         }
         if cursor == buf.len() {

@@ -434,9 +434,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn destroy(_h: usize, user: usize) -> PartyError {
         with(|s| {
             s.handles.retain(|h| *h != user);
-            if !s.handles.contains(&user) {
-                s.users.retain(|u| user_ptr(u) != user);
-            }
+            s.users.retain(|u| user_ptr(u) != user);
         });
         OK
     }
