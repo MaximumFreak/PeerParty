@@ -90,29 +90,11 @@ pub fn try_frozen<R>(at: usize, f: impl FnOnce() -> R) -> Result<R, FreezeTimeou
     Ok(r)
 }
 
-/// Runs `f` (which must not allocate, lock or log: a paused thread may hold the heap or
-/// a lock) with every other thread of the process paused, none of them with its next
-/// instruction in the first bytes of the function at `at` (the bytes a hook overwrites:
-/// a thread paused there would resume into the middle of the new jump). For hooks
-/// switched on while the game runs (the overlay's); the start-up hooks go in before the
-/// game's threads exist, so in the hook's own start (`watch::starting`, under the loader
-/// lock) nothing is paused.
-#[inline]
-pub fn frozen<R>(at: usize, f: impl FnOnce() -> R) -> R {
-    let paused = freeze(&[at]);
-    let r = f();
-    #[cfg(windows)]
-    drop(paused);
-    #[cfg(not(windows))]
-    let _ = paused;
-    r
-}
-
-/// The process's other threads, paused until this is dropped (`freeze`).
+/// The process's other threads, paused until this is dropped (`try_freeze`).
 #[cfg(windows)]
 pub struct Paused(Vec<(windows_sys::Win32::Foundation::HANDLE, bool)>);
 
-/// The process's other threads, paused until this is dropped (`freeze`).
+/// The process's other threads, paused until this is dropped (`try_freeze`).
 #[cfg(not(windows))]
 pub struct Paused(());
 
@@ -246,22 +228,6 @@ pub fn try_freeze(at: &[usize]) -> Result<Option<Paused>, FreezeTimeout> {
     {
         let _ = at;
         Ok(None)
-    }
-}
-
-/// Pauses every other thread of the process, none of them with its next instruction in
-/// the first bytes of any function in `at` (see `frozen`), until the result is dropped;
-/// None (nothing paused) in the hook's own start, under Wine/Proton (see
-/// `should_freeze`), or if [`try_freeze`] times out (all threads are resumed cleanly).
-/// One function, not generic: every hook armed while the game runs goes through it.
-#[inline(never)]
-pub fn freeze(at: &[usize]) -> Option<Paused> {
-    match try_freeze(at) {
-        Ok(paused) => paused,
-        Err(err) => {
-            log!("hook: {err}; resumed all suspended threads");
-            None
-        }
     }
 }
 
