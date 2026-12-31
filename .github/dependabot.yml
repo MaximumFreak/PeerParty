@@ -57,6 +57,18 @@ updates:
           - "*"
     commit-message:
       prefix: "ci"
+  - package-ecosystem: "docker"
+    directory: "/.devcontainer"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      devcontainer-docker:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci"
   - package-ecosystem: "pip"
     directory: "/.github"
     schedule:

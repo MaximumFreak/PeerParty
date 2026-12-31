@@ -281,6 +281,7 @@ jobs:
           target: x86_64-pc-windows-msvc
           profile: release
           artifacts: peerparty.exe=${{ steps.verify.outputs.sha256 }}
+          extra-artifacts-dir: hook-dlls
 
       - name: Upload Windows release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

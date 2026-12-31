@@ -79,69 +79,14 @@ runs:
         ICON_OUT: ${{ inputs.icon-out }}
         VK_LAYER_OUT_DIR: ${{ inputs.vk-layer-out-dir }}
       run: |
+        set -euo pipefail
+        bash tools/elf_hardening.sh --max-glibc 2.35 "target/${APP_PROFILE}/peerparty"
+        bash tools/elf_hardening.sh "${VK_LAYER_OUT_DIR}/libpeerparty_vk_layer.so"
+        bash tools/elf_hardening.sh --elf32 "${VK_LAYER_OUT_DIR}/libpeerparty_vk_layer32.so"
         python3 - << 'EOF'
-        import os, pathlib, re, shutil, subprocess
+        import os, pathlib
 
-        profile = os.environ["APP_PROFILE"]
-        vk_dir = pathlib.Path(os.environ["VK_LAYER_OUT_DIR"])
         icon = pathlib.Path(os.environ["ICON_OUT"])
-        elf = pathlib.Path("target") / profile / "peerparty"
-        assert elf.read_bytes()[:5] == b"\x7fELF\x02", f"Expected 64-bit ELF binary at {elf}"
-        layer = vk_dir / "libpeerparty_vk_layer.so"
-        assert layer.read_bytes()[:5] == b"\x7fELF\x02", f"Expected 64-bit ELF shared library at {layer}"
-        layer32 = vk_dir / "libpeerparty_vk_layer32.so"
-        assert layer32.read_bytes()[:5] == b"\x7fELF\x01", f"Expected 32-bit ELF shared library at {layer32}"
         assert icon.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon at {icon}"
-
-        readelf = shutil.which("readelf")
-        assert readelf is not None, "readelf is required to verify Linux ELF hardening and glibc floor"
-
-        def verify_elf_hardening(path: pathlib.Path) -> str:
-            hdr = subprocess.check_output([readelf, "-h", str(path)], text=True)
-            if not re.search(r"^\s*Type:\s+DYN\b", hdr, re.MULTILINE):
-                raise SystemExit(f"ELF hardening check failed: {path} is not PIE/shared ET_DYN")
-
-            phdrs = subprocess.check_output([readelf, "-lW", str(path)], text=True)
-            if "GNU_RELRO" not in phdrs:
-                raise SystemExit(f"ELF hardening check failed: {path} is missing GNU_RELRO")
-            dyn = subprocess.check_output([readelf, "-dW", str(path)], text=True)
-            if not re.search(r"\b(?:BIND_NOW|DF_1_NOW)\b|FLAGS_1[^\n]*\bNOW\b", dyn):
-                raise SystemExit(
-                    f"ELF hardening check failed: {path} is missing Full RELRO (BIND_NOW / FLAGS_1 NOW)"
-                )
-            if re.search(r"\((?:RPATH|RUNPATH)\)", dyn):
-                raise SystemExit(
-                    f"ELF hardening check failed: {path} contains disallowed RPATH/RUNPATH"
-                )
-            stack_match = re.search(r"^\s*GNU_STACK\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S+)", phdrs, re.MULTILINE)
-            if not stack_match:
-                raise SystemExit(f"ELF hardening check failed: {path} is missing GNU_STACK header")
-            stack_flags = stack_match.group(1)
-            if "E" in stack_flags:
-                raise SystemExit(f"ELF hardening check failed: {path} has executable stack (GNU_STACK flags={stack_flags!r})")
-            return stack_flags
-
-        stack_flags = verify_elf_hardening(elf)
-        layer_stack_flags = verify_elf_hardening(layer)
-        layer32_stack_flags = verify_elf_hardening(layer32)
-
-        verinfo = subprocess.check_output([readelf, "--version-info", str(elf)], text=True)
-        max_ver = (0, 0, 0)
-        for m in re.finditer(r"\bGLIBC_(\d+)\.(\d+)(?:\.(\d+))?", verinfo):
-            ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
-            if ver > max_ver:
-                max_ver = ver
-        floor = (2, 35, 0)
-        if max_ver > floor:
-            raise SystemExit(
-                f"glibc ceiling check failed: {elf} requires GLIBC_{max_ver[0]}.{max_ver[1]}.{max_ver[2]} "
-                f"(max allowed {floor[0]}.{floor[1]}.{floor[2]} for Ubuntu 22.04)"
-            )
-        ver_str = f"{max_ver[0]}.{max_ver[1]}" + (f".{max_ver[2]}" if max_ver[2] else "")
-        print(
-            f"Verified Linux ELF binary (PIE/ET_DYN, Full RELRO GNU_RELRO+BIND_NOW, no RPATH/RUNPATH, "
-            f"NX GNU_STACK={stack_flags}, max GLIBC_{ver_str} <= 2.35), "
-            f"64-bit Vulkan layer (NX={layer_stack_flags}), 32-bit Vulkan layer (NX={layer32_stack_flags}), "
-            f"and PNG icon."
-        )
+        print(f"Verified PNG icon at {icon}.")
         EOF

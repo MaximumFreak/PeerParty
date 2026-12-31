@@ -11,6 +11,9 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import hygiene_check as hc  # noqa: E402
 
+_SHA = "a" * 40
+_HOOK_KEY = "key: hooks-testexe-v5-test\n"
+
 
 class HygieneCiTests(unittest.TestCase):
     def test_ci_image_tag_matches_toolchain(self) -> None:
@@ -23,7 +26,8 @@ class HygieneCiTests(unittest.TestCase):
             wf.mkdir(parents=True)
             digest = "0" * 64
             (wf / "ci.yml").write_text(
-                f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0@sha256:{digest}\n"
+                _HOOK_KEY
+                + f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0@sha256:{digest}\n"
                 "image: ghcr.io/maximumfreak/peerparty-ci-linux:latest\n"
                 "image: ghcr.io/maximumfreak/peerparty-ci-linux:${{ steps.rust.outputs.channel }}\n",
                 encoding="utf-8",
@@ -40,13 +44,15 @@ class HygieneCiTests(unittest.TestCase):
             wf.mkdir(parents=True)
             digest_ok = "a" * 64
             (wf / "ci.yml").write_text(
-                f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:{digest_ok}\n",
+                _HOOK_KEY
+                + f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:{digest_ok}\n",
                 encoding="utf-8",
             )
             self.assertEqual(hc.check_ci_image_tags(root), [])
 
             (wf / "ci.yml").write_text(
-                f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0@sha256:{digest_ok}\n"
+                _HOOK_KEY
+                + f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0@sha256:{digest_ok}\n"
                 "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0\n"
                 "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:bad\n"
                 f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@md5:{digest_ok}\n",
@@ -69,7 +75,8 @@ class HygieneCiTests(unittest.TestCase):
             wf.mkdir(parents=True)
             digest = "0" * 64
             (wf / "ci.yml").write_text(
-                f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0@sha256:{digest}\n",
+                _HOOK_KEY
+                + f"image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0@sha256:{digest}\n",
                 encoding="utf-8",
             )
             errs = hc.check_ci_image_tags(root)
@@ -124,7 +131,7 @@ class HygieneCiTests(unittest.TestCase):
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
-                "key: tool-cargo-nextest-0.9.154-Linux-X64\ntool: nextest@0.9.154\n",
+                _HOOK_KEY + "key: tool-cargo-nextest-0.9.154-Linux-X64\ntool: nextest@0.9.154\n",
                 encoding="utf-8",
             )
             (wf / "release.yml").write_text(
@@ -150,7 +157,7 @@ class HygieneCiTests(unittest.TestCase):
                 '[package]\nrust-version = "1.99.0"\n', encoding="utf-8"
             )
             (wf / "ci.yml").write_text(
-                "key: tool-cargo-nextest-0.9.153-Linux-X64\ntool: nextest@0.9.153\n",
+                _HOOK_KEY + "key: tool-cargo-nextest-0.9.153-Linux-X64\ntool: nextest@0.9.153\n",
                 encoding="utf-8",
             )
             (wf / "release.yml").write_text(
@@ -192,22 +199,22 @@ class HygieneCiTests(unittest.TestCase):
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
-                "      - name: Restore ruff\n"
-                "        uses: actions/cache/restore@v4\n"
+                _HOOK_KEY + "      - name: Restore ruff\n"
+                f"        uses: actions/cache/restore@{_SHA}\n"
                 "        with:\n"
                 "          path: ~/.cargo/bin/ruff\n"
                 "          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}\n"
                 "      - name: Install ruff\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: ruff@0.17.8\n"
                 "      - name: Restore cargo-nextest\n"
-                "        uses: actions/cache/restore@v4\n"
+                f"        uses: actions/cache/restore@{_SHA}\n"
                 "        with:\n"
                 "          path: ~/.cargo/bin/cargo-nextest\n"
                 "          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}\n"
                 "      - name: Install cargo-nextest\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: nextest@0.9.154\n",
                 encoding="utf-8",
@@ -215,22 +222,22 @@ class HygieneCiTests(unittest.TestCase):
             self.assertEqual(hc.check_ci_image_tags(root), [])
 
             (wf / "ci.yml").write_text(
-                "      - name: Restore ruff\n"
-                "        uses: actions/cache/restore@v4\n"
+                _HOOK_KEY + "      - name: Restore ruff\n"
+                f"        uses: actions/cache/restore@{_SHA}\n"
                 "        with:\n"
                 "          path: ~/.cargo/bin/ruff\n"
                 "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n"
                 "      - name: Install ruff\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: ruff@0.17.8\n"
                 "      - name: Restore cargo-nextest\n"
-                "        uses: actions/cache/restore@v4\n"
+                f"        uses: actions/cache/restore@{_SHA}\n"
                 "        with:\n"
                 "          path: ~/.cargo/bin/cargo-nextest\n"
                 "          key: tool-cargo-nextest-0.9.153-${{ runner.os }}-${{ runner.arch }}\n"
                 "      - name: Install cargo-nextest\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: nextest@0.9.154\n",
                 encoding="utf-8",
@@ -254,17 +261,17 @@ class HygieneCiTests(unittest.TestCase):
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
-                "      - name: Restore ruff\n"
-                "        uses: actions/cache/restore@v4\n"
+                _HOOK_KEY + "      - name: Restore ruff\n"
+                f"        uses: actions/cache/restore@{_SHA}\n"
                 "        with:\n"
                 "          path: ~/.cargo/bin/ruff\n"
                 "          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}\n"
                 "      - name: Install ruff\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: ruff@0.17.8\n"
                 "      - name: Save ruff\n"
-                "        uses: actions/cache/save@v4\n"
+                f"        uses: actions/cache/save@{_SHA}\n"
                 "        with:\n"
                 "          path: ~/.cargo/bin/ruff\n"
                 "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n",
@@ -274,15 +281,15 @@ class HygieneCiTests(unittest.TestCase):
             act_dir.mkdir(parents=True)
             (act_dir / "action.yml").write_text(
                 "    - name: Restore typos\n"
-                "      uses: actions/cache/restore@v4\n"
+                f"      uses: actions/cache/restore@{_SHA}\n"
                 "      with:\n"
                 "        key: tool-typos-1.53.0-${{ runner.os }}\n"
                 "    - name: Install typos\n"
-                "      uses: taiki-e/install-action@v2\n"
+                f"      uses: taiki-e/install-action@{_SHA}\n"
                 "      with:\n"
                 "        tool: typos@1.53.0\n"
                 "    - name: Save typos\n"
-                "      uses: actions/cache/save@v4\n"
+                f"      uses: actions/cache/save@{_SHA}\n"
                 "      with:\n"
                 "        key: tool-typos-1.52.0-${{ runner.os }}\n",
                 encoding="utf-8",
@@ -314,16 +321,16 @@ class HygieneCiTests(unittest.TestCase):
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
-                "jobs:\n"
+                _HOOK_KEY + "jobs:\n"
                 "  lint:\n"
                 "    steps:\n"
                 "      - name: Restore ruff\n"
-                "        uses: actions/cache/restore@v4\n"
+                f"        uses: actions/cache/restore@{_SHA}\n"
                 "        with:\n"
                 "          path: ~/.cargo/bin/ruff\n"
                 "          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}\n"
                 "      - name: Install ruff\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: ruff@0.17.8\n"
                 "      - name: Save ruff\n"
@@ -338,7 +345,7 @@ class HygieneCiTests(unittest.TestCase):
                 "          steps.restore-ruff.outputs.cache-hit != 'true'\n"
                 "          && runner.os == 'Linux'\n"
                 "          && runner.arch == 'X64'\n"
-                "        uses: actions/cache/save@v4\n"
+                f"        uses: actions/cache/save@{_SHA}\n"
                 "        with:\n"
                 "          path: ~/.cargo/bin/ruff\n"
                 "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n",
@@ -356,17 +363,17 @@ class HygieneCiTests(unittest.TestCase):
             )
 
             (wf / "ci.yml").write_text(
-                "jobs:\n"
+                _HOOK_KEY + "jobs:\n"
                 "  lint:\n"
                 "    steps:\n"
                 "      - name: Install ruff\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: ruff@0.17.8\n"
                 "      - name: Run ruff\n"
                 "        run: ruff check .\n"
                 "      - name: Save unrelated ruff cache\n"
-                "        uses: actions/cache/save@v4\n"
+                f"        uses: actions/cache/save@{_SHA}\n"
                 "        with:\n"
                 "          path: ~/.cargo/bin/ruff\n"
                 "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n",
@@ -381,7 +388,7 @@ class HygieneCiTests(unittest.TestCase):
                 "  using: composite\n"
                 "  steps:\n"
                 "    - name: Restore actionlint\n"
-                "      uses: actions/cache/restore@v4\n"
+                f"      uses: actions/cache/restore@{_SHA}\n"
                 "      with:\n"
                 "        key: tool-actionlint-1.7.11-${{ runner.os }}-${{ runner.arch }}\n"
                 "    - name: Install actionlint\n"
@@ -389,7 +396,7 @@ class HygieneCiTests(unittest.TestCase):
                 "      run: |\n"
                 '        url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
                 "    - name: Save actionlint\n"
-                "      uses: actions/cache/save@v4\n"
+                f"      uses: actions/cache/save@{_SHA}\n"
                 "      with:\n"
                 "        key: tool-actionlint-1.7.10-${{ runner.os }}-${{ runner.arch }}\n",
                 encoding="utf-8",
@@ -423,11 +430,11 @@ class HygieneCiTests(unittest.TestCase):
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
-                "jobs:\n"
+                _HOOK_KEY + "jobs:\n"
                 "  lint:\n"
                 "    steps:\n"
                 "      - name: Restore ruff\n"
-                "        uses: actions/cache/restore@v4\n"
+                f"        uses: actions/cache/restore@{_SHA}\n"
                 "        with:\n"
                 "          path: ~/.cargo/bin/ruff\n"
                 "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n"
@@ -443,7 +450,7 @@ class HygieneCiTests(unittest.TestCase):
                 "          steps.restore-ruff.outputs.cache-hit != 'true'\n"
                 "          && runner.os == 'Linux'\n"
                 "          && runner.arch == 'X64'\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: ruff@0.17.8\n",
                 encoding="utf-8",
@@ -458,18 +465,18 @@ class HygieneCiTests(unittest.TestCase):
             )
 
             (wf / "ci.yml").write_text(
-                "jobs:\n"
+                _HOOK_KEY + "jobs:\n"
                 "  lint:\n"
                 "    steps:\n"
                 "      - name: Restore ruff\n"
-                "        uses: actions/cache/restore@v4\n"
+                f"        uses: actions/cache/restore@{_SHA}\n"
                 "        with:\n"
                 "          path: ~/.cargo/bin/ruff\n"
                 "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n"
                 "      - name: Prepare workspace\n"
                 "        run: echo ok\n"
                 "      - name: Install ruff\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: ruff@0.17.8\n",
                 encoding="utf-8",
@@ -477,11 +484,11 @@ class HygieneCiTests(unittest.TestCase):
             self.assertEqual(hc.check_ci_image_tags(root), [])
 
             (wf / "ci.yml").write_text(
-                "jobs:\n"
+                _HOOK_KEY + "jobs:\n"
                 "  lint:\n"
                 "    steps:\n"
                 "      - name: Install ruff\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: ruff@0.17.8\n"
                 "      - name: Note about actions/cache/save@v4\n"
@@ -501,15 +508,15 @@ class HygieneCiTests(unittest.TestCase):
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
-                "      - name: Restore actionlint\n"
-                "        uses: actions/cache/restore@v4\n"
+                _HOOK_KEY + "      - name: Restore actionlint\n"
+                f"        uses: actions/cache/restore@{_SHA}\n"
                 "        with:\n"
                 "          key: tool-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}\n"
                 "      - name: Install actionlint\n"
                 "        run: |\n"
                 '          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
                 "      - name: Save actionlint\n"
-                "        uses: actions/cache/save@v4\n"
+                f"        uses: actions/cache/save@{_SHA}\n"
                 "        with:\n"
                 "          key: tool-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}\n",
                 encoding="utf-8",
@@ -517,15 +524,15 @@ class HygieneCiTests(unittest.TestCase):
             self.assertEqual(hc.check_ci_image_tags(root), [])
 
             (wf / "ci.yml").write_text(
-                "      - name: Restore actionlint\n"
-                "        uses: actions/cache/restore@v4\n"
+                _HOOK_KEY + "      - name: Restore actionlint\n"
+                f"        uses: actions/cache/restore@{_SHA}\n"
                 "        with:\n"
                 "          key: tool-actionlint-1.7.10-${{ runner.os }}-${{ runner.arch }}\n"
                 "      - name: Install actionlint\n"
                 "        run: |\n"
                 '          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
                 "      - name: Save actionlint\n"
-                "        uses: actions/cache/save@v4\n"
+                f"        uses: actions/cache/save@{_SHA}\n"
                 "        with:\n"
                 "          key: tool-actionlint-1.7.11-${{ runner.os }}-${{ runner.arch }}\n",
                 encoding="utf-8",
@@ -541,15 +548,15 @@ class HygieneCiTests(unittest.TestCase):
             )
 
             (wf / "ci.yml").write_text(
-                "      - name: Restore actionlint\n"
-                "        uses: actions/cache/restore@v4\n"
+                _HOOK_KEY + "      - name: Restore actionlint\n"
+                f"        uses: actions/cache/restore@{_SHA}\n"
                 "        with:\n"
                 "          key: tool-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}\n"
                 "      - name: Install actionlint\n"
                 "        run: |\n"
                 '          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
                 "      - name: Save actionlint\n"
-                "        uses: actions/cache/save@v4\n"
+                f"        uses: actions/cache/save@{_SHA}\n"
                 "        with:\n"
                 "          key: tool-actionlint-1.7.11-${{ runner.os }}-${{ runner.arch }}\n",
                 encoding="utf-8",
@@ -624,12 +631,12 @@ class HygieneCiTests(unittest.TestCase):
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
-                "      - name: Install cargo-nextest\n"
-                "        uses: taiki-e/install-action@v2\n"
+                _HOOK_KEY + "      - name: Install cargo-nextest\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: nextest@0.9.154\n"
                 "      - name: Install ruff\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: ruff@0.17.8\n"
                 "      - name: Install actionlint\n"
@@ -658,12 +665,12 @@ class HygieneCiTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (wf / "ci.yml").write_text(
-                "      - name: Install cargo-nextest\n"
-                "        uses: taiki-e/install-action@v2\n"
+                _HOOK_KEY + "      - name: Install cargo-nextest\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: nextest@0.9.153\n"
                 "      - name: Install ruff\n"
-                "        uses: taiki-e/install-action@v2\n"
+                f"        uses: taiki-e/install-action@{_SHA}\n"
                 "        with:\n"
                 "          tool: ruff@0.17.7\n"
                 "      - name: Install actionlint\n"
@@ -879,6 +886,81 @@ class HygieneCiTests(unittest.TestCase):
             self.assertEqual(len(errs), 1, errs)
             self.assertIn("bad.yml:4", errs[0])
             self.assertIn("claims signing", errs[0])
+
+    def test_ci_image_tag_checks_devcontainer_dockerfile_and_ruff_requirements(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            gh_dir = root / ".github"
+            gh_dir.mkdir(parents=True)
+            dev_dir = root / ".devcontainer"
+            dev_dir.mkdir(parents=True)
+            img_sha = "1" * 64
+            al_sha = "2" * 64
+            (gh_dir / "tool-versions.toml").write_text(
+                "[tools.actionlint]\n"
+                'version = "1.7.12"\n'
+                f'sha256_linux_x86_64 = "{al_sha}"\n'
+                'locations = [".devcontainer/Dockerfile"]\n\n'
+                "[tools.ruff]\n"
+                'version = "0.17.8"\n'
+                'locations = [".devcontainer/Dockerfile", ".github/requirements-ruff.txt"]\n\n'
+                "[tools.just]\n"
+                'version = "1.60.0"\n'
+                'locations = [".devcontainer/Dockerfile"]\n',
+                encoding="utf-8",
+            )
+            (gh_dir / "requirements-ruff.txt").write_text(
+                "ruff==0.17.8 \\\n    --hash=sha256:abc\n", encoding="utf-8"
+            )
+            (dev_dir / "Dockerfile").write_text(
+                f"FROM ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:{img_sha}\n"
+                "ARG ACTIONLINT_VERSION=1.7.12\n"
+                f"ARG ACTIONLINT_SHA256={al_sha}\n"
+                "ARG RUFF_VERSION=0.17.8\n"
+                "ARG JUST_VERSION=1.60.0\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            bad_sha = "f" * 64
+            (gh_dir / "requirements-ruff.txt").write_text(
+                "ruff==0.17.7 \\\n    --hash=sha256:abc\n", encoding="utf-8"
+            )
+            (dev_dir / "Dockerfile").write_text(
+                "FROM ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0\n"
+                "ARG ACTIONLINT_VERSION=1.7.11\n"
+                f"ARG ACTIONLINT_SHA256={bad_sha}\n"
+                "ARG RUFF_VERSION=0.17.7\n"
+                "ARG JUST_VERSION=1.59.0\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any(".devcontainer/Dockerfile:1" in e and "1.100.0" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any(
+                    ".devcontainer/Dockerfile:1" in e and "without a sha256 digest" in e
+                    for e in errs
+                ),
+                errs,
+            )
+            self.assertTrue(
+                any("actionlint 1.7.11" in e and "tool-versions.toml" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any(
+                    f"actionlint SHA-256 {bad_sha}" in e and "tool-versions.toml" in e for e in errs
+                ),
+                errs,
+            )
+            self.assertTrue(any("just 1.59.0" in e and "1.60.0" in e for e in errs), errs)
+            self.assertTrue(
+                any("requirements-ruff.txt:1" in e and "ruff 0.17.7" in e for e in errs), errs
+            )
 
 
 if __name__ == "__main__":
