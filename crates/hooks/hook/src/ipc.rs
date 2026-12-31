@@ -456,14 +456,10 @@ fn writer(mut up: Up, rx: Receiver<String>) {
     }
 }
 
-fn peer_of(hex: &str) -> Option<PeerId> {
-    PeerId::from_hex(hex)
-}
-
 fn command(cmd: HostMsg) {
     match cmd {
         HostMsg::Invite { to } => {
-            let to = to.as_deref().and_then(peer_of);
+            let to = to.as_deref().and_then(PeerId::from_hex);
             std::thread::spawn(move || crate::invite::to(to));
         }
         HostMsg::Accept { id } => {
@@ -491,14 +487,14 @@ fn command(cmd: HostMsg) {
             crate::invite::decline(id);
         }
         HostMsg::Join { peer } => {
-            if let Some(p) = peer_of(&peer)
+            if let Some(p) = PeerId::from_hex(&peer)
                 && !crate::steam::gs::join_server(p)
             {
                 crate::invite::request_join(p);
             }
         }
         HostMsg::Block { peer } => {
-            if let Some(p) = peer_of(&peer)
+            if let Some(p) = PeerId::from_hex(&peer)
                 && let Some(lan) = crate::net::lan_if_started()
             {
                 match lan.block_peer(p) {
@@ -521,7 +517,7 @@ fn command(cmd: HostMsg) {
             log!("ipc: microphone {}", if on { "on" } else { "off" });
         }
         HostMsg::Mute { peer, on } => {
-            if let Some(p) = peer_of(&peer) {
+            if let Some(p) = PeerId::from_hex(&peer) {
                 crate::voice::set_player_muted(p, on);
                 log!(
                     "ipc: {p}'s voice {}",
@@ -531,7 +527,7 @@ fn command(cmd: HostMsg) {
         }
         // The overlay's Undo, for a player blocked from it in this run.
         HostMsg::Unblock { peer } => {
-            if let Some(p) = peer_of(&peer)
+            if let Some(p) = PeerId::from_hex(&peer)
                 && let Some(lan) = crate::net::lan_if_started()
             {
                 let fp = crate::sys::lock(&STATE.blocked)

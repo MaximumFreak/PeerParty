@@ -475,10 +475,9 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
     let (mut pos, expired) = position_with_live(snap, live, &mut guard, Instant::now());
     let use_virtual = snap.mouse.virtual_cursor && live.is_none() && !guard.recentering;
     let clip = guard.clip;
-    let expired_copy = expired.then(|| {
+    if expired {
         STATE.recentering.store(false, Ordering::Relaxed);
-        *guard
-    });
+    }
     drop(guard);
     if use_virtual {
         let hwnd = crate::window::game_window() as HWND;
@@ -495,7 +494,7 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
         };
         pos = clamp_clip(raw, clip);
     }
-    if let Some(_copy) = expired_copy {
+    if expired {
         publish_own();
     }
     pos
@@ -571,16 +570,15 @@ pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
     }
     let h = hwnd as HWND;
     if STATE.recentering.load(Ordering::Relaxed) {
-        let (screen_pos, expired_copy) = {
+        let (screen_pos, expired) = {
             let mut guard = crate::sys::lock(&STATE.own);
             let (pos, expired) = recentered_move_screen_pos(&snap, &mut guard, Instant::now());
-            let expired_copy = expired.then(|| {
+            if expired {
                 STATE.recentering.store(false, Ordering::Relaxed);
-                *guard
-            });
-            (pos, expired_copy)
+            }
+            (pos, expired)
         };
-        if let Some(_copy) = expired_copy {
+        if expired {
             publish_own();
         }
         if let Some((sx, sy)) = screen_pos {

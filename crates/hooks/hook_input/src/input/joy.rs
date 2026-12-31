@@ -273,16 +273,12 @@ fn fill_standby_caps(out: *mut u8, size: u32, wide: bool) -> bool {
     true
 }
 
-fn caps_id(id: usize) -> Option<u32> {
-    u32::try_from(id).ok()
-}
-
 /// `joyGetDevCaps`' first argument is a `UINT_PTR` id (`WAVE_MAPPER`-style -1 asks for
 /// the joystick control panel's: left alone).
 fn caps(slot: &DetourSlot<GetDevCaps>, id: usize, caps: *mut u8, size: u32, wide: bool) -> u32 {
     slot.call_or(JOYERR_UNPLUGGED, |h| {
         if id != usize::MAX {
-            let Some(id_u32) = caps_id(id) else {
+            let Ok(id_u32) = u32::try_from(id) else {
                 return JOYERR_UNPLUGGED;
             };
             let joy = which(id_u32);
@@ -357,16 +353,5 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(which_for(0, &plain, &Policy::Virtual(plain)), Joy::Absent);
-    }
-
-    #[test]
-    fn caps_id_rejects_out_of_range_values() {
-        assert_eq!(caps_id(0), Some(0));
-        assert_eq!(caps_id(u32::MAX as usize), Some(u32::MAX));
-        #[cfg(target_pointer_width = "64")]
-        {
-            assert_eq!(caps_id(0x1_0000_0000), None);
-            assert_eq!(caps_id(usize::MAX), None);
-        }
     }
 }

@@ -7,6 +7,7 @@ use peerparty_core::sync::traced::Mutex;
 use super::addr::fix_from;
 use super::hooks::{
     Completion, CreateTpIo, HOOKS, OverlappedEntry, TpIoCallback, TpWrap, WSA_IO_INCOMPLETE,
+    WSA_IO_PENDING,
 };
 use super::state::STATE;
 use crate::log;
@@ -733,5 +734,82 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         r
+    }
+}
+
+/// Registers an overlapped `WSARecvFrom`/`WSARecvMsg` call in `PENDING` when sender
+/// rewriting is active, returning `(tracked, routine_to_pass)`.
+///
+/// # Safety
+/// Non-null `fromlen`, `ov`, and `done` must be valid pointers for the Winsock call.
+pub(super) unsafe fn begin_overlapped_recv(
+    s: usize,
+    from: *mut u8,
+    fromlen: *mut i32,
+    ov: *mut u8,
+    done: *mut u8,
+) -> (bool, *mut u8) {
+    let track = !ov.is_null()
+        && !from.is_null()
+        && !fromlen.is_null()
+        && (STATE.fwd().is_some() || crate::net::vlan::active());
+    let mut routine = done;
+    if track {
+        // SAFETY: Checked `fromlen` is non-null.
+        let cap = unsafe { *fromlen };
+        let orig = (!done.is_null())
+            // SAFETY: Non-null `done` is the caller's `LPWSAOVERLAPPED_COMPLETION_ROUTINE`.
+            .then(|| unsafe { std::mem::transmute::<*mut u8, Completion>(done) });
+        PENDING.note_pending(
+            ov as usize,
+            Pending {
+                socket: s,
+                from: from as usize,
+                cap,
+                routine: orig,
+                // SAFETY: `ov` is non-null and `ov_event` checks readability before reading.
+                event: unsafe { ov_event(ov) },
+            },
+        );
+        if let Some(f) = orig {
+            PENDING.insert_routine(ov as usize, f);
+            routine = completion_shim as *const () as *mut u8;
+        }
+    } else {
+        PENDING.overlapped_reused(ov as usize);
+    }
+    (track, routine)
+}
+
+/// Completes or cleans up a tracked overlapped `WSARecvFrom`/`WSARecvMsg` call.
+///
+/// # Safety
+/// `from` and `fromlen` must match the buffers passed to the completed Winsock call.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors WSARecvFrom/WSARecvMsg completion parameters without adding a wrapper struct"
+)]
+pub(super) unsafe fn finish_overlapped_recv(
+    s: usize,
+    from: *mut u8,
+    fromlen: *mut i32,
+    ov: *mut u8,
+    done: *mut u8,
+    routine: *mut u8,
+    track: bool,
+    rc: i32,
+    last_err: u32,
+) {
+    if rc == 0 {
+        if !from.is_null() && (!track || PENDING.take_pending(ov as usize).is_some()) {
+            // SAFETY: `from` and `fromlen` hold the completed sender address.
+            unsafe { fix_from(s, from, fromlen) };
+        }
+    } else if track && last_err != WSA_IO_PENDING as u32 {
+        // Failed at once: nothing completes later and no routine runs for it.
+        PENDING.take_pending(ov as usize);
+        if routine != done {
+            PENDING.take_routine(ov as usize);
+        }
     }
 }

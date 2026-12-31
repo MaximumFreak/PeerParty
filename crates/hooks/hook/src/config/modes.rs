@@ -211,17 +211,18 @@ fn process_alive(pid: u32) -> bool {
     ok && code == 259 // STILL_ACTIVE
 }
 
-fn process_running(exe: &str) -> bool {
+/// Iterates running Win32 processes via `CreateToolhelp32Snapshot`, invoking `f(pid, exe_name)`
+/// until `f` returns `false` or iteration ends.
+pub(crate) fn for_each_process(mut f: impl FnMut(u32, &str) -> bool) {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     // SAFETY: `CreateToolhelp32Snapshot` with `TH32CS_SNAPPROCESS` takes no pointers.
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap as isize == -1 {
-        return false;
+        return;
     }
     // SAFETY: `PROCESSENTRY32W` is a plain Win32 C struct where all-zeroes is valid before setting `dwSize`.
     let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    let mut found = false;
     // SAFETY: `snap` is a valid snapshot handle and `e` is initialized with `dwSize`.
     let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
     while ok {
@@ -230,10 +231,8 @@ fn process_running(exe: &str) -> bool {
             .iter()
             .position(|c| *c == 0)
             .unwrap_or(e.szExeFile.len());
-        if String::from_utf16_lossy(e.szExeFile.get(..n).unwrap_or(&e.szExeFile))
-            .eq_ignore_ascii_case(exe)
-        {
-            found = true;
+        let name = String::from_utf16_lossy(e.szExeFile.get(..n).unwrap_or(&e.szExeFile));
+        if !f(e.th32ProcessID, &name) {
             break;
         }
         // SAFETY: `snap` is a valid snapshot handle and `e` holds the previous entry.
@@ -241,6 +240,17 @@ fn process_running(exe: &str) -> bool {
     }
     // SAFETY: `snap` is an owned snapshot handle closed once here.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(snap) };
+}
+
+fn process_running(exe: &str) -> bool {
+    let mut found = false;
+    for_each_process(|_, name| {
+        if name.eq_ignore_ascii_case(exe) {
+            found = true;
+            return false;
+        }
+        true
+    });
     found
 }
 

@@ -222,11 +222,6 @@ pub(in crate::window) fn patch_devmode(
 pub(super) const DEVMODEW_FULL: u16 = 220;
 pub(super) const DEVMODEA_FULL: u16 = 156;
 
-#[cfg(test)]
-pub(in crate::window) fn mode_list_key(wide: bool, flags: u32, dev: &str) -> String {
-    format!("{}:{flags:x}:{dev}", if wide { "w" } else { "a" })
-}
-
 /// Pure helper: looks up `(list.get(mode), list.len())` for `(wide, flags, dev)` in `lists`
 /// without cloning the cached `Vec<u32>`.
 pub(in crate::window) fn lookup_mode_list(

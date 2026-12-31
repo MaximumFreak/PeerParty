@@ -369,7 +369,6 @@ pub(super) fn cert() -> Option<Arc<Cert>> {
         }
     };
     let stored = crate::sys::lock(&STATE.cert).store(target_gen, Arc::clone(&minted));
-    drop(minted);
     Some(stored)
 }
 
@@ -391,7 +390,6 @@ pub(super) fn cert_for_host(host: &str) -> Option<Arc<Cert>> {
         }
     };
     let stored = crate::sys::lock(&STATE.cert).store_host(norm, Arc::clone(&minted));
-    drop(minted);
     Some(stored)
 }
 

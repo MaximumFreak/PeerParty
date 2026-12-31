@@ -77,7 +77,7 @@ fn commands_are_typed() {
             on: true
         })
     );
-    assert_eq!(peer_of("not hex"), None);
+    assert_eq!(PeerId::from_hex("not hex"), None);
 }
 
 /// Steam's overlay DLL loaded without Steam's overlay env (a game started outside
