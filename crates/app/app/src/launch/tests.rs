@@ -647,6 +647,14 @@ fn version_label_falls_back_to_build_sha_for_nightly_and_shallow_builds() {
         format_version_label("2.0.0-beta.1", None, "", ""),
         "2.0.0-beta.1 (no git)"
     );
+    assert_eq!(
+        format_version_label("2.0.0-beta.1", None, "nightly", "éééé"),
+        "2.0.0-beta.1 (nightly)"
+    );
+    assert_eq!(
+        format_version_label("2.0.0-beta.1", None, "", "éééééééé"),
+        "2.0.0-beta.1 (ééééééé)"
+    );
 }
 
 #[test]

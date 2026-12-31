@@ -65,12 +65,12 @@ pub(crate) fn format_version_label(
 ) -> String {
     let detail = match describe.map(str::trim).filter(|s| !s.is_empty()) {
         Some(d) => d.to_string(),
-        None if sha.len() >= 7 => {
-            let short = &sha[..7];
+        None if sha.chars().count() >= 7 => {
+            let short: String = sha.chars().take(7).collect();
             if channel == "nightly" {
                 format!("nightly {short}")
             } else {
-                short.to_string()
+                short
             }
         }
         None if channel == "nightly" => "nightly".to_string(),
