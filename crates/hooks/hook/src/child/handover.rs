@@ -16,9 +16,32 @@ fn grant_event(pid: u32) -> Vec<u16> {
     wide(&format!("Local\\peerparty-follow-{pid}-go"))
 }
 
+/// The marker event a parent creates when following a child in `Follow::Share` mode so
+/// the child knows not to call `take_slot_from(parent_pid)` (the parent retains its LAN
+/// slot and bridge).
+fn share_event(pid: u32) -> Vec<u16> {
+    wide(&format!("Local\\peerparty-follow-{pid}-share"))
+}
+
+/// Whether `pid` was spawned by a parent in `Follow::Share` mode.
+fn is_shared_follow(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::OpenEventW;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    // SAFETY: `share_event(pid)` is a NUL-terminated UTF-16 string live for the call.
+    let h = unsafe { OpenEventW(SYNCHRONIZE, 0, share_event(pid).as_ptr()) };
+    if h.is_null() {
+        return false;
+    }
+    // SAFETY: `h` is a valid open handle returned by `OpenEventW` and closed once.
+    unsafe { CloseHandle(h) };
+    true
+}
+
 /// In the parent, before the child `pid` runs: the event it signals once it is the game
-/// (and its grant, `grant_event`, made with it).
-pub(super) fn make_follow_event(pid: u32) -> Option<usize> {
+/// (and its grant, `grant_event`, made with it), plus an optional `share_event` handle
+/// when `share` is true so the child skips `take_slot_from`.
+pub(super) fn make_follow_event(pid: u32, share: bool) -> Option<(usize, usize)> {
     // SAFETY: `grant_event(pid)` is a NUL-terminated UTF-16 string live for the call.
     let grant = unsafe {
         windows_sys::Win32::System::Threading::CreateEventW(
@@ -57,7 +80,29 @@ pub(super) fn make_follow_event(pid: u32) -> Option<usize> {
         unsafe { windows_sys::Win32::Foundation::CloseHandle(grant) };
         return None;
     }
-    Some(event as usize)
+    let share_ev = if share {
+        // SAFETY: `share_event(pid)` is a NUL-terminated UTF-16 string live for the call.
+        let h = unsafe {
+            windows_sys::Win32::System::Threading::CreateEventW(
+                std::ptr::null(),
+                1,
+                1,
+                share_event(pid).as_ptr(),
+            )
+        };
+        if h.is_null() {
+            log!(
+                "child: no share marker event for pid {pid}: {}",
+                std::io::Error::last_os_error()
+            );
+            0
+        } else {
+            h as usize
+        }
+    } else {
+        0
+    };
+    Some((event as usize, share_ev))
 }
 
 /// In the parent: once the child `pid` signals `event` (it is the game), let the
@@ -65,6 +110,7 @@ pub(super) fn make_follow_event(pid: u32) -> Option<usize> {
 /// is true). A child that ends without becoming the game ends the wait.
 pub(super) fn hand_over_when_claimed(
     event: usize,
+    share_ev: usize,
     process: usize,
     pid: u32,
     image: &str,
@@ -108,8 +154,13 @@ pub(super) fn hand_over_when_claimed(
             std::io::Error::last_os_error()
         );
         let grant = STATE.remove_grant(pid);
-        for h in std::iter::once(event).chain(grant).map(|h| h as HANDLE) {
-            // SAFETY: Waiter thread was not spawned, so this function owns `event` and `grant`.
+        for h in [event, share_ev]
+            .into_iter()
+            .filter(|&h| h != 0)
+            .chain(grant)
+            .map(|h| h as HANDLE)
+        {
+            // SAFETY: Waiter thread was not spawned, so this function owns `event`, optional `share_ev`, and `grant`.
             unsafe { CloseHandle(h) };
         }
         return;
@@ -169,6 +220,7 @@ pub(super) fn hand_over_when_claimed(
                 .iter()
                 .take(n)
                 .copied()
+                .chain((share_ev != 0).then_some(share_ev as HANDLE))
                 .chain(grant.map(|g| g as HANDLE))
             {
                 // SAFETY: Each handle is owned exclusively by this waiter thread and closed once.
@@ -178,7 +230,7 @@ pub(super) fn hand_over_when_claimed(
     {
         log!("child: could not start hand-over waiter for pid {pid}: {e}");
         let grant = STATE.remove_grant(pid);
-        for h in [event, child]
+        for h in [event, share_ev, child]
             .into_iter()
             .filter(|&h| h != 0)
             .chain(grant)
@@ -406,8 +458,10 @@ pub fn claim_later() -> bool {
     STATE.mark_followed();
     let event = event as usize;
     let parent = parent_process();
-    // A slot the starter holds is ours once this is the game (`give_up_lan` there).
-    if let Some(p) = parent {
+    // A slot the starter holds is ours once this is the game (`give_up_lan` there),
+    // unless the parent is sharing the overlay while keeping its LAN bridge (`Follow::Share`).
+    let shared = is_shared_follow(std::process::id());
+    if !shared && let Some(p) = parent {
         // SAFETY: `p` is a valid open process handle returned by `parent_process()`.
         let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(p as _) };
         if pid != 0 {

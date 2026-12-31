@@ -370,4 +370,15 @@ fn bridge_state_keeps_peers_and_virtual_ips_without_clobbering_child_pid() {
     assert_eq!(host.instances[0].state.me_id, "aa11");
     assert_eq!(host.instances[0].state.peers.len(), 1);
     assert_eq!(host.instances[0].state.internet[0].peers[0].3, "198.18.0.2");
+
+    // 4. Child refresh carrying a local me.id but no peers/internet/lobby/pending still preserves bridge state.
+    let child_with_id = Json::parse(
+        r#"{"t":"state","pid":300,"present":"d3d11","prefer_ingame":true,"me":{"id":"cc33","name":"Child","slot":0},"peers":[],"internet":[]}"#,
+    )
+    .expect("child with id json");
+    host.message(0, HookMsg::State(child_with_id));
+    assert_eq!(host.instances[0].pid, 300);
+    assert_eq!(host.instances[0].state.me_id, "aa11");
+    assert_eq!(host.instances[0].state.peers.len(), 1);
+    assert_eq!(host.instances[0].state.internet[0].peers[0].3, "198.18.0.2");
 }
