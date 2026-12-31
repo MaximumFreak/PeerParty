@@ -10,6 +10,7 @@ use peerparty_protocol::input_shm::{
 };
 use peerparty_protocol::ipc::{HookMsg, HostMsg, NoticeCode, read_line_capped};
 use peerparty_protocol::json::Json;
+use peerparty_protocol::transport::{IpcEndpoint, ShmBacking};
 
 fuzz_target!(|data: &[u8]| {
     let mut buf = Vec::new();
@@ -22,6 +23,14 @@ fuzz_target!(|data: &[u8]| {
             let _ = Json::parse(&re);
             let _ = HookMsg::from_json(&j);
             let _ = HostMsg::from_json(&j);
+        }
+        if let Some(ep) = IpcEndpoint::parse(s) {
+            let re = ep.to_env_string();
+            let _ = IpcEndpoint::parse(&re);
+        }
+        if let Some(shm) = ShmBacking::parse(s) {
+            let re = shm.to_env_string();
+            let _ = ShmBacking::parse(&re);
         }
         let _ = HookMsg::from_line(s);
         let _ = HostMsg::from_line(s);
