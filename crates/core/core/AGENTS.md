@@ -21,6 +21,6 @@ Pure LAN and internet multiplayer engine with zero game or SDK code.
 - **Docs & safety:** `peerparty_core` enforces `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]` in non-test code and is checked with `RUSTDOCFLAGS="-D warnings"` in CI; avoid unescaped `<tags>` or `[brackets]` in doc comments.
 
 ## Verification
-- `cargo nextest run --profile ci --locked -p peerparty_core`
+- `cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_core`
 - `cargo test --locked -p peerparty_core --test integration public::`
 - `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p peerparty_core`

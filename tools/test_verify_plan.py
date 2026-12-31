@@ -440,8 +440,21 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         ):
             self.assertIn(expected, names)
 
-    def test_empty_changed_files_keeps_full_checks(self) -> None:
-        names, _ = self._plan([], run_all=False, gate_by_paths=True)
+    def test_empty_changed_files_skips_path_gated_checks(self) -> None:
+        names, warnings = self._plan([], run_all=False, gate_by_paths=True)
+        self.assertEqual(names, ["hygiene", "check-vendor-retour"])
+        self.assertEqual(warnings, [])
+
+        names_strict_linters, warnings_strict_linters = self._plan(
+            [],
+            run_all=False,
+            gate_by_paths=True,
+            check_linters=True,
+        )
+        self.assertEqual(names_strict_linters, ["hygiene", "check-vendor-retour"])
+        self.assertEqual(warnings_strict_linters, [])
+
+        names_none, _ = self._plan(None, run_all=False, gate_by_paths=True)
         for expected in (
             "hygiene",
             "tools-tests",
@@ -450,7 +463,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
             "cargo-deny",
             "cargo-machete",
         ):
-            self.assertIn(expected, names)
+            self.assertIn(expected, names_none)
 
     def test_explicit_gate_by_paths_false_preserves_legacy_behavior(self) -> None:
         names, _ = self._plan(["README.md"], gate_by_paths=False)
@@ -492,17 +505,33 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         )
 
         steps_docs_only = vp.build_fix_steps("python3", has_ruff=False, changed_files=["README.md"])
-        self.assertEqual([s.name for s in steps_docs_only], ["fix-map"])
+        self.assertEqual([s.name for s in steps_docs_only], [])
+
+        steps_docs_ruff = vp.build_fix_steps("python3", has_ruff=True, changed_files=["README.md"])
+        self.assertEqual([s.name for s in steps_docs_ruff], [])
+
+        steps_py_ruff = vp.build_fix_steps(
+            "python3", has_ruff=True, changed_files=[r".\tools\verify\plan.py"]
+        )
+        self.assertEqual(
+            [s.name for s in steps_py_ruff],
+            ["fix-ruff-check", "fix-ruff-fmt"],
+        )
 
         steps_fuzz_only = vp.build_fix_steps(
             "python3", has_ruff=False, changed_files=["fuzz/fuzz_targets/wire.rs"]
         )
-        self.assertEqual([s.name for s in steps_fuzz_only], ["fix-fmt", "fix-fmt-fuzz", "fix-map"])
+        self.assertEqual([s.name for s in steps_fuzz_only], ["fix-fmt", "fix-fmt-fuzz"])
 
         steps_ws_only = vp.build_fix_steps(
             "python3", has_ruff=False, changed_files=["crates/core/base/src/lib.rs"]
         )
         self.assertEqual([s.name for s in steps_ws_only], ["fix-fmt", "fix-map"])
+
+        steps_agents = vp.build_fix_steps(
+            "python3", has_ruff=False, changed_files=["crates/core/base/AGENTS.md"]
+        )
+        self.assertEqual([s.name for s in steps_agents], ["fix-map"])
 
     def test_build_plan_json_flags_for_optional_linters_and_cargo_deny(self) -> None:
         _, json_steps, _ = vp.build_plan(
@@ -603,9 +632,15 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         with (
             mock.patch.dict(vp.os.environ, {"CARGO_TARGET_DIR": ""}, clear=False),
             mock.patch.object(vp.shutil, "which", return_value="/usr/bin/cargo"),
-            mock.patch.object(vp.subprocess, "run", return_value=fake_res),
+            mock.patch.object(vp.subprocess, "run", return_value=fake_res) as mock_run,
         ):
             self.assertEqual(vp.resolve_target_dir(), "/meta/target")
+            fake_root = pathlib.Path("/tmp/fake-repo")
+            self.assertEqual(vp.resolve_target_dir(fake_root), "/meta/target")
+            call_args = mock_run.call_args
+            self.assertIn("--manifest-path", call_args.args[0])
+            self.assertIn(str(fake_root / "Cargo.toml"), call_args.args[0])
+            self.assertEqual(call_args.kwargs.get("cwd"), fake_root)
 
         with (
             mock.patch.dict(vp.os.environ, {"CARGO_TARGET_DIR": ""}, clear=False),

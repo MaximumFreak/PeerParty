@@ -18,6 +18,7 @@ $root = Split-Path $PSScriptRoot
 $savedHooks = [Environment]::GetEnvironmentVariable('PEERPARTY_HOOKS', 'Process')
 $savedLoopback = [Environment]::GetEnvironmentVariable('PEERPARTY_LOOPBACK', 'Process')
 $savedTestTurns = [Environment]::GetEnvironmentVariable('PEERPARTY_TEST_TURNS', 'Process')
+$savedNoBuildSha = [Environment]::GetEnvironmentVariable('PEERPARTY_NO_BUILD_SHA', 'Process')
 
 $hasTarget = $false
 $hasWorkspace = $false
@@ -119,6 +120,7 @@ try {
     $env:PEERPARTY_HOOKS = 'none'
     $env:PEERPARTY_LOOPBACK = '1'
     $env:PEERPARTY_TEST_TURNS = '10'
+    $env:PEERPARTY_NO_BUILD_SHA = '1'
     if ($useNextest) {
         $coreThreadArgs = if ($hasTestThreads) { @() } else { @('--test-threads', '6') }
         if ($targetsCore -and -not $hasManifestPath -and $hasWorkspace -and $explicitPkgs.Count -eq 0) {
@@ -169,5 +171,7 @@ finally {
     else { Set-Item Env:\PEERPARTY_LOOPBACK -Value $savedLoopback }
     if ($null -eq $savedTestTurns) { Remove-Item Env:\PEERPARTY_TEST_TURNS -ErrorAction SilentlyContinue }
     else { Set-Item Env:\PEERPARTY_TEST_TURNS -Value $savedTestTurns }
+    if ($null -eq $savedNoBuildSha) { Remove-Item Env:\PEERPARTY_NO_BUILD_SHA -ErrorAction SilentlyContinue }
+    else { Set-Item Env:\PEERPARTY_NO_BUILD_SHA -Value $savedNoBuildSha }
     Pop-Location
 }

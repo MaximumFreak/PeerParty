@@ -622,10 +622,11 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertIsNone(diags[0]["line"])
         self.assertEqual(diags[1]["code"], "missing-symbols")
 
-        from unittest import mock
-
-        with mock.patch("verify.diagnostics_probes.resolve_target_dir", return_value="/alt/target"):
-            alt_diags = vd.parse_vk_layer_probe_diagnostics(probe_out, root=root)
+        alt_probe_out = (
+            "FAIL: dlopen(RTLD_NOW) failed for /alt/target/debug/libpeerparty_vk_layer.so: "
+            "undefined symbol: foo\n"
+        )
+        alt_diags = vd.parse_vk_layer_probe_diagnostics(alt_probe_out, root=root)
         self.assertEqual(
             alt_diags[0]["suggestion"],
             "Re-run: python3 tests/linux_runtime_probe.py "

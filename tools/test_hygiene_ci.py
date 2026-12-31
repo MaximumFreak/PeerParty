@@ -904,8 +904,13 @@ class HygieneCiTests(unittest.TestCase):
                 'locations = [".devcontainer/Dockerfile"]\n\n'
                 '[tools.ruff]\nversion = "0.17.8"\n'
                 'locations = [".devcontainer/Dockerfile", ".github/requirements-ruff.txt"]\n\n'
-                '[tools.just]\nversion = "1.60.0"\nlocations = [".devcontainer/Dockerfile"]\n',
+                '[tools.just]\nversion = "1.60.0"\nlocations = [".devcontainer/Dockerfile"]\n\n'
+                '[tools.mypy]\nversion = "2.5.0"\n'
+                'locations = [".devcontainer/Dockerfile", ".github/requirements-mypy.txt"]\n',
                 encoding="utf-8",
+            )
+            (gh_dir / "requirements-mypy.txt").write_text(
+                "mypy==2.5.0 \\\n    --hash=sha256:abc\n", encoding="utf-8"
             )
             (gh_dir / "requirements-ruff.txt").write_text(
                 "ruff==0.17.8 \\\n    --hash=sha256:abc\n", encoding="utf-8"
@@ -913,7 +918,8 @@ class HygieneCiTests(unittest.TestCase):
             (dev_dir / "Dockerfile").write_text(
                 f"FROM ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:{img_sha}\n"
                 f"ARG ACTIONLINT_VERSION=1.7.12\nARG ACTIONLINT_SHA256={al_sha}\n"
-                "ARG RUFF_VERSION=0.17.8\nARG JUST_VERSION=1.60.0\n",
+                "ARG RUFF_VERSION=0.17.8\nARG JUST_VERSION=1.60.0\n"
+                "COPY .github/requirements-mypy.txt /tmp/requirements-mypy.txt\n",
                 encoding="utf-8",
             )
             self.assertEqual(hc.check_ci_image_tags(root), [])

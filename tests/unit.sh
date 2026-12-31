@@ -12,9 +12,13 @@
 
 set -euo pipefail
 
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
 export PEERPARTY_HOOKS=none
 export PEERPARTY_LOOPBACK=1
 export PEERPARTY_TEST_TURNS=10
+export PEERPARTY_NO_BUILD_SHA=1
 
 has_target=0
 has_workspace=0
