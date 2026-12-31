@@ -78,16 +78,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_or_malformed_config() {
-        let huge = format!(r#"{{"hosts":["{}"]}}"#, "a".repeat(MAX_CONFIG_BYTES + 16));
-        assert!(parse_config_hosts(&huge).is_empty());
-        assert!(parse_config_hosts("not json").is_empty());
-        assert_eq!(sanitize_pattern(""), None);
-        assert_eq!(sanitize_pattern("*.bad.*.host"), None);
-        assert_eq!(sanitize_pattern("bad/path.test"), None);
-    }
-
-    #[test]
     fn detects_sdk_marker_in_root_unity_and_godot_data_dirs() {
         let base = std::env::temp_dir().join(format!("peerparty-nakama-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);

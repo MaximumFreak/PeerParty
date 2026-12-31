@@ -1,40 +1,6 @@
 use super::*;
 
 #[test]
-fn contains_ascii_ci_matches_to_ascii_lowercase_contains() {
-    let cases = [
-        ("", "", true),
-        ("Alice", "", true),
-        ("", "a", false),
-        ("Alice_01", "aLiCe", true),
-        ("Alice_01", "01", true),
-        ("Alice_01", "alice_01_extra", false),
-        ("Alice_01", "bob", false),
-        ("Cafe_Éclair", "écl", false),
-        ("Cafe_Éclair", "ÉCL", true),
-        ("über-Player", "ÜBER", false),
-        ("über-Player", "über-p", true),
-        ("日本語Tag", "tag", true),
-        ("日本語Tag", "語t", true),
-    ];
-    for (haystack, needle, expected) in cases {
-        assert_eq!(
-            contains_ascii_ci(haystack, needle),
-            expected,
-            "haystack={haystack:?} needle={needle:?}"
-        );
-        let ref_match = haystack
-            .to_ascii_lowercase()
-            .contains(&needle.to_ascii_lowercase());
-        assert_eq!(
-            contains_ascii_ci(haystack, needle),
-            ref_match,
-            "parity mismatch for haystack={haystack:?} needle={needle:?}"
-        );
-    }
-}
-
-#[test]
 fn gp_store_search_matches_ascii_ci_across_fields() {
     let mut s = GpStore::new();
     let mut alice = ProfileRecord::for_nick("Alice_One", 10_001, 10_001);

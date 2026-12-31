@@ -72,10 +72,10 @@ pub fn is_refused_path(path: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(ssc_prefix))
     {
         let verb = trimmed.get(ssc_prefix.len()..).unwrap_or_default();
-        return REFUSED_SSC_TOKENS.iter().any(|tok| {
-            let needle = tok.as_bytes();
-            verb.windows(needle.len())
-                .any(|w| w.eq_ignore_ascii_case(needle))
+        return std::str::from_utf8(verb).is_ok_and(|v| {
+            REFUSED_SSC_TOKENS
+                .iter()
+                .any(|tok| crate::util::baas::contains_ascii_ci(v, tok))
         });
     }
     false

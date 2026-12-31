@@ -87,20 +87,19 @@ impl RegistryInner {
         }
     }
 
-    fn note_local_expiry(&mut self, updated: Instant) {
-        let exp = updated + SERVER_TTL;
-        self.next_local_expire = Some(match self.next_local_expire {
+    fn update_min_expiry(slot: &mut Option<Instant>, exp: Instant) {
+        *slot = Some(match *slot {
             Some(cur) => cur.min(exp),
             None => exp,
         });
     }
 
+    fn note_local_expiry(&mut self, updated: Instant) {
+        Self::update_min_expiry(&mut self.next_local_expire, updated + SERVER_TTL);
+    }
+
     fn note_challenged_expiry(&mut self, ts: Instant) {
-        let exp = ts + SERVER_TTL;
-        self.next_challenged_expire = Some(match self.next_challenged_expire {
-            Some(cur) => cur.min(exp),
-            None => exp,
-        });
+        Self::update_min_expiry(&mut self.next_challenged_expire, ts + SERVER_TTL);
     }
 
     fn sweep_local(&mut self, now: Instant) -> Vec<String> {
@@ -113,11 +112,7 @@ impl RegistryInner {
         self.local.retain(|k, s| {
             let keep = now.duration_since(s.updated) < SERVER_TTL;
             if keep {
-                let exp = s.updated + SERVER_TTL;
-                next = Some(match next {
-                    Some(cur) => cur.min(exp),
-                    None => exp,
-                });
+                Self::update_min_expiry(&mut next, s.updated + SERVER_TTL);
             } else {
                 expired_keys.push(*k);
                 if let Some(lid) = s.lobby_id.clone() {
@@ -144,11 +139,7 @@ impl RegistryInner {
         self.challenged.retain(|_, ts| {
             let keep = now.duration_since(*ts) < SERVER_TTL;
             if keep {
-                let exp = *ts + SERVER_TTL;
-                next = Some(match next {
-                    Some(cur) => cur.min(exp),
-                    None => exp,
-                });
+                Self::update_min_expiry(&mut next, *ts + SERVER_TTL);
             }
             keep
         });

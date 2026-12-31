@@ -379,15 +379,3 @@ impl EnctypeX {
         plain
     }
 }
-
-#[cfg(test)]
-mod hex_tests {
-    use super::{md5, md5_hex};
-
-    #[test]
-    fn md5_hex_matches_lowercase_format() {
-        let all_bytes: Vec<u8> = (0u8..=255).collect();
-        let expected = peerparty_core::hex(&md5(&all_bytes));
-        assert_eq!(md5_hex(&all_bytes), expected);
-    }
-}

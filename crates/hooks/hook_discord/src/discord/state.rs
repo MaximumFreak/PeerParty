@@ -136,10 +136,6 @@ pub fn my_user_id() -> DiscordUserId {
     lan().map_or(0x0100_0000_0000_0001, |l| discord_user_id(l.me()))
 }
 
-pub fn my_network_peer_id() -> DiscordNetworkPeerId {
-    my_user_id() as u64
-}
-
 pub fn my_username() -> String {
     lan()
         .map(|l| l.name().to_string())

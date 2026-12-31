@@ -37,8 +37,8 @@ pub(super) use super::state::{
     PendingSearch, RelationshipManagerObj, SOCK_LOBBY_CHAT, SOCK_LOBBY_NET, SOCK_NET, SearchFilter,
     SearchSort, State, StorageManagerObj, StoreManagerObj, UserManagerObj, VoiceManagerObj,
     clear_active_state_if, copy_cstr_out, discord_lobby_id, generate_lobby_id,
-    generate_lobby_secret, lan, lobby_matches_filters, lock_sdk, make_user, my_network_peer_id,
-    my_user_id, my_username, parse_activity_secret, peer_from_route, peer_of_user, read_cstr,
+    generate_lobby_secret, lan, lobby_matches_filters, lock_sdk, make_user, my_user_id,
+    my_username, parse_activity_secret, peer_from_route, peer_of_user, read_cstr,
     sort_search_results, write_fixed_cstr,
 };
 pub(super) use crate::sys::ffi::ffi_fn;
