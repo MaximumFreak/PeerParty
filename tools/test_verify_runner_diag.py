@@ -598,6 +598,60 @@ class VerifyRunnerDiagnosticsTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(mock_run.call_args.kwargs.get("timeout"), 30.0)
 
+    def test_execute_step_json_parses_stderr_for_non_json_diag_steps(self) -> None:
+        from verify import runner as vr
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        unittest_stderr = (
+            "======================================================================\n"
+            "FAIL: test_boom (test_demo.DemoTests.test_boom)\n"
+            "----------------------------------------------------------------------\n"
+            "Traceback (most recent call last):\n"
+            f'  File "{root / "tools" / "test_demo.py"}", line 7, in test_boom\n'
+            "    self.assertTrue(False)\n"
+            "AssertionError: False is not true\n"
+            "----------------------------------------------------------------------\n"
+        )
+        script = f"import sys; sys.stderr.write({unittest_stderr!r}); sys.exit(1)"
+        step = verify.Step("tools-tests", (sys.executable, "-c", script))
+        entry, _ = vr._execute_step(step, root=root, as_json=True, capture=True)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["tail"], "")
+        diags = entry.get("diagnostics")
+        self.assertIsInstance(diags, list)
+        assert isinstance(diags, list)
+        self.assertEqual(len(diags), 1)
+        self.assertEqual(diags[0]["file"], "tools/test_demo.py")
+        self.assertEqual(diags[0]["code"], "AssertionError")
+
+        deny_stderr = json.dumps(
+            {
+                "type": "diagnostic",
+                "fields": {
+                    "severity": "error",
+                    "code": "B001",
+                    "message": "banned dependency",
+                    "filename": "Cargo.toml",
+                },
+            }
+        )
+        deny_step = verify.Step(
+            "cargo-deny",
+            (
+                sys.executable,
+                "-c",
+                f"import sys; sys.stderr.write({deny_stderr!r} + '\\n'); sys.exit(1)",
+            ),
+        )
+        deny_entry, _ = vr._execute_step(deny_step, root=root, as_json=True, capture=True)
+        self.assertFalse(deny_entry["ok"])
+        self.assertEqual(deny_entry["tail"], "")
+        deny_diags = deny_entry.get("diagnostics")
+        self.assertIsInstance(deny_diags, list)
+        assert isinstance(deny_diags, list)
+        self.assertEqual(len(deny_diags), 1)
+        self.assertEqual(deny_diags[0]["code"], "B001")
+
 
 if __name__ == "__main__":
     unittest.main()
