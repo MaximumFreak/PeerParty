@@ -132,6 +132,13 @@ jobs:
           # and skips the fuzz-only windows-link@0.2.1 / windows-sys@0.61.2 duplicates pulled via rustix 1.1.7.
           cargo-deny --log-level warn --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml --locked check advisories bans licenses sources
 
+      - name: Run notices and hygiene checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/check_notices.py
+          python3 tools/hygiene_check.py
+
   test-windows:
     name: Release Windows Tests
     needs: prepare

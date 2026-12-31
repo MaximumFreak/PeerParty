@@ -89,7 +89,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook64.dll
-          key: hooks-testexe-v6-x64-${{ steps.meta.outputs.hook_hash }}
+          key: hooks-testexe-v7-x64-nightly-${{ steps.meta.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -99,7 +99,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook32.dll
-          key: hooks-testexe-v6-x86-${{ steps.meta.outputs.hook_hash }}
+          key: hooks-testexe-v7-x86-nightly-${{ steps.meta.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -161,7 +161,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/${{ matrix.arch == 'x64' && 'peerparty_hook64.dll' || 'peerparty_hook32.dll' }}
-          key: hooks-testexe-v6-${{ matrix.arch }}-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v7-${{ matrix.arch }}-nightly-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Upload ${{ matrix.arch }} hook DLL
@@ -198,7 +198,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook64.dll
-          key: hooks-testexe-v6-x64-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v7-x64-nightly-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Restore cached nightly x86 hook DLL
@@ -206,7 +206,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook32.dll
-          key: hooks-testexe-v6-x86-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v7-x86-nightly-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built hook DLLs

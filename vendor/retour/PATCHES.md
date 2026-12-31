@@ -59,3 +59,12 @@ PeerParty carries five local fixes over upstream `retour` 0.3.1:
   are gated behind `#[cfg(target_arch = "x86")]`, and `extern "win64"` is gated
   behind `#[cfg(target_arch = "x86_64")]`, so the crate compiles cleanly on current
   `rustc` for both architectures.
+
+## Wine/Proton Non-Atomic Toggle Invariant
+
+- Under Wine/Proton, `peerparty_hook_rt`'s `should_freeze()` skips `NtSuspendThread`
+  to avoid AB-BA deadlocks when another thread is inside an active Unix call.
+- Consequently, `RawDetour::enable()` / `Detour::toggle()` patch target prologues
+  without suspending peer threads under Wine/Proton; callers must tolerate non-atomic
+  prologue toggling there (and keep `protect::Guard` stack-only so no heap lock is
+  acquired during patching).

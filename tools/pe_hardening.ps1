@@ -325,17 +325,22 @@ if ($ForbidDynamicCrt) {
             }
             while ($descOff + 32 -le $bytes.Length) {
                 $attrs = [BitConverter]::ToUInt32($bytes, [int]$descOff)
-                $nameField = [BitConverter]::ToUInt32($bytes, [int]$descOff + 4)
+                if (($attrs -band 1) -ne 0) {
+                    $nameField = [UInt64][BitConverter]::ToUInt32($bytes, [int]$descOff + 4)
+                    $nameRva = [UInt32]$nameField
+                } elseif ($Format -eq "PE32+") {
+                    $nameField = [BitConverter]::ToUInt64($bytes, [int]$descOff + 4)
+                    $delta = [int64]$nameField - [int64]$imageBase
+                    $nameRva = if ($delta -lt 0 -or $delta -gt [UInt32]::MaxValue) { 0 } else { [UInt32]$delta }
+                } else {
+                    $nameField = [UInt64][BitConverter]::ToUInt32($bytes, [int]$descOff + 4)
+                    $delta = [int64]$nameField - [int64]$imageBase
+                    $nameRva = if ($delta -lt 0 -or $delta -gt [UInt32]::MaxValue) { 0 } else { [UInt32]$delta }
+                }
                 if ($attrs -eq 0 -and $nameField -eq 0) {
                     break
                 }
                 if ($nameField -ne 0) {
-                    $nameRva = if (($attrs -band 1) -ne 0) {
-                        $nameField
-                    } else {
-                        $delta = [int64][UInt64]$nameField - [int64]$imageBase
-                        if ($delta -lt 0 -or $delta -gt [UInt32]::MaxValue) { 0 } else { [UInt32]$delta }
-                    }
                     $nameOff = Convert-RvaToOffset $nameRva
                     $dllName = Read-CStringAscii $nameOff
                     if ($null -eq $dllName) {

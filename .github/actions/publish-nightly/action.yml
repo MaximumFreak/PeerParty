@@ -129,7 +129,10 @@ runs:
         AUTH_B64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
         echo "::add-mask::${AUTH_B64}"
         push_nightly_tag() {
-          git -c "http.https://github.com/${REPO}.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push -f origin refs/tags/nightly
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.https://github.com/${REPO}.extraheader" \
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_B64}" \
+          git push -f origin refs/tags/nightly
         }
         retry push_nightly_tag
         # Brief settle pause after force-updating the tag before mutating the linked release.
