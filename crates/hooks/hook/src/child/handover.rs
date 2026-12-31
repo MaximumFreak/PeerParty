@@ -460,7 +460,13 @@ pub fn claim_later() -> bool {
     let parent = parent_process();
     // A slot the starter holds is ours once this is the game (`give_up_lan` there),
     // unless the parent is sharing the overlay while keeping its LAN bridge (`Follow::Share`).
-    let shared = is_shared_follow(std::process::id());
+    let shared = is_shared_follow(std::process::id())
+        || crate::config::HookConfig::global().process.share_overlay;
+    if shared {
+        log!(
+            "child: running in overlay-only mode (Follow::Share); parent launcher keeps networking active"
+        );
+    }
     if !shared && let Some(p) = parent {
         // SAFETY: `p` is a valid open process handle returned by `parent_process()`.
         let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(p as _) };

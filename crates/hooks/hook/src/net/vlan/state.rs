@@ -502,7 +502,10 @@ pub(crate) fn clear_own_socket(s: usize) {
 /// skipped (`PEERPARTY_SKIP=vlan`). Runs in Official Servers mode too (`LOCAL_LAYERS`).
 pub fn enabled() -> bool {
     let c = crate::config::HookConfig::global();
-    c.process.active && c.split.multi_instance && !crate::net::skip("vlan")
+    c.process.active
+        && !c.process.share_overlay
+        && c.split.multi_instance
+        && !crate::net::skip("vlan")
 }
 
 pub fn active() -> bool {

@@ -24,6 +24,10 @@ pub const EXE: &str = "PEERPARTY_EXE";
 pub const GAME_ROOT: &str = "PEERPARTY_GAME_ROOT";
 /// `1`: every child process the game starts gets the hook too, not just its own.
 pub const FOLLOW: &str = "PEERPARTY_FOLLOW";
+/// `1`: this child process was spawned under `Follow::Share` by a wrapper/bridge
+/// launcher that keeps networking active; run strictly in overlay-only mode without
+/// starting a duplicate LAN/internet/ipfwd/SDK network stack.
+pub const SHARE_OVERLAY: &str = "PEERPARTY_SHARE_OVERLAY";
 /// Which players meet: copies with the same game key.
 pub const GAME: &str = "PEERPARTY_GAME";
 /// The first player's name.

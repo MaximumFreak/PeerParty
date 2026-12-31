@@ -85,16 +85,23 @@ impl NetState {
 
 static STATE: NetState = NetState::new();
 
+pub(crate) fn enabled_for(c: &crate::config::HookConfig) -> bool {
+    c.process.active && !c.process.share_overlay
+}
+
+pub(crate) fn official_servers_for(c: &crate::config::HookConfig) -> bool {
+    c.process.active && c.net.official && !c.process.share_overlay
+}
+
 pub fn enabled() -> bool {
-    crate::config::HookConfig::global().process.active
+    enabled_for(crate::config::HookConfig::global())
 }
 
 /// The game was started with Official Servers (`PEERPARTY_NETWORK=official`): every
 /// networking layer is off (`skip`), every service on its own servers, and the LAN engine
 /// never starts. Input, windows, split screen, saves and the overlay still run.
 pub fn official_servers() -> bool {
-    let c = crate::config::HookConfig::global();
-    c.process.active && c.net.official
+    official_servers_for(crate::config::HookConfig::global())
 }
 
 fn core_log(line: &str) {
