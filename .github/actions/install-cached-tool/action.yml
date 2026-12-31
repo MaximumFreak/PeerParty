@@ -35,7 +35,13 @@ runs:
           echo "Invalid tool spec: $TOOL_SPEC" >&2
           exit 1
         fi
-        bin_path="${BIN_PATH_OVERRIDE:-~/.cargo/bin/${name}}"
+        if [ -n "$BIN_PATH_OVERRIDE" ]; then
+          bin_path="$BIN_PATH_OVERRIDE"
+        elif [ "${RUNNER_OS:-}" = "Windows" ]; then
+          bin_path="~/.cargo/bin/${name}.exe"
+        else
+          bin_path="~/.cargo/bin/${name}"
+        fi
         {
           echo "name=$name"
           echo "version=$version"

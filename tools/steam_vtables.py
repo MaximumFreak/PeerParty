@@ -1,8 +1,8 @@
-"""Generates hook/src/steam/vt.rs: the vtable layout of every version of the Steam
+"""Generates crates/hooks/hook_steam/src/steam/vt.rs: the vtable layout of every version of the Steam
 interfaces peerparty wraps, from a folder of the Steamworks SDK's interface headers in
 every historical version, one file per version (e.g. isteammatchmaking008.h).
 
-    python tools/steam_vtables.py <headers folder> > hook/src/steam/vt.rs
+    python tools/steam_vtables.py <headers folder> > crates/hooks/hook_steam/src/steam/vt.rs
 
 Each version lists its methods in vtable order. MSVC lays out a class's virtuals in
 declaration order, except that overloads are grouped at the first one's place in

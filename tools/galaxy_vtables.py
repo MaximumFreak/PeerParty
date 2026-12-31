@@ -1,8 +1,8 @@
-"""Generates hook/src/galaxyvt.rs: the vtable layout of the GOG Galaxy interfaces
+"""Generates crates/hooks/hook_galaxy/src/galaxy/vt.rs: the vtable layout of the GOG Galaxy interfaces
 peerparty wraps, for every Galaxy SDK version, from the SDK's headers (one
 folder per SDK version, <version>/galaxy/*.h).
 
-    python tools/galaxy_vtables.py <a folder with one subfolder of headers per SDK version> > hook/src/galaxyvt.rs
+    python tools/galaxy_vtables.py <a folder with one subfolder of headers per SDK version> > crates/hooks/hook_galaxy/src/galaxy/vt.rs
 
 Each class lists its virtual methods in vtable order, its virtual destructor ("~")
 first. MSVC lays out virtuals in declaration order, except that overloads are grouped at
