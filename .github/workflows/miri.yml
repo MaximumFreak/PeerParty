@@ -154,7 +154,9 @@ jobs:
         if: matrix.shard == 'hook_rt'
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_hook_rt --lib --
-          sys::pe::tests util::ws::tests util::http::tests
+          sys::pe::tests sys::ffi::tests sys::read::pure_tests
+          sys::linux_mem::tests::parse_maps_line
+          util::ws::tests util::http::tests
 
       - name: Miri test peerparty_core (wire, sha1)
         if: matrix.shard == 'core-wire'

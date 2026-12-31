@@ -568,5 +568,28 @@ mod tests {
         let m = copy_cstr_slice(&mut fixed, "a🎮b");
         assert_eq!(m, 1);
         assert_eq!(&fixed[..2], [b'a', 0]);
+
+        let mut single = [0xEEu8];
+        assert_eq!(copy_cstr_slice(&mut single, "abc"), 0);
+        assert_eq!(single, [0]);
+
+        let mut exact = [0xDDu8; 4];
+        assert_eq!(copy_cstr_slice(&mut exact, "xyz"), 3);
+        assert_eq!(&exact, b"xyz\0");
+    }
+
+    #[test]
+    fn check_span_rejects_overflow_and_address_wraparound() {
+        assert!(check_span::<u32>(0x1000, 0, 0));
+        assert!(check_span::<u32>(0x1000, 4, 4));
+        assert!(!check_span::<u32>(0x1000, 5, 4));
+        assert!(!check_span::<u32>(0x1000, usize::MAX, usize::MAX));
+        assert!(!check_span::<u32>(
+            0x1000,
+            (isize::MAX as usize) / size_of::<u32>() + 1,
+            usize::MAX
+        ));
+        assert!(!check_span::<u8>(usize::MAX - 2, 4, 8));
+        assert!(check_span::<u8>(usize::MAX - 2, 2, 8));
     }
 }
