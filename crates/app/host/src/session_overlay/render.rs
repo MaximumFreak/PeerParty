@@ -76,8 +76,8 @@ impl OverlayController {
         };
         let canvas = &pane_entry.render.render.canvas;
         let pane = (
-            usize::try_from(r.right - r.left).unwrap_or(0),
-            usize::try_from(r.bottom - r.top).unwrap_or(0),
+            usize::try_from(r.right.saturating_sub(r.left)).unwrap_or(0),
+            usize::try_from(r.bottom.saturating_sub(r.top)).unwrap_or(0),
         );
         if (canvas.w, canvas.h) != (w, h) && (w, h) != pane {
             inst.send(&HostMsg::Note {

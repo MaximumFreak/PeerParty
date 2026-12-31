@@ -196,6 +196,24 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             self.assertEqual(g_fb.deps, g_std.deps)
             self.assertEqual(g_fb.deps["app"], frozenset({"dep"}))
 
+    def test_toml_fallback_members_quoted_bracket_and_comment(self) -> None:
+        from workspace_graph.toml_fallback import _fallback_parse_manifest
+
+        parsed = _fallback_parse_manifest(
+            textwrap.dedent(
+                """\
+                [workspace]
+                members = [
+                    "crates/a]b", # inline comment with ]
+                    "crates/c#d",
+                ] # trailing comment
+                """
+            )
+        )
+        ws = parsed.get("workspace")
+        assert isinstance(ws, dict)
+        self.assertEqual(ws.get("members"), ["crates/a]b", "crates/c#d"])
+
     def test_toml_fallback_edge_cases_and_crlf_invariance(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)

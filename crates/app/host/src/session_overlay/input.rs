@@ -214,8 +214,8 @@ pub(super) fn map_desktop_pos_to_pane(
     ppp: f32,
     screen: egui::Vec2,
 ) -> egui::Pos2 {
-    let pane_w = (r.right - r.left).max(1) as f32;
-    let pane_h = (r.bottom - r.top).max(1) as f32;
+    let pane_w = r.right.saturating_sub(r.left).max(1) as f32;
+    let pane_h = r.bottom.saturating_sub(r.top).max(1) as f32;
     let sx = if canvas.0 > 0 {
         canvas.0 as f32 / pane_w
     } else {
@@ -227,8 +227,8 @@ pub(super) fn map_desktop_pos_to_pane(
         1.0
     };
     let scale = ppp.max(0.01);
-    let px = (x - r.left) as f32 * sx / scale;
-    let py = (y - r.top) as f32 * sy / scale;
+    let px = x.saturating_sub(r.left) as f32 * sx / scale;
+    let py = y.saturating_sub(r.top) as f32 * sy / scale;
     egui::pos2(
         px.clamp(0.0, (screen.x - 1.0).max(0.0)),
         py.clamp(0.0, (screen.y - 1.0).max(0.0)),

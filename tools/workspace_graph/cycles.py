@@ -260,6 +260,43 @@ def _scan_rust_line_masked(
     return code, opens, closes, block_depth, raw_hashes, in_string
 
 
+def _is_cfg_test_line(stripped: str) -> bool:
+    """Return True when `stripped` starts with `#[cfg(...)]` gating on a standalone `test` predicate."""
+    m = re.match(r"^#\[\s*cfg\s*\(", stripped)
+    if m is None:
+        return False
+    depth = 1
+    i = m.end()
+    while i < len(stripped) and depth > 0:
+        if stripped[i] == "(":
+            depth += 1
+        elif stripped[i] == ")":
+            depth -= 1
+        i += 1
+    if depth != 0:
+        return False
+    inner = stripped[m.end() : i - 1].strip()
+    if inner == "test":
+        return True
+    outer = re.fullmatch(r"(?:all|any)\s*\((.*)\)", inner, re.S)
+    if outer is None:
+        return False
+    args = outer.group(1)
+    # Split top-level comma-separated predicates so `not(test)` is never mistaken for `test`.
+    d = 0
+    start = 0
+    for idx, ch in enumerate(args):
+        if ch == "(":
+            d += 1
+        elif ch == ")":
+            d -= 1
+        elif ch == "," and d == 0:
+            if args[start:idx].strip() == "test":
+                return True
+            start = idx + 1
+    return args[start:].strip() == "test"
+
+
 def _filter_non_test_lines(text: str) -> tuple[str, str]:
     """Strip comments, literals, and `#[cfg(test)]` blocks, returning `(masked, raw)`."""
     masked_lines: list[str] = []
@@ -281,11 +318,7 @@ def _filter_non_test_lines(text: str) -> tuple[str, str]:
                 skip_cfg_test = False
                 brace_depth = 0
             continue
-        if (
-            stripped.startswith("#[cfg(test)]")
-            or stripped.startswith("#[cfg(all(test,")
-            or stripped.startswith("#[cfg(any(test,")
-        ):
+        if _is_cfg_test_line(stripped):
             if opens > 0 or closes > 0:
                 brace_depth = opens - closes
                 if brace_depth > 0:

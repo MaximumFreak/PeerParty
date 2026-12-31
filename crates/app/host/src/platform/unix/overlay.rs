@@ -189,7 +189,8 @@ pub(crate) fn present_composited_panes(host: &SessionHost, i: usize) -> Option<u
     if mw == 0 || mh == 0 {
         return None;
     }
-    let mut rgba = vec![0u8; mw * mh * 4];
+    let rgba_len = mw.checked_mul(mh).and_then(|n| n.checked_mul(4))?;
+    let mut rgba = vec![0u8; rgba_len];
     let display_panes = c.display_panes();
     for (k, pane_ov) in host.overlay.panes.iter().enumerate() {
         if pane_ov.visible
