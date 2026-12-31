@@ -257,6 +257,62 @@ class CheckNoticesTests(unittest.TestCase):
             self.assertEqual(len(errs), 1)
             self.assertIn("non_mac", errs[0])
 
+    def test_detects_missing_transitive_runtime_dep(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_repo(
+                root,
+                lock_toml=(
+                    '[[package]]\nname = "alpha"\nversion = "1.0.0"\n'
+                    'dependencies = ["leaf 0.2.0"]\n\n'
+                    '[[package]]\nname = "leaf"\nversion = "0.2.0"\n\n'
+                    '[[package]]\nname = "my_app"\nversion = "0.1.0"\n'
+                    'dependencies = ["alpha"]\n'
+                ),
+                notices_md=(
+                    "## Rust crates linked into the program\n\n"
+                    "1 crates: linked builds\n\n"
+                    "- alpha 1.0.0 (MIT), https://example.com/alpha\n"
+                ),
+                root_toml='[workspace]\nmembers = ["crates/app"]\n',
+                member_toml=(
+                    '[package]\nname = "my_app"\nversion = "0.1.0"\n\n'
+                    '[dependencies]\nalpha = "1.0"\n'
+                ),
+            )
+            errs = cn.check_notices(root)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("transitive", errs[0])
+            self.assertIn("leaf", errs[0])
+            self.assertIn("alpha -> leaf", errs[0])
+
+    def test_ignores_dev_only_transitive_dep(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_repo(
+                root,
+                lock_toml=(
+                    '[[package]]\nname = "alpha"\nversion = "1.0.0"\n\n'
+                    '[[package]]\nname = "test_helper"\nversion = "0.1.0"\n'
+                    'dependencies = ["test_sub 0.1.0"]\n\n'
+                    '[[package]]\nname = "test_sub"\nversion = "0.1.0"\n\n'
+                    '[[package]]\nname = "my_app"\nversion = "0.1.0"\n'
+                    'dependencies = ["alpha", "test_helper"]\n'
+                ),
+                notices_md=(
+                    "## Rust crates linked into the program\n\n"
+                    "1 crates: linked builds\n\n"
+                    "- alpha 1.0.0 (MIT), https://example.com/alpha\n"
+                ),
+                root_toml='[workspace]\nmembers = ["crates/app"]\n',
+                member_toml=(
+                    '[package]\nname = "my_app"\nversion = "0.1.0"\n\n'
+                    '[dependencies]\nalpha = "1.0"\n\n'
+                    '[dev-dependencies]\ntest_helper = "0.1"\n'
+                ),
+            )
+            self.assertEqual(cn.check_notices(root), [])
+
 
 if __name__ == "__main__":
     unittest.main()

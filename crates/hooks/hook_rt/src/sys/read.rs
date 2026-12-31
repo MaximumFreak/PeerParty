@@ -193,6 +193,42 @@ fn sockaddr(p: *const u8) -> Option<String> {
     }
 }
 
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    #[test]
+    fn ipv4_formats_valid_and_falls_back_on_short_slices() {
+        assert_eq!(ipv4(&[]), "0.0.0.0");
+        assert_eq!(ipv4(&[1]), "0.0.0.0");
+        assert_eq!(ipv4(&[1, 2, 3]), "0.0.0.0");
+        assert_eq!(ipv4(&[0, 0, 0, 0]), "0.0.0.0");
+        assert_eq!(ipv4(&[127, 0, 0, 1]), "127.0.0.1");
+        assert_eq!(ipv4(&[255, 255, 255, 255, 99]), "255.255.255.255");
+    }
+
+    #[test]
+    fn ipv6_formats_valid_and_falls_back_on_short_slices() {
+        assert_eq!(ipv6(&[]), "0:0:0:0:0:0:0:0");
+        assert_eq!(ipv6(&[0x20; 15]), "0:0:0:0:0:0:0:0");
+        assert_eq!(
+            ipv6(&[
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xff
+            ]),
+            "2001:db8:0:0:0:0:0:1"
+        );
+        assert_eq!(ipv6(&[0xff; 16]), "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff");
+    }
+
+    #[test]
+    fn addrinfo_offsets_are_ordered_and_pointer_aligned() {
+        const { assert!(ADDRINFO_NEXT < ADDRINFOEX_NEXT) };
+        assert_eq!(ADDRINFO_NEXT % PTR, 0);
+        assert_eq!(ADDRINFOEX_NEXT % PTR, 0);
+        assert_eq!(ADDRINFOEX_NEXT - ADDRINFO_NEXT, 3 * PTR);
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;

@@ -57,6 +57,37 @@ class CiMtimeCacheTests(unittest.TestCase):
             manifest.write_text('{"version": 999, "files": {}}', encoding="utf-8")
             self.assertEqual(cmc.restore_mtimes(root, manifest), (0, 0, 0))
 
+    def test_cli_restore_warns_on_corrupt_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._make_mini_workspace(root)
+            manifest = root / ".ci-mtime-cache" / "source-hashes.json"
+            manifest.parent.mkdir(parents=True)
+            env_ok = dict(os.environ, PEERPARTY_NO_BUILD_SHA="1")
+
+            for label, content in (
+                ("invalid-json", "{corrupt json"),
+                ("bad-version", '{"version": 999, "files": {}}'),
+                ("bad-files", '{"version": 1, "files": []}'),
+            ):
+                with self.subTest(case=label):
+                    manifest.write_text(content, encoding="utf-8")
+                    r = subprocess.run(
+                        [
+                            sys.executable,
+                            str(pathlib.Path(cmc.__file__)),
+                            "--root",
+                            str(root),
+                            "restore",
+                        ],
+                        env=env_ok,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertIn("::warning::", r.stderr)
+                    self.assertIn("skipping mtime restore", r.stderr)
+
     def test_deleted_file_touches_owning_crate_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)

@@ -152,12 +152,27 @@ def restore_mtimes(
         return (0, 0, 0)
     try:
         raw = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError) as exc:
+        print(
+            f"::warning::ci_mtime_cache restore: corrupt manifest at {manifest_path} "
+            f"({exc}); skipping mtime restore.",
+            file=sys.stderr,
+        )
         return (0, 0, 0)
     if not isinstance(raw, dict) or raw.get("version") != MANIFEST_VERSION:
+        print(
+            f"::warning::ci_mtime_cache restore: invalid or unsupported manifest version "
+            f"at {manifest_path}; skipping mtime restore.",
+            file=sys.stderr,
+        )
         return (0, 0, 0)
     saved = raw.get("files")
     if not isinstance(saved, dict):
+        print(
+            f"::warning::ci_mtime_cache restore: corrupt manifest 'files' field "
+            f"at {manifest_path}; skipping mtime restore.",
+            file=sys.stderr,
+        )
         return (0, 0, 0)
 
     tdir = target_dir if target_dir is not None else (root / "target")

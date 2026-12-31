@@ -154,7 +154,7 @@ jobs:
             -p peerparty_companion -p peerparty_scan
           if [ "$RUN_HOOK_RT" = "true" ]; then
             cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
-              -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+              -p peerparty_hook_rt -- sys::pe::tests sys::ffi::tests sys::read::pure_tests sys::linux_mem::tests util::ws::tests util::http::tests
           fi
 
   tsan:
@@ -202,7 +202,7 @@ jobs:
             -p peerparty_companion -p peerparty_scan
           if [ "$RUN_HOOK_RT" = "true" ]; then
             cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
-              -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+              -p peerparty_hook_rt -- sys::pe::tests sys::ffi::tests sys::read::pure_tests sys::linux_mem::tests util::ws::tests util::http::tests
           fi
 
   loom:
@@ -334,7 +334,7 @@ jobs:
               cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $APP_COV_PKGS
             fi
             cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
-              -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+              -p peerparty_hook_rt -- sys::pe::tests sys::ffi::tests sys::read::pure_tests sys::linux_mem::tests util::ws::tests util::http::tests
             HOOK_PKGS="$(python3 - << 'EOF'
           import sys
           sys.path.insert(0, "tools")

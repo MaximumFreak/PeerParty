@@ -38,6 +38,11 @@ runs:
       id: package
       uses: ./.github/actions/package-appimage
 
+    - name: Setup pinned Linux Rust toolchain
+      uses: ./.github/actions/setup-rust-linux
+      with:
+        set-minimal-profile: "true"
+
     - name: Generate Windows nightly CycloneDX SBOM
       uses: ./.github/actions/generate-sbom
       with:

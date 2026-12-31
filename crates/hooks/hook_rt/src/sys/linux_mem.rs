@@ -58,6 +58,32 @@ mod tests {
     }
 
     #[test]
+    fn parse_maps_line_edge_cases() {
+        let anon = "7f0000000000-7f0000010000 rw-p 00000000 00:00 0\n";
+        assert_eq!(
+            parse_maps_line(anon, 0x7f00_0000_0000),
+            Some((0x7f00_0000_0000, 0x10000, *b"rw-p"))
+        );
+        assert_eq!(
+            parse_maps_line(anon, 0x7f00_0000_ffff),
+            Some((0x7f00_0000_0000, 0x10000, *b"rw-p"))
+        );
+        assert_eq!(parse_maps_line(anon, 0x7f00_0001_0000), None);
+
+        // Inverted or empty ranges never match.
+        assert_eq!(parse_maps_line("2000-2000 rw-p 0 0:0 0", 0x2000), None);
+        assert_eq!(parse_maps_line("3000-2000 rw-p 0 0:0 0", 0x2500), None);
+
+        // Short permissions, missing fields, and invalid hex fail cleanly.
+        assert_eq!(parse_maps_line("1000-2000 rw", 0x1500), None);
+        assert_eq!(parse_maps_line("1000-2000", 0x1500), None);
+        assert_eq!(parse_maps_line("zzzz-2000 r--p", 0x1500), None);
+        assert_eq!(parse_maps_line("1000-zzzz r--p", 0x1500), None);
+        assert_eq!(parse_maps_line("1000 r--p", 0x1500), None);
+        assert_eq!(parse_maps_line("", 0x1500), None);
+    }
+
+    #[test]
     fn region_reports_live_heap_and_rejects_low_addresses() {
         let buf = vec![0u8; 4096];
         let p = buf.as_ptr().addr();
