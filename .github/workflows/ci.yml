@@ -366,7 +366,7 @@ jobs:
             # fuzz/deny.toml mirrors root deny.toml, adds NCSA strictly for libfuzzer-sys,
             # and skips the fuzz-only windows-link@0.2.1 / windows-sys@0.61.2 duplicates pulled via rustix 1.1.7.
             start "Supply chain (cargo-deny fuzz)" cargo-deny --log-level warn --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml --locked check advisories bans licenses sources
-            start "THIRD-PARTY-NOTICES.md freshness" python3 tools/check_notices.py
+            start "THIRD-PARTY-NOTICES.md freshness" python3 tools/check_notices.py --strict-metadata --allow-network
           fi
           if [ "$RUN_MACHETE" = "true" ]; then
             start "Unused dependencies (cargo-machete)" cargo machete

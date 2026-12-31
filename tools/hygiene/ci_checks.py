@@ -161,6 +161,18 @@ def _check_tool_versions_toml(
         sha = entry.get("sha256_linux_x86_64")
         if isinstance(sha, str) and sha:
             expected_shas[tool_name] = sha.lower()
+        url = entry.get("url_linux_x86_64")
+        if isinstance(url, str) and url:
+            if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-fA-F]{64}", sha)):
+                errors.append(
+                    f".github/tool-versions.toml: [tools.{tool_name}] defines url_linux_x86_64 "
+                    "without a valid 64-hex sha256_linux_x86_64"
+                )
+            if isinstance(ver, str) and ver and ver not in url:
+                errors.append(
+                    f".github/tool-versions.toml: [tools.{tool_name}] url_linux_x86_64 "
+                    f"does not contain pinned version '{ver}'"
+                )
 
     def _record_ver(tool_key: str, rel: str, ln: int, actual: str) -> None:
         exp = expected_versions.get(tool_key)

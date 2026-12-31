@@ -32,6 +32,8 @@ runs:
       run: |
         $ErrorActionPreference = "Stop"
 
+        # CFG and static CRT are also configured in .cargo/config.toml for local builds;
+        # repeat them here because setting CARGO_ENCODED_RUSTFLAGS overrides target.*.rustflags.
         $hookFlags = @(
           "-Clink-arg=/PDBALTPATH:%_PDB%",
           "-Ctarget-feature=+crt-static",
