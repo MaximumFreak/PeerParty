@@ -131,7 +131,7 @@ OWN_SOCKET_ALLOWLIST = frozenset(
         ("crates/hooks/hook_ubisoft/src/ubisoft/mod.rs", "udp"),
         # UGS relay UDP socket explicitly omits own::udp so remote peers can reach it via forwarder.
         ("crates/hooks/hook_ugs/src/ugs/relay.rs", "udp"),
-        # Loopback relay listener registered via inner.register_tunnel instead of own::tcp().
+        # TcpListener::bind occurs in tick(); crate::own::tcp(addr.port()) is registered in start() once the far peer answers.
         ("crates/core/core/src/lan/relay.rs", "tcp"),
         # Ephemeral IPv6 route/source-IP probe (socket dropped immediately).
         ("crates/core/core/src/inet/shared.rs", "udp"),

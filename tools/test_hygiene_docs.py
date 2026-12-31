@@ -628,6 +628,32 @@ class HygieneDocsTests(unittest.TestCase):
 
             self.assertEqual(check_agents_crate_count(root), [])
 
+    def test_iter_doc_commands_joins_multiline_fenced_continuations(self) -> None:
+        from hygiene.agents_checks import _iter_doc_commands
+
+        text = (
+            "Run `inline cmd` here.\n"
+            "```sh\n"
+            "cargo clippy \\\n"
+            "  --all-targets \\\n"
+            "  -- -D warnings -D dead_code -D unused_imports\n"
+            "single line\n"
+            "trailing \\\n"
+            "```\n"
+            "```sh\n"
+            "eof \\\n"
+        )
+        self.assertEqual(
+            _iter_doc_commands(text),
+            [
+                (1, "inline cmd"),
+                (3, "cargo clippy --all-targets -- -D warnings -D dead_code -D unused_imports"),
+                (6, "single line"),
+                (7, "trailing"),
+                (10, "eof"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
