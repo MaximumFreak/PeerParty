@@ -324,23 +324,6 @@ impl VirtualSwapchain {
         Some(vsc)
     }
 
-    unsafe fn destroy_slot(device: vk::VkDevice, funcs: &CaptureFuncs, mut slot: VirtualSlot) {
-        slot.sync.close_if_fd();
-        // SAFETY: Caller guarantees `slot` handles are idle and belong to `device`.
-        unsafe {
-            destroy_exported_slot(
-                device,
-                funcs,
-                ExportedSlotResources {
-                    image: slot.image,
-                    memory: slot.memory,
-                    done_semaphore: slot.done_semaphore,
-                    export_fence: slot.export_fence,
-                },
-            );
-        }
-    }
-
     pub(crate) fn surface(&self) -> vk::VkSurfaceKHR {
         self.surface
     }
@@ -619,9 +602,21 @@ impl VirtualSwapchain {
                         let _ = (funcs.device_wait_idle)(device);
                     }
                 }
-                for slot in slots.drain(..) {
-                    // SAFETY: Device is now idle.
-                    unsafe { Self::destroy_slot(device, funcs, slot) };
+                for mut slot in slots.drain(..) {
+                    slot.sync.close_if_fd();
+                    // SAFETY: Device is now idle and `slot` handles belong to `device`.
+                    unsafe {
+                        destroy_exported_slot(
+                            device,
+                            funcs,
+                            ExportedSlotResources {
+                                image: slot.image,
+                                memory: slot.memory,
+                                done_semaphore: slot.done_semaphore,
+                                export_fence: slot.export_fence,
+                            },
+                        );
+                    }
                 }
             }
         });

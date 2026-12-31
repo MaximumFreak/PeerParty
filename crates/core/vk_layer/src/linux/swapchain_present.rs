@@ -491,7 +491,12 @@ unsafe fn submit_refused_present_sync(
             p_signal_semaphores: ptr::null(),
         };
         // SAFETY: Caller holds the queue lock and guarantees wait semaphores/fence are valid.
-        unsafe { (funcs.queue_submit)(queue, 1, &submit, fence) == vk::VK_SUCCESS }
+        let res = unsafe { (funcs.queue_submit)(queue, 1, &submit, fence) };
+        if res != vk::VK_SUCCESS {
+            eprintln!("peerparty_vk_layer: refused present vkQueueSubmit failed (VkResult={res})");
+            return false;
+        }
+        true
     } else {
         // SAFETY: Caller holds the queue lock and guarantees `fence` is valid.
         let res = unsafe { (funcs.queue_submit)(queue, 0, ptr::null(), fence) };
@@ -581,47 +586,31 @@ unsafe fn queue_present_single(
                 }
                 let present_fence = extract_present_fence(present_info.p_next, 0);
                 let qlock = submit_qlock.unwrap_or_else(|| state.queue_lock(queue));
-                let (item_res, pace_ring) = if let Some(prep) = prep {
-                    let (submit_res, fence_res) = {
-                        let _qguard = qlock.lock();
-                        let res = record_and_submit_present(
+                let (submit_res, fence_res, had_prep) = {
+                    let _qguard = qlock.lock();
+                    let res = prep.as_ref().and_then(|p| {
+                        record_and_submit_present(
                             state.device(),
                             queue,
                             funcs,
-                            &prep,
+                            p,
                             present_info.p_wait_semaphores,
                             present_info.wait_semaphore_count,
                             false,
-                        );
-                        let mut fence_res = vk::VK_SUCCESS;
-                        if res.is_some() {
-                            if let Some(fence) = present_fence {
-                                fence_res = (funcs.queue_submit)(queue, 0, ptr::null(), fence);
-                                if fence_res != vk::VK_SUCCESS {
-                                    eprintln!(
-                                        "peerparty_vk_layer: empty vkQueueSubmit for virtual present fence failed (VkResult={fence_res})"
-                                    );
-                                }
+                        )
+                    });
+                    let mut fence_res = vk::VK_SUCCESS;
+                    if res.is_some() {
+                        if let Some(fence) = present_fence {
+                            fence_res = (funcs.queue_submit)(queue, 0, ptr::null(), fence);
+                            if fence_res != vk::VK_SUCCESS {
+                                eprintln!(
+                                    "peerparty_vk_layer: empty vkQueueSubmit for virtual present fence failed (VkResult={fence_res})"
+                                );
                             }
-                        } else {
-                            submit_refused_present_sync(
-                                queue,
-                                funcs,
-                                true,
-                                present_info.wait_semaphore_count,
-                                present_info.p_wait_semaphores,
-                                present_fence,
-                            );
                         }
-                        (res, fence_res)
-                    };
-                    let (item_res, pace_ring) =
-                        finish_virtual_present(state, sc, img_idx, submit_res);
-                    (merge_present_fence_result(item_res, fence_res), pace_ring)
-                } else {
-                    {
-                        let _qguard = qlock.lock();
-                        submit_refused_present_sync(
+                    } else {
+                        let _waits_consumed = submit_refused_present_sync(
                             queue,
                             funcs,
                             true,
@@ -630,6 +619,12 @@ unsafe fn queue_present_single(
                             present_fence,
                         );
                     }
+                    (res, fence_res, prep.is_some())
+                };
+                let (item_res, pace_ring) = if had_prep {
+                    let (res, ring) = finish_virtual_present(state, sc, img_idx, submit_res);
+                    (merge_present_fence_result(res, fence_res), ring)
+                } else {
                     (vk::VK_ERROR_OUT_OF_DATE_KHR, None)
                 };
                 if !present_info.p_results.is_null() {
