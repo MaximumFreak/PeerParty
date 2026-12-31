@@ -31,6 +31,7 @@ pub mod catalog;
 pub mod detect;
 pub mod env;
 pub mod frame_ring;
+pub mod game_key;
 pub mod icon_art;
 pub mod input_shm;
 pub mod ipc;

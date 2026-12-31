@@ -366,7 +366,9 @@ const COMPANION_STRIP_VARS: &[&str] = &[
 
 /// Resolves the `PEERPARTY_GAME` key shared between a game and its companion server.
 /// Prefers an explicit `PEERPARTY_GAME` already set in `parent_env`, then `game.game_key`,
-/// then the game executable's file stem (without `.exe`, lowercased).
+/// then the game executable's file stem (without `.exe`, lowercased, with companion
+/// wrapper suffixes like `-launcher`, `_client`, and `-bridge` stripped to match the
+/// hook's `game_key()` normalization).
 pub(super) fn companion_game_key(
     game_exe: &Path,
     game: &store::GameOptions,
@@ -388,6 +390,7 @@ pub(super) fn companion_game_key(
         .file_stem()
         .map(|s| s.to_string_lossy().trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
+        .map(|stem| peerparty_protocol::game_key::strip_companion_suffix(&stem).unwrap_or(stem))
 }
 
 /// Derives the `ChildEnv` for a user-configured companion dedicated server launched
@@ -442,4 +445,53 @@ pub fn crt_quote(s: &str) -> String {
     out.extend(std::iter::repeat_n('\\', backslashes * 2));
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn companion_game_key_strips_wrapper_suffixes() {
+        let parent = ChildEnv::default();
+        let game = store::GameOptions::default();
+        for (exe, expected) in [
+            ("/games/alpha/foo-launcher.exe", "foo"),
+            ("/games/alpha/Foo_Client.exe", "foo"),
+            ("/games/alpha/foo-bridge.exe", "foo"),
+            (
+                "/games/alpha/mygame-launcher-Win64-Shipping.exe",
+                "mygame-win64-shipping",
+            ),
+            ("/games/alpha/ab-launcher.exe", "ab-launcher"),
+        ] {
+            assert_eq!(
+                companion_game_key(Path::new(exe), &game, &parent).as_deref(),
+                Some(expected),
+                "exe={exe}"
+            );
+        }
+
+        // Explicit PEERPARTY_GAME override and configured game_key remain verbatim.
+        let mut with_env = ChildEnv::default();
+        with_env.set(penv::GAME, "foo-launcher.EXE");
+        assert_eq!(
+            companion_game_key(Path::new("/games/alpha/foo-launcher.exe"), &game, &with_env)
+                .as_deref(),
+            Some("foo-launcher")
+        );
+        let with_cfg = store::GameOptions {
+            game_key: "foo_client.exe".into(),
+            ..store::GameOptions::default()
+        };
+        assert_eq!(
+            companion_game_key(
+                Path::new("/games/alpha/foo-launcher.exe"),
+                &with_cfg,
+                &parent
+            )
+            .as_deref(),
+            Some("foo_client")
+        );
+    }
 }

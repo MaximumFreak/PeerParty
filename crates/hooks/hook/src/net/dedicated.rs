@@ -2,6 +2,8 @@
 
 use std::sync::OnceLock;
 
+use peerparty_protocol::game_key::{SEPARATORS, split_build_tail, strip_companion_suffix};
+
 use crate::log;
 
 use super::{STATE, lan_if_started};
@@ -29,20 +31,6 @@ fn exe_stem() -> String {
         .unwrap_or_else(|| "game".into())
 }
 
-/// Companion/wrapper suffixes stripped for `game_key()` normalization only (never treated
-/// as dedicated servers by `dedicated()` / `server_exe()`).
-const COMPANION_SUFFIX: &[&str] = &[
-    "-launcher",
-    "_launcher",
-    " launcher",
-    "-client",
-    "_client",
-    " client",
-    "-bridge",
-    "_bridge",
-    " bridge",
-];
-
 /// The game key for exe stem `stem` and `PEERPARTY_GAME` value `env`.
 pub(super) fn key_for(stem: &str, env: Option<&str>) -> String {
     if let Some(name) = env {
@@ -59,43 +47,6 @@ pub(super) fn key_for(stem: &str, env: Option<&str>) -> String {
     }
 }
 
-/// Strips a trailing companion suffix (`-launcher`, `_client`, ` bridge`, etc.) after
-/// peeling any Unreal/architecture build tail, returning `None` if the stripped stem is
-/// shorter than 3 bytes.
-fn strip_companion_suffix(stem: &str) -> Option<String> {
-    let (base, tail) = split_build_tail(stem);
-    for suffix in COMPANION_SUFFIX {
-        if let Some(before) = base.strip_suffix(suffix) {
-            let client = before.trim_end_matches(SEPARATORS);
-            return (client.len() >= 3).then(|| format!("{client}{tail}"));
-        }
-    }
-    None
-}
-
-/// Peels build words off the end of a lowercase exe stem, returning `(base, kept_tail)`
-/// where `-cmd` is dropped from the kept tail.
-fn split_build_tail(stem: &str) -> (&str, String) {
-    let mut base = stem;
-    while let Some(cut) = base.rfind(SEPARATORS) {
-        if !BUILD_TAIL.contains(&&base[cut + 1..]) {
-            break;
-        }
-        base = &base[..cut];
-    }
-    let mut tail = String::new();
-    let mut rest = &stem[base.len()..];
-    while let Some(sep) = rest.chars().next() {
-        let word_end = rest[1..].find(SEPARATORS).map_or(rest.len(), |i| i + 1);
-        if &rest[1..word_end] != "cmd" {
-            tail.push(sep);
-            tail.push_str(&rest[1..word_end]);
-        }
-        rest = &rest[word_end..];
-    }
-    (base, tail)
-}
-
 /// What an exe's name says about it being a dedicated server.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ServerExe {
@@ -108,22 +59,6 @@ pub(crate) enum ServerExe {
     /// A server's, with no client name in it (srcds, hlds, DedicatedServer).
     Only,
 }
-
-/// Build words after a name (Unreal's `-Win64-Shipping`, `-Cmd`, `_x64`,
-/// `_nullrenderer`), looked past to find the server word before them.
-const BUILD_TAIL: &[&str] = &[
-    "win64",
-    "win32",
-    "x64",
-    "x86",
-    "shipping",
-    "cmd",
-    "test",
-    "development",
-    "debuggame",
-    "debug",
-    "nullrenderer",
-];
 
 /// Endings that make a name a server's, longest first.
 const SERVER_WORD: &[&str] = &[
@@ -146,8 +81,6 @@ const SERVER_ONLY: &[&str] = &[
     "dedicated_server",
     "dedicated server",
 ];
-
-const SEPARATORS: [char; 4] = ['_', '-', ' ', '.'];
 
 /// Reads a lowercase exe stem: the build tail is looked past, then a server word (or a
 /// whole server name) decides. Too little left before the word (xserver, observer)
