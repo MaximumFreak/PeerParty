@@ -226,6 +226,7 @@ pub(crate) struct Mesh {
     sink: Arc<dyn Sink>,
     dialing: Dialing,
     data: Arc<UdpSocket>,
+    waiting: Arc<AtomicUsize>,
     pub(crate) upgrades: Arc<Upgrades>,
     /// Our listener and sockets are ours, not the game's: the typed-IP forwarder never
     /// delivers a peer's traffic to them (see `own`).
@@ -258,10 +259,19 @@ impl Mesh {
         tunnel: crate::inet::DirectTunnel,
         expect: Option<PeerId>,
     ) -> io::Result<()> {
+        if self.waiting.load(Ordering::Relaxed) >= MAX_HANDSHAKES {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "too many pending handshakes",
+            ));
+        }
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        let guard = WaitingGuard(self.waiting.clone());
         let (cfg, sink, data) = (self.cfg.clone(), self.sink.clone(), self.data.clone());
         thread::Builder::new()
             .name("peerparty-handshake".into())
             .spawn(move || {
+                let _guard = guard;
                 if let Err(err) =
                     handshake(Transport::Direct(tunnel), &cfg, &sink, &data, expect, false)
                 {
@@ -357,11 +367,12 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
     };
     let cfg = Arc::new(cfg);
     let dialing = Arc::new(Mutex::new(HashSet::new()));
+    let waiting = Arc::new(AtomicUsize::new(0));
     let upgrades = Arc::new(Upgrades::default());
     let heard: Heard = Arc::new(Mutex::new(HeardMap::default()));
 
     spawn_udp_thread(&data, &sink, &stop)?;
-    spawn_accept_thread(listener, &cfg, &sink, &stop, &data)?;
+    spawn_accept_thread(listener, &cfg, &sink, &stop, &data, &waiting)?;
     start_guard.accept_started = true;
     let handles = MeshHandles {
         cfg: &cfg,
@@ -381,6 +392,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
         sink,
         dialing,
         data,
+        waiting,
         upgrades,
         _own: own,
     })
@@ -410,12 +422,18 @@ fn spawn_accept_thread(
     sink: &Arc<dyn Sink>,
     stop: &Arc<AtomicBool>,
     data: &Arc<UdpSocket>,
+    waiting: &Arc<AtomicUsize>,
 ) -> io::Result<()> {
-    let (cfg, sink, stop, data) = (cfg.clone(), sink.clone(), stop.clone(), data.clone());
+    let (cfg, sink, stop, data, waiting) = (
+        cfg.clone(),
+        sink.clone(),
+        stop.clone(),
+        data.clone(),
+        waiting.clone(),
+    );
     thread::Builder::new()
         .name("peerparty-accept".into())
         .spawn(move || {
-            let waiting = Arc::new(AtomicUsize::new(0));
             let mut turned_away: u64 = 0;
             for stream in listener.incoming() {
                 if stop.load(Ordering::Relaxed) {
