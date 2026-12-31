@@ -474,6 +474,38 @@ class HygieneDocsTests(unittest.TestCase):
                 ],
             )
 
+    def test_check_agents_symbols_rejects_mismatched_crate_parent_child(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            a_dir = root / "crates" / "core" / "base" / "src" / "alpha"
+            b_dir = root / "crates" / "core" / "base" / "src" / "beta"
+            a_dir.mkdir(parents=True)
+            b_dir.mkdir(parents=True)
+            (root / "crates" / "core" / "base" / "Cargo.toml").write_text(
+                '[package]\nname = "peerparty_base"\n', encoding="utf-8"
+            )
+            (a_dir / "mod.rs").write_text("pub struct AlphaItem;\n", encoding="utf-8")
+            (b_dir / "mod.rs").write_text("pub struct BetaItem;\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text(
+                "Valid `peerparty_base::alpha::AlphaItem`.\n"
+                "Crossed `peerparty_base::alpha::BetaItem`.\n"
+                "Inverted `peerparty_base::beta::alpha::AlphaItem`.\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "core" / "base" / "AGENTS.md").write_text(
+                "Valid `crate::beta::BetaItem`.\nCrossed `crate::beta::AlphaItem`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_agents_symbols(root, ["crates/core/base"])
+            self.assertEqual(
+                errs,
+                [
+                    "AGENTS.md:2: stale or unknown symbol `peerparty_base::alpha::BetaItem`",
+                    "AGENTS.md:3: stale or unknown symbol `peerparty_base::beta::alpha::AlphaItem`",
+                    "crates/core/base/AGENTS.md:2: stale or unknown symbol `crate::beta::AlphaItem`",
+                ],
+            )
+
     def test_check_doc_index_completeness_passes_when_all_indexed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

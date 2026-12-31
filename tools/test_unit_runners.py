@@ -89,6 +89,25 @@ class UnitRunnersTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(calls, ["test --locked -p peerparty_base"])
 
+    def test_unit_sh_no_nextest_flag_forces_cargo_test(self) -> None:
+        rc, calls = self._run_unit_sh(
+            ["--no-nextest", "-p", "peerparty_base", "--", "--nocapture"],
+            with_nextest=True,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, ["test --locked -p peerparty_base -- --nocapture"])
+
+    def test_unit_sh_no_nextest_flag_after_double_dash_is_passthrough(self) -> None:
+        rc, calls = self._run_unit_sh(
+            ["-p", "peerparty_base", "--", "--no-nextest"],
+            with_nextest=True,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            calls,
+            ["nextest run --profile ci --locked -p peerparty_base -- --no-nextest"],
+        )
+
     def test_unit_sh_double_dash_stops_flag_parsing(self) -> None:
         rc, calls = self._run_unit_sh(["-p", "peerparty_core", "--", "-p", "bogus", "--nocapture"])
         self.assertEqual(rc, 0)

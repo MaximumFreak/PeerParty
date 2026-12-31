@@ -369,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Emit structured {ok, count, errors} JSON output to stdout",
     )
     args = parser.parse_args(argv)
-    count, errors = _check_notices_with_count(args.root)
+    count, errors = _check_notices_with_count(args.root.resolve())
     if args.as_json:
         print(
             json.dumps(

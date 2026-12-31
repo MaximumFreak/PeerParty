@@ -918,8 +918,9 @@ class HygieneCiTests(unittest.TestCase):
             (dev_dir / "Dockerfile").write_text(
                 f"FROM ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:{img_sha}\n"
                 f"ARG ACTIONLINT_VERSION=1.7.12\nARG ACTIONLINT_SHA256={al_sha}\n"
-                "ARG RUFF_VERSION=0.17.8\nARG JUST_VERSION=1.60.0\n"
-                "COPY .github/requirements-mypy.txt /tmp/requirements-mypy.txt\n",
+                "ARG JUST_VERSION=1.60.0\n"
+                "COPY .github/requirements-mypy.txt /tmp/requirements-mypy.txt\n"
+                "COPY .github/requirements-ruff.txt /tmp/requirements-ruff.txt\n",
                 encoding="utf-8",
             )
             self.assertEqual(hc.check_ci_image_tags(root), [])
@@ -930,7 +931,7 @@ class HygieneCiTests(unittest.TestCase):
             (dev_dir / "Dockerfile").write_text(
                 "FROM ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0\n"
                 f"ARG ACTIONLINT_VERSION=1.7.11\nARG ACTIONLINT_SHA256={bad_sha}\n"
-                "ARG RUFF_VERSION=0.17.7\nARG JUST_VERSION=1.59.0\n",
+                "ARG JUST_VERSION=1.59.0\n",
                 encoding="utf-8",
             )
             errs = hc.check_ci_image_tags(root)
@@ -941,6 +942,7 @@ class HygieneCiTests(unittest.TestCase):
                 (f"actionlint SHA-256 {bad_sha}", "tool-versions.toml"),
                 ("just 1.59.0", "1.60.0"),
                 ("requirements-ruff.txt:1", "ruff 0.17.7"),
+                ("[tools.ruff]", "no matching pin was found"),
             ):
                 self.assertTrue(any(needle[0] in e and needle[1] in e for e in errs), errs)
 

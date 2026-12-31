@@ -8,7 +8,7 @@
 # Usage:
 #   tests/unit.sh
 #   tests/unit.sh -p peerparty_hook_colyseus
-#   tests/unit.sh -p peerparty_core -- --nocapture
+#   tests/unit.sh --no-nextest -p peerparty_core -- --nocapture
 
 set -euo pipefail
 
@@ -20,6 +20,7 @@ export PEERPARTY_LOOPBACK=1
 export PEERPARTY_TEST_TURNS=10
 export PEERPARTY_NO_BUILD_SHA=1
 
+no_nextest=0
 has_target=0
 has_workspace=0
 has_manifest_path=0
@@ -29,6 +30,7 @@ has_test_threads=0
 explicit_pkgs=()
 excluded_pkgs=()
 rest_args=()
+cargo_passthrough_args=()
 args=("$@")
 argc=$#
 
@@ -39,16 +41,22 @@ while [ "$i" -lt "$argc" ]; do
         --)
             while [ "$i" -lt "$argc" ]; do
                 rest_args+=("${args[$i]}")
+                cargo_passthrough_args+=("${args[$i]}")
                 i=$((i + 1))
             done
             break
             ;;
+        --no-nextest)
+            no_nextest=1
+            ;;
         -p|--package)
             has_target=1
+            cargo_passthrough_args+=("$a")
             if [ $((i + 1)) -lt "$argc" ]; then
                 i=$((i + 1))
                 pkg="${args[$i]}"
                 explicit_pkgs+=("$pkg")
+                cargo_passthrough_args+=("$pkg")
                 if [ "$pkg" = "peerparty_core" ]; then
                     targets_core=1
                 fi
@@ -56,6 +64,7 @@ while [ "$i" -lt "$argc" ]; do
             ;;
         -p=*|--package=*)
             has_target=1
+            cargo_passthrough_args+=("$a")
             pkg="${a#*=}"
             explicit_pkgs+=("$pkg")
             if [ "$pkg" = "peerparty_core" ]; then
@@ -63,16 +72,19 @@ while [ "$i" -lt "$argc" ]; do
             fi
             ;;
         --exclude)
+            cargo_passthrough_args+=("$a")
             if [ $((i + 1)) -lt "$argc" ]; then
                 i=$((i + 1))
                 pkg="${args[$i]}"
                 excluded_pkgs+=("$pkg")
+                cargo_passthrough_args+=("$pkg")
                 if [ "$pkg" = "peerparty_core" ]; then
                     excludes_core=1
                 fi
             fi
             ;;
         --exclude=*)
+            cargo_passthrough_args+=("$a")
             pkg="${a#*=}"
             excluded_pkgs+=("$pkg")
             if [ "$pkg" = "peerparty_core" ]; then
@@ -82,36 +94,44 @@ while [ "$i" -lt "$argc" ]; do
         --test-threads)
             has_test_threads=1
             rest_args+=("$a")
+            cargo_passthrough_args+=("$a")
             if [ $((i + 1)) -lt "$argc" ]; then
                 i=$((i + 1))
                 rest_args+=("${args[$i]}")
+                cargo_passthrough_args+=("${args[$i]}")
             fi
             ;;
         --test-threads=*)
             has_test_threads=1
             rest_args+=("$a")
+            cargo_passthrough_args+=("$a")
             ;;
         --workspace)
             has_target=1
             has_workspace=1
             targets_core=1
+            cargo_passthrough_args+=("$a")
             ;;
         --manifest-path)
             has_target=1
             has_manifest_path=1
             rest_args+=("$a")
+            cargo_passthrough_args+=("$a")
             if [ $((i + 1)) -lt "$argc" ]; then
                 i=$((i + 1))
                 rest_args+=("${args[$i]}")
+                cargo_passthrough_args+=("${args[$i]}")
             fi
             ;;
         --manifest-path=*)
             has_target=1
             has_manifest_path=1
             rest_args+=("$a")
+            cargo_passthrough_args+=("$a")
             ;;
         *)
             rest_args+=("$a")
+            cargo_passthrough_args+=("$a")
             ;;
     esac
     i=$((i + 1))
@@ -167,7 +187,7 @@ else
     target_pkgs=("${explicit_pkgs[@]}")
 fi
 
-if ! command -v cargo-nextest >/dev/null 2>&1; then
+if [ "$no_nextest" -eq 1 ] || ! command -v cargo-nextest >/dev/null 2>&1; then
     cargo_args=(test --locked)
     if [ "$has_target" -eq 0 ]; then
         for pkg in "${target_pkgs[@]}"; do
@@ -175,7 +195,7 @@ if ! command -v cargo-nextest >/dev/null 2>&1; then
         done
         cargo_args+=("${rest_args[@]}")
     else
-        cargo_args+=("${args[@]}")
+        cargo_args+=("${cargo_passthrough_args[@]}")
     fi
     exec cargo "${cargo_args[@]}"
 fi

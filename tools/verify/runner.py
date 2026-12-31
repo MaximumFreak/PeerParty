@@ -98,16 +98,44 @@ _DIAG_PARSERS: dict[str, tuple[_DiagParser, Callable[[str], bool] | None]] = {
 }
 
 
+DEFAULT_STEP_TIMEOUT_S = 900.0
+_STEP_TIMEOUTS_S: dict[str, float] = {
+    "hygiene": 120.0,
+    "tools-tests": 180.0,
+    "rustfmt": 120.0,
+    "rustfmt-fuzz": 120.0,
+    "check-notices": 60.0,
+    "check-vendor-retour": 60.0,
+    "shaders-check": 60.0,
+    "cargo-machete": 180.0,
+    "cargo-deny": 300.0,
+    "cargo-deny-fuzz": 300.0,
+    "actionlint": 60.0,
+    "shellcheck": 60.0,
+    "ruff": 60.0,
+    "ruff-format": 60.0,
+    "mypy": 180.0,
+    "typos": 60.0,
+}
+
+
+def step_timeout_s(step_name: str, default: float = DEFAULT_STEP_TIMEOUT_S) -> float:
+    """Return the configured timeout (in seconds) for a verification step."""
+    return _STEP_TIMEOUTS_S.get(step_name, default)
+
+
 def _execute_step(
     s: Step,
     *,
     root: pathlib.Path,
     as_json: bool,
     capture: bool,
+    timeout_s: float | None = None,
 ) -> tuple[dict[str, object], str]:
     """Execute a single step and return its result entry plus captured output (if any)."""
     env = os.environ.copy()
     env.update(s.env)
+    effective_timeout = step_timeout_s(s.name) if timeout_s is None else timeout_s
     t0 = time.monotonic()
     diagnostics: list[dict[str, object]] | None = None
     captured_out = ""
@@ -122,10 +150,40 @@ def _execute_step(
                 stderr=subprocess.STDOUT,
                 text=True,
                 errors="replace",
+                timeout=effective_timeout,
             )
             captured_out = res.stdout or ""
         else:
-            res = subprocess.run(s.cmd, cwd=root, env=env)
+            res = subprocess.run(s.cmd, cwd=root, env=env, timeout=effective_timeout)
+    except subprocess.TimeoutExpired as exc:
+        dt = time.monotonic() - t0
+        err_msg = f"step `{s.name}` timed out after {effective_timeout:g}s: `{_format_cmd(s.cmd)}`"
+        timeout_entry: dict[str, object] = {
+            "name": s.name,
+            "ok": False,
+            "rc": 124,
+            "duration_s": round(dt, 2),
+            "tail": err_msg,
+            "diagnostics": [
+                {
+                    "file": "",
+                    "line": 0,
+                    "code": "timeout",
+                    "message": err_msg,
+                    "suggestion": "",
+                    "severity": "error",
+                }
+            ],
+        }
+        prior = exc.output
+        if isinstance(prior, bytes):
+            prior_text = prior.decode("utf-8", errors="replace")
+        elif isinstance(prior, str):
+            prior_text = prior
+        else:
+            prior_text = ""
+        combined = f"{prior_text}\n{err_msg}".strip() if prior_text else err_msg
+        return timeout_entry, combined
     except OSError as exc:
         dt = time.monotonic() - t0
         err_msg = f"failed to execute `{_format_cmd(s.cmd)}`: {exc}"

@@ -34,6 +34,64 @@ from new_sdk_templates import (  # noqa: E402, F401
 from workspace_graph import ROOT_DEFAULT  # noqa: E402
 
 SLUG_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+RUST_KEYWORDS = frozenset(
+    {
+        # Strict keywords
+        "as",
+        "async",
+        "await",
+        "break",
+        "const",
+        "continue",
+        "crate",
+        "dyn",
+        "else",
+        "enum",
+        "extern",
+        "false",
+        "fn",
+        "for",
+        "gen",
+        "if",
+        "impl",
+        "in",
+        "let",
+        "loop",
+        "match",
+        "mod",
+        "move",
+        "mut",
+        "pub",
+        "ref",
+        "return",
+        "self",
+        "Self",
+        "static",
+        "struct",
+        "super",
+        "trait",
+        "true",
+        "type",
+        "unsafe",
+        "use",
+        "where",
+        "while",
+        # Reserved keywords
+        "abstract",
+        "become",
+        "box",
+        "do",
+        "final",
+        "macro",
+        "override",
+        "priv",
+        "try",
+        "typeof",
+        "unsized",
+        "virtual",
+        "yield",
+    }
+)
 
 
 def validate_slug(slug: str) -> str:
@@ -43,6 +101,8 @@ def validate_slug(slug: str) -> str:
         raise ValueError(f"invalid SDK slug {slug!r}: must match ^[a-z][a-z0-9_]*$")
     if norm.startswith("hook_"):
         raise ValueError(f"invalid SDK slug {slug!r}: omit the 'hook_' prefix (e.g. 'example')")
+    if norm in RUST_KEYWORDS:
+        raise ValueError(f"invalid SDK slug {slug!r}: {norm!r} is a Rust reserved keyword")
     return norm
 
 

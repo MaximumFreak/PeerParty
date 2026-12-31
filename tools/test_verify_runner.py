@@ -894,6 +894,77 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertIn("failed to execute", data["steps"][0]["tail"])
         self.assertTrue(data["steps"][1]["ok"])
 
+    def test_execute_step_timeout_returns_structured_diagnostic(self) -> None:
+        from verify import runner as vr
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        step = verify.Step("slow-step", (sys.executable, "-c", "import time; time.sleep(5)"))
+        entry, out = vr._execute_step(step, root=root, as_json=True, capture=True, timeout_s=0.1)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["rc"], 124)
+        self.assertIn("timed out", str(entry["tail"]))
+        self.assertIn("timed out", out)
+        diags = entry.get("diagnostics")
+        self.assertIsInstance(diags, list)
+        assert isinstance(diags, list)
+        self.assertEqual(diags[0]["code"], "timeout")
+        self.assertEqual(diags[0]["severity"], "error")
+
+    def test_git_lines_and_detect_i686_target_handle_timeout(self) -> None:
+        from verify import common as vc
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        with mock.patch.object(
+            vc.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(cmd=["git"], timeout=1.0),
+        ):
+            rc, lines = vc._git_lines(root, ["status"])
+        self.assertEqual((rc, lines), (124, []))
+
+        with (
+            mock.patch.object(vc.shutil, "which", return_value="/usr/bin/rustup"),
+            mock.patch.object(
+                vc.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(cmd=["rustup"], timeout=1.0),
+            ),
+        ):
+            self.assertFalse(vc.detect_i686_target())
+
+    def test_detect_changed_files_warns_on_shallow_fallback_and_strict_fails(self) -> None:
+        from verify import common as vc
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+
+        def fake_git(_root: pathlib.Path, args: list[str]) -> tuple[int, list[str]]:
+            if "origin/main...HEAD" in args:
+                return 128, []
+            if args == ["diff", "--name-only", "HEAD"]:
+                return 0, ["README.md"]
+            return 0, []
+
+        warnings: list[str] = []
+        with mock.patch.object(vc, "_git_lines", side_effect=fake_git):
+            files = vc.detect_changed_files(root, "origin/main", warnings=warnings, strict=False)
+        self.assertEqual(files, ["README.md"])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("origin/main...HEAD", warnings[0])
+        self.assertNotIn("(--strict)", warnings[0])
+
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(vc, "_git_lines", side_effect=fake_git),
+            mock.patch.object(verify, "run_steps") as mock_run_steps,
+            contextlib.redirect_stdout(out_buf),
+        ):
+            rc = verify.main(["--no-cargo", "--no-linters", "--strict", "--json"])
+        self.assertEqual(rc, 1)
+        mock_run_steps.assert_not_called()
+        data = json.loads(out_buf.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertIn("origin/main...HEAD", data["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
