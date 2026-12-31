@@ -172,9 +172,10 @@ impl CompositorWindow {
                         old_inst.send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
                     }
                 }
-                if self.platform.unix_pressed_keys.len() < 64 {
-                    self.platform.unix_pressed_keys.push((vk, cur_focus));
+                if self.platform.unix_pressed_keys.len() >= 64 {
+                    return;
                 }
+                self.platform.unix_pressed_keys.push((vk, cur_focus));
                 cur_inst.send(&HostMsg::WinInput(WinInput::Key { vk, down: true }));
             }
         } else if let Some(pos) = self

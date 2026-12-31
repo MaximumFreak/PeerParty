@@ -15,15 +15,17 @@ fn resolve_companion_commit_slots(
     if mon_count < 2 || cm >= mon_count {
         return;
     }
-    let newly_on_cm = (0..slots.len()).find(|&i| {
-        slots
-            .get(i)
-            .is_some_and(|s| usize::from(s.monitor).min(mon_count - 1) == cm)
-            && old_slots
+    let newly_on_cm: Vec<usize> = (0..slots.len())
+        .filter(|&i| {
+            slots
                 .get(i)
-                .is_some_and(|o| usize::from(o.monitor).min(mon_count - 1) != cm)
-    });
-    let Some(moved) = newly_on_cm else {
+                .is_some_and(|s| usize::from(s.monitor).min(mon_count - 1) == cm)
+                && old_slots
+                    .get(i)
+                    .is_some_and(|o| usize::from(o.monitor).min(mon_count - 1) != cm)
+        })
+        .collect();
+    let Some(&moved) = newly_on_cm.first() else {
         return;
     };
     let old_mon = old_slots
@@ -39,7 +41,16 @@ fn resolve_companion_commit_slots(
         })
         .collect();
     for other in prev_on_cm {
-        peerparty_layout::move_pane_to_monitor(slots, other, evict_dest, mon_count);
+        let dest = if newly_on_cm.contains(&other) {
+            old_slots
+                .get(other)
+                .map(|o| usize::from(o.monitor).min(mon_count - 1))
+                .filter(|&m| m != cm)
+                .unwrap_or(evict_dest)
+        } else {
+            evict_dest
+        };
+        peerparty_layout::move_pane_to_monitor(slots, other, dest, mon_count);
     }
 }
 
@@ -212,4 +223,28 @@ fn apply_studio_sync(host: &mut SessionHost, mode: StudioSync) {
         );
     }
     host.shell.studio.dirty = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use peerparty_protocol::session::NormRect;
+
+    fn slot_on(monitor: u8) -> PaneSlot {
+        PaneSlot {
+            monitor,
+            ..PaneSlot::new(NormRect::clamped(0, 0, 10_000, 10_000))
+        }
+    }
+
+    #[test]
+    fn resolve_companion_commit_slots_evicts_extra_newly_moved_to_own_old_monitor() {
+        let old_slots = vec![slot_on(0), slot_on(1), slot_on(0)];
+        let mut slots = vec![slot_on(2), slot_on(2), slot_on(2)];
+        resolve_companion_commit_slots(&old_slots, &mut slots, 2, 3);
+        // Pane 0 stays on companion monitor 2; pane 1 returns to its own old monitor 1; pane 2 returns to monitor 0.
+        assert_eq!(slots.first().map(|s| s.monitor), Some(2));
+        assert_eq!(slots.get(1).map(|s| s.monitor), Some(1));
+        assert_eq!(slots.get(2).map(|s| s.monitor), Some(0));
+    }
 }

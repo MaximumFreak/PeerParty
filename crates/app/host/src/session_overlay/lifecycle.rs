@@ -451,7 +451,6 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
             true,
             false,
         );
-        return;
     }
 
     let opens = host.collect_open_triggers();

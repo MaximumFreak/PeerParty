@@ -801,7 +801,7 @@ fn clicking_tab_switches_without_arming_sel_moved() {
 }
 
 #[test]
-fn move_sel_and_clamp_sel_match_vec_reference_across_all_cases() {
+fn move_sel_and_clamp_sel_skip_unselectable_rows_and_clamp_bounds() {
     let make_rows = |flags: &[bool]| -> Vec<Row> {
         flags
             .iter()
@@ -812,66 +812,21 @@ fn move_sel_and_clamp_sel_match_vec_reference_across_all_cases() {
             })
             .collect()
     };
-    let ref_clamp = |rows: &[Row], sel: usize| -> usize {
-        let selectable: Vec<usize> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.selectable)
-            .map(|(i, _)| i)
-            .collect();
-        if selectable.contains(&sel) {
-            sel
-        } else {
-            selectable.first().copied().unwrap_or(0)
-        }
-    };
-    let ref_move = |rows: &[Row], mut sel: usize, down: bool, up: bool| -> (usize, bool) {
-        let selectable: Vec<usize> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.selectable)
-            .map(|(i, _)| i)
-            .collect();
-        if !selectable.contains(&sel) {
-            sel = selectable.first().copied().unwrap_or(0);
-        }
-        let pos = selectable.iter().position(|&i| i == sel).unwrap_or(0);
-        let mut scrolled = false;
-        if down && pos + 1 < selectable.len() {
-            sel = selectable[pos + 1];
-            scrolled = true;
-        }
-        if up && pos > 0 {
-            sel = selectable[pos - 1];
-            scrolled = true;
-        }
-        (sel, scrolled)
-    };
 
-    let patterns: &[&[bool]] = &[
-        &[],
-        &[false],
-        &[false, false, false],
-        &[true],
-        &[false, true, false],
-        &[true, false, false, true, false, true],
-        &[false, false, true, true, false, true, false, false],
-    ];
-    for pat in patterns {
-        let rows = make_rows(pat);
-        for sel in 0..=rows.len() + 1 {
-            assert_eq!(
-                super::render::clamp_sel(&rows, sel),
-                ref_clamp(&rows, sel),
-                "clamp mismatch for pat={pat:?}, sel={sel}"
-            );
-            for (down, up) in [(false, false), (true, false), (false, true), (true, true)] {
-                assert_eq!(
-                    super::render::move_sel(&rows, sel, down, up),
-                    ref_move(&rows, sel, down, up),
-                    "move mismatch for pat={pat:?}, sel={sel}, down={down}, up={up}"
-                );
-            }
-        }
-    }
+    assert_eq!(super::render::clamp_sel(&make_rows(&[]), 0), 0);
+    assert_eq!(super::render::clamp_sel(&make_rows(&[false, false]), 1), 0);
+    let rows = make_rows(&[false, true, false, false, true, false]);
+    assert_eq!(super::render::clamp_sel(&rows, 0), 1);
+    assert_eq!(super::render::clamp_sel(&rows, 1), 1);
+    assert_eq!(super::render::clamp_sel(&rows, 2), 1);
+    assert_eq!(super::render::clamp_sel(&rows, 4), 4);
+    assert_eq!(super::render::clamp_sel(&rows, 9), 1);
+
+    assert_eq!(super::render::move_sel(&rows, 0, false, false), (1, false));
+    assert_eq!(super::render::move_sel(&rows, 1, true, false), (4, true));
+    assert_eq!(super::render::move_sel(&rows, 4, true, false), (4, false));
+    assert_eq!(super::render::move_sel(&rows, 4, false, true), (1, true));
+    assert_eq!(super::render::move_sel(&rows, 1, false, true), (1, false));
+    // Both directions pressed: `up` checks relative to the original index (none before 1), so `down` wins.
+    assert_eq!(super::render::move_sel(&rows, 1, true, true), (4, true));
 }

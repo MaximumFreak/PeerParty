@@ -477,77 +477,43 @@ mod tests {
         }
     }
 
-    fn ref_hit_pane(
-        slots: &[PaneSlot],
-        monitor: usize,
-        mon_count: usize,
-        pt: Pos2,
-        screen: Vec2,
-    ) -> Option<usize> {
-        let mut order: Vec<usize> = (0..slots.len())
-            .filter(|&i| slot_monitor(&slots[i], mon_count) == monitor)
-            .collect();
-        order.sort_by_key(|&i| (slots[i].z, i));
-        order
-            .into_iter()
-            .rev()
-            .find(|&i| norm_to_egui(slots[i].rect, screen).expand(6.0).contains(pt))
-    }
-
-    fn ref_swap_target(
-        slots: &[PaneSlot],
-        dragging: usize,
-        start_rect: NormRect,
-        pt: Pos2,
-        screen: Vec2,
-        mon_count: usize,
-    ) -> Option<usize> {
-        let drag_mon = slots
-            .get(dragging)
-            .map_or(0, |s| slot_monitor(s, mon_count));
-        let drag_area = rect_area(start_rect);
-        let mut order: Vec<usize> = (0..slots.len())
-            .filter(|&i| i != dragging && slot_monitor(&slots[i], mon_count) == drag_mon)
-            .collect();
-        order.sort_by_key(|&i| (slots[i].z, i));
-        order.into_iter().rev().find(|&i| {
-            if rects_overlap(start_rect, slots[i].rect) && drag_area < rect_area(slots[i].rect) {
-                return false;
-            }
-            let r = norm_to_egui(slots[i].rect, screen);
-            let inner = Rect::from_center_size(r.center(), r.size() * 0.65);
-            inner.contains(pt)
-        })
-    }
-
     #[test]
-    fn hit_pane_edges_on_matches_legacy_sort_and_find() {
+    fn hit_pane_edges_on_picks_highest_z_then_highest_index() {
         let screen = Vec2::new(1000.0, 1000.0);
         let center = Pos2::new(500.0, 500.0);
-        let cases: Vec<Vec<PaneSlot>> = vec![
-            // Empty.
-            vec![],
-            // Single match.
-            vec![slot(0, 0, NORM_SCALE, NORM_SCALE, 0, 0)],
-            // Multiple overlapping with distinct z (middle index has highest z).
-            vec![
-                slot(0, 0, NORM_SCALE, NORM_SCALE, 1, 0),
-                slot(2000, 2000, 6000, 6000, 5, 0),
-                slot(2000, 2000, 6000, 6000, 3, 0),
-                slot(0, 0, NORM_SCALE, NORM_SCALE, 9, 1),
-            ],
-            // Multiple overlapping with tied z (highest index wins).
-            vec![
-                slot(2000, 2000, 6000, 6000, 4, 0),
-                slot(2000, 2000, 6000, 6000, 4, 0),
-                slot(2000, 2000, 6000, 6000, 4, 0),
-            ],
+        assert_eq!(hit_pane_edges_on(&[], 0, 2, center, screen), None);
+        assert_eq!(
+            hit_pane_edges_on(
+                &[slot(0, 0, NORM_SCALE, NORM_SCALE, 0, 0)],
+                0,
+                2,
+                center,
+                screen,
+            )
+            .map(|(i, _)| i),
+            Some(0)
+        );
+        // Highest z on monitor 0 wins (index 1, ignoring monitor 1's z=9).
+        let distinct_z = [
+            slot(0, 0, NORM_SCALE, NORM_SCALE, 1, 0),
+            slot(2000, 2000, 6000, 6000, 5, 0),
+            slot(2000, 2000, 6000, 6000, 3, 0),
+            slot(0, 0, NORM_SCALE, NORM_SCALE, 9, 1),
         ];
-        for slots in &cases {
-            let got = hit_pane_edges_on(slots, 0, 2, center, screen).map(|(i, _)| i);
-            let expected = ref_hit_pane(slots, 0, 2, center, screen);
-            assert_eq!(got, expected);
-        }
+        assert_eq!(
+            hit_pane_edges_on(&distinct_z, 0, 2, center, screen).map(|(i, _)| i),
+            Some(1)
+        );
+        // Tied z: highest index wins.
+        let tied_z = [
+            slot(2000, 2000, 6000, 6000, 4, 0),
+            slot(2000, 2000, 6000, 6000, 4, 0),
+            slot(2000, 2000, 6000, 6000, 4, 0),
+        ];
+        assert_eq!(
+            hit_pane_edges_on(&tied_z, 0, 2, center, screen).map(|(i, _)| i),
+            Some(2)
+        );
         // Outside all panes returns None.
         let outside = [slot(0, 0, 1000, 1000, 0, 0)];
         assert_eq!(
@@ -557,49 +523,49 @@ mod tests {
     }
 
     #[test]
-    fn find_swap_target_matches_legacy_sort_and_find() {
+    fn find_swap_target_respects_z_index_and_pip_overlap() {
         let screen = Vec2::new(1000.0, 1000.0);
         let center = Pos2::new(500.0, 500.0);
         let full = NormRect::clamped(0, 0, NORM_SCALE, NORM_SCALE);
         let pip = NormRect::clamped(2500, 2500, 3000, 3000);
-        let cases: Vec<(Vec<PaneSlot>, usize, NormRect)> = vec![
-            (vec![], 0, full),
-            (vec![slot(0, 0, NORM_SCALE, NORM_SCALE, 0, 0)], 0, full),
-            // Overlapping targets with distinct z (skipping dragging index 0).
-            (
-                vec![
-                    slot(0, 0, NORM_SCALE, NORM_SCALE, 9, 0),
-                    slot(2000, 2000, 6000, 6000, 2, 0),
-                    slot(2000, 2000, 6000, 6000, 7, 0),
-                    slot(2000, 2000, 6000, 6000, 4, 0),
-                ],
+        assert_eq!(find_swap_target(&[], 0, full, center, screen, 2), None);
+        assert_eq!(
+            find_swap_target(
+                &[slot(0, 0, NORM_SCALE, NORM_SCALE, 0, 0)],
                 0,
                 full,
+                center,
+                screen,
+                2,
             ),
-            // Tied z (highest index wins).
-            (
-                vec![
-                    slot(0, 0, NORM_SCALE, NORM_SCALE, 0, 0),
-                    slot(2000, 2000, 6000, 6000, 5, 0),
-                    slot(2000, 2000, 6000, 6000, 5, 0),
-                ],
-                0,
-                full,
-            ),
-            // Floating PiP over larger background pane must skip background pane.
-            (
-                vec![
-                    slot(2500, 2500, 3000, 3000, 5, 0),
-                    slot(0, 0, NORM_SCALE, NORM_SCALE, 1, 0),
-                ],
-                0,
-                pip,
-            ),
+            None
+        );
+        // Skips dragging index 0 and picks highest z.
+        let distinct_z = [
+            slot(0, 0, NORM_SCALE, NORM_SCALE, 9, 0),
+            slot(2000, 2000, 6000, 6000, 2, 0),
+            slot(2000, 2000, 6000, 6000, 7, 0),
+            slot(2000, 2000, 6000, 6000, 4, 0),
         ];
-        for (slots, dragging, start_rect) in &cases {
-            let got = find_swap_target(slots, *dragging, *start_rect, center, screen, 2);
-            let expected = ref_swap_target(slots, *dragging, *start_rect, center, screen, 2);
-            assert_eq!(got, expected);
-        }
+        assert_eq!(
+            find_swap_target(&distinct_z, 0, full, center, screen, 2),
+            Some(2)
+        );
+        // Tied z: highest index wins.
+        let tied_z = [
+            slot(0, 0, NORM_SCALE, NORM_SCALE, 0, 0),
+            slot(2000, 2000, 6000, 6000, 5, 0),
+            slot(2000, 2000, 6000, 6000, 5, 0),
+        ];
+        assert_eq!(
+            find_swap_target(&tied_z, 0, full, center, screen, 2),
+            Some(2)
+        );
+        // Floating PiP over larger background pane must skip background pane.
+        let over_bg = [
+            slot(2500, 2500, 3000, 3000, 5, 0),
+            slot(0, 0, NORM_SCALE, NORM_SCALE, 1, 0),
+        ];
+        assert_eq!(find_swap_target(&over_bg, 0, pip, center, screen, 2), None);
     }
 }
