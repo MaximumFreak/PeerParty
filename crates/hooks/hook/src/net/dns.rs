@@ -248,16 +248,24 @@ fn services() -> &'static [&'static DnsService] {
     SERVICES.get().copied().unwrap_or(&[])
 }
 
-/// Strips the `:port` suffix when a PeerParty virtual address (`198.18.0.0/15` stand-in
-/// or `10.240.0.0/12` virtual LAN) is pasted into a host-only address field.
-fn strip_peer_ip_port(host: &str) -> Option<String> {
+fn strip_peer_ip_port_with(host: &str, routes_vlan: bool) -> Option<String> {
     let addr: std::net::SocketAddrV4 = host.trim().parse().ok()?;
     if addr.port() == 0 {
         return None;
     }
     let ip = *addr.ip();
-    (peerparty_core::fwd::is_stand_in(ip) || peerparty_core::fwd::is_vlan_ip(ip))
+    (peerparty_core::fwd::is_stand_in(ip) || (routes_vlan && peerparty_core::fwd::is_vlan_ip(ip)))
         .then(|| ip.to_string())
+}
+
+/// Strips the `:port` suffix when an actively routed PeerParty virtual address
+/// (`198.18.0.0/15` stand-in, or `10.240.0.0/12` when virtual LAN / RFC 1918 stand-in
+/// mode is active) is pasted into a host-only address field.
+fn strip_peer_ip_port(host: &str) -> Option<String> {
+    strip_peer_ip_port_with(
+        host,
+        crate::net::vlan::active() || crate::net::ipfwd::routes_vlan_ip(),
+    )
 }
 
 /// Where a lookup of `host` goes instead: the first service in `services()` whose
