@@ -145,7 +145,7 @@ pub unsafe fn bounded_slice<'a, T>(ptr: *const T, len: usize, max_len: usize) ->
     if len == 0 {
         return Some(&[]);
     }
-    if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr as usize, len, max_len) {
+    if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr.addr(), len, max_len) {
         return None;
     }
     // SAFETY: Caller guarantees `ptr` points to `len` initialized valid `T` values for `'a`;
@@ -170,7 +170,7 @@ pub unsafe fn bounded_slice_mut<'a, T>(
     if len == 0 {
         return Some(&mut []);
     }
-    if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr as usize, len, max_len) {
+    if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr.addr(), len, max_len) {
         return None;
     }
     // SAFETY: Caller guarantees `ptr` points to `len` exclusively accessible valid `T` values
@@ -222,7 +222,7 @@ pub unsafe fn read_unaligned_vec<T: Copy>(
     if len == 0 {
         return Some(Vec::new());
     }
-    if ptr.is_null() || !check_span::<T>(ptr as usize, len, max_len) {
+    if ptr.is_null() || !check_span::<T>(ptr.addr(), len, max_len) {
         return None;
     }
     let mut out = Vec::with_capacity(len);
@@ -245,7 +245,7 @@ pub unsafe fn copy_from_unaligned<T: Copy>(src: *const T, dst: &mut [T]) -> bool
     if dst.is_empty() {
         return true;
     }
-    if src.is_null() || !check_span::<T>(src as usize, dst.len(), dst.len()) {
+    if src.is_null() || !check_span::<T>(src.addr(), dst.len(), dst.len()) {
         return false;
     }
     for (i, slot) in dst.iter_mut().enumerate() {
@@ -267,7 +267,7 @@ pub unsafe fn bounded_cstr<'a>(ptr: *const c_char, max_bytes: usize) -> Option<&
         return None;
     }
     let p = ptr.cast::<u8>();
-    let limit = (usize::MAX - (p as usize)).min(max_bytes);
+    let limit = (usize::MAX - p.addr()).min(max_bytes);
     for i in 0..limit {
         // SAFETY: Caller guarantees `ptr` is readable up to the first NUL or `max_bytes`.
         let b = unsafe { p.add(i).read() };
@@ -295,7 +295,8 @@ pub unsafe fn read_unaligned_utf16(ptr: *const u16, max_units: usize) -> Option<
     let mut units = Vec::new();
     for i in 0..=max_span {
         let byte_off = i.checked_mul(size_of::<u16>())?;
-        (ptr as usize).checked_add(byte_off + size_of::<u16>())?;
+        ptr.addr()
+            .checked_add(byte_off.checked_add(size_of::<u16>())?)?;
         // SAFETY: Caller guarantees `ptr` is readable up to the terminating NUL or `max_units + 1`.
         let u = unsafe { ptr.add(i).read_unaligned() };
         if u == 0 {

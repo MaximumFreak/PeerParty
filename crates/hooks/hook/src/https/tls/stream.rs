@@ -335,6 +335,97 @@ impl TlsStream {
         Ok(())
     }
 
+    /// Copies decrypted `SECBUFFER_DATA` slices into `self.plain` and compacts any trailing
+    /// `SECBUFFER_EXTRA` bytes to the front of `self.incoming` (reusing the same allocation
+    /// when the slice lies inside `self.incoming`).
+    fn compact_extra_buffer(&mut self, bufs: &[SecBuffer; 4]) {
+        let mut extra = None;
+        for b in bufs {
+            if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
+                // SAFETY: `DecryptMessage` returned `SEC_E_OK` with a valid data slice inside `self.incoming`.
+                self.plain.extend_from_slice(unsafe {
+                    std::slice::from_raw_parts(b.pvBuffer as *const u8, b.cbBuffer as usize)
+                });
+            } else if b.BufferType == SECBUFFER_EXTRA && b.cbBuffer > 0 {
+                extra = Some((b.pvBuffer as usize, b.cbBuffer as usize));
+            }
+        }
+        let base = self.incoming.as_ptr() as usize;
+        match extra {
+            Some((at, n)) if at >= base && at - base + n <= self.incoming.len() => {
+                self.incoming.copy_within(at - base..at - base + n, 0);
+                self.incoming.truncate(n);
+            }
+            Some((at, n)) => {
+                // SAFETY: SChannel returned an extra buffer of `n` valid bytes.
+                self.incoming = unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec();
+            }
+            None => self.incoming.clear(),
+        }
+    }
+
+    /// Runs a mid-stream renegotiation / TLS 1.3 key update handshake and refreshes `self.sizes`.
+    fn handle_renegotiate(&mut self, bufs: &[SecBuffer; 4]) -> io::Result<()> {
+        // The record's handshake message goes to AcceptSecurityContext (as
+        // the extra buffer); any data that came with it is kept.
+        let mut extra = Vec::new();
+        for b in bufs {
+            if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
+                // SAFETY: `DecryptMessage` returned a valid data slice inside `self.incoming`.
+                self.plain.extend_from_slice(unsafe {
+                    std::slice::from_raw_parts(b.pvBuffer as *const u8, b.cbBuffer as usize)
+                });
+            } else if b.BufferType == SECBUFFER_EXTRA && b.cbBuffer > 0 {
+                // SAFETY: `DecryptMessage` returned a valid extra slice inside `self.incoming`.
+                extra = unsafe {
+                    std::slice::from_raw_parts(b.pvBuffer as *const u8, b.cbBuffer as usize)
+                }
+                .to_vec();
+            }
+        }
+        self.incoming = extra;
+        if self.nonblocking {
+            let _ = self.sock.set_nonblocking(false);
+            let _ = self
+                .sock
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let _ = self
+                .sock
+                .set_write_timeout(Some(std::time::Duration::from_secs(5)));
+        }
+        let res = self.flush_outgoing().and_then(|()| match &self.client {
+            Some((creds, target)) => crate::https::client::client_handshake(
+                &mut self.sock,
+                creds,
+                target,
+                &mut self.ctx,
+                true,
+                &mut self.incoming,
+            ),
+            None => handshake(&mut self.sock, &mut self.ctx, true, &mut self.incoming),
+        });
+        if self.nonblocking {
+            let _ = self.sock.set_read_timeout(None);
+            let _ = self.sock.set_write_timeout(None);
+            let _ = self.sock.set_nonblocking(true);
+        }
+        res?;
+        // SAFETY: `SecPkgContext_StreamSizes` is a plain Win32 C struct for which all-zeroes is valid.
+        let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
+        // SAFETY: `self.ctx` is an initialized SChannel context and `sizes` is a valid writable out-pointer.
+        if unsafe {
+            QueryContextAttributesW(
+                &self.ctx,
+                SECPKG_ATTR_STREAM_SIZES,
+                &mut sizes as *mut _ as *mut _,
+            )
+        } == SEC_E_OK
+        {
+            self.sizes = sizes;
+        }
+        Ok(())
+    }
+
     /// Decrypts at least one record into `plain`, or reports the end of the stream.
     fn fill(&mut self) -> io::Result<bool> {
         while self.plain.is_empty() && !self.eof {
@@ -368,35 +459,7 @@ impl TlsStream {
             match rc {
                 SEC_E_OK => {
                     self.needs_more_input = false;
-                    // The next record's bytes (EXTRA) are moved to the front of the same
-                    // buffer: one allocation for the connection, not one a record.
-                    let mut extra = None;
-                    for b in &bufs {
-                        if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
-                            // SAFETY: `DecryptMessage` returned `SEC_E_OK` with a valid data slice inside `self.incoming`.
-                            self.plain.extend_from_slice(unsafe {
-                                std::slice::from_raw_parts(
-                                    b.pvBuffer as *const u8,
-                                    b.cbBuffer as usize,
-                                )
-                            });
-                        } else if b.BufferType == SECBUFFER_EXTRA && b.cbBuffer > 0 {
-                            extra = Some((b.pvBuffer as usize, b.cbBuffer as usize));
-                        }
-                    }
-                    let base = self.incoming.as_ptr() as usize;
-                    match extra {
-                        Some((at, n)) if at >= base && at - base + n <= self.incoming.len() => {
-                            self.incoming.copy_within(at - base..at - base + n, 0);
-                            self.incoming.truncate(n);
-                        }
-                        Some((at, n)) => {
-                            // SAFETY: SChannel returned an extra buffer of `n` valid bytes.
-                            self.incoming =
-                                unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec();
-                        }
-                        None => self.incoming.clear(),
-                    }
+                    self.compact_extra_buffer(&bufs);
                 }
                 SEC_E_INCOMPLETE_MESSAGE => {
                     if self.incoming.len() > MAX_HANDSHAKE {
@@ -415,69 +478,7 @@ impl TlsStream {
                 SEC_I_CONTEXT_EXPIRED => self.eof = true,
                 SEC_I_RENEGOTIATE => {
                     self.needs_more_input = false;
-                    // The record's handshake message goes to AcceptSecurityContext (as
-                    // the extra buffer); any data that came with it is kept.
-                    let mut extra = Vec::new();
-                    for b in &bufs {
-                        if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
-                            // SAFETY: `DecryptMessage` returned a valid data slice inside `self.incoming`.
-                            self.plain.extend_from_slice(unsafe {
-                                std::slice::from_raw_parts(
-                                    b.pvBuffer as *const u8,
-                                    b.cbBuffer as usize,
-                                )
-                            });
-                        } else if b.BufferType == SECBUFFER_EXTRA && b.cbBuffer > 0 {
-                            // SAFETY: `DecryptMessage` returned a valid extra slice inside `self.incoming`.
-                            extra = unsafe {
-                                std::slice::from_raw_parts(
-                                    b.pvBuffer as *const u8,
-                                    b.cbBuffer as usize,
-                                )
-                            }
-                            .to_vec();
-                        }
-                    }
-                    self.incoming = extra;
-                    if self.nonblocking {
-                        let _ = self.sock.set_nonblocking(false);
-                        let _ = self
-                            .sock
-                            .set_read_timeout(Some(std::time::Duration::from_secs(5)));
-                        let _ = self
-                            .sock
-                            .set_write_timeout(Some(std::time::Duration::from_secs(5)));
-                    }
-                    let res = self.flush_outgoing().and_then(|()| match &self.client {
-                        Some((creds, target)) => crate::https::client::client_handshake(
-                            &mut self.sock,
-                            creds,
-                            target,
-                            &mut self.ctx,
-                            true,
-                            &mut self.incoming,
-                        ),
-                        None => handshake(&mut self.sock, &mut self.ctx, true, &mut self.incoming),
-                    });
-                    if self.nonblocking {
-                        let _ = self.sock.set_read_timeout(None);
-                        let _ = self.sock.set_write_timeout(None);
-                        let _ = self.sock.set_nonblocking(true);
-                    }
-                    res?;
-                    // SAFETY: `SecPkgContext_StreamSizes` is a plain Win32 C struct for which all-zeroes is valid.
-                    let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
-                    // SAFETY: `self.ctx` is an initialized SChannel context and `sizes` is a valid writable out-pointer.
-                    if unsafe {
-                        QueryContextAttributesW(
-                            &self.ctx,
-                            SECPKG_ATTR_STREAM_SIZES,
-                            &mut sizes as *mut _ as *mut _,
-                        )
-                    } == SEC_E_OK
-                    {
-                        self.sizes = sizes;
-                    }
+                    self.handle_renegotiate(&bufs)?;
                 }
                 other => return Err(io::Error::other(format!("DecryptMessage {other:#x}"))),
             }

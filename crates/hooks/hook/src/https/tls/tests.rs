@@ -1,4 +1,7 @@
 use std::net::TcpStream;
+use std::ptr;
+
+use crate::sys::win::wide;
 
 use super::ca_bundle::{build_ca_bundle_pem, der_to_pem};
 use super::root_store::{CERT_STORE_PROV_SYSTEM_A, CERT_STORE_PROV_SYSTEM_W, MAKING, opens_root};
@@ -8,7 +11,7 @@ use super::*;
 
 use windows_sys::Win32::Security::Cryptography::{
     CERT_CHAIN_PARA, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS, CertCloseStore,
-    CertEnumCertificatesInStore, CertFreeCertificateChain, CertGetCertificateChain,
+    CertEnumCertificatesInStore, CertFreeCertificateChain, CertGetCertificateChain, CertOpenStore,
     CertVerifyCertificateChainPolicy,
 };
 

@@ -72,11 +72,9 @@ pub(super) fn write_result_buf(dst: *mut c_char, text: &str) {
     if dst.is_null() {
         return;
     }
-    let bytes = text.as_bytes();
-    let mut n = bytes.len().min(IRIS_RESULT_BUF_CAP - 1);
-    while n > 0 && !text.is_char_boundary(n) {
-        n -= 1;
-    }
+    let bytes =
+        peerparty_hook_rt::sys::ffi::truncate_utf8(text, IRIS_RESULT_BUF_CAP - 1).as_bytes();
+    let n = bytes.len();
     if !crate::sys::win::writable(dst as usize, n + 1) {
         return;
     }

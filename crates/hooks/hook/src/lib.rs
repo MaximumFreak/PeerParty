@@ -121,17 +121,17 @@ pub extern "system" fn DllMain(
         // LoadLibrary of the hook runs on the game's main thread, under the
         // loader lock, before the entry point. Keep going even if init panics
         // so a bug here doesn't fail the load with an empty error.
-        let pinned_ok = pin_self();
-        // Before any lock of core's traced mutexes is taken: what a wait on one finds goes to the log
-        // (`deadlock: ...` for a cycle or a lock held twice, `lock: ...` for a gone holder or a long wait).
-        peerparty_core::sync::set_reporter(|text| log!("{text}"));
         let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let pinned_ok = pin_self();
+            // Before any lock of core's traced mutexes is taken: what a wait on one finds goes to the log
+            // (`deadlock: ...` for a cycle or a lock held twice, `lock: ...` for a gone holder or a long wait).
+            peerparty_core::sync::set_reporter(|text| log!("{text}"));
             watch::init(module);
             if !pinned_ok {
                 log!("hook: GetModuleHandleExW failed to pin hook DLL in process memory");
             }
+            loaded();
         }));
-        loaded();
     }
     1
 }
@@ -145,7 +145,35 @@ fn loaded() {
     };
     // SAFETY: `GetCurrentProcessId` has no preconditions and always succeeds.
     let pid = unsafe { GetCurrentProcessId() };
-    let name = crate::sys::win::wide(&format!("Local\\peerparty-loaded-{pid}"));
+    // Format `Local\peerparty-loaded-{pid}\0` into a stack buffer to avoid heap allocation
+    // while running under the Windows loader lock.
+    let mut name = [0u16; 64];
+    let mut pos = 0usize;
+    for &b in b"Local\\peerparty-loaded-" {
+        if let Some(slot) = name.get_mut(pos) {
+            *slot = u16::from(b);
+            pos += 1;
+        }
+    }
+    let mut digits = [0u8; 10];
+    let mut d = digits.len();
+    let mut n = pid;
+    loop {
+        d -= 1;
+        if let Some(slot) = digits.get_mut(d) {
+            *slot = b'0' + (n % 10) as u8;
+        }
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    for &b in digits.get(d..).unwrap_or(&[]) {
+        if let Some(slot) = name.get_mut(pos) {
+            *slot = u16::from(b);
+            pos += 1;
+        }
+    }
     // SAFETY: `name` is NUL-terminated UTF-16 and lives for the duration of the call.
     let e = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
     if !e.is_null() {
