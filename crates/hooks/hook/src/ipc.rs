@@ -24,7 +24,7 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::io::{BufReader, Read, Write};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
@@ -486,7 +486,12 @@ fn command(cmd: HostMsg) {
     match cmd {
         HostMsg::Invite { to } => {
             let to = to.as_deref().and_then(PeerId::from_hex);
-            std::thread::spawn(move || crate::invite::to(to));
+            if let Err(err) = std::thread::Builder::new()
+                .name("peerparty-invite".into())
+                .spawn(move || crate::invite::to(to))
+            {
+                log!("ipc: failed to spawn peerparty-invite thread: {err}");
+            }
         }
         HostMsg::Accept { id } => {
             crate::invite::accept(id);
@@ -638,7 +643,10 @@ fn command(cmd: HostMsg) {
 /// The overlay's internet switch: the room and public sessions on or off, live. Off
 /// keeps LAN players; it takes a moment (sessions say goodbye), so not on the pipe's thread.
 fn set_internet(value: &str) {
+    static INTERNET_SEQ: AtomicU64 = AtomicU64::new(0);
+    static INTERNET_LOCK: Mutex<()> = Mutex::new("ipc.internet", ());
     let on = env::parse_bool(value) != Some(false);
+    let seq = INTERNET_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
     let Some(lan) = crate::net::lan_if_started() else {
         // Not started yet: it starts that way.
         peerparty_core::choose_internet(on);
@@ -652,6 +660,10 @@ fn set_internet(value: &str) {
     if let Err(err) = std::thread::Builder::new()
         .name("peerparty-internet".into())
         .spawn(move || {
+            let _guard = crate::sys::lock(&INTERNET_LOCK);
+            if INTERNET_SEQ.load(Ordering::Acquire) != seq {
+                return;
+            }
             if lan.set_internet(on) {
                 log!(
                     "ipc: internet play switched {}",

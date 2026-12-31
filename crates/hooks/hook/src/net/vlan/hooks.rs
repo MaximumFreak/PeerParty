@@ -349,8 +349,7 @@ crate::sys::ffi::ffi_fn! {
                         if ip == st.virtual_ip {
                             let backing = st.backing_ip.octets();
                             // SAFETY: `backing` is a 4-byte local `in_addr` matching `optlen = 4`.
-                            let _ = unsafe { real.call(s, level, optname, backing.as_ptr(), 4) };
-                            return 0;
+                            return unsafe { real.call(s, level, optname, backing.as_ptr(), 4) };
                         }
                     }
                 }
