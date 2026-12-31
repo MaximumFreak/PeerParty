@@ -152,7 +152,8 @@ class PeHardeningScriptContractTests(unittest.TestCase):
     def test_require_cet_rejects_zero_offsets_and_multiple_entries(self) -> None:
         text = SCRIPT.read_text(encoding="utf-8")
         self.assertIn("$ptrToRawData -eq 0 -and $addrOfRawData -eq 0", text)
-        self.assertIn("elseif ($addrOfRawData -ne 0)", text)
+        self.assertIn("$ptrToRawData -ne 0 -and $addrOfRawData -ne 0", text)
+        self.assertIn("mismatched EX_DLLCHARACTERISTICS debug entry offsets", text)
         self.assertIn("multiple disagreeing EX_DLLCHARACTERISTICS debug entries", text)
         self.assertIn("multiple EX_DLLCHARACTERISTICS debug entries", text)
         # Ensure we no longer short-circuit on the first type-20 entry.
@@ -182,6 +183,34 @@ class PeHardeningRequireCetTests(unittest.TestCase):
         res = _run_check(pe)
         self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
         self.assertIn("CET_COMPAT", res.stdout)
+
+    def test_valid_cet_via_matching_pointer_and_rva(self) -> None:
+        payload_off = SEC_RAW + PAYLOAD_BASE_OFFSET
+        payload_rva = SEC_RVA + PAYLOAD_BASE_OFFSET
+        pe = _build_pe32_plus(
+            [(20, 4, payload_rva, payload_off)],
+            {payload_off: struct.pack("<I", 0x0001)},
+        )
+        res = _run_check(pe)
+        self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+        self.assertIn("CET_COMPAT", res.stdout)
+
+    def test_rejects_mismatched_pointer_and_rva(self) -> None:
+        payload_off = SEC_RAW + PAYLOAD_BASE_OFFSET
+        other_rva = SEC_RVA + PAYLOAD_BASE_OFFSET + 4
+        pe = _build_pe32_plus(
+            [(20, 4, other_rva, payload_off)],
+            {
+                payload_off: struct.pack("<I", 0x0001),
+                payload_off + 4: struct.pack("<I", 0x0000),
+            },
+        )
+        res = _run_check(pe)
+        self.assertNotEqual(res.returncode, 0, msg="expected failure for mismatched offsets")
+        self.assertIn(
+            "mismatched EX_DLLCHARACTERISTICS debug entry offsets",
+            _normalize_output(res.stdout + res.stderr),
+        )
 
     def test_rejects_zero_pointer_and_zero_rva(self) -> None:
         # Must NOT fall back to RVA 0 -> file offset 0 (DOS header "MZ" = 0x00905A4D).
