@@ -938,3 +938,29 @@ fn commit_frame_submit_applies_pending_events_before_busy_and_keeps_semaphore() 
         Some(0xABCD)
     );
 }
+
+#[test]
+fn merge_present_fence_result_propagates_fence_submit_error() {
+    assert_eq!(
+        super::swapchain::merge_present_fence_result(vk::VK_SUCCESS, vk::VK_SUCCESS),
+        vk::VK_SUCCESS
+    );
+    assert_eq!(
+        super::swapchain::merge_present_fence_result(vk::VK_ERROR_OUT_OF_DATE_KHR, vk::VK_SUCCESS),
+        vk::VK_ERROR_OUT_OF_DATE_KHR
+    );
+    assert_eq!(
+        super::swapchain::merge_present_fence_result(
+            vk::VK_SUCCESS,
+            vk::VK_ERROR_INITIALIZATION_FAILED
+        ),
+        vk::VK_ERROR_INITIALIZATION_FAILED
+    );
+    assert_eq!(
+        super::swapchain::merge_present_fence_result(
+            vk::VK_ERROR_OUT_OF_DATE_KHR,
+            vk::VK_ERROR_INITIALIZATION_FAILED
+        ),
+        vk::VK_ERROR_INITIALIZATION_FAILED
+    );
+}

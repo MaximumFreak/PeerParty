@@ -167,6 +167,59 @@ unsafe fn find_matching_physical_device(
     None
 }
 
+const VK_QUEUE_GRAPHICS_BIT: vk::VkFlags = 0x1;
+const VK_QUEUE_TRANSFER_BIT: vk::VkFlags = 0x4;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct VkQueueFamilyProperties {
+    queue_flags: vk::VkFlags,
+    queue_count: u32,
+    timestamp_valid_bits: u32,
+    min_image_transfer_granularity: [u32; 3],
+}
+
+type PfnVkGetPhysicalDeviceQueueFamilyProperties =
+    unsafe extern "C" fn(vk::VkPhysicalDevice, *mut u32, *mut VkQueueFamilyProperties);
+
+/// Selects the first graphics-capable queue family, falling back to transfer-capable
+/// and finally family `0` when no matching queue is reported.
+fn pick_queue_family_index(families: &[VkQueueFamilyProperties]) -> u32 {
+    families
+        .iter()
+        .position(|f| f.queue_count > 0 && (f.queue_flags & VK_QUEUE_GRAPHICS_BIT) != 0)
+        .or_else(|| {
+            families
+                .iter()
+                .position(|f| f.queue_count > 0 && (f.queue_flags & VK_QUEUE_TRANSFER_BIT) != 0)
+        })
+        .unwrap_or(0) as u32
+}
+
+unsafe fn query_queue_family_index(raw: &RawVkInstance, phys: vk::VkPhysicalDevice) -> u32 {
+    // SAFETY: `raw.instance` is valid and the function name matches `PfnVkGetPhysicalDeviceQueueFamilyProperties`.
+    let Some(get_qf) = (unsafe {
+        load_inst_fn::<PfnVkGetPhysicalDeviceQueueFamilyProperties>(
+            raw,
+            c"vkGetPhysicalDeviceQueueFamilyProperties",
+        )
+    }) else {
+        return 0;
+    };
+    let mut count = 0u32;
+    // SAFETY: `phys` is valid; first call queries the queue family count.
+    unsafe { get_qf(phys, &mut count, ptr::null_mut()) };
+    if count == 0 {
+        return 0;
+    }
+    let mut families = vec![VkQueueFamilyProperties::default(); count as usize];
+    // SAFETY: `families` has capacity for `count` entries.
+    unsafe { get_qf(phys, &mut count, families.as_mut_ptr()) };
+    families
+        .get(..count as usize)
+        .map_or(0, pick_queue_family_index)
+}
+
 unsafe fn query_device_extensions(raw: &RawVkInstance, phys: vk::VkPhysicalDevice) -> (bool, bool) {
     // SAFETY: `raw.instance` is valid and the function name is null-terminated.
     let Some(enum_ext) = (unsafe {
@@ -281,12 +334,14 @@ pub(super) unsafe fn create_glx_vk_allocator(gl_device_uuid: [u8; 16]) -> Option
     let can_enable_sem_relay =
         unsafe { check_sem_relay_support(&raw, matched_phys, has_ext_sem_fd) };
 
+    // SAFETY: `matched_phys` is valid.
+    let queue_family_index = unsafe { query_queue_family_index(&raw, matched_phys) };
     let queue_prio = 1.0f32;
     let queue_info = vk::VkDeviceQueueCreateInfo {
         s_type: vk::VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         p_next: ptr::null(),
         flags: 0,
-        queue_family_index: 0,
+        queue_family_index,
         queue_count: 1,
         p_queue_priorities: &queue_prio,
     };
@@ -394,8 +449,8 @@ pub(super) unsafe fn create_glx_vk_allocator(gl_device_uuid: [u8; 16]) -> Option
             opt_dev_fn!(c"vkDeviceWaitIdle", vk::PfnVkDeviceWaitIdle),
         ) {
         let mut queue: vk::VkQueue = ptr::null_mut();
-        // SAFETY: `device` was created with queue family 0, queue count 1.
-        unsafe { get_device_queue(device, 0, 0, &mut queue) };
+        // SAFETY: `device` was created with `queue_family_index`, queue count 1.
+        unsafe { get_device_queue(device, queue_family_index, 0, &mut queue) };
         (!queue.is_null()).then_some(VkSyncRelayFuncs {
             queue,
             queue_submit,
@@ -594,5 +649,30 @@ mod tests {
             ..ok_opaque
         };
         assert!(!glx_modifier_compatible(1, &ok_dma, &not_exportable));
+    }
+
+    #[test]
+    fn pick_queue_family_index_prefers_graphics_then_transfer_then_zero() {
+        let q = |flags: vk::VkFlags, count: u32| VkQueueFamilyProperties {
+            queue_flags: flags,
+            queue_count: count,
+            timestamp_valid_bits: 0,
+            min_image_transfer_granularity: [0; 3],
+        };
+        let compute_only = q(0x2, 1);
+        let transfer_only = q(VK_QUEUE_TRANSFER_BIT, 1);
+        let graphics = q(VK_QUEUE_GRAPHICS_BIT, 1);
+        let empty_graphics = q(VK_QUEUE_GRAPHICS_BIT, 0);
+
+        assert_eq!(pick_queue_family_index(&[]), 0);
+        assert_eq!(
+            pick_queue_family_index(&[compute_only, transfer_only, graphics]),
+            2
+        );
+        assert_eq!(
+            pick_queue_family_index(&[empty_graphics, compute_only, transfer_only]),
+            2
+        );
+        assert_eq!(pick_queue_family_index(&[compute_only]), 0);
     }
 }

@@ -855,3 +855,17 @@ ffi_fn! {
         }
     }
 }
+
+/// Preserves `fence_res` when the empty `vkQueueSubmit` used to signal
+/// `VkSwapchainPresentFenceInfoEXT` fails, so callers do not hang waiting on an
+/// unsignaled fence.
+pub(in crate::linux) fn merge_present_fence_result(
+    item_res: vk::VkResult,
+    fence_res: vk::VkResult,
+) -> vk::VkResult {
+    if fence_res != vk::VK_SUCCESS {
+        fence_res
+    } else {
+        item_res
+    }
+}

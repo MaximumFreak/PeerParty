@@ -27,8 +27,8 @@ use crate::vk;
 
 use super::{
     DeviceInner, DeviceState, QueueLock, SwapchainEntry, devices, dispatch_key,
-    drain_all_device_messages, drain_device_messages, lock_inner_with_client, pace_if_present,
-    with_optional_queue_lock,
+    drain_all_device_messages, drain_device_messages, lock_inner_with_client,
+    merge_present_fence_result, pace_if_present, with_optional_queue_lock,
 };
 
 const MAX_TRANSIENT_CAPTURE_FAILURES: u8 = 3;
@@ -582,7 +582,7 @@ unsafe fn queue_present_single(
                 let present_fence = extract_present_fence(present_info.p_next, 0);
                 let qlock = submit_qlock.unwrap_or_else(|| state.queue_lock(queue));
                 let (item_res, pace_ring) = if let Some(prep) = prep {
-                    let submit_res = {
+                    let (submit_res, fence_res) = {
                         let _qguard = qlock.lock();
                         let res = record_and_submit_present(
                             state.device(),
@@ -593,9 +593,10 @@ unsafe fn queue_present_single(
                             present_info.wait_semaphore_count,
                             false,
                         );
+                        let mut fence_res = vk::VK_SUCCESS;
                         if res.is_some() {
                             if let Some(fence) = present_fence {
-                                let fence_res = (funcs.queue_submit)(queue, 0, ptr::null(), fence);
+                                fence_res = (funcs.queue_submit)(queue, 0, ptr::null(), fence);
                                 if fence_res != vk::VK_SUCCESS {
                                     eprintln!(
                                         "peerparty_vk_layer: empty vkQueueSubmit for virtual present fence failed (VkResult={fence_res})"
@@ -612,9 +613,11 @@ unsafe fn queue_present_single(
                                 present_fence,
                             );
                         }
-                        res
+                        (res, fence_res)
                     };
-                    finish_virtual_present(state, sc, img_idx, submit_res)
+                    let (item_res, pace_ring) =
+                        finish_virtual_present(state, sc, img_idx, submit_res);
+                    (merge_present_fence_result(item_res, fence_res), pace_ring)
                 } else {
                     {
                         let _qguard = qlock.lock();
@@ -707,7 +710,7 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
             });
         }
         if let Some(prep) = prep {
-            let (submit_res, consumed_waits) = {
+            let (submit_res, consumed_waits, fence_res) = {
                 let _qguard = self.qlock.lock();
                 // SAFETY: Holding `self.qlock` and all referenced Vulkan handles are valid.
                 let res = unsafe {
@@ -721,10 +724,11 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
                         need_signal_sem,
                     )
                 };
+                let mut fence_res = vk::VK_SUCCESS;
                 let consumed = if res.is_some() {
                     if let Some(fence) = present_fence {
                         // SAFETY: Holding `self.qlock` and `fence` is valid.
-                        let fence_res =
+                        fence_res =
                             unsafe { (self.funcs.queue_submit)(self.queue, 0, ptr::null(), fence) };
                         if fence_res != vk::VK_SUCCESS {
                             eprintln!(
@@ -746,7 +750,7 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
                         )
                     }
                 };
-                (res, consumed)
+                (res, consumed, fence_res)
             };
             let submitted = submit_res.is_some();
             // SAFETY: Completing the virtual present just submitted above.
@@ -757,7 +761,7 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
                 self.pace_ring = ring;
             }
             PresentVirtualOutcome {
-                result: res,
+                result: merge_present_fence_result(res, fence_res),
                 consumed_waits,
                 next_semaphore: (submitted && need_signal_sem).then_some(prep.done_semaphore),
             }
