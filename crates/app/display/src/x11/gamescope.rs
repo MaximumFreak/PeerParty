@@ -90,10 +90,7 @@ pub(super) fn parse_host_pid(raw: Option<&str>) -> Option<u32> {
         .filter(|&p| p > 1)
 }
 
-/// Returns the `STEAM_GAME` X11 cardinal for PeerParty's launcher window under Gamescope:
-/// `0` while a child session owns the display (demoting the still-mapped launcher behind
-/// the compositor or solo game without unmapping it), or the cached / resolved app ID when
-/// active.
+/// Returns the `STEAM_GAME` cardinal for the launcher under Gamescope (`0` while inactive).
 pub(super) fn gamescope_app_steam_game_cardinal(
     active: bool,
     cached_app: u32,
@@ -315,14 +312,10 @@ pub fn set_gamescope_app_focus(active: bool) -> usize {
 }
 
 static GAMESCOPE_STEAM_OVERLAY: AtomicBool = AtomicBool::new(false);
-static GAMESCOPE_OVERLAY_WATCHER: std::sync::Once = std::sync::Once::new();
+static GAMESCOPE_OVERLAY_WATCHER: AtomicBool = AtomicBool::new(false);
 
-/// Pure predicate: whether Gamescope's root focus properties indicate that Steam's system
-/// UI (Steam button menu, Quick Access `...` menu, Steam OSK, or Steam Home/Library)
-/// currently holds input focus over PeerParty.
-///
-/// Fails open (`false`) when `GAMESCOPE_FOCUSED_APP` is absent or zero so input is never
-/// wedged on nested or non-Steam Gamescope setups.
+/// Whether Gamescope root focus properties indicate Steam's system UI currently holds focus.
+/// Fails open (`false`) when `GAMESCOPE_FOCUSED_APP` is absent or zero.
 pub(super) fn gamescope_steam_overlay_state(
     focused_app: Option<u32>,
     focused_app_gfx: Option<u32>,
@@ -344,33 +337,40 @@ pub(super) fn gamescope_steam_overlay_state(
     focused_app_gfx.is_some_and(|gfx| gfx != 0 && gfx != GAMESCOPE_NON_STEAM_GAME_ID)
 }
 
-/// Returns true under Gamescope (SteamOS Game Mode) while Steam's own UI (Steam menu,
-/// Quick Access `...` menu, Steam OSK, or Steam Home) owns input focus. Lazily starts a
-/// zero-CPU `PropertyNotify` watcher on Gamescope's control X11 root window (`:0`,
-/// falling back to the current `DISPLAY`) on first call.
+/// True under Gamescope while Steam's UI owns focus. Lazily starts a `PropertyNotify`
+/// watcher on Gamescope's control root window (`:0`, falling back to `DISPLAY`).
 pub fn gamescope_steam_overlay_active() -> bool {
     if !peerparty_rt::linux_display::in_gamescope() {
         return false;
     }
-    GAMESCOPE_OVERLAY_WATCHER.call_once(|| {
-        let _ = std::thread::Builder::new()
+    if GAMESCOPE_OVERLAY_WATCHER
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+        && std::thread::Builder::new()
             .name("peerparty-gs-focus".into())
-            .spawn(watch_gamescope_overlay);
-    });
+            .spawn(watch_gamescope_overlay)
+            .is_err()
+    {
+        GAMESCOPE_OVERLAY_WATCHER.store(false, Ordering::Release);
+    }
     GAMESCOPE_STEAM_OVERLAY.load(Ordering::Acquire)
 }
 
 fn watch_gamescope_overlay() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            GAMESCOPE_OVERLAY_WATCHER.store(false, Ordering::Release);
+        }
+    }
+    let _reset = Reset;
     let Some(x) = X::get() else { return };
     ensure_nonfatal_x11_errors(x);
     let Some(conn_fn) = x.connection_number else {
         return;
     };
 
-    // In SteamOS Game Mode, Gamescope runs Steam on DISPLAY=:0 (where it publishes
-    // GAMESCOPE_FOCUSED_APP / GAMESCOPE_FOCUSED_APP_GFX / GAMESCOPE_FOCUSED_WINDOW on the
-    // root window) and games/non-Steam apps on DISPLAY=:1. Probe :0 first, then fall back
-    // to the current DISPLAY for single-Xwayland Gamescope setups.
+    // Probe DISPLAY=:0 (SteamOS Game Mode control root) first, then current DISPLAY.
     let cur_display = std::env::var("DISPLAY").ok();
     let candidates: &[Option<&CStr>] = if cur_display.as_deref() != Some(":0") {
         &[Some(c":0"), None]

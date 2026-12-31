@@ -492,6 +492,7 @@ pub(super) fn sync_streams_once(lock: &Mutex<SharedState>) {
         }
     }
 
+    let live_streams: HashSet<u32> = streams.iter().map(|s| s.index).collect();
     finalize_sync_flags(
         lock,
         &inp,
@@ -499,6 +500,7 @@ pub(super) fn sync_streams_once(lock: &Mutex<SharedState>) {
         &slot_mute_failed,
         &slot_move_failed,
         &legacy_unmute_failed,
+        &live_streams,
     );
 
     if any_routing_active && !streams.is_empty() {
@@ -520,8 +522,10 @@ fn finalize_sync_flags(
     slot_mute_failed: &HashSet<usize>,
     slot_move_failed: &HashSet<usize>,
     legacy_unmute_failed: &HashSet<u32>,
+    live_streams: &HashSet<u32>,
 ) {
     let mut g = lock.lock();
+    g.last_stream_routes.retain(|k, _| live_streams.contains(k));
     for (sl, cfg) in inp.slots_cfg.iter().enumerate() {
         if let Some(s) = g.slots.get_mut(sl) {
             if matched_slots.contains(&sl) {
