@@ -618,8 +618,8 @@ print(json.dumps(wg.filter_doctest_crates(g, candidates)))
         # is this PC's first player. Only loads the DLL: no Steam client needed. Each with
         # a room of its own (the two run side by side).
         @{ Name = 'starter'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; OptionalDll = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-1", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0'); Roles = @('A') },
-        # ipfwd tests typed-IP internet stand-in (198.18/15) forwarding between two copies
-        # simulating separate PCs, so skip same-PC virtual LAN (10.240/12).
+        # ipfwd tests typed-IP internet stand-in (10.240/12 default, 198.18/15 overlap fallback)
+        # forwarding between two copies simulating separate PCs, so skip same-PC virtual LAN.
         @{ Name = 'ipfwd'; Py = 'ipfwd_test.py'; Var = $null; Files = @(); File = $false; Env = @($inet + 'PEERPARTY_SKIP=vlan' + "PPTEST_IPFWD_PORT=$($p1 + 2)"); NeedsRoom = $true; RoleEnv = @("A:PEERPARTY_INET_PORT=$p1", "B:PEERPARTY_INET_PORT=$($p1 + 1)", "B:PEERPARTY_INET_PEERS=127.0.0.1:$p1") },
         @{ Name = 'pf_rest'; Py = 'pf_rest_test.py'; Var = $null; Files = @(); File = $false; Env = @('PEERPARTY_PLAYFAB=1') },
         @{ Name = 'ugs'; Py = 'ugs_test.py'; Var = $null; Files = @(); File = $false; Env = @('PEERPARTY_UGS=1') },
