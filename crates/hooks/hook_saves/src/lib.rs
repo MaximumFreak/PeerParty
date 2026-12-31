@@ -10,7 +10,6 @@
     deny(clippy::indexing_slicing, clippy::panic, clippy::unreachable)
 )]
 
-pub(crate) use peerparty_hook_input as input;
 pub(crate) use peerparty_hook_rt::host::screen_prefs;
 
 /// Narrow backend callbacks wired by the Tier 3 composition root.
@@ -27,6 +26,52 @@ pub struct PeerHooks {
     pub entity_id_of: fn(peerparty_core::PeerId) -> String,
     /// Resolves a PeerParty [`peerparty_core::PeerId`] to its synthetic LAN account ID.
     pub lan_account_id: fn(peerparty_core::PeerId) -> u64,
+    /// Returns whether opening a UTF-16 device path should be refused for input isolation.
+    pub input_refuse_open_w: unsafe fn(*const u16) -> bool,
+    /// Records an opened UTF-16 device handle for input isolation.
+    pub input_opened_w: unsafe fn(*const u16, isize),
+    /// Returns whether opening an ANSI device path should be refused for input isolation.
+    pub input_refuse_open_a: unsafe fn(*const u8) -> bool,
+    /// Records an opened ANSI device handle for input isolation.
+    pub input_opened_a: unsafe fn(*const u8, isize),
+}
+
+pub(crate) mod input {
+    /// # Safety
+    /// `name` must be a valid NUL-terminated UTF-16 device path or null.
+    pub unsafe fn refuse_open_w(name: *const u16) -> bool {
+        super::PEER_HOOKS
+            .get()
+            // SAFETY: caller upholds `name` contract for the registered input hook.
+            .is_some_and(|h| unsafe { (h.input_refuse_open_w)(name) })
+    }
+
+    /// # Safety
+    /// `name` must be a valid NUL-terminated UTF-16 device path or null.
+    pub unsafe fn opened_w(name: *const u16, handle: isize) {
+        if let Some(h) = super::PEER_HOOKS.get() {
+            // SAFETY: caller upholds `name` contract for the registered input hook.
+            unsafe { (h.input_opened_w)(name, handle) };
+        }
+    }
+
+    /// # Safety
+    /// `name` must be a valid NUL-terminated ANSI device path or null.
+    pub unsafe fn refuse_open_a(name: *const u8) -> bool {
+        super::PEER_HOOKS
+            .get()
+            // SAFETY: caller upholds `name` contract for the registered input hook.
+            .is_some_and(|h| unsafe { (h.input_refuse_open_a)(name) })
+    }
+
+    /// # Safety
+    /// `name` must be a valid NUL-terminated ANSI device path or null.
+    pub unsafe fn opened_a(name: *const u8, handle: isize) {
+        if let Some(h) = super::PEER_HOOKS.get() {
+            // SAFETY: caller upholds `name` contract for the registered input hook.
+            unsafe { (h.input_opened_a)(name, handle) };
+        }
+    }
 }
 
 static PEER_HOOKS: std::sync::OnceLock<PeerHooks> = std::sync::OnceLock::new();
@@ -136,8 +181,8 @@ pub(crate) mod steam {
         }
     }
 }
+pub(crate) use peerparty_hook_rt::host::window;
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
-pub(crate) use peerparty_hook_window as window;
 
 pub mod saves;
 

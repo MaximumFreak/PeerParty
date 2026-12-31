@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::backend::GameSource;
 use crate::desktop::actions_helpers::{bat_file, bat_text};
-use crate::desktop::{App, PendingDiag, shared, store};
+use crate::desktop::{App, PendingDiag, store};
 use peerparty_rt::t;
 use peerparty_sys::firewall;
 
@@ -109,12 +109,13 @@ impl App {
             return;
         }
         let ctx = self.ctx.clone();
-        self.checks.fixing = Some(shared::spawn_firewall_fix(
-            self.sessions.peerparty.clone(),
-            exe,
-            public,
-            move || ctx.request_repaint(),
-        ));
+        let peerparty = self.sessions.peerparty.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(firewall::fix_or_open(&peerparty, &exe, public));
+            ctx.request_repaint();
+        });
+        self.checks.fixing = Some(rx);
         self.say(t!("snack.firewall_asking"), true);
     }
 
