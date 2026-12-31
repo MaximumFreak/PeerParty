@@ -67,8 +67,13 @@ def _tier2a_subranks(graph: WorkspaceGraph, t2a: list[str]) -> dict[str, tuple[i
     return result
 
 
-def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
-    """Verify no workspace crate depends on a crate in a strictly higher tier
+def _check_edges_tier_direction(
+    graph: WorkspaceGraph,
+    edge_map: dict[str, frozenset[str]],
+    *,
+    edge_label: str = "depends on",
+) -> list[str]:
+    """Verify no edge in `edge_map` points to a strictly higher tier
     (0 -> 1 -> 2a/2b -> 2c -> 3), across Tier 2a sub-ranks
     (2a-core -> 2a-platform -> 2a-feature -> 2a-shell), across app/hook sibling
     tracks (2a <-> 2b/2c), or between Tier 2c SDK stand-ins (2c -> 2c)."""
@@ -94,14 +99,14 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
 
     errors: list[str] = []
     if protocol is not None:
-        for dep in sorted(graph.deps.get(protocol, ())):
+        for dep in sorted(edge_map.get(protocol, ())):
             errors.append(
                 f"{protocol} (tier 0 foundation) must have zero workspace deps, found {dep}"
             )
     for t0_m in (base, vk_proto):
         if t0_m is None:
             continue
-        for dep in sorted(graph.deps.get(t0_m, ())):
+        for dep in sorted(edge_map.get(t0_m, ())):
             if dep != protocol and tier_rank.get(dep) == 0:
                 errors.append(
                     f"{t0_m} (tier 0) may only depend on {protocol or 'protocol'}, found {dep}"
@@ -113,12 +118,13 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
         if tier_label[m] == "2a" and m not in t2a_sub:
             errors.append(f"{m}: missing from Tier 2a sub-rank classification")
             continue
-        for dep in sorted(graph.deps.get(m, ())):
+        for dep in sorted(edge_map.get(m, ())):
             if dep not in tier_rank:
                 continue
             if tier_rank[dep] > tier_rank[m]:
                 errors.append(
-                    f"{m} (tier {tier_label[m]}) depends on higher-tier {dep} (tier {tier_label[dep]})"
+                    f"{m} (tier {tier_label[m]}) {edge_label} higher-tier"
+                    f" {dep} (tier {tier_label[dep]})"
                 )
             elif (tier_label[m], tier_label[dep]) in (
                 ("2a", "2b"),
@@ -127,16 +133,45 @@ def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
                 ("2c", "2a"),
             ):
                 errors.append(
-                    f"{m} (tier {tier_label[m]}) depends on sibling tier {dep} (tier {tier_label[dep]})"
+                    f"{m} (tier {tier_label[m]}) {edge_label} sibling tier"
+                    f" {dep} (tier {tier_label[dep]})"
                 )
             elif tier_label[m] == "2a" and tier_label[dep] == "2a":
                 if dep in t2a_sub and t2a_sub[dep][0] > t2a_sub[m][0]:
+                    src_sub = t2a_sub[m][1]
+                    dst_sub = t2a_sub[dep][1]
                     errors.append(
-                        f"{m} (tier {t2a_sub[m][1]}) depends on higher Tier 2a sub-rank {dep} (tier {t2a_sub[dep][1]})"
+                        f"{m} (tier {src_sub}) {edge_label} higher Tier 2a sub-rank"
+                        f" {dep} (tier {dst_sub})"
                     )
             elif tier_label[m] == "2c" and tier_label[dep] == "2c":
-                errors.append(f"{m} (tier 2c) depends on sibling SDK stand-in {dep} (tier 2c)")
+                errors.append(f"{m} (tier 2c) {edge_label} sibling SDK stand-in {dep} (tier 2c)")
     return errors
+
+
+def check_tier_direction(graph: WorkspaceGraph) -> list[str]:
+    """Verify no workspace crate depends on a crate in a strictly higher tier
+    (0 -> 1 -> 2a/2b -> 2c -> 3), across Tier 2a sub-ranks
+    (2a-core -> 2a-platform -> 2a-feature -> 2a-shell), across app/hook sibling
+    tracks (2a <-> 2b/2c), or between Tier 2c SDK stand-ins (2c -> 2c)."""
+    return _check_edges_tier_direction(graph, graph.deps)
+
+
+def check_dev_tier_direction(graph: WorkspaceGraph) -> list[str]:
+    """Check `dev-dependencies` edges against the same tier-direction invariants
+    as runtime deps."""
+    return _check_edges_tier_direction(graph, graph.dev_deps, edge_label="dev-depends on")
+
+
+def _format_dep_cell(graph: WorkspaceGraph, member: str, dep: str) -> str:
+    targets = graph.dep_targets.get((member, dep))
+    if not targets or "always" in targets:
+        return f"`{dep}`"
+    if targets == frozenset({"windows"}):
+        return f"`{dep}` [win]"
+    if targets == frozenset({"unix"}):
+        return f"`{dep}` [unix]"
+    return f"`{dep}`"
 
 
 def render_architecture_map(graph: WorkspaceGraph) -> str:
@@ -201,7 +236,7 @@ def render_architecture_map(graph: WorkspaceGraph) -> str:
             pkg = graph.pkg_name[m]
             policy = detect_unsafe_policy(graph.root, m)
             deps = sorted(graph.deps.get(m, ()))
-            deps_cell = ", ".join(f"`{d}`" for d in deps) if deps else "—"
+            deps_cell = ", ".join(_format_dep_cell(graph, m, d) for d in deps) if deps else "—"
             rev_count = len(graph.rev_deps.get(m, ()))
             guide_path = graph.root / m / "AGENTS.md"
             guide_cell = f"`{m}/AGENTS.md`" if guide_path.is_file() else "—"

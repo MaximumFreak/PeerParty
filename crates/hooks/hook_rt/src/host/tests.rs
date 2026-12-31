@@ -425,7 +425,7 @@ fn front_catalog_metadata_matches_protocol() {
 
 #[test]
 fn capability_traits_dispatch_through_dyn_host() {
-    let h: &dyn HostServices = &StubHost;
+    let h: &dyn Host = &StubHost;
     assert!(ConfigHost::modes_official(h, "steam"));
     assert!(!ConfigHost::modes_official(h, "eos"));
     assert_eq!(HttpsHost::server(h), Some(Ipv4Addr::LOCALHOST));

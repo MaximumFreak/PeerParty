@@ -10,7 +10,10 @@ from .graph import WorkspaceGraph
 
 _USE_STMT_RE = re.compile(r"\b(?:(?P<vis>pub(?:\([^)]*\))?)\s+)?use\s+(?P<path>[^;]+);")
 _INLINE_CRATE_PATH_RE = re.compile(
-    r"\bcrate::([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::"
+    r"\b(crate)::([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::"
+)
+_INLINE_REL_PATH_RE = re.compile(
+    r"\b(super|self)::([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::"
 )
 _PATH_ATTR_MOD_RE = re.compile(
     r"#\[\s*path\s*=(?P<lit>[^\]\n]+)\]"
@@ -278,7 +281,11 @@ def _filter_non_test_lines(text: str) -> tuple[str, str]:
                 skip_cfg_test = False
                 brace_depth = 0
             continue
-        if stripped.startswith("#[cfg(test)]") or stripped.startswith("#[cfg(all(test,"):
+        if (
+            stripped.startswith("#[cfg(test)]")
+            or stripped.startswith("#[cfg(all(test,")
+            or stripped.startswith("#[cfg(any(test,")
+        ):
             if opens > 0 or closes > 0:
                 brace_depth = opens - closes
                 if brace_depth > 0:
@@ -400,7 +407,8 @@ def _resolve_target_module(
     use_path: str,
     known_mods: set[str],
 ) -> str | None:
-    """Resolve a `crate::...`, `super::...`, or `self::...` import to the longest matching intra-crate module."""
+    """Resolve a `crate::...`, `super::...`, or `self::...` import to the longest matching
+    intra-crate module."""
     segs = [s.strip() for s in use_path.split("::") if s.strip()]
     if not segs:
         return None
@@ -480,8 +488,15 @@ def _resolve_module_map(
 def find_module_cycles(
     root: pathlib.Path,
     members: Iterable[str],
+    *,
+    include_inline_relative: bool = False,
 ) -> dict[str, list[list[str]]]:
-    """Find intra-crate module-level import cycles without cross-crate false positives."""
+    """Find intra-crate module-level import cycles without cross-crate false positives.
+
+    When ``include_inline_relative=True``, inline ``super::...::`` and ``self::...::``
+    paths (outside ``use`` statements) are also scanned; this is opt-in because existing
+    sibling/cross-subtree inline calls across 17 crates have not yet been refactored.
+    """
     results: dict[str, list[list[str]]] = {}
     for member in sorted(members):
         src_dir = root / member / "src"
@@ -543,9 +558,19 @@ def find_module_cycles(
                     if anchor == "self" and target.startswith(f"{mod_name}::"):
                         continue
                     adj[mod_name].add(target)
-            for match in _INLINE_CRATE_PATH_RE.finditer(text):
-                target = _resolve_target_module(mod_name, "crate", match.group(1), known_mods)
-                if target and target != mod_name:
+            inline_patterns = (
+                (_INLINE_CRATE_PATH_RE, _INLINE_REL_PATH_RE)
+                if include_inline_relative
+                else (_INLINE_CRATE_PATH_RE,)
+            )
+            for pattern in inline_patterns:
+                for match in pattern.finditer(text):
+                    anchor = match.group(1)
+                    target = _resolve_target_module(mod_name, anchor, match.group(2), known_mods)
+                    if not target or target == mod_name:
+                        continue
+                    if anchor == "self" and target.startswith(f"{mod_name}::"):
+                        continue
                     adj[mod_name].add(target)
 
         cycles = _tarjan_cycles(known_mods, adj)

@@ -33,6 +33,8 @@ class LiveWorkspaceTests(unittest.TestCase):
         self.assertEqual(g_std.deps, g_fb.deps)
         self.assertEqual(g_std.all_deps, g_fb.all_deps)
         self.assertEqual(g_std.rev_deps, g_fb.rev_deps)
+        self.assertEqual(g_std.dep_targets, g_fb.dep_targets)
+        self.assertEqual(g_std.dev_deps, g_fb.dev_deps)
         self.assertEqual(g_std.hook_closure, g_fb.hook_closure)
         self.assertEqual(g_std.vk_layer_closure, g_fb.vk_layer_closure)
         self.assertEqual(wg.compute_hook_hash(g_std), wg.compute_hook_hash(g_fb))
@@ -448,10 +450,18 @@ class LiveWorkspaceTests(unittest.TestCase):
     def test_check_tier_direction_enforces_tier0_ordering(self) -> None:
         g = wg.load_workspace()
         self.assertEqual(wg.check_tier_direction(g), [])
+        self.assertEqual(wg.check_dev_tier_direction(g), [])
 
-        def with_deps(overrides: dict[str, frozenset[str]]) -> wg.WorkspaceGraph:
+        def with_deps(
+            overrides: dict[str, frozenset[str]],
+            *,
+            dev_overrides: dict[str, frozenset[str]] | None = None,
+        ) -> wg.WorkspaceGraph:
             deps = dict(g.deps)
             deps.update(overrides)
+            dev_deps = dict(g.dev_deps)
+            if dev_overrides:
+                dev_deps.update(dev_overrides)
             return wg.WorkspaceGraph(
                 root=g.root,
                 members=g.members,
@@ -459,7 +469,24 @@ class LiveWorkspaceTests(unittest.TestCase):
                 deps=deps,
                 all_deps=g.all_deps,
                 rev_deps=g.rev_deps,
+                dep_targets=g.dep_targets,
+                dev_deps=dev_deps,
             )
+
+        dev_up_errs = wg.check_dev_tier_direction(
+            with_deps(
+                {},
+                dev_overrides={"crates/core/protocol": frozenset({"crates/core/base"})},
+            )
+        )
+        self.assertTrue(
+            any("crates/core/protocol" in e for e in dev_up_errs),
+            dev_up_errs,
+        )
+        self.assertEqual(
+            g.dep_targets.get(("crates/app/host", "crates/app/steamos")),
+            frozenset({"unix"}),
+        )
 
         proto_errs = wg.check_tier_direction(
             with_deps({"crates/core/protocol": frozenset({"crates/core/base"})})
@@ -633,6 +660,27 @@ class WorkspaceGraphCliTests(unittest.TestCase):
                 {"c1": [["alpha", "beta"]], "c2": [["alpha", "beta"]]},
             )
 
+            # Inline super::<mod>:: and self::super::<mod>:: sibling cycles are detected
+            # when include_inline_relative=True, while self::child:: delegation stays acyclic.
+            from workspace_graph.cycles import find_module_cycles
+
+            (root / "c2" / "src" / "alpha.rs").write_text(
+                "mod child;\npub fn a() { self::child::c(); super::beta::b(); }\n",
+                encoding="utf-8",
+            )
+            (root / "c2" / "src" / "alpha").mkdir(parents=True, exist_ok=True)
+            (root / "c2" / "src" / "alpha" / "child.rs").write_text(
+                "pub fn c() { super::a(); }\n", encoding="utf-8"
+            )
+            (root / "c2" / "src" / "beta.rs").write_text(
+                "pub fn b() { self::super::alpha::a(); }\n", encoding="utf-8"
+            )
+            self.assertEqual(find_module_cycles(root, ["c2"]), {})
+            self.assertEqual(
+                find_module_cycles(root, ["c2"], include_inline_relative=True),
+                {"c2": [["alpha", "beta"]]},
+            )
+
     def test_cycles_strip_nested_comments_and_literals(self) -> None:
         from workspace_graph.cycles import _strip_comments_and_cfg_test
 
@@ -654,6 +702,10 @@ class WorkspaceGraphCliTests(unittest.TestCase):
                 let b = "}";
                 use crate::fake_test::D;
             }
+            #[cfg(any(test, feature = "test-util"))]
+            mod test_util {
+                use crate::fake_any_test::G;
+            }
             use crate::real_mod::E;
             """
         )
@@ -663,6 +715,7 @@ class WorkspaceGraphCliTests(unittest.TestCase):
         self.assertNotIn("fake_multiline", stripped)
         self.assertNotIn("fake_raw", stripped)
         self.assertNotIn("fake_test", stripped)
+        self.assertNotIn("fake_any_test", stripped)
         self.assertNotIn("'", stripped)
         self.assertIn("use crate::real_mod::E;", stripped)
 

@@ -16,4 +16,4 @@ pub(crate) use peerparty_hook_rt::skip_test as skip;
 mod galaxy;
 
 pub use galaxy::{NS, attach, my_connect, overlay_changed, takes_joins};
-pub use peerparty_hook_rt::host::{HostServices as GalaxyHost, InviteDecision, set_host};
+pub use peerparty_hook_rt::host::{InviteDecision, set_host};

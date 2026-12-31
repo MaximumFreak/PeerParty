@@ -87,7 +87,7 @@ pub use input::{
     refuse_open_w, reset_transient_state, set_overlay_hotkeys, should_suppress_key_msg,
     steam_input_held, steam_input_visible, suppress_focus_click_buttons,
 };
-pub use peerparty_hook_rt::host::{HostServices as InputHost, set_host};
+pub use peerparty_hook_rt::host::set_host;
 
 /// Direct HID overlapped I/O callback bridge.
 pub mod hid {

@@ -24,9 +24,8 @@ pub use facade::{
 #[cfg(any(test, feature = "test-util"))]
 pub use noop::NoopHost;
 pub use traits::{
-    ConfigHost, Host, HostServices, HttpsHost, HubHost, InputStateHost, InviteHost, IpcHost,
-    NetHost, NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn,
-    WindowStateHost,
+    ConfigHost, Host, HttpsHost, HubHost, InputStateHost, InviteHost, IpcHost, NetHost,
+    NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn, WindowStateHost,
 };
 pub use types::{HostRpcError, InviteDecision, Request, Waits};
 

@@ -13,7 +13,7 @@ pub(crate) use peerparty_hook_rt::host::{child, net, saves};
 mod gfwl;
 
 pub use gfwl::{active, init, on_module_loaded, wanted};
-pub use peerparty_hook_rt::host::{HostServices as GfwlHost, set_host};
+pub use peerparty_hook_rt::host::set_host;
 
 /// GFWL peer state helpers.
 pub mod state {

@@ -27,9 +27,15 @@ pub struct PeerHooks {
 
 static PEER_HOOKS: std::sync::OnceLock<PeerHooks> = std::sync::OnceLock::new();
 
-/// Registers cross-SDK callbacks from the Tier 3 composition root. Safe to call more than once.
+/// Registers cross-SDK callbacks from the Tier 3 composition root.
+///
+/// Only the first registration takes effect; subsequent calls are ignored with a warning log.
 pub fn set_peer_hooks(hooks: PeerHooks) {
-    let _ = PEER_HOOKS.set(hooks);
+    if PEER_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: hook_steam::set_peer_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 pub(crate) mod playfab {
@@ -86,9 +92,7 @@ pub(crate) mod saves {
 
 mod steam;
 
-pub use peerparty_hook_rt::host::{
-    HostServices as SteamHost, InviteDecision, Request, Waits, set_host,
-};
+pub use peerparty_hook_rt::host::{InviteDecision, Request, Waits, set_host};
 pub use steam::{SteamSdk, Typed, attach, client_started, note_call};
 
 /// Steam game server hooks and server invite helpers.

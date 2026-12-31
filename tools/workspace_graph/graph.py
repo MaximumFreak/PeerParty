@@ -101,6 +101,8 @@ class WorkspaceGraph:
     deps: dict[str, frozenset[str]]
     all_deps: dict[str, frozenset[str]]
     rev_deps: dict[str, frozenset[str]]
+    dep_targets: dict[tuple[str, str], frozenset[str]] = dataclasses.field(default_factory=dict)
+    dev_deps: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict)
 
     @property
     def member_set(self) -> frozenset[str]:
@@ -217,12 +219,26 @@ def load_workspace(
                 if rel in member_set:
                     ws_path_deps[dep_name] = rel
 
+    def classify_target_cfg(cfg_expr: str) -> str:
+        low = cfg_expr.lower()
+        has_win = "windows" in low
+        has_unix = "unix" in low or "linux" in low
+        if has_win and "not(windows)" not in low and not has_unix:
+            return "windows"
+        if has_unix or "not(windows)" in low:
+            return "unix"
+        return "always"
+
     pkg_name: dict[str, str] = {}
     deps: dict[str, set[str]] = {m: set() for m in members}
+    dev_deps: dict[str, set[str]] = {m: set() for m in members}
     all_deps: dict[str, set[str]] = {m: set() for m in members}
     rev_deps: dict[str, set[str]] = {m: set() for m in members}
+    dep_targets: dict[tuple[str, str], set[str]] = {}
 
-    def collect_table(member: str, tbl: object, *, is_dev: bool) -> None:
+    def collect_table(
+        member: str, tbl: object, *, is_dev: bool, target_tag: str = "always"
+    ) -> None:
         if not isinstance(tbl, dict):
             return
         for dep_key, spec in tbl.items():
@@ -241,8 +257,11 @@ def load_workspace(
             if dep_member and dep_member != member:
                 all_deps[member].add(dep_member)
                 rev_deps[dep_member].add(member)
-                if not is_dev:
+                if is_dev:
+                    dev_deps[member].add(dep_member)
+                else:
                     deps[member].add(dep_member)
+                    dep_targets.setdefault((member, dep_member), set()).add(target_tag)
 
     for m in members:
         data = load_toml(root / m / "Cargo.toml", force_fallback=force_fallback)
@@ -257,11 +276,12 @@ def load_workspace(
         collect_table(m, data.get("dev-dependencies"), is_dev=True)
         targets = data.get("target", {})
         if isinstance(targets, dict):
-            for tgt in targets.values():
+            for cfg_expr, tgt in targets.items():
                 if isinstance(tgt, dict):
-                    collect_table(m, tgt.get("dependencies"), is_dev=False)
-                    collect_table(m, tgt.get("build-dependencies"), is_dev=False)
-                    collect_table(m, tgt.get("dev-dependencies"), is_dev=True)
+                    tag = classify_target_cfg(str(cfg_expr))
+                    collect_table(m, tgt.get("dependencies"), is_dev=False, target_tag=tag)
+                    collect_table(m, tgt.get("build-dependencies"), is_dev=False, target_tag=tag)
+                    collect_table(m, tgt.get("dev-dependencies"), is_dev=True, target_tag=tag)
 
     return WorkspaceGraph(
         root=root,
@@ -270,6 +290,8 @@ def load_workspace(
         deps={m: frozenset(v) for m, v in deps.items()},
         all_deps={m: frozenset(v) for m, v in all_deps.items()},
         rev_deps={m: frozenset(v) for m, v in rev_deps.items()},
+        dep_targets={k: frozenset(v) for k, v in dep_targets.items()},
+        dev_deps={m: frozenset(v) for m, v in dev_deps.items()},
     )
 
 
