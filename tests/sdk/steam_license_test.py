@@ -42,7 +42,8 @@ def done(shutdown=False):
 
 
 def mark(name, value=""):
-    open(os.path.join(DIR, f"{ROLE}.{name}"), "w").write(str(value))
+    with open(os.path.join(DIR, f"{ROLE}.{name}"), "w") as fh:
+        fh.write(str(value))
 
 
 def wait_mark(name, secs=30):
@@ -50,7 +51,8 @@ def wait_mark(name, secs=30):
     end = time.time() + secs
     while time.time() < end:
         if os.path.exists(path):
-            text = open(path).read()
+            with open(path) as fh:
+                text = fh.read()
             if text or name != "steamid":
                 return text
         time.sleep(0.1)
@@ -128,7 +130,8 @@ def built_for(kind, versions):
     """The interface versions the DLL names (the ones its flat functions were compiled
     for, as a game's headers would ask), newest first, then the rest. Asking an older
     build for a newer version gets an object its flat functions don't match."""
-    data = open(os.environ["PPTEST_STEAM_DLL"], "rb").read()
+    with open(os.environ["PPTEST_STEAM_DLL"], "rb") as fh:
+        data = fh.read()
     named = sorted(
         {int(v) for v in re.findall(rb"Steam%s0(\d\d)\x00" % kind.encode(), data)}, reverse=True
     )

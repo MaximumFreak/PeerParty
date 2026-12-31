@@ -172,7 +172,8 @@ def main(sdk):
         versions = []
         for f in sorted(os.listdir(sdk)):
             path = os.path.join(sdk, f)
-            text = preprocess(open(path, encoding="utf-8", errors="replace").read())
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = preprocess(fh.read())
             for cls in re.findall(r"\bclass\s+(%s(\d{3})?)\s*(?::[^{]*)?\{" % prefix, text):
                 name, num = cls
                 body = class_body(text, name)

@@ -278,7 +278,8 @@ else:
         ev["data"][:1],
     )
     check("A shows as speaking", (oid, 1) in ev["speaking"], ev["speaking"])
-    open(flag("B"), "w").write("1")
+    with open(flag("B"), "w") as fh:
+        fh.write("1")
     tick_until(plat, lambda: (oid, 0) in ev["speaking"], 5, "A to stop speaking")
     fn("EOS_RTC_LeaveRoom", None, C.c_void_p, C.c_void_p, C.c_void_p, CB)(
         rtc, C.byref(ro), None, cb(RoomDone, lambda i: done.update(leave=i.ResultCode))

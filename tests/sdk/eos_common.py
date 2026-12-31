@@ -181,7 +181,8 @@ def other_id(role, plat, secs=20):
     tick_until(
         plat, lambda: os.path.exists(path) and os.path.getsize(path) > 0, secs, f"{role}'s id"
     )
-    text = open(path).read().strip()
+    with open(path) as fh:
+        text = fh.read().strip()
     return fn("EOS_ProductUserId_FromString", C.c_void_p, C.c_char_p)(text.encode())
 
 

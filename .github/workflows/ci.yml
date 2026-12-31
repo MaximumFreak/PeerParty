@@ -41,6 +41,7 @@ jobs:
       run_deny: ${{ steps.plan.outputs.run_deny }}
       run_machete: ${{ steps.plan.outputs.run_machete }}
       run_tools_tests: ${{ steps.plan.outputs.run_tools_tests }}
+      run_ruff: ${{ steps.plan.outputs.run_ruff }}
       run_release_check: ${{ steps.release_check.outputs.run_release_check }}
       core_pkgs: ${{ steps.plan.outputs.core_pkgs }}
       hook_pkgs: ${{ steps.plan.outputs.hook_pkgs }}
@@ -145,7 +146,6 @@ jobs:
             {
               echo "run_actionlint=true"
               echo "run_shellcheck=true"
-              echo "run_ruff=true"
               echo "run_typos=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -155,7 +155,6 @@ jobs:
             {
               echo "run_actionlint=true"
               echo "run_shellcheck=true"
-              echo "run_ruff=true"
               echo "run_typos=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -169,11 +168,6 @@ jobs:
             echo "run_shellcheck=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_shellcheck=false" >> "$GITHUB_OUTPUT"
-          fi
-          if grep -qE '(\.py$|^tools/|^tests/|^\.github/workflows/ci\.yml$|^(ruff|pyproject)\.toml$)' <<< "$changed"; then
-            echo "run_ruff=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run_ruff=false" >> "$GITHUB_OUTPUT"
           fi
           if grep -qE '^(\.github/|\.githooks/|crates/|docs/|fuzz/|tests/|tools/|README\.md$|AGENTS\.md$|CONTRIBUTING\.md$|LEGAL\.md$|SECURITY\.md$|CHANGELOG\.md$|(\.|_)?typos\.toml$)' <<< "$changed"; then
             echo "run_typos=true" >> "$GITHUB_OUTPUT"
@@ -206,7 +200,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install ruff
-        if: steps.scope.outputs.run_ruff == 'true'
+        if: needs.changes.outputs.run_ruff == 'true'
         uses: ./.github/actions/install-cached-tool
         with:
           tool: ruff@0.17.8
@@ -214,14 +208,14 @@ jobs:
 
       - name: Restore mypy
         id: mypy_cache
-        if: steps.scope.outputs.run_ruff == 'true'
+        if: needs.changes.outputs.run_ruff == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/share/mypy-venv
           key: tool-mypy-2.5.0-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install mypy
-        if: steps.scope.outputs.run_ruff == 'true' && steps.mypy_cache.outputs.cache-hit != 'true'
+        if: needs.changes.outputs.run_ruff == 'true' && steps.mypy_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -230,7 +224,7 @@ jobs:
           "$HOME/.local/share/mypy-venv/bin/pip" install --quiet --no-cache-dir --require-hashes -r .github/requirements-mypy.txt
 
       - name: Save mypy
-        if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_ruff == 'true' && steps.mypy_cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && needs.changes.outputs.run_ruff == 'true' && steps.mypy_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -287,7 +281,7 @@ jobs:
           RUN_MACHETE: ${{ needs.changes.outputs.run_machete }}
           RUN_ACTIONLINT: ${{ steps.scope.outputs.run_actionlint }}
           RUN_SHELLCHECK: ${{ steps.scope.outputs.run_shellcheck }}
-          RUN_RUFF: ${{ steps.scope.outputs.run_ruff }}
+          RUN_RUFF: ${{ needs.changes.outputs.run_ruff }}
           RUN_TYPOS: ${{ steps.scope.outputs.run_typos }}
         run: |
           set -euo pipefail

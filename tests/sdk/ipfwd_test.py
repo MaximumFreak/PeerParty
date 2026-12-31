@@ -41,17 +41,19 @@ def is_stand_in(ip):
 # ---- A: answers whatever arrives ----
 
 if ROLE == "A":
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", PORT))
-    s.settimeout(90)
-    for i in range(7):
-        try:
-            data, sender = s.recvfrom(2048)
-        except TimeoutError:
-            check(f"datagram {i} arrived", False, "timed out")
-            finish()
-        check(f"datagram {i} came from B's stand-in", is_stand_in(sender[0]), f"{sender} {data!r}")
-        s.sendto(b"reply " + data, sender)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", PORT))
+        s.settimeout(90)
+        for i in range(7):
+            try:
+                data, sender = s.recvfrom(2048)
+            except TimeoutError:
+                check(f"datagram {i} arrived", False, "timed out")
+                finish()
+            check(
+                f"datagram {i} came from B's stand-in", is_stand_in(sender[0]), f"{sender} {data!r}"
+            )
+            s.sendto(b"reply " + data, sender)
     time.sleep(2)
     finish()
 
@@ -177,7 +179,9 @@ k32.GetOverlappedResult.argtypes = [
 k32.CreateThreadpoolIo.restype = ctypes.c_void_p
 k32.CreateThreadpoolIo.argtypes = [HANDLE, TP_IO_CALLBACK, ctypes.c_void_p, ctypes.c_void_p]
 k32.StartThreadpoolIo.argtypes = [ctypes.c_void_p]
+k32.WaitForThreadpoolIoCallbacks.argtypes = [ctypes.c_void_p, wintypes.BOOL]
 k32.CloseThreadpoolIo.argtypes = [ctypes.c_void_p]
+k32.CancelIoEx.argtypes = [HANDLE, ctypes.POINTER(OVERLAPPED)]
 k32.BindIoCompletionCallback.argtypes = [HANDLE, BIND_ROUTINE, wintypes.ULONG]
 k32.CloseHandle.argtypes = [HANDLE]
 
@@ -196,10 +200,9 @@ def stand_in_of_a():
     deadline = time.time() + 60
     while time.time() < deadline:
         for path in glob.glob(os.path.join(DIR, "logs", f"*-{os.getpid()}.log")):
-            m = re.search(
-                r"ipfwd: .* is at (198\.1[89]\.\d+\.\d+)",
-                open(path, encoding="utf-8", errors="replace").read(),
-            )
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            m = re.search(r"ipfwd: .* is at (198\.1[89]\.\d+\.\d+)", text)
             if m:
                 return m.group(1)
         time.sleep(0.25)
@@ -368,6 +371,9 @@ def by_threadpool(a_ip):
 
     def cleanup(r, ctx):
         if ctx.get("io"):
+            if not results:
+                k32.CancelIoEx(HANDLE(r.s), ctypes.byref(r.ov))
+                k32.WaitForThreadpoolIoCallbacks(ctx["io"], True)
             k32.CloseThreadpoolIo(ctx["io"])
 
     try:
