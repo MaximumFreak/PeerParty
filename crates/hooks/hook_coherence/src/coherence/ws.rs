@@ -49,17 +49,22 @@ pub fn ensure_pump() {
 
 fn pump_loop() {
     loop {
+        let mut had_work = false;
         if let Some(lan) = crate::net::lan_if_started() {
             for ev in crate::net::take(Front::Coherence) {
+                had_work = true;
                 handle_lan_event(lan, ev);
             }
             while let Some(pkt) = lan.receive_where(None, |s| {
                 s == RS_SOCK || s == SIG_SOCK || s == CHAT_SOCK || s == INVITE_SOCK
             }) {
+                had_work = true;
                 handle_lan_packet(pkt.peer, &pkt.socket, &pkt.data);
             }
         }
-        crate::net::wait_events(Front::Coherence, PUMP_POLL);
+        if !had_work {
+            crate::net::wait_events(Front::Coherence, PUMP_POLL);
+        }
     }
 }
 
