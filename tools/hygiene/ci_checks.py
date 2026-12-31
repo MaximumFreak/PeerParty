@@ -491,7 +491,84 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
 
     errors.extend(_check_tool_versions_toml(root, df_text, scan_files))
     errors.extend(check_signing_steps(root))
+    # Run repo-wide parity & SHA-pin checks when nightly.yml is present so
+    # minimal single-workflow fixtures in test_hygiene_ci.py stay isolated.
+    if (root / ".github" / "workflows" / "nightly.yml").is_file():
+        errors.extend(check_hook_cache_key_parity(root))
+        errors.extend(check_action_sha_pinning(root))
 
+    return errors
+
+
+_HOOK_CACHE_KEY_RE = re.compile(r"\bhooks-testexe-(v\d+)-")
+_ACTION_SHA_PIN_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s@]+)?@[0-9a-fA-F]{40}$")
+
+
+def check_hook_cache_key_parity(root: pathlib.Path) -> list[str]:
+    """Assert `ci.yml` and `nightly.yml` use the same `hooks-testexe-vN-` cache key version."""
+    files = (".github/workflows/ci.yml", ".github/workflows/nightly.yml")
+    existing = [rel for rel in files if (root / rel).is_file()]
+    if not existing:
+        return []
+    hits: list[tuple[str, int, str]] = []
+    errors: list[str] = []
+    for rel in existing:
+        text = (root / rel).read_text(encoding="utf-8")
+        file_hits: list[tuple[int, str]] = []
+        for ln, line in enumerate(text.splitlines(), 1):
+            for m in _HOOK_CACHE_KEY_RE.finditer(line):
+                file_hits.append((ln, m.group(1)))
+        if not file_hits:
+            errors.append(f"{rel}: no hooks-testexe-vN- cache key found")
+            continue
+        for ln, ver in file_hits:
+            hits.append((rel, ln, ver))
+    if not hits:
+        return errors
+    versions = sorted({ver for _, _, ver in hits})
+    if len(versions) > 1:
+        counts: dict[str, int] = {}
+        for _, _, ver in hits:
+            counts[ver] = counts.get(ver, 0) + 1
+        expected = max(counts.items(), key=lambda item: (item[1], item[0]))[0]
+        for rel, ln, ver in hits:
+            if ver != expected:
+                errors.append(
+                    f"{rel}:{ln} uses hooks-testexe-{ver}-, expected hooks-testexe-{expected}- "
+                    "(keep ci.yml and nightly.yml hook cache keys in sync)"
+                )
+    return errors
+
+
+def check_action_sha_pinning(root: pathlib.Path) -> list[str]:
+    """Assert every `uses:` in workflows/actions is a local path or pinned to a 40-hex commit SHA."""
+    scan_files: list[pathlib.Path] = []
+    workflows_dir = root / ".github" / "workflows"
+    if workflows_dir.is_dir():
+        scan_files.extend(sorted(workflows_dir.glob("*.yml")))
+    actions_dir = root / ".github" / "actions"
+    if actions_dir.is_dir():
+        scan_files.extend(sorted(actions_dir.glob("*/action.yml")))
+    if not scan_files:
+        return []
+
+    errors: list[str] = []
+    for path in scan_files:
+        rel = path.relative_to(root).as_posix()
+        for ln, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            m = _STEP_USES_RE.match(line)
+            if not m:
+                continue
+            target = m.group(1).strip("\"'")
+            if target.startswith("./.github/actions/"):
+                continue
+            if not _ACTION_SHA_PIN_RE.match(target):
+                errors.append(
+                    f"{rel}:{ln} uses unpinned action `{target}` "
+                    "(expected ./.github/actions/... or <owner>/<repo>@<40-hex-sha>)"
+                )
     return errors
 
 

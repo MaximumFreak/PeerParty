@@ -787,6 +787,67 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertTrue(any("CONTRIBUTING.md:1" in e and "2.3.0" in e for e in errs), errs)
             self.assertTrue(any("pyproject.toml:1" in e and "2.2.0" in e for e in errs), errs)
 
+    def test_check_hook_cache_key_parity(self) -> None:
+        from hygiene import ci_checks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "key: hooks-testexe-v5-abc\nkey: hooks-testexe-v5-def\n",
+                encoding="utf-8",
+            )
+            (wf / "nightly.yml").write_text(
+                "key: hooks-testexe-v5-abc\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(ci_checks.check_hook_cache_key_parity(root), [])
+
+            (wf / "nightly.yml").write_text(
+                "key: hooks-testexe-v4-abc\n",
+                encoding="utf-8",
+            )
+            errs = ci_checks.check_hook_cache_key_parity(root)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("nightly.yml:1", errs[0])
+            self.assertIn("hooks-testexe-v4-", errs[0])
+            self.assertIn("hooks-testexe-v5-", errs[0])
+
+    def test_check_action_sha_pinning(self) -> None:
+        from hygiene import ci_checks
+
+        sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wf = root / ".github" / "workflows"
+            act = root / ".github" / "actions" / "demo"
+            wf.mkdir(parents=True)
+            act.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                f"steps:\n  - uses: actions/checkout@{sha} # v7\n"
+                "  - uses: ./.github/actions/demo\n",
+                encoding="utf-8",
+            )
+            (act / "action.yml").write_text(
+                f"runs:\n  steps:\n    - uses: owner/repo/sub@{sha}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(ci_checks.check_action_sha_pinning(root), [])
+
+            (wf / "ci.yml").write_text(
+                "steps:\n  - uses: actions/checkout@v4\n"
+                "  - uses: actions/setup-node@1234567\n"
+                "  - uses: ./.github/actions/demo\n",
+                encoding="utf-8",
+            )
+            errs = ci_checks.check_action_sha_pinning(root)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any("ci.yml:2" in e and "actions/checkout@v4" in e for e in errs), errs)
+            self.assertTrue(
+                any("ci.yml:3" in e and "actions/setup-node@1234567" in e for e in errs), errs
+            )
+
     def test_env_lit_re_matches_raw_strings_without_false_positives(self) -> None:
         self.assertIsNotNone(hc.ENV_LIT_RE.search('std::env::var("PEERPARTY_FOO")'))
         m = hc.ENV_LIT_RE.search('std::env::var(r"PEERPARTY_RAW")')
