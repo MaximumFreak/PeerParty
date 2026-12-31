@@ -155,10 +155,10 @@ pub(super) fn http(
 
 pub(super) fn next_element<'a>(s: &'a str, name: &str) -> Option<(&'a str, usize)> {
     let mut i = 0;
-    while let Some(off) = s[i..].find('<') {
+    while let Some(off) = s.get(i..)?.find('<') {
         let start = i + off + 1;
-        let len = s[start..].find('>')?;
-        let tag = &s[start..start + len];
+        let len = s.get(start..)?.find('>')?;
+        let tag = s.get(start..start + len)?;
         let after = start + len + 1;
         let tname = tag
             .split(|c: char| c.is_whitespace() || c == '/')
@@ -169,17 +169,19 @@ pub(super) fn next_element<'a>(s: &'a str, name: &str) -> Option<(&'a str, usize
             && tname.rsplit(':').next() == Some(name)
         {
             let mut from = after;
-            while let Some(coff) = s[from..].find("</") {
+            while let Some(coff) = s.get(from..)?.find("</") {
                 let pos = from + coff;
-                if let Some(after_name) = s[pos + 2..].strip_prefix(tname) {
+                if let Some(after_name) = s.get(pos + 2..).and_then(|rest| rest.strip_prefix(tname))
+                {
                     let trimmed = after_name.trim_start_matches(|c: char| c.is_ascii_whitespace());
                     if trimmed.starts_with('>') {
                         let ws = after_name.len() - trimmed.len();
-                        return Some((&s[after..pos], pos + 2 + tname.len() + ws + 1));
+                        return Some((s.get(after..pos)?, pos + 2 + tname.len() + ws + 1));
                     }
                 }
                 from = pos + 2;
             }
+            return None;
         }
         i = after;
     }

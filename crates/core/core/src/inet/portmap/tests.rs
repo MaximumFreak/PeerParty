@@ -450,3 +450,16 @@ fn next_element_skips_ascii_whitespace_in_closing_tag() {
     assert_eq!(body, "1");
     assert_eq!(element(&"<a>1</a   ><d>ok</d>"[next..], "d"), Some("ok"));
 }
+
+#[test]
+fn next_element_terminates_linearly_on_many_unclosed_tags() {
+    let xml = "<service></other>".repeat(20_000);
+    let start = Instant::now();
+    assert_eq!(next_element(&xml, "service"), None);
+    assert!(elements(&xml, "service").is_empty());
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "unclosed tag scan took too long: {:?}",
+        start.elapsed()
+    );
+}
