@@ -183,7 +183,7 @@ mod win {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
@@ -231,12 +231,24 @@ mod win {
     type RoGetFactory = unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32;
 
     struct ComBase {
+        module: HMODULE,
         init: RoInit,
         uninit: RoUninit,
         create_string: WinCreateString,
         delete_string: WinDeleteString,
         raw_buffer: WinGetStringRawBuffer,
         factory: RoGetFactory,
+    }
+
+    impl Drop for ComBase {
+        fn drop(&mut self) {
+            if !self.module.is_null() {
+                // SAFETY: `self.module` is a live `combase.dll` handle uniquely owned by `ComBase`.
+                unsafe {
+                    FreeLibrary(self.module);
+                }
+            }
+        }
     }
 
     impl ComBase {
@@ -275,6 +287,7 @@ mod win {
                 return None;
             };
             Some(ComBase {
+                module: m,
                 // SAFETY: `RoInitialize` matches the `RoInit` ABI.
                 init: unsafe {
                     std::mem::transmute::<unsafe extern "system" fn() -> isize, RoInit>(init_p)

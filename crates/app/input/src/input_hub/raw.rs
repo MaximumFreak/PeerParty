@@ -253,6 +253,7 @@ pub(crate) mod raw_win {
         if st.dev_gen != cur_gen {
             st.dev_gen = cur_gen;
             st.dev_keys.clear();
+            st.mouse_move_posted.clear();
         }
         if let Some(&k) = st.dev_keys.get(&hdev) {
             return k;
@@ -527,8 +528,15 @@ pub(crate) mod raw_win {
                     if in_flight {
                         false
                     } else {
-                        st.mouse_move_posted
-                            .insert(applied.pos_key, (seq, Instant::now()));
+                        let now = Instant::now();
+                        if st.mouse_move_posted.len() >= 64 {
+                            st.mouse_move_posted
+                                .retain(|_, &mut (_, at)| now.duration_since(at).as_millis() < 16);
+                            if st.mouse_move_posted.len() >= 64 {
+                                st.mouse_move_posted.clear();
+                            }
+                        }
+                        st.mouse_move_posted.insert(applied.pos_key, (seq, now));
                         true
                     }
                 } else {
