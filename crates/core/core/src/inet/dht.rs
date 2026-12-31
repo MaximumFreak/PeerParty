@@ -533,11 +533,6 @@ impl Dht {
             _ => return false,
         };
         let y = msg.get("y").and_then(B::bytes);
-        if y == Some(b"r")
-            && let Some(ip) = msg.get("ip").and_then(B::bytes).and_then(compact)
-        {
-            self.told_address(from.ip(), ip);
-        }
         let Some(lookup) = self.lookups.iter_mut().find(|l| l.id == p.lookup) else {
             return true;
         };
@@ -629,12 +624,15 @@ impl Dht {
                 }
             }
         }
+        if let Some(ip) = msg.get("ip").and_then(B::bytes).and_then(compact) {
+            self.told_address(from.ip(), ip);
+        }
         true
     }
 
     /// A node says our address is `said`. One node's word isn't taken: what we believe
     /// our address to be is never punched to, so a node that named a friend's address
-    /// would keep us from that friend. Two nodes at different addresses must agree on
+    /// would keep us from that friend. Two nodes in different IPv4 `/24`s must agree on
     /// the IP. Only the IP: behind a symmetric NAT each node sees us from a different
     /// port, so the full addresses would never agree, and the IP check alone still stops
     /// a single lying node. The port kept is the one the latest agreeing node saw.
@@ -642,7 +640,16 @@ impl Dht {
         if !(self.allow_private || public(&said)) {
             return;
         }
-        self.said.retain(|(b, _)| *b != by);
+        let voter_pfx = (!self.allow_private)
+            .then(|| ipv4_slash24(SocketAddr::new(by, 0)))
+            .flatten();
+        self.said.retain(|(b, _)| {
+            if let Some(pfx) = voter_pfx {
+                ipv4_slash24(SocketAddr::new(*b, 0)) != Some(pfx)
+            } else {
+                *b != by
+            }
+        });
         self.said.push((by, said));
         if self.said.len() > 16 {
             self.said.remove(0);

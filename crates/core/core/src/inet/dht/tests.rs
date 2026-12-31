@@ -15,6 +15,12 @@ fn bencode_round_trips_and_rejects_junk() {
         &b""[..],
         b"d",
         b"i12",
+        b"i+1e",
+        b"i-0e",
+        b"i01e",
+        b"i00e",
+        b"i-01e",
+        b"ie",
         b"5:abc",
         b"d1:ai1ee1",
         b"di1ei2ee",
@@ -53,15 +59,20 @@ fn compact_addresses() {
 fn one_nodes_word_isnt_taken_as_fact() {
     let nodes: [SocketAddr; 3] = [
         "203.0.113.1:6881".parse().unwrap(),
-        "203.0.113.2:6881".parse().unwrap(),
-        "203.0.113.3:6881".parse().unwrap(),
+        "203.0.114.1:6881".parse().unwrap(),
+        "203.0.115.1:6881".parse().unwrap(),
     ];
+    let same_slash24: SocketAddr = "203.0.113.2:6881".parse().unwrap();
     let me: SocketAddr = "198.51.100.7:5000".parse().unwrap();
     let friend: SocketAddr = "198.51.100.77:5555".parse().unwrap();
     let mut d = Dht::new(nodes.to_vec(), Vec::new());
     d.told_address(nodes[0].ip(), friend);
     d.told_address(nodes[0].ip(), friend);
-    assert_eq!(d.external, None, "one node, however often it says so");
+    d.told_address(same_slash24.ip(), friend);
+    assert_eq!(
+        d.external, None,
+        "one node or same /24, however often it says so"
+    );
     d.told_address(nodes[1].ip(), me);
     d.told_address(nodes[2].ip(), "192.168.1.1:80".parse().unwrap());
     assert_eq!(d.external, None);

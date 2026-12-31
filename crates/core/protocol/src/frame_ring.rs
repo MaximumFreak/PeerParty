@@ -457,10 +457,12 @@ impl RingHeader {
             let s =
                 self.find_free_slot(generation, &released_done, &content_done, &taken, skip_mask)?;
             let sf = self.slot_frame.get(s)?;
-            if sf.load(Ordering::SeqCst) != 0 {
+            let prev = sf.load(Ordering::SeqCst);
+            if prev != 0 {
                 sf.store(0, Ordering::SeqCst);
                 let r = self.reading.load(Ordering::SeqCst);
                 if r != NONE && (r >> 32) as u32 == generation && (r & 0xff) as usize == s {
+                    let _ = sf.compare_exchange(0, prev, Ordering::SeqCst, Ordering::SeqCst);
                     skip_mask |= 1 << s;
                     continue;
                 }

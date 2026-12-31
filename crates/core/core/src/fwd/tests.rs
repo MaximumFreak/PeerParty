@@ -544,12 +544,23 @@ fn listening_ports_filters_own_infra_loopback_and_ephemeral_udp() {
         ]
     );
 
-    // Unreadable socket tables yield an empty list.
+    // Unreadable socket tables yield an empty list and fail closed for public peers
+    // while remaining usable on loopback for Room/LAN peers.
     let unreadable = Owned {
         ports: HashMap::new(),
         all: true,
     };
     assert!(unreadable.listening_ports_from(true).is_empty());
+    let fallback = unreadable.get(Proto::Tcp, 7777).expect("fallback port");
+    assert!(fallback.kept_local());
+    assert!(fallback.connect_to(true).is_empty());
+    assert_eq!(
+        fallback.connect_to(false),
+        vec![
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ]
+    );
 
     // Cap at MAX_LISTENING_PORTS (8), keeping TCP listeners ahead of UDP.
     let mut many = Owned::default();

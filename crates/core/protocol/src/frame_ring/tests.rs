@@ -375,3 +375,38 @@ fn take_ready_does_not_repin_previous_slot_after_unpinning_on_race() {
     assert_eq!(got, None);
     assert_eq!(r.reading.load(Ordering::SeqCst), NONE);
 }
+
+#[test]
+fn pick_ready_restores_slot_frame_when_reading_races_onto_slot() {
+    let r = block();
+    // Publish all three slots so `start = (2 + 1) % 3 = 0` picks slot 0 first.
+    r.publish(1, 0, 1);
+    r.publish(1, 1, 2);
+    r.publish(1, 2, 3);
+    r.release(1, 0, 5);
+    let orig_s0 = r.slot_frame[0].load(Ordering::SeqCst);
+    assert_ne!(orig_s0, 0);
+
+    // Pin `reading` onto slot 0 inside `released_done` (after `find_free_slot` loaded
+    // `sampled == None`) to simulate a compositor racing onto slot 0 before
+    // `pick_ready`'s Dekker re-check.
+    let raced = std::sync::atomic::AtomicBool::new(false);
+    let picked = r.pick_ready(
+        1,
+        |_| {
+            if !raced.swap(true, Ordering::SeqCst) {
+                r.reading.store(1u64 << 32, Ordering::SeqCst);
+            }
+            true
+        },
+        |_| true,
+        |_| false,
+    );
+    assert!(raced.load(Ordering::SeqCst));
+    assert_eq!(picked, Some(1));
+    assert_eq!(
+        r.slot_frame[0].load(Ordering::SeqCst),
+        orig_s0,
+        "slot_frame[0] must be restored when reading races onto slot 0"
+    );
+}
