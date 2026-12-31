@@ -42,8 +42,8 @@ impl CompositorWindow {
         }
         if let Some(slot) = self.pane_render_scales.get_mut(i) {
             *slot = scale.map(|s| {
-                if s == 0 || s >= 100 {
-                    100
+                if s == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                    peerparty_protocol::session::RENDER_SCALE_AUTO
                 } else {
                     s.clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100)
                 }
