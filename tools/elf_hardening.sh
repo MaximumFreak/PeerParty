@@ -2,9 +2,10 @@
 set -euo pipefail
 
 # Shared Linux ELF hardening and optional glibc ceiling verifier.
-# Usage: bash tools/elf_hardening.sh [--elf32] [--max-glibc X.Y[.Z]] <elf-path> [<elf-path>...]
+# Usage: bash tools/elf_hardening.sh [--elf32] [--require-cet] [--max-glibc X.Y[.Z]] <elf-path> [<elf-path>...]
 
 expected_class="ELF64"
+require_cet=0
 max_glibc=""
 files=()
 
@@ -12,6 +13,10 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --elf32)
       expected_class="ELF32"
+      shift
+      ;;
+    --require-cet)
+      require_cet=1
       shift
       ;;
     --max-glibc)
@@ -41,7 +46,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "${#files[@]}" -eq 0 ]; then
-  echo "Usage: $0 [--elf32] [--max-glibc X.Y[.Z]] <elf-path>..." >&2
+  echo "Usage: $0 [--elf32] [--require-cet] [--max-glibc X.Y[.Z]] <elf-path>..." >&2
   exit 2
 fi
 
@@ -99,6 +104,18 @@ verify_one() {
     exit 1
   fi
 
+  local cet_note=""
+  if [ "$require_cet" -eq 1 ]; then
+    local notes x86_features
+    notes="$(readelf -nW "$elf")"
+    x86_features="$(grep -i 'x86 feature:' <<<"$notes" || true)"
+    if ! grep -qE '\bIBT\b' <<<"$x86_features" || ! grep -qE '\bSHSTK\b' <<<"$x86_features"; then
+      echo "ELF hardening check failed: $elf is missing CET GNU_PROPERTY_X86_FEATURE_1_AND (IBT and SHSTK)" >&2
+      exit 1
+    fi
+    cet_note=", CET IBT+SHSTK"
+  fi
+
   local glibc_note=""
   if [ -n "$max_glibc" ]; then
     local verinfo result status ver
@@ -138,7 +155,7 @@ verify_one() {
     glibc_note=", max GLIBC_${ver} <= ${max_glibc}"
   fi
 
-  echo "Verified ${elf} (${expected_class}, PIE/ET_DYN, Full RELRO GNU_RELRO+BIND_NOW, no RPATH/RUNPATH, NX GNU_STACK=${stack_flags}${glibc_note})."
+  echo "Verified ${elf} (${expected_class}, PIE/ET_DYN, Full RELRO GNU_RELRO+BIND_NOW, no RPATH/RUNPATH, NX GNU_STACK=${stack_flags}${cet_note}${glibc_note})."
 }
 
 for elf in "${files[@]}"; do

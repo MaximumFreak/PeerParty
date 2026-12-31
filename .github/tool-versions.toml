@@ -85,10 +85,11 @@ locations = [
 [tools.cosign]
 version = "3.1.5"
 sha256_linux_x86_64 = "912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6"
-installer = "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4"
+installer = "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (cosign-release: v3.1.5)"
 locations = [
   ".github/actions/verify-ci-image/action.yml",
   ".github/actions/sign-release-assets/action.yml",
+  ".github/workflows/ci-image.yml",
 ]
 
 [tools.cargo-llvm-cov]

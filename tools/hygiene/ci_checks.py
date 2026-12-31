@@ -73,6 +73,7 @@ _RUFF_PIP_RE = re.compile(r"\bruff==([0-9]+\.[0-9]+\.[0-9]+(?:[A-Za-z0-9_+-]+|\.
 _RUSTUP_DOCKERFILE_RE = re.compile(r'RUSTUP_VERSION\s*=\s*"([^"]+)"')
 _RUSTUP_SHA_DOCKERFILE_RE = re.compile(r'RUSTUP_SHA256\s*=\s*"([0-9a-fA-F]{64})"')
 _COSIGN_INSTALLER_RE = re.compile(r"\bsigstore/cosign-installer@[0-9a-fA-F]{40}\b")
+_COSIGN_RELEASE_RE = re.compile(r"^\s*cosign-release:\s*[\"']?([^\"'\s#]+)[\"']?")
 _DEVCONTAINER_ARG_MAP: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^\s*ARG\s+ACTIONLINT_VERSION=([^\s#]+)"), "actionlint"),
     (re.compile(r"^\s*ARG\s+CARGO_DENY_VERSION=([^\s#]+)"), "cargo-deny"),
@@ -202,7 +203,45 @@ def _check_tool_versions_toml(
     for wf in scan_files:
         rel = wf.relative_to(root).as_posix()
         in_actionlint_step = False
+        cosign_step_line: int | None = None
+        cosign_step_indent: int | None = None
+        cosign_step_found_release = False
+        exp_cosign = expected_versions.get("cosign")
         for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.lstrip()
+            cur_indent = len(line) - len(stripped)
+            if (
+                cosign_step_line is not None
+                and cosign_step_indent is not None
+                and stripped
+                and not stripped.startswith("#")
+            ):
+                if (stripped.startswith("- ") and cur_indent <= cosign_step_indent) or (
+                    cur_indent < cosign_step_indent
+                ):
+                    if not cosign_step_found_release and exp_cosign is not None:
+                        errors.append(
+                            f"{rel}:{cosign_step_line} uses sigstore/cosign-installer "
+                            f"without cosign-release: v{exp_cosign} "
+                            "(from .github/tool-versions.toml)"
+                        )
+                    cosign_step_line = None
+                    cosign_step_indent = None
+                    cosign_step_found_release = False
+                else:
+                    cm = _COSIGN_RELEASE_RE.match(line)
+                    if cm:
+                        cosign_step_found_release = True
+                        seen_in_file.add(("cosign", rel))
+                        if exp_cosign is not None:
+                            actual_rel = cm.group(1)
+                            expected_rel = f"v{exp_cosign}"
+                            if actual_rel != expected_rel:
+                                errors.append(
+                                    f"{rel}:{ln} pins cosign-release {actual_rel}, "
+                                    f"expected {expected_rel} "
+                                    "(from .github/tool-versions.toml)"
+                                )
             tm = _INSTALL_ACTION_TOOL_RE.match(line)
             if tm:
                 mapped_key = alias_to_tool.get(tm.group(1))
@@ -226,8 +265,21 @@ def _check_tool_versions_toml(
                 _record_ver("actionlint", rel, ln, al_cache)
             for m in _MYPY_PIP_RE.finditer(line):
                 _record_ver("mypy", rel, ln, m.group(1))
-            if _COSIGN_INSTALLER_RE.search(line):
+            if not stripped.startswith("#") and _COSIGN_INSTALLER_RE.search(line):
                 seen_in_file.add(("cosign", rel))
+                if (
+                    cosign_step_line is not None
+                    and not cosign_step_found_release
+                    and exp_cosign is not None
+                ):
+                    errors.append(
+                        f"{rel}:{cosign_step_line} uses sigstore/cosign-installer "
+                        f"without cosign-release: v{exp_cosign} "
+                        "(from .github/tool-versions.toml)"
+                    )
+                cosign_step_line = ln
+                cosign_step_indent = cur_indent
+                cosign_step_found_release = False
             if al_hit:
                 in_actionlint_step = True
             elif in_actionlint_step:
@@ -237,6 +289,16 @@ def _check_tool_versions_toml(
                     in_actionlint_step = False
                 elif re.match(r"^\s*-\s+(?:name|uses):", line):
                     in_actionlint_step = False
+        if (
+            cosign_step_line is not None
+            and not cosign_step_found_release
+            and exp_cosign is not None
+        ):
+            errors.append(
+                f"{rel}:{cosign_step_line} uses sigstore/cosign-installer "
+                f"without cosign-release: v{exp_cosign} "
+                "(from .github/tool-versions.toml)"
+            )
 
     for doc_rel in (
         ".github/requirements-mypy.txt",

@@ -11,6 +11,7 @@ unmaintained = "all"
 unsound = "all"
 yanked = "deny"
 ignore = [
+    # Last reviewed: 2026-12-31. Re-evaluate on curve25519-dalek > 4.1.3 or if AVX-512 backend / nightly prod builds are enabled.
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 AVX-512 backend is only compiled on nightly with the AVX-512 feature/target; production builds use pinned stable rustc and nightly CI does not enable the AVX-512 backend" },
 ]
 
