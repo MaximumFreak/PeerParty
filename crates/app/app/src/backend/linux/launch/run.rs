@@ -408,12 +408,12 @@ pub(super) fn kill_descendants(root_pid: u32, sig: libc::c_int) {
             continue;
         }
         if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat"))
-            && let Some(ppid) = super::parse_proc_ppid(&stat)
+            && let Some(ppid) = peerparty_rt::os::linux::parse_proc_ppid(&stat)
         {
             children.entry(ppid).or_default().push(pid);
         }
     }
-    for k in super::collect_descendants(root_pid, self_pid, &children) {
+    for k in peerparty_rt::os::linux::collect_descendants(root_pid, self_pid, &children) {
         // SAFETY: `k` is a positive descendant PID (> 1, != `self_pid`) discovered under `/proc`.
         unsafe { libc::kill(k as libc::pid_t, sig) };
     }

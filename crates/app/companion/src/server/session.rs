@@ -635,13 +635,21 @@ fn drain_mailbox(
         if g.disconnect_gen != st.my_gen {
             return false;
         }
+        let mut send_state = false;
         if let Some(p) = QualityPreset::parse(&r.quality) {
+            if p != st.last_preset {
+                send_state = true;
+            }
             g.config.preset = p;
             g.status.preset = p;
             st.last_preset = p;
             st.abr.set_preset(p);
         }
         if r.width == 0 || r.height == 0 {
+            drop(g);
+            if send_state && !send_server_state(writer, st) {
+                return false;
+            }
             continue;
         }
         let (nw, nh) = clamp_companion_viewport(r.width, r.height, g.config.preset);

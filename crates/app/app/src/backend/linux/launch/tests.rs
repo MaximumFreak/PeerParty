@@ -155,6 +155,7 @@ fn the_hooks_path_lists_are_wines() {
 
 #[test]
 fn proc_ppid_and_descendants_handle_parens_cycles_and_self() {
+    use peerparty_rt::os::linux::{collect_descendants, parse_proc_ppid};
     assert_eq!(
         parse_proc_ppid("4200 (foo (bar)) S 3100 3100 3100"),
         Some(3100)
