@@ -408,6 +408,20 @@ class LinterDiagnosticsTests(unittest.TestCase):
         )
         self.assertEqual(ndiags[0]["file"], "THIRD-PARTY-NOTICES.md")
 
+        notices_json = json.dumps(
+            {
+                "ok": False,
+                "count": 9,
+                "errors": [
+                    "THIRD-PARTY-NOTICES.md: header declares 10 crates but 9 crate bullets were found",
+                    "THIRD-PARTY-NOTICES.md: direct runtime dependency 'bar' is missing from notices",
+                ],
+            }
+        )
+        njdiags = vd.parse_notices_diagnostics(notices_json)
+        self.assertEqual(len(njdiags), 2)
+        self.assertEqual([d["code"] for d in njdiags], ["count-mismatch", "missing-notice"])
+
         retour_raw = (
             "vendor/retour/src/error.rs: SHA-256 mismatch (expected aaa, actual bbb)\n"
             "vendor/retour/PATCHES.md: missing documentation entry for `src/error.rs`\n"

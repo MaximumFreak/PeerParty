@@ -338,7 +338,7 @@ jobs:
           if [ "$RUN_RUFF" = "true" ]; then
             start "Python lint (ruff)" ruff check tools tests
             start "Python format (ruff)" ruff format --check tools tests
-            start "Python types (mypy)" "$HOME/.local/share/mypy-venv/bin/mypy" tools
+            start "Python types (mypy)" "$HOME/.local/share/mypy-venv/bin/mypy" tools tests
           fi
           if [ "$RUN_TYPOS" = "true" ]; then
             start "Typo check (typos)" typos \

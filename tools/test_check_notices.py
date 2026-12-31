@@ -178,6 +178,48 @@ class CheckNoticesTests(unittest.TestCase):
         self.assertFalse(cn._target_applies_to_shipped_builds("x86_64-apple-darwin"))
         self.assertFalse(cn._target_applies_to_shipped_builds("wasm32-unknown-unknown"))
 
+    def test_main_json_mode_pass_and_fail(self) -> None:
+        import contextlib
+        import io
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_repo(
+                root,
+                lock_toml='[[package]]\nname = "alpha"\nversion = "1.0.0"\n',
+                notices_md=(
+                    "## Rust crates linked into the program\n\n"
+                    "1 crates: linked builds\n\n"
+                    "- alpha 1.0.0 (MIT), https://example.com/alpha\n"
+                ),
+                root_toml='[workspace]\nmembers = ["crates/app"]\n',
+                member_toml=(
+                    '[package]\nname = "my_app"\nversion = "0.1.0"\n\n'
+                    '[dependencies]\nalpha = "1.0"\n'
+                ),
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cn.main(["--root", str(root), "--json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload, {"ok": True, "count": 1, "errors": []})
+
+            (root / "Cargo.lock").write_text(
+                '[[package]]\nname = "alpha"\nversion = "2.0.0"\n',
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cn.main(["--root", str(root), "--json"])
+            self.assertEqual(rc, 1)
+            payload = json.loads(buf.getvalue())
+            self.assertFalse(payload["ok"])
+            self.assertEqual(payload["count"], 1)
+            self.assertEqual(len(payload["errors"]), 1)
+            self.assertIn("alpha 1.0.0", payload["errors"][0])
+
     def test_detects_missing_dep_under_negated_macos_cfg(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

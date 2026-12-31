@@ -9,3 +9,27 @@ check_untyped_defs = true
 ignore_missing_imports = true
 warn_redundant_casts = true
 warn_unused_ignores = true
+
+# Windows-only ctypes/Win32 harness scripts under tests/sdk/ (no __init__.py).
+[[tool.mypy.overrides]]
+module = [
+    "_win32_capture",
+    "eos_common",
+    "eos_custominvites_test",
+    "eos_rtc_lobby_test",
+    "eos_rtc_test",
+    "galaxy_test",
+    "ipfwd_test",
+    "opengl_capture_test",
+    "party_chat_test",
+    "pf_core_test",
+    "saves_isolation_test",
+    "split_screen_test",
+    "steam_legacy_test",
+    "steam_own_id_test",
+    "vivox_test",
+    "warp_capture_test",
+    "warp_d3d12_capture_test",
+    "window_input_probe_test",
+]
+ignore_errors = true

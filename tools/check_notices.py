@@ -15,6 +15,7 @@ Verifies:
 from __future__ import annotations
 
 import argparse
+import json
 import pathlib
 import re
 import sys
@@ -352,13 +353,32 @@ def main(argv: list[str] | None = None) -> int:
         default=ROOT_DEFAULT,
         help="Repository root directory (default: parent of tools/)",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit structured {ok, count, errors} JSON output to stdout",
+    )
     args = parser.parse_args(argv)
     errors = check_notices(args.root)
+    notices_path = args.root / "THIRD-PARTY-NOTICES.md"
+    _, entries = parse_notices(notices_path) if notices_path.is_file() else (None, [])
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": not errors,
+                    "count": len(entries),
+                    "errors": errors,
+                },
+                indent=2,
+            )
+        )
+        return 1 if errors else 0
     if errors:
         for err in errors:
             print(err, file=sys.stderr)
         return 1
-    _, entries = parse_notices(args.root / "THIRD-PARTY-NOTICES.md")
     print(f"THIRD-PARTY-NOTICES.md OK ({len(entries)} crates verified against Cargo.lock)")
     return 0
 

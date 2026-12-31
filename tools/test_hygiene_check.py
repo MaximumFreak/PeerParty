@@ -476,6 +476,61 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertTrue(any("justfile:2" in e for e in errs), errs)
             self.assertTrue(any(".githooks/pre-push:2" in e for e in errs), errs)
 
+    def test_hygiene_exports_check_agents_nextest_profile(self) -> None:
+        import hygiene
+
+        self.assertIn("check_agents_nextest_profile", hygiene.__all__)
+        self.assertTrue(callable(hygiene.check_agents_nextest_profile))
+
+    def test_prose_crate_count_guards(self) -> None:
+        from hygiene import agents_checks, doc_checks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            members = ["crates/core/protocol", "crates/hooks/hook_demo"]
+            (root / "Cargo.toml").write_text(
+                f"[workspace]\nmembers = {json.dumps(members)}\n",
+                encoding="utf-8",
+            )
+            for m, name in (
+                ("crates/core/protocol", "peerparty_protocol"),
+                ("crates/hooks/hook_demo", "peerparty_hook_demo"),
+            ):
+                p = root / m
+                p.mkdir(parents=True)
+                (p / "Cargo.toml").write_text(
+                    f'[package]\nname = "{name}"\n',
+                    encoding="utf-8",
+                )
+            (root / "AGENTS.md").write_text(
+                "The workspace has 2 crates.\nScoped guides (2 crates).\n",
+                encoding="utf-8",
+            )
+            (root / "docs").mkdir()
+            (root / "docs" / "design.md").write_text(
+                "Includes 1 Tier 2c crates total.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(agents_checks.check_agents_crate_count(root), [])
+            self.assertEqual(doc_checks.check_design_tier2c_count(root), [])
+
+            (root / "AGENTS.md").write_text(
+                "The workspace has 99 crates.\n",
+                encoding="utf-8",
+            )
+            (root / "docs" / "design.md").write_text(
+                "Includes 42 Tier 2c crates total.\n",
+                encoding="utf-8",
+            )
+            agents_errs = agents_checks.check_agents_crate_count(root)
+            design_errs = doc_checks.check_design_tier2c_count(root)
+            self.assertEqual(len(agents_errs), 1)
+            self.assertIn("99 crates", agents_errs[0])
+            self.assertIn("2 crates", agents_errs[0])
+            self.assertEqual(len(design_errs), 1)
+            self.assertIn("42 Tier 2c crates", design_errs[0])
+            self.assertIn("1 Tier 2c crates", design_errs[0])
+
     def test_check_agents_guide_sync(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

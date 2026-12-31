@@ -64,7 +64,7 @@ def _needs_ruff(changed_files: list[str]) -> bool:
 
 
 def _needs_mypy(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect `mypy tools` (matches `ci.yml` `run_ruff` gate)."""
+    """Return True if any changed file can affect `mypy tools tests` (matches `ci.yml` `run_ruff` gate)."""
     return _needs_ruff(changed_files)
 
 
@@ -209,7 +209,7 @@ def _append_linter_steps(
             tool="mypy",
             available=has_mypy,
             strict=strict,
-            tool_steps=[Step("mypy", (mypy_exe, "tools"))],
+            tool_steps=[Step("mypy", (mypy_exe, "tools", "tests"))],
         )
     if run_typos:
         typos_fmt = ("--format", "json") if as_json else ()
@@ -678,7 +678,12 @@ def build_plan(
             ],
         )
     if run_supply_chain:
-        steps.append(Step("check-notices", (python_exe, "tools/check_notices.py")))
+        notices_cmd = (
+            (python_exe, "tools/check_notices.py", "--json")
+            if as_json
+            else (python_exe, "tools/check_notices.py")
+        )
+        steps.append(Step("check-notices", notices_cmd))
 
     if run_machete and not skip_machete:
         _add_optional_tool(
