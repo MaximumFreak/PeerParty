@@ -35,8 +35,8 @@ Modularized desktop, compositor, scan, input, layout, and UI crates.
 | `crates/app/companion` | `peerparty_companion` | `documented` | `crates/app/gfx`, `crates/core/base`, `crates/core/protocol` | 1 | `crates/app/companion/AGENTS.md` |
 | `crates/app/input` | `peerparty_input` | `documented` | `crates/app/rt`, `crates/core/base`, `crates/core/protocol` | 7 | `crates/app/input/AGENTS.md` |
 | `crates/app/gfx` | `peerparty_gfx` | `documented` | `crates/app/rt`, `crates/core/base`, `crates/core/protocol`, `crates/core/vk_proto` | 8 | `crates/app/gfx/AGENTS.md` |
-| `crates/app/sys` | `peerparty_sys` | `documented` | `crates/app/rt`, `crates/core/base`, `crates/core/protocol` | 7 | `crates/app/sys/AGENTS.md` |
-| `crates/app/ui_kit` | `peerparty_ui_kit` | `forbid` | `crates/app/input`, `crates/app/rt`, `crates/app/sys`, `crates/core/base` | 6 | `crates/app/ui_kit/AGENTS.md` |
+| `crates/app/sys` | `peerparty_sys` | `documented` | `crates/app/rt`, `crates/core/base`, `crates/core/protocol` | 6 | `crates/app/sys/AGENTS.md` |
+| `crates/app/ui_kit` | `peerparty_ui_kit` | `forbid` | `crates/app/input`, `crates/app/rt`, `crates/core/base` | 6 | `crates/app/ui_kit/AGENTS.md` |
 | `crates/app/display` | `peerparty_display` | `documented` | `crates/app/gfx`, `crates/app/input` [unix], `crates/app/rt`, `crates/core/base`, `crates/core/protocol` | 5 | `crates/app/display/AGENTS.md` |
 | `crates/app/layout` | `peerparty_layout` | `forbid` | `crates/app/display`, `crates/app/gfx`, `crates/app/input`, `crates/app/rt`, `crates/app/ui_kit`, `crates/core/protocol` | 3 | `crates/app/layout/AGENTS.md` |
 | `crates/app/scan` | `peerparty_scan` | `forbid` | `crates/app/rt`, `crates/app/sys`, `crates/core/core`, `crates/core/protocol` | 1 | `crates/app/scan/AGENTS.md` |
@@ -51,11 +51,11 @@ Shared input, video, window, voice, and save hook crates used by SDK stand-ins.
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
-| `crates/hooks/hook_input` | `peerparty_hook_input` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/hooks/hook_rt` | 5 | `crates/hooks/hook_input/AGENTS.md` |
+| `crates/hooks/hook_input` | `peerparty_hook_input` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/hooks/hook_rt` | 4 | `crates/hooks/hook_input/AGENTS.md` |
 | `crates/hooks/hook_video` | `peerparty_hook_video` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/core/vk_proto`, `crates/hooks/hook_rt` | 2 | `crates/hooks/hook_video/AGENTS.md` |
-| `crates/hooks/hook_window` | `peerparty_hook_window` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_video` | 4 | `crates/hooks/hook_window/AGENTS.md` |
+| `crates/hooks/hook_window` | `peerparty_hook_window` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_video` | 3 | `crates/hooks/hook_window/AGENTS.md` |
 | `crates/hooks/hook_voice` | `peerparty_hook_voice` | `documented` | `crates/core/core`, `crates/hooks/hook_input` [win], `crates/hooks/hook_rt`, `crates/hooks/hook_window` [win] | 3 | `crates/hooks/hook_voice/AGENTS.md` |
-| `crates/hooks/hook_saves` | `peerparty_hook_saves` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 1 | `crates/hooks/hook_saves/AGENTS.md` |
+| `crates/hooks/hook_saves` | `peerparty_hook_saves` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_saves/AGENTS.md` |
 
 ## Tier 2c — SDK Stand-Ins
 

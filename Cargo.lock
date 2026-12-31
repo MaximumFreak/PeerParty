@@ -2499,9 +2499,7 @@ name = "peerparty_hook_saves"
 version = "2.0.0-beta.2"
 dependencies = [
  "peerparty_core",
- "peerparty_hook_input",
  "peerparty_hook_rt",
- "peerparty_hook_window",
  "peerparty_protocol",
  "retour",
  "windows-sys 0.61.2",
@@ -2767,7 +2765,6 @@ dependencies = [
  "peerparty_base",
  "peerparty_input",
  "peerparty_rt",
- "peerparty_sys",
  "regex",
 ]
 

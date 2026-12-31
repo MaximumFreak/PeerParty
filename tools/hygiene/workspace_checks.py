@@ -142,8 +142,10 @@ def check_empty_src_dirs(root: pathlib.Path, members: list[str]) -> list[str]:
 
 
 def _parse_hub_modules(hub_text: str, table_name: str) -> list[str]:
-    """Extract top-level module names from `pub static <table_name>: ... = &[ &crate::<mod>::... ];`."""
-    m = re.search(rf"pub\s+static\s+{re.escape(table_name)}\s*:[^=]+=\s*&\[", hub_text)
+    """Extract top-level module names from `pub[(...)] static <table_name>: ... = &[ [&]crate::<mod>::... ];`."""
+    m = re.search(
+        rf"pub(?:\([^)]*\))?\s+static\s+{re.escape(table_name)}\s*:[^=]+=\s*&\[", hub_text
+    )
     if not m:
         return []
     body = _extract_rust_block(hub_text[m.end() - 1 :], "[")
@@ -155,7 +157,7 @@ def _parse_hub_modules(hub_text: str, table_name: str) -> list[str]:
     for line in body.splitlines():
         code, _, _, _, block_depth, raw_hashes = _scan_rust_line(line, block_depth, raw_hashes)
         code_lines.append(code)
-    return re.findall(r"&crate::([a-z_][a-z0-9_]*)::", "\n".join(code_lines))
+    return re.findall(r"\bcrate::([a-z_][a-z0-9_]*)::", "\n".join(code_lines))
 
 
 def check_catalog_sync(root: pathlib.Path) -> list[str]:
@@ -222,6 +224,8 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
     hub_dns = set(_parse_hub_modules(hub_text, "DNS"))
     hub_schannel = set(_parse_hub_modules(hub_text, "SCHANNEL"))
     hub_invites = set(_parse_hub_modules(hub_text, "INVITES"))
+    hub_other_lobbies = set(_parse_hub_modules(hub_text, "OTHER_LOBBIES"))
+    hub_overlay = set(_parse_hub_modules(hub_text, "OVERLAY"))
 
     for missing in sorted(https_expected - hub_https):
         errors.append(f"hook/src/hub/mod.rs: HTTPS missing catalog uses_https layer `{missing}`")
@@ -241,6 +245,12 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         )
     for extra in sorted(hub_invites - layer_set):
         errors.append(f"hook/src/hub/mod.rs: INVITES has unknown catalog layer `{extra}`")
+    for extra in sorted(hub_other_lobbies - layer_set):
+        errors.append(f"hook/src/hub/mod.rs: OTHER_LOBBIES has unknown catalog layer `{extra}`")
+    for extra in sorted(hub_overlay - layer_set):
+        errors.append(f"hook/src/hub/mod.rs: OVERLAY has unknown catalog layer `{extra}`")
+    for extra in sorted(hub_overlay - hub_invites):
+        errors.append(f"hook/src/hub/mod.rs: OVERLAY has `{extra}` missing from INVITES")
 
     # Verify protocol/src/detect.rs (re-exported by scan/src/compat.rs).
     detect_text = _strip_rust_line_comments(detect_path.read_text(encoding="utf-8"))
@@ -492,36 +502,44 @@ def check_crate_cycles(root: pathlib.Path, graph: wg.WorkspaceGraph | None = Non
     return [f"Crate dependency cycle: {' <-> '.join(scc)}" for scc in cycles]
 
 
-def check_module_cycles(
+PARENT_CHILD_CYCLES_BASELINE_REL = "tools/parent_child_cycles_baseline.json"
+
+
+def _ratchet_module_cycles(
     root: pathlib.Path,
     members: list[str],
     *,
-    baseline_path: pathlib.Path | None = None,
-    require_empty_baseline: bool = True,
+    baseline_path: pathlib.Path,
+    baseline_rel: str,
+    include_parent_child: bool,
+    require_empty_baseline: bool,
+    label: str,
 ) -> list[str]:
-    """Ratchet intra-crate module import cycles against `tools/module_cycles_baseline.json`."""
-    bp = baseline_path if baseline_path is not None else (root / MODULE_CYCLES_BASELINE_REL)
-    if not bp.is_file():
+    if not baseline_path.is_file():
+        flag = " --include-parent-child" if include_parent_child else ""
         return [
-            f"{MODULE_CYCLES_BASELINE_REL}: baseline file missing "
-            "(generate from `python3 tools/workspace_graph.py cycles`)"
+            f"{baseline_rel}: baseline file missing "
+            f"(generate from `python3 tools/workspace_graph.py cycles{flag}`)"
         ]
     try:
-        raw = json.loads(bp.read_text(encoding="utf-8"))
+        raw = json.loads(baseline_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        return [f"{MODULE_CYCLES_BASELINE_REL}: invalid JSON ({exc})"]
+        return [f"{baseline_rel}: invalid JSON ({exc})"]
     if not isinstance(raw, dict):
-        return [
-            f"{MODULE_CYCLES_BASELINE_REL}: expected JSON object mapping crate -> list of cycles"
-        ]
+        return [f"{baseline_rel}: expected JSON object mapping crate -> list of cycles"]
 
     baseline: dict[str, set[tuple[str, ...]]] = {}
     for crate, sccs in raw.items():
         if not isinstance(sccs, list):
-            return [f"{MODULE_CYCLES_BASELINE_REL}: expected list of cycles for `{crate}`"]
+            return [f"{baseline_rel}: expected list of cycles for `{crate}`"]
         baseline[str(crate)] = {tuple(sorted(str(m) for m in scc)) for scc in sccs}
 
-    actual_raw = wg.find_module_cycles(root, members, include_inline_relative=True)
+    actual_raw = wg.find_module_cycles(
+        root,
+        members,
+        include_inline_relative=True,
+        include_parent_child=include_parent_child,
+    )
     actual: dict[str, set[tuple[str, ...]]] = {
         crate: {tuple(sorted(scc)) for scc in sccs} for crate, sccs in actual_raw.items()
     }
@@ -530,21 +548,66 @@ def check_module_cycles(
     if require_empty_baseline and baseline:
         entries = ", ".join(sorted(baseline.keys()))
         errors.append(
-            f"{MODULE_CYCLES_BASELINE_REL}: baseline must remain empty "
+            f"{baseline_rel}: baseline must remain empty "
             f"(0 entries; found {len(baseline)}: {entries})"
         )
     for crate, sccs in sorted(actual.items()):
         allowed = baseline.get(crate, set())
         for scc in sorted(sccs - allowed):
-            errors.append(
-                f"{crate}: new intra-crate module cycle {' <-> '.join(scc)} "
-                f"(not in {MODULE_CYCLES_BASELINE_REL})"
-            )
+            errors.append(f"{crate}: new {label} {' <-> '.join(scc)} (not in {baseline_rel})")
     for crate, allowed in sorted(baseline.items()):
         found = actual.get(crate, set())
         for scc in sorted(allowed - found):
             errors.append(
-                f"{MODULE_CYCLES_BASELINE_REL}: stale cycle entry in {crate}: "
-                f"{' <-> '.join(scc)} (remove it)"
+                f"{baseline_rel}: stale cycle entry in {crate}: {' <-> '.join(scc)} (remove it)"
             )
+    return errors
+
+
+def check_parent_child_cycles(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    baseline_path: pathlib.Path | None = None,
+) -> list[str]:
+    """Ratchet parent<->child module import cycles against `tools/parent_child_cycles_baseline.json`."""
+    bp = baseline_path if baseline_path is not None else (root / PARENT_CHILD_CYCLES_BASELINE_REL)
+    return _ratchet_module_cycles(
+        root,
+        members,
+        baseline_path=bp,
+        baseline_rel=PARENT_CHILD_CYCLES_BASELINE_REL,
+        include_parent_child=True,
+        require_empty_baseline=False,
+        label="parent-child module cycle",
+    )
+
+
+def check_module_cycles(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    baseline_path: pathlib.Path | None = None,
+    parent_child_baseline_path: pathlib.Path | None = None,
+    require_empty_baseline: bool = True,
+) -> list[str]:
+    """Ratchet intra-crate module import cycles against baseline JSON files."""
+    bp = baseline_path if baseline_path is not None else (root / MODULE_CYCLES_BASELINE_REL)
+    errors = _ratchet_module_cycles(
+        root,
+        members,
+        baseline_path=bp,
+        baseline_rel=MODULE_CYCLES_BASELINE_REL,
+        include_parent_child=False,
+        require_empty_baseline=require_empty_baseline,
+        label="intra-crate module cycle",
+    )
+    if parent_child_baseline_path is not None or baseline_path is None:
+        errors.extend(
+            check_parent_child_cycles(
+                root,
+                members,
+                baseline_path=parent_child_baseline_path,
+            )
+        )
     return errors

@@ -144,6 +144,10 @@ pub(super) fn init_sdk_bridge_hooks() {
         legacy_live_peer_id: crate::gfwl::state::peer_xuid,
         entity_id_of: crate::playfab::entity_of,
         lan_account_id: crate::steam::ids::lan_steam_id,
+        input_refuse_open_w: crate::input::refuse_open_w,
+        input_opened_w: crate::input::opened_w,
+        input_refuse_open_a: crate::input::refuse_open_a,
+        input_opened_a: crate::input::opened_a,
     });
     peerparty_hook_playfab::set_xboxlive_hooks(peerparty_hook_playfab::XboxLiveHooks {
         learn: crate::xboxlive::learn,

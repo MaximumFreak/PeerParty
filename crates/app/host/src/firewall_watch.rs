@@ -136,12 +136,12 @@ impl FirewallWatcher {
             return;
         }
         let peerparty = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("peerparty.exe"));
-        self.fixing = Some(peerparty_ui_kit::shared::spawn_firewall_fix(
-            peerparty,
-            self.exe.clone(),
-            public,
-            || {},
-        ));
+        let exe = self.exe.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(firewall::fix_or_open(&peerparty, &exe, public));
+        });
+        self.fixing = Some(rx);
     }
 }
 

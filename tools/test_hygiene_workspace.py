@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 import tempfile
@@ -10,6 +11,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import hygiene_check as hc  # noqa: E402
+from hygiene import workspace_checks as wc  # noqa: E402
 
 
 class HygieneWorkspaceTests(unittest.TestCase):
@@ -38,6 +40,57 @@ class HygieneWorkspaceTests(unittest.TestCase):
                 any("tests/sdk/big_test.py: 12 lines exceeds limit of 10" in e for e in errs),
                 errs,
             )
+
+    def test_parse_hub_modules_supports_pub_crate_and_non_ref(self) -> None:
+        hub_text = """
+pub(crate) static OTHER_LOBBIES: &[&str] = &[
+    crate::alpha::NS,
+    crate::beta::sub::ROOM_NS,
+];
+pub(crate) static OVERLAY: &[&OverlayListener] = &[
+    &crate::steam::OVERLAY,
+];
+pub(crate) static SCHANNEL: &[&SchannelService] = &[
+    &crate::gamma::SCHANNEL,
+];
+"""
+        self.assertEqual(wc._parse_hub_modules(hub_text, "OTHER_LOBBIES"), ["alpha", "beta"])
+        self.assertEqual(wc._parse_hub_modules(hub_text, "OVERLAY"), ["steam"])
+        self.assertEqual(wc._parse_hub_modules(hub_text, "SCHANNEL"), ["gamma"])
+
+    def test_check_parent_child_cycles_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "demo" / "src"
+            (src / "parent").mkdir(parents=True)
+            (src / "lib.rs").write_text("pub mod parent;\n", encoding="utf-8")
+            (src / "parent" / "mod.rs").write_text(
+                "pub mod child;\nuse child::X;\n", encoding="utf-8"
+            )
+            (src / "parent" / "child.rs").write_text(
+                "use super::Y;\npub const X: i32 = 1;\n", encoding="utf-8"
+            )
+            bp = root / "tools" / "parent_child_cycles_baseline.json"
+            bp.parent.mkdir(parents=True)
+            bp.write_text("{}", encoding="utf-8")
+
+            errs = wc.check_parent_child_cycles(root, ["crates/demo"], baseline_path=bp)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("new parent-child module cycle", errs[0])
+
+            # Baselined cycle passes.
+            bp.write_text(
+                json.dumps({"crates/demo": [["parent", "parent::child"]]}), encoding="utf-8"
+            )
+            self.assertEqual(
+                wc.check_parent_child_cycles(root, ["crates/demo"], baseline_path=bp), []
+            )
+
+            # Removing the cycle triggers stale-entry failure.
+            (src / "parent" / "child.rs").write_text("pub const X: i32 = 1;\n", encoding="utf-8")
+            stale_errs = wc.check_parent_child_cycles(root, ["crates/demo"], baseline_path=bp)
+            self.assertEqual(len(stale_errs), 1, stale_errs)
+            self.assertIn("stale cycle entry", stale_errs[0])
 
 
 if __name__ == "__main__":

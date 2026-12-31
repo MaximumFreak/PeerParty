@@ -688,20 +688,23 @@ class HygieneCheckTests(unittest.TestCase):
             bp = tools / "module_cycles_baseline.json"
             members = ["crates/core/demo"]
 
-            # Missing baseline file.
+            # Missing baseline files (both sibling/cross-module and parent-child).
             missing_errs = hc.check_module_cycles(root, members)
-            self.assertEqual(len(missing_errs), 1)
+            self.assertEqual(len(missing_errs), 2)
             self.assertIn("baseline file missing", missing_errs[0])
+            self.assertIn("parent_child_cycles_baseline.json", missing_errs[1])
+            (tools / "parent_child_cycles_baseline.json").write_text("{}", encoding="utf-8")
 
             # Clean match against baseline (ratchet mode).
             bp.write_text(
                 json.dumps({"demo": [["a", "b"]]}),
                 encoding="utf-8",
             )
-            with mock.patch(
-                "workspace_graph.find_module_cycles",
-                return_value={"demo": [["b", "a"]]},
-            ):
+
+            def _clean_cycles(*_a: object, **kw: object) -> dict[str, list[list[str]]]:
+                return {} if kw.get("include_parent_child") else {"demo": [["b", "a"]]}
+
+            with mock.patch("workspace_graph.find_module_cycles", side_effect=_clean_cycles):
                 self.assertEqual(
                     hc.check_module_cycles(root, members, require_empty_baseline=False),
                     [],
@@ -711,10 +714,10 @@ class HygieneCheckTests(unittest.TestCase):
                 self.assertIn("baseline must remain empty", empty_errs[0])
 
             # Newly introduced cycle rejected.
-            with mock.patch(
-                "workspace_graph.find_module_cycles",
-                return_value={"demo": [["a", "b"], ["c", "d"]]},
-            ):
+            def _new_cycles(*_a: object, **kw: object) -> dict[str, list[list[str]]]:
+                return {} if kw.get("include_parent_child") else {"demo": [["a", "b"], ["c", "d"]]}
+
+            with mock.patch("workspace_graph.find_module_cycles", side_effect=_new_cycles):
                 errs = hc.check_module_cycles(root, members, require_empty_baseline=False)
                 self.assertEqual(len(errs), 1)
                 self.assertIn("new intra-crate module cycle c <-> d", errs[0])
