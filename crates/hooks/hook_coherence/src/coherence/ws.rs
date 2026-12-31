@@ -130,15 +130,22 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
         return;
     };
     let verified_pid = super::auth::player_id_of(from);
-    if socket == SIG_SOCK {
-        let Some(root) = Json::parse(text) else {
-            return;
-        };
-        let Some(lid) = root
-            .get_str("lobby_id")
+    if socket != SIG_SOCK && socket != CHAT_SOCK && socket != INVITE_SOCK {
+        return;
+    }
+    let Some(mut root) = Json::parse(text) else {
+        return;
+    };
+    let lid = if socket == SIG_SOCK {
+        root.get_str("lobby_id")
             .or_else(|| root.get("room").get_str("lobby_id"))
-            .filter(|s| !s.is_empty())
-        else {
+    } else {
+        root.get_str("lobby_id")
+    }
+    .filter(|s| !s.is_empty());
+
+    if socket == SIG_SOCK {
+        let Some(lid) = lid else {
             return;
         };
         if lobbies::check_lobby_membership(lid, from) != Some(true) {
@@ -149,10 +156,7 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
             broadcast_push("/lobbies/play", &rewritten);
         }
     } else if socket == CHAT_SOCK {
-        let Some(mut root) = Json::parse(text) else {
-            return;
-        };
-        let Some(lid) = root.get_str("lobby_id").filter(|s| !s.is_empty()) else {
+        let Some(lid) = lid else {
             return;
         };
         if lobbies::check_lobby_membership(lid, from) != Some(true) {
@@ -163,12 +167,8 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
             fields.push(("sender_id".to_string(), Json::str(verified_pid)));
             broadcast_push("/lobbies/messages", &root.to_string());
         }
-    } else if socket == INVITE_SOCK {
-        let Some(mut root) = Json::parse(text) else {
-            return;
-        };
-        if let Some(lid) = root.get_str("lobby_id")
-            && !lid.is_empty()
+    } else {
+        if let Some(lid) = lid
             && lobbies::check_lobby_membership(lid, from) == Some(false)
         {
             return;

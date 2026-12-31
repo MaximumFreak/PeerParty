@@ -397,3 +397,43 @@ fn lobbies_stats_returns_counts_with_sort_key_present() {
         st.lobbies.remove(&id3);
     }
 }
+
+#[test]
+fn apply_lan_lobby_id_writes_back_only_when_present() {
+    let mut lobbies = HashMap::new();
+    let rec = LobbyRec {
+        id: "lob-lan-sync".to_string(),
+        name: "n".into(),
+        region: "lan".into(),
+        tag: String::new(),
+        max_players: 4,
+        closed: false,
+        unlisted: false,
+        is_private: false,
+        secret: String::new(),
+        invite_permissions: "owner".into(),
+        join_code: "LN0001".into(),
+        hide_from_presence: false,
+        max_reservations_per_req: 0,
+        max_reservation_timeout_secs: 30,
+        owner_id: "p1".into(),
+        sim_slug: String::new(),
+        room: None,
+        players: Vec::new(),
+        attributes: Vec::new(),
+        reservations: Vec::new(),
+        created_at: 0,
+        lan_lobby_id: None,
+    };
+    lobbies.insert(rec.id.clone(), rec);
+    apply_lan_lobby_id(&mut lobbies, "lob-lan-sync", Some("lan-42".to_string()));
+    assert_eq!(
+        lobbies
+            .get("lob-lan-sync")
+            .and_then(|l| l.lan_lobby_id.as_deref()),
+        Some("lan-42")
+    );
+    // Removed lobby must not be resurrected.
+    apply_lan_lobby_id(&mut lobbies, "missing-lobby", Some("lan-99".to_string()));
+    assert!(!lobbies.contains_key("missing-lobby"));
+}

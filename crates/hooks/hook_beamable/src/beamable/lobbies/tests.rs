@@ -217,42 +217,43 @@ fn from_lan_lobby_dedups_large_list_preserving_order() {
     };
     let actual: Vec<String> = rec.players.iter().map(|p| p.player_id.clone()).collect();
     assert_eq!(actual, expected);
-}
 
-#[test]
-fn from_lan_lobby_handles_512_members_with_duplicates() {
-    let mut lob = Lobby::new(LOBBY_NS);
-    lob.id = "scale-512".to_string();
-    lob.max_members = 100;
-    lob.attrs = vec![
+    // Scale check: 512 members with periodic duplicates must cap at 100 unique entries in order.
+    let mut big = Lobby::new(LOBBY_NS);
+    big.id = "scale-512".to_string();
+    big.max_members = 100;
+    big.attrs = vec![
         pub_attr("beam_lobby_id", "scale-512"),
         pub_attr("beam_created", "2026-01-01T00:02:00Z"),
     ];
-    let mut expected = Vec::with_capacity(512);
+    let mut big_expected = Vec::with_capacity(512);
     let mut seen = std::collections::HashSet::new();
     for i in 0u16..512 {
         let p = make_peer(1000 + i);
         let tag = gamer_tag_of(p).to_string();
-        lob.members.push(peerparty_core::Member {
+        big.members.push(peerparty_core::Member {
             id: p,
             attrs: Vec::new(),
         });
         if i > 0 && i % 4 == 0 {
-            lob.members.push(peerparty_core::Member {
+            big.members.push(peerparty_core::Member {
                 id: make_peer(1000 + i - 1),
                 attrs: Vec::new(),
             });
         }
         if seen.insert(tag.clone()) {
-            expected.push(tag);
+            big_expected.push(tag);
         }
     }
-
-    let Some(rec) = LobbyRec::from_lan_lobby(&lob) else {
+    let Some(big_rec) = LobbyRec::from_lan_lobby(&big) else {
         panic!("parsed lobby");
     };
-    let actual: Vec<String> = rec.players.iter().map(|p| p.player_id.clone()).collect();
-    assert_eq!(actual, &expected[..100]);
+    let big_actual: Vec<String> = big_rec
+        .players
+        .iter()
+        .map(|p| p.player_id.clone())
+        .collect();
+    assert_eq!(big_actual, &big_expected[..100]);
 }
 
 #[test]
