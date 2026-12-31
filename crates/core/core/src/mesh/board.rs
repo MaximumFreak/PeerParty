@@ -183,7 +183,9 @@ fn format_heard(heard: &[(PeerId, IpAddr, u16)]) -> String {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("heard.{}.tmp", std::process::id()));
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("heard.{}.{seq}.tmp", std::process::id()));
     let write_res = std::fs::File::create(&tmp).and_then(|mut file| {
         file.write_all(bytes)?;
         file.flush()
@@ -226,7 +228,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("peerparty_board_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("peer.game.heard");
-        let tmp = path.with_extension(format!("heard.{}.tmp", std::process::id()));
+        let has_tmp = || {
+            std::fs::read_dir(&dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+        };
 
         let res1 = write_atomic(&path, b"first\n");
         assert!(res1.is_ok());
@@ -234,7 +243,7 @@ mod tests {
             std::fs::read_to_string(&path).ok().as_deref(),
             Some("first\n")
         );
-        assert!(!tmp.exists());
+        assert!(!has_tmp());
 
         let res2 = write_atomic(&path, b"second\n");
         assert!(res2.is_ok());
@@ -242,7 +251,7 @@ mod tests {
             std::fs::read_to_string(&path).ok().as_deref(),
             Some("second\n")
         );
-        assert!(!tmp.exists());
+        assert!(!has_tmp());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

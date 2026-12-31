@@ -170,8 +170,8 @@ pub(crate) struct SeqLock<'a>(pub &'a AtomicU32);
 
 impl SeqLock<'_> {
     pub(crate) fn begin_write(&self) -> u32 {
-        let odd = self.0.load(Ordering::Acquire).wrapping_add(1) | 1;
-        self.0.store(odd, Ordering::Release);
+        let odd = self.0.load(Ordering::Relaxed).wrapping_add(1) | 1;
+        self.0.store(odd, Ordering::Relaxed);
         fence(Ordering::Release);
         odd
     }
@@ -220,7 +220,7 @@ impl SeqLock<'_> {
         }
         let out = f(seq);
         fence(Ordering::Acquire);
-        (self.0.load(Ordering::Acquire) == seq).then_some(out)
+        (self.0.load(Ordering::Relaxed) == seq).then_some(out)
     }
 
     /// Spins up to `attempts` times while a writer is active or tears a read.
@@ -240,7 +240,7 @@ impl SeqLock<'_> {
             }
             let out = f(seq);
             fence(Ordering::Acquire);
-            if self.0.load(Ordering::Acquire) == seq {
+            if self.0.load(Ordering::Relaxed) == seq {
                 return out;
             }
         }

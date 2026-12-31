@@ -268,13 +268,22 @@ impl Forwarder {
             .keys()
             .chain(st.connecting.iter())
             .filter(|(p, _)| *p == peer)
-            .count();
+            .count()
+            + st.tcp_dests
+                .values()
+                .filter(|(_, _, p)| *p == Some(peer))
+                .count();
         let public_total = if is_public {
             st.tcp
                 .keys()
                 .chain(st.connecting.iter())
                 .filter(|(p, _)| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
                 .count()
+                + st.tcp_dests
+                    .values()
+                    .filter_map(|(_, _, p)| *p)
+                    .filter(|p| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
+                    .count()
         } else {
             0
         };
@@ -295,13 +304,8 @@ impl Forwarder {
         let own = crate::own::tcp(addr.port());
         {
             let mut st = self.st.lock();
-            let active = st.tcp.keys().filter(|(p, _)| *p == peer).count();
-            let pending = st
-                .tcp_dests
-                .values()
-                .filter(|(_, _, p)| *p == Some(peer))
-                .count();
-            if active + pending >= MAX_TCP_PER_PEER {
+            let (count, _) = self.tcp_counts(&st, false, peer);
+            if count >= MAX_TCP_PER_PEER {
                 (self.log)("ipfwd: too many TCP streams to one peer; refusing another");
                 return None;
             }
@@ -641,5 +645,52 @@ impl Forwarder {
         {
             st.tcp_dests.remove(&addr);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tcp_counts_includes_pending_tcp_dests() {
+        fn quiet(_: &str) {}
+        let lan = crate::Lan::start(crate::Options {
+            game: format!("fwdtest:tcp_counts:{}", std::process::id()),
+            identity: crate::Identity::ephemeral("a"),
+            discovery_port: crate::test_ports::claim(1),
+            extra_targets: Vec::new(),
+            log: quiet,
+            internet: None,
+            public: None,
+            lan_discovery: false,
+            public_voice: None,
+        })
+        .expect("start");
+        let f = Forwarder::new(lan.clone(), None, quiet);
+        let peer_a = PeerId([1; 16]);
+        let peer_b = PeerId([2; 16]);
+        let dest = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 1234);
+        {
+            let mut st = f.st.lock();
+            st.connecting.insert((peer_a, "tcp:1234:1".into()));
+            st.tcp_dests.insert(
+                SocketAddrV4::new(Ipv4Addr::LOCALHOST, 40001),
+                (1, dest, Some(peer_a)),
+            );
+            // Already accepted entry (`None`) must not be double-counted.
+            st.tcp_dests.insert(
+                SocketAddrV4::new(Ipv4Addr::LOCALHOST, 40002),
+                (2, dest, None),
+            );
+            st.tcp_dests.insert(
+                SocketAddrV4::new(Ipv4Addr::LOCALHOST, 40003),
+                (3, dest, Some(peer_b)),
+            );
+            assert_eq!(f.tcp_counts(&st, false, peer_a), (2, 0));
+            assert_eq!(f.tcp_counts(&st, true, peer_a), (2, 3));
+            assert_eq!(f.tcp_counts(&st, true, peer_b), (1, 3));
+        }
+        lan.shutdown();
     }
 }

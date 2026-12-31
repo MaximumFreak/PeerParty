@@ -9,6 +9,8 @@ use std::fmt;
 
 /// Maximum parenthesis nesting depth accepted by [`Pattern::try_new`].
 const MAX_DEPTH: usize = 64;
+/// Maximum backtracking steps allowed per [`Pattern::match_at`] call.
+const MAX_STEPS: usize = 100_000;
 
 /// One parsed pattern.
 #[derive(Debug)]
@@ -101,7 +103,8 @@ impl Pattern {
     /// order finds, like a backtracking regex).
     pub fn match_at(&self, s: &str, from: usize) -> Option<usize> {
         let mut end = None;
-        go(&self.0, s.as_bytes(), from, &mut |e| {
+        let mut steps = MAX_STEPS;
+        go(&self.0, s.as_bytes(), from, &mut steps, &mut |e, _| {
             end = Some(e);
             true
         });
@@ -229,15 +232,25 @@ fn seq(p: &[u8], at: &mut usize, depth: usize) -> Result<Node, PatternError> {
 }
 
 /// Matches `n` at `i`, calling `k` with each place it could end (most first) until `k`
-/// says that one will do.
-fn go(n: &Node, s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
+/// says that one will do or the backtracking budget in `steps` is exhausted.
+fn go(
+    n: &Node,
+    s: &[u8],
+    i: usize,
+    steps: &mut usize,
+    k: &mut dyn FnMut(usize, &mut usize) -> bool,
+) -> bool {
+    if *steps == 0 {
+        return false;
+    }
+    *steps -= 1;
     let one = |ok: bool| ok.then_some(i + 1);
     let next = match n {
-        Node::Seq(items) => return seq_go(items, s, i, k),
-        Node::Alt(options) => return options.iter().any(|o| go(o, s, i, k)),
-        Node::Repeat(inner, many) => return repeat(inner, *many, s, i, k),
-        Node::Start => return i == 0 && k(i),
-        Node::End => return i == s.len() && k(i),
+        Node::Seq(items) => return seq_go(items, s, i, steps, k),
+        Node::Alt(options) => return options.iter().any(|o| go(o, s, i, steps, k)),
+        Node::Repeat(inner, many) => return repeat(inner, *many, s, i, steps, k),
+        Node::Start => return i == 0 && k(i, steps),
+        Node::End => return i == s.len() && k(i, steps),
         Node::Byte(b) => {
             let Some(&c) = s.get(i) else { return false };
             one(c.eq_ignore_ascii_case(b))
@@ -259,32 +272,54 @@ fn go(n: &Node, s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
             }))
         }
     };
-    next.is_some_and(k)
+    next.is_some_and(|e| k(e, steps))
 }
 
-fn seq_go(items: &[Node], s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
+fn seq_go(
+    items: &[Node],
+    s: &[u8],
+    i: usize,
+    steps: &mut usize,
+    k: &mut dyn FnMut(usize, &mut usize) -> bool,
+) -> bool {
     match items.split_first() {
-        None => k(i),
-        Some((first, rest)) => go(first, s, i, &mut |e| seq_go(rest, s, e, k)),
+        None => k(i, steps),
+        Some((first, rest)) => go(first, s, i, steps, &mut |e, steps| {
+            seq_go(rest, s, e, steps, k)
+        }),
     }
 }
 
-fn repeat(inner: &Node, many: bool, s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
+fn repeat(
+    inner: &Node,
+    many: bool,
+    s: &[u8],
+    i: usize,
+    steps: &mut usize,
+    k: &mut dyn FnMut(usize, &mut usize) -> bool,
+) -> bool {
     // Once more first (greedy), never on an empty step (it would loop).
-    let more = go(inner, s, i, &mut |e| {
+    let more = go(inner, s, i, steps, &mut |e, steps| {
         e > i
             && if many {
-                repeat(inner, true, s, e, k)
+                repeat(inner, true, s, e, steps, k)
             } else {
-                k(e)
+                k(e, steps)
             }
     });
-    more || k(i)
+    more || (*steps > 0 && k(i, steps))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_quantifiers_fail_closed_within_step_budget() {
+        let pat = Pattern::try_new("(a*)*b").unwrap();
+        assert!(pat.is_match("aaab"));
+        assert!(!pat.is_match(&"a".repeat(64)));
+    }
 
     #[test]
     fn try_new_rejects_malformed_and_unsupported_syntax() {
