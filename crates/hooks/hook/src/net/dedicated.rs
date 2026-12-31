@@ -34,7 +34,8 @@ fn exe_stem() -> String {
 /// The game key for exe stem `stem` and `PEERPARTY_GAME` value `env`.
 pub(super) fn key_for(stem: &str, env: Option<&str>) -> String {
     if let Some(name) = env {
-        let name = name.trim().trim_end_matches(".exe").to_ascii_lowercase();
+        let lower = name.trim().to_ascii_lowercase();
+        let name = lower.trim_end_matches(".exe");
         if !name.is_empty() {
             return format!("exe:{name}");
         }
@@ -299,6 +300,11 @@ mod tests {
         assert_eq!(key_for("foo--launcher", None), "exe:foo");
         assert_eq!(key_for("foo__client", None), "exe:foo");
         assert_eq!(key_for("foo-launcher", Some("custom.exe")), "exe:custom");
+        assert_eq!(key_for("foo-launcher", Some("custom.EXE")), "exe:custom");
+        assert_eq!(
+            key_for("foo-launcher", Some("foo-launcher.Exe")),
+            "exe:foo-launcher"
+        );
         assert_eq!(key_for("foo-client", Some("  ")), "exe:foo");
         // No separator before suffix: untouched.
         assert_eq!(key_for("IronClient", None), "exe:ironclient");
