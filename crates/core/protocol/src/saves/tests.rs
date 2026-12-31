@@ -37,6 +37,8 @@ fn game_ids_are_stable_and_safe() {
         "../x-12345678",
         "A-12345678",
         "x-1234567g",
+        "x-1234567A",
+        "x-ABCDEF01",
     ] {
         assert!(!valid_game_id(bad), "{bad}");
     }

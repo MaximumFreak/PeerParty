@@ -138,7 +138,7 @@ class MockDmabufHost:
                         break
                     continue
                 try:
-                    data, ancdata, _, _ = conn.recvmsg(
+                    data, ancdata, msg_flags, _ = conn.recvmsg(
                         4096, socket.CMSG_SPACE(16 * array.array("i").itemsize)
                     )
                 except BlockingIOError:
@@ -150,14 +150,17 @@ class MockDmabufHost:
                 except OSError as exc:
                     self.errors.append(f"recvmsg error: {exc}")
                     break
-                if not data:
-                    break
-                buf.extend(data)
                 for cmsg_level, cmsg_type, cmsg_data in ancdata:
                     if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:
                         arr = array.array("i")
                         arr.frombytes(cmsg_data[: len(cmsg_data) - (len(cmsg_data) % arr.itemsize)])
                         fds.extend(arr)
+                if msg_flags & socket.MSG_CTRUNC:
+                    self.errors.append("recvmsg ancillary data truncated (MSG_CTRUNC)")
+                    break
+                if not data:
+                    break
+                buf.extend(data)
 
                 while len(buf) >= 4:
                     msg_len = struct.unpack_from("<I", buf, 0)[0]

@@ -148,7 +148,9 @@ pub fn valid_game_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && hash.len() == 8
-        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 /// `<data>\saves\<id>`.
