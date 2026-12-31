@@ -325,15 +325,12 @@ if ($ForbidDynamicCrt) {
             }
             while ($descOff + 32 -le $bytes.Length) {
                 $attrs = [BitConverter]::ToUInt32($bytes, [int]$descOff)
+                # IMAGE_DELAYLOAD_DESCRIPTOR is 32 bytes (8 x DWORD) on both PE32 and PE32+;
+                # DllNameRVA at +4 is always a 32-bit field (never a 64-bit pointer).
+                $nameField = [UInt64][BitConverter]::ToUInt32($bytes, [int]$descOff + 4)
                 if (($attrs -band 1) -ne 0) {
-                    $nameField = [UInt64][BitConverter]::ToUInt32($bytes, [int]$descOff + 4)
                     $nameRva = [UInt32]$nameField
-                } elseif ($Format -eq "PE32+") {
-                    $nameField = [BitConverter]::ToUInt64($bytes, [int]$descOff + 4)
-                    $delta = [int64]$nameField - [int64]$imageBase
-                    $nameRva = if ($delta -lt 0 -or $delta -gt [UInt32]::MaxValue) { 0 } else { [UInt32]$delta }
                 } else {
-                    $nameField = [UInt64][BitConverter]::ToUInt32($bytes, [int]$descOff + 4)
                     $delta = [int64]$nameField - [int64]$imageBase
                     $nameRva = if ($delta -lt 0 -or $delta -gt [UInt32]::MaxValue) { 0 } else { [UInt32]$delta }
                 }
