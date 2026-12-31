@@ -574,3 +574,45 @@ fn companion_server_option_serde_omits_none_and_round_trips_some() {
         vec!["a.exe", "b.exe", "c.exe", "d.exe"]
     );
 }
+
+#[test]
+fn legacy_companion_server_migrates_and_survives_unrelated_save() {
+    let legacy_json = r#"{
+        "games": {
+            "c:\\apps\\alpha\\app.exe": {
+                "players": 1,
+                "companion_server": "C:\\Apps\\Alpha\\AppServer.exe"
+            }
+        }
+    }"#;
+    let base = Settings::parse(legacy_json).unwrap();
+    let opts = base.options("c:\\apps\\alpha\\app.exe");
+    assert_eq!(opts.companion_server, None);
+    assert_eq!(
+        opts.companion_servers,
+        vec!["C:\\Apps\\Alpha\\AppServer.exe"]
+    );
+
+    // Editing an unrelated setting and re-serializing must preserve the migrated companion.
+    let mut edited = base.clone();
+    edited.second_delay = 30;
+    let saved = serde_json::to_string(&edited).unwrap();
+    assert!(!saved.contains(r#""companion_server":"#), "{saved}");
+    assert!(saved.contains("companion_servers"), "{saved}");
+    let reloaded = Settings::parse(&saved).unwrap();
+    assert_eq!(
+        reloaded
+            .options("c:\\apps\\alpha\\app.exe")
+            .companion_servers,
+        vec!["C:\\Apps\\Alpha\\AppServer.exe"]
+    );
+
+    // Three-way merge against a legacy disk snapshot also retains the companion.
+    let disk = Settings::parse(legacy_json).unwrap();
+    let merged = edited.merged_with(&base, &disk);
+    assert_eq!(merged.second_delay, 30);
+    assert_eq!(
+        merged.options("c:\\apps\\alpha\\app.exe").companion_servers,
+        vec!["C:\\Apps\\Alpha\\AppServer.exe"]
+    );
+}
