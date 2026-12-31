@@ -362,6 +362,7 @@ const COMPANION_STRIP_VARS: &[&str] = &[
     penv::PUBLIC_PORT,
     penv::INET_PORT,
     penv::COMPANION_OF,
+    penv::COMPANION_SLOT,
 ];
 
 /// Resolves the `PEERPARTY_GAME` key shared between a game and its companion server.
@@ -393,33 +394,117 @@ pub(super) fn companion_game_key(
         .map(|stem| peerparty_protocol::game_key::strip_companion_suffix(&stem).unwrap_or(stem))
 }
 
-/// Derives the `ChildEnv` for a user-configured companion dedicated server launched
+fn companion_exe_stem(exe: &Path) -> String {
+    exe.file_stem()
+        .map(|s| s.to_string_lossy().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "companion".to_string())
+}
+
+/// Builds a collision-free display name (`PEERPARTY_NAME`, max 32 chars) for companion
+/// `index` when multiple companion executables are configured.
+///
+/// For a single companion, keeps `base_name` unchanged so the identity crate formats
+/// `<name>'s server` just as before. When multiple companions run together, appends
+/// `(<stem>)` (or `(<stem> N)` when stems collide) while preserving the suffix even if
+/// `base_name` must be truncated to fit the 32-character limit.
+pub(super) fn companion_display_label(
+    base_name: &str,
+    exe: &Path,
+    index: usize,
+    all_exes: &[PathBuf],
+) -> String {
+    let base = base_name.trim();
+    let base = if base.is_empty() { "Player" } else { base };
+    if all_exes.len() <= 1 {
+        return base.chars().take(32).collect();
+    }
+    let stem = companion_exe_stem(exe);
+    let same_stem_count = all_exes
+        .iter()
+        .filter(|p| companion_exe_stem(p).eq_ignore_ascii_case(&stem))
+        .count();
+    let tag = if same_stem_count > 1 {
+        let occ = all_exes
+            .iter()
+            .take(index + 1)
+            .filter(|p| companion_exe_stem(p).eq_ignore_ascii_case(&stem))
+            .count();
+        format!(" ({stem} {occ})")
+    } else {
+        format!(" ({stem})")
+    };
+    let tag_len = tag.chars().count();
+    if tag_len >= 32 {
+        return tag.trim_start().chars().take(32).collect();
+    }
+    let max_base = 32 - tag_len;
+    let short_base: String = base.chars().take(max_base).collect();
+    format!("{}{tag}", short_base.trim_end())
+}
+
+/// Derives the `ChildEnv` for a user-configured companion executable at `index` launched
+/// alongside `game_exe`. Returns `None` when the launch should not spawn a companion
+/// (hosted inner launch, already dedicated, official servers, invalid index, or empty list).
+pub(super) fn companion_server_env_at(
+    game_exe: &Path,
+    game: &store::GameOptions,
+    parent_env: &ChildEnv,
+    hosted: bool,
+    index: usize,
+    server_exe: &Path,
+    all_exes: &[PathBuf],
+) -> Option<ChildEnv> {
+    if hosted || official_servers(parent_env, game) || parent_env.is_set(penv::DEDICATED) {
+        return None;
+    }
+    if index >= store::MAX_COMPANION_SERVERS || index >= all_exes.len() {
+        return None;
+    }
+    if server_exe.as_os_str().is_empty() {
+        return None;
+    }
+    let mut env = parent_env.clone();
+    for key in COMPANION_STRIP_VARS {
+        env.remove(key);
+    }
+    env.set(penv::DEDICATED, "1");
+    env.set(penv::COMPANION_SLOT, index.to_string());
+    if let Some(key) = companion_game_key(game_exe, game, parent_env) {
+        env.set(penv::GAME, key);
+    }
+    if all_exes.len() > 1 {
+        let base_name = parent_env
+            .get(penv::NAME)
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        env.set(
+            penv::NAME,
+            companion_display_label(&base_name, server_exe, index, all_exes),
+        );
+    }
+    env.set(penv::VOICE, "0");
+    env.set(penv::ACTIVE, "1");
+    Some(env)
+}
+
+/// Derives the `ChildEnv` for the first user-configured companion executable launched
 /// alongside `game_exe`. Returns `None` when the launch should not spawn a companion
 /// server (hosted inner launch, already dedicated, official servers, or empty path).
+#[cfg(test)]
 pub(super) fn companion_server_env(
     game_exe: &Path,
     game: &store::GameOptions,
     parent_env: &ChildEnv,
     hosted: bool,
 ) -> Option<ChildEnv> {
-    if hosted || official_servers(parent_env, game) || parent_env.is_set(penv::DEDICATED) {
-        return None;
-    }
-    game.companion_server
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let mut env = parent_env.clone();
-    for key in COMPANION_STRIP_VARS {
-        env.remove(key);
-    }
-    env.set(penv::DEDICATED, "1");
-    if let Some(key) = companion_game_key(game_exe, game, parent_env) {
-        env.set(penv::GAME, key);
-    }
-    env.set(penv::VOICE, "0");
-    env.set(penv::ACTIVE, "1");
-    Some(env)
+    let all_exes: Vec<PathBuf> = game
+        .effective_companion_servers()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    let first = all_exes.first()?;
+    companion_server_env_at(game_exe, game, parent_env, hosted, 0, first, &all_exes)
 }
 
 /// `s` in quotes as the C runtime reads them back: a `"` inside is `\"`, and the

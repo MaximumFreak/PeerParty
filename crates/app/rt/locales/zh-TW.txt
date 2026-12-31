@@ -1197,8 +1197,10 @@ unit.min_short = {n} 分鐘
 unit.hour_short = {n} 小時
 unit.day_short = {n} 天
 
-game.adv_companion_server = 配套專用伺服器
+game.adv_companion_server = 配套程式
 game.adv_companion_server_none = 無
 game.adv_companion_server_browse = 瀏覽…
+game.adv_companion_server_add = 新增…
+game.adv_companion_server_remove = 移除
 game.adv_companion_server_clear = 清除
-game.adv_companion_server_sub = 與遊戲在同一房間中啟動此專用伺服器，讓好友無需連接埠轉發即可連線。
+game.adv_companion_server_sub = 與遊戲在同一房間中啟動這些配套程式（輔助工具或專用伺服器），讓好友無需連接埠轉發即可連線。

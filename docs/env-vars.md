@@ -78,6 +78,7 @@ Boolean values are parsed forgivingly (`1`/`on`/`yes`/`true` vs `0`/`off`/`no`/`
 | `CPU_CORES` | `PEERPARTY_CPU_CORES` | Logical processor count cap reported to split-screen copies (`0`/unset: off). |
 | `DEDICATED` | `PEERPARTY_DEDICATED` | `1`/`0`: force dedicated server classification. |
 | `COMPANION_OF` | `PEERPARTY_COMPANION_OF` | Hex `PeerId` of parent game process for companion server children. |
+| `COMPANION_SLOT` | `PEERPARTY_COMPANION_SLOT` | Preferred server identity slot (`0`..`MAX_COMPANION_SERVERS - 1`) for sibling companion programs. |
 | `SWAP` | `PEERPARTY_SWAP` | `inline`: hook `GetProcAddress` lookup inline instead of IAT slots. |
 
 ## Per-Service Switches, Hosts, Storage & Diagnostics

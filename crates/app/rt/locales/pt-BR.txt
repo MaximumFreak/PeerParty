@@ -1215,8 +1215,10 @@ unit.min_short = {n} min
 unit.hour_short = {n} h
 unit.day_short = {n} d
 
-game.adv_companion_server = Servidor dedicado complementar
+game.adv_companion_server = Programas complementares
 game.adv_companion_server_none = Nenhum
 game.adv_companion_server_browse = Procurar…
+game.adv_companion_server_add = Adicionar…
+game.adv_companion_server_remove = Remover
 game.adv_companion_server_clear = Limpar
-game.adv_companion_server_sub = Inicia este servidor dedicado junto com o jogo na mesma sala para que amigos possam se conectar sem redirecionamento de portas.
+game.adv_companion_server_sub = Inicia estes programas complementares (auxiliares ou servidores dedicados) junto com o jogo na mesma sala para que amigos possam se conectar sem redirecionamento de portas.

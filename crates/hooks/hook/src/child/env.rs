@@ -51,6 +51,7 @@ const COMPANION_STRIP: &[&str] = &[
     peerparty_protocol::env::DEDICATED,
     peerparty_protocol::env::GAME,
     peerparty_protocol::env::COMPANION_OF,
+    peerparty_protocol::env::COMPANION_SLOT,
 ];
 
 /// Whether an environment entry ("NAME=value") has a name in `COMPANION_STRIP`.

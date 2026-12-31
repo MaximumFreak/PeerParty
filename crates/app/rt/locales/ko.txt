@@ -1197,8 +1197,10 @@ unit.min_short = {n}분
 unit.hour_short = {n}시간
 unit.day_short = {n}일
 
-game.adv_companion_server = 컴패니언 전용 서버
+game.adv_companion_server = 컴패니언 프로그램
 game.adv_companion_server_none = 없음
 game.adv_companion_server_browse = 찾아보기…
+game.adv_companion_server_add = 추가…
+game.adv_companion_server_remove = 제거
 game.adv_companion_server_clear = 지우기
-game.adv_companion_server_sub = 친구가 포트 포워딩 없이 연결할 수 있도록 같은 방에서 게임과 함께 이 전용 서버를 시작합니다.
+game.adv_companion_server_sub = 친구가 포트 포워딩 없이 연결할 수 있도록 같은 방에서 게임과 함께 이 컴패니언 프로그램(보조 도구 또는 전용 서버)을 시작합니다.
