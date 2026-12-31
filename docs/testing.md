@@ -5,7 +5,7 @@
 `tests\run_all.ps1` runs everything that doesn't need a person at the keyboard:
 
 - `cargo test --workspace`: unit and loopback tests (hook, core, app), through
-  `cargo nextest run` when cargo-nextest is installed (see below). Some use the PC's own
+  `cargo nextest run --profile ci` when cargo-nextest is installed (see below). Some use the PC's own
   devices and skip themselves without them: GameInput, the Vulkan overlay pipeline (GPU),
   Windows' Voice Capture DSP (microphone).
 - A testexe build: the same optimizations as a release build, without link-time
@@ -75,10 +75,11 @@
   or set `PEERPARTY_HOOKS=none` before `cargo test --workspace --locked`. `tests\run_all.ps1 -Only cargo` also sets
   `PEERPARTY_HOOKS=none` and includes the 32-bit `core`/`hook` test pass.
 - **cargo-nextest** (`cargo install cargo-nextest`, or the binary from
-  https://get.nexte.st): `cargo nextest run --workspace` runs every test in a process of
+  https://get.nexte.st): `cargo nextest run --profile ci --workspace` runs every test in a process of
   its own, as many at once as there are cores, and stops one that hangs after five
   minutes in the default profile (60 s x 5) or two minutes in the CI profile (30 s x 4)
-  (`.config/nextest.toml`). `run_all.ps1` uses it when it's installed. Because
+  (`.config/nextest.toml`). CI and `tools/verify.py` cap `peerparty_core` concurrency with
+  `--test-threads 6` to avoid loopback/socket contention. `run_all.ps1` uses it when it's installed. Because
   `nextest` does not run doctests, CI (`.github/workflows/ci.yml`) and `tests/run_all.ps1`
   run `cargo test --doc --locked` separately for library crates.
 - **sccache** (`winget install Mozilla.sccache`, then `RUSTC_WRAPPER=sccache`): compiled

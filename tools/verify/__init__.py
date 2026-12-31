@@ -60,8 +60,9 @@ from .diagnostics import (  # noqa: E402, F401
     parse_vendor_retour_diagnostics,
     parse_vk_layer_probe_diagnostics,
 )
-from .plan import build_fix_steps, build_plan  # noqa: E402, F401
+from .plan import PlanResult, build_fix_steps, build_plan  # noqa: E402, F401
 from .runner import (  # noqa: E402, F401
+    DEFAULT_WSL_TIMEOUT_S,
     build_wsl_command,
     dispatch_to_wsl,
     map_path_to_wsl,
@@ -124,8 +125,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Fail instead of warning when optional tools "
-            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, mypy, typos) "
-            "are missing"
+            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, mypy, typos; "
+            "naga is exempt to match CI) are missing"
         ),
     )
     parser.add_argument(
@@ -181,10 +182,17 @@ def main(argv: list[str] | None = None) -> int:
     graph = wg.load_workspace(root)
     run_all = bool(args.all)
     detect_warnings: list[str] = []
+    detect_strict_errors: list[str] = []
     changed_files = (
         None
         if run_all
-        else detect_changed_files(root, args.base, warnings=detect_warnings, strict=args.strict)
+        else detect_changed_files(
+            root,
+            args.base,
+            warnings=detect_warnings,
+            strict=args.strict,
+            strict_errors=detect_strict_errors,
+        )
     )
     if args.no_cargo:
         has_nextest = False
@@ -209,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     has_typos = False if args.no_linters else detect_typos()
     shellcheck_files = _list_shellcheck_files(root) if has_shellcheck else ()
 
-    plan, steps, warnings = build_plan(
+    plan_result = build_plan(
         graph,
         platform_name=target_platform,
         changed_files=changed_files,
@@ -235,18 +243,21 @@ def main(argv: list[str] | None = None) -> int:
         mypy_exe=mypy_exe,
         dry_run=args.dry_run,
     )
-    if detect_warnings:
-        warnings = [*detect_warnings, *warnings]
-    strict_errors: list[str] = []
-    if args.strict:
-        strict_errors = [w for w in warnings if "(--strict)" in w]
-        if strict_errors and not args.dry_run:
-            return _emit_error(
-                " ".join(strict_errors),
-                platform_name=target_platform,
-                as_json=args.as_json,
-                warnings=warnings,
-            )
+    plan = plan_result.plan
+    steps = plan_result.steps
+    warnings = (
+        [*detect_warnings, *plan_result.warnings] if detect_warnings else plan_result.warnings
+    )
+    strict_errors: list[str] = (
+        [*detect_strict_errors, *plan_result.strict_errors] if args.strict else []
+    )
+    if strict_errors and not args.dry_run:
+        return _emit_error(
+            " ".join(strict_errors),
+            platform_name=target_platform,
+            as_json=args.as_json,
+            warnings=warnings,
+        )
     if args.fix:
         steps = [
             *build_fix_steps(

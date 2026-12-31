@@ -29,6 +29,12 @@ class NewSdkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "reserved keyword", msg=kw):
                 new_sdk.validate_slug(kw)
 
+    def test_validate_display_rejects_blank(self) -> None:
+        self.assertEqual(new_sdk.validate_display("  Acme SDK  "), "Acme SDK")
+        for bad in ["", "   ", "\t\n"]:
+            with self.assertRaisesRegex(ValueError, "display name", msg=repr(bad)):
+                new_sdk.validate_display(bad)
+
     def test_dry_run_writes_nothing_and_prints_checklist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -631,6 +637,112 @@ class NewSdkTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             errs = hc.check_indexing_slicing_policy(root, ["crates/hooks/hook_acme_lint"])
             self.assertEqual(errs, [], errs)
+
+    def test_json_mode_emits_errors_to_stdout_and_suppresses_stderr_warnings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            hook_lib = root / "crates" / "hooks" / "hook" / "src" / "lib.rs"
+            hook_lib.parent.mkdir(parents=True)
+            hook_lib.write_text("// no anchor\n", encoding="utf-8")
+            (hook_lib.parent / "delta.rs").write_text("// shim\n", encoding="utf-8")
+
+            # Missing anchor with --wire --json must not write plain text to stderr.
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "delta",
+                        "--display",
+                        "Delta SDK",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--dry-run",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(err_buf.getvalue(), "")
+            payload = json.loads(out_buf.getvalue())
+            self.assertEqual(payload["wired_files"], [])
+
+            # Whitespace-only --display emits JSON error to stdout.
+            bad_out = io.StringIO()
+            bad_err = io.StringIO()
+            with contextlib.redirect_stdout(bad_out), contextlib.redirect_stderr(bad_err):
+                rc_bad = new_sdk.main(
+                    [
+                        "--name",
+                        "delta",
+                        "--display",
+                        "   ",
+                        "--root",
+                        str(root),
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc_bad, 2)
+            self.assertEqual(bad_err.getvalue(), "")
+            self.assertIn("display name", json.loads(bad_out.getvalue())["error"])
+
+    def test_scaffold_rolls_back_on_mid_loop_failure(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            existing_agents = root / "crates" / "hooks" / "hook_roll" / "AGENTS.md"
+            existing_agents.parent.mkdir(parents=True)
+            existing_agents.write_text("ORIGINAL\n", encoding="utf-8")
+
+            real_write_text = pathlib.Path.write_text
+            calls = 0
+
+            def failing_write(self_path, *args, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 3:
+                    raise OSError("disk full")
+                return real_write_text(self_path, *args, **kwargs)
+
+            with mock.patch.object(pathlib.Path, "write_text", failing_write):
+                with self.assertRaises(OSError):
+                    new_sdk.scaffold(root, "roll", "Roll SDK", force=True)
+
+            self.assertEqual(existing_agents.read_text(encoding="utf-8"), "ORIGINAL\n")
+            self.assertFalse((root / "crates" / "hooks" / "hook_roll" / "Cargo.toml").exists())
+
+    def test_wire_workspace_rolls_back_on_mid_loop_failure(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._make_wiring_repo(root)
+            orig_cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+            orig_hook_cargo = (root / "crates" / "hooks" / "hook" / "Cargo.toml").read_text(
+                encoding="utf-8"
+            )
+
+            real_write_text = pathlib.Path.write_text
+            calls = 0
+
+            def failing_write(self_path, *args, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise OSError("simulated failure")
+                return real_write_text(self_path, *args, **kwargs)
+
+            with mock.patch.object(pathlib.Path, "write_text", failing_write):
+                with self.assertRaises(OSError):
+                    new_sdk.wire_workspace(root, "beta", "Beta SDK")
+
+            self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
+            self.assertEqual(
+                (root / "crates" / "hooks" / "hook" / "Cargo.toml").read_text(encoding="utf-8"),
+                orig_hook_cargo,
+            )
 
 
 if __name__ == "__main__":

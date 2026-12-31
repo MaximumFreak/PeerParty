@@ -204,7 +204,7 @@ class VerifyRunnerTests(unittest.TestCase):
                 return subprocess.CompletedProcess(
                     cmd, 0, stdout="/mnt/c/repo/PeerParty\n", stderr=""
                 )
-            return subprocess.CompletedProcess(cmd, 0)
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}\n', stderr="")
 
         buf = io.StringIO()
         with (
@@ -335,6 +335,7 @@ class VerifyRunnerTests(unittest.TestCase):
                         "line": 1,
                         "message": "broken path",
                         "fix_cmd": "",
+                        "severity": "error",
                     }
                 ],
             }
@@ -503,6 +504,108 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertIs(data["strict"], False)
         self.assertIs(data["fix"], False)
         self.assertIs(data["keep_going"], True)
+
+    def test_dispatch_to_wsl_json_timeout_and_non_json_error(self) -> None:
+        args = argparse.Namespace(
+            all=True,
+            changed=False,
+            base="origin/main",
+            no_x86=False,
+            no_cargo=False,
+            skip_deny=False,
+            skip_machete=False,
+            no_linters=False,
+            skip_tests=False,
+            strict=False,
+            fix=False,
+            keep_going=False,
+            as_json=True,
+        )
+        root = pathlib.Path(__file__).resolve().parent.parent
+
+        def fake_timeout(cmd, **kwargs):
+            if "wslpath" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            raise subprocess.TimeoutExpired(cmd, timeout=5)
+
+        out_timeout = io.StringIO()
+        with (
+            mock.patch.object(verify.shutil, "which", return_value="wsl.exe"),
+            mock.patch.object(verify.subprocess, "run", side_effect=fake_timeout),
+            contextlib.redirect_stdout(out_timeout),
+        ):
+            rc = verify.dispatch_to_wsl(root, args, as_json=True, timeout_s=5)
+        self.assertEqual(rc, 1)
+        data = json.loads(out_timeout.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertIn("timed out", data["error"])
+
+        def fake_crash(cmd, **kwargs):
+            if "wslpath" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="python3: not found\n")
+
+        out_crash = io.StringIO()
+        with (
+            mock.patch.object(verify.shutil, "which", return_value="wsl.exe"),
+            mock.patch.object(verify.subprocess, "run", side_effect=fake_crash),
+            contextlib.redirect_stdout(out_crash),
+        ):
+            rc = verify.dispatch_to_wsl(root, args, as_json=True)
+        self.assertEqual(rc, 1)
+        crash_data = json.loads(out_crash.getvalue())
+        self.assertFalse(crash_data["ok"])
+        self.assertIn("python3: not found", crash_data["error"])
+
+    def test_detect_changed_files_reports_git_failures(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        warnings: list[str] = []
+        strict_errors: list[str] = []
+
+        def fake_git(_root, args, **_kwargs):
+            if args[0] == "diff" and args[1:] == ["--cached", "--name-only"]:
+                return 128, []
+            if args[0] == "ls-files":
+                return 129, []
+            return 0, ["README.md"]
+
+        with mock.patch("verify.common._git_lines", side_effect=fake_git):
+            changed = verify.detect_changed_files(
+                root,
+                "origin/main",
+                warnings=warnings,
+                strict=True,
+                strict_errors=strict_errors,
+            )
+        self.assertEqual(changed, ["README.md"])
+        self.assertTrue(any("diff --cached" in w for w in warnings), warnings)
+        self.assertTrue(any("ls-files" in w for w in warnings), warnings)
+        self.assertEqual(len(strict_errors), 2)
+
+    def test_build_plan_returns_typed_plan_result_with_strict_errors(self) -> None:
+        res = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=None,
+            run_all=True,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            has_cargo_deny=False,
+            has_cargo_machete=False,
+            strict=True,
+            check_linters=False,
+            python_exe="python3",
+        )
+        self.assertIsInstance(res, verify.PlanResult)
+        self.assertTrue(any("cargo-deny" in e for e in res.strict_errors))
+        self.assertTrue(any("cargo-machete" in e for e in res.strict_errors))
+        self.assertFalse(any("naga" in e for e in res.strict_errors))
+        plan, steps, warnings = res
+        self.assertIs(plan, res.plan)
+        self.assertIs(steps, res.steps)
+        self.assertIs(warnings, res.warnings)
 
 
 if __name__ == "__main__":

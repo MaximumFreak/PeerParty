@@ -556,7 +556,12 @@ def _extract_rust_block(text: str, marker: str) -> str | None:
     return None
 
 
-def _make_violation(rule: str, raw: str, fix_cmd: str = "") -> dict[str, object]:
+def _make_violation(
+    rule: str,
+    raw: str,
+    fix_cmd: str = "",
+    severity: str = "error",
+) -> dict[str, object]:
     m = _VIOLATION_LOC_RE.match(raw)
     if m:
         return {
@@ -565,6 +570,7 @@ def _make_violation(rule: str, raw: str, fix_cmd: str = "") -> dict[str, object]
             "line": int(m.group(2)),
             "message": m.group(3) or raw,
             "fix_cmd": fix_cmd,
+            "severity": severity,
         }
     return {
         "rule": rule,
@@ -572,4 +578,5 @@ def _make_violation(rule: str, raw: str, fix_cmd: str = "") -> dict[str, object]
         "line": None,
         "message": raw,
         "fix_cmd": fix_cmd,
+        "severity": severity,
     }

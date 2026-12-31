@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextvars
 import json
 import pathlib
 import re
@@ -106,8 +107,26 @@ def validate_slug(slug: str) -> str:
     return norm
 
 
+def validate_display(display: str) -> str:
+    """Validate that `display` is not empty or whitespace-only."""
+    label = display.strip()
+    if not label:
+        raise ValueError(f"invalid display name {display!r}: must not be empty or whitespace-only")
+    return label
+
+
+_WARN_COLLECTOR: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "new_sdk_warn_collector", default=None
+)
+
+
 def _warn_missing_anchor(rel: str, description: str) -> None:
-    print(f"WARN: --wire skipped {rel}: anchor not found ({description})", file=sys.stderr)
+    msg = f"WARN: --wire skipped {rel}: anchor not found ({description})"
+    collector = _WARN_COLLECTOR.get()
+    if collector is not None:
+        collector.append(msg)
+        return
+    print(msg, file=sys.stderr)
 
 
 def _insert_sorted_hook_member(text: str, member: str) -> str | None:
@@ -427,86 +446,155 @@ def _sync_design_tier2c_count(text: str, actual_count: int) -> str | None:
     return text[: m.start()] + f"{m.group(1)}{actual_count}{m.group(3)}" + text[m.end() :]
 
 
+def _record_backup(
+    backups: dict[pathlib.Path, bytes | None],
+    path: pathlib.Path,
+) -> None:
+    if path not in backups:
+        backups[path] = path.read_bytes() if path.is_file() else None
+
+
+def _rollback_changes(
+    backups: dict[pathlib.Path, bytes | None],
+    created_dirs: list[pathlib.Path],
+) -> None:
+    for path, content in reversed(list(backups.items())):
+        if content is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(content)
+    for d in reversed(created_dirs):
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+
+
+def _mkdir_tracked(directory: pathlib.Path, created_dirs: list[pathlib.Path]) -> None:
+    missing: list[pathlib.Path] = []
+    cur = directory
+    while not cur.exists():
+        missing.append(cur)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    for d in reversed(missing):
+        d.mkdir(exist_ok=True)
+        created_dirs.append(d)
+
+
 def wire_workspace(
     root: pathlib.Path,
     slug: str,
     display: str,
     *,
     dry_run: bool = False,
+    warnings: list[str] | None = None,
 ) -> list[str]:
     """Apply deterministic, idempotent mechanical wiring edits for `hook_<slug>`.
+
+    Transactional: snapshots original contents of modified files and tracks newly
+    created files/directories, rolling back on any exception.
 
     Returns the list of repo-relative files updated (or that would be updated with `dry_run`).
     """
     valid_slug = validate_slug(slug)
-    label = display.strip() or valid_slug
+    label = validate_display(display)
     member = f"crates/hooks/hook_{valid_slug}"
-    cargo_path = root / "Cargo.toml"
-    projected_cargo_text: str | None = None
-    if cargo_path.is_file():
-        projected_cargo_text = cargo_path.read_text(encoding="utf-8")
-        projected = _insert_sorted_hook_member(projected_cargo_text, member)
-        if projected is not None:
-            projected_cargo_text = projected
-    workspace_crate_count = (
-        _count_workspace_crates(projected_cargo_text) if projected_cargo_text is not None else None
-    )
-    shim_exists = (root / "crates" / "hooks" / "hook" / "src" / f"{valid_slug}.rs").is_file()
-    plan: list[tuple[str, object]] = [
-        ("Cargo.toml", lambda t: _insert_sorted_hook_member(t, member)),
-        ("crates/hooks/hook/Cargo.toml", lambda t: _insert_hook_cargo_dep(t, valid_slug)),
-    ]
-    if shim_exists:
-        plan.append(("crates/hooks/hook/src/lib.rs", lambda t: _insert_hook_lib_mod(t, valid_slug)))
-    plan.extend(
-        [
-            (
-                "crates/core/protocol/src/env.rs",
-                lambda t: _insert_env_mode_const(t, valid_slug, label),
-            ),
-            (
-                "crates/core/protocol/src/catalog.rs",
-                lambda t: _insert_catalog_entries(t, valid_slug, label),
-            ),
-            (
-                "tools/workspace_graph/graph.py",
-                lambda t: _insert_linux_hook_test_member(t, valid_slug),
-            ),
-            ("docs/env-vars.md", lambda t: _insert_env_vars_doc(t, valid_slug, label)),
-            (
-                "AGENTS.md",
-                lambda t: _insert_agents_guide(t, valid_slug, crate_count=workspace_crate_count),
-            ),
+    token = _WARN_COLLECTOR.set(warnings) if warnings is not None else None
+    backups: dict[pathlib.Path, bytes | None] = {}
+    created_dirs: list[pathlib.Path] = []
+    try:
+        cargo_path = root / "Cargo.toml"
+        projected_cargo_text: str | None = None
+        if cargo_path.is_file():
+            projected_cargo_text = cargo_path.read_text(encoding="utf-8")
+            projected = _insert_sorted_hook_member(projected_cargo_text, member)
+            if projected is not None:
+                projected_cargo_text = projected
+        workspace_crate_count = (
+            _count_workspace_crates(projected_cargo_text)
+            if projected_cargo_text is not None
+            else None
+        )
+        shim_exists = (root / "crates" / "hooks" / "hook" / "src" / f"{valid_slug}.rs").is_file()
+        plan: list[tuple[str, object]] = [
+            ("Cargo.toml", lambda t: _insert_sorted_hook_member(t, member)),
+            ("crates/hooks/hook/Cargo.toml", lambda t: _insert_hook_cargo_dep(t, valid_slug)),
         ]
-    )
-    wired: list[str] = []
-    for rel, transform in plan:
-        path = root / rel
-        if not path.is_file():
-            continue
-        orig = path.read_text(encoding="utf-8")
-        updated = transform(orig)  # type: ignore[operator]
-        if updated is not None and updated != orig:
-            if not dry_run:
-                path.write_text(updated, encoding="utf-8", newline="\n")
-            wired.append(rel)
-    design_path = root / "docs" / "design.md"
-    if projected_cargo_text is not None and design_path.is_file():
-        actual_count = _count_tier2c_crates(projected_cargo_text)
-        if actual_count is not None:
-            orig = design_path.read_text(encoding="utf-8")
-            updated = _sync_design_tier2c_count(orig, actual_count)
+        if shim_exists:
+            plan.append(
+                ("crates/hooks/hook/src/lib.rs", lambda t: _insert_hook_lib_mod(t, valid_slug))
+            )
+        plan.extend(
+            [
+                (
+                    "crates/core/protocol/src/env.rs",
+                    lambda t: _insert_env_mode_const(t, valid_slug, label),
+                ),
+                (
+                    "crates/core/protocol/src/catalog.rs",
+                    lambda t: _insert_catalog_entries(t, valid_slug, label),
+                ),
+                (
+                    "tools/workspace_graph/graph.py",
+                    lambda t: _insert_linux_hook_test_member(t, valid_slug),
+                ),
+                ("docs/env-vars.md", lambda t: _insert_env_vars_doc(t, valid_slug, label)),
+                (
+                    "AGENTS.md",
+                    lambda t: _insert_agents_guide(
+                        t, valid_slug, crate_count=workspace_crate_count
+                    ),
+                ),
+            ]
+        )
+        wired: list[str] = []
+        for rel, transform in plan:
+            path = root / rel
+            if not path.is_file():
+                continue
+            orig = path.read_text(encoding="utf-8")
+            updated = transform(orig)  # type: ignore[operator]
             if updated is not None and updated != orig:
                 if not dry_run:
-                    design_path.write_text(updated, encoding="utf-8", newline="\n")
-                wired.append("docs/design.md")
-    if _update_architecture_map(
-        root,
-        dry_run=dry_run,
-        cargo_would_change="Cargo.toml" in wired,
-    ):
-        wired.append("docs/architecture-map.md")
-    return wired
+                    _record_backup(backups, path)
+                    path.write_text(updated, encoding="utf-8", newline="\n")
+                wired.append(rel)
+        design_path = root / "docs" / "design.md"
+        if projected_cargo_text is not None and design_path.is_file():
+            actual_count = _count_tier2c_crates(projected_cargo_text)
+            if actual_count is not None:
+                orig = design_path.read_text(encoding="utf-8")
+                updated = _sync_design_tier2c_count(orig, actual_count)
+                if updated is not None and updated != orig:
+                    if not dry_run:
+                        _record_backup(backups, design_path)
+                        design_path.write_text(updated, encoding="utf-8", newline="\n")
+                    wired.append("docs/design.md")
+        map_path = root / wg.ARCHITECTURE_MAP_REL
+        if not dry_run:
+            _record_backup(backups, map_path)
+            if not map_path.parent.exists():
+                _mkdir_tracked(map_path.parent, created_dirs)
+        if _update_architecture_map(
+            root,
+            dry_run=dry_run,
+            cargo_would_change="Cargo.toml" in wired,
+        ):
+            wired.append("docs/architecture-map.md")
+        elif not dry_run:
+            # Drop unused backup entry if architecture map was untouched.
+            backups.pop(map_path, None)
+        return wired
+    except BaseException:
+        if not dry_run:
+            _rollback_changes(backups, created_dirs)
+        raise
+    finally:
+        if token is not None:
+            _WARN_COLLECTOR.reset(token)
 
 
 def scaffold(
@@ -517,9 +605,14 @@ def scaffold(
     dry_run: bool = False,
     force: bool = False,
 ) -> list[pathlib.Path]:
-    """Generate the crate files under `root` (or preview them if `dry_run`)."""
+    """Generate the crate files under `root` (or preview them if `dry_run`).
+
+    Transactional: snapshots original contents of overwritten files and tracks newly
+    created files/directories, rolling back on any exception.
+    """
     valid_slug = validate_slug(slug)
-    files = render_files(valid_slug, display.strip() or valid_slug)
+    label = validate_display(display)
+    files = render_files(valid_slug, label)
     targets = [root / rel for rel in files]
 
     if not force:
@@ -531,10 +624,17 @@ def scaffold(
             )
 
     if not dry_run:
-        for rel, content in files.items():
-            path = root / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8", newline="\n")
+        backups: dict[pathlib.Path, bytes | None] = {}
+        created_dirs: list[pathlib.Path] = []
+        try:
+            for rel, content in files.items():
+                path = root / rel
+                _record_backup(backups, path)
+                _mkdir_tracked(path.parent, created_dirs)
+                path.write_text(content, encoding="utf-8", newline="\n")
+        except BaseException:
+            _rollback_changes(backups, created_dirs)
+            raise
 
     return targets
 
@@ -642,25 +742,36 @@ def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> se
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    warnings: list[str] = []
     try:
         slug = validate_slug(args.name)
+        display = validate_display(args.display)
         root = args.root.resolve()
         targets = scaffold(
             root,
             slug,
-            args.display,
+            display,
             dry_run=args.dry_run,
             force=args.force,
         )
-        wired = wire_workspace(root, slug, args.display, dry_run=args.dry_run) if args.wire else []
+        wired = (
+            wire_workspace(
+                root,
+                slug,
+                display,
+                dry_run=args.dry_run,
+                warnings=warnings if args.as_json else None,
+            )
+            if args.wire
+            else []
+        )
     except (ValueError, FileExistsError) as exc:
         if args.as_json:
-            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            print(json.dumps({"error": str(exc)}))
         else:
             print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    display = args.display.strip() or slug
     in_sync = _docs_already_in_sync(root, slug, dry_run=args.dry_run) if args.wire else None
     checklist = (
         format_remaining_checklist(slug, display, wired, in_sync=in_sync)

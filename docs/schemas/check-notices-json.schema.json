@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://peerparty.local/schemas/check-notices-json.schema.json",
+  "title": "PeerParty tools/check_notices.py --json Output",
+  "description": "Structured JSON output emitted by `python3 tools/check_notices.py --json`.",
+  "type": "object",
+  "required": ["ok", "count", "resolution_mode", "errors"],
+  "properties": {
+    "ok": { "type": "boolean" },
+    "count": { "type": "integer", "minimum": 0 },
+    "resolution_mode": {
+      "type": "string",
+      "enum": ["cargo-metadata", "lockfile-bfs"]
+    },
+    "errors": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "additionalProperties": false
+}

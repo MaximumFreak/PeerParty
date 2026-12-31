@@ -22,8 +22,10 @@ The pinned Rust toolchain is specified in `rust-toolchain.toml`. Full local Pyth
 tooling (`tools/verify.py`, `tools/hygiene_check.py`, `tools/check_notices.py`)
 requires **Python 3.11+** (stdlib `tomllib`). The `tools/workspace_graph.py` CI
 planners (`ci-plan`, `sanitizer-plan`, `miri-plan`) keep a minimal stdlib-only
-fallback for Python 3.10 runners (e.g., Ubuntu 22.04). To match CI type checking
-locally, install the pinned `mypy` version (`pip install --require-hashes -r .github/requirements-mypy.txt`).
+fallback for Python 3.10 runners (e.g., Ubuntu 22.04). To match CI type checking and linting locally, install the pinned `mypy` version
+(e.g., into `~/.local/share/mypy-venv`, which `tools/verify.py` detects automatically:
+`pip install --require-hashes -r .github/requirements-mypy.txt`) and `ruff`
+(`pip install --require-hashes -r .github/requirements-ruff.txt`).
 
 Run the CI-parity verifier before opening a PR:
 
