@@ -507,6 +507,12 @@ pub fn newer(a: &str, b: &str) -> bool {
     }
 }
 
+/// Records a failed update status message so the UI can surface it instead of silently
+/// ignoring an unresolvable action.
+pub fn report_failed(reason: String) {
+    state::set(Status::Failed(reason));
+}
+
 /// Downloads `r` directly over HTTPS into a temporary staging file, reports progress via
 /// [`status`], verifies its magic header, size, and SHA-256, and moves to [`Status::Ready`].
 pub fn download(r: Release, wake: impl Fn() + Send + 'static) {

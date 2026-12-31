@@ -965,6 +965,24 @@ class HygieneRustTests(unittest.TestCase):
                 unsafe_errs,
             )
 
+    def test_bare_ffi_long_signature_and_stale_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "hook" / "src"
+            src.mkdir(parents=True)
+            padding = ", ".join(f"arg_{i}: [u8; 4]" for i in range(25))
+            (src / "lib.rs").write_text(
+                f'pub extern "C" fn long_sig({padding}) {{\n}}\n',
+                encoding="utf-8",
+            )
+            allow = frozenset({("hook/src/lib.rs", "vanished_fn")})
+            hits = hc.check_bare_ffi(root, ["hook/src"], ffi_allowlist=allow)
+            self.assertIn("hook/src/lib.rs:1 long_sig", hits)
+            self.assertTrue(
+                any("stale FFI_ALLOWLIST entry" in h and "vanished_fn" in h for h in hits),
+                hits,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

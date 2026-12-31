@@ -580,11 +580,21 @@ fn source_exe_prefers_appimage_and_sync_copies_vk_layer() {
 
 #[test]
 fn desktop_entry_quotes_exec_path_with_spaces_and_percent() {
-    let entry = desktop_entry_content(Path::new("/home/deck/My Apps 100%/peerparty"));
+    let entry = desktop_entry_content(Path::new("/home/deck/My Apps 100%/peerparty")).unwrap();
     assert!(
         entry.contains("Exec=\"/home/deck/My Apps 100%%/peerparty/peerparty\"\n"),
         "unexpected desktop entry:\n{entry}"
     );
+    assert!(
+        entry.contains("Path=/home/deck/My Apps 100%%/peerparty\n"),
+        "unexpected desktop entry Path:\n{entry}"
+    );
+    assert!(
+        entry.contains("Icon=/home/deck/My Apps 100%%/peerparty/peerparty.png\n"),
+        "unexpected desktop entry Icon:\n{entry}"
+    );
+    assert!(desktop_entry_content(Path::new("/home/deck/bad\npath")).is_err());
+    assert!(desktop_entry_content(Path::new("/home/deck/bad\rpath")).is_err());
 }
 
 #[test]
