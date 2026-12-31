@@ -247,11 +247,15 @@ fn attach_xgameruntime(m: &Mod, exports: &[pe::Export]) {
 }
 
 fn attach_ws2_32(m: &Mod, exports: &[pe::Export]) {
+    let net_on = crate::net::enabled();
     let vlan_on = crate::net::vlan::enabled();
+    if !net_on && !vlan_on {
+        return;
+    }
     if vlan_on {
         crate::net::vlan::init();
     }
-    let n = if crate::net::skip("dns") && !vlan_on {
+    let n = if (!net_on || crate::net::skip("dns")) && !vlan_on {
         0
     } else {
         crate::net::dns::attach_winsock(exports)
@@ -425,6 +429,9 @@ fn attach_user32(m: &Mod, exports: &[pe::Export]) {
 }
 
 fn attach_dnsapi(m: &Mod, exports: &[pe::Export]) {
+    if !crate::net::enabled() {
+        return;
+    }
     let n = if crate::net::skip("dns") {
         0
     } else {

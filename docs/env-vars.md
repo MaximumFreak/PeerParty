@@ -16,6 +16,7 @@ Boolean values are parsed forgivingly (`1`/`on`/`yes`/`true` vs `0`/`off`/`no`/`
 | `EXE` | `PEERPARTY_EXE` | Path to the `peerparty.exe` that started the game (used for child processes). |
 | `GAME_ROOT` | `PEERPARTY_GAME_ROOT` | Game install folder; child processes inside it are followed. |
 | `FOLLOW` | `PEERPARTY_FOLLOW` | `1`: hook every child process the game starts, not just its own folder. |
+| `SHARE_OVERLAY` | `PEERPARTY_SHARE_OVERLAY` | `1`: child spawned under `Follow::Share` by a wrapper launcher that keeps networking active; run strictly in overlay-only mode. |
 | `GAME` | `PEERPARTY_GAME` | Game key controlling which copies meet each other. |
 | `NAME` | `PEERPARTY_NAME` | First player's display name. |
 | `OTHER_NAME` | `PEERPARTY_OTHER_NAME` | Second copy's player name on the same PC. |

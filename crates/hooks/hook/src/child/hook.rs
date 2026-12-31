@@ -105,15 +105,12 @@ crate::sys::ffi::ffi_fn! {
             }
             Follow::SdkHelper => companion_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0, &[]),
             Follow::Share => {
-                let norm = norm_path(&image);
-                super::filter::game_library_root(&norm).and_then(|lib| {
-                    let root_val = lib.trim_end_matches('\\').to_string();
-                    super::env::with_env_overrides(
-                        env,
-                        flags & CREATE_UNICODE_ENVIRONMENT != 0,
-                        &[(peerparty_protocol::env::GAME_ROOT, root_val)],
-                    )
-                })
+                let overrides = super::env::share_overrides(&image);
+                super::env::with_env_overrides(
+                    env,
+                    flags & CREATE_UNICODE_ENVIRONMENT != 0,
+                    &overrides,
+                )
             }
             Follow::HandOver => None,
         };

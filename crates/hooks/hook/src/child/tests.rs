@@ -957,17 +957,26 @@ fn wrapper_launcher_shares_overlay_with_external_library_game() {
             "{blocked}"
         );
     }
-    // `override_block` replaces PEERPARTY_GAME_ROOT while preserving IPC/overlay vars.
+    // `share_overrides` always sets SHARE_OVERLAY=1 and adds GAME_ROOT for library paths.
+    let lib_ov = super::env::share_overrides(&ext_game);
+    let share_kv = (peerparty_protocol::env::SHARE_OVERLAY, "1".to_string());
+    let root_kv = (
+        peerparty_protocol::env::GAME_ROOT,
+        r"g:\steamlibrary\steamapps\common\sampledir".to_string(),
+    );
+    assert!(lib_ov.contains(&share_kv) && lib_ov.contains(&root_kv));
+    assert_eq!(
+        super::env::share_overrides(r"G:\Games\Other\Game.exe"),
+        vec![share_kv]
+    );
     let raw = "A=1\0PEERPARTY_PIPE=p\0peerparty_game_root=Z:\\bridge\0PEERPARTY_IPC=tcp\0Z=9\0\0";
     let wide: Vec<u16> = raw.encode_utf16().collect();
-    let val = r"g:\steamlibrary\steamapps\common\sampledir".to_string();
-    let overrides = [(peerparty_protocol::env::GAME_ROOT, val)];
-    // SAFETY: `wide` is a double-NUL-terminated UTF-16 environment block.
-    let out =
-        unsafe { override_block(wide.as_ptr(), &overrides, |s, o| o.extend(s.encode_utf16())) };
+    // SAFETY: double-NUL-terminated UTF-16 env block.
+    let out = unsafe { override_block(wide.as_ptr(), &lib_ov, |s, o| o.extend(s.encode_utf16())) };
     let text = String::from_utf16_lossy(&out);
     let entries: Vec<&str> = text.split('\0').filter(|s| !s.is_empty()).collect();
     assert!(entries.contains(&"PEERPARTY_PIPE=p") && entries.contains(&"PEERPARTY_IPC=tcp"));
+    assert!(entries.contains(&"PEERPARTY_SHARE_OVERLAY=1"));
     assert!(
         entries.contains(&"PEERPARTY_GAME_ROOT=g:\\steamlibrary\\steamapps\\common\\sampledir")
     );
@@ -976,4 +985,11 @@ fn wrapper_launcher_shares_overlay_with_external_library_game() {
             .iter()
             .any(|e| e.starts_with("peerparty_game_root="))
     );
+    let cw: Vec<u16> = "PEERPARTY_ACTIVE=1\0PEERPARTY_SHARE_OVERLAY=1\0\0"
+        .encode_utf16()
+        .collect();
+    // SAFETY: double-NUL-terminated UTF-16 env block.
+    let ct = unsafe { companion_block(cw.as_ptr(), &[], |s, o| o.extend(s.encode_utf16())) };
+    let ct = String::from_utf16_lossy(&ct);
+    assert!(ct.contains("PEERPARTY_ACTIVE=1") && !ct.contains("PEERPARTY_SHARE_OVERLAY="));
 }

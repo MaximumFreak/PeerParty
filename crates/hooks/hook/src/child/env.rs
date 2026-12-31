@@ -47,6 +47,7 @@ const COMPANION_STRIP: &[&str] = &[
     peerparty_protocol::env::PUBLIC_PORT,
     peerparty_protocol::env::INET_PORT,
     peerparty_protocol::env::FOLLOW,
+    peerparty_protocol::env::SHARE_OVERLAY,
     peerparty_protocol::env::DEDICATED,
     peerparty_protocol::env::GAME,
     peerparty_protocol::env::COMPANION_OF,
@@ -205,6 +206,20 @@ pub(super) unsafe fn override_block<T: Copy + Into<u32> + From<u8>>(
             push,
         )
     }
+}
+
+/// Environment overrides applied to a `Follow::Share` child so it runs strictly in
+/// overlay-only mode while updating `PEERPARTY_GAME_ROOT` when inside a library folder.
+pub(super) fn share_overrides(image: &str) -> Vec<(&'static str, String)> {
+    let mut overrides = vec![(peerparty_protocol::env::SHARE_OVERLAY, "1".to_string())];
+    let norm = super::path::norm_path(image);
+    if let Some(lib) = super::filter::game_library_root(&norm) {
+        overrides.push((
+            peerparty_protocol::env::GAME_ROOT,
+            lib.trim_end_matches('\\').to_string(),
+        ));
+    }
+    overrides
 }
 
 /// The environment a shared-overlay child gets: preserves all PeerParty variables
