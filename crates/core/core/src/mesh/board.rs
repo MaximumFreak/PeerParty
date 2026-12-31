@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::types::Config;
 use crate::id::PeerId;
@@ -63,7 +63,7 @@ impl Board {
         if heard.is_empty() {
             let _ = std::fs::remove_file(&path);
         } else {
-            let _ = std::fs::write(&path, format_heard(heard));
+            let _ = write_atomic(&path, format_heard(heard).as_bytes());
         }
     }
 
@@ -182,6 +182,23 @@ fn format_heard(heard: &[(PeerId, IpAddr, u16)]) -> String {
     text
 }
 
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("heard.{}.tmp", std::process::id()));
+    let write_res = std::fs::File::create(&tmp).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.flush()
+    });
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +219,31 @@ mod tests {
             format_heard(&heard),
             "00010a0f102a7f80abcdef12345678ff 192.168.1.42 7777\n"
         );
+    }
+
+    #[test]
+    fn write_atomic_overwrites_without_leaving_temp_file() {
+        let dir = std::env::temp_dir().join(format!("peerparty_board_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("peer.game.heard");
+        let tmp = path.with_extension(format!("heard.{}.tmp", std::process::id()));
+
+        let res1 = write_atomic(&path, b"first\n");
+        assert!(res1.is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            Some("first\n")
+        );
+        assert!(!tmp.exists());
+
+        let res2 = write_atomic(&path, b"second\n");
+        assert!(res2.is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            Some("second\n")
+        );
+        assert!(!tmp.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
