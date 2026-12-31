@@ -864,12 +864,10 @@ jobs:
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
           if-no-files-found: error
 
-  linux-core-hooks:
-    name: Linux Checks & Tests (core & hooks)
+  linux-core:
+    name: Linux Checks & Tests (core)
     needs: changes
-    if: >-
-      needs.changes.outputs.linux_ci == 'true' &&
-      (needs.changes.outputs.core_pkgs != '' || needs.changes.outputs.linux_hook_pkgs != '')
+    if: needs.changes.outputs.linux_ci == 'true' && needs.changes.outputs.core_pkgs != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -890,7 +888,7 @@ jobs:
         id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-linux-dev-core-hooks-ws-v1
+          shared-key: ci-linux-dev-core-ws-v1
           cache-workspace-crates: true
           cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -905,7 +903,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Run Linux core & pure hook Clippy, docs, and tests
+      - name: Run Linux core Clippy, docs, and tests
         shell: bash
         env:
           PEERPARTY_HOOKS: none
@@ -913,7 +911,6 @@ jobs:
           PEERPARTY_NO_BUILD_SHA: "1"
           PEERPARTY_TEST_TURNS: "10"
           CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
-          LINUX_HOOK_PKGS: ${{ needs.changes.outputs.linux_hook_pkgs }}
         run: |
           set -euo pipefail
           if command -v ld.lld >/dev/null 2>&1; then
@@ -923,16 +920,11 @@ jobs:
           for pkg in $CORE_PKGS; do
             CORE_ARGS+=(-p "$pkg")
           done
-          HOOK_ARGS=()
-          for pkg in $LINUX_HOOK_PKGS; do
-            HOOK_ARGS+=(-p "$pkg")
-          done
-          PKGS=("${CORE_ARGS[@]}" "${HOOK_ARGS[@]}")
-          if [ "${#PKGS[@]}" -eq 0 ]; then
-            echo "linux-core-hooks ran with no selected packages" >&2
+          if [ "${#CORE_ARGS[@]}" -eq 0 ]; then
+            echo "linux-core ran with no selected packages" >&2
             exit 1
           fi
-          cargo clippy --locked --no-deps --all-targets "${PKGS[@]}" -- -D warnings -D dead_code -D unused_imports
+          cargo clippy --locked --no-deps --all-targets "${CORE_ARGS[@]}" -- -D warnings -D dead_code -D unused_imports
           LINUX_DOC_PKGS="$(python3 tools/workspace_graph.py doc-crates-linux)"
           if [ -z "$LINUX_DOC_PKGS" ]; then
             echo "Failed to load DOC_CRATES_LINUX from tools/workspace_graph" >&2
@@ -940,7 +932,7 @@ jobs:
           fi
           DOC_ARGS=()
           DOC_CANDIDATES=()
-          for pkg in $CORE_PKGS $LINUX_HOOK_PKGS; do
+          for pkg in $CORE_PKGS; do
             case " $LINUX_DOC_PKGS " in
               *" $pkg "*)
                 DOC_ARGS+=(-p "$pkg")
@@ -951,9 +943,7 @@ jobs:
           if [ "${#DOC_ARGS[@]}" -gt 0 ]; then
             RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps "${DOC_ARGS[@]}"
           fi
-          if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
-            cargo nextest run --profile ci --test-threads 6 --locked "${CORE_ARGS[@]}"
-          fi
+          cargo nextest run --profile ci --test-threads 6 --locked "${CORE_ARGS[@]}"
           if [ "${#DOC_CANDIDATES[@]}" -gt 0 ]; then
             DOCTEST_PKGS="$(python3 tools/workspace_graph.py doctest-crates "${DOC_CANDIDATES[@]}")"
             DOCTEST_ARGS=()
@@ -964,12 +954,8 @@ jobs:
               cargo test --doc --locked "${DOCTEST_ARGS[@]}"
             fi
           fi
-          if [ "${#HOOK_ARGS[@]}" -gt 0 ]; then
-            cargo nextest run --profile ci --locked "${HOOK_ARGS[@]}"
-          fi
 
       - name: Check Tier 0/1 feature matrix
-        if: needs.changes.outputs.core_pkgs != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -987,6 +973,102 @@ jobs:
             cargo check --locked -p "$crate" --no-default-features
             cargo check --locked -p "$crate" --all-features
           done
+
+      - name: Save source mtime manifest for workspace cache
+        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: save
+
+  linux-hooks:
+    name: Linux Checks & Tests (pure hooks)
+    needs: changes
+    if: needs.changes.outputs.linux_ci == 'true' && needs.changes.outputs.linux_hook_pkgs != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Linux Rust toolchain (rustfmt + clippy)
+        uses: ./.github/actions/setup-rust-linux
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Cache Cargo artifacts
+        id: rust_cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-linux-dev-hooks-ws-v1
+          cache-workspace-crates: true
+          cache-directories: .ci-mtime-cache
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore SHA-256-verified source mtimes
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: restore
+
+      - name: Install cargo-nextest
+        uses: ./.github/actions/install-nextest
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run Linux pure hook Clippy, docs, and tests
+        shell: bash
+        env:
+          PEERPARTY_HOOKS: none
+          PEERPARTY_LOOPBACK: "1"
+          PEERPARTY_NO_BUILD_SHA: "1"
+          LINUX_HOOK_PKGS: ${{ needs.changes.outputs.linux_hook_pkgs }}
+        run: |
+          set -euo pipefail
+          if command -v ld.lld >/dev/null 2>&1; then
+            export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+          fi
+          HOOK_ARGS=()
+          for pkg in $LINUX_HOOK_PKGS; do
+            HOOK_ARGS+=(-p "$pkg")
+          done
+          if [ "${#HOOK_ARGS[@]}" -eq 0 ]; then
+            echo "linux-hooks ran with no selected packages" >&2
+            exit 1
+          fi
+          cargo clippy --locked --no-deps --all-targets "${HOOK_ARGS[@]}" -- -D warnings -D dead_code -D unused_imports
+          LINUX_DOC_PKGS="$(python3 tools/workspace_graph.py doc-crates-linux)"
+          if [ -z "$LINUX_DOC_PKGS" ]; then
+            echo "Failed to load DOC_CRATES_LINUX from tools/workspace_graph" >&2
+            exit 1
+          fi
+          DOC_ARGS=()
+          DOC_CANDIDATES=()
+          for pkg in $LINUX_HOOK_PKGS; do
+            case " $LINUX_DOC_PKGS " in
+              *" $pkg "*)
+                DOC_ARGS+=(-p "$pkg")
+                DOC_CANDIDATES+=("$pkg")
+                ;;
+            esac
+          done
+          if [ "${#DOC_ARGS[@]}" -gt 0 ]; then
+            RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps "${DOC_ARGS[@]}"
+          fi
+          if [ "${#DOC_CANDIDATES[@]}" -gt 0 ]; then
+            DOCTEST_PKGS="$(python3 tools/workspace_graph.py doctest-crates "${DOC_CANDIDATES[@]}")"
+            DOCTEST_ARGS=()
+            for pkg in $DOCTEST_PKGS; do
+              DOCTEST_ARGS+=(-p "$pkg")
+            done
+            if [ "${#DOCTEST_ARGS[@]}" -gt 0 ]; then
+              cargo test --doc --locked "${DOCTEST_ARGS[@]}"
+            fi
+          fi
+          cargo nextest run --profile ci --locked "${HOOK_ARGS[@]}"
 
       - name: Save source mtime manifest for workspace cache
         if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
@@ -1369,7 +1451,8 @@ jobs:
     needs:
       - changes
       - verify-ci-image
-      - linux-core-hooks
+      - linux-core
+      - linux-hooks
       - linux-app
       - linux-build
     if: always() && github.event_name != 'schedule'
