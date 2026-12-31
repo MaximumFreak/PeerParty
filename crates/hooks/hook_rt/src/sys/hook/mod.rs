@@ -423,6 +423,15 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         if let Some(base) = swapped {
             // SAFETY: `stub_w + tramp_off` holds a pointer-sized slot reserved by `stub_bytes`.
             unsafe { stub_w.add(tramp_off).cast::<usize>().write_unaligned(addr) };
+            #[cfg(windows)]
+            // SAFETY: `stub + tramp_off` is the RX alias of the patched pointer slot.
+            unsafe {
+                let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
+                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                    stub.add(tramp_off).cast(),
+                    size_of::<usize>(),
+                );
+            }
             let mut map = lock_ordered(&STATE.swapped, LockLevel::SwappedTable, "hook.swapped");
             for n in names {
                 map.insert((base, n.clone()), stub as usize);
@@ -458,6 +467,15 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         }
         // SAFETY: `stub_w + tramp_off` holds a pointer-sized slot reserved by `stub_bytes`.
         unsafe { stub_w.add(tramp_off).cast::<usize>().write_unaligned(tramp) };
+        #[cfg(windows)]
+        // SAFETY: `stub + tramp_off` is the RX alias of the patched pointer slot.
+        unsafe {
+            let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                stub.add(tramp_off).cast(),
+                size_of::<usize>(),
+            );
+        }
         // SAFETY: `detour` was built for `addr` and `hook_lock` is held.
         let enabled = unsafe { detour.enable() };
         if let Err(e) = enabled {
@@ -529,6 +547,17 @@ fn place_stub(name: *const u8) -> Option<(*mut u8, *mut u8, usize, usize)> {
     let (w, r) = ((*write + *used) as *mut u8, (*run + *used) as *mut u8);
     // SAFETY: `arena` reserved `need >= bytes.len()` writable bytes at `w`, non-overlapping with `bytes`.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), w, bytes.len()) };
+    #[cfg(windows)]
+    // SAFETY: `r` points to `bytes.len()` committed executable bytes in the current process
+    // backed by the same section as `w`; flush the instruction cache so CPUs observe the
+    // freshly written stub bytes.
+    unsafe {
+        let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            r.cast(),
+            bytes.len(),
+        );
+    }
     *used += need;
     Some((r, w, tramp_off, need))
 }

@@ -88,7 +88,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook64.dll
-          key: hooks-testexe-v5-x64-${{ steps.meta.outputs.hook_hash }}
+          key: hooks-testexe-v6-x64-${{ steps.meta.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -98,7 +98,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook32.dll
-          key: hooks-testexe-v5-x86-${{ steps.meta.outputs.hook_hash }}
+          key: hooks-testexe-v6-x86-${{ steps.meta.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -132,14 +132,14 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-hook-${{ matrix.arch }}-v4
+          shared-key: ci-win-nightly-hook-${{ matrix.arch }}-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Build ${{ matrix.arch }} hook DLL (testexe profile)
+      - name: Build ${{ matrix.arch }} hook DLL (nightly profile)
         uses: ./.github/actions/build-win-hook
         with:
           arch: ${{ matrix.arch }}
-          profile: testexe
+          profile: nightly
 
       - name: Stage ${{ matrix.arch }} hook DLL for cache
         shell: pwsh
@@ -154,7 +154,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/${{ matrix.arch == 'x64' && 'peerparty_hook64.dll' || 'peerparty_hook32.dll' }}
-          key: hooks-testexe-v5-${{ matrix.arch }}-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v6-${{ matrix.arch }}-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Upload ${{ matrix.arch }} hook DLL
@@ -191,7 +191,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook64.dll
-          key: hooks-testexe-v5-x64-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v6-x64-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Restore cached nightly x86 hook DLL
@@ -199,7 +199,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook32.dll
-          key: hooks-testexe-v5-x86-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v6-x86-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built hook DLLs
@@ -222,21 +222,21 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-app-v2
+          shared-key: ci-win-nightly-app-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Build Windows peerparty.exe (testexe profile)
+      - name: Build Windows peerparty.exe (nightly profile)
         uses: ./.github/actions/build-win-app
         with:
-          profile: testexe
+          profile: nightly
           channel: nightly
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         id: verify
         uses: ./.github/actions/verify-win-exe
         with:
-          exe: target/testexe/peerparty.exe
-          fallback-profile: testexe
+          exe: target/nightly/peerparty.exe
+          fallback-profile: nightly
           dist-dir: dist-win
 
       - name: Upload Windows nightly binary
@@ -299,13 +299,13 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-linux-testexe-app-v3
+          shared-key: ci-linux-nightly-app-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux / SteamOS binary and Vulkan capture layers
         uses: ./.github/actions/build-linux-app
         with:
-          profile: testexe
+          profile: nightly
           channel: nightly
           icon-out: linux-out/peerparty.png
           vk-layer-out-dir: linux-out

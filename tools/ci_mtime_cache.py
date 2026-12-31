@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import pathlib
+import sys
 import time
 
 MANIFEST_VERSION = 1
@@ -229,6 +230,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "restore":
+        if os.environ.get("PEERPARTY_NO_BUILD_SHA") != "1":
+            print(
+                "ci_mtime_cache restore: PEERPARTY_NO_BUILD_SHA=1 is not set; "
+                "skipping mtime restore so .git/HEAD changes are not missed.",
+                file=sys.stderr,
+            )
+            return 0
         tdir = (
             args.target_dir
             if args.target_dir is None or args.target_dir.is_absolute()

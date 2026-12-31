@@ -128,7 +128,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook64.dll
-          key: hooks-testexe-v5-x64-${{ steps.plan.outputs.hook_hash }}
+          key: hooks-testexe-v6-x64-${{ steps.plan.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -138,7 +138,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook32.dll
-          key: hooks-testexe-v5-x86-${{ steps.plan.outputs.hook_hash }}
+          key: hooks-testexe-v6-x86-${{ steps.plan.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -776,7 +776,7 @@ jobs:
         id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-hook-${{ matrix.arch }}-ws-v1
+          shared-key: ci-win-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-hook-${{ matrix.arch }}-ws-v1
           cache-workspace-crates: true
           cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -790,7 +790,7 @@ jobs:
         uses: ./.github/actions/build-win-hook
         with:
           arch: ${{ matrix.arch }}
-          profile: testexe
+          profile: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}
 
       - name: Save source mtime manifest for workspace cache
         if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
@@ -813,7 +813,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/${{ matrix.arch == 'x64' && 'peerparty_hook64.dll' || 'peerparty_hook32.dll' }}
-          key: hooks-testexe-v5-${{ matrix.arch }}-${{ needs.changes.outputs.hook_hash }}
+          key: hooks-testexe-v6-${{ matrix.arch }}-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Upload ${{ matrix.arch }} hook DLL
@@ -848,7 +848,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook64.dll
-          key: hooks-testexe-v5-x64-${{ needs.changes.outputs.hook_hash }}
+          key: hooks-testexe-v6-x64-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Restore cached x86 hook DLL
@@ -856,7 +856,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook32.dll
-          key: hooks-testexe-v5-x86-${{ needs.changes.outputs.hook_hash }}
+          key: hooks-testexe-v6-x86-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built hook DLLs
@@ -880,7 +880,7 @@ jobs:
         id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-app-ws-v1
+          shared-key: ci-win-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-app-ws-v1
           cache-workspace-crates: true
           cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -889,11 +889,12 @@ jobs:
         uses: ./.github/actions/ci-mtime-cache
         with:
           mode: restore
+          no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '0' }}
 
       - name: Build app (with non-test warning check)
         uses: ./.github/actions/build-win-app
         with:
-          profile: testexe
+          profile: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}
           channel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
           no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '' }}
           strict-warnings: "true"
@@ -907,28 +908,28 @@ jobs:
       - name: Verify embedded hooks, static CRT, and DLL search safety
         uses: ./.github/actions/verify-win-exe
         with:
-          exe: target/testexe/peerparty.exe
-          fallback-profile: testexe
+          exe: target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty.exe
+          fallback-profile: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}
 
       - name: Summarize and check Windows binary sizes
         uses: ./.github/actions/check-binary-sizes
         with:
-          title: "Windows Binary Sizes (CI testexe)"
+          title: "Windows Binary Sizes (CI ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }})"
           entries: |
-            peerparty.exe|target/testexe/peerparty.exe|83886080
+            peerparty.exe|target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty.exe|83886080
             peerparty_hook64.dll|hook-dlls/peerparty_hook64.dll|33554432
             peerparty_hook32.dll|hook-dlls/peerparty_hook32.dll|25165824
 
       - name: Run headless Windows runtime probes
         uses: ./.github/actions/run-win-probes
         with:
-          exe: target/testexe/peerparty.exe
+          exe: target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty.exe
 
       - name: Upload peerparty.exe build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: peerparty-exe
-          path: target/testexe/peerparty.exe
+          path: target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty.exe
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
           if-no-files-found: error
 
@@ -1306,7 +1307,7 @@ jobs:
         id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-linux-testexe-app-ws-v1
+          shared-key: ci-linux-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}-app-ws-v1
           cache-workspace-crates: true
           cache-directories: .ci-mtime-cache
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1315,11 +1316,12 @@ jobs:
         uses: ./.github/actions/ci-mtime-cache
         with:
           mode: restore
+          no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '0' }}
 
       - name: Build Linux / SteamOS app and Vulkan capture layers (with non-test warning check)
         uses: ./.github/actions/build-linux-app
         with:
-          profile: testexe
+          profile: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}
           channel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
           no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '' }}
           strict-warnings: "true"
@@ -1335,9 +1337,9 @@ jobs:
       - name: Summarize and check Linux binary sizes
         uses: ./.github/actions/check-binary-sizes
         with:
-          title: "Linux Binary Sizes (CI testexe)"
+          title: "Linux Binary Sizes (CI ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }})"
           entries: |
-            peerparty|target/testexe/peerparty|67108864
+            peerparty|target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty|67108864
             libpeerparty_vk_layer.so|linux-out/vk-layer/libpeerparty_vk_layer.so|10485760
             libpeerparty_vk_layer32.so|linux-out/vk-layer/libpeerparty_vk_layer32.so|10485760
 
@@ -1349,14 +1351,14 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/linux_runtime_probe.py \
-            --peerparty target/testexe/peerparty \
+            --peerparty target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty \
             --vk-layer linux-out/vk-layer/libpeerparty_vk_layer.so
 
       - name: Upload Linux app build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: peerparty-linux-x86_64
-          path: target/testexe/peerparty
+          path: target/${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || 'testexe' }}/peerparty
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
           if-no-files-found: error
 
@@ -1610,12 +1612,20 @@ jobs:
           name: peerparty-exe
           path: release-assets
 
-      - name: Restore cached hook DLLs for SBOM
-        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hooks_cached == 'true'
+      - name: Restore cached x64 hook DLL for SBOM
+        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hook_x64_cached == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: hook-dlls
-          key: hooks-testexe-v5-${{ needs.changes.outputs.hook_hash }}
+          path: hook-dlls/peerparty_hook64.dll
+          key: hooks-testexe-v6-x64-${{ needs.changes.outputs.hook_hash }}
+          enableCrossOsArchive: true
+
+      - name: Restore cached x86 hook DLL for SBOM
+        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hook_x86_cached == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/peerparty_hook32.dll
+          key: hooks-testexe-v6-x86-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built hook DLLs for SBOM

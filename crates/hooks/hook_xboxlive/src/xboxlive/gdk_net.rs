@@ -236,31 +236,18 @@ pub(super) fn run_local_async(async_block: usize) -> i32 {
 struct HintReg {
     user_cb: ConnectivityHintCallback,
     user_ctx: usize,
-    in_flight: std::sync::atomic::AtomicUsize,
+    /// Cleared on unregister with `wait == 0`. Unregistered wrappers with `wait == 0` are
+    /// intentionally kept alive for process lifetime (never freed) so a preempted OS callback
+    /// thread can never hit a UAF before observing `active == false`.
+    active: std::sync::atomic::AtomicBool,
 }
 
-struct InFlightGuard<'a>(&'a std::sync::atomic::AtomicUsize);
-
-impl Drop for InFlightGuard<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-    }
-}
-
-fn hint_reg_idle(ptr: usize) -> bool {
-    // SAFETY: `ptr` is a live deferred `HintReg` still owned by `deferred_hint_regs`.
+fn retire_hint_reg(ptr: usize) {
+    // SAFETY: `ptr` is a live `HintReg` allocation that stays leaked for process lifetime on
+    // `wait == 0` unregister, matching reused-token (`None`) entries in `UiState::hint_regs`.
     unsafe { &*(ptr as *const HintReg) }
-        .in_flight
-        .load(std::sync::atomic::Ordering::Acquire)
-        == 0
-}
-
-fn reap_deferred_hint_regs(now: std::time::Instant) {
-    let freed = super::state().ui.reap_hint_regs(now, hint_reg_idle);
-    for ptr in freed {
-        // SAFETY: `reap_hint_regs` guaranteed the grace window passed and `in_flight == 0`.
-        unsafe { drop(Box::from_raw(ptr as *mut HintReg)) };
-    }
+        .active
+        .store(false, std::sync::atomic::Ordering::Release);
 }
 
 fn upgrade_connectivity_hint(h: &mut ConnectivityHint, force: bool) -> bool {
@@ -286,13 +273,13 @@ crate::sys::ffi::ffi_fn! {
         if ctx == 0 {
             return;
         }
-        // SAFETY: `ctx` is a valid `HintReg` pointer allocated by `reg_connectivity_hint_changed`
-        // and kept alive until `unreg_connectivity_hint_changed(..., wait=true)` returns or the
-        // `wait == 0` grace window finishes with `in_flight == 0`.
+        // SAFETY: `ctx` is a valid `HintReg` allocated by `reg_connectivity_hint_changed`.
+        // `wait == 0` unregisters leak it with `active = false` to prevent UAF on preempted
+        // threads; `wait != 0` guarantees no callbacks run after unregister returns.
         let reg = unsafe { &*(ctx as *const HintReg) };
-        reg.in_flight
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        let _in_flight = InFlightGuard(&reg.in_flight);
+        if !reg.active.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
         let mut copy = if hint.is_null() {
             ConnectivityHint::default()
         } else {
@@ -341,11 +328,10 @@ crate::sys::ffi::ffi_fn! {
                 orig.call(this, queue, context, Some(user_cb), token)
             });
         }
-        reap_deferred_hint_regs(std::time::Instant::now());
         let reg_ptr = Box::into_raw(Box::new(HintReg {
             user_cb,
             user_ctx: context,
-            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            active: std::sync::atomic::AtomicBool::new(true),
         }));
         // SAFETY: Passing our static trampoline and boxed `HintReg` pointer to the original method.
         let hr = REG_HINT.call_or(E_FAIL, |orig| unsafe {
@@ -386,9 +372,9 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `ok != 0 && wait != 0` and unique token ownership guarantee no in-flight callbacks remain.
                 unsafe { drop(Box::from_raw(reg_ptr as *mut HintReg)) };
             } else {
-                let now = std::time::Instant::now();
-                super::state().ui.defer_hint_reg(reg_ptr, now);
-                reap_deferred_hint_regs(now);
+                // Mark inactive and intentionally leak for process lifetime so a preempted
+                // OS callback thread can never hit a UAF before checking `active`.
+                retire_hint_reg(reg_ptr);
             }
         }
         ok
@@ -511,13 +497,15 @@ fn sec_info_result(
         thumbprint_count: 0,
         thumbprints: std::ptr::null_mut(),
     };
-    // SAFETY: Caller provided a buffer of at least `size_of::<SecurityInformation>()` bytes.
+    // SAFETY: `buf` and `out_info` were checked non-null, `buf_size >= need`, and `buf_used` is
+    // checked non-null before writing. `write_unaligned` avoids UB if an FFI caller passes an
+    // under-aligned out-pointer.
     unsafe {
         std::ptr::write_unaligned(buf.cast::<SecurityInformation>(), info);
         if !buf_used.is_null() {
-            *buf_used = need;
+            std::ptr::write_unaligned(buf_used, need);
         }
-        *out_info = buf.cast::<SecurityInformation>();
+        std::ptr::write_unaligned(out_info, buf.cast::<SecurityInformation>());
     }
     super::state().ui.take_sec_info(async_block);
     Some(0)
@@ -638,11 +626,13 @@ mod tests {
     }
 
     #[test]
-    fn deferred_hint_reg_reclaims_only_when_idle_after_grace() {
-        unsafe extern "system" fn noop(_ctx: usize, _hint: *const ConnectivityHint) {}
+    fn retired_hint_reg_stays_readable_and_skips_callback() {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        unsafe extern "system" fn count_cb(_ctx: usize, _hint: *const ConnectivityHint) {
+            CALLS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
 
         let ui = super::super::ui::UiState::new();
-        let start = std::time::Instant::now();
         // Verify unregistering frees slots so > 1024 registrations never exhaust the cap.
         for tok in 0..1100u64 {
             ui.insert_hint_reg(tok, tok as usize + 1);
@@ -650,29 +640,32 @@ mod tests {
         }
 
         let reg_ptr = Box::into_raw(Box::new(HintReg {
-            user_cb: noop,
+            user_cb: count_cb,
             user_ctx: 0,
-            in_flight: std::sync::atomic::AtomicUsize::new(1),
+            active: std::sync::atomic::AtomicBool::new(true),
         }));
         let addr = reg_ptr as usize;
-        ui.defer_hint_reg(addr, start);
+        let before = CALLS.load(std::sync::atomic::Ordering::Acquire);
+        let hint = ConnectivityHint::default();
 
-        // Not freed before grace period even if idle.
-        assert!(ui.reap_hint_regs(start, |_| true).is_empty());
-        // Not freed after grace period while a callback is still in flight.
-        let after_grace = start + super::super::ui::HINT_REG_GRACE;
-        assert!(ui.reap_hint_regs(after_grace, hint_reg_idle).is_empty());
-        // Freed once callback finishes and grace period has elapsed.
-        // SAFETY: `reg_ptr` is still owned by `ui.deferred_hint_regs`.
-        unsafe { &*reg_ptr }
-            .in_flight
-            .store(0, std::sync::atomic::Ordering::Release);
-        let freed = ui.reap_hint_regs(after_grace, hint_reg_idle);
-        assert_eq!(freed, vec![addr]);
-        for ptr in freed {
-            // SAFETY: `reap_hint_regs` transferred ownership back once idle after grace.
-            unsafe { drop(Box::from_raw(ptr as *mut HintReg)) };
-        }
+        // Active wrapper forwards to the user callback.
+        // SAFETY: `reg_ptr` is a live `HintReg` and `hint` is valid for the duration of the call.
+        unsafe { hint_changed_trampoline(addr, &raw const hint) };
+        assert_eq!(CALLS.load(std::sync::atomic::Ordering::Acquire), before + 1);
+
+        // Retiring marks it inactive without freeing so a preempted thread can safely inspect `active`.
+        retire_hint_reg(addr);
+        // SAFETY: `reg_ptr` remains valid and readable after `retire_hint_reg`.
+        let active = unsafe { &*reg_ptr }
+            .active
+            .load(std::sync::atomic::Ordering::Acquire);
+        assert!(!active);
+        // SAFETY: `reg_ptr` is still live; the trampoline observes `active == false` and returns early.
+        unsafe { hint_changed_trampoline(addr, &raw const hint) };
+        assert_eq!(CALLS.load(std::sync::atomic::Ordering::Acquire), before + 1);
+
+        // SAFETY: Single-threaded test with no other references to `reg_ptr`.
+        unsafe { drop(Box::from_raw(reg_ptr)) };
     }
 
     #[test]

@@ -75,6 +75,93 @@ class CiMtimeCacheTests(unittest.TestCase):
             self.assertEqual(dirty, 0)
             self.assertGreater(b_toml.stat().st_mtime_ns, old_mtime)
 
+    def test_cli_restore_requires_no_build_sha_env(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._make_mini_workspace(root)
+            manifest = root / ".ci-mtime-cache" / "source-hashes.json"
+            cmc.save_manifest(root, manifest)
+            lib_rs = root / "crates" / "a" / "src" / "lib.rs"
+            saved_mtime = lib_rs.stat().st_mtime_ns
+            future = saved_mtime + 10_000_000_000
+            os.utime(lib_rs, ns=(future, future))
+
+            # Without PEERPARTY_NO_BUILD_SHA=1, restore refuses to modify mtimes so .git/HEAD changes aren't missed.
+            env_missing = {k: v for k, v in os.environ.items() if k != "PEERPARTY_NO_BUILD_SHA"}
+            r_skip = subprocess.run(
+                [sys.executable, str(pathlib.Path(cmc.__file__)), "--root", str(root), "restore"],
+                env=env_missing,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_skip.returncode, 0, r_skip.stderr)
+            self.assertIn("PEERPARTY_NO_BUILD_SHA=1", r_skip.stderr)
+            self.assertEqual(lib_rs.stat().st_mtime_ns, future)
+
+            # With PEERPARTY_NO_BUILD_SHA=1, restore proceeds normally.
+            env_ok = dict(env_missing, PEERPARTY_NO_BUILD_SHA="1")
+            r_ok = subprocess.run(
+                [sys.executable, str(pathlib.Path(cmc.__file__)), "--root", str(root), "restore"],
+                env=env_ok,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            self.assertEqual(lib_rs.stat().st_mtime_ns, saved_mtime)
+
+    def test_cli_restore_skips_when_no_build_sha_is_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._make_mini_workspace(root)
+            manifest = root / ".ci-mtime-cache" / "source-hashes.json"
+            cmc.save_manifest(root, manifest)
+            lib_rs = root / "crates" / "a" / "src" / "lib.rs"
+            saved_mtime = lib_rs.stat().st_mtime_ns
+            future = saved_mtime + 10_000_000_000
+            os.utime(lib_rs, ns=(future, future))
+
+            env_zero = dict(os.environ, PEERPARTY_NO_BUILD_SHA="0")
+            r_zero = subprocess.run(
+                [sys.executable, str(pathlib.Path(cmc.__file__)), "--root", str(root), "restore"],
+                env=env_zero,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_zero.returncode, 0, r_zero.stderr)
+            self.assertIn("PEERPARTY_NO_BUILD_SHA=1", r_zero.stderr)
+            self.assertIn(".git/HEAD", r_zero.stderr)
+            self.assertEqual(lib_rs.stat().st_mtime_ns, future)
+
+    def test_cli_restore_skips_when_no_build_sha_is_empty_or_whitespace(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._make_mini_workspace(root)
+            manifest = root / ".ci-mtime-cache" / "source-hashes.json"
+            cmc.save_manifest(root, manifest)
+            lib_rs = root / "crates" / "a" / "src" / "lib.rs"
+            saved_mtime = lib_rs.stat().st_mtime_ns
+            future = saved_mtime + 10_000_000_000
+            os.utime(lib_rs, ns=(future, future))
+
+            for val in ("", "   "):
+                with self.subTest(val=val):
+                    env_empty = dict(os.environ, PEERPARTY_NO_BUILD_SHA=val)
+                    r_empty = subprocess.run(
+                        [
+                            sys.executable,
+                            str(pathlib.Path(cmc.__file__)),
+                            "--root",
+                            str(root),
+                            "restore",
+                        ],
+                        env=env_empty,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(r_empty.returncode, 0, r_empty.stderr)
+                    self.assertIn("PEERPARTY_NO_BUILD_SHA=1", r_empty.stderr)
+                    self.assertEqual(lib_rs.stat().st_mtime_ns, future)
+
     def test_cargo_incremental_reuse_and_invalidation(self) -> None:
         if shutil.which("cargo") is None:
             self.skipTest("cargo not installed")
