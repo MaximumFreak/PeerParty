@@ -370,7 +370,11 @@ static ACTIVE_PASS_ON: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomi
 static DNS_BYPASS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
 pub(crate) fn register_dns_bypass(f: fn()) {
-    let _ = DNS_BYPASS.set(f);
+    if DNS_BYPASS.set(f).is_err() {
+        crate::log!(
+            "warning: https::client::register_dns_bypass called more than once; ignoring duplicate"
+        );
+    }
 }
 
 struct PassOnGuard;

@@ -65,7 +65,11 @@ pub(crate) struct InviteHostHooks {
 static HOST_HOOKS: OnceLock<InviteHostHooks> = OnceLock::new();
 
 pub(crate) fn register_host_hooks(hooks: InviteHostHooks) {
-    let _ = HOST_HOOKS.set(hooks);
+    if HOST_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: invite::register_host_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 fn dialog_target() -> Option<(String, Option<Lobby>)> {

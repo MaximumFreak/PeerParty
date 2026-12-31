@@ -436,7 +436,11 @@ pub(crate) struct IpfwdHostHooks {
 static HOST_HOOKS: std::sync::OnceLock<IpfwdHostHooks> = std::sync::OnceLock::new();
 
 pub(crate) fn register_host_hooks(hooks: IpfwdHostHooks) {
-    let _ = HOST_HOOKS.set(hooks);
+    if HOST_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: net::ipfwd::register_host_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 fn lan_once_the_game() -> Option<&'static peerparty_core::Lan> {

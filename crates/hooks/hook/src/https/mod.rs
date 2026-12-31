@@ -31,12 +31,18 @@ static SCHANNEL_SERVICES: std::sync::OnceLock<&'static [&'static SchannelService
 
 /// Registers the static HTTPS service table once from `hub::init_tables`.
 pub(crate) fn register_services(services: &'static [&'static HttpsService]) {
-    let _ = SERVICES.set(services);
+    if SERVICES.set(services).is_err() {
+        crate::log!("warning: https::register_services called more than once; ignoring duplicate");
+    }
 }
 
 /// Registers the static SChannel service table once from `hub::init_tables`.
 pub(crate) fn register_schannel_services(services: &'static [&'static SchannelService]) {
-    let _ = SCHANNEL_SERVICES.set(services);
+    if SCHANNEL_SERVICES.set(services).is_err() {
+        crate::log!(
+            "warning: https::register_schannel_services called more than once; ignoring duplicate"
+        );
+    }
 }
 
 /// The registered SChannel services.

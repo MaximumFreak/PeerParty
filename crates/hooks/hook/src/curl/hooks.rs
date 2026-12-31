@@ -22,7 +22,9 @@ pub(crate) struct CurlHostHooks {
 pub(super) static HOST_HOOKS: OnceLock<CurlHostHooks> = OnceLock::new();
 
 pub(crate) fn register_host_hooks(hooks: CurlHostHooks) {
-    let _ = HOST_HOOKS.set(hooks);
+    if HOST_HOOKS.set(hooks).is_err() {
+        crate::log!("warning: curl::register_host_hooks called more than once; ignoring duplicate");
+    }
 }
 
 pub(super) fn is_service_host(host: &str) -> bool {

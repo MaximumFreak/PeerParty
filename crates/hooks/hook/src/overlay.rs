@@ -44,7 +44,11 @@ static IPC_HOOKS: std::sync::OnceLock<OverlayIpcHooks> = std::sync::OnceLock::ne
 
 /// Registers IPC callbacks once from `hub::init_tables`.
 pub(crate) fn register_ipc_hooks(hooks: OverlayIpcHooks) {
-    let _ = IPC_HOOKS.set(hooks);
+    if IPC_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: overlay::register_ipc_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 static LISTENERS: std::sync::OnceLock<&'static [&'static OverlayListener]> =
@@ -52,7 +56,11 @@ static LISTENERS: std::sync::OnceLock<&'static [&'static OverlayListener]> =
 
 /// Registers the static overlay listener table once from `hub::init_tables`.
 pub(crate) fn register_listeners(listeners: &'static [&'static OverlayListener]) {
-    let _ = LISTENERS.set(listeners);
+    if LISTENERS.set(listeners).is_err() {
+        crate::log!(
+            "warning: overlay::register_listeners called more than once; ignoring duplicate"
+        );
+    }
 }
 
 fn listeners() -> &'static [&'static OverlayListener] {
