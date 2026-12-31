@@ -282,7 +282,6 @@ eos_fn! {
             && unsafe { std::ptr::addr_of!((*o).bPresenceEnabled).read() } != 0;
         trace("EOS_Sessions_JoinSession", || format!("{name} -> {} owner={}", target.id, target.owner));
         let err = {
-            const MAX_SESSION_IDS: usize = 512;
             const MAX_SESSION_JOINS: usize = 128;
             {
                 let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");

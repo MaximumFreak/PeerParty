@@ -2,7 +2,7 @@
 //! (`.ini`) detours for `saves::hooks`.
 
 use crate::log;
-use crate::saves::state::BUSY;
+use crate::saves::state::{BUSY, Busy};
 use crate::saves::vfs::{self, Intent, Route};
 use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
@@ -356,24 +356,18 @@ crate::sys::ffi::ffi_fn! {
             return real();
         }
         let source_path = if matches!(class, RENAME | RENAME_EX) && active {
-            BUSY.with(|b| b.set(true));
-            let p = std::panic::catch_unwind(|| handle_path(handle)).ok().flatten();
-            BUSY.with(|b| b.set(false));
-            p
+            let _busy = Busy::enter();
+            std::panic::catch_unwind(|| handle_path(handle)).ok().flatten()
         } else {
             None
         };
         let Some((name_at, _len, target)) = rename_target_with(info, size, |root| {
-            BUSY.with(|b| b.set(true));
-            let p = std::panic::catch_unwind(|| handle_path(root)).ok().flatten();
-            BUSY.with(|b| b.set(false));
-            p
+            let _busy = Busy::enter();
+            std::panic::catch_unwind(|| handle_path(root)).ok().flatten()
         }) else { return real() };
         let r = if active {
-            BUSY.with(|b| b.set(true));
-            let r = std::panic::catch_unwind(|| vfs::route(&target, Intent::Create)).unwrap_or(Route::Same);
-            BUSY.with(|b| b.set(false));
-            r
+            let _busy = Busy::enter();
+            std::panic::catch_unwind(|| vfs::route(&target, Intent::Create)).unwrap_or(Route::Same)
         } else {
             Route::Same
         };
@@ -407,14 +401,12 @@ crate::sys::ffi::ffi_fn! {
         if ok != 0 {
             let _err = LastErrorGuard::new();
             if let Some(src) = source_path {
-                BUSY.with(|b| b.set(true));
+                let _busy = Busy::enter();
                 let _ = std::panic::catch_unwind(|| vfs::gone(&src));
-                BUSY.with(|b| b.set(false));
             }
             if harvest {
-                BUSY.with(|b| b.set(true));
+                let _busy = Busy::enter();
                 let _ = std::panic::catch_unwind(|| crate::demonware::storage::note_lpc_write(&target, true));
-                BUSY.with(|b| b.set(false));
             }
         }
         ok

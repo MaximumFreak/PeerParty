@@ -201,11 +201,22 @@ ffi_fn! {
             return;
         };
         let cb_data = callback_data as usize;
-        let path = storage_file_path(core, name);
+        let path = match storage_file_path(core, name) {
+            Ok(p) => p,
+            Err(e) => {
+                lock_sdk(&core.state, "discord.storage").push_cb(move || {
+                    if let Some(f) = callback {
+                        // SAFETY: `f` and `cb_data` come from the game; error delivers null/0 buffer.
+                        unsafe { f(cb_data as *mut c_void, e, std::ptr::null_mut(), 0) };
+                    }
+                });
+                return;
+            }
+        };
         let state = Arc::clone(&core.state);
         spawn_storage_io(
             state,
-            move || path.and_then(|p| read_storage_bounded(&p)),
+            move || read_storage_bounded(&path),
             cb_data,
             callback,
         );

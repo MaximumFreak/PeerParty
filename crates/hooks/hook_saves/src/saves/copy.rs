@@ -99,17 +99,22 @@ fn stage_copy(from: &Path, to: &Path) -> std::io::Result<(PathBuf, usize)> {
     }
 }
 
-fn remove_staged(p: &Path) -> std::io::Result<()> {
+fn remove_entry(p: &Path, clear_readonly: bool) -> std::io::Result<()> {
     match std::fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
         // A link to a folder (a junction too) goes as a folder; what it points to stays.
         Ok(m) if m.is_symlink() && std::fs::metadata(p).is_ok_and(|t| t.is_dir()) => {
             std::fs::remove_dir(p)
         }
-        Ok(_) => remove_staged_file(p),
+        Ok(_) if clear_readonly => remove_staged_file(p),
+        Ok(_) => std::fs::remove_file(p),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+fn remove_staged(p: &Path) -> std::io::Result<()> {
+    remove_entry(p, true)
 }
 
 #[expect(
@@ -153,16 +158,7 @@ fn backup_name(save: &Path, n: usize) -> PathBuf {
 }
 
 pub(super) fn remove_any(p: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
-        // A link to a folder (a junction too) goes as a folder; what it points to stays.
-        Ok(m) if m.is_symlink() && std::fs::metadata(p).is_ok_and(|t| t.is_dir()) => {
-            std::fs::remove_dir(p)
-        }
-        Ok(_) => std::fs::remove_file(p),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
+    remove_entry(p, false)
 }
 
 /// `--copy-saves`: `to` becomes a copy of all of `from`. What was at `to` is moved
