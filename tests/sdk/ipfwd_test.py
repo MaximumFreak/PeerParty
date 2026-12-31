@@ -214,9 +214,13 @@ class Recv:
             socket.AF_INET, socket.SOCK_DGRAM, 17, None, 0, 0x01
         )  # WSA_FLAG_OVERLAPPED
         local = sockaddr("127.0.0.1", 0)
-        assert ws2.bind(self.s, ctypes.byref(local), ctypes.sizeof(local)) == 0, (
-            ctypes.get_last_error()
-        )
+        if not check(
+            "bound local UDP socket",
+            ws2.bind(self.s, ctypes.byref(local), ctypes.sizeof(local)) == 0,
+            f"err={ctypes.get_last_error()}",
+        ):
+            ws2.closesocket(self.s)
+            finish()
         self.data = ctypes.create_string_buffer(2048)
         self.buf = WSABUF(2048, ctypes.cast(self.data, ctypes.c_char_p))
         self.frm = SOCKADDR_IN()
