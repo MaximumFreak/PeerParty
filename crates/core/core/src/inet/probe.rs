@@ -5,7 +5,7 @@ use super::*;
 
 /// This PC's LAN address (the one its default route uses), or None offline or in
 /// loopback mode. Sends nothing: connecting a UDP socket only picks a route.
-pub(super) fn lan_ipv4() -> Option<std::net::Ipv4Addr> {
+pub(crate) fn lan_ipv4() -> Option<std::net::Ipv4Addr> {
     if crate::loopback_only() {
         return None;
     }
