@@ -106,6 +106,7 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
                 continue;
             } else if relay::is_relay(d) {
                 if relay_addr == Some(from)
+                    && d.get(3) != Some(&relay::OP_FORWARD)
                     && let Some(frame) = relay::decode(d)
                 {
                     match frame {

@@ -342,8 +342,6 @@ fn handle_confirm_packet(
                         )));
                         return;
                     }
-                    // Written to the file once the sessions' lock is let go.
-                    acts.push(Act::RememberPin(v.info.id, *k));
                 }
                 v
             }
@@ -430,6 +428,12 @@ fn handle_confirm_packet(
     let Some(mut s) = reg.lock_migrated_slot(key_addr, from, &slot) else {
         return;
     };
+    if sh.pubs.is_some()
+        && let Some(k) = verified.key
+    {
+        // Written to the file once the sessions' lock is let go.
+        acts.push(Act::RememberPin(verified.info.id, k));
+    }
     // Only now, with the handshake finished: an init alone proves nothing (a
     // public one can come from anyone, from any source address).
     acts.push(Act::Heard(from));
