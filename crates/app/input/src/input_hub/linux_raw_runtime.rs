@@ -133,6 +133,7 @@ fn release_held_mouse_buttons(
 
 fn refresh_routing(st: &mut DirectState) {
     st.engine.refresh_routing(
+        crate::input_hub::session::generation(),
         |cur, old| cur.instance_idx == old.instance_idx,
         |cur, old| std::sync::Arc::ptr_eq(&cur.mapping, &old.mapping),
         release_held_keys_state,

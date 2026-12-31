@@ -193,6 +193,99 @@ class WorkspaceGraph:
         return affected
 
 
+def _tokenize_cfg(expr: str) -> list[str]:
+    return re.findall(r'\(|\)|,|!=|=|"[^"]*"|\'[^\']*\'|[A-Za-z0-9_.-]+', expr)
+
+
+def _eval_cfg_expr(expr: str, *, is_unix: bool) -> bool | None:
+    """Evaluate a Rust `cfg(...)` predicate using tri-state logic (True/False/None)."""
+    tokens = _tokenize_cfg(expr.strip())
+    if not tokens:
+        return None
+    pos = 0
+
+    def peek() -> str | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def consume() -> str:
+        nonlocal pos
+        tok = tokens[pos]
+        pos += 1
+        return tok
+
+    def parse_atom() -> bool | None:
+        if peek() is None:
+            return None
+        tok = consume().lower()
+        if tok in ("cfg", "all", "any", "not") and peek() == "(":
+            consume()  # '('
+            args: list[bool | None] = []
+            while peek() is not None and peek() != ")":
+                args.append(parse_atom())
+                if peek() == ",":
+                    consume()
+            if peek() == ")":
+                consume()
+            if tok == "cfg":
+                return args[0] if len(args) == 1 else None
+            if tok == "not":
+                if not args or args[0] is None:
+                    return None
+                return not args[0]
+            if tok == "all":
+                if any(a is False for a in args):
+                    return False
+                if all(a is True for a in args):
+                    return True
+                return None
+            if tok == "any":
+                if any(a is True for a in args):
+                    return True
+                if all(a is False for a in args):
+                    return False
+                return None
+        if peek() in ("=", "!="):
+            op = consume()
+            rhs = consume().strip("\"'").lower() if peek() is not None else ""
+            if tok == "target_os":
+                if rhs == "windows":
+                    val: bool | None = not is_unix
+                elif rhs in ("linux", "macos", "freebsd", "openbsd", "netbsd", "android", "ios"):
+                    val = is_unix
+                else:
+                    return None
+                return val if op == "=" else not val
+            return None
+        if tok == "windows":
+            return not is_unix
+        if tok == "unix":
+            return is_unix
+        if tok == "linux":
+            return True if is_unix else False
+        return None
+
+    return parse_atom()
+
+
+def classify_target_cfg(cfg_expr: str) -> str:
+    """Classify a Cargo `[target.'...']` key as `'windows'`, `'unix'`, or `'always'`."""
+    s = cfg_expr.strip()
+    if s.startswith("cfg(") and s.endswith(")"):
+        unix_val = _eval_cfg_expr(s, is_unix=True)
+        win_val = _eval_cfg_expr(s, is_unix=False)
+        if unix_val is False and win_val is not False:
+            return "windows"
+        if win_val is False and unix_val is not False:
+            return "unix"
+        return "always"
+    low = s.lower()
+    if "windows" in low and "linux" not in low and "unix" not in low:
+        return "windows"
+    if any(k in low for k in ("linux", "unix", "darwin", "freebsd")):
+        return "unix"
+    return "always"
+
+
 def load_workspace(
     root: pathlib.Path = ROOT_DEFAULT, *, force_fallback: bool = False
 ) -> WorkspaceGraph:
@@ -218,16 +311,6 @@ def load_workspace(
                     rel = None
                 if rel in member_set:
                     ws_path_deps[dep_name] = rel
-
-    def classify_target_cfg(cfg_expr: str) -> str:
-        low = cfg_expr.lower()
-        has_win = "windows" in low
-        has_unix = "unix" in low or "linux" in low
-        if has_win and "not(windows)" not in low and not has_unix:
-            return "windows"
-        if has_unix or "not(windows)" in low:
-            return "unix"
-        return "always"
 
     pkg_name: dict[str, str] = {}
     deps: dict[str, set[str]] = {m: set() for m in members}

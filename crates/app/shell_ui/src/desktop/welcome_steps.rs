@@ -482,15 +482,10 @@ impl App {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::welcome::WelcomeStep;
+    use super::super::welcome::{WelcomeStep, card_id};
     use super::*;
     use crate::backend::SessionBackend;
     use peerparty_rt::store::{Prefs, Settings};
-
-    /// Where the setup's card was last drawn (kept only in tests).
-    pub(in super::super) fn card_id() -> egui::Id {
-        egui::Id::unique("welcome-card")
-    }
 
     /// In the smallest window the launcher allows (900x560), every step of the setup,
     /// at its longest, keeps its card on screen, Back and Next with it: the step scrolls
@@ -537,7 +532,7 @@ pub(super) mod tests {
                     .clear();
             }
             let card: egui::Rect = ctx
-                .data(|d| d.get_temp(card_id()))
+                .data(|d| d.get_temp(super::super::welcome::card_id()))
                 .expect("the setup wasn't drawn");
             assert!(
                 card.left() >= 0.0

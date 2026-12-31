@@ -1,10 +1,10 @@
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Stroke, vec2};
 
-use super::chrome::take_panel_focus;
 use super::perf_cards::{
-    draw_perf_hardware_card, draw_perf_hud_card, draw_perf_player_tune_controls,
+    copy_target_fps, draw_perf_hardware_card, draw_perf_hud_card, draw_perf_player_tune_controls,
     draw_perf_system_card, mini_badge,
 };
+use super::state::take_panel_focus;
 use super::{ShellAction, ShellSessionView, ShellUi};
 use peerparty_layout::StudioSync;
 use peerparty_perf::hud as perf_hud;
@@ -670,21 +670,6 @@ impl ShellUi {
                 },
             );
         });
-    }
-}
-
-/// Computes the target FPS for a single copy's sparkline and color thresholds using
-/// its hosting monitor's refresh rate (or the explicit FPS cap when set).
-pub(crate) fn copy_target_fps(fps_cap: u16, sync: StudioSync, monitor_hz: u32) -> f32 {
-    if fps_cap > 0 {
-        f32::from(fps_cap)
-    } else {
-        let hz = monitor_hz.max(30) as f32;
-        match sync {
-            StudioSync::Half => hz * 0.5,
-            StudioSync::Third => hz / 3.0,
-            _ => hz,
-        }
     }
 }
 

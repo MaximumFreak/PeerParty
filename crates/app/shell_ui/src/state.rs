@@ -243,3 +243,12 @@ pub(crate) struct RenderCache {
     #[cfg(unix)]
     pub(crate) overlay_dirty: bool,
 }
+
+pub(super) fn take_panel_focus(resp: &egui::Response, flag: &mut bool, scroll: bool) {
+    if std::mem::take(flag) {
+        resp.request_focus();
+        if scroll {
+            resp.scroll_to_me(Some(egui::Align::Center));
+        }
+    }
+}

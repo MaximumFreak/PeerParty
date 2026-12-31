@@ -414,3 +414,22 @@ pub(super) fn mini_badge(ui: &mut egui::Ui, text: &str, col: Color32) {
         col,
     );
 }
+
+/// Computes the target FPS for a single copy's sparkline and color thresholds using
+/// its hosting monitor's refresh rate (or the explicit FPS cap when set).
+pub(crate) fn copy_target_fps(
+    fps_cap: u16,
+    sync: peerparty_layout::StudioSync,
+    monitor_hz: u32,
+) -> f32 {
+    if fps_cap > 0 {
+        f32::from(fps_cap)
+    } else {
+        let hz = monitor_hz.max(30) as f32;
+        match sync {
+            peerparty_layout::StudioSync::Half => hz * 0.5,
+            peerparty_layout::StudioSync::Third => hz / 3.0,
+            _ => hz,
+        }
+    }
+}

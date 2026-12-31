@@ -14,6 +14,8 @@ peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_hook_window = { path = "../hook_window" }
 peerparty_protocol = { path = "../../core/protocol" }
 retour = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",

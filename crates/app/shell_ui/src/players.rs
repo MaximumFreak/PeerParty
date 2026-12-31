@@ -2,9 +2,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, CornerRadius, RichText, Sense, Stroke, vec2};
 
-use super::chrome::take_panel_focus;
-use super::players_rows::{draw_warn_card, peer_detail};
+use super::players_rows::{draw_warn_card, peer_detail, photon_room_label};
 use super::players_types::{LocalPlayerRowArgs, PeerRowArgs};
+use super::state::take_panel_focus;
 use super::{ShellAction, ShellSessionView, ShellUi};
 use peerparty_input::pad;
 use peerparty_rt::store::Prefs;
@@ -13,19 +13,6 @@ use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::shell_chrome;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
 use peerparty_ui_kit::widgets;
-
-pub(super) fn photon_room_label(l: &peerparty_rt::game_state::LobbyInfo) -> String {
-    if l.max > 0 {
-        t!(
-            "overlay.in_room_max",
-            code = l.id,
-            n = l.members.len(),
-            max = l.max
-        )
-    } else {
-        t!("overlay.in_room", code = l.id, n = l.members.len())
-    }
-}
 
 struct ActivePlayersCtx<'a> {
     view: &'a ShellSessionView,

@@ -2,7 +2,6 @@
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, pos2};
 
-use super::inputs::PaneChip;
 use super::{
     INPUT_DRAG_PICKUP_SECS, INPUT_DROP_RIPPLE_SECS, INPUT_SNAP_BACK_SECS, ShellSessionView, ShellUi,
 };
@@ -324,4 +323,26 @@ pub(super) fn collect_pane_chips(
         }
     }
     chips
+}
+
+pub(super) struct PaneChip {
+    pub(super) icon: Icon,
+    pub(super) label: String,
+    pub(super) active: bool,
+    pub(super) accent: Color32,
+    pub(super) pinned_dev: Option<StageDevice>,
+}
+
+pub(super) fn effective_profiles(view: &ShellSessionView, count: usize) -> Vec<InstanceInputs> {
+    let mut out = view.input.profiles.clone();
+    out.resize_with(count, InstanceInputs::auto);
+    out
+}
+
+pub(crate) fn assign_toast_msg(label: &str, target: usize, moved: bool) -> String {
+    if moved {
+        t!("shell.inputs_toast_moved", dev = label, n = target + 1)
+    } else {
+        t!("shell.inputs_toast_assigned", dev = label, n = target + 1)
+    }
 }

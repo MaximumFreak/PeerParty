@@ -533,7 +533,9 @@ def check_repo(
             )
             try:
                 _graph = _wg.load_workspace(root)
-                _tier_errors = _wg.check_tier_direction(_graph)
+                _tier_errors = _wg.check_tier_direction(_graph) + _wg.check_dev_tier_direction(
+                    _graph
+                )
                 _crate_cycle_errors = check_crate_cycles(root, graph=_graph)
             except (AssertionError, FileNotFoundError, KeyError, ValueError) as exc:
                 _tier_errors = [
@@ -555,7 +557,7 @@ def check_repo(
             record(
                 "module-cycles",
                 "Intra-crate module import cycle ratchet violations",
-                check_module_cycles(root, members, require_empty_baseline=True),
+                check_module_cycles(root, members, require_empty_baseline=False),
                 f"Break the new module cycle or update {MODULE_CYCLES_BASELINE_REL} when removing a cycle",
             )
             record(

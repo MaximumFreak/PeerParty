@@ -5,8 +5,8 @@ use eframe::egui::{
     self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2,
 };
 
-use super::chrome::take_panel_focus;
 use super::players_types::{LocalPlayerRowArgs, LocalRowCtx, PeerRowArgs};
+use super::state::take_panel_focus;
 use super::{PaneVisualState, ShellAction, ShellUi, TOAST_SHOW_SECS};
 use peerparty_rt::t;
 use peerparty_ui_kit::theme::{
@@ -14,6 +14,19 @@ use peerparty_ui_kit::theme::{
 };
 use peerparty_ui_kit::widgets;
 use peerparty_ui_kit::{icons::Icon, shell_chrome};
+
+pub(super) fn photon_room_label(l: &peerparty_rt::game_state::LobbyInfo) -> String {
+    if l.max > 0 {
+        t!(
+            "overlay.in_room_max",
+            code = l.id,
+            n = l.members.len(),
+            max = l.max
+        )
+    } else {
+        t!("overlay.in_room", code = l.id, n = l.members.len())
+    }
+}
 
 impl ShellUi {
     pub(super) fn draw_local_player_row(
@@ -239,7 +252,7 @@ impl ShellUi {
                 });
             } else {
                 let sub = if let Some(l) = copy_photon {
-                    super::players::photon_room_label(l)
+                    photon_room_label(l)
                 } else if let Some(l) = copy_state
                     .lobby
                     .as_ref()

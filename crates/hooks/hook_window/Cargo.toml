@@ -13,6 +13,8 @@ peerparty_hook_input = { path = "../hook_input" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_hook_video = { path = "../hook_video" }
 peerparty_protocol = { path = "../../core/protocol" }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

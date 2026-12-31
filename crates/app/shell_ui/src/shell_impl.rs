@@ -553,4 +553,4 @@ impl ShellUi {
     }
 }
 
-pub(crate) use crate::inputs::assign_toast_msg;
+pub(crate) use crate::inputs_stage_chips::assign_toast_msg;

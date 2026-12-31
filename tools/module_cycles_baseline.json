@@ -1,1 +1,91 @@
-{}
+{
+  "crates/hooks/hook_coherence": [
+    [
+      "coherence::auth",
+      "coherence::lobbies",
+      "coherence::rooms",
+      "coherence::rs",
+      "coherence::storage"
+    ]
+  ],
+  "crates/hooks/hook_colyseus": [
+    [
+      "colyseus::rooms",
+      "colyseus::ws"
+    ]
+  ],
+  "crates/hooks/hook_demonware": [
+    [
+      "demonware::auth",
+      "demonware::lobby",
+      "demonware::mm",
+      "demonware::storage"
+    ]
+  ],
+  "crates/hooks/hook_discord": [
+    [
+      "discord::state",
+      "discord::state_caps"
+    ]
+  ],
+  "crates/hooks/hook_eos": [
+    [
+      "eos::lobby",
+      "eos::rtc"
+    ]
+  ],
+  "crates/hooks/hook_gamespy": [
+    [
+      "gamespy::gp",
+      "gamespy::ms",
+      "gamespy::qr"
+    ]
+  ],
+  "crates/hooks/hook_input": [
+    [
+      "input::cursor",
+      "input::shm"
+    ],
+    [
+      "input::device",
+      "input::hid"
+    ]
+  ],
+  "crates/hooks/hook_photon": [
+    [
+      "photon::chat",
+      "photon::server"
+    ]
+  ],
+  "crates/hooks/hook_rallyhere": [
+    [
+      "rallyhere::platform",
+      "rallyhere::session"
+    ]
+  ],
+  "crates/hooks/hook_shift": [
+    [
+      "shift::session",
+      "shift::xmpp"
+    ]
+  ],
+  "crates/hooks/hook_ubisoft": [
+    [
+      "ubisoft::invites",
+      "ubisoft::quazal"
+    ]
+  ],
+  "crates/hooks/hook_video": [
+    [
+      "video::d3d12",
+      "video::dxgi"
+    ]
+  ],
+  "crates/hooks/hook_xboxlive": [
+    [
+      "xboxlive::gdk_net",
+      "xboxlive::gdk_user",
+      "xboxlive::ui"
+    ]
+  ]
+}

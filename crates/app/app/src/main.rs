@@ -48,6 +48,7 @@ fn main() -> ExitCode {
     backend::only_system_dlls();
     // Before any thread: a `peerparty-data` folder beside the exe is PeerParty's folder.
     peerparty_rt::portable::init();
+    #[cfg(unix)]
     peerparty_steamos::set_current_build_id(update::current_version_tag());
     backend::init_platform();
     launch::install_crash_handlers();

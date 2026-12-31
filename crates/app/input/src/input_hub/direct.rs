@@ -335,16 +335,13 @@ impl DirectEngine {
     /// initializing virtual cursor positions for newly activated virtual-cursor mice.
     pub(crate) fn refresh_routing(
         &mut self,
+        cur_gen: u64,
         same_kb_target: impl Fn(&DirectKbTarget, &DirectKbTarget) -> bool,
         same_mouse_target: impl Fn(&DirectMouseTarget, &DirectMouseTarget) -> bool,
         mut on_kb_release: impl FnMut(&mut [u8; 256], &DirectKbTarget),
         mut on_mouse_release: impl FnMut(u32, (i32, i32), &DirectMouseTarget),
     ) {
-        self.sync_session_generation(
-            super::session::generation(),
-            &mut on_kb_release,
-            &mut on_mouse_release,
-        );
+        self.sync_session_generation(cur_gen, &mut on_kb_release, &mut on_mouse_release);
         let ver = DIRECT.ver.load(Ordering::Acquire);
         if self.routing_ver == ver {
             return;
