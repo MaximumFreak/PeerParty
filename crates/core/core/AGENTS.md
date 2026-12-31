@@ -9,7 +9,7 @@ Pure LAN and internet multiplayer engine with zero game or SDK code.
 - `crates/core/core/src/fwd/`: typed-IP forwarder mapping `198.18.0.0/15` stand-in addresses through the mesh.
 - `crates/core/core/src/sys/`: OS-specific helpers (`windows.rs`, `unix.rs`, `procfs.rs`) for data directories, exclusive file locks, process checks, IPv4 network/gateway/socket enumeration, TCP keepalive, shared UDP binding, and `poll_tcp_pair`.
 - `crates/core/core/src/wire.rs`, `crates/core/core/src/link.rs`, `crates/core/core/src/id.rs`, `crates/core/core/src/lobby.rs`: wire framing, resume/ack tracking, Ed25519 peer identities, signed lobby state.
-- `crates/core/core/src/crypto.rs`, `crates/core/core/src/identity_key.rs`, `crates/core/core/src/sha1.rs`: X25519/HKDF/ChaCha20-Poly1305 tunnel crypto and replay window, long-term Ed25519 identity key storage and proofs, SHA-1 re-export from `peerparty_base`.
+- `crates/core/core/src/crypto.rs`, `crates/core/core/src/identity_key.rs`: X25519/HKDF/ChaCha20-Poly1305 tunnel crypto and replay window, long-term Ed25519 identity key storage and proofs.
 - `crates/core/core/src/hello.rs`, `crates/core/core/src/proptest_wire.rs`, `crates/core/core/src/test_ports.rs`: initial `Hello` frame rewriter for relayed/tunneled mesh connections, proptest wire-framing generators/tests, cross-process test port/turn allocator.
 
 ## Invariants
