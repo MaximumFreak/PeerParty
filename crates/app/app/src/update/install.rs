@@ -144,6 +144,32 @@ pub(super) fn linux_install_target() -> Result<PathBuf, UpdateError> {
 }
 
 #[cfg(target_os = "linux")]
+pub(super) fn remove_old_file(old: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(old) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn copy_target_no_follow(target: &Path, old: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut src = std::fs::File::open(target)?;
+    let mut dst = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(old)?;
+    if let Err(e) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+        let _ = std::fs::remove_file(old);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -182,9 +208,12 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
         return Err(UpdateError(t!("update.err_copy").into()));
     }
     let old = old_path(&target);
-    let _ = std::fs::remove_file(&old);
+    if let Err(e) = remove_old_file(&old) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cant(e));
+    }
     if let Err(e) =
-        std::fs::hard_link(&target, &old).or_else(|_| std::fs::copy(&target, &old).map(|_| ()))
+        std::fs::hard_link(&target, &old).or_else(|_| copy_target_no_follow(&target, &old))
     {
         let _ = std::fs::remove_file(&staged);
         return Err(cant(e));
