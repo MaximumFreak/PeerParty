@@ -48,13 +48,14 @@ def resolve_target_dir(root: pathlib.Path | None = None, *, dry_run: bool = Fals
                 cwd=root,
                 capture_output=True,
                 text=True,
+                timeout=30.0,
             )
             if res.returncode == 0:
                 data = json.loads(res.stdout)
                 target_dir = data.get("target_directory")
                 if isinstance(target_dir, str) and target_dir.strip():
                     return target_dir.strip().rstrip("/\\") or target_dir.strip()
-        except (OSError, json.JSONDecodeError, ValueError):
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, ValueError):
             pass
     return "target"
 

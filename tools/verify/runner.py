@@ -139,9 +139,28 @@ def _execute_step(
     t0 = time.monotonic()
     diagnostics: list[dict[str, object]] | None = None
     captured_out = ""
+    captured_stdout = ""
+    captured_stderr = ""
     res: subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]
     try:
-        if capture or as_json:
+        if as_json:
+            res = subprocess.run(
+                s.cmd,
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=effective_timeout,
+            )
+            captured_stdout = res.stdout or ""
+            captured_stderr = res.stderr or ""
+            if captured_stdout and captured_stderr:
+                sep = "" if captured_stdout.endswith("\n") else "\n"
+                captured_out = f"{captured_stdout}{sep}{captured_stderr}"
+            else:
+                captured_out = captured_stdout or captured_stderr
+        elif capture:
             res = subprocess.run(
                 s.cmd,
                 cwd=root,
@@ -207,19 +226,19 @@ def _execute_step(
         }
         return err_entry, err_msg
     if as_json:
-        violations = _extract_hygiene_violations(captured_out) if s.name == "hygiene" else None
+        violations = _extract_hygiene_violations(captured_stdout) if s.name == "hygiene" else None
         has_error_diag = False
         if "--message-format=json" in s.cmd:
-            parsed = parse_cargo_diagnostics(captured_out)
+            parsed = parse_cargo_diagnostics(captured_stdout)
             if parsed:
                 diagnostics = parsed
-                has_error_diag = _has_error_diagnostic(captured_out)
+                has_error_diag = _has_error_diagnostic(captured_stdout)
         elif res.returncode != 0 and (spec := _DIAG_PARSERS.get(s.name)) is not None:
             parser_fn, err_check = spec
-            parsed = parser_fn(captured_out, root)
+            parsed = parser_fn(captured_stdout, root)
             if parsed:
                 diagnostics = parsed
-                has_error_diag = err_check(captured_out) if err_check is not None else True
+                has_error_diag = err_check(captured_stdout) if err_check is not None else True
         if res.returncode == 0 or violations is not None or has_error_diag:
             tail = ""
         else:
@@ -357,13 +376,17 @@ def run_steps(
 
 def map_path_to_wsl(path: pathlib.Path, wsl_exe: str) -> str | None:
     """Translate a host path into a WSL POSIX path using `wslpath`."""
-    res = subprocess.run(
-        [wsl_exe, "--", "wslpath", "-a", "-u", str(path)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        res = subprocess.run(
+            [wsl_exe, "--", "wslpath", "-a", "-u", str(path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30.0,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     if res.returncode != 0:
         return None
     mapped = res.stdout.strip()
