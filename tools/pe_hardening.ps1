@@ -232,12 +232,16 @@ if ($RequireCet) {
                     if ($ptrToRawData -eq 0 -and $addrOfRawData -eq 0) {
                         throw "PE CET check failed: $label has EX_DLLCHARACTERISTICS debug entry with zero PointerToRawData and AddressOfRawData"
                     }
-                    $dataOff = if ($ptrToRawData -ne 0) {
+                    $dataOff = if ($ptrToRawData -ne 0 -and $addrOfRawData -ne 0) {
+                        $rvaOff = Convert-RvaToOffset $addrOfRawData
+                        if ($rvaOff -ne [int64]$ptrToRawData) {
+                            throw "PE CET check failed: $label has mismatched EX_DLLCHARACTERISTICS debug entry offsets (PointerToRawData=0x$($ptrToRawData.ToString('X8')), AddressOfRawData=0x$($addrOfRawData.ToString('X8')) -> $rvaOff)"
+                        }
                         [int64]$ptrToRawData
-                    } elseif ($addrOfRawData -ne 0) {
-                        Convert-RvaToOffset $addrOfRawData
+                    } elseif ($ptrToRawData -ne 0) {
+                        [int64]$ptrToRawData
                     } else {
-                        -1
+                        Convert-RvaToOffset $addrOfRawData
                     }
                     if ($sizeOfData -lt 4 -or $dataOff -lt 0 -or ($dataOff + 4) -gt $bytes.Length) {
                         throw "PE CET check failed: $label has invalid EX_DLLCHARACTERISTICS debug data"
