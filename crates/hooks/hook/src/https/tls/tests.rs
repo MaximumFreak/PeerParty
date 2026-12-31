@@ -1,18 +1,21 @@
+use std::io;
 use std::net::TcpStream;
 use std::ptr;
 
 use crate::sys::win::wide;
 
 use super::ca_bundle::{build_ca_bundle_pem, der_to_pem};
+use super::mint::make_leaf_cert;
 use super::root_store::{CERT_STORE_PROV_SYSTEM_A, CERT_STORE_PROV_SYSTEM_W, MAKING, opens_root};
 use super::stream::parse_client_hello_sni;
 use super::trust::{is_ours, public_key_info};
 use super::*;
 
+use windows_sys::Win32::Security::Credentials::SecHandle;
 use windows_sys::Win32::Security::Cryptography::{
-    CERT_CHAIN_PARA, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS, CertCloseStore,
-    CertEnumCertificatesInStore, CertFreeCertificateChain, CertGetCertificateChain, CertOpenStore,
-    CertVerifyCertificateChainPolicy,
+    CERT_CHAIN_PARA, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS, CERT_CONTEXT,
+    CertCloseStore, CertEnumCertificatesInStore, CertFreeCertificateChain, CertGetCertificateChain,
+    CertOpenStore, CertVerifyCertificateChainPolicy,
 };
 
 #[repr(C)]

@@ -6,20 +6,10 @@ use crate::log;
 use crate::sys::pe::Export;
 use crate::sys::win::LastErrorGuard;
 
-use super::{Cert, STATE, X509_ASN_ENCODING, cert};
+use super::cert;
+use super::types::{Cert, STATE, X509_ASN_ENCODING};
 
 // ---- trust: crypt32's CertGetCertificateChain ----
-
-pub(super) type GetChainFn = unsafe extern "system" fn(
-    isize,
-    *const CERT_CONTEXT,
-    *const core::ffi::c_void,
-    *mut core::ffi::c_void,
-    *const core::ffi::c_void,
-    u32,
-    *const core::ffi::c_void,
-    *mut *mut core::ffi::c_void,
-) -> i32;
 
 /// Notes crypt32's `CertGetCertificateChain` without touching it; it's hooked only once
 /// the local HTTPS server starts (`arm_crypt32`), for compatibility, and then changes

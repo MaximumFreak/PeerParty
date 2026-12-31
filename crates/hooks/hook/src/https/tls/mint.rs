@@ -28,18 +28,12 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForS
 use crate::log;
 use crate::sys::win::wide;
 
-use super::{
-    CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY, Cert, RootCa, SEC_E_OK, TlsError,
-    X509_ASN_ENCODING, os_error,
+use super::types::{
+    CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY, CONTAINER, CONTAINER_MUTEX,
+    CONTAINER_MUTEX_TIMEOUT_MS, Cert, RootCa, SEC_E_OK, TlsError, X509_ASN_ENCODING, os_error,
 };
 
 const ROOT_CA_SUBJECT: &str = "CN=PeerParty Local Root CA";
-pub(super) const CONTAINER: &str = "peerparty-playfab";
-/// Cross-process mutex serializing initialization of the shared `CONTAINER` key set.
-/// Starts with `peerparty` (after `Local\`) so `instance.rs`'s `shared_on_purpose()`
-/// prefix match never renames it per process.
-pub(super) const CONTAINER_MUTEX: &str = "Local\\peerparty-tls-key-init";
-pub(super) const CONTAINER_MUTEX_TIMEOUT_MS: u32 = 30_000;
 
 const CERT_V3: u32 = 2;
 const CERT_KEY_PROV_INFO_PROP_ID: u32 = 2;

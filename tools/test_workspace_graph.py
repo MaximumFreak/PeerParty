@@ -778,6 +778,72 @@ class WorkspaceGraphCliTests(unittest.TestCase):
             (session / "other.rs").write_text("pub struct Other;\n", encoding="utf-8")
             self.assertEqual(find_module_cycles(root, ["c"]), {})
 
+    def test_cycles_self_and_relative_child_imports(self) -> None:
+        from workspace_graph.cycles import _resolve_target_module, find_module_cycles
+
+        known = {"tls", "tls::mint", "tls::stream", "other"}
+        self.assertEqual(
+            _resolve_target_module("tls", "self", "mint::Cert", known),
+            "tls::mint",
+        )
+        self.assertEqual(
+            _resolve_target_module("tls", "self", "stream::TlsStream", known),
+            "tls::stream",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            src = root / "c" / "src"
+            (src / "parent").mkdir(parents=True)
+            (root / "c" / "Cargo.toml").write_text('[package]\nname = "c"\n', encoding="utf-8")
+            (src / "lib.rs").write_text("mod parent;\n", encoding="utf-8")
+
+            # Facade re-export (`pub(crate) use child::...`) must not trigger a false-positive cycle.
+            (src / "parent.rs").write_text(
+                "mod child;\npub(crate) use child::Helper;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            (src / "parent" / "child.rs").write_text(
+                "use super::Parent;\npub struct Helper;\n", encoding="utf-8"
+            )
+            self.assertEqual(find_module_cycles(root, ["c"]), {})
+
+            # Private bare child-module import (`use child::...`) is standard parent/child delegation.
+            (src / "parent.rs").write_text(
+                "mod child;\nuse child::Helper;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(find_module_cycles(root, ["c"]), {})
+
+            # Private `use self::child::...` import is also standard parent/child delegation.
+            (src / "parent.rs").write_text(
+                "mod child;\nuse self::child::Helper;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(find_module_cycles(root, ["c"]), {})
+
+            # `pub use self::child::...` facade re-export stays acyclic.
+            (src / "parent.rs").write_text(
+                "mod child;\npub use self::child::Helper;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(find_module_cycles(root, ["c"]), {})
+
+            # `use self::super::...` navigating to a sibling module MUST still detect a real cycle.
+            (src / "sibling.rs").write_text(
+                "use self::super::parent::Parent;\npub struct Sibling;\n",
+                encoding="utf-8",
+            )
+            (src / "lib.rs").write_text("mod parent;\nmod sibling;\n", encoding="utf-8")
+            (src / "parent.rs").write_text(
+                "mod child;\nuse self::super::sibling::Sibling;\npub struct Parent;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                find_module_cycles(root, ["c"]),
+                {"c": [["parent", "sibling"]]},
+            )
+
     def test_fetch_pr_files_counts_raw_objects_before_renames(self) -> None:
         from workspace_graph import cli as wg_cli
 

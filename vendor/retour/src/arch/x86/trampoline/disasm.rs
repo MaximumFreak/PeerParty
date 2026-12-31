@@ -1,27 +1,50 @@
 //! The underlying disassembler should be opaque to the outside.
 use std::slice;
 
+/// Upper bound on bytes read from a single target prologue during disassembly.
+const MAX_READ_BYTES: usize = 128;
+
+struct ReadCursor {
+  ptr: *const u8,
+  remaining: usize,
+}
+
 /// A x86/x64 disassembler.
-pub struct Disassembler(udis::ud);
+pub struct Disassembler {
+  ud: udis::ud,
+  _cursor: Box<ReadCursor>,
+}
 
 impl Disassembler {
   /// Creates a default x86 disassembler.
   pub fn new(target: *const ()) -> Disassembler {
+    let mut cursor = Box::new(ReadCursor {
+      ptr: target as *const u8,
+      remaining: MAX_READ_BYTES,
+    });
     unsafe {
       let mut ud = ::std::mem::zeroed();
       udis::ud_init(&mut ud);
-      udis::ud_set_user_opaque_data(&mut ud, target as *mut _);
+      udis::ud_set_user_opaque_data(&mut ud, cursor.as_mut() as *mut ReadCursor as *mut _);
       udis::ud_set_input_hook(&mut ud, Some(Self::udis_read_address));
       udis::ud_set_mode(&mut ud, (::std::mem::size_of::<usize>() * 8) as u8);
-      Disassembler(ud)
+      Disassembler {
+        ud,
+        _cursor: cursor,
+      }
     }
   }
 
-  /// Reads one byte from a pointer and advances it.
+  /// Reads one byte from a pointer and advances it, returning `-1` (EOF) once
+  /// the bounded prologue window is exhausted.
   unsafe extern "C" fn udis_read_address(ud: *mut udis::ud) -> libc::c_int {
-    let pointer = udis::ud_get_user_opaque_data(ud) as *mut u8;
-    let result = *pointer;
-    udis::ud_set_user_opaque_data(ud, pointer.offset(1) as *mut _);
+    let cursor = udis::ud_get_user_opaque_data(ud) as *mut ReadCursor;
+    if cursor.is_null() || (*cursor).ptr.is_null() || (*cursor).remaining == 0 {
+      return -1;
+    }
+    let result = *(*cursor).ptr;
+    (*cursor).ptr = (*cursor).ptr.add(1);
+    (*cursor).remaining -= 1;
     libc::c_int::from(result)
   }
 }
@@ -37,12 +60,12 @@ pub struct Instruction {
 impl Instruction {
   /// Disassembles a new instruction at the specified address.
   pub unsafe fn new(disasm: &mut Disassembler, address: *const ()) -> Option<Self> {
-    let instruction_bytes = udis::ud_disassemble(&mut disasm.0) as usize;
+    let instruction_bytes = udis::ud_disassemble(&mut disasm.ud) as usize;
     if instruction_bytes > 0 {
       Some(Instruction {
         address: address as usize,
-        mnemonic: udis::ud_insn_mnemonic(&disasm.0),
-        operands: disasm.0.operand.to_vec(),
+        mnemonic: udis::ud_insn_mnemonic(&disasm.ud),
+        operands: disasm.ud.operand.to_vec(),
         bytes: slice::from_raw_parts(address as *const _, instruction_bytes),
       })
     } else {
@@ -67,10 +90,10 @@ impl Instruction {
         .operands
         .iter()
         .find(|op| op.otype == udis::ud_type::UD_OP_JIMM)
-        .map(|op| match op.size {
-          8 => op.lval.sbyte as isize,
-          32 => op.lval.sdword as isize,
-          _ => unreachable!("Operand size: {}", op.size),
+        .and_then(|op| match op.size {
+          8 => Some(op.lval.sbyte as isize),
+          32 => Some(op.lval.sdword as isize),
+          _ => None,
         })
     }
   }
