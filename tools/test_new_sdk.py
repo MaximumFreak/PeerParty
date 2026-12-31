@@ -146,6 +146,8 @@ class NewSdkTests(unittest.TestCase):
             http_rs = (crate / "src/acme_cloud/http.rs").read_text(encoding="utf-8")
             self.assertIn("Json::u64(", http_rs)
             self.assertNotIn("Json::num(", http_rs)
+            self.assertIn("lower.split('/').any(", http_rs)
+            self.assertNotIn('lower.contains(&format!("/', http_rs)
 
             state_rs = (crate / "src/acme_cloud/state.rs").read_text(encoding="utf-8")
             self.assertIn("peerparty_base::sync::traced::Mutex", state_rs)

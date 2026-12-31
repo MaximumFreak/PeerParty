@@ -822,6 +822,41 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertTrue(vp._needs_mypy(["pyproject.toml"]))
         self.assertFalse(vp._needs_mypy(["docs/readme.md"]))
 
+    def test_diag_parsers_registers_tests_core(self) -> None:
+        from verify import runner as vr
+
+        self.assertIn("tests-core", vr._DIAG_PARSERS)
+        root = pathlib.Path(__file__).resolve().parent.parent
+        output = (
+            "test core::sample_fail ... FAILED\n"
+            "\n"
+            "failures:\n"
+            "\n"
+            "---- core::sample_fail stdout ----\n"
+            "thread 'core::sample_fail' panicked at crates/core/core/src/lib.rs:12:5:\n"
+            "assertion failed: false\n"
+        )
+        steps = [
+            verify.Step(
+                "tests-core",
+                (sys.executable, "-c", f"import sys; print({output!r}); sys.exit(101)"),
+            )
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = verify.run_steps(
+                steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+            )
+        self.assertEqual(rc, 101)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["steps"][0]["tail"], "")
+        self.assertEqual(len(data["steps"][0]["diagnostics"]), 1)
+        self.assertEqual(data["steps"][0]["diagnostics"][0]["file"], "crates/core/core/src/lib.rs")
+
 
 if __name__ == "__main__":
     unittest.main()

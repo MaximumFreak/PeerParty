@@ -23,6 +23,8 @@ $hasTarget = $false
 $hasWorkspace = $false
 $hasManifestPath = $false
 $targetsCore = $false
+$excludesCore = $false
+$hasTestThreads = $false
 $explicitPkgs = [System.Collections.Generic.List[string]]::new()
 $restArgs = [System.Collections.Generic.List[string]]::new()
 for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
@@ -42,6 +44,32 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
         $explicitPkgs.Add($pkg)
         if ($pkg -eq 'peerparty_core') { $targetsCore = $true }
     }
+    elseif ($a -eq '--exclude') {
+        $restArgs.Add($a)
+        if ($i + 1 -lt $CargoArgs.Count) {
+            $pkg = $CargoArgs[$i + 1]
+            if ($pkg -eq 'peerparty_core') { $excludesCore = $true }
+            $restArgs.Add($pkg)
+            $i++
+        }
+    }
+    elseif ($a -like '--exclude=*') {
+        $pkg = $a.Substring($a.IndexOf('=') + 1)
+        if ($pkg -eq 'peerparty_core') { $excludesCore = $true }
+        $restArgs.Add($a)
+    }
+    elseif ($a -eq '--test-threads') {
+        $hasTestThreads = $true
+        $restArgs.Add($a)
+        if ($i + 1 -lt $CargoArgs.Count) {
+            $restArgs.Add($CargoArgs[$i + 1])
+            $i++
+        }
+    }
+    elseif ($a -like '--test-threads=*') {
+        $hasTestThreads = $true
+        $restArgs.Add($a)
+    }
     elseif ($a -eq '--workspace') {
         $hasTarget = $true
         $hasWorkspace = $true
@@ -57,11 +85,15 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
     }
 }
 
+if ($excludesCore -and $hasWorkspace -and $explicitPkgs.Count -eq 0) {
+    $targetsCore = $false
+}
+
 $argsList = @('--locked')
 if (-not $hasTarget) {
     $argsList += '--workspace'
     $hasWorkspace = $true
-    $targetsCore = $true
+    $targetsCore = -not $excludesCore
 }
 if ($CargoArgs.Count -gt 0) { $argsList += $CargoArgs }
 
@@ -73,10 +105,11 @@ try {
     $env:PEERPARTY_LOOPBACK = '1'
     $env:PEERPARTY_TEST_TURNS = '10'
     if ($useNextest) {
+        $coreThreadArgs = if ($hasTestThreads) { @() } else { @('--test-threads', '6') }
         if ($targetsCore -and -not $hasManifestPath -and $hasWorkspace -and $explicitPkgs.Count -eq 0) {
             # Cap nextest concurrency for peerparty_core only so other packages run at full parallelism.
             # Tolerate exit code 4 (NO_TESTS_RUN) on one half when a user filter matches only the other half.
-            & cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_core @restArgs
+            & cargo nextest run --profile ci @coreThreadArgs --locked -p peerparty_core @restArgs
             $coreRc = $LASTEXITCODE
             if ($coreRc -ne 0 -and $coreRc -ne 4) { exit $coreRc }
             & cargo nextest run --profile ci --locked --workspace --exclude peerparty_core @restArgs
@@ -90,7 +123,7 @@ try {
             foreach ($pkg in $explicitPkgs) {
                 if ($pkg -ne 'peerparty_core') { $nonCoreArgs += @('-p', $pkg) }
             }
-            & cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_core @restArgs
+            & cargo nextest run --profile ci @coreThreadArgs --locked -p peerparty_core @restArgs
             $coreRc = $LASTEXITCODE
             if ($nonCoreArgs.Count -gt 0) {
                 if ($coreRc -ne 0 -and $coreRc -ne 4) { exit $coreRc }
@@ -104,7 +137,7 @@ try {
         }
         else {
             $nextestArgs = @('run', '--profile', 'ci')
-            if ($targetsCore) { $nextestArgs += @('--test-threads', '6') }
+            if ($targetsCore -and -not $hasTestThreads) { $nextestArgs += @('--test-threads', '6') }
             $nextestArgs += $argsList
             & cargo nextest @nextestArgs
         }

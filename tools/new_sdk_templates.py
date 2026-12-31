@@ -220,9 +220,9 @@ fn error_json(code: u16, message: &str) -> String {{
 pub fn is_refused_path(path: &str) -> bool {{
     let lower = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
     REFUSED_PREFIXES.iter().any(|p| {{
-        lower == *p
-            || lower.starts_with(&format!("{{p}}/"))
-            || lower.contains(&format!("/{{}}", p.trim_start_matches('/')))
+        let name = p.trim_start_matches('/');
+        let plural = format!("{{name}}s");
+        lower.split('/').any(|seg| seg == name || seg == plural)
     }})
 }}
 
