@@ -1,6 +1,6 @@
 use super::super::*;
 
-const WM_SETFOCUS: u32 = 0x0007;
+use super::WM_SETFOCUS;
 
 /// Pure helper: adds `RIDEV_INPUTSINK` to keyboard, mouse and controller (joystick,
 /// gamepad, multi-axis) raw input registrations in a split-screen session so engines

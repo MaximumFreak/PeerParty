@@ -307,7 +307,7 @@ fn push_cached(g: &mut Game, args: &EventCacheArgs<'_>, total_bytes: usize) {
             .unwrap_or(g.cache_slice);
         g.cache.push(Cached {
             code: args.code,
-            sender: args.me,
+            sender: if args.cache_op == 5 { 0 } else { args.me },
             data: args.data.clone(),
             weight,
             channel: args.channel,
@@ -439,29 +439,8 @@ fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
         4 | 5 if targets.is_none() && receivers != 2 => {
             // Past the limits the event still goes to who is here, and isn't kept
             // for who comes later.
-            let weight = data.as_ref().map_or(0, Value::weight);
-            if g.cache.len() < CACHE_EVENTS
-                && g.cache
-                    .iter()
-                    .map(|e| e.weight)
-                    .sum::<usize>()
-                    .saturating_add(weight)
-                    <= CACHE_BYTES
-            {
-                let slice = param(params, key::CACHE_SLICE_INDEX)
-                    .and_then(Value::as_i32)
-                    .unwrap_or(g.cache_slice);
-                g.cache.push(Cached {
-                    code,
-                    sender: if cache_op == 5 { 0 } else { me },
-                    data: data.clone(),
-                    weight,
-                    channel,
-                    reliable: true,
-                    slice,
-                    group,
-                });
-            }
+            let total_bytes: usize = g.cache.iter().map(|e| e.weight).sum();
+            push_cached(g, &args, total_bytes);
         }
         _ => {}
     }
