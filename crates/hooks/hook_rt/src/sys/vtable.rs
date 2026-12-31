@@ -255,6 +255,14 @@ pub fn build(
 /// arguments kept aside, and must not unwind.
 pub type Note = unsafe extern "C" fn(this: usize, slot: usize);
 
+/// Leaks an owned vtable returned by [`build_noted_owned`] as `*const AtomicUsize` so
+/// slot updates via [`forwarded_atomic`] encode interior-mutable provenance in the type
+/// system without `cast_mut()`.
+pub fn leak_atomic(table: Box<[usize]>) -> *const std::sync::atomic::AtomicUsize {
+    let raw: *mut usize = Box::leak(table).as_mut_ptr();
+    raw.cast::<std::sync::atomic::AtomicUsize>().cast_const()
+}
+
 /// `build`, with `note` (when given) told of the first call to each forwarded slot: those
 /// slots start on a noting stub, which calls `note`, then goes on to the forwarding stub.
 /// `note` puts the forwarding stub in the slot (`forwarded`), so every later call costs
@@ -265,7 +273,7 @@ pub fn build_noted(
     note: Option<Note>,
 ) -> Option<(*const usize, usize)> {
     let (table, count) = build_noted_owned(slots, ours, note)?;
-    Some((Box::leak(table).as_mut_ptr() as *const usize, count))
+    Some((leak_atomic(table).cast::<usize>(), count))
 }
 
 /// Like [`build_noted`], but returns the vtable as an owned `Box<[usize]>` so callers
@@ -299,23 +307,32 @@ pub fn build_noted_owned(
     Some((table.into_boxed_slice(), count))
 }
 
-/// Puts the plain forwarding stub in slot `i` of a stand-in vtable that `build_noted`
-/// made, once its first call has been noted.
+/// Puts the plain forwarding stub in slot `i` of a stand-in vtable backed by leaked
+/// [`AtomicUsize`](std::sync::atomic::AtomicUsize) storage (see [`leak_atomic`]).
 ///
 /// # Safety
-/// `vtable` is a table `build_noted` returned, with more than `i` slots.
-pub unsafe fn forwarded(vtable: *const usize, i: usize) {
+/// `vtable` must point to a leaked table with more than `i` initialized atomic slots.
+pub unsafe fn forwarded_atomic(vtable: *const std::sync::atomic::AtomicUsize, i: usize) {
     let Some(base) = stubs() else { return };
     if i >= MAX_SLOTS || vtable.is_null() {
         return;
     }
-    // The tables are leaked heap memory of PeerParty's own: an aligned word, written
-    // atomically, while other threads may be calling through it.
-    // SAFETY: Caller guarantees `vtable` is a leaked table from `build_noted` with `> i` slots.
-    // `Box::leak(table).as_mut_ptr()` retains mutable provenance across raw `*const usize`
-    // storage (no shared reference is formed before this call), and the slot is word-aligned.
-    let slot = unsafe { std::sync::atomic::AtomicUsize::from_ptr(vtable.add(i).cast_mut()) };
+    // SAFETY: Caller guarantees `vtable` is a leaked `AtomicUsize` table with `> i` slots;
+    // interior mutability is encoded directly in `*const AtomicUsize` (no `cast_mut()`).
+    let slot = unsafe { &*vtable.add(i) };
     slot.store(base + i * STUB, std::sync::atomic::Ordering::Release);
+}
+
+/// Puts the plain forwarding stub in slot `i` of a stand-in vtable that `build_noted`
+/// made, once its first call has been noted.
+///
+/// # Safety
+/// `vtable` is a table `build_noted` returned (or leaked from `build_noted_owned` without
+/// forming shared `&[usize]` references), with more than `i` slots.
+pub unsafe fn forwarded(vtable: *const usize, i: usize) {
+    // SAFETY: Caller guarantees `vtable` retains mutable heap provenance from `Box::leak`
+    // with `> i` word-aligned slots. Delegates to `forwarded_atomic`.
+    unsafe { forwarded_atomic(vtable.cast::<std::sync::atomic::AtomicUsize>(), i) };
 }
 
 const NOTE_STUB: usize = 128;
@@ -460,10 +477,11 @@ mod tests {
     #[cfg(windows)]
     unsafe extern "C" fn note(this: usize, slot: usize) {
         NOTED.lock().push((this, slot));
-        // SAFETY: `note` is only invoked from `build_noted` stubs on a valid `Proxy`.
-        let vt = unsafe { *(this as *const *const usize) };
+        // SAFETY: `note` is only invoked from `build_noted` stubs on a valid `Proxy`
+        // whose vtable was leaked via `leak_atomic`.
+        let vt = unsafe { *(this as *const *const std::sync::atomic::AtomicUsize) };
         // SAFETY: `vt` came from `build_noted` and `slot` is in bounds.
-        unsafe { forwarded(vt, slot) };
+        unsafe { forwarded_atomic(vt, slot) };
     }
     #[cfg(windows)]
     vmethod! {

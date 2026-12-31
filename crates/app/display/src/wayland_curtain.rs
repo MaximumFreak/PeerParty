@@ -148,7 +148,10 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
     if w == 0 || h == 0 {
         return Vec::new();
     }
-    let mut out = vec![0u8; w * h * 4];
+    let Some(byte_len) = w.checked_mul(h).and_then(|px| px.checked_mul(4)) else {
+        return Vec::new();
+    };
+    let mut out = vec![0u8; byte_len];
     let cx = width as f32 * 0.5;
     let cy = height as f32 * 0.44;
 

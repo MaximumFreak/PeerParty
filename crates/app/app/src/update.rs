@@ -507,6 +507,20 @@ pub fn newer(a: &str, b: &str) -> bool {
     }
 }
 
+/// Records a failed update status message so the UI can surface it instead of silently
+/// ignoring an unresolvable action. Leaves an active download, ready install, or restart
+/// untouched so a stale UI action cannot clobber in-flight progress.
+pub fn report_failed(reason: String) {
+    let mut guard = state().lock();
+    if matches!(
+        *guard,
+        Some(Status::Downloading(..) | Status::Ready(..) | Status::Restarting)
+    ) {
+        return;
+    }
+    *guard = Some(Status::Failed(reason));
+}
+
 /// Downloads `r` directly over HTTPS into a temporary staging file, reports progress via
 /// [`status`], verifies its magic header, size, and SHA-256, and moves to [`Status::Ready`].
 pub fn download(r: Release, wake: impl Fn() + Send + 'static) {

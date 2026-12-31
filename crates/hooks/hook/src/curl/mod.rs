@@ -49,7 +49,7 @@ use crate::sys::detour::{Armed, DetourSlot};
 use crate::sys::pe::Export;
 use crate::sys::scan::{self, Found};
 #[cfg(test)]
-use trace::{Call, checked_slice_len, original, traced, write_wrap};
+use trace::{Call, checked_slice_len, original, traced, try_reserve_slot, write_wrap};
 use trace::{Calls, KEEP, Slot, body_option, custom_method, finish, host_of, new_calls, new_slot};
 
 // curl/curl.h option numbers: LONG = 0, OBJECTPOINT = 10000, FUNCTIONPOINT = 20000.
@@ -531,10 +531,17 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
                 && (harvesting || trace())
                 && (c.slots.len() < KEEP || c.slots.contains_key(&h)) =>
             {
-                let slot: &'static Slot = c.slots.entry(h).or_insert_with(|| new_slot(h));
-                let write = matches!(option, OPT_WRITEFUNCTION | OPT_WRITEDATA);
-                let func = matches!(option, OPT_READFUNCTION | OPT_WRITEFUNCTION);
-                (value, also) = body_option(slot, write, func, value);
+                let slot: Option<&'static Slot> = match c.slots.entry(h) {
+                    std::collections::hash_map::Entry::Occupied(e) => Some(*e.get()),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        new_slot(h).map(|s| *e.insert(s))
+                    }
+                };
+                if let Some(slot) = slot {
+                    let write = matches!(option, OPT_WRITEFUNCTION | OPT_WRITEDATA);
+                    let func = matches!(option, OPT_READFUNCTION | OPT_WRITEFUNCTION);
+                    (value, also) = body_option(slot, write, func, value);
+                }
             }
             _ => {}
         }
@@ -615,6 +622,8 @@ unsafe extern "C" fn reset<const I: usize>(h: usize) {
     crate::sys::ffi::catch_ffi((), || {
         let call = {
             let mut calls = crate::sys::lock(&STATE.calls);
+            // Detach rather than zeroing in place: a handle cloned via `curl_easy_duphandle`
+            // may still hold this leaked slot pointer and its original callback/data.
             calls.slots.remove(&h);
             calls.by_handle.remove(&h)
         };

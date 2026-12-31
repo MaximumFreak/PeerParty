@@ -86,7 +86,13 @@ def check_agents_crate_count(root: pathlib.Path) -> list[str]:
     graph = wg.load_workspace(root)
     expected = len(graph.members)
     errors: list[str] = []
+    in_fence = False
     for ln, line in enumerate(agents_md.read_text(encoding="utf-8").splitlines(), 1):
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
         for m in _AGENTS_CRATE_COUNT_RE.finditer(line):
             found = int(m.group(1))
             if found != expected:

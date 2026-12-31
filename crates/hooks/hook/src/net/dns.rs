@@ -248,16 +248,24 @@ fn services() -> &'static [&'static DnsService] {
     SERVICES.get().copied().unwrap_or(&[])
 }
 
-/// Strips the `:port` suffix when a PeerParty virtual address (`198.18.0.0/15` stand-in
-/// or `10.240.0.0/12` virtual LAN) is pasted into a host-only address field.
-fn strip_peer_ip_port(host: &str) -> Option<String> {
+fn strip_peer_ip_port_with(host: &str, routes_vlan: bool) -> Option<String> {
     let addr: std::net::SocketAddrV4 = host.trim().parse().ok()?;
     if addr.port() == 0 {
         return None;
     }
     let ip = *addr.ip();
-    (peerparty_core::fwd::is_stand_in(ip) || peerparty_core::fwd::is_vlan_ip(ip))
+    (peerparty_core::fwd::is_stand_in(ip) || (routes_vlan && peerparty_core::fwd::is_vlan_ip(ip)))
         .then(|| ip.to_string())
+}
+
+/// Strips the `:port` suffix when an actively routed PeerParty virtual address
+/// (`198.18.0.0/15` stand-in, or `10.240.0.0/12` when virtual LAN / RFC 1918 stand-in
+/// mode is active) is pasted into a host-only address field.
+fn strip_peer_ip_port(host: &str) -> Option<String> {
+    strip_peer_ip_port_with(
+        host,
+        crate::net::vlan::active() || crate::net::ipfwd::routes_vlan_ip(),
+    )
 }
 
 /// Where a lookup of `host` goes instead: the first service in `services()` whose
@@ -345,16 +353,22 @@ pub fn bypass_this_thread() {
     BYPASS.with(|b| b.set(true));
 }
 
-/// Cap on interned redirect strings when an overlapped `GetAddrInfoEx*` looks up
-/// stripped PeerParty virtual `IP:port` addresses.
+/// Cap on interned redirect strings kept in [`DnsState::texts`].
 const MAX_INTERNED_TEXTS: usize = 128;
 
-/// Each redirect address as a C string and a wide string, kept for the whole run so
-/// lookups that finish later can keep pointing at it (a handful of addresses at most).
-fn interned(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
-    let mut t = lock_ordered(&STATE.texts, LockLevel::Net, "dns.texts");
+fn intern_in(
+    t: &mut InternedTexts,
+    ip: String,
+    cap: usize,
+) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
     if let Some((_, a, w)) = t.iter().find(|(s, _, _)| *s == ip) {
         return Some((a, w));
+    }
+    if t.len() >= cap {
+        log::throttled_key(("dns", "texts-cap"), 1, |n| {
+            log!("dns intern table full ({cap}), refusing new redirect ip n={n}");
+        });
+        return None;
     }
     let cstr = std::ffi::CString::new(ip.clone()).ok()?;
     let a: &'static std::ffi::CStr = Box::leak(cstr.into_boxed_c_str());
@@ -363,19 +377,11 @@ fn interned(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
     Some((a, w))
 }
 
-fn interned_if_room(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
+/// Each redirect address as a C string and a wide string, kept for the whole run so
+/// lookups that finish later can keep pointing at it (bounded to [`MAX_INTERNED_TEXTS`]).
+fn interned(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
     let mut t = lock_ordered(&STATE.texts, LockLevel::Net, "dns.texts");
-    if let Some((_, a, w)) = t.iter().find(|(s, _, _)| *s == ip) {
-        return Some((a, w));
-    }
-    if t.len() >= MAX_INTERNED_TEXTS {
-        return None;
-    }
-    let cstr = std::ffi::CString::new(ip.clone()).ok()?;
-    let a: &'static std::ffi::CStr = Box::leak(cstr.into_boxed_c_str());
-    let w: &'static [u16] = Box::leak(crate::sys::win::wide(&ip).into_boxed_slice());
-    t.push((ip, a, w));
-    Some((a, w))
+    intern_in(&mut t, ip, MAX_INTERNED_TEXTS)
 }
 
 enum RedirectBuf<C> {
@@ -394,12 +400,8 @@ impl<C: Copy> RedirectBuf<C> {
 
 fn resolve_redirect<C: DnsChar>(host: &str, synchronous: bool) -> Option<RedirectBuf<C>> {
     let (ip, is_peer_ip_port) = redirect_kind(host)?;
-    if is_peer_ip_port {
-        if synchronous {
-            return C::owned_buf(&ip).map(RedirectBuf::Owned);
-        }
-        let (a, w) = interned_if_room(ip)?;
-        return Some(RedirectBuf::Static(C::static_ptr(a, w)));
+    if is_peer_ip_port && synchronous {
+        return C::owned_buf(&ip).map(RedirectBuf::Owned);
     }
     let (a, w) = interned(ip)?;
     Some(RedirectBuf::Static(C::static_ptr(a, w)))

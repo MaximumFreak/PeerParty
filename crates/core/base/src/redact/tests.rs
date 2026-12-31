@@ -784,13 +784,33 @@ fn first_byte_gated_scrubbers_cover_boundaries_case_and_utf8() {
         scrub_ipc_tokens("u=TCP://a:1#abcdef01").as_deref(),
         Some("u=TCP://a:1#<token>")
     );
+    let hex32 = "0123456789abcdef0123456789abcdef";
+    let hex31 = "0123456789abcdef0123456789abcde";
+    assert_eq!(
+        scrub_ipc_tokens(&format!("tcp:127.0.0.1:54321:{hex32}")).as_deref(),
+        Some("tcp:127.0.0.1:54321:<token>")
+    );
+    assert_eq!(
+        scrub_ipc_tokens(&format!("PEERPARTY_IPC=TCP:[::1]:54321:{hex32}: ok")).as_deref(),
+        Some("PEERPARTY_IPC=TCP:[::1]:54321:<token>: ok")
+    );
+    assert_eq!(
+        scrub_ipc_tokens(&format!("é TcP:127.0.0.1:54321:{hex32} —")).as_deref(),
+        Some("é TcP:127.0.0.1:54321:<token> —")
+    );
     for miss in [
-        "",
-        "ucp://127.0.0.1:9#0123abcd",
-        "tcp://127.0.0.1:9#0123abc",
-        "http://127.0.0.1:9#0123abcd",
+        "".to_string(),
+        "ucp://127.0.0.1:9#0123abcd".to_string(),
+        "tcp://127.0.0.1:9#0123abc".to_string(),
+        "http://127.0.0.1:9#0123abcd".to_string(),
+        format!("tcp:127.0.0.1:54321:{hex31}"),
+        format!("tcp:127.0.0.1:54321:{hex31}z"),
+        format!("tcp:127.0.0.1:54321:{hex32}z"),
+        format!("tcp:127.0.0.1:54321:{}", "a".repeat(129)),
+        format!("tcp:not-an-ip:54321:{hex32}"),
+        format!("tcp:[::1]:54321:{hex31}"),
     ] {
-        assert_eq!(scrub_ipc_tokens(miss), None, "ipc miss: {miss}");
+        assert_eq!(scrub_ipc_tokens(&miss), None, "ipc miss: {miss}");
     }
 
     // SIDs: both prefixes, start/middle/end, mixed case, near-misses, empty, UTF-8.

@@ -208,9 +208,11 @@ pub(super) fn scrub_bearer_tokens(s: &str) -> Option<String> {
     })
 }
 
-/// Replaces local IPC auth tokens in `tcp://<host>:<port>#<hex>` URIs.
+/// Replaces local IPC auth tokens in `tcp://<host>:<port>#<hex>` URIs and
+/// `tcp:<ip>:<port>:<hex>` environment strings.
 pub(super) fn scrub_ipc_tokens(s: &str) -> Option<String> {
-    if !s.as_bytes().contains(&b'#') {
+    let bytes = s.as_bytes();
+    if !bytes.contains(&b':') || !bytes.iter().any(|&c| c == b't' || c == b'T') {
         return None;
     }
     rewrite_matches(s, "<token>", |s, from| {
@@ -239,6 +241,47 @@ pub(super) fn scrub_ipc_tokens(s: &str) -> Option<String> {
                     }
                     i = end;
                     continue;
+                }
+            } else if starts_ci(b, i, b"tcp:") {
+                let addr_start = i + 4;
+                let colon_after_host = if b.get(addr_start) == Some(&b'[') {
+                    let mut p = addr_start + 1;
+                    while b
+                        .get(p)
+                        .is_some_and(|c| c.is_ascii_hexdigit() || matches!(*c, b':' | b'.'))
+                    {
+                        p += 1;
+                    }
+                    (b.get(p) == Some(&b']') && b.get(p + 1) == Some(&b':')).then_some(p + 1)
+                } else {
+                    let mut p = addr_start;
+                    while b.get(p).is_some_and(|c| c.is_ascii_digit() || *c == b'.') {
+                        p += 1;
+                    }
+                    (b.get(p) == Some(&b':')).then_some(p)
+                };
+                if let Some(colon1) = colon_after_host {
+                    let port_start = colon1 + 1;
+                    let mut port_end = port_start;
+                    while b.get(port_end).is_some_and(u8::is_ascii_digit) {
+                        port_end += 1;
+                    }
+                    if port_end > port_start
+                        && b.get(port_end) == Some(&b':')
+                        && s.get(addr_start..port_end)
+                            .is_some_and(|addr| addr.parse::<std::net::SocketAddr>().is_ok())
+                    {
+                        let tok_start = port_end + 1;
+                        let mut end = tok_start;
+                        while b.get(end).is_some_and(u8::is_ascii_hexdigit) {
+                            end += 1;
+                        }
+                        if (32..=128).contains(&(end - tok_start))
+                            && !b.get(end).is_some_and(u8::is_ascii_alphanumeric)
+                        {
+                            return Some((tok_start, end));
+                        }
+                    }
                 }
             }
             i += 1;

@@ -136,6 +136,15 @@ opt-level = 3
 [profile.release.package.rusty-opus]
 opt-level = 3
 
+# Hardened rolling nightly build profile. Inherits `release` (including hot-crate
+# `opt-level = 3` overrides, `strip = true`, and `trim-paths = "object"`), with
+# non-incremental compilation and thin LTO for faster CI turnaround than full LTO.
+[profile.nightly]
+inherits = "release"
+lto = "thin"
+incremental = false
+strip = true
+
 # What tests/run_all.ps1 builds and runs. Inherits `release` (including hot-crate
 # `opt-level = 3` overrides), without link-time optimization and with incremental
 # compilation, so a hook change doesn't rebuild the suite's exe the slow way.

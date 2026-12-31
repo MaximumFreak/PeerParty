@@ -7,7 +7,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use peerparty_host as host;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, TerminateProcess, WaitForSingleObject,
 };
@@ -16,6 +18,36 @@ use super::inject::{listen_for_close, quote};
 use crate::backend::windows::{packaged, tree};
 use crate::launch::{self, ChildEnv, Exited, LaunchError};
 use crate::ui::store::Prefs;
+
+/// RAII guard for an owned Win32 `HANDLE`. Closes valid handles on drop so early
+/// returns or panics cannot leak kernel objects.
+pub(super) struct OwnedHandle(HANDLE);
+
+impl OwnedHandle {
+    /// Wraps a raw owned Win32 `HANDLE`.
+    ///
+    /// # Safety
+    /// - `handle` must be either null, `INVALID_HANDLE_VALUE`, or a valid uniquely owned
+    ///   handle that has not been closed elsewhere.
+    pub(super) unsafe fn new(handle: HANDLE) -> Self {
+        Self(handle)
+    }
+
+    pub(super) fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: `OwnedHandle` uniquely owns a valid Win32 handle not yet closed.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
 
 /// What a split-screen session ends with: the first player's exit, unless another
 /// player's game ended with an error.
@@ -176,10 +208,13 @@ pub(super) fn run_packaged(
     ));
     let (process, pid) = packaged::wait_for_game(pkg, helper)
         .ok_or_else(|| LaunchError::Other("the game's process never appeared".into()))?;
-    let close_listener = listen_for_close(tree::Closer::process(process));
+    // SAFETY: `packaged::wait_for_game` returned a fresh owned process handle; wrapping
+    // it ensures it is closed even if `host::run` or a later step panics or returns early.
+    let process = unsafe { OwnedHandle::new(process) };
+    let close_listener = listen_for_close(tree::Closer::process(process.raw()));
     if let Some(pipe) = pipe {
         host::run(
-            process,
+            process.raw(),
             pid,
             pipe,
             &pkg.game,
@@ -188,15 +223,14 @@ pub(super) fn run_packaged(
             crate::ui::backend(),
         );
     }
-    // SAFETY: `process` is a valid owned process handle returned by `packaged::wait_for_game`
-    // and is closed once after waiting completes.
+    // SAFETY: `process` is a valid owned process handle wrapped in `OwnedHandle`, which
+    // closes it once after waiting completes (or on unwind).
     unsafe {
         let mut code = 0u32;
-        let known = WaitForSingleObject(process, INFINITE) != WAIT_FAILED
-            && GetExitCodeProcess(process, &mut code) != 0;
+        let known = WaitForSingleObject(process.raw(), INFINITE) != WAIT_FAILED
+            && GetExitCodeProcess(process.raw(), &mut code) != 0;
         drop(close_listener);
-        let ran = run_time(process);
-        CloseHandle(process);
+        let ran = run_time(process.raw());
         Ok(launch::report_exit(
             log_dir,
             &pkg.game,
@@ -227,5 +261,5 @@ pub unsafe fn run_time(process: HANDLE) -> Option<std::time::Duration> {
     }
     let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
     let ticks = t(exited).checked_sub(t(created))?;
-    Some(std::time::Duration::from_nanos(ticks * 100))
+    Some(std::time::Duration::from_nanos(ticks.saturating_mul(100)))
 }

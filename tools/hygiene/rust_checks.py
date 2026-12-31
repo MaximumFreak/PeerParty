@@ -98,6 +98,35 @@ def _iter_src_rs_files(
 _CATCH_FFI_CALL_RE = re.compile(r"\bcatch_ffi\s*\(")
 
 
+def _find_fn_body_or_semi(prod: str, start: int) -> str | None:
+    """Scan forward from after a function name to the first top-level `{` or `;`."""
+    paren_depth = 0
+    bracket_depth = 0
+    i = start
+    n = len(prod)
+    while i < n:
+        end = _skip_rust_literal(prod, i)
+        if end is not None:
+            i = end
+            continue
+        ch = prod[i]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif paren_depth == 0 and bracket_depth == 0:
+            if ch == "{":
+                return "{"
+            if ch == ";":
+                return ";"
+        i += 1
+    return None
+
+
 def check_bare_ffi(
     root: pathlib.Path,
     src_dirs: list[str],
@@ -108,9 +137,11 @@ def check_bare_ffi(
 
     Also verifies that every const-generic hook detour in `ffi_allowlist` (entries under
     `crates/hooks/` other than `DllMain`) explicitly calls `catch_ffi(...)` in its body so
-    a refactor cannot silently drop the panic boundary.
+    a refactor cannot silently drop the panic boundary, and reports stale entries in
+    `ffi_allowlist` that no longer match a production `extern` function.
     """
     bare_ffi: list[str] = []
+    matched_allowlist: set[tuple[str, str]] = set()
     pat = r'(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
     for f, rel in _iter_src_rs_files(root, src_dirs):
         if is_test_file(f, rel):
@@ -124,15 +155,18 @@ def check_bare_ffi(
             prod_lines[line_no - 1] = raw_line
         prod = "\n".join(prod_lines)
         for m in re.finditer(pat, prod):
-            if (rel, m.group(1)) in ffi_allowlist:
+            key = (rel, m.group(1))
+            if key in ffi_allowlist:
+                matched_allowlist.add(key)
                 continue
             if FFI_FN_PREFIX_RE.search(prod[: m.start()]):
                 continue
-            snip = prod[m.end() : m.end() + 300]
-            semi, brace = snip.find(";"), snip.find("{")
-            if brace != -1 and (semi == -1 or brace < semi):
+            if _find_fn_body_or_semi(prod, m.end()) == "{":
                 ln = prod[: m.start()].count("\n") + 1
                 bare_ffi.append(f"{rel}:{ln} {m.group(1)}")
+
+    for rel, fn_name in sorted(ffi_allowlist - matched_allowlist):
+        bare_ffi.append(f"{rel} {fn_name} (stale FFI_ALLOWLIST entry: no matching extern fn found)")
 
     for rel, fn_name in sorted(ffi_allowlist):
         if not rel.startswith("crates/hooks/") or fn_name == "DllMain":

@@ -5,6 +5,10 @@ inputs:
   mode:
     description: "'restore' before cargo builds, or 'save' after cargo builds on cache miss"
     required: true
+  no-build-sha:
+    description: "Set to '1' when the following cargo step embeds no git SHA (required to restore mtimes)"
+    required: false
+    default: "1"
 
 runs:
   using: composite
@@ -13,6 +17,7 @@ runs:
       shell: bash
       env:
         MTIME_MODE: ${{ inputs.mode }}
+        PEERPARTY_NO_BUILD_SHA: ${{ inputs.no-build-sha }}
       run: |
         set -euo pipefail
         py=python3

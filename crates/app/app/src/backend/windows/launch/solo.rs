@@ -5,7 +5,7 @@ use std::path::Path;
 
 use peerparty_host as host;
 use peerparty_protocol::env as penv;
-use windows_sys::Win32::Foundation::{CloseHandle, WAIT_FAILED};
+use windows_sys::Win32::Foundation::WAIT_FAILED;
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 
 use super::env_spec::{
@@ -15,7 +15,7 @@ use super::inject::{
     StartInjectedArgs, listen_for_close, pe_machine, quote, same_path, start_injected,
     strip_verbatim, working_dir,
 };
-use super::session::{run_packaged, run_time};
+use super::session::{OwnedHandle, run_packaged, run_time};
 use crate::backend::windows::{tree, wrapper};
 use crate::launch::{self, ChildEnv, Exited, LaunchError};
 use crate::ui::store::Prefs;
@@ -80,6 +80,11 @@ pub fn start(
             opt_out_bg_throttling: false,
         })?
     };
+    // SAFETY: `start_injected` returned fresh owned handles for the process and its
+    // primary thread; wrapping them ensures early returns or panics cannot leak them.
+    let _thread_guard = unsafe { OwnedHandle::new(pi.hThread) };
+    // SAFETY: See above.
+    let proc_guard = unsafe { OwnedHandle::new(pi.hProcess) };
     launch::remember(&t.listed);
     launch::shell_note(&format!(
         "started {} (pid {}, {}), logs in {}",
@@ -90,16 +95,26 @@ pub fn start(
     ));
 
     let closer = tree.as_ref().map_or_else(
-        || tree::Closer::process(pi.hProcess),
-        |t| t.closer(pi.hProcess),
+        || tree::Closer::process(proc_guard.raw()),
+        |t| t.closer(proc_guard.raw()),
     );
     let close_listener = listen_for_close(closer);
     let fallback = loaded.map(|starter_loaded| tree::FallbackAttach {
         starter_loaded,
         dll: dll.clone(),
     });
-    let watch = tree.and_then(|t| t.watch(pi.hProcess, pi.dwProcessId, exe.clone(), fallback));
-    let done = watch.as_ref().map_or(pi.hProcess, |w| w.0);
+    let watch = tree.and_then(|t| t.watch(proc_guard.raw(), pi.dwProcessId, exe.clone(), fallback));
+    let (watch_handle, watch_ended) = match watch {
+        Some((handle, ended)) => {
+            // SAFETY: `tree.watch` returned a fresh owned wait handle.
+            let handle = unsafe { OwnedHandle::new(handle) };
+            (Some(handle), Some(ended))
+        }
+        None => (None, None),
+    };
+    let done = watch_handle
+        .as_ref()
+        .map_or(proc_guard.raw(), OwnedHandle::raw);
     if let Some(pipe) = pipe {
         host::run(
             done,
@@ -111,23 +126,22 @@ pub fn start(
             crate::ui::backend(),
         );
     }
-    // SAFETY: `done` is either `pi.hProcess` or the watcher event handle from `watch`;
-    // all handles (`pi.hThread`, `pi.hProcess`, and `watch.0` if present) are valid and
-    // closed once after waiting finishes.
+    // SAFETY: `done` is either `proc_guard` or the watcher event handle from `watch`;
+    // all handles are wrapped in `OwnedHandle` and closed once on return or unwind.
     unsafe {
         let waited = WaitForSingleObject(done, INFINITE) != WAIT_FAILED;
         drop(close_listener);
-        let ended = watch
+        let ended = watch_ended
             .as_ref()
-            .and_then(|w| w.1.lock().take())
+            .and_then(|e| e.lock().take())
             .unwrap_or_else(|| {
                 let mut code = 0u32;
-                let known = waited && GetExitCodeProcess(pi.hProcess, &mut code) != 0;
+                let known = waited && GetExitCodeProcess(proc_guard.raw(), &mut code) != 0;
                 tree::Ended {
                     pid: pi.dwProcessId,
                     exe: exe.clone(),
                     code: known.then_some(code),
-                    ran: run_time(pi.hProcess),
+                    ran: run_time(proc_guard.raw()),
                     starter: None,
                 }
             });
@@ -146,11 +160,6 @@ pub fn start(
                     ended.pid
                 ),
             );
-        }
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        if let Some(w) = &watch {
-            CloseHandle(w.0);
         }
         Ok(launch::report_exit(
             log_dir, &ended.exe, ended.pid, ended.code, ended.ran,

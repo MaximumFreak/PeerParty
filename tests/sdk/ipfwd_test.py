@@ -1,6 +1,6 @@
 """Typed-IP games on async sockets, between two copies joined by a room code over
 loopback (LAN discovery off, so each sees the other only at its stand-in address,
-198.18.x.y). Run as
+10.240.x.y by default or 198.18.x.y on overlap fallback). Run as
 
     run_pair.ps1 ipfwd_test.py -Env PEERPARTY_ROOM=<code>,PEERPARTY_LAN_DISCOVERY=0,
         PEERPARTY_INET_DHT=0,PEERPARTY_INET_STUN=0,PEERPARTY_INET_PORTMAP=0,PEERPARTY_IPV6=0
@@ -35,7 +35,7 @@ log, check, finish = _H.log, _H.check, _H.finish
 
 def is_stand_in(ip):
     a, b = (int(x) for x in ip.split(".")[:2])
-    return a == 198 and b & 0xFE == 18
+    return (a == 10 and 240 <= b <= 255) or (a == 198 and b & 0xFE == 18)
 
 
 # ---- A: answers whatever arrives ----
@@ -202,7 +202,7 @@ def stand_in_of_a():
         for path in glob.glob(os.path.join(DIR, "logs", f"*-{os.getpid()}.log")):
             with open(path, encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
-            m = re.search(r"ipfwd: .* is at (198\.1[89]\.\d+\.\d+)", text)
+            m = re.search(r"ipfwd: .* is at ((?:10\.(?:24\d|25[0-5])|198\.1[89])\.\d+\.\d+)", text)
             if m:
                 return m.group(1)
         time.sleep(0.25)

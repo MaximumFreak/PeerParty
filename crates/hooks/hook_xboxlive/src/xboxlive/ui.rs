@@ -199,13 +199,7 @@ pub(crate) struct UiState {
     /// `Some(ptr)` when unique; `None` if a runtime reused the same token across registrations
     /// (kept alive until process exit to avoid freeing a still-active callback).
     hint_regs: Mutex<HashMap<u64, Option<usize>>>,
-    /// `HintReg` wrappers unregistered with `wait == 0`, kept until no callback is in flight
-    /// and a short grace period has passed so an already-dispatched callback cannot UAF.
-    deferred_hint_regs: Mutex<VecDeque<(usize, std::time::Instant)>>,
 }
-
-/// Grace window before freeing a `HintReg` unregistered with `wait == 0` and zero in-flight callbacks.
-pub(super) const HINT_REG_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl UiState {
     pub(crate) fn new() -> Self {
@@ -215,7 +209,6 @@ impl UiState {
             sec_info: Mutex::new("xboxlive.ui.sec_info", FifoMap::default()),
             token_sig: Mutex::new("xboxlive.ui.token_sig", FifoMap::default()),
             hint_regs: Mutex::new("xboxlive.ui.hint_regs", HashMap::new()),
-            deferred_hint_regs: Mutex::new("xboxlive.ui.deferred_hint_regs", VecDeque::new()),
         }
     }
 
@@ -294,31 +287,6 @@ impl UiState {
             }
             _ => None,
         }
-    }
-
-    pub(crate) fn defer_hint_reg(&self, ptr: usize, now: std::time::Instant) {
-        let mut deferred =
-            super::lock_sdk(&self.deferred_hint_regs, "xboxlive.ui.deferred_hint_regs");
-        deferred.push_back((ptr, now));
-    }
-
-    pub(crate) fn reap_hint_regs(
-        &self,
-        now: std::time::Instant,
-        can_free: impl Fn(usize) -> bool,
-    ) -> Vec<usize> {
-        let mut deferred =
-            super::lock_sdk(&self.deferred_hint_regs, "xboxlive.ui.deferred_hint_regs");
-        let mut freed = Vec::new();
-        deferred.retain(|&(ptr, retired_at)| {
-            if now.saturating_duration_since(retired_at) >= HINT_REG_GRACE && can_free(ptr) {
-                freed.push(ptr);
-                false
-            } else {
-                true
-            }
-        });
-        freed
     }
 }
 

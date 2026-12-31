@@ -16,9 +16,12 @@ fn forged_and_tampered_adverts_never_connect() {
     let target: SocketAddr = format!("127.0.0.1:{pa}").parse().unwrap();
     let room = RoomCode::public();
     let room_id = room.room_id();
-    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-    sock.set_read_timeout(Some(Duration::from_millis(200)))
-        .unwrap();
+    let new_sock = || {
+        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        s
+    };
     let key = public::IdentityKey::generate();
     let other = public::IdentityKey::generate();
     // A player's id is its key's.
@@ -27,7 +30,7 @@ fn forged_and_tampered_adverts_never_connect() {
     let as_another = inet::testing::peer_info(PeerId::of_key(&other.public()), &game, "Mallory");
 
     // One handshake per forgery: returns A's blob for this attempt.
-    let handshake = |eph: &crypto::Ephemeral| -> [u8; 48] {
+    let handshake = |sock: &UdpSocket, eph: &crypto::Ephemeral| -> [u8; 48] {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut buf = [0u8; 2048];
         // The first INIT is answered with a cookie, which the next one carries.
@@ -89,8 +92,9 @@ fn forged_and_tampered_adverts_never_connect() {
         }),
     ));
     for (what, body) in &attempts {
+        let sock = new_sock();
         let eph = crypto::Ephemeral::new();
-        let theirs = handshake(&eph);
+        let theirs = handshake(&sock, &eph);
         let p = inet::testing::confirm(&room, &eph, &theirs, &body(&eph, &theirs)).unwrap();
         sock.send_to(&p, target).unwrap();
         let until = Instant::now() + Duration::from_millis(600);
@@ -110,8 +114,9 @@ fn forged_and_tampered_adverts_never_connect() {
 
     // The control: a correct advert does get through the handshake (it's a test peer with
     // no mesh behind it, so it only shows as connected in the status).
+    let sock = new_sock();
     let eph = crypto::Ephemeral::new();
-    let theirs = handshake(&eph);
+    let theirs = handshake(&sock, &eph);
     let good = public::advert(&key, &room_id, &eph.blob, &theirs, &info);
     sock.send_to(
         &inet::testing::confirm(&room, &eph, &theirs, &good).unwrap(),

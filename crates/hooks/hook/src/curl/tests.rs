@@ -227,7 +227,7 @@ fn a_callback_is_wrapped_once_its_data_is_known_in_either_order() {
     let ours = |s: &'static Slot| s as *const Slot as usize;
     let wrapper = write_wrap as DataFn as usize;
     // Callback first: passed on as it is until the data comes, then both swap.
-    let s = new_slot(1);
+    let s = new_slot(1).expect("slot");
     assert_eq!(body_option(s, true, true, 0x1111), (0x1111, None));
     assert_eq!(
         body_option(s, true, false, 0x2222),
@@ -238,7 +238,7 @@ fn a_callback_is_wrapped_once_its_data_is_known_in_either_order() {
         Some((1, 0x1111, 0x2222))
     );
     // Data first.
-    let s = new_slot(2);
+    let s = new_slot(2).expect("slot");
     assert_eq!(body_option(s, true, false, 0x2222), (0x2222, None));
     assert_eq!(
         body_option(s, true, true, 0x1111),
@@ -250,7 +250,7 @@ fn a_callback_is_wrapped_once_its_data_is_known_in_either_order() {
         (0, Some((OPT_WRITEDATA, 0x2222, true)))
     );
     // Data alone never becomes the slot (curl's default callback would write to it).
-    let s = new_slot(3);
+    let s = new_slot(3).expect("slot");
     assert_eq!(body_option(s, false, false, 0x3333), (0x3333, None));
     assert!(original(ours(s), false).is_none());
 }
@@ -433,12 +433,21 @@ fn an_official_call_to_the_title_reaches_the_harvest_through_the_hooked_curl() {
         br#"{"regions":[{"region_id":"eu","ping_host":"x"}],"cursor":0}"#,
     );
     assert!(!crate::rallyhere::config::REGIONS_FILE.path(&dir).exists());
+    let slot_before = *crate::sys::lock(&STATE.calls)
+        .slots
+        .get(&h)
+        .expect("slot before reset");
     // SAFETY: `fake_reset` accepts any synthetic handle ID in tests.
     unsafe { reset(h) };
     assert_eq!(
         std::fs::read_to_string(crate::rallyhere::config::REGIONS_FILE.path(&dir)).unwrap(),
         r#"[{"region_id":"eu"}]"#
     );
+    {
+        let calls = crate::sys::lock(&STATE.calls);
+        assert!(!calls.slots.contains_key(&h));
+    }
+    assert!(crate::sys::lock(&slot_before.write).wrapped());
     // SAFETY: `fake_cleanup` accepts any synthetic handle ID in tests.
     unsafe { cleanup(h) };
 
@@ -577,4 +586,13 @@ fn checked_slice_len_rejects_overflow_and_isize_max() {
     );
     assert_eq!(checked_slice_len(1, (isize::MAX as usize) + 1), None);
     assert_eq!(checked_slice_len(usize::MAX, 2), None);
+}
+
+#[test]
+fn try_reserve_slot_enforces_cap() {
+    let counter = AtomicUsize::new(0);
+    assert!(try_reserve_slot(&counter, 2));
+    assert!(try_reserve_slot(&counter, 2));
+    assert!(!try_reserve_slot(&counter, 2));
+    assert_eq!(counter.load(Ordering::Relaxed), 2);
 }
