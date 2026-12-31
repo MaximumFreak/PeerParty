@@ -171,7 +171,8 @@ impl Out {
             // SAFETY: `p` is a newly allocated zeroed `MSG_SIZE`-byte heap block.
             unsafe {
                 wr_i32(p, MSG_TYPE, kind);
-                ((p + MSG_CREATE_TIME) as *mut u64).write_unaligned(now_ms());
+                ((p + MSG_CREATE_TIME) as *mut u64)
+                    .write_unaligned(peerparty_hook_rt::util::time::unix_ms() as u64);
             }
         }
         Out {
@@ -234,11 +235,4 @@ impl Out {
         }
         heap_free(self.p);
     }
-}
-
-pub(super) fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }

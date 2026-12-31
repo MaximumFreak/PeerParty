@@ -112,19 +112,6 @@ pub fn local_player_name() -> String {
     "Player".to_string()
 }
 
-/// Iteratively percent-decodes a URL path or token (up to 4 passes) for security checks.
-pub fn percent_decode(input: &str) -> String {
-    let mut current = input.to_string();
-    for _ in 0..4 {
-        let next = crate::util::http::percent_decode(&current);
-        if next == current {
-            return next;
-        }
-        current = next;
-    }
-    current
-}
-
 /// Refused HTTP paths: S2S server-to-server dispatcher, admin, billing, store, IAP,
 /// currency, wallet, entitlement, redemption, and catalog endpoints (`LEGAL.md`).
 pub fn is_refused_http_path(path: &str) -> bool {
@@ -715,10 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn percent_decode_and_truncate_utf8_handle_edge_cases() {
-        assert_eq!(percent_decode("hello%20world"), "hello world");
-        assert_eq!(percent_decode("%252e%252e"), "..");
-        assert_eq!(percent_decode("bad%ZZhex%2"), "bad%ZZhex%2");
+    fn truncate_utf8_handles_edge_cases() {
         assert_eq!(truncate_utf8("abcdef", 3), "abc");
         // Multi-byte UTF-8 boundary must not split code points or panic.
         assert_eq!(truncate_utf8("aé€", 2), "a");

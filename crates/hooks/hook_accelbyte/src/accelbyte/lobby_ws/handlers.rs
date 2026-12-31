@@ -395,12 +395,25 @@ fn handle_party_msg(msg_type: &str, id: &str, fields: &HashMap<String, String>) 
                     ]));
                 }
             }
-            {
+            let prev = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-                st.ws_party_id = Some(party_id.clone());
+                let prev = st.ws_party_id.replace(party_id.clone());
+                if let Some(p) = prev.as_deref()
+                    && p != party_id.as_str()
+                {
+                    st.joined_parties.remove(p);
+                }
                 if st.joined_parties.len() < MAX_TRACKED_LOBBIES {
                     st.joined_parties.insert(party_id.clone());
                 }
+                prev
+            };
+            if let Some(prev) = prev
+                && prev != party_id
+                && let Some(lan) = crate::net::lan()
+                && let Err(e) = lan.leave(&prev)
+            {
+                crate::log!("accelbyte lobby_ws: lan.leave({prev}) failed: {e:?}");
             }
             let members = format!("[{me_uid}]");
             Some(encode_lobby_message(&[

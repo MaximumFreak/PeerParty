@@ -257,7 +257,6 @@ fn braincloud_parsers_reject_hostile_bytes() {
         let text = String::from_utf8_lossy(b);
         let _ = crate::braincloud::config::parse_config_hosts(&text);
         let _ = crate::braincloud::config::is_host(&text);
-        let _ = crate::braincloud::auth::percent_decode(&text);
         let _ = crate::braincloud::auth::is_refused_http_path(&text);
         let _ = crate::braincloud::ws::handle_rtt_text_frame(&text);
         crate::braincloud::lobbies::on_lan_signal(peerparty_core::PeerId([1; 16]), b);
