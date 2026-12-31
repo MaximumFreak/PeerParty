@@ -622,10 +622,9 @@ unsafe extern "C" fn reset<const I: usize>(h: usize) {
     crate::sys::ffi::catch_ffi((), || {
         let call = {
             let mut calls = crate::sys::lock(&STATE.calls);
-            if let Some(slot) = calls.slots.get(&h) {
-                *crate::sys::lock(&slot.read) = trace::Side::default();
-                *crate::sys::lock(&slot.write) = trace::Side::default();
-            }
+            // Detach rather than zeroing in place: a handle cloned via `curl_easy_duphandle`
+            // may still hold this leaked slot pointer and its original callback/data.
+            calls.slots.remove(&h);
             calls.by_handle.remove(&h)
         };
         crate::sys::lock(&STATE.tls).forget(h);
