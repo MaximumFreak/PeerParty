@@ -368,10 +368,16 @@ fn save_over_preserves_broken_file_as_bad_and_skips_held_path() {
     fs::create_dir_all(&held_path).unwrap();
     ours.save_over_at(&held_path, &base);
     assert!(held_path.is_dir());
-    assert!(
-        !dir.join(format!("held.json.{}.tmp", std::process::id()))
-            .exists()
-    );
+    let held_tmp = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("held.json.tmp.")
+        })
+        .count();
+    assert_eq!(held_tmp, 0, "no temporary file left behind for held path");
 
     let _ = fs::remove_dir_all(&dir);
 }

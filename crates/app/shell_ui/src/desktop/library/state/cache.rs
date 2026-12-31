@@ -100,6 +100,15 @@ fn in_category_cached(
 
 impl LibraryCache {
     pub(crate) fn sync_entries(&mut self, rev: u64, entries: &[Game]) -> EntriesSig {
+        let ptr = entries.as_ptr() as usize;
+        let len = entries.len();
+        if let Some(prev) = self.entries_sig
+            && prev.rev == rev
+            && prev.ptr == ptr
+            && prev.len == len
+        {
+            return prev;
+        }
         let sig = entries_sig(rev, entries);
         if self.entries_sig != Some(sig) {
             self.entries_sig = Some(sig);

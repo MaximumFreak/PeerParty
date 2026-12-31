@@ -919,3 +919,60 @@ fn lutris_find_wine_in_dir_blocks_path_traversal_and_allows_valid_versions() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn heroic_sideload_library_checks_store_subdir_and_games_key() {
+    let root_raw =
+        std::env::temp_dir().join(format!("peerparty-heroic-sideload-{}", std::process::id()));
+    let slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let root = PathBuf::from(slash(&root_raw));
+    let _ = fs::remove_dir_all(&root);
+    let home = PathBuf::from(slash(&root.join("home")));
+    let heroic = PathBuf::from(slash(&home.join(".config/heroic")));
+    let exe = PathBuf::from(slash(&root.join("games/SideGame/SideGame.exe")));
+    mkfile(&exe, "");
+    let lib_json = format!(
+        r#"{{"games":[{{"app_name":"side123","folder_name":"{}","install":{{"executable":"{}"}}}}]}}"#,
+        slash(&root.join("games/SideGame")),
+        slash(&exe)
+    );
+    mkfile(&heroic.join("store/sideload_apps/library.json"), &lib_json);
+
+    let found = super::heroic::find_heroic_app(&exe, &home, &heroic)
+        .expect("should match store/sideload_apps/library.json games array");
+    assert_eq!(found.app_name, "side123");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn lutris_yaml_inline_comment_handles_escaped_quotes() {
+    let root =
+        std::env::temp_dir().join(format!("peerparty-lutris-yaml-esc-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let yml = r#"
+game:
+  exe: "/tmp/\"quoted # not comment\"/game.exe" # trailing comment
+  prefix: '/tmp/it''s # not comment/pfx' # another comment
+"#;
+    let game_yml = root.join("test.yml");
+    mkfile(&game_yml, yml);
+    let text = fs::read_to_string(&game_yml).unwrap();
+    assert!(
+        text.lines().any(|l| l.contains("quoted # not comment")),
+        "fixture should contain escaped quote comment"
+    );
+    // Verify via direct parser helper
+    let line = r#""/tmp/\"quoted # not comment\"/game.exe" # trailing comment"#;
+    let stripped = super::lutris::strip_yaml_inline_comment(line);
+    assert_eq!(
+        stripped.trim(),
+        r#""/tmp/\"quoted # not comment\"/game.exe""#
+    );
+    let single = r#"'/tmp/it''s # not comment/pfx' # another comment"#;
+    assert_eq!(
+        super::lutris::strip_yaml_inline_comment(single).trim(),
+        r#"'/tmp/it''s # not comment/pfx'"#
+    );
+    let _ = fs::remove_dir_all(&root);
+}

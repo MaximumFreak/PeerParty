@@ -132,11 +132,15 @@ pub fn find_steam_linux_runtime(libraries: &[PathBuf]) -> Option<PathBuf> {
         "SteamLinuxRuntime_soldier",
     ] {
         for lib in libraries {
-            let entry = lib
-                .join("steamapps")
-                .join("common")
-                .join(dir_name)
-                .join("_v2-entry-point");
+            let common = if lib
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
+            {
+                lib.join("common")
+            } else {
+                lib.join("steamapps").join("common")
+            };
+            let entry = common.join(dir_name).join("_v2-entry-point");
             if entry.is_file() {
                 return Some(entry);
             }

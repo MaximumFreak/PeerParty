@@ -265,30 +265,12 @@ fn subscribe_backoff_ignores_unrelated_wakeups_and_wakes_on_stop() {
 }
 
 #[test]
-fn format_poll_signature_matches_reference_formatting() {
+fn format_poll_signature_matches_expected_formatting() {
     use crate::linux_audio_map::{AudioSink, DisplayAudioRoute};
-
-    fn reference_sig(snap: &LiveAudioSnapshot) -> String {
-        format!(
-            "{}|{}|{}",
-            snap.default_sink.as_deref().unwrap_or(""),
-            snap.sinks
-                .iter()
-                .map(|s| format!("{}:{}", s.name, s.active_port_available))
-                .collect::<Vec<_>>()
-                .join(","),
-            snap.routes
-                .iter()
-                .map(|r| format!("{}={}", r.connector, r.sink_name.as_deref().unwrap_or("")))
-                .collect::<Vec<_>>()
-                .join(",")
-        )
-    }
 
     // Empty snapshot
     let empty = LiveAudioSnapshot::default();
     assert_eq!(format_poll_signature(&empty), "||");
-    assert_eq!(format_poll_signature(&empty), reference_sig(&empty));
 
     // Single sink and single route
     let single = LiveAudioSnapshot {
@@ -306,7 +288,6 @@ fn format_poll_signature_matches_reference_formatting() {
         ..LiveAudioSnapshot::default()
     };
     assert_eq!(format_poll_signature(&single), "hdmi|hdmi:true|DP-1=hdmi");
-    assert_eq!(format_poll_signature(&single), reference_sig(&single));
 
     // Multiple sinks (4) and routes (2), including absent default/sink_name
     let multi = LiveAudioSnapshot {
@@ -351,5 +332,4 @@ fn format_poll_signature_matches_reference_formatting() {
         format_poll_signature(&multi),
         "|speakers:true,tv-hdmi:false,usb-dac:true,bt-headset:false|eDP-1=speakers,HDMI-A-1="
     );
-    assert_eq!(format_poll_signature(&multi), reference_sig(&multi));
 }

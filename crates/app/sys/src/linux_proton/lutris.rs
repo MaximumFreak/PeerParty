@@ -55,15 +55,39 @@ impl LutrisYaml {
     }
 }
 
-fn strip_yaml_inline_comment(raw: &str) -> &str {
+pub(super) fn strip_yaml_inline_comment(raw: &str) -> &str {
     let mut in_single = false;
     let mut in_double = false;
+    let mut escaped = false;
     let mut prev_ws = true;
-    for (idx, ch) in raw.char_indices() {
+    let mut chars = raw.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            prev_ws = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|&(_, next)| next == '\'') {
+                    let _ = chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            prev_ws = false;
+            continue;
+        }
         match ch {
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
-            '#' if !in_single && !in_double && prev_ws => return &raw[..idx],
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '#' if prev_ws => return &raw[..idx],
             _ => {}
         }
         prev_ws = ch.is_ascii_whitespace();
