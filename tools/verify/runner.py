@@ -97,6 +97,21 @@ _DIAG_PARSERS: dict[str, tuple[_DiagParser, Callable[[str], bool] | None]] = {
     "shaders-check": (lambda out, root: parse_shader_diagnostics(out, root=root), None),
 }
 
+# Steps whose diagnostic parser expects pure JSON on stdout (so stray stderr
+# warnings must not be mixed in before parsing). Text-based and stderr-emitting
+# tools (e.g. unittest, cargo test/nextest, cargo-deny, rustfmt, naga) receive
+# combined stdout+stderr instead.
+_STDOUT_ONLY_DIAG_STEPS = frozenset(
+    {
+        "actionlint",
+        "check-notices",
+        "check-vendor-retour",
+        "ruff",
+        "shellcheck",
+        "typos",
+    }
+)
+
 
 DEFAULT_STEP_TIMEOUT_S = 900.0
 _STEP_TIMEOUTS_S: dict[str, float] = {
@@ -150,6 +165,7 @@ def _execute_step(
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 errors="replace",
                 timeout=effective_timeout,
             )
@@ -235,10 +251,11 @@ def _execute_step(
                 has_error_diag = _has_error_diagnostic(captured_stdout)
         elif res.returncode != 0 and (spec := _DIAG_PARSERS.get(s.name)) is not None:
             parser_fn, err_check = spec
-            parsed = parser_fn(captured_stdout, root)
+            diag_out = captured_stdout if s.name in _STDOUT_ONLY_DIAG_STEPS else captured_out
+            parsed = parser_fn(diag_out, root)
             if parsed:
                 diagnostics = parsed
-                has_error_diag = err_check(captured_stdout) if err_check is not None else True
+                has_error_diag = err_check(diag_out) if err_check is not None else True
         if res.returncode == 0 or violations is not None or has_error_diag:
             tail = ""
         else:
