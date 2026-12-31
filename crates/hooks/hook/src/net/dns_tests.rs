@@ -163,3 +163,96 @@ fn interned_rejects_interior_nul_and_deduplicates_valid_ips() {
     assert_eq!(w1.as_ptr(), w2.as_ptr());
     assert_eq!(a1.to_str().unwrap(), "127.80.1.9");
 }
+
+#[test]
+fn strip_peer_ip_port_normalizes_only_nonzero_peerparty_virtual_ips() {
+    // Stand-in range 198.18.0.0/15 (both 198.18.x.y and 198.19.x.y).
+    assert_eq!(
+        strip_peer_ip_port("198.18.210.66:55435").as_deref(),
+        Some("198.18.210.66")
+    );
+    assert_eq!(
+        strip_peer_ip_port("198.19.42.7:12345").as_deref(),
+        Some("198.19.42.7")
+    );
+    // Virtual LAN range 10.240.0.0/12.
+    assert_eq!(
+        strip_peer_ip_port("10.240.12.34:55435").as_deref(),
+        Some("10.240.12.34")
+    );
+    // Whitespace around IP:port is trimmed.
+    assert_eq!(
+        strip_peer_ip_port("  198.18.210.66:55435 \t").as_deref(),
+        Some("198.18.210.66")
+    );
+
+    // Rejected / untouched cases.
+    assert_eq!(strip_peer_ip_port("198.18.210.66:0"), None);
+    assert_eq!(strip_peer_ip_port("10.240.12.34:0"), None);
+    assert_eq!(strip_peer_ip_port("198.18.210.66"), None);
+    assert_eq!(strip_peer_ip_port("10.240.12.34"), None);
+    assert_eq!(strip_peer_ip_port("217.145.230.203:55435"), None);
+    assert_eq!(strip_peer_ip_port("192.168.1.5:55435"), None);
+    assert_eq!(strip_peer_ip_port("127.0.0.1:8080"), None);
+    assert_eq!(strip_peer_ip_port("example.com"), None);
+    assert_eq!(strip_peer_ip_port("example.com:55435"), None);
+}
+
+#[test]
+fn gai_impl_strips_peer_ip_port_without_interning() {
+    let before = lock_ordered(&STATE.texts, LockLevel::Net, "dns.texts").len();
+    let input_a = c"198.18.210.66:55435";
+    let mut saw_a = String::new();
+    // SAFETY: `input_a` and `service` are valid static C strings; `result` is null.
+    let rc_a = unsafe {
+        gai_impl(
+            "test gai a",
+            input_a.as_ptr(),
+            c"55435".as_ptr(),
+            std::ptr::null_mut(),
+            |n| {
+                saw_a = host_a(n);
+                0
+            },
+        )
+    };
+    assert_eq!(rc_a, 0);
+    assert_eq!(saw_a, "198.18.210.66");
+
+    let input_w: Vec<u16> = "10.240.5.6:4444".encode_utf16().chain(Some(0)).collect();
+    let svc_w: Vec<u16> = "4444".encode_utf16().chain(Some(0)).collect();
+    let mut saw_w = String::new();
+    // SAFETY: `input_w` and `svc_w` are NUL-terminated UTF-16 buffers; `result` is null.
+    let rc_w = unsafe {
+        gai_impl(
+            "test gai w",
+            input_w.as_ptr(),
+            svc_w.as_ptr(),
+            std::ptr::null_mut(),
+            |n| {
+                saw_w = host_w(n);
+                0
+            },
+        )
+    };
+    assert_eq!(rc_w, 0);
+    assert_eq!(saw_w, "10.240.5.6");
+
+    let after = lock_ordered(&STATE.texts, LockLevel::Net, "dns.texts").len();
+    assert_eq!(
+        before, after,
+        "synchronous IP:port stripping must not leak into dns.texts"
+    );
+}
+
+#[test]
+fn redirect_respects_bypass_for_peer_ip_port() {
+    assert_eq!(
+        redirect("198.18.210.66:55435").as_deref(),
+        Some("198.18.210.66")
+    );
+    BYPASS.with(|b| b.set(true));
+    let bypassed = redirect("198.18.210.66:55435");
+    BYPASS.with(|b| b.set(false));
+    assert_eq!(bypassed, None);
+}
