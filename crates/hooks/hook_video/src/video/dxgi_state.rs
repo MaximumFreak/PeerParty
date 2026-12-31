@@ -289,7 +289,7 @@ pub(in crate::video) fn window_destroyed(hwnd: usize) -> bool {
     // releases COM objects.
     drop(removed);
     for swap in swaps {
-        forget(swap);
+        STATE.forget_color_space(swap);
         super::super::fullscreen::forget_swap(swap);
         d3d12::forget_swap(swap);
     }
@@ -558,6 +558,7 @@ impl Drop for PresentRestoreGuard<'_> {
 /// DXGI runs `ResizeBuffers` / `ResizeBuffers1`.
 pub(super) fn prepare_resize(state: &DxgiState, swap: usize) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let mut spins = 0u32;
     loop {
         let mut st = lock_ordered(&state.states, LockLevel::Video, "video.dxgi.states");
         let Some(s) = st.peek_mut(swap) else {
@@ -572,7 +573,12 @@ pub(super) fn prepare_resize(state: &DxgiState, swap: usize) {
             return;
         }
         drop(st);
-        std::thread::yield_now();
+        if spins < 16 {
+            spins += 1;
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 }
 

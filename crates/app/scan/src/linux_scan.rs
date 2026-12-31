@@ -200,7 +200,8 @@ fn heroic(send: &dyn Fn(Game)) {
         heroic::scan_heroic_dir(&config.join("heroic"), home_dir.as_deref(), &mut seen, send);
         let standalone_legendary = config.join("legendary/installed.json");
         for g in heroic::legendary_installed(
-            &fs::read_to_string(&standalone_legendary).unwrap_or_default(),
+            &crate::read_to_string_bounded(&standalone_legendary, crate::MAX_SCAN_FILE_BYTES)
+                .unwrap_or_default(),
         ) {
             heroic::emit_installed(g, Source::Epic, None, home_dir.as_deref(), &mut seen, send);
         }
@@ -279,7 +280,7 @@ fn lutris(send: &dyn Fn(Game)) {
             .collect();
         files.sort();
         for file in files {
-            let Ok(text) = fs::read_to_string(&file) else {
+            let Ok(text) = crate::read_to_string_bounded(&file, crate::MAX_SCAN_FILE_BYTES) else {
                 continue;
             };
             let Some(raw_exe) = lutris_exe(&text) else {

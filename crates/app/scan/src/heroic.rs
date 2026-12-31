@@ -175,7 +175,7 @@ fn resolve_target_exe(
     let cfg_path = heroic_dir
         .join("GamesConfig")
         .join(format!("{app_name}.json"));
-    let text = fs::read_to_string(cfg_path).ok()?;
+    let text = crate::read_to_string_bounded(&cfg_path, crate::MAX_SCAN_FILE_BYTES).ok()?;
     let raw = game_config_target_exe(&text, app_name)?;
     resolve_exe_path(&raw, game_dir, home)
 }
@@ -421,26 +421,28 @@ pub fn scan_heroic_dir(
     if !heroic_dir.is_dir() {
         return;
     }
+    let read_capped =
+        |p: &Path| crate::read_to_string_bounded(p, crate::MAX_SCAN_FILE_BYTES).unwrap_or_default();
     let epic_file = heroic_dir.join("legendaryConfig/legendary/installed.json");
-    for g in legendary_installed(&fs::read_to_string(&epic_file).unwrap_or_default()) {
+    for g in legendary_installed(&read_capped(&epic_file)) {
         emit_installed(g, Source::Epic, Some(heroic_dir), home, seen, send);
     }
 
-    let gog_titles = store_cache_titles(
-        &fs::read_to_string(heroic_dir.join("store_cache/gog_library.json")).unwrap_or_default(),
-    );
+    let gog_titles = store_cache_titles(&read_capped(
+        &heroic_dir.join("store_cache/gog_library.json"),
+    ));
     for g in heroic_gog_installed(
-        &fs::read_to_string(heroic_dir.join("gog_store/installed.json")).unwrap_or_default(),
+        &read_capped(&heroic_dir.join("gog_store/installed.json")),
         &gog_titles,
     ) {
         emit_installed(g, Source::Gog, Some(heroic_dir), home, seen, send);
     }
 
-    let nile_titles = store_cache_titles(
-        &fs::read_to_string(heroic_dir.join("store_cache/nile_library.json")).unwrap_or_default(),
-    );
+    let nile_titles = store_cache_titles(&read_capped(
+        &heroic_dir.join("store_cache/nile_library.json"),
+    ));
     for g in heroic_nile_installed(
-        &fs::read_to_string(heroic_dir.join("nile_config/nile/installed.json")).unwrap_or_default(),
+        &read_capped(&heroic_dir.join("nile_config/nile/installed.json")),
         &nile_titles,
     ) {
         emit_installed(g, Source::Folder, Some(heroic_dir), home, seen, send);
@@ -450,7 +452,7 @@ pub fn scan_heroic_dir(
         heroic_dir.join("sideload_apps/library.json"),
         heroic_dir.join("store/sideload_apps/library.json"),
     ] {
-        for g in heroic_sideload_installed(&fs::read_to_string(&file).unwrap_or_default()) {
+        for g in heroic_sideload_installed(&read_capped(&file)) {
             emit_installed(g, Source::Folder, Some(heroic_dir), home, seen, send);
         }
     }

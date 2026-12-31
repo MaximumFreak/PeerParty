@@ -135,7 +135,9 @@ fn library(exe: &Path) -> Option<String> {
 
 /// A `steam_appid.txt` in `dir` that holds an id.
 fn txt(dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(dir.join("steam_appid.txt")).ok()?;
+    let text =
+        crate::read_to_string_bounded(&dir.join("steam_appid.txt"), crate::MAX_APPID_FILE_BYTES)
+            .ok()?;
     let id = text.trim_start_matches('\u{feff}').trim();
     (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_string())
 }
@@ -188,7 +190,7 @@ fn manifests(steamapps: &Path) -> Vec<String> {
     };
     dir.flatten()
         .filter(|e| crate::scan::is_appmanifest_acf(&e.file_name()))
-        .filter_map(|e| fs::read_to_string(e.path()).ok())
+        .filter_map(|e| crate::read_to_string_bounded(&e.path(), crate::MAX_SCAN_FILE_BYTES).ok())
         .collect()
 }
 
