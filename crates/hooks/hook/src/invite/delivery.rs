@@ -17,8 +17,16 @@ pub(crate) fn register_carriers(
     carriers: &'static [&'static InviteCarrier],
     other_lobbies: &'static [&'static str],
 ) {
-    let _ = CARRIERS.set(carriers);
-    let _ = OTHER_LOBBIES.set(other_lobbies);
+    if CARRIERS.set(carriers).is_err() {
+        crate::log!(
+            "warning: invite::register_carriers (CARRIERS) called more than once; ignoring duplicate"
+        );
+    }
+    if OTHER_LOBBIES.set(other_lobbies).is_err() {
+        crate::log!(
+            "warning: invite::register_carriers (OTHER_LOBBIES) called more than once; ignoring duplicate"
+        );
+    }
 }
 
 pub(super) fn carriers() -> &'static [&'static InviteCarrier] {

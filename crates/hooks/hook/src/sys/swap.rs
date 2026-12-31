@@ -193,7 +193,11 @@ pub(crate) struct SwapHostHooks {
 static HOST_HOOKS: std::sync::OnceLock<SwapHostHooks> = std::sync::OnceLock::new();
 
 pub(crate) fn register_host_hooks(hooks: SwapHostHooks) {
-    let _ = HOST_HOOKS.set(hooks);
+    if HOST_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: sys::swap::register_host_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 fn watch_modules() -> Vec<(usize, String)> {

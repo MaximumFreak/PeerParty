@@ -512,7 +512,11 @@ pub(crate) struct InviteNetHooks {
 static INVITE_HOOKS: std::sync::OnceLock<InviteNetHooks> = std::sync::OnceLock::new();
 
 pub(crate) fn register_invite_hooks(hooks: InviteNetHooks) {
-    let _ = INVITE_HOOKS.set(hooks);
+    if INVITE_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: net::register_invite_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 pub(crate) struct IpfwdNetHooks {
@@ -524,7 +528,9 @@ pub(crate) struct IpfwdNetHooks {
 static IPFWD_HOOKS: std::sync::OnceLock<IpfwdNetHooks> = std::sync::OnceLock::new();
 
 pub(crate) fn register_ipfwd_hooks(hooks: IpfwdNetHooks) {
-    let _ = IPFWD_HOOKS.set(hooks);
+    if IPFWD_HOOKS.set(hooks).is_err() {
+        crate::log!("warning: net::register_ipfwd_hooks called more than once; ignoring duplicate");
+    }
 }
 
 fn enqueue(q: &mut HashMap<Front, VecDeque<Event>>, target: Target, ev: Event) {

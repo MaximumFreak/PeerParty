@@ -4,7 +4,11 @@ use super::state::*;
 static IN_LOADER: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
 
 pub(crate) fn register_in_loader(f: fn() -> bool) {
-    let _ = IN_LOADER.set(f);
+    if IN_LOADER.set(f).is_err() {
+        crate::log!(
+            "warning: net::vlan::register_in_loader called more than once; ignoring duplicate"
+        );
+    }
 }
 
 /// Returns `(base, end)` of `peerparty_hook.dll` in memory (cached once).

@@ -106,11 +106,19 @@ static DNS_BYPASS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 static IN_LOADER: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
 
 pub(crate) fn register_dns_bypass(f: fn()) {
-    let _ = DNS_BYPASS.set(f);
+    if DNS_BYPASS.set(f).is_err() {
+        crate::log!(
+            "warning: config::modes::register_dns_bypass called more than once; ignoring duplicate"
+        );
+    }
 }
 
 pub(crate) fn register_in_loader(f: fn() -> bool) {
-    let _ = IN_LOADER.set(f);
+    if IN_LOADER.set(f).is_err() {
+        crate::log!(
+            "warning: config::modes::register_in_loader called more than once; ignoring duplicate"
+        );
+    }
 }
 
 pub fn mode(sdk: &str) -> Mode {

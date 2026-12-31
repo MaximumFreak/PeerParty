@@ -174,7 +174,11 @@ pub(crate) struct BaasLearnHooks {
 static BAAS_HOOKS: OnceLock<BaasLearnHooks> = OnceLock::new();
 
 pub(crate) fn register_baas_hooks(hooks: BaasLearnHooks) {
-    let _ = BAAS_HOOKS.set(hooks);
+    if BAAS_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: https::learn::register_baas_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 /// Whether at least one self-hostable BaaS SDK is detected and active for auto-discovery.

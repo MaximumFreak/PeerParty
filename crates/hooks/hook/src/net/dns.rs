@@ -153,7 +153,11 @@ pub(crate) struct DnsHttpsHooks {
 static HTTPS_HOOKS: OnceLock<DnsHttpsHooks> = OnceLock::new();
 
 pub(crate) fn register_https_hooks(hooks: DnsHttpsHooks) {
-    let _ = HTTPS_HOOKS.set(hooks);
+    if HTTPS_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: net::dns::register_https_hooks called more than once; ignoring duplicate"
+        );
+    }
 }
 
 fn offline_probe_redirect(host: &str) -> Option<String> {
@@ -241,7 +245,11 @@ static SERVICES: OnceLock<&'static [&'static DnsService]> = OnceLock::new();
 
 /// Registers the static DNS service table once from `hub::init_tables`.
 pub(crate) fn register_services(services: &'static [&'static DnsService]) {
-    let _ = SERVICES.set(services);
+    if SERVICES.set(services).is_err() {
+        crate::log!(
+            "warning: net::dns::register_services called more than once; ignoring duplicate"
+        );
+    }
 }
 
 fn services() -> &'static [&'static DnsService] {

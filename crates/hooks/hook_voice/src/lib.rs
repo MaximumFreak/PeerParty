@@ -25,20 +25,22 @@ pub(crate) use peerparty_hook_rt::host::net;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use peerparty_hook_rt::host::swap;
 
-/// Narrow UGS status callback wired by the Tier 3 composition root.
-pub struct UgsHooks {
-    /// Returns whether the Unity Gaming Services stand-in is wanted.
+/// Narrow voice-backend status callback wired by the Tier 3 composition root.
+pub struct VoiceBackendHooks {
+    /// Returns whether the external voice backend stand-in is wanted.
     pub wanted: fn() -> bool,
 }
 
-static UGS_HOOKS: std::sync::OnceLock<UgsHooks> = std::sync::OnceLock::new();
+static VOICE_BACKEND_HOOKS: std::sync::OnceLock<VoiceBackendHooks> = std::sync::OnceLock::new();
 
-/// Registers the UGS status callback from the Tier 3 composition root.
+/// Registers the voice-backend status callback from the Tier 3 composition root.
 ///
 /// Only the first registration takes effect; subsequent calls are ignored with a warning log.
-pub fn set_ugs_hooks(hooks: UgsHooks) {
-    if UGS_HOOKS.set(hooks).is_err() {
-        crate::log!("warning: hook_voice::set_ugs_hooks called more than once; ignoring duplicate");
+pub fn set_voice_backend_hooks(hooks: VoiceBackendHooks) {
+    if VOICE_BACKEND_HOOKS.set(hooks).is_err() {
+        crate::log!(
+            "warning: hook_voice::set_voice_backend_hooks called more than once; ignoring duplicate"
+        );
     }
 }
 
@@ -48,7 +50,9 @@ pub fn set_ugs_hooks(hooks: UgsHooks) {
 )]
 pub(crate) mod ugs {
     pub fn wanted() -> bool {
-        super::UGS_HOOKS.get().is_some_and(|h| (h.wanted)())
+        super::VOICE_BACKEND_HOOKS
+            .get()
+            .is_some_and(|h| (h.wanted)())
     }
 }
 #[cfg(windows)]
