@@ -650,6 +650,26 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertTrue(plan_wg["sanitizer_hook_rt"])
         self.assertFalse(plan_wg["coverage"])
 
+        for non_rust_path in (
+            "tools/hygiene_check.py",
+            "tools/test_verify_runner.py",
+            "tests/sdk/common.py",
+        ):
+            san_skip = wg.compute_sanitizer_plan(
+                self.graph,
+                event_name="pull_request",
+                changed_files=[non_rust_path],
+            )
+            self.assertFalse(san_skip["sanitizers"], non_rust_path)
+            self.assertFalse(san_skip["coverage"], non_rust_path)
+            miri_skip = wg.compute_miri_plan(
+                self.graph,
+                event_name="pull_request",
+                changed_files=[non_rust_path],
+            )
+            self.assertFalse(miri_skip["run_miri"], non_rust_path)
+            self.assertEqual(miri_skip["shards"], [], non_rust_path)
+
     def test_cli_sanitizer_plan_empty_changed_fails_safe(self) -> None:
         for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
             for env in ({}, {"CHANGED": ""}, {"CHANGED": "   \n\n  "}):

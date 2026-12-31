@@ -167,7 +167,7 @@ def compute_ci_plan(
     members_by_len = sorted(graph.members, key=len, reverse=True)
     hook_closure_set = set(graph.hook_closure)
 
-    run_all = event_name != "pull_request" or changed_files is None
+    run_all = event_name not in ("pull_request", "push") or changed_files is None
     files = changed_files or []
     norm_files = [normalize_path(f) for f in files]
     changed_members: set[str] = set()
@@ -252,14 +252,22 @@ def compute_ci_plan(
         ]
         linux_hook_members_sel = [m for m in graph.linux_hook_test_members if m in affected]
         linux_other_members_sel = linux_app_members_sel + linux_hook_members_sel
-        win_full_build = (
-            ("build-exe" in pr_labels)
-            or win_dll_check
-            or any(WIN_FULL_BUILD_RE.match(f) for f in norm_files)
-        )
-        linux_full_build = ("build-exe" in pr_labels) or any(
-            LINUX_FULL_BUILD_RE.match(f) for f in norm_files
-        )
+        if event_name == "push":
+            # On pushes to main, still build both shippable binaries whenever any
+            # workspace crate changed so publish-nightly stays up to date, while
+            # skipping full builds and nightly publishes for docs/tools-only merges.
+            has_shippable = bool(affected) or win_dll_check
+            win_full_build = has_shippable
+            linux_full_build = bool(affected)
+        else:
+            win_full_build = (
+                ("build-exe" in pr_labels)
+                or win_dll_check
+                or any(WIN_FULL_BUILD_RE.match(f) for f in norm_files)
+            )
+            linux_full_build = ("build-exe" in pr_labels) or any(
+                LINUX_FULL_BUILD_RE.match(f) for f in norm_files
+            )
 
         has_rs = any(p.endswith(".rs") for p in norm_files)
         run_fmt = any(is_rustfmt_workspace_path(p) for p in norm_files)
@@ -446,7 +454,7 @@ def compute_sanitizer_plan(
     if not full:
         members_by_len = sorted(graph.members, key=len, reverse=True)
         for f in norm_files:
-            if NON_CODE_RE.match(f):
+            if NON_CODE_RE.match(f) or f.startswith(("tools/", "tests/")):
                 continue
             owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
             if owner is not None:
@@ -489,7 +497,7 @@ def compute_miri_plan(
             if MIRI_FULL_RE.match(f):
                 run_all = True
                 break
-            if NON_CODE_RE.match(f):
+            if NON_CODE_RE.match(f) or f.startswith(("tools/", "tests/")):
                 continue
             owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
             if owner is not None:
