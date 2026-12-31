@@ -187,12 +187,23 @@ def _execute_step(
     except OSError as exc:
         dt = time.monotonic() - t0
         err_msg = f"failed to execute `{_format_cmd(s.cmd)}`: {exc}"
+        is_missing = isinstance(exc, FileNotFoundError)
         err_entry: dict[str, object] = {
             "name": s.name,
             "ok": False,
-            "rc": 127 if isinstance(exc, FileNotFoundError) else 1,
+            "rc": 127 if is_missing else 1,
             "duration_s": round(dt, 2),
             "tail": err_msg,
+            "diagnostics": [
+                {
+                    "file": "",
+                    "line": 0,
+                    "code": "missing-executable" if is_missing else "exec-error",
+                    "message": err_msg,
+                    "suggestion": "",
+                    "severity": "error",
+                }
+            ],
         }
         return err_entry, err_msg
     if as_json:

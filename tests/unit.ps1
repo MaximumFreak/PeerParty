@@ -27,6 +27,7 @@ $targetsCore = $false
 $excludesCore = $false
 $hasTestThreads = $false
 $explicitPkgs = [System.Collections.Generic.List[string]]::new()
+$excludedPkgs = [System.Collections.Generic.List[string]]::new()
 $restArgs = [System.Collections.Generic.List[string]]::new()
 for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
     $a = $CargoArgs[$i]
@@ -52,18 +53,17 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
         if ($pkg -eq 'peerparty_core') { $targetsCore = $true }
     }
     elseif ($a -eq '--exclude') {
-        $restArgs.Add($a)
         if ($i + 1 -lt $CargoArgs.Count) {
             $pkg = $CargoArgs[$i + 1]
+            $excludedPkgs.Add($pkg)
             if ($pkg -eq 'peerparty_core') { $excludesCore = $true }
-            $restArgs.Add($pkg)
             $i++
         }
     }
     elseif ($a -like '--exclude=*') {
         $pkg = $a.Substring($a.IndexOf('=') + 1)
+        $excludedPkgs.Add($pkg)
         if ($pkg -eq 'peerparty_core') { $excludesCore = $true }
-        $restArgs.Add($a)
     }
     elseif ($a -eq '--test-threads') {
         $hasTestThreads = $true
@@ -129,7 +129,11 @@ try {
             & cargo nextest run --profile ci @coreThreadArgs --locked -p peerparty_core @restArgs
             $coreRc = $LASTEXITCODE
             if ($coreRc -ne 0 -and $coreRc -ne 4) { exit $coreRc }
-            & cargo nextest run --profile ci --locked --workspace --exclude peerparty_core @restArgs
+            $otherExcludeArgs = @()
+            foreach ($ex in $excludedPkgs) {
+                $otherExcludeArgs += @('--exclude', $ex)
+            }
+            & cargo nextest run --profile ci --locked --workspace --exclude peerparty_core @otherExcludeArgs @restArgs
             $otherRc = $LASTEXITCODE
             if ($otherRc -ne 0 -and $otherRc -ne 4) { exit $otherRc }
             if ($coreRc -eq 4 -and $otherRc -eq 4) { exit 4 }

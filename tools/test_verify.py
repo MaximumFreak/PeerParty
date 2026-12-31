@@ -315,7 +315,14 @@ class VerifyPlanTests(unittest.TestCase):
         )
         self.assertEqual(
             [s.name for s in steps],
-            ["hygiene", "tools-tests", "check-vendor-retour", "ruff", "ruff-format"],
+            [
+                "hygiene",
+                "tools-tests",
+                "check-vendor-retour",
+                "check-notices",
+                "ruff",
+                "ruff-format",
+            ],
         )
         self.assertEqual(len([w for w in warnings if "naga" not in w]), 4)
 
@@ -334,7 +341,7 @@ class VerifyPlanTests(unittest.TestCase):
         )
         self.assertEqual(
             [s.name for s in steps_no_linters],
-            ["hygiene", "tools-tests", "check-vendor-retour"],
+            ["hygiene", "tools-tests", "check-vendor-retour", "check-notices"],
         )
         self.assertTrue(all("naga" in w for w in warnings_no_linters), warnings_no_linters)
 

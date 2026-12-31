@@ -364,9 +364,16 @@ def _insert_env_vars_doc(text: str, slug: str, display: str) -> str | None:
     return "".join(lines)
 
 
-def _update_architecture_map(root: pathlib.Path, *, dry_run: bool) -> bool:
+def _update_architecture_map(
+    root: pathlib.Path,
+    *,
+    dry_run: bool,
+    cargo_would_change: bool = False,
+) -> bool:
     """Regenerate `docs/architecture-map.md` using `tools/workspace_graph` if valid."""
     map_path = root / wg.ARCHITECTURE_MAP_REL
+    if dry_run and cargo_would_change and map_path.is_file():
+        return True
     if not (root / "Cargo.toml").is_file():
         return False
     try:
@@ -493,7 +500,11 @@ def wire_workspace(
                 if not dry_run:
                     design_path.write_text(updated, encoding="utf-8", newline="\n")
                 wired.append("docs/design.md")
-    if _update_architecture_map(root, dry_run=dry_run):
+    if _update_architecture_map(
+        root,
+        dry_run=dry_run,
+        cargo_would_change="Cargo.toml" in wired,
+    ):
         wired.append("docs/architecture-map.md")
     return wired
 

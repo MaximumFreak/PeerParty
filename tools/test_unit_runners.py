@@ -206,6 +206,17 @@ class UnitRunnersTests(unittest.TestCase):
         self.assertIn("elseif ($a -like '--manifest-path=*')", text)
         self.assertIn("$restArgs.Add($CargoArgs[$i + 1])", text)
         self.assertIn("@('--test-threads', '6')", text)
+        self.assertIn("$excludedPkgs = [System.Collections.Generic.List[string]]::new()", text)
+        ex_idx = text.index("elseif ($a -eq '--exclude')")
+        ex_eq_idx = text.index("elseif ($a -like '--exclude=*')")
+        tt_idx = text.index("elseif ($a -eq '--test-threads')")
+        ex_branch = text[ex_idx:ex_eq_idx]
+        self.assertIn("$excludedPkgs.Add($pkg)", ex_branch)
+        self.assertNotIn("$restArgs.Add", ex_branch)
+        ex_eq_branch = text[ex_eq_idx:tt_idx]
+        self.assertIn("$excludedPkgs.Add($pkg)", ex_eq_branch)
+        self.assertNotIn("$restArgs.Add", ex_eq_branch)
+        self.assertIn("@otherExcludeArgs @restArgs", text)
         # Ensure the --manifest-path branch advances $i to consume its value.
         idx = text.index("elseif ($a -eq '--manifest-path')")
         branch = text[idx : idx + 280]
