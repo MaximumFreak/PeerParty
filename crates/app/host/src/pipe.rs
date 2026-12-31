@@ -26,7 +26,7 @@
 use std::io::{self, BufReader, IoSlice, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::Duration;
 
 use peerparty_protocol::ipc::{HookMsg, HostMsg, MAX_HOOK_LINE, read_line_capped};
@@ -40,6 +40,11 @@ use super::pipe_platform::{PipePlatformState, PipeWakeup};
 /// Bounded write timeout for loopback TCP IPC sockets so a stalled or suspended
 /// starter/game process cannot pin the writer thread forever.
 const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Maximum number of decoded inbound hook messages queued for the host.
+const INBOUND_CAP: usize = 1024;
+/// Maximum number of outbound writer commands queued for the hook.
+const OUTBOUND_CAP: usize = 512;
 
 /// Monotonic sequence bumped each time an IPC reader thread enqueues a `HookMsg`,
 /// paired with `desktop::notify_input()` so `SessionHost::step()` wakes with 0 ms latency.
@@ -61,7 +66,7 @@ pub(crate) enum WriterCmd {
 /// writing end to the writer thread without blocking on in-flight writes.
 #[derive(Clone)]
 pub(crate) struct PipeWriter {
-    tx: Sender<WriterCmd>,
+    tx: SyncSender<WriterCmd>,
     next_id: Arc<AtomicU64>,
     connected_id: Arc<AtomicU64>,
 }
@@ -84,7 +89,7 @@ pub struct Pipe {
     pub endpoint: IpcEndpoint,
     /// Receiver yielding decoded [`HookMsg`] messages from connected hook processes.
     pub rx: Receiver<HookMsg>,
-    pub(crate) tx: Sender<WriterCmd>,
+    pub(crate) tx: SyncSender<WriterCmd>,
     shutdown: Arc<AtomicBool>,
     wakeup: PipeWakeup,
     #[cfg_attr(
@@ -144,10 +149,10 @@ impl Pipe {
     pub(crate) fn start(
         endpoint: IpcEndpoint,
         wakeup: PipeWakeup,
-        listen: impl FnOnce(Sender<HookMsg>, PipeWriter, Arc<AtomicBool>) + Send + 'static,
+        listen: impl FnOnce(SyncSender<HookMsg>, PipeWriter, Arc<AtomicBool>) + Send + 'static,
     ) -> Option<Pipe> {
-        let (in_tx, rx) = mpsc::channel();
-        let (tx, out_rx) = mpsc::channel::<WriterCmd>();
+        let (in_tx, rx) = mpsc::sync_channel(INBOUND_CAP);
+        let (tx, out_rx) = mpsc::sync_channel::<WriterCmd>(OUTBOUND_CAP);
         let next_id = Arc::new(AtomicU64::new(0));
         let connected_id = Arc::new(AtomicU64::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -188,7 +193,13 @@ impl Pipe {
 
     /// Enqueues a [`HostMsg`] to be sent to the newest connected hook process.
     pub fn send(&self, msg: &HostMsg) {
-        let _ = self.tx.send(WriterCmd::Send(msg.to_line()));
+        static DROPPED: AtomicU64 = AtomicU64::new(0);
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(WriterCmd::Send(msg.to_line())) {
+            let n = DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == 1 || n.is_power_of_two() {
+                eprintln!("peerparty: host pipe outbound queue full ({n} dropped)");
+            }
+        }
     }
 }
 
@@ -240,7 +251,7 @@ impl Drop for TcpWriteHalf {
 /// open with the token, is dropped (`TcpIpcServer::accept`).
 fn listen_tcp(
     server: TcpIpcServer,
-    tx: Sender<HookMsg>,
+    tx: SyncSender<HookMsg>,
     writer: PipeWriter,
     shutdown: Arc<AtomicBool>,
 ) {
@@ -271,16 +282,25 @@ fn listen_tcp(
 }
 
 /// The hook's messages as they come; a line that isn't one this build knows is skipped.
-pub(crate) fn reader(stream: impl Read, tx: Sender<HookMsg>) {
+pub(crate) fn reader(stream: impl Read, tx: SyncSender<HookMsg>) {
+    static DROPPED: AtomicU64 = AtomicU64::new(0);
     let mut r = BufReader::new(stream);
     let mut line = Vec::new();
     while read_line_capped(&mut r, &mut line, MAX_HOOK_LINE) {
         if let Some(msg) = std::str::from_utf8(&line).ok().and_then(HookMsg::from_line) {
-            if tx.send(msg).is_err() {
-                break;
+            match tx.try_send(msg) {
+                Ok(()) => {
+                    HOOK_MSG_SEQ.fetch_add(1, Ordering::Release);
+                    peerparty_display::desktop::notify_input();
+                }
+                Err(TrySendError::Full(_)) => {
+                    let n = DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n == 1 || n.is_power_of_two() {
+                        eprintln!("peerparty: host pipe inbound queue full ({n} dropped)");
+                    }
+                }
+                Err(TrySendError::Disconnected(_)) => break,
             }
-            HOOK_MSG_SEQ.fetch_add(1, Ordering::Release);
-            peerparty_display::desktop::notify_input();
         }
     }
 }
@@ -342,6 +362,7 @@ pub(crate) mod tests {
     use super::*;
     use peerparty_protocol::ipc::{MAX_HOST_LINE, Notice};
     use peerparty_protocol::transport::TcpIpcClient;
+    use std::sync::mpsc::Sender;
 
     /// The hook's side of one exchange: its messages arrive typed (a state's 64-bit id
     /// exact, a line this build doesn't know skipped), and a command comes back.
@@ -473,7 +494,7 @@ pub(crate) mod tests {
             }
         }
 
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(OUTBOUND_CAP);
         let next_id = Arc::new(AtomicU64::new(0));
         let connected_id = Arc::new(AtomicU64::new(0));
         let pw = PipeWriter {
@@ -700,5 +721,32 @@ pub(crate) mod tests {
             v.get("other").and_then(serde_json::Value::as_bool),
             Some(true)
         );
+    }
+
+    #[test]
+    fn bounded_channels_drop_instead_of_blocking() {
+        let (in_tx, in_rx) = mpsc::sync_channel(1);
+        let (out_tx, _out_rx) = mpsc::sync_channel::<WriterCmd>(1);
+        let pipe = Pipe {
+            endpoint: IpcEndpoint::TcpToken {
+                addr: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                token: String::new(),
+            },
+            rx: in_rx,
+            tx: out_tx,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            wakeup: PipeWakeup::tcp(std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
+            platform: PipePlatformState::new(Arc::new(AtomicU64::new(0))),
+        };
+        // Sending more than capacity must return immediately without blocking.
+        pipe.send(&HostMsg::Accept { id: 1 });
+        pipe.send(&HostMsg::Accept { id: 2 });
+
+        // Reader must drop excess inbound messages without blocking when queue is full.
+        let note = HookMsg::Note(Notice::cant_join("A")).to_line();
+        let data = format!("{note}\n{note}\n{note}\n");
+        reader(data.as_bytes(), in_tx);
+        assert!(pipe.rx.try_recv().is_ok());
+        assert!(pipe.rx.try_recv().is_err());
     }
 }

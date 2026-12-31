@@ -3,7 +3,7 @@
 use std::os::windows::io::FromRawHandle;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 
 use peerparty_display::desktop::{self, Rect};
 use peerparty_gfx::{frame, ring};
@@ -124,7 +124,7 @@ fn connect(h: usize) -> std::fs::File {
 fn listen(
     name: String,
     first: PipePair,
-    tx: Sender<HookMsg>,
+    tx: SyncSender<HookMsg>,
     writer: PipeWriter,
     shutdown: Arc<AtomicBool>,
 ) {

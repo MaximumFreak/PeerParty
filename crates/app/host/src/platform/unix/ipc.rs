@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 
 use peerparty_display::desktop::{self, Rect};
 use peerparty_gfx::{frame, ring};
@@ -19,7 +19,7 @@ use crate::session_launch::SessionLaunch;
 /// Commands to the hook from another thread than the one reading `rx` (Linux's
 /// `--invite`, backend/linux/control.rs).
 pub struct Commands {
-    tx: Sender<WriterCmd>,
+    tx: SyncSender<WriterCmd>,
     connected_id: Arc<AtomicU64>,
 }
 
@@ -27,7 +27,7 @@ impl Commands {
     /// Sends `msg` to the newest connection; whether there is one.
     pub fn send(&self, msg: &HostMsg) -> bool {
         let connected = self.connected_id.load(Ordering::Acquire) != 0;
-        connected && self.tx.send(WriterCmd::Send(msg.to_line())).is_ok()
+        connected && self.tx.try_send(WriterCmd::Send(msg.to_line())).is_ok()
     }
 }
 
