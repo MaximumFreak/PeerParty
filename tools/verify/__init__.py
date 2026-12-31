@@ -70,12 +70,12 @@ from .runner import (  # noqa: E402, F401
 
 
 def _list_shellcheck_files(root: pathlib.Path) -> tuple[str, ...]:
-    """Return sorted deduplicated tracked and untracked (non-ignored) shellcheck targets."""
+    """Return sorted deduplicated existing tracked and untracked (non-ignored) shellcheck targets."""
     tracked = _git_lines(root, ["ls-files", "--", ".githooks/*", "*.sh"])[1]
     untracked = _git_lines(
         root, ["ls-files", "--others", "--exclude-standard", "--", ".githooks/*", "*.sh"]
     )[1]
-    return tuple(sorted(set(tracked) | set(untracked)))
+    return tuple(sorted(p for p in (set(tracked) | set(untracked)) if (root / p).is_file()))
 
 
 def main(argv: list[str] | None = None) -> int:
