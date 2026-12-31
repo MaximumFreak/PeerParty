@@ -57,9 +57,22 @@ runs:
         artifacts: PeerParty-Linux-SteamOS.AppImage=${{ steps.package.outputs.sha256 }}
         extra-artifacts-dir: linux-bin
 
-    - name: Stage THIRD-PARTY-NOTICES.md for attestation and signing
+    - name: Stage THIRD-PARTY-NOTICES.md and SHA256SUMS for attestation and signing
       shell: bash
-      run: cp THIRD-PARTY-NOTICES.md release-assets/THIRD-PARTY-NOTICES.md
+      run: |
+        set -euo pipefail
+        cp THIRD-PARTY-NOTICES.md release-assets/THIRD-PARTY-NOTICES.md
+        cat \
+          release-assets/peerparty.exe.sha256 \
+          release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
+          > release-assets/SHA256SUMS
+        (
+          cd release-assets
+          sha256sum \
+            peerparty-windows-sbom.cdx.json \
+            peerparty-linux-sbom.cdx.json \
+            THIRD-PARTY-NOTICES.md
+        ) >> release-assets/SHA256SUMS
 
     - name: Generate build provenance attestations
       uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
@@ -67,8 +80,12 @@ runs:
         subject-path: |
           release-assets/peerparty.exe
           release-assets/PeerParty-Linux-SteamOS.AppImage
+          release-assets/peerparty-windows-sbom.cdx.json
+          release-assets/peerparty-linux-sbom.cdx.json
+          release-assets/THIRD-PARTY-NOTICES.md
+          release-assets/SHA256SUMS
 
-    - name: Generate SHA256SUMS and sign nightly assets with Cosign
+    - name: Verify SHA256SUMS and sign nightly assets with Cosign
       uses: ./.github/actions/sign-release-assets
       with:
         assets-dir: release-assets

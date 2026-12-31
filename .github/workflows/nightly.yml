@@ -85,7 +85,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls
-          key: hooks-testexe-v4-${{ steps.meta.outputs.hook_hash }}
+          key: hooks-testexe-v5-${{ steps.meta.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -159,7 +159,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls
-          key: hooks-testexe-v4-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v5-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built hook DLLs
@@ -176,7 +176,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls
-          key: hooks-testexe-v4-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v5-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Check prebuilt hook DLLs

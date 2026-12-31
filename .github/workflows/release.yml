@@ -511,7 +511,7 @@ jobs:
             release-assets/THIRD-PARTY-NOTICES.md
             release-assets/SHA256SUMS
 
-      - name: Generate SHA256SUMS and sign release assets with Cosign
+      - name: Verify SHA256SUMS and sign release assets with Cosign
         uses: ./.github/actions/sign-release-assets
         with:
           assets-dir: release-assets
