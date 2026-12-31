@@ -76,9 +76,8 @@ pub(super) fn take_ssdp_reply(
 
 pub(super) fn is_chunked(head: &str) -> bool {
     header(head, "transfer-encoding").is_some_and(|v| {
-        v.as_bytes()
-            .windows(7)
-            .any(|w| w.eq_ignore_ascii_case(b"chunked"))
+        v.split(',')
+            .any(|tok| tok.trim().as_bytes().eq_ignore_ascii_case(b"chunked"))
     })
 }
 
@@ -172,11 +171,12 @@ pub(super) fn next_element<'a>(s: &'a str, name: &str) -> Option<(&'a str, usize
             let mut from = after;
             while let Some(coff) = s[from..].find("</") {
                 let pos = from + coff;
-                if s[pos + 2..]
-                    .strip_prefix(tname)
-                    .is_some_and(|r| r.starts_with('>'))
-                {
-                    return Some((&s[after..pos], pos + 3 + tname.len()));
+                if let Some(after_name) = s[pos + 2..].strip_prefix(tname) {
+                    let trimmed = after_name.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                    if trimmed.starts_with('>') {
+                        let ws = after_name.len() - trimmed.len();
+                        return Some((&s[after..pos], pos + 2 + tname.len() + ws + 1));
+                    }
                 }
                 from = pos + 2;
             }

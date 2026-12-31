@@ -316,7 +316,8 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
             .checked_sub(6)
             .and_then(|st| b.get(st..i).map(|p| (st, p)))
             .is_some_and(|(st, p)| {
-                matches!(p, [b'/', b'm', b'n', b't', b'/', c] if c.is_ascii_alphabetic())
+                p.get(..5).is_some_and(|m| m.eq_ignore_ascii_case(b"/mnt/"))
+                    && p.get(5).is_some_and(u8::is_ascii_alphabetic)
                     && is_path_or_file_uri_start(s, st, true, false)
             });
         let preceded_by_var_or_host = i.checked_sub(4).is_some_and(|st| {
