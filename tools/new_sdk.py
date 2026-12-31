@@ -20,6 +20,7 @@ import json
 import pathlib
 import re
 import sys
+from typing import NoReturn
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -649,9 +650,24 @@ def scaffold(
     return targets
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Scaffold a new #![forbid(unsafe_code)] BaaS hook crate in PeerParty."
+class _JsonAwareArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that emits `ErrorResult` JSON to stdout when `--json` is set."""
+
+    def __init__(self, *args: object, as_json: bool = False, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self._as_json = as_json
+
+    def error(self, message: str) -> NoReturn:
+        if self._as_json:
+            print(json.dumps({"error": message}))
+            raise SystemExit(2)
+        super().error(message)
+
+
+def build_parser(*, as_json: bool = False) -> argparse.ArgumentParser:
+    parser = _JsonAwareArgumentParser(
+        description="Scaffold a new #![forbid(unsafe_code)] BaaS hook crate in PeerParty.",
+        as_json=as_json,
     )
     parser.add_argument(
         "--name",
@@ -751,7 +767,8 @@ def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> se
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw_argv = sys.argv[1:] if argv is None else argv
+    args = build_parser(as_json="--json" in raw_argv).parse_args(argv)
     warnings: list[str] = []
     backups: dict[pathlib.Path, bytes | None] = {}
     created_dirs: list[pathlib.Path] = []

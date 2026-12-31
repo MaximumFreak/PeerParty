@@ -511,6 +511,93 @@ class VerifyRunnerDiagnosticsTests(unittest.TestCase):
         self.assertFalse(data["ok"])
         self.assertIn("origin/main...HEAD", data["error"])
 
+    def test_execute_step_json_separates_stderr_warning_from_stdout_json(self) -> None:
+        from verify import runner as vr
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        notices_payload = json.dumps(
+            {
+                "ok": False,
+                "errors": ["THIRD-PARTY-NOTICES.md: foo 1.0.0 missing from notices"],
+            }
+        )
+        script = (
+            "import sys; "
+            "sys.stderr.write('warning: check_notices.py: fallback notice\\n'); "
+            f"sys.stdout.write({notices_payload!r} + '\\n'); "
+            "sys.exit(1)"
+        )
+        step = verify.Step("check-notices", (sys.executable, "-c", script))
+        entry, _ = vr._execute_step(step, root=root, as_json=True, capture=True)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["rc"], 1)
+        self.assertEqual(entry["tail"], "")
+        diags = entry.get("diagnostics")
+        self.assertIsInstance(diags, list)
+        assert isinstance(diags, list)
+        self.assertEqual(len(diags), 1)
+        self.assertIn("foo 1.0.0", str(diags[0]["message"]))
+
+        # When JSON parsing fails / yields no diagnostics, stderr is still preserved in tail.
+        err_only_step = verify.Step(
+            "check-notices",
+            (sys.executable, "-c", "import sys; sys.stderr.write('fatal crash\\n'); sys.exit(2)"),
+        )
+        err_entry, combined_out = vr._execute_step(
+            err_only_step, root=root, as_json=True, capture=True
+        )
+        self.assertFalse(err_entry["ok"])
+        self.assertEqual(err_entry["rc"], 2)
+        self.assertIn("fatal crash", str(err_entry["tail"]))
+        self.assertIn("fatal crash", combined_out)
+
+    def test_execute_step_json_hygiene_ignores_stderr_warning(self) -> None:
+        from verify import runner as vr
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        hygiene_payload = json.dumps(
+            {
+                "ok": False,
+                "violations": [
+                    {
+                        "rule": "doc-paths",
+                        "file": "README.md",
+                        "line": 1,
+                        "message": "missing link",
+                        "fix_cmd": "",
+                        "severity": "error",
+                    }
+                ],
+            }
+        )
+        script = (
+            "import sys; "
+            "sys.stderr.write('warning: stray diagnostic\\n'); "
+            f"sys.stdout.write({hygiene_payload!r} + '\\n'); "
+            "sys.exit(2)"
+        )
+        step = verify.Step("hygiene", (sys.executable, "-c", script))
+        entry, _ = vr._execute_step(step, root=root, as_json=True, capture=True)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["tail"], "")
+        violations = entry.get("violations")
+        self.assertIsInstance(violations, list)
+        assert isinstance(violations, list)
+        self.assertEqual(len(violations), 1)
+        self.assertEqual(violations[0]["rule"], "doc-paths")
+
+    def test_map_path_to_wsl_handles_timeout(self) -> None:
+        from verify import runner as vr
+
+        with mock.patch.object(
+            vr.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(cmd=["wsl"], timeout=30.0),
+        ) as mock_run:
+            result = vr.map_path_to_wsl(pathlib.Path("C:/repo"), "wsl.exe")
+        self.assertIsNone(result)
+        self.assertEqual(mock_run.call_args.kwargs.get("timeout"), 30.0)
+
 
 if __name__ == "__main__":
     unittest.main()

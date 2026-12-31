@@ -692,6 +692,36 @@ class NewSdkTests(unittest.TestCase):
             self.assertEqual(bad_err.getvalue(), "")
             self.assertIn("display name", json.loads(bad_out.getvalue())["error"])
 
+            # Missing required flags with --json emits JSON ErrorResult to stdout and exits 2.
+            miss_out = io.StringIO()
+            miss_err = io.StringIO()
+            with (
+                contextlib.redirect_stdout(miss_out),
+                contextlib.redirect_stderr(miss_err),
+                self.assertRaises(SystemExit) as miss_cm,
+            ):
+                new_sdk.main(["--json"])
+            self.assertEqual(miss_cm.exception.code, 2)
+            self.assertEqual(miss_err.getvalue(), "")
+            miss_payload = json.loads(miss_out.getvalue())
+            self.assertEqual(set(miss_payload.keys()), {"error"})
+            self.assertIn("required", miss_payload["error"])
+
+            # Unknown flag with --json emits JSON ErrorResult to stdout and exits 2.
+            unk_out = io.StringIO()
+            unk_err = io.StringIO()
+            with (
+                contextlib.redirect_stdout(unk_out),
+                contextlib.redirect_stderr(unk_err),
+                self.assertRaises(SystemExit) as unk_cm,
+            ):
+                new_sdk.main(["--name", "delta", "--display", "Delta", "--unknown-flag", "--json"])
+            self.assertEqual(unk_cm.exception.code, 2)
+            self.assertEqual(unk_err.getvalue(), "")
+            unk_payload = json.loads(unk_out.getvalue())
+            self.assertEqual(set(unk_payload.keys()), {"error"})
+            self.assertIn("unrecognized arguments", unk_payload["error"])
+
     def test_scaffold_rolls_back_on_mid_loop_failure(self) -> None:
         from unittest import mock
 

@@ -663,6 +663,18 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
             self.assertEqual(vp.resolve_target_dir(dry_run=True), "/env/target")
             mock_run.assert_not_called()
 
+        with (
+            mock.patch.dict(vp.os.environ, {"CARGO_TARGET_DIR": ""}, clear=False),
+            mock.patch.object(vp.shutil, "which", return_value="/usr/bin/cargo"),
+            mock.patch.object(
+                vp.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(cmd=["cargo", "metadata"], timeout=30.0),
+            ) as mock_run,
+        ):
+            self.assertEqual(vp.resolve_target_dir(), "target")
+            self.assertEqual(mock_run.call_args.kwargs.get("timeout"), 30.0)
+
     def test_no_cargo_runs_check_notices_when_supply_chain_triggered(self) -> None:
         _, steps_sc, _ = vp.build_plan(
             self.graph,
