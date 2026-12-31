@@ -4,7 +4,7 @@
 //! inside these frames.
 
 use std::io::{self, Read, Write};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 
 /// Text frames (Wire's).
@@ -399,24 +399,20 @@ pub struct DuplexMock {
 }
 
 /// Tuple returned when registering a WebSocket connection in [`WsSocketRegistry`].
-pub type WsSocketReg = (
-    u64,
-    std::sync::mpsc::SyncSender<String>,
-    std::sync::mpsc::Receiver<String>,
-);
+pub type WsSocketReg<M = String> = (u64, SyncSender<M>, Receiver<M>);
+
+type SocketMap<M> = std::collections::HashMap<u64, SyncSender<M>>;
 
 /// Bounded registry of active WebSocket outbound senders shared by BaaS stand-in hubs.
-pub struct WsSocketRegistry {
+pub struct WsSocketRegistry<M = String> {
     name: &'static str,
     max_sockets: usize,
     queue_cap: usize,
     next_id: std::sync::atomic::AtomicU64,
-    sockets: peerparty_core::sync::traced::Mutex<
-        std::collections::HashMap<u64, std::sync::mpsc::SyncSender<String>>,
-    >,
+    sockets: peerparty_core::sync::traced::Mutex<SocketMap<M>>,
 }
 
-impl WsSocketRegistry {
+impl<M> WsSocketRegistry<M> {
     /// Creates a new registry enforcing `max_sockets` concurrent senders and `queue_cap`
     /// buffered outbound messages per socket.
     pub fn new(name: &'static str, max_sockets: usize, queue_cap: usize) -> Self {
@@ -425,20 +421,14 @@ impl WsSocketRegistry {
             max_sockets,
             queue_cap,
             next_id: std::sync::atomic::AtomicU64::new(1),
-            sockets: peerparty_core::sync::traced::Mutex::new(
-                name,
-                std::collections::HashMap::new(),
-            ),
+            sockets: peerparty_core::sync::traced::Mutex::new(name, SocketMap::new()),
         }
     }
 
     fn lock(
         &self,
     ) -> crate::sys::lock_order::OrderedGuard<
-        peerparty_core::sync::traced::MutexGuard<
-            '_,
-            std::collections::HashMap<u64, std::sync::mpsc::SyncSender<String>>,
-        >,
+        peerparty_core::sync::traced::MutexGuard<'_, SocketMap<M>>,
     > {
         crate::sys::lock_order::lock_ordered(
             &self.sockets,
@@ -448,11 +438,11 @@ impl WsSocketRegistry {
     }
 
     /// Registers a new outbound channel sender if under `max_sockets`.
-    pub fn register(&self) -> Option<WsSocketReg> {
+    pub fn register(&self) -> Option<WsSocketReg<M>> {
         let conn_id = self
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(self.queue_cap);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<M>(self.queue_cap);
         let mut st = self.lock();
         if st.len() >= self.max_sockets {
             return None;
@@ -466,21 +456,34 @@ impl WsSocketRegistry {
         self.lock().remove(&conn_id);
     }
 
-    /// Broadcasts `text` to all registered sockets, cloning senders outside the lock
-    /// and pruning any disconnected receivers.
-    pub fn broadcast_pruning(&self, text: &str) {
+    /// Inserts a test sender directly under `conn_id`.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn insert_test_socket(&self, conn_id: u64, tx: SyncSender<M>) {
+        self.lock().insert(conn_id, tx);
+    }
+
+    /// Removes and returns the test sender registered under `conn_id`.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn take_test_socket(&self, conn_id: u64) -> Option<SyncSender<M>> {
+        self.lock().remove(&conn_id)
+    }
+}
+
+impl<M: for<'a> From<&'a str> + Clone> WsSocketRegistry<M> {
+    /// Broadcasts `text` to all registered sockets outside the lock, pruning disconnected
+    /// receivers and returning the number of sends dropped due to full outbound queues.
+    pub fn broadcast_pruning_counting_full(&self, text: &str) -> usize {
         let txs: Vec<_> = self
             .lock()
             .iter()
             .map(|(id, tx)| (*id, tx.clone()))
             .collect();
-        let mut stalled = Vec::new();
+        let (payload, mut stalled, mut full) = (M::from(text), Vec::new(), 0);
         for (id, tx) in txs {
-            if matches!(
-                tx.try_send(text.to_owned()),
-                Err(std::sync::mpsc::TrySendError::Disconnected(_))
-            ) {
-                stalled.push(id);
+            match tx.try_send(payload.clone()) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => full += 1,
+                Err(TrySendError::Disconnected(_)) => stalled.push(id),
             }
         }
         if !stalled.is_empty() {
@@ -489,32 +492,21 @@ impl WsSocketRegistry {
                 st.remove(&id);
             }
         }
+        full
     }
 
-    /// Broadcasts `text` to all registered sockets, returning the number of sends
-    /// dropped due to full outbound queues.
+    /// Broadcasts `text` to all registered sockets, pruning any disconnected receivers.
+    pub fn broadcast_pruning(&self, text: &str) {
+        self.broadcast_pruning_counting_full(text);
+    }
+
+    /// Broadcasts `text` to all registered sockets, returning the number of full drops.
     pub fn broadcast_counting_full(&self, text: &str) -> usize {
-        let st = self.lock();
-        st.values()
-            .filter(|tx| {
-                matches!(
-                    tx.try_send(text.to_owned()),
-                    Err(std::sync::mpsc::TrySendError::Full(_))
-                )
-            })
+        let payload = M::from(text);
+        self.lock()
+            .values()
+            .filter(|tx| matches!(tx.try_send(payload.clone()), Err(TrySendError::Full(_))))
             .count()
-    }
-
-    /// Inserts a test sender directly under `conn_id`.
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn insert_test_socket(&self, conn_id: u64, tx: std::sync::mpsc::SyncSender<String>) {
-        self.lock().insert(conn_id, tx);
-    }
-
-    /// Removes and returns the test sender registered under `conn_id`.
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn take_test_socket(&self, conn_id: u64) -> Option<std::sync::mpsc::SyncSender<String>> {
-        self.lock().remove(&conn_id)
     }
 }
 

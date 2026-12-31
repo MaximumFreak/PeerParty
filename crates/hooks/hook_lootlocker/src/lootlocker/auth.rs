@@ -378,11 +378,14 @@ pub fn handle_white_label(method: &str, clean_path: &str, body: &str) -> (u16, S
     match clean_path {
         "/white-label-login/sign-up" => {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
-            if st.white_label_tokens.len() < MAX_WHITE_LABEL {
-                st.white_label_tokens
-                    .entry(email.clone())
-                    .or_insert_with(mint_wl_token);
+            if !st.white_label_tokens.contains_key(&email)
+                && st.white_label_tokens.len() >= MAX_WHITE_LABEL
+            {
+                return (429, error_json("white-label account limit reached"));
             }
+            st.white_label_tokens
+                .entry(email.clone())
+                .or_insert_with(mint_wl_token);
             drop(st);
             white_label_user(None)
         }
@@ -391,10 +394,11 @@ pub fn handle_white_label(method: &str, clean_path: &str, body: &str) -> (u16, S
             let tok = if let Some(existing) = st.white_label_tokens.get(&email) {
                 existing.clone()
             } else {
-                let fresh = mint_wl_token();
-                if st.white_label_tokens.len() < MAX_WHITE_LABEL {
-                    st.white_label_tokens.insert(email.clone(), fresh.clone());
+                if st.white_label_tokens.len() >= MAX_WHITE_LABEL {
+                    return (429, error_json("white-label session limit reached"));
                 }
+                let fresh = mint_wl_token();
+                st.white_label_tokens.insert(email.clone(), fresh.clone());
                 fresh
             };
             drop(st);
@@ -701,5 +705,26 @@ mod tests {
         assert!(set.contains(&0));
         assert!(set.contains(&42));
         assert_eq!(set.len(), 2);
+    }
+
+    #[test]
+    fn white_label_returns_429_for_new_email_at_cap() {
+        for i in 0..super::MAX_WHITE_LABEL {
+            let body = format!(r#"{{"email":"u{i}@local.lan"}}"#);
+            let (code, _) = super::handle_white_label("POST", "/white-label-login/login", &body);
+            assert_eq!(code, 200, "email {i} should fit under MAX_WHITE_LABEL");
+        }
+        let overflow = r#"{"email":"overflow@local.lan"}"#;
+        let (signup_code, _) =
+            super::handle_white_label("POST", "/white-label-login/sign-up", overflow);
+        assert_eq!(signup_code, 429);
+        let (login_code, _) =
+            super::handle_white_label("POST", "/white-label-login/login", overflow);
+        assert_eq!(login_code, 429);
+        // Existing email continues to succeed while at capacity.
+        let existing = r#"{"email":"u0@local.lan"}"#;
+        let (existing_code, _) =
+            super::handle_white_label("POST", "/white-label-login/login", existing);
+        assert_eq!(existing_code, 200);
     }
 }
