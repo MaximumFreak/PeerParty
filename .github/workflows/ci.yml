@@ -23,11 +23,11 @@ permissions: {}
 jobs:
   changes:
     name: Change Plan
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     permissions:
       contents: read
+      packages: read
       pull-requests: read
     outputs:
       test_core: ${{ steps.plan.outputs.test_core }}
@@ -61,11 +61,12 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'push' && 0 || 2 }}
+          fetch-depth: ${{ github.event_name == 'schedule' && 1 || (github.event_name == 'push' && 0 || 2) }}
           persist-credentials: false
 
       - name: Detect whether Cargo.toml or Cargo.lock changed for LTO release checks
         id: release_check
+        if: github.event_name != 'schedule'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -100,6 +101,7 @@ jobs:
 
       - name: Compute affected crates and hook cache key
         id: plan
+        if: github.event_name != 'schedule'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -124,7 +126,7 @@ jobs:
 
       - name: Check x64 hook DLL cache
         id: hook_cache_x64
-        if: steps.plan.outputs.win_full_build == 'true'
+        if: github.event_name != 'schedule' && steps.plan.outputs.win_full_build == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook64.dll
@@ -134,7 +136,7 @@ jobs:
 
       - name: Check x86 hook DLL cache
         id: hook_cache_x86
-        if: steps.plan.outputs.win_full_build == 'true'
+        if: github.event_name != 'schedule' && steps.plan.outputs.win_full_build == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls/peerparty_hook32.dll
@@ -142,9 +144,25 @@ jobs:
           lookup-only: true
           enableCrossOsArchive: true
 
+      # Verify the pinned Linux CI container image signature inline before any
+      # container job starts, eliminating a separate serial runner allocation and queue hop.
+      - name: Verify Linux CI image signature with Cosign
+        if: >-
+          (steps.plan.outputs.linux_ci == 'true' && (
+            steps.plan.outputs.linux_app_pkgs != '' ||
+            steps.plan.outputs.linux_full_build == 'true'
+          )) ||
+          github.event_name == 'workflow_dispatch' ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.release_check.outputs.run_release_check == 'true')
+        uses: ./.github/actions/verify-ci-image
+        with:
+          image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
+
   lint:
     name: Lint, Format & Supply Chain
     needs: changes
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1144,36 +1162,9 @@ jobs:
         with:
           mode: save
 
-  verify-ci-image:
-    name: Verify Linux CI Image Signature (Cosign)
-    needs: changes
-    if: >-
-      (needs.changes.outputs.linux_ci == 'true' && (
-        needs.changes.outputs.linux_app_pkgs != '' ||
-        needs.changes.outputs.linux_full_build == 'true'
-      )) ||
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'schedule' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.run_release_check == 'true')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Verify Linux CI image signature with Cosign
-        uses: ./.github/actions/verify-ci-image
-        with:
-          image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:f294e656885c61d9a8839d9f837b4ffa30c6575093b15c83e26f2bd238a3091b
-
   linux-app:
     name: Linux Checks & Tests (app & vk_layer)
-    needs: [changes, verify-ci-image]
+    needs: changes
     if: needs.changes.outputs.linux_ci == 'true' && needs.changes.outputs.linux_app_pkgs != ''
     runs-on: ubuntu-latest
     permissions:
@@ -1283,7 +1274,7 @@ jobs:
 
   linux-build:
     name: Linux Build (SteamOS / x86_64)
-    needs: [changes, verify-ci-image]
+    needs: changes
     if: needs.changes.outputs.linux_full_build == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -1379,9 +1370,9 @@ jobs:
 
   linux-release-check:
     name: Release Profile Build Check (Linux)
-    needs: [changes, verify-ci-image]
+    needs: changes
     if: >-
-      always() && needs.verify-ci-image.result == 'success' && (
+      always() && needs.changes.result == 'success' && (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.run_release_check == 'true')
@@ -1518,7 +1509,6 @@ jobs:
     name: Build & Test (Linux / SteamOS)
     needs:
       - changes
-      - verify-ci-image
       - linux-core
       - linux-hooks
       - linux-app
