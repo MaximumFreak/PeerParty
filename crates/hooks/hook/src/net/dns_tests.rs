@@ -166,36 +166,39 @@ fn interned_rejects_interior_nul_and_deduplicates_valid_ips() {
 
 #[test]
 fn strip_peer_ip_port_normalizes_only_nonzero_peerparty_virtual_ips() {
-    // Stand-in range 198.18.0.0/15 (both 198.18.x.y and 198.19.x.y).
+    // Stand-in range 198.18.0.0/15 (both 198.18.x.y and 198.19.x.y) is always stripped.
+    for routes_vlan in [true, false] {
+        assert_eq!(
+            strip_peer_ip_port_with("198.18.210.66:55435", routes_vlan).as_deref(),
+            Some("198.18.210.66")
+        );
+        assert_eq!(
+            strip_peer_ip_port_with("198.19.42.7:12345", routes_vlan).as_deref(),
+            Some("198.19.42.7")
+        );
+        // Whitespace around IP:port is trimmed.
+        assert_eq!(
+            strip_peer_ip_port_with("  198.18.210.66:55435 \t", routes_vlan).as_deref(),
+            Some("198.18.210.66")
+        );
+    }
+    // Virtual LAN range 10.240.0.0/12 is stripped only when 10.240/12 is actively routed.
     assert_eq!(
-        strip_peer_ip_port("198.18.210.66:55435").as_deref(),
-        Some("198.18.210.66")
-    );
-    assert_eq!(
-        strip_peer_ip_port("198.19.42.7:12345").as_deref(),
-        Some("198.19.42.7")
-    );
-    // Virtual LAN range 10.240.0.0/12.
-    assert_eq!(
-        strip_peer_ip_port("10.240.12.34:55435").as_deref(),
+        strip_peer_ip_port_with("10.240.12.34:55435", true).as_deref(),
         Some("10.240.12.34")
     );
-    // Whitespace around IP:port is trimmed.
-    assert_eq!(
-        strip_peer_ip_port("  198.18.210.66:55435 \t").as_deref(),
-        Some("198.18.210.66")
-    );
+    assert_eq!(strip_peer_ip_port_with("10.240.12.34:55435", false), None);
 
     // Rejected / untouched cases.
-    assert_eq!(strip_peer_ip_port("198.18.210.66:0"), None);
-    assert_eq!(strip_peer_ip_port("10.240.12.34:0"), None);
-    assert_eq!(strip_peer_ip_port("198.18.210.66"), None);
-    assert_eq!(strip_peer_ip_port("10.240.12.34"), None);
-    assert_eq!(strip_peer_ip_port("217.145.230.203:55435"), None);
-    assert_eq!(strip_peer_ip_port("192.168.1.5:55435"), None);
-    assert_eq!(strip_peer_ip_port("127.0.0.1:8080"), None);
-    assert_eq!(strip_peer_ip_port("example.com"), None);
-    assert_eq!(strip_peer_ip_port("example.com:55435"), None);
+    assert_eq!(strip_peer_ip_port_with("198.18.210.66:0", true), None);
+    assert_eq!(strip_peer_ip_port_with("10.240.12.34:0", true), None);
+    assert_eq!(strip_peer_ip_port_with("198.18.210.66", true), None);
+    assert_eq!(strip_peer_ip_port_with("10.240.12.34", true), None);
+    assert_eq!(strip_peer_ip_port_with("217.145.230.203:55435", true), None);
+    assert_eq!(strip_peer_ip_port_with("192.168.1.5:55435", true), None);
+    assert_eq!(strip_peer_ip_port_with("127.0.0.1:8080", true), None);
+    assert_eq!(strip_peer_ip_port_with("example.com", true), None);
+    assert_eq!(strip_peer_ip_port_with("example.com:55435", true), None);
 }
 
 #[test]
