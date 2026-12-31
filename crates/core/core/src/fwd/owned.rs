@@ -17,6 +17,38 @@ pub fn is_routable(ip: Ipv4Addr) -> bool {
     is_stand_in(ip) || is_vlan_ip(ip)
 }
 
+/// Whether any non-loopback, non-unspecified local interface network in `nets`
+/// (`(address, mask)` wire bytes) overlaps PeerParty's RFC 1918 range (`10.240.0.0/12`).
+/// Ignores PeerParty's own loopback backing addresses (`127.100.0.1..=16`).
+pub(super) fn ipv4_networks_overlap_vlan(nets: &[([u8; 4], [u8; 4])]) -> bool {
+    let base = u32::from(Ipv4Addr::new(10, 240, 0, 0));
+    let vlan_mask = u32::from(Ipv4Addr::new(255, 240, 0, 0));
+    nets.iter().any(|(addr, mask)| {
+        let ip = Ipv4Addr::from(*addr);
+        if ip.is_loopback() || ip.is_unspecified() || is_vlan_backing(ip) {
+            return false;
+        }
+        let mask_bits = u32::from_be_bytes(*mask);
+        if mask_bits == 0 {
+            return is_vlan_ip(ip);
+        }
+        let common = vlan_mask & mask_bits;
+        (u32::from(ip) & common) == (base & common)
+    })
+}
+
+/// Whether any local network adapter on this PC overlaps `10.240.0.0/12`.
+pub fn local_overlaps_vlan_range() -> bool {
+    ipv4_networks_overlap_vlan(&crate::sys::ipv4_networks())
+}
+
+/// Whether internet stand-in addresses default to RFC 1918 `10.240.0.0/12` on this PC
+/// (`true` when no local network adapter overlaps `10.240.0.0/12`; otherwise falls back
+/// to `198.18.0.0/15`).
+pub fn default_rfc1918_stand_in() -> bool {
+    !local_overlaps_vlan_range()
+}
+
 /// Maximum number of game ports reported by `Forwarder::listening_ports`.
 pub(super) const MAX_LISTENING_PORTS: usize = 8;
 

@@ -58,8 +58,9 @@ pub struct GameState {
     pub me_slot: u32,
     /// This copy's own routable private / virtual LAN IP (never a public internet address).
     pub me_ip: String,
-    /// Single-copy internet stand-in (`198.18/15`) friends over the internet type to reach us
-    /// (empty in virtual LAN mode, where `me_ip` in `10.240/12` works for everyone).
+    /// Single-copy internet stand-in (`10.240/12` by default, or `198.18/15` on overlap
+    /// fallback) friends over the internet type to reach us (empty in virtual LAN mode,
+    /// where `me_ip` in `10.240/12` works for everyone).
     pub me_stand_in: String,
     /// True when started in Official Servers mode (PeerParty's SDK networking is off).
     pub official_servers: bool,

@@ -1,5 +1,6 @@
 //! Games where a player types the host's IP address: their socket calls to a peer's
-//! stand-in address (198.18.x.y, shown in the overlay's Internet page) are redirected
+//! stand-in address (10.240.x.y by default, or 198.18.x.y on overlap fallback, shown
+//! in the overlay's Internet page) are redirected
 //! through the forwarder (peerparty_core::fwd), so they work with internet players.
 //! PeerParty's own servers on another PC (Photon's) are reached the same way, LAN or
 //! not, so their host's firewall never has to let a player in: the forwarder runs in
@@ -90,6 +91,14 @@ pub fn listening_ports() -> Vec<(bool, u16)> {
     STATE.fwd().map_or_else(Vec::new, |f| f.listening_ports())
 }
 
+/// Whether `10.240.0.0/12` is actively used for internet stand-in or virtual LAN
+/// addresses (queries the live `Forwarder` when started, otherwise probes local adapters).
+pub(crate) fn routes_vlan_ip() -> bool {
+    STATE
+        .fwd()
+        .map_or_else(fwd::default_rfc1918_stand_in, |f| f.routes_vlan_ip())
+}
+
 /// The internet peer behind a client a server in this process sees at `addr`: a
 /// stand-in (a rewritten datagram sender), one of our UDP aliases, or the loopback end
 /// of a stream we opened to the game.
@@ -100,7 +109,7 @@ pub fn forwarded_peer(addr: std::net::SocketAddr) -> Option<peerparty_core::Peer
         std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped(),
     };
     if let Some(v4) = mapped
-        && fwd::is_routable(v4)
+        && f.is_routable_ip(v4)
     {
         return f.peer_at(v4);
     }
@@ -393,8 +402,13 @@ fn spawn_forwarder() {
                 crate::net::vlan::sync_forwarder(&f);
             }
             f.ensure_pump();
+            let range = if f.routes_vlan_ip() {
+                "10.240.x.y"
+            } else {
+                "198.18.x.y"
+            };
             if STATE.set_fwd(f).is_ok() {
-                log!("ipfwd: on; games that ask for an IP reach internet players at their 198.18.x.y address (overlay: Internet), and other PCs' Photon servers are reached over PeerParty");
+                log!("ipfwd: on; games that ask for an IP reach internet players at their {range} address (overlay: Internet), and other PCs' Photon servers are reached over PeerParty");
             }
             STATE.set_starting(false);
         })
@@ -469,7 +483,7 @@ pub fn event(ev: &Event) {
         let name = lan.peer_name(*peer).unwrap_or_default();
         log!(
             "ipfwd: {name} is at {} for games that ask for an IP",
-            Forwarder::address_of(*peer)
+            f.display_address_of(*peer)
         );
     }
 }

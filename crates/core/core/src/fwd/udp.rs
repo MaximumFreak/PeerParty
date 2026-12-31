@@ -682,7 +682,7 @@ impl Forwarder {
         let ip = *dest.ip();
         let vlan_lookup = if is_stand_in(ip) {
             false
-        } else if is_vlan_ip(ip) {
+        } else if is_vlan_ip(ip) && self.routes_vlan_ip() {
             true
         } else {
             return None;

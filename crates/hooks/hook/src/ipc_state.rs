@@ -134,7 +134,12 @@ pub(super) fn seen_on_pc_cached(
     here
 }
 
-fn push_me_field(fields: &mut Vec<(&str, Json)>, lan: Option<&peerparty_core::Lan>, vlan_on: bool) {
+fn push_me_field(
+    fields: &mut Vec<(&str, Json)>,
+    lan: Option<&peerparty_core::Lan>,
+    vlan_on: bool,
+    use_rfc1918: bool,
+) {
     if let Some(l) = lan {
         // Which of this PC's player slots this copy holds (0: the first player).
         let slot = if l.server() || l.slot() == u32::MAX {
@@ -148,9 +153,13 @@ fn push_me_field(fields: &mut Vec<(&str, Json)>, lan: Option<&peerparty_core::La
             .unwrap_or_default();
         // In virtual LAN mode, `me_ip` (`10.240/12`) already routes for local, LAN and
         // internet peers alike. In single-copy mode, internet friends reach us at our
-        // `198.18/15` stand-in instead of our real IP.
+        // RFC 1918 `10.240/12` stand-in (or `198.18/15` on overlap fallback).
         let me_stand_in = if !vlan_on && l.internet_configured() && l.internet_on() {
-            peerparty_core::fwd::Forwarder::address_of(l.me()).to_string()
+            if use_rfc1918 {
+                peerparty_core::fwd::Forwarder::vlan_address_of(l.me()).to_string()
+            } else {
+                peerparty_core::fwd::Forwarder::address_of(l.me()).to_string()
+            }
         } else {
             String::new()
         };
@@ -362,7 +371,7 @@ fn build_peers_json(
 
 fn build_internet_json(
     lan: Option<&peerparty_core::Lan>,
-    vlan_on: bool,
+    use_rfc1918: bool,
     name_of: &impl Fn(PeerId) -> String,
 ) -> Vec<Json> {
     let mut internet = Vec::new();
@@ -390,13 +399,13 @@ fn build_internet_json(
                     ("resent", Json::u64(p.resent)),
                     ("ipv6", Json::Bool(p.ipv6)),
                     // What to type in a game that asks for an IP (ipfwd.rs): a
-                    // synthetic virtual LAN (`10.240/12`) or stand-in (`198.18/15`)
+                    // synthetic RFC 1918 (`10.240/12`) or fallback (`198.18/15`)
                     // address, never the player's real address.
                     (
                         "address",
                         Json::str(
                             p.id.map(|id| {
-                                if vlan_on {
+                                if use_rfc1918 {
                                     peerparty_core::fwd::Forwarder::vlan_address_of(id).to_string()
                                 } else {
                                     peerparty_core::fwd::Forwarder::address_of(id).to_string()
@@ -500,11 +509,12 @@ pub(super) fn state_with_role(bridge: bool) -> String {
         ),
     ));
     let vlan_on = crate::net::vlan::active();
+    let use_rfc1918 = vlan_on || crate::net::ipfwd::routes_vlan_ip();
     let name_of = |p: PeerId| {
         lan.and_then(|l| l.peer_name(p))
             .unwrap_or_else(|| format!("Player {}", &p.hex()[..6]))
     };
-    push_me_field(&mut fields, lan, vlan_on);
+    push_me_field(&mut fields, lan, vlan_on, use_rfc1918);
     let here = crate::invite::current_lobby();
     push_lobby_field(&mut fields, here.as_ref(), lan, &name_of);
     fields.push((
@@ -522,7 +532,7 @@ pub(super) fn state_with_role(bridge: bool) -> String {
     // status keeps them out already; ports and counts only).
     fields.push((
         "internet",
-        Json::Arr(build_internet_json(lan, vlan_on, &name_of)),
+        Json::Arr(build_internet_json(lan, use_rfc1918, &name_of)),
     ));
     // Players on our network we hear but can't connect to (their firewall, most often):
     // the overlay says so, and points at the fix on their PC.
