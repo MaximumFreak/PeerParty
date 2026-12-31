@@ -37,12 +37,21 @@ jobs:
     name: Validate Release Tag
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       make_latest: ${{ steps.meta.outputs.make_latest }}
       title: ${{ steps.meta.outputs.title }}
     steps:
+      - name: Check out Cargo.toml
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: Cargo.toml
+          sparse-checkout-cone-mode: false
+
       - name: Resolve and validate release tag
         id: meta
         shell: bash
@@ -64,6 +73,21 @@ jobs:
           if [ -n "$tag" ]; then
             if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([\-+][0-9A-Za-z.\-]+)?$ ]]; then
               echo "Invalid release tag '$tag'. Use SemVer like v2.0.0, v2.0.0-alpha.1, or v2.0.0-beta.1." >&2
+              exit 1
+            fi
+            normalized_tag="${tag#v}"
+            cargo_ver="$(python3 - << 'EOF'
+          import pathlib, sys, tomllib
+
+          data = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+          ver = data.get("workspace", {}).get("package", {}).get("version")
+          if not isinstance(ver, str) or not ver.strip():
+              sys.exit("Missing [workspace.package].version in Cargo.toml")
+          print(ver.strip())
+          EOF
+            )"
+            if [ "$normalized_tag" != "$cargo_ver" ]; then
+              echo "Release tag '$tag' (normalized '$normalized_tag') does not match Cargo.toml [workspace.package].version '$cargo_ver'." >&2
               exit 1
             fi
             if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -318,6 +342,7 @@ jobs:
           profile: release
           artifacts: peerparty.exe=${{ steps.verify.outputs.sha256 }}
           extra-artifacts-dir: hook-dlls
+          require_extra_artifacts: "true"
 
       - name: Upload Windows release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -470,6 +495,7 @@ jobs:
           profile: release
           artifacts: peerparty=${{ steps.linux_sha.outputs.sha256 }}
           extra-artifacts-dir: linux-out
+          require_extra_artifacts: "true"
 
       - name: Upload Linux release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
