@@ -52,6 +52,10 @@ pub(crate) mod tests;
 /// A file in the game's folder bigger than this isn't copied in on a write (a game
 /// opening its archives for writing): the player shares the game's.
 const COPY_UP_MAX: u64 = 256 << 20;
+/// Maximum number of per-player `GameDir` ownership entries tracked in memory.
+const MAX_OWN_ENTRIES: usize = 20_000;
+/// Maximum number of per-player `GameDir` whiteout entries tracked in memory and on disk.
+const MAX_WHITEOUTS_ENTRIES: usize = 20_000;
 
 /// Fast lock-free check for whether `start` has populated `STATE`.
 pub fn active() -> bool {
@@ -259,7 +263,8 @@ fn load_game_dir_files(st: &State) {
             }
         }
     }
-    walk(&base, &base, &mut own, &mut 20_000);
+    let mut own_left = MAX_OWN_ENTRIES;
+    walk(&base, &base, &mut own, &mut own_left);
     VFS.own_any.store(!own.is_empty(), Ordering::Release);
     let mut w = VFS.whiteouts.write();
     w.clear();
@@ -272,7 +277,7 @@ fn load_game_dir_files(st: &State) {
             text.lines()
                 .map(|l| l.trim().to_lowercase())
                 .filter(|l| !l.is_empty())
-                .take(20_000),
+                .take(MAX_WHITEOUTS_ENTRIES),
         );
     }
     VFS.whiteouts_any.store(!w.is_empty(), Ordering::Release);
@@ -287,6 +292,7 @@ fn load_game_dir_files(st: &State) {
 }
 
 fn save_whiteouts(st: &State) {
+    let _io = lock_sdk(&VFS.whiteouts_io, "saves.vfs.whiteouts_io");
     let text: String = {
         let w = VFS.whiteouts.read();
         let mut v: Vec<&String> = w.iter().collect();
@@ -448,8 +454,17 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
     let mine = |st: &State| {
         {
             let mut o = VFS.own.write();
-            o.insert(key.clone());
-            VFS.own_any.store(true, Ordering::Release);
+            if o.len() < MAX_OWN_ENTRIES {
+                o.insert(key.clone());
+                VFS.own_any.store(true, Ordering::Release);
+            } else if !o.contains(&key) {
+                crate::log_throttled!(8, |_| {
+                    log!(
+                        "gap: saves: player {}'s game-dir ownership table reached {MAX_OWN_ENTRIES} entries; not tracking {key}",
+                        st.slot + 1
+                    );
+                });
+            }
         }
         let removed = {
             let mut w = VFS.whiteouts.write();
@@ -565,11 +580,23 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
             if there && !strict {
                 let inserted = {
                     let mut w = VFS.whiteouts.write();
-                    let inserted = w.insert(key.clone());
-                    if inserted {
-                        VFS.whiteouts_any.store(true, Ordering::Release);
+                    if w.len() < MAX_WHITEOUTS_ENTRIES {
+                        let inserted = w.insert(key.clone());
+                        if inserted {
+                            VFS.whiteouts_any.store(true, Ordering::Release);
+                        }
+                        inserted
+                    } else {
+                        if !w.contains(&key) {
+                            crate::log_throttled!(8, |_| {
+                                log!(
+                                    "gap: saves: player {}'s whiteout table reached {MAX_WHITEOUTS_ENTRIES} entries; not tracking {key}",
+                                    st.slot + 1
+                                );
+                            });
+                        }
+                        false
                     }
-                    inserted
                 };
                 if inserted {
                     log!(
@@ -606,11 +633,23 @@ pub fn gone(path: &str) {
         if Path::new(&full).exists() {
             let inserted = {
                 let mut w = VFS.whiteouts.write();
-                let inserted = w.insert(key);
-                if inserted {
-                    VFS.whiteouts_any.store(true, Ordering::Release);
+                if w.len() < MAX_WHITEOUTS_ENTRIES {
+                    let inserted = w.insert(key);
+                    if inserted {
+                        VFS.whiteouts_any.store(true, Ordering::Release);
+                    }
+                    inserted
+                } else {
+                    if !w.contains(&key) {
+                        crate::log_throttled!(8, |_| {
+                            log!(
+                                "gap: saves: player {}'s whiteout table reached {MAX_WHITEOUTS_ENTRIES} entries; not tracking {key}",
+                                st.slot + 1
+                            );
+                        });
+                    }
+                    false
                 }
-                inserted
             };
             if inserted {
                 save_whiteouts(&st);

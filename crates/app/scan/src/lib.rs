@@ -20,6 +20,46 @@ pub mod steamid;
 pub mod win_scan;
 pub mod xml_config;
 
+/// Maximum size for bounded metadata/config/manifest reads in `scan` (4 MiB).
+pub(crate) const MAX_SCAN_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum size for `steam_appid.txt` reads (4 KiB).
+pub(crate) const MAX_APPID_FILE_BYTES: u64 = 4 * 1024;
+
+/// Reads a file's raw bytes, rejecting files larger than `max_bytes` both before
+/// allocating (via `metadata().len()`) and while reading (via `Read::take`).
+pub(crate) fn read_bytes_bounded(
+    path: &std::path::Path,
+    max_bytes: u64,
+) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file exceeds maximum allowed size",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file exceeds maximum allowed size",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Reads a UTF-8 file, rejecting files larger than `max_bytes`.
+pub(crate) fn read_to_string_bounded(
+    path: &std::path::Path,
+    max_bytes: u64,
+) -> std::io::Result<String> {
+    let bytes = read_bytes_bounded(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Scans installed games from the current platform's game stores.
 pub fn scan_installed_games(add: &dyn Fn(scan::Game)) {
     #[cfg(windows)]

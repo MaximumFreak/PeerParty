@@ -306,6 +306,9 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+const E_OUTOFMEMORY: i32 = 0x8007_000Eu32 as i32;
+const MAX_PRIVATE_DATA_ENTRIES: usize = 128;
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn vsc_set_private_data(this: usize, name: *const Guid, size: u32, data: *const c_void) -> i32 {
         if name.is_null() || (size > 0 && data.is_null()) {
@@ -333,20 +336,24 @@ crate::sys::ffi::ffi_fn! {
         } else {
             None
         };
-        let removed = {
+        let (hr, removed) = {
             let mut inner = crate::sys::lock(&com.inner);
-            let old = inner
-                .private_data
-                .iter()
-                .position(|(k, _)| *k == key)
-                .map(|idx| inner.private_data.swap_remove(idx));
-            if let Some(bytes) = bytes {
-                inner.private_data.push((key, PrivateData::Bytes(bytes)));
+            let pos = inner.private_data.iter().position(|(k, _)| *k == key);
+            if pos.is_none()
+                && bytes.is_some()
+                && inner.private_data.len() >= MAX_PRIVATE_DATA_ENTRIES
+            {
+                (E_OUTOFMEMORY, None)
+            } else {
+                let old = pos.map(|idx| inner.private_data.swap_remove(idx));
+                if let Some(bytes) = bytes {
+                    inner.private_data.push((key, PrivateData::Bytes(bytes)));
+                }
+                (S_OK, old)
             }
-            old
         };
         drop(removed);
-        S_OK
+        hr
     }
 }
 
@@ -363,20 +370,24 @@ crate::sys::ffi::ffi_fn! {
         let key = unsafe { *name };
         // SAFETY: `unk` is a caller-supplied `IUnknown*` (or 0); `from_borrowed` calls `AddRef`.
         let new_unk = unsafe { ComPtr::<IUnknown>::from_borrowed(unk) };
-        let removed = {
+        let (hr, removed, rejected) = {
             let mut inner = crate::sys::lock(&com.inner);
-            let old = inner
-                .private_data
-                .iter()
-                .position(|(k, _)| *k == key)
-                .map(|idx| inner.private_data.swap_remove(idx));
-            if let Some(unk_ptr) = new_unk {
-                inner.private_data.push((key, PrivateData::Interface(unk_ptr)));
+            let pos = inner.private_data.iter().position(|(k, _)| *k == key);
+            if pos.is_none()
+                && new_unk.is_some()
+                && inner.private_data.len() >= MAX_PRIVATE_DATA_ENTRIES
+            {
+                (E_OUTOFMEMORY, None, new_unk)
+            } else {
+                let old = pos.map(|idx| inner.private_data.swap_remove(idx));
+                if let Some(unk_ptr) = new_unk {
+                    inner.private_data.push((key, PrivateData::Interface(unk_ptr)));
+                }
+                (S_OK, old, None)
             }
-            old
         };
-        drop(removed);
-        S_OK
+        drop((removed, rejected));
+        hr
     }
 }
 

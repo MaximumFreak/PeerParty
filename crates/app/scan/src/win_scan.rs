@@ -66,7 +66,7 @@ fn epic(send: &dyn Fn(Game)) {
         {
             continue;
         }
-        let Ok(text) = fs::read_to_string(e.path()) else {
+        let Ok(text) = crate::read_to_string_bounded(&e.path(), crate::MAX_SCAN_FILE_BYTES) else {
             continue;
         };
         let Ok(m) = serde_json::from_str::<serde_json::Value>(&text) else {

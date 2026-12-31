@@ -50,18 +50,30 @@ pub(super) fn patch_display_config_modes(modes: &mut [DisplayConfigModeInfo], w:
                 //   8..12:  pixelFormat (u32, preserved)
                 //   12..16: position.x (i32)
                 //   16..20: position.y (i32)
-                m.payload[0..4].copy_from_slice(&w.to_ne_bytes());
-                m.payload[4..8].copy_from_slice(&h.to_ne_bytes());
-                m.payload[12..16].copy_from_slice(&0i32.to_ne_bytes());
-                m.payload[16..20].copy_from_slice(&0i32.to_ne_bytes());
+                if let Some(s) = m.payload.get_mut(0..4) {
+                    s.copy_from_slice(&w.to_ne_bytes());
+                }
+                if let Some(s) = m.payload.get_mut(4..8) {
+                    s.copy_from_slice(&h.to_ne_bytes());
+                }
+                if let Some(s) = m.payload.get_mut(12..16) {
+                    s.copy_from_slice(&0i32.to_ne_bytes());
+                }
+                if let Some(s) = m.payload.get_mut(16..20) {
+                    s.copy_from_slice(&0i32.to_ne_bytes());
+                }
             }
             DISPLAYCONFIG_MODE_INFO_TYPE_DESKTOP_IMAGE => {
                 // DISPLAYCONFIG_DESKTOP_IMAGE_INFO:
                 //   0..8:   PathSourceSize (POINTL { x, y })
                 //   8..24:  DesktopImageRegion (RECTL { left, top, right, bottom })
                 //   24..40: DesktopImageClip (RECTL { left, top, right, bottom })
-                m.payload[0..4].copy_from_slice(&wi.to_ne_bytes());
-                m.payload[4..8].copy_from_slice(&hi.to_ne_bytes());
+                if let Some(s) = m.payload.get_mut(0..4) {
+                    s.copy_from_slice(&wi.to_ne_bytes());
+                }
+                if let Some(s) = m.payload.get_mut(4..8) {
+                    s.copy_from_slice(&hi.to_ne_bytes());
+                }
                 for base in [8usize, 24usize] {
                     if let Some(r) = m.payload.get_mut(base..base + 16)
                         && let [l, t, ri, b] = r.as_chunks_mut::<4>().0

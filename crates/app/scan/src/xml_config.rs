@@ -98,7 +98,7 @@ pub fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
 
 /// Reads a UTF-8 (with or without BOM) or UTF-16LE/BE (with BOM) XML file.
 pub fn read_xml(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = crate::read_bytes_bounded(path, crate::MAX_SCAN_FILE_BYTES).ok()?;
     let utf16 = bytes
         .strip_prefix(&[0xFF, 0xFE])
         .map(|rest| (rest, u16::from_le_bytes as fn([u8; 2]) -> u16))
