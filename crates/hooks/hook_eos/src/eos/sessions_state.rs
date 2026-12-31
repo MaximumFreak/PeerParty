@@ -196,7 +196,6 @@ pub(super) struct Handles {
     pub(super) mods_order: std::collections::VecDeque<usize>,
     pub(super) search: SearchStore<bool>,
     pub(super) details: HashMap<usize, Box<Lobby>>,
-    pub(super) details_order: std::collections::VecDeque<usize>,
     // Box keeps the String's heap address stable for the FFI handle key.
     #[expect(
         clippy::box_collection,

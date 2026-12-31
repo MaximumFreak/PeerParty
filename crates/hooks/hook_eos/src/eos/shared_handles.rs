@@ -317,7 +317,6 @@ impl<M> SearchStore<M> {
 /// If non-null, `out` must be writable.
 pub(super) unsafe fn hand_out_details_fifo(
     details: &mut HashMap<usize, Box<Lobby>>,
-    order: &mut VecDeque<usize>,
     lobby: Lobby,
     out: *mut usize,
 ) -> i32 {
@@ -336,9 +335,7 @@ pub(super) unsafe fn hand_out_details_fifo(
     }
     let d = Box::new(lobby);
     let k = handle_key(&*d);
-    if details.insert(k, d).is_none() {
-        order.push_back(k);
-    }
+    details.insert(k, d);
     // SAFETY: `out` was checked non-null and caller guarantees it is writable.
     unsafe { *out = k };
     SUCCESS
@@ -844,39 +841,30 @@ mod tests {
     #[test]
     fn hand_out_details_fifo_rejects_null_and_stores_valid_handle() {
         let mut details = HashMap::new();
-        let mut order = VecDeque::new();
         assert_eq!(
             // SAFETY: Null `out` pointer returns `INVALID_PARAMETERS` without writing.
             unsafe {
-                hand_out_details_fifo(
-                    &mut details,
-                    &mut order,
-                    Lobby::new("eos.lobby"),
-                    std::ptr::null_mut(),
-                )
+                hand_out_details_fifo(&mut details, Lobby::new("eos.lobby"), std::ptr::null_mut())
             },
             INVALID_PARAMETERS
         );
         assert!(details.is_empty());
-        assert!(order.is_empty());
 
         let mut out = 0usize;
         let mut l = Lobby::new("eos.lobby");
         l.id = "det-1".into();
         assert_eq!(
             // SAFETY: `out` is a valid mutable stack local.
-            unsafe { hand_out_details_fifo(&mut details, &mut order, l, &mut out) },
+            unsafe { hand_out_details_fifo(&mut details, l, &mut out) },
             SUCCESS
         );
         assert_ne!(out, 0);
         assert_eq!(details[&out].id, "det-1");
-        assert_eq!(order.len(), 1);
     }
 
     #[test]
     fn hand_out_details_fifo_refuses_eviction_when_full_until_released() {
         let mut details = HashMap::new();
-        let mut order = VecDeque::new();
         let mut first = 0usize;
         for i in 0..MAX_EOS_HANDLES {
             let mut out = 0usize;
@@ -884,7 +872,7 @@ mod tests {
             l.id = format!("det-{i}");
             assert_eq!(
                 // SAFETY: `out` is a valid mutable stack local.
-                unsafe { hand_out_details_fifo(&mut details, &mut order, l, &mut out) },
+                unsafe { hand_out_details_fifo(&mut details, l, &mut out) },
                 SUCCESS
             );
             assert_ne!(out, 0);
@@ -897,20 +885,19 @@ mod tests {
         extra.id = "det-overflow".into();
         assert_eq!(
             // SAFETY: `overflow` is a valid mutable stack local.
-            unsafe { hand_out_details_fifo(&mut details, &mut order, extra, &mut overflow) },
+            unsafe { hand_out_details_fifo(&mut details, extra, &mut overflow) },
             LIMIT_EXCEEDED
         );
         assert_eq!(overflow, 0);
         assert!(details.contains_key(&first), "oldest live handle must stay");
 
         details.remove(&first);
-        order.retain(|&x| x != first);
         let mut replacement = 0usize;
         let mut l = Lobby::new("eos.lobby");
         l.id = "det-replacement".into();
         assert_eq!(
             // SAFETY: `replacement` is a valid mutable stack local.
-            unsafe { hand_out_details_fifo(&mut details, &mut order, l, &mut replacement) },
+            unsafe { hand_out_details_fifo(&mut details, l, &mut replacement) },
             SUCCESS
         );
         assert_ne!(replacement, 0);

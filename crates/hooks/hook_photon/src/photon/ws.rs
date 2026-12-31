@@ -242,6 +242,8 @@ pub enum Message {
     ToServer(Vec<u8>),
     /// A ping, with the answer to send back.
     Ping(Vec<u8>),
+    /// A malformed framed message that should be dropped.
+    Drop,
 }
 
 /// Sorts a client message; `server_time` stamps ping answers.
@@ -251,12 +253,10 @@ pub fn sort(msg: Vec<u8>, proto: Proto, server_time: i32) -> Message {
         && msg.len() >= 7
     {
         let len = u32::from_be_bytes(len_bytes) as usize;
-        let end = if (7..=msg.len()).contains(&len) {
-            len
-        } else {
-            msg.len()
-        };
-        if let Some(body) = msg.get(7..end) {
+        if len < 7 || len > msg.len() {
+            return Message::Drop;
+        }
+        if let Some(body) = msg.get(7..len) {
             return Message::ToServer(body.to_vec());
         }
     }
@@ -380,6 +380,11 @@ mod tests {
         // Trailing bytes past the 0xFB frame length are trimmed, and 0xFD pings are answered.
         let padded_init = [vec![0xFB, 0, 0, 0, 11, 0, 1], b"POSTEXTRA".to_vec()].concat();
         assert!(matches!(sort(padded_init, Proto::V18, 0), Message::ToServer(m) if m == b"POST"));
+        // Malformed 0xFB frames (length < 7 or length > msg.len()) are dropped rather than clamped.
+        let too_short = [vec![0xFB, 0, 0, 0, 6, 0, 1], b"POST".to_vec()].concat();
+        assert!(matches!(sort(too_short, Proto::V18, 0), Message::Drop));
+        let truncated = [vec![0xFB, 0, 0, 0, 99, 0, 1], b"POST".to_vec()].concat();
+        assert!(matches!(sort(truncated, Proto::V18, 0), Message::Drop));
         let mut fd_ping = Proto::V18
             .encode(
                 &Msg::InternalRequest(Request {

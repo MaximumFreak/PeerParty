@@ -187,12 +187,13 @@ impl State {
         if self.pending_enter.remove(&lobby).is_some() {
             self.pending_enter_order.retain(|&id| id != lobby);
         }
-        bounded_insert(
+        crate::util::baas::bounded_fifo_insert(
             &mut self.entered_members,
             &mut self.entered_members_order,
             lobby,
             roster.into_iter().collect(),
             MAX_TRACKED_LOBBIES,
+            false,
         );
     }
 
@@ -208,24 +209,26 @@ impl State {
     ) -> bool {
         let members: HashSet<PeerId> = roster.into_iter().collect();
         let ready = members.contains(&me);
-        bounded_insert(
+        crate::util::baas::bounded_fifo_insert(
             &mut self.entered_members,
             &mut self.entered_members_order,
             lobby,
             members,
             MAX_TRACKED_LOBBIES,
+            false,
         );
         if ready {
             if self.pending_enter.remove(&lobby).is_some() {
                 self.pending_enter_order.retain(|&id| id != lobby);
             }
         } else {
-            bounded_insert(
+            crate::util::baas::bounded_fifo_insert(
                 &mut self.pending_enter,
                 &mut self.pending_enter_order,
                 lobby,
                 call,
                 MAX_TRACKED_LOBBIES,
+                false,
             );
         }
         ready
@@ -248,12 +251,13 @@ impl State {
         }
         let call = self.pending_enter.remove(&lobby)?;
         self.pending_enter_order.retain(|&id| id != lobby);
-        bounded_insert(
+        crate::util::baas::bounded_fifo_insert(
             &mut self.entered_members,
             &mut self.entered_members_order,
             lobby,
             members,
             MAX_TRACKED_LOBBIES,
+            false,
         );
         Some(call)
     }
@@ -343,25 +347,16 @@ pub fn remember(lobby: &Lobby) -> u64 {
     if id != 0 {
         let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
         let st = &mut *st;
-        bounded_insert(
+        crate::util::baas::bounded_fifo_insert(
             &mut st.known,
             &mut st.known_order,
             id,
             lobby.clone(),
             MAX_TRACKED_LOBBIES,
+            false,
         );
     }
     id
-}
-
-pub(super) fn bounded_insert<K: Eq + std::hash::Hash + Clone, V>(
-    map: &mut HashMap<K, V>,
-    order: &mut VecDeque<K>,
-    key: K,
-    value: V,
-    max: usize,
-) {
-    crate::util::baas::bounded_fifo_insert(map, order, key, value, max, false);
 }
 
 /// Our latest view of a lobby: as a member, else from a search or invite.
@@ -412,12 +407,13 @@ pub fn lobby_for(lobby: u64) -> Option<Lobby> {
     let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
     if !st.known.contains_key(&lobby) {
         let st = &mut *st;
-        bounded_insert(
+        crate::util::baas::bounded_fifo_insert(
             &mut st.known,
             &mut st.known_order,
             lobby,
             found.clone(),
             MAX_TRACKED_LOBBIES,
+            false,
         );
     }
     Some(found)
@@ -689,12 +685,13 @@ fn finish_search(results: &[Lobby]) -> (u64, u32) {
     for l in hits {
         if let Some(id) = steam_lobby(&l.id) {
             let st = &mut *st;
-            bounded_insert(
+            crate::util::baas::bounded_fifo_insert(
                 &mut st.known,
                 &mut st.known_order,
                 id,
                 l,
                 MAX_TRACKED_LOBBIES,
+                false,
             );
         }
     }

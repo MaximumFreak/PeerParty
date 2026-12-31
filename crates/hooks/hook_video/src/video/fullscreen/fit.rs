@@ -60,13 +60,14 @@ fn client_size(hwnd: usize) -> Option<(u32, u32)> {
         return None;
     }
     Some((
-        (rc.right - rc.left).max(0) as u32,
-        (rc.bottom - rc.top).max(0) as u32,
+        rc.right.saturating_sub(rc.left).max(0) as u32,
+        rc.bottom.saturating_sub(rc.top).max(0) as u32,
     ))
 }
 
 fn apply_swapchain_action(
     action: SwapchainAction,
+    chain: usize,
     hwnd: usize,
     client: (u32, u32),
     pane: (u32, u32),
@@ -76,7 +77,7 @@ fn apply_swapchain_action(
         SwapchainAction::Ignore => {}
         SwapchainAction::Apply(None) => {
             *crate::sys::lock(&STATE.mismatch) = None;
-            set_stretched(None, client);
+            set_stretched(0, None, client);
         }
         SwapchainAction::Apply(Some((rw, rh))) => {
             *crate::sys::lock(&STATE.mismatch) = None;
@@ -87,7 +88,7 @@ fn apply_swapchain_action(
                 pane.0,
                 pane.1
             );
-            set_stretched(Some((rw, rh)), client);
+            set_stretched(chain, Some((rw, rh)), client);
         }
         SwapchainAction::BackOff => {
             *crate::sys::lock(&STATE.mismatch) = None;
@@ -97,6 +98,7 @@ fn apply_swapchain_action(
                 pane.0,
                 pane.1
             );
+            STATE.atomics.stretched_owner.store(0, Ordering::Relaxed);
             let cleared = STATE.atomics.stretched_size.swap(0, Ordering::Relaxed) != 0;
             if (cleared || client != pane) && exclusive_size().is_none() {
                 crate::window::sync_window_size();
@@ -154,7 +156,7 @@ pub(in crate::video) fn note_swapchain_present(chain: usize, w: u32, h: u32, hwn
         });
     }
     if let Some((api, action)) = confirmed {
-        apply_swapchain_action(action, hwnd, client, pane, api);
+        apply_swapchain_action(action, chain, hwnd, client, pane, api);
     }
 }
 
@@ -187,7 +189,7 @@ pub(crate) fn note_presented(w: u32, h: u32, hwnd: usize) {
         Stretch::Fits => *crate::sys::lock(&STATE.mismatch) = None,
         Stretch::Release => {
             *crate::sys::lock(&STATE.mismatch) = None;
-            set_stretched(None, client);
+            set_stretched(0, None, client);
         }
         // With `frame_fit` off a window held by `swapchain_fit` still goes back to the
         // pane when the frames do, but a mismatch isn't acted on.
@@ -211,7 +213,7 @@ pub(crate) fn note_presented(w: u32, h: u32, hwnd: usize) {
                 }
             };
             if settled {
-                set_stretched(Some((w, h)), client);
+                set_stretched(0, Some((w, h)), client);
             }
         }
     }
@@ -298,5 +300,5 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &'s
             );
         });
     }
-    apply_swapchain_action(action, hwnd, client, pane, api);
+    apply_swapchain_action(action, chain, hwnd, client, pane, api);
 }

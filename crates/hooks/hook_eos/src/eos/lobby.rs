@@ -58,7 +58,6 @@ type PendingDelivery = (String, bool, Vec<(usize, usize)>);
 #[derive(Default)]
 struct Handles {
     details: HashMap<usize, Box<Lobby>>,
-    details_order: VecDeque<usize>,
     search: SearchStore<()>,
     mods: HashMap<usize, Box<ModObj>>,
     mods_order: VecDeque<usize>,
@@ -601,10 +600,7 @@ eos_release! {
     };
     search_release(h) => { super::lock_sdk(&H, "eos.lobby.h").search.release(h); };
     details_release(h) => {
-        let mut st = super::lock_sdk(&H, "eos.lobby.h");
-        if st.details.remove(&h).is_some() {
-            st.details_order.retain(|&x| x != h);
-        }
+        super::lock_sdk(&H, "eos.lobby.h").details.remove(&h);
     };
 }
 

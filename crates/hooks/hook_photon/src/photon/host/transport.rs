@@ -308,6 +308,7 @@ fn read_ws_from(
             ws::Message::Ping(answer) => {
                 Input::Write(sock, from, ws::frame(ws::OP_BINARY, &answer))
             }
+            ws::Message::Drop => continue,
         };
         if tx.send(out).is_err() {
             break;

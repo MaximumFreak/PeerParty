@@ -84,7 +84,6 @@ struct EosState {
 #[derive(Default)]
 struct OwnedRegistry {
     map: BTreeMap<usize, Owned>,
-    order: std::collections::VecDeque<usize>,
 }
 
 impl EosState {
@@ -98,7 +97,6 @@ impl EosState {
                     "eos.owned",
                     OwnedRegistry {
                         map: BTreeMap::new(),
-                        order: std::collections::VecDeque::new(),
                     },
                 )
             }),
@@ -315,9 +313,6 @@ pub(crate) fn hand_out<T: 'static>(value: T, strings: Vec<std::ffi::CString>) ->
     }
     let b = Box::new(value);
     let p = &*b as *const T as usize;
-    if !owned.map.contains_key(&p) {
-        owned.order.push_back(p);
-    }
     owned.map.insert(
         p,
         Owned {
@@ -340,7 +335,6 @@ pub(crate) fn release(p: usize) {
         .map(|(s, _)| *s);
     if let Some(s) = start {
         owned.map.remove(&s);
-        owned.order.retain(|&x| x != s);
     }
 }
 

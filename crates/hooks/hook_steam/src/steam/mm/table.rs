@@ -137,12 +137,13 @@ vtable_group! {
                 Ok(()) => {
                     let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
                     let st = &mut *st;
-                    super::bounded_insert(
+                    crate::util::baas::bounded_fifo_insert(
                         &mut st.joins,
                         &mut st.joins_order,
                         core,
                         call,
                         super::MAX_TRACKED_LOBBIES,
+                        false,
                     );
                 }
                 Err(_) => enter_result(lobby, call, ENTER_DOESNT_EXIST),
@@ -344,12 +345,13 @@ vtable_group! {
                     let due = st.data_answered.get(&lobby).is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
                     if due {
                         let st = &mut *st;
-                        super::bounded_insert(
+                        crate::util::baas::bounded_fifo_insert(
                             &mut st.data_answered,
                             &mut st.data_answered_order,
                             lobby,
                             std::time::Instant::now(),
                             super::MAX_TRACKED_LOBBIES,
+                            false,
                         );
                     }
                     due
@@ -369,12 +371,13 @@ vtable_group! {
             {
                 let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
                 let st = &mut *st;
-                super::bounded_insert(
+                crate::util::baas::bounded_fifo_insert(
                     &mut st.data_requests,
                     &mut st.data_requests_order,
                     search,
                     lobby,
                     super::MAX_TRACKED_LOBBIES,
+                    false,
                 );
             }
             true
@@ -385,12 +388,13 @@ vtable_group! {
                 {
                     let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
                     let st = &mut *st;
-                    super::bounded_insert(
+                    crate::util::baas::bounded_fifo_insert(
                         &mut st.servers,
                         &mut st.servers_order,
                         lobby,
                         v,
                         super::MAX_TRACKED_LOBBIES,
+                        false,
                     );
                 }
                 crate::steam::inject(

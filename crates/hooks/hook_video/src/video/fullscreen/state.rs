@@ -1,7 +1,7 @@
 //! Consolidated process-wide state for fullscreen tracking and window-fit sizing.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
 use std::time::Instant;
 
@@ -22,6 +22,8 @@ pub(super) struct FullscreenAtomics {
     /// exclusive fullscreen presents to the game's window, when they've stayed a size other
     /// than the window's and the pane's: the window is held at it (0: none).
     pub(super) stretched_size: AtomicU64,
+    /// Swap chain pointer that owns the current `stretched_size` / `mismatch` (0: present hook / none).
+    pub(super) stretched_owner: AtomicUsize,
     /// Fast-path flag: true while `swapchain_fit` has a pending non-pane size awaiting
     /// presentation confirmation (avoids locking on the steady-state present hot path).
     pub(super) has_pending_resize: AtomicBool,
@@ -43,6 +45,7 @@ impl FullscreenAtomics {
             wanted_any: AtomicBool::new(false),
             exclusive_size: AtomicU64::new(0),
             stretched_size: AtomicU64::new(0),
+            stretched_owner: AtomicUsize::new(0),
             has_pending_resize: AtomicBool::new(false),
             last_look_ms: AtomicU64::new(0),
             told: AtomicBool::new(false),
@@ -104,6 +107,7 @@ impl FullscreenState {
         self.atomics.wanted_any.store(false, Ordering::Release);
         self.atomics.exclusive_size.store(0, Ordering::Relaxed);
         self.atomics.stretched_size.store(0, Ordering::Relaxed);
+        self.atomics.stretched_owner.store(0, Ordering::Relaxed);
         *crate::sys::lock(&self.mismatch) = None;
         *crate::sys::lock(&self.swapchain_fit) = SwapchainFit::new();
         self.atomics
@@ -185,8 +189,12 @@ pub(super) fn told_composition() {
     }
 }
 
-pub(super) fn set_stretched(size: Option<(u32, u32)>, client: (u32, u32)) {
+pub(super) fn set_stretched(owner: usize, size: Option<(u32, u32)>, client: (u32, u32)) {
     let packed = size.map_or(0, |(w, h)| pack(w, h));
+    STATE
+        .atomics
+        .stretched_owner
+        .store(if packed != 0 { owner } else { 0 }, Ordering::Relaxed);
     if STATE.atomics.stretched_size.swap(packed, Ordering::Relaxed) == packed {
         return;
     }
@@ -298,9 +306,12 @@ pub(in crate::video) fn forget_window(hwnd: usize) {
 pub(in crate::video) fn forget_swap(swap: usize) {
     wanted(swap, false);
     cancel_pending_resize(swap);
-    *crate::sys::lock(&STATE.mismatch) = None;
-    if STATE.atomics.stretched_size.load(Ordering::Relaxed) != 0 {
-        set_stretched(None, (0, 0));
+    let owner = STATE.atomics.stretched_owner.load(Ordering::Relaxed);
+    if owner != 0 && owner == swap {
+        *crate::sys::lock(&STATE.mismatch) = None;
+        if STATE.atomics.stretched_size.load(Ordering::Relaxed) != 0 {
+            set_stretched(0, None, (0, 0));
+        }
     }
 }
 

@@ -251,7 +251,7 @@ crate::sys::ffi::ffi_fn! {
         id: u64,
         out: *mut FriendGameInfo,
     ) -> bool {
-        if lan_peer(id).is_none() {
+        let Some(p) = lan_peer(id) else {
             return real_call!(
                 "SteamAPI_ISteamFriends_GetFriendGamePlayed",
                 fn(usize, u64, *mut FriendGameInfo) -> bool,
@@ -260,16 +260,15 @@ crate::sys::ffi::ffi_fn! {
                 crate::steam::own::to_steam(id),
                 out
             );
-        }
+        };
         if !out.is_null() {
             let peer_lobby = |lan: &peerparty_core::Lan, p: PeerId| {
                 lan.presence_value(p, KEY_STEAM_LOBBY)?
                     .parse::<u64>()
                     .ok()
             };
-            let lobby = lan_peer(id)
-                .and_then(|p| {
-                    let lan = net::lan()?;
+            let lobby = net::lan()
+                .and_then(|lan| {
                     peer_lobby(lan, p).or_else(|| {
                         net::companions_of(p)
                             .into_iter()
