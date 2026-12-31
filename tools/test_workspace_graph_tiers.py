@@ -101,6 +101,32 @@ class WorkspaceGraphTierAndCfgTests(unittest.TestCase):
         bad_dev = replace(g, dev_deps={**g.dev_deps, hook_window: dev_saves})
         errs_dev = check_dev_tier_direction(bad_dev)
         self.assertTrue(any("higher Tier 2b sub-rank" in e for e in errs_dev))
+        # Unapproved same-subrank lateral edges are rejected in both 2a and 2b.
+        scan, display, hook_video = (g.find_member(n) for n in ("scan", "display", "hook_video"))
+        assert scan and display and hook_video
+        bad_lat_2a = replace(g, deps={**g.deps, scan: g.deps[scan] | frozenset({display})})
+        self.assertTrue(
+            any("unapproved same-subrank" in e for e in check_tier_direction(bad_lat_2a))
+        )
+        bad_lat_2b = replace(
+            g, deps={**g.deps, hook_input: g.deps[hook_input] | frozenset({hook_video})}
+        )
+        self.assertTrue(
+            any("unapproved same-subrank" in e for e in check_tier_direction(bad_lat_2b))
+        )
+
+    def test_target_gated_dep_helpers(self) -> None:
+        g = load_workspace()
+        self.assertTrue(g.dep_is_target_gated("crates/app/host", "crates/app/steamos"))
+        self.assertFalse(g.dep_is_target_gated("crates/app/host", "crates/app/rt"))
+        self.assertIn("crates/app/steamos", g.deps_for_target("crates/app/host", "unix"))
+        self.assertNotIn("crates/app/steamos", g.deps_for_target("crates/app/host", "windows"))
+        self.assertIn("crates/app/host", g.rev_deps_for_target("crates/app/steamos", "unix"))
+        self.assertNotIn("crates/app/host", g.rev_deps_for_target("crates/app/steamos", "windows"))
+        win_aff = g.affected_members_for_target(["crates/app/steamos"], "windows")
+        unix_aff = g.affected_members_for_target(["crates/app/steamos"], "unix")
+        self.assertIn("crates/app/host", unix_aff)
+        self.assertNotIn("crates/app/host", win_aff)
 
 
 if __name__ == "__main__":

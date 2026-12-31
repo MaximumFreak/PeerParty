@@ -103,6 +103,42 @@ class WorkspaceGraph:
     rev_deps: dict[str, frozenset[str]]
     dep_targets: dict[tuple[str, str], frozenset[str]] = dataclasses.field(default_factory=dict)
     dev_deps: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict)
+    dev_dep_targets: dict[tuple[str, str], frozenset[str]] = dataclasses.field(default_factory=dict)
+
+    def dep_is_target_gated(self, member: str, dep: str) -> bool:
+        """Return True if non-dev dependency `member -> dep` is only active on a target cfg."""
+        targets = self.dep_targets.get((member, dep))
+        return targets is not None and bool(targets) and "always" not in targets
+
+    def deps_for_target(self, member: str, target: str) -> frozenset[str]:
+        """Return non-dev dependencies of `member` active on `target` (`'windows'` or `'unix'`)."""
+        return frozenset(
+            dep
+            for dep in self.deps.get(member, ())
+            if not (targets := self.dep_targets.get((member, dep)))
+            or "always" in targets
+            or target in targets
+        )
+
+    def rev_deps_for_target(self, member: str, target: str) -> frozenset[str]:
+        """Return reverse non-dev dependents of `member` active on `target`."""
+        return frozenset(
+            src
+            for src in self.rev_deps.get(member, ())
+            if member in self.deps_for_target(src, target)
+        )
+
+    def affected_members_for_target(self, changed: Iterable[str], target: str) -> set[str]:
+        """Return the reverse non-dev dependency closure of `changed` active on `target`."""
+        affected = {m for m in changed if m in self.member_set}
+        queue = list(affected)
+        while queue:
+            cur = queue.pop()
+            for dep_by in self.rev_deps_for_target(cur, target):
+                if dep_by not in affected:
+                    affected.add(dep_by)
+                    queue.append(dep_by)
+        return affected
 
     @property
     def member_set(self) -> frozenset[str]:
@@ -336,6 +372,7 @@ def load_workspace(
     all_deps: dict[str, set[str]] = {m: set() for m in members}
     rev_deps: dict[str, set[str]] = {m: set() for m in members}
     dep_targets: dict[tuple[str, str], set[str]] = {}
+    dev_dep_targets: dict[tuple[str, str], set[str]] = {}
 
     def collect_table(
         member: str, tbl: object, *, is_dev: bool, target_tag: str = "always"
@@ -360,6 +397,7 @@ def load_workspace(
                 rev_deps[dep_member].add(member)
                 if is_dev:
                     dev_deps[member].add(dep_member)
+                    dev_dep_targets.setdefault((member, dep_member), set()).add(target_tag)
                 else:
                     deps[member].add(dep_member)
                     dep_targets.setdefault((member, dep_member), set()).add(target_tag)
@@ -393,6 +431,7 @@ def load_workspace(
         rev_deps={m: frozenset(v) for m, v in rev_deps.items()},
         dep_targets={k: frozenset(v) for k, v in dep_targets.items()},
         dev_deps={m: frozenset(v) for m, v in dev_deps.items()},
+        dev_dep_targets={k: frozenset(v) for k, v in dev_dep_targets.items()},
     )
 
 

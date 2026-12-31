@@ -8,7 +8,10 @@ use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::OWNER_MASK;
+/// High bit packed into `Mutex::owner` when at least one waiter is entering/in `sleep()`.
+pub(super) const HAS_SLEEPERS: u64 = 1u64 << 63;
+/// Mask for the 63-bit holder thread id stored in `Mutex::owner`.
+pub(super) const OWNER_MASK: u64 = !HAS_SLEEPERS;
 
 /// Longest cycle followed; a longer one is a chain, reported as a long wait.
 pub(super) const MAX_CYCLE: usize = 32;
@@ -208,11 +211,13 @@ fn os_thread_name_of_handle(handle: windows_sys::Win32::Foundation::HANDLE) -> O
     if hr < 0 || ptr.is_null() {
         return None;
     }
+    const MAX_THREAD_DESC_CHARS: usize = 4096;
     let mut len = 0usize;
     // SAFETY: On success (`hr >= 0` and non-null `ptr`), `GetThreadDescription` returns a
-    // NUL-terminated UTF-16 string allocated via `LocalAlloc`, which we read then free with `LocalFree`.
+    // NUL-terminated UTF-16 string allocated via `LocalAlloc`, which we read (capped at
+    // `MAX_THREAD_DESC_CHARS` UTF-16 code units) then free with `LocalFree`.
     unsafe {
-        while *ptr.add(len) != 0 {
+        while len < MAX_THREAD_DESC_CHARS && *ptr.add(len) != 0 {
             len += 1;
         }
         let slice = std::slice::from_raw_parts(ptr, len);

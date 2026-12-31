@@ -24,10 +24,41 @@ TIER2B_WINDOW_MEMBERS = ("hook_window",)
 TIER2B_TOP_MEMBERS = ("hook_voice", "hook_saves")
 TIER2B_MEMBERS = ("hook_input", "hook_video", "hook_window", "hook_voice", "hook_saves")
 TIER3_MEMBERS = ("host", "hook", "app")
+# Explicit allowlist for lateral dependencies between crates in the same sub-rank.
+ALLOWED_SAME_SUBRANK_EDGES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("crates/app/steamos", "crates/app/display"),
+    }
+)
+
+
+def _workspace_denies_undocumented_unsafe(root: pathlib.Path) -> bool:
+    """Return True if root `Cargo.toml` denies `clippy::undocumented_unsafe_blocks`."""
+    ws_cargo = root / "Cargo.toml"
+    if not ws_cargo.is_file():
+        return False
+    text = ws_cargo.read_text(encoding="utf-8")
+    m = re.search(r"(?ms)^\[workspace\.lints\.clippy\]\s*(.*?)(?=^\[|\Z)", text)
+    if m is None:
+        return False
+    return bool(re.search(r'(?m)^\s*undocumented_unsafe_blocks\s*=\s*"deny"', m.group(1)))
+
+
+def _member_inherits_workspace_lints(root: pathlib.Path, member: str) -> bool:
+    """Return True if `<member>/Cargo.toml` declares `[lints] workspace = true`."""
+    cargo = root / member / "Cargo.toml"
+    if not cargo.is_file():
+        return False
+    text = cargo.read_text(encoding="utf-8")
+    m = re.search(r"(?ms)^\[lints\]\s*(.*?)(?=^\[|\Z)", text)
+    if m is None:
+        return False
+    return bool(re.search(r"(?m)^\s*workspace\s*=\s*true\b", m.group(1)))
 
 
 def detect_unsafe_policy(root: pathlib.Path, member: str) -> str:
-    """Classify a workspace crate's root unsafe-code policy from src/{lib,main}.rs."""
+    """Classify a workspace crate's root unsafe-code policy from src/{lib,main}.rs
+    and inherited workspace lints."""
     for name in ("lib.rs", "main.rs"):
         entry = root / member / "src" / name
         if not entry.is_file():
@@ -40,6 +71,10 @@ def detect_unsafe_policy(root: pathlib.Path, member: str) -> str:
         if re.search(r"(?m)^#!\[deny\(unsafe_code\b", text):
             return "deny"
         if re.search(r"(?m)^#!\[deny\([^)]*clippy::undocumented_unsafe_blocks\b", text):
+            return "documented"
+        if _member_inherits_workspace_lints(root, member) and _workspace_denies_undocumented_unsafe(
+            root
+        ):
             return "documented"
         return "confined"
     return "confined"
@@ -202,21 +237,41 @@ def _check_edges_tier_direction(
                         f" {dep} (tier {dst_sub})"
                     )
             elif tier_label[m] == "2a" and tier_label[dep] == "2a":
-                if dep in t2a_sub and t2a_sub[dep][0] > t2a_sub[m][0]:
-                    src_sub = t2a_sub[m][1]
-                    dst_sub = t2a_sub[dep][1]
-                    errors.append(
-                        f"{m} (tier {src_sub}) {edge_label} higher Tier 2a sub-rank"
-                        f" {dep} (tier {dst_sub})"
-                    )
+                if dep in t2a_sub:
+                    src_rank, src_sub = t2a_sub[m]
+                    dst_rank, dst_sub = t2a_sub[dep]
+                    if dst_rank > src_rank:
+                        errors.append(
+                            f"{m} (tier {src_sub}) {edge_label} higher Tier 2a sub-rank"
+                            f" {dep} (tier {dst_sub})"
+                        )
+                    elif (
+                        dst_rank == src_rank
+                        and dep != m
+                        and (m, dep) not in ALLOWED_SAME_SUBRANK_EDGES
+                    ):
+                        errors.append(
+                            f"{m} (tier {src_sub}) {edge_label} unapproved same-subrank"
+                            f" {dep} (tier {dst_sub})"
+                        )
             elif tier_label[m] == "2b" and tier_label[dep] == "2b":
-                if dep in t2b_sub and t2b_sub[dep][0] > t2b_sub[m][0]:
-                    src_sub = t2b_sub[m][1]
-                    dst_sub = t2b_sub[dep][1]
-                    errors.append(
-                        f"{m} (tier {src_sub}) {edge_label} higher Tier 2b sub-rank"
-                        f" {dep} (tier {dst_sub})"
-                    )
+                if dep in t2b_sub:
+                    src_rank, src_sub = t2b_sub[m]
+                    dst_rank, dst_sub = t2b_sub[dep]
+                    if dst_rank > src_rank:
+                        errors.append(
+                            f"{m} (tier {src_sub}) {edge_label} higher Tier 2b sub-rank"
+                            f" {dep} (tier {dst_sub})"
+                        )
+                    elif (
+                        dst_rank == src_rank
+                        and dep != m
+                        and (m, dep) not in ALLOWED_SAME_SUBRANK_EDGES
+                    ):
+                        errors.append(
+                            f"{m} (tier {src_sub}) {edge_label} unapproved same-subrank"
+                            f" {dep} (tier {dst_sub})"
+                        )
             elif tier_label[m] == "2c" and tier_label[dep] == "2c":
                 errors.append(f"{m} (tier 2c) {edge_label} sibling SDK stand-in {dep} (tier 2c)")
     return errors

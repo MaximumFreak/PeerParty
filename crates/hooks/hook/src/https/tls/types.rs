@@ -19,7 +19,26 @@ pub(super) const MAX_DYNAMIC_CERTS: usize = 64;
 
 pub(super) const X509_ASN_ENCODING: u32 = 1;
 pub(super) const CERT_STORE_PROV_MEMORY: usize = 2;
+pub(super) const CERT_STORE_PROV_SYSTEM_W: usize = 10;
 pub(super) const CERT_STORE_ADD_ALWAYS: u32 = 4;
+
+thread_local! {
+    /// Set while this thread is in CertOpenStore or making the certificate: store opens
+    /// from inside those are crypt32's or ours, and pass through.
+    pub(super) static MAKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) struct MakingGuard(bool);
+impl Drop for MakingGuard {
+    fn drop(&mut self) {
+        MAKING.with(|m| m.set(self.0));
+    }
+}
+
+pub(super) fn enter_making_guard() -> (MakingGuard, bool) {
+    let nested = MAKING.with(|m| m.replace(true));
+    (MakingGuard(nested), nested)
+}
 pub(in crate::https) const SECPKG_ATTR_STREAM_SIZES: u32 = 4;
 
 pub(in crate::https) const SECBUFFER_EMPTY: u32 = 0;

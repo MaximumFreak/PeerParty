@@ -1,12 +1,13 @@
 use std::io;
 use std::net::TcpStream;
 use std::ptr;
+use std::sync::Arc;
 
 use crate::sys::win::wide;
 
 use super::ca_bundle::{build_ca_bundle_pem, der_to_pem};
 use super::mint::make_leaf_cert;
-use super::root_store::{CERT_STORE_PROV_SYSTEM_A, CERT_STORE_PROV_SYSTEM_W, MAKING, opens_root};
+use super::root_store::{CERT_STORE_PROV_SYSTEM_A, MAKING, opens_root};
 use super::stream::parse_client_hello_sni;
 use super::trust::{is_ours, public_key_info};
 use super::*;

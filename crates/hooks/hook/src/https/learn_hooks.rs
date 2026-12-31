@@ -1,19 +1,16 @@
 //! Layer 1 pre-DNS HTTP API detours (`WinHTTP` and `WinINet`) for self-hosted BaaS auto-discovery.
 
-use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
 
 use peerparty_core::sync::traced::Mutex;
 
-use super::{STATE, inspect_host_and_target};
+use super::{HandleHosts, STATE, inspect_host_and_target};
 use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
 use crate::sys::read;
 use crate::sys::win::LastErrorGuard;
 
 const MAX_HANDLES: usize = 4096;
-
-pub(super) type HandleHosts = (HashMap<usize, String>, VecDeque<usize>);
 
 type WinHttpConnectFn = unsafe extern "system" fn(usize, *const u16, u16, u32) -> usize;
 type WinHttpOpenRequestFn = unsafe extern "system" fn(

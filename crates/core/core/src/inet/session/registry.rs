@@ -11,13 +11,6 @@
 use super::state_machine::Session;
 use crate::inet::*;
 
-#[path = "dispatch.rs"]
-mod dispatch;
-
-#[cfg(test)]
-pub(in crate::inet) use dispatch::on_packet;
-pub(in crate::inet) use dispatch::{on_packet_into, on_packet_relayed_into, tick_sessions_into};
-
 /// Per-session lock and stream-backpressure condvar. Stored behind `Arc<SessionSlot>` in
 /// `Shared::sessions` and directly on `DirectWriter` so stream writes, RX AEAD/stream
 /// handling, and per-session ticks only lock the session they touch.
