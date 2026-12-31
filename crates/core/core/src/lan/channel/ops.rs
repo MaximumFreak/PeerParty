@@ -83,9 +83,13 @@ impl Lan {
         } = opts;
         // Pre-encode reliable channel data outside `state.lock()` in a single buffer so
         // the critical section only stamps the sequence number and enqueues a shared Arc.
+        // Cap pre-encoding at `PUBLIC_FRAME_MAX` so oversized sends to `Trust::Public`
+        // peers or unopen channels don't allocate multi-MB buffers before `frame_max()`
+        // and `ChanState::Open` checks.
         let mut pre_encoded = if reliable
             && peer != self.inner.me
-            && data.len().saturating_add(socket.len()).saturating_add(64) <= crate::wire::MAX_FRAME
+            && data.len().saturating_add(socket.len()).saturating_add(64)
+                <= crate::mesh::PUBLIC_FRAME_MAX
         {
             Some(crate::wire::encode_numbered_chan_data_unnumbered(
                 socket, channel, reliable, data,

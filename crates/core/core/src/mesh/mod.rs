@@ -41,7 +41,7 @@ mod types;
 
 pub(crate) use board::subnet_broadcasts;
 pub use conn::Conn;
-pub(crate) use conn::SEND_QUEUE_MAX;
+pub(crate) use conn::{PUBLIC_FRAME_MAX, SEND_QUEUE_MAX};
 pub(crate) use datagram::datagram_is_from;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use datagram::unreliable_datagram;
