@@ -10,7 +10,7 @@ unsafe fn ensure_client_and_context(
     prefer_egl: bool,
 ) -> Option<(
     &mut DmabufClient,
-    &mut Option<GlxVkAllocator>,
+    &mut Option<Arc<Mutex<GlxVkAllocator>>>,
     &mut bool,
     &mut HashMap<usize, GlContextEntry>,
 )> {
@@ -89,7 +89,7 @@ unsafe fn drain_host_messages(
     client: &mut DmabufClient,
     contexts: &mut HashMap<usize, GlContextEntry>,
     current_ctx: usize,
-    vk_alloc: Option<&GlxVkAllocator>,
+    vk_alloc: Option<&Mutex<GlxVkAllocator>>,
 ) -> bool {
     let mut releases = Vec::new();
     let mut rejects = Vec::new();
@@ -135,8 +135,9 @@ unsafe fn drain_host_messages(
         entry.pending_linear_rebuild = false;
         let gl = entry.gl;
         if let Some(mut old) = entry.capture.take() {
+            let alloc_guard = vk_alloc.map(Mutex::lock);
             // SAFETY: `current_ctx` is current on the calling thread.
-            unsafe { old.destroy(&gl, vk_alloc) };
+            unsafe { old.destroy(&gl, alloc_guard.as_deref()) };
         }
     }
     true
@@ -148,7 +149,7 @@ unsafe fn drain_host_messages(
 unsafe fn ensure_surface_capture<'a>(
     entry: &'a mut GlContextEntry,
     client: &mut DmabufClient,
-    vk_alloc: &mut Option<GlxVkAllocator>,
+    vk_alloc: &mut Option<Arc<Mutex<GlxVkAllocator>>>,
     vk_alloc_attempted: &mut bool,
     size: (u32, u32),
     egl_ctx_info: Option<(*mut c_void, *mut c_void)>,
@@ -156,17 +157,22 @@ unsafe fn ensure_surface_capture<'a>(
     let (width, height) = size;
     let gl = entry.gl;
     let upgrade_tiled = entry.capture.as_ref().is_some_and(|c| {
-        !c.is_egl
-            && should_upgrade_on_host_caps(
-                c.negotiated_with_caps,
-                vk_alloc
-                    .as_ref()
-                    .is_some_and(GlxVkAllocator::supports_drm_modifiers),
-                entry.force_linear,
-                vk_alloc.as_ref().and_then(GlxVkAllocator::local_modifiers),
-                client.host_caps(),
-                37,
-            )
+        if c.is_egl {
+            return false;
+        }
+        let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
+        should_upgrade_on_host_caps(
+            c.negotiated_with_caps,
+            alloc_guard
+                .as_deref()
+                .is_some_and(GlxVkAllocator::supports_drm_modifiers),
+            entry.force_linear,
+            alloc_guard
+                .as_deref()
+                .and_then(GlxVkAllocator::local_modifiers),
+            client.host_caps(),
+            37,
+        )
     });
     let need_rebuild = entry.pending_linear_rebuild
         || upgrade_tiled
@@ -178,8 +184,9 @@ unsafe fn ensure_surface_capture<'a>(
         entry.pending_linear_rebuild = false;
         if entry.failed_dims == Some(size) {
             if let Some(mut old) = entry.capture.take() {
+                let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
                 // SAFETY: Caller guarantees the owning GL context is current.
-                unsafe { old.destroy(&gl, vk_alloc.as_ref()) };
+                unsafe { old.destroy(&gl, alloc_guard.as_deref()) };
             }
             reset_swap_skip(entry, size);
             return Err(GlCaptureResult {
@@ -188,8 +195,9 @@ unsafe fn ensure_surface_capture<'a>(
             });
         }
         if let Some(mut old) = entry.capture.take() {
+            let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
             // SAFETY: Caller guarantees the owning GL context is current.
-            unsafe { old.destroy(&gl, vk_alloc.as_ref()) };
+            unsafe { old.destroy(&gl, alloc_guard.as_deref()) };
         }
         let created = if let (Some((egl_dpy, egl_ctx)), Some(egl)) = (egl_ctx_info, egl_funcs())
             && !entry.force_linear
@@ -364,7 +372,7 @@ unsafe fn export_slot_sync(
     gl: GlFuncs,
     cap: &mut GlSurfaceCapture,
     slot_idx: usize,
-    vk_alloc: Option<&GlxVkAllocator>,
+    vk_alloc: Option<&Mutex<GlxVkAllocator>>,
 ) -> (RawFd, GlSlotSync) {
     let Some(slot) = cap.slots.get_mut(slot_idx) else {
         return (-1, GlSlotSync::Ready);
@@ -405,8 +413,10 @@ unsafe fn export_slot_sync(
             signal_sem(relay.gl_sem, 0, ptr::null(), 1, &slot_tex, &dst_layout);
             (gl.flush)();
         }
+        let alloc_guard = alloc.lock();
         // SAFETY: Relaying the signaled semaphore through the headless Vulkan device.
-        let outcome = unsafe { alloc.relay_sync_fd(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
+        let outcome =
+            unsafe { alloc_guard.relay_sync_fd(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
         if outcome == SyncRelayOutcome::Fallback {
             *sync_relay = None;
             if let Some(del_sems) = gl.delete_semaphores_ext {
@@ -414,7 +424,7 @@ unsafe fn export_slot_sync(
                 unsafe { del_sems(1, &relay.gl_sem) };
             }
             // SAFETY: Retiring the headless Vulkan relay semaphores on fallback.
-            unsafe { alloc.free_sync_relay(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
+            unsafe { alloc_guard.free_sync_relay(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
         }
         outcome
     } else {
@@ -540,7 +550,7 @@ pub(in crate::gl::imp) unsafe fn capture_current_frame(
     };
 
     // SAFETY: `ctx_key` is current on the calling thread.
-    if !unsafe { drain_host_messages(client, contexts, ctx_key, vk_alloc.as_ref()) } {
+    if !unsafe { drain_host_messages(client, contexts, ctx_key, vk_alloc.as_deref()) } {
         if let Some(entry) = contexts.get_mut(&ctx_key) {
             reset_swap_skip(entry, size);
         }
@@ -602,7 +612,7 @@ pub(in crate::gl::imp) unsafe fn capture_current_frame(
     // SAFETY: Active GL context with valid `slot_fbo` and `rect`.
     unsafe { blit_backbuffer_to_slot(gl, cap, slot_fbo, rect) };
     // SAFETY: Active GL context with valid `slot_idx`.
-    let (sync_fd, slot_sync) = unsafe { export_slot_sync(gl, cap, slot_idx, vk_alloc.as_ref()) };
+    let (sync_fd, slot_sync) = unsafe { export_slot_sync(gl, cap, slot_idx, vk_alloc.as_deref()) };
     if let Some(slot) = cap.slots.get_mut(slot_idx) {
         slot.sync = slot_sync;
     }

@@ -646,24 +646,6 @@ impl SwapchainCapture {
         Ok(retired)
     }
 
-    /// Ensures `cmd_pool` and every slot's `VkCommandBuffer` belong to `queue_family`.
-    ///
-    /// On a queue-family switch, returns `Ok(Some(old_pool))` so the caller can drain GPU
-    /// work and destroy the retired pool outside `DeviceState::inner` under
-    /// `DeviceState::with_all_queues_locked`. Returns `Err(())` if pool or command-buffer
-    /// allocation fails (leaving existing state intact).
-    unsafe fn ensure_queue_family(
-        &mut self,
-        device: vk::VkDevice,
-        funcs: &CaptureFuncs,
-        queue_family: u32,
-    ) -> Result<Option<vk::VkCommandPool>, ()> {
-        // SAFETY: Caller guarantees `device` and `funcs` are valid.
-        self.ensure_queue_family_with(queue_family, |qf, count| unsafe {
-            create_capture_cmd_pool(device, funcs, qf, count)
-        })
-    }
-
     /// Records and submits a GPU-only copy of `params.swapchain_image` into the next
     /// free slot on `params.queue_family` without touching the IPC socket or holding
     /// `DeviceState::inner`.
@@ -713,9 +695,12 @@ impl SwapchainCapture {
             }
         }
 
+        // Ensures `cmd_pool` and slot command buffers belong to `queue_family`; any retired
+        // pool is returned to the caller to destroy outside `DeviceState::inner`.
         // SAFETY: Caller guarantees `device` and `funcs` are valid.
-        let Ok(retired_pool) = (unsafe { self.ensure_queue_family(device, funcs, queue_family) })
-        else {
+        let Ok(retired_pool) = self.ensure_queue_family_with(queue_family, |qf, count| unsafe {
+            create_capture_cmd_pool(device, funcs, qf, count)
+        }) else {
             return (None, PresentAction::Keep, None);
         };
 

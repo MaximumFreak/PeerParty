@@ -3,6 +3,7 @@
 use std::ffi::{CStr, c_int, c_void};
 use std::os::fd::RawFd;
 use std::ptr;
+use std::sync::Arc;
 
 use peerparty_protocol::frame_ring::{self, SLOTS};
 use peerparty_vk_proto::dmabuf::{
@@ -11,6 +12,7 @@ use peerparty_vk_proto::dmabuf::{
 
 use crate::capture::{close_fds, negotiate_modifiers};
 use crate::ipc::DmabufClient;
+use crate::sync::Mutex;
 
 use super::super::{
     drm_fourcc_to_formats, ext_string_has, validate_export_query, validate_exported_planes,
@@ -658,7 +660,7 @@ unsafe fn build_vk_mem_slots(ctx: &VkMemSlotBuildCtx<'_>) -> Option<VkMemSlotBui
 
 pub(super) unsafe fn create_vk_mem_capture(
     gl: &GlFuncs,
-    vk_alloc: &mut Option<GlxVkAllocator>,
+    vk_alloc: &mut Option<Arc<Mutex<GlxVkAllocator>>>,
     vk_alloc_attempted: &mut bool,
     width: u32,
     height: u32,
@@ -702,10 +704,11 @@ pub(super) unsafe fn create_vk_mem_capture(
             // SAFETY: `num_uuids > 0` and `uuid` is 16 bytes as defined by `GL_DEVICE_UUID_EXT`.
             unsafe { get_uuid(GL_DEVICE_UUID_EXT, 0, uuid.as_mut_ptr()) };
             // SAFETY: `uuid` is the active GL device UUID.
-            *vk_alloc = unsafe { GlxVkAllocator::new(uuid) };
+            *vk_alloc = unsafe { GlxVkAllocator::new(uuid) }.map(|a| Arc::new(Mutex::new(a)));
         }
     }
-    let alloc = vk_alloc.as_ref()?;
+    let alloc_guard = vk_alloc.as_ref()?.lock();
+    let alloc = &*alloc_guard;
     // SAFETY: Active GL context.
     let want_sync_relay = alloc.supports_sync_relay() && unsafe { gl.supports_semaphore_fd() };
     let negotiated = negotiate_modifiers(
