@@ -38,6 +38,7 @@ from .ci_plan import (
     SUPPLY_CHAIN_FILES,
     TOOLS_TEST_FILES,
     TOOLS_TEST_PREFIXES,
+    choose_hook_shard_count,
     compute_ci_plan,
     compute_miri_plan,
     compute_sanitizer_plan,
@@ -45,6 +46,7 @@ from .ci_plan import (
     sanitizer_core_pkgs,
     sanitizer_cov_app_pkgs,
     sanitizer_cov_hook_pkgs,
+    shard_packages,
 )
 from .cli import fetch_pr_files, main, write_github_outputs
 from .cycles import find_crate_cycles, find_module_cycles
@@ -107,6 +109,7 @@ __all__ = [
     "WorkspaceGraph",
     "check_dev_tier_direction",
     "check_tier_direction",
+    "choose_hook_shard_count",
     "compute_ci_plan",
     "compute_hook_hash",
     "compute_miri_plan",
@@ -127,5 +130,6 @@ __all__ = [
     "sanitizer_core_pkgs",
     "sanitizer_cov_app_pkgs",
     "sanitizer_cov_hook_pkgs",
+    "shard_packages",
     "write_github_outputs",
 ]

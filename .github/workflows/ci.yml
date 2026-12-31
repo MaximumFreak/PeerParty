@@ -46,6 +46,8 @@ jobs:
       core_pkgs: ${{ steps.plan.outputs.core_pkgs }}
       hook_pkgs: ${{ steps.plan.outputs.hook_pkgs }}
       hook_x86_pkgs: ${{ steps.plan.outputs.hook_x86_pkgs }}
+      hook_x64_shards: ${{ steps.plan.outputs.hook_x64_shards }}
+      hook_x86_shards: ${{ steps.plan.outputs.hook_x86_shards }}
       app_pkgs: ${{ steps.plan.outputs.app_pkgs }}
       linux_app_pkgs: ${{ steps.plan.outputs.linux_app_pkgs }}
       linux_hook_pkgs: ${{ steps.plan.outputs.linux_hook_pkgs }}
@@ -445,13 +447,17 @@ jobs:
           mode: save
 
   win-hook-x64:
-    name: Windows Checks & Tests (hook x64)
+    name: Windows Checks & Tests (hook x64 ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != ''
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.hook_x64_shards) }}
 
     steps:
       - name: Check out repository
@@ -471,7 +477,7 @@ jobs:
           shared-key: ci-win-dev-hook-x64-ws-v1
           cache-workspace-crates: true
           cache-directories: .ci-mtime-cache
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
 
       - name: Restore SHA-256-verified source mtimes
         uses: ./.github/actions/ci-mtime-cache
@@ -481,25 +487,38 @@ jobs:
       - name: Install cargo-nextest
         uses: ./.github/actions/install-nextest
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
 
-      - name: Run x64 hook Clippy, rustdoc, and tests
+      - name: Run x64 hook Clippy, rustdoc, and tests (shard ${{ matrix.shard }})
         shell: pwsh
         env:
           PEERPARTY_LOOPBACK: "1"
           HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
           LINUX_CI: ${{ needs.changes.outputs.linux_ci }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           $ErrorActionPreference = "Stop"
+          $py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
+          $allHookPkgs = @($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })
+          if ($allHookPkgs.Count -eq 0) { throw "No hook workspace crates discovered" }
+          $selectedPkgs = @(
+            ((& $py tools/workspace_graph.py shard-pkgs --shard $env:SHARD_INDEX --total $env:SHARD_TOTAL -- @allHookPkgs) -split '\s+') |
+              Where-Object { $_ }
+          )
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compute x64 hook shard package list" }
+          if ($selectedPkgs.Count -eq 0) {
+            Write-Host "Shard $($env:SHARD_INDEX)/$($env:SHARD_TOTAL) has no assigned hook crates; skipping."
+            exit 0
+          }
+          Write-Host "Shard $($env:SHARD_INDEX)/$($env:SHARD_TOTAL) running $($selectedPkgs.Count)/$($allHookPkgs.Count) crates: $($selectedPkgs -join ' ')"
           $hookArgs = @()
-          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
+          foreach ($pkg in $selectedPkgs) {
             $hookArgs += @("-p", $pkg)
           }
-          if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
           cargo clippy --locked --no-deps --all-targets @hookArgs -- -D warnings -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "x64 hook clippy failed" }
           # Cross-platform hook crates in DOC_CRATES_LINUX (e.g. peerparty_hook_rt) run rustdoc/doctests in linux-ci when linux_ci is true.
-          $py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
           $linuxDocPkgs = @(
             ((& $py tools/workspace_graph.py doc-crates-linux) -split '\s+') |
               Where-Object { $_ }
@@ -508,7 +527,7 @@ jobs:
             throw "Failed to load DOC_CRATES_LINUX from tools/workspace_graph"
           }
           $hookDocArgs = @()
-          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
+          foreach ($pkg in $selectedPkgs) {
             if ($env:LINUX_CI -eq "true" -and ($linuxDocPkgs -contains $pkg)) { continue }
             $hookDocArgs += @("-p", $pkg)
           }
@@ -523,7 +542,7 @@ jobs:
           # Only invoke `cargo test --doc` for crates that actually contain doc-code blocks,
           # avoiding 15-34s of recompilation for zero doctests while automatically testing any new doctest.
           $candidateDocTestPkgs = @(
-            ($env:HOOK_PKGS -split '\s+') |
+            $selectedPkgs |
               Where-Object { $_ -and $_ -ne "peerparty_hook" -and -not ($env:LINUX_CI -eq "true" -and ($linuxDocPkgs -contains $_)) }
           )
           $hookDocTestArgs = @()
@@ -545,19 +564,23 @@ jobs:
           }
 
       - name: Save source mtime manifest for workspace cache
-        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && matrix.shard == 0 && steps.rust_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/ci-mtime-cache
         with:
           mode: save
 
   win-hook-x86:
-    name: Windows Checks & Tests (hook x86)
+    name: Windows Checks & Tests (hook x86 ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.hook_x86_pkgs != ''
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.hook_x86_shards) }}
 
     steps:
       - name: Check out repository
@@ -578,7 +601,7 @@ jobs:
           shared-key: ci-win-dev-hook-x86-ws-v1
           cache-workspace-crates: true
           cache-directories: .ci-mtime-cache
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
 
       - name: Restore SHA-256-verified source mtimes
         uses: ./.github/actions/ci-mtime-cache
@@ -588,28 +611,42 @@ jobs:
       - name: Install cargo-nextest
         uses: ./.github/actions/install-nextest
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
 
-      - name: Run 32-bit (i686) hook Clippy and unit tests
+      - name: Run 32-bit (i686) hook Clippy and unit tests (shard ${{ matrix.shard }})
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_LOOPBACK: "1"
           HOOK_X86_PKGS: ${{ needs.changes.outputs.hook_x86_pkgs }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           $ErrorActionPreference = "Stop"
+          $py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
+          $allX86Pkgs = @($env:HOOK_X86_PKGS -split '\s+' | Where-Object { $_ })
+          if ($allX86Pkgs.Count -eq 0) { throw "No x86 hook workspace crates discovered" }
+          $selectedPkgs = @(
+            ((& $py tools/workspace_graph.py shard-pkgs --shard $env:SHARD_INDEX --total $env:SHARD_TOTAL -- @allX86Pkgs) -split '\s+') |
+              Where-Object { $_ }
+          )
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compute x86 hook shard package list" }
+          if ($selectedPkgs.Count -eq 0) {
+            Write-Host "Shard $($env:SHARD_INDEX)/$($env:SHARD_TOTAL) has no assigned x86 crates; skipping."
+            exit 0
+          }
+          Write-Host "Shard $($env:SHARD_INDEX)/$($env:SHARD_TOTAL) running $($selectedPkgs.Count)/$($allX86Pkgs.Count) x86 crates: $($selectedPkgs -join ' ')"
           $x86Args = @()
-          foreach ($pkg in ($env:HOOK_X86_PKGS -split '\s+' | Where-Object { $_ })) {
+          foreach ($pkg in $selectedPkgs) {
             $x86Args += @("-p", $pkg)
           }
-          if ($x86Args.Count -eq 0) { throw "No x86 hook workspace crates discovered" }
           cargo clippy --locked --no-deps --all-targets @x86Args --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
           cargo nextest run --profile ci --locked --lib @x86Args --target i686-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "x86 unit tests failed" }
 
       - name: Save source mtime manifest for workspace cache
-        if: github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && matrix.shard == 0 && steps.rust_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/ci-mtime-cache
         with:
           mode: save
