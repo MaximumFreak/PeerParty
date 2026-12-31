@@ -134,7 +134,7 @@ crate::sys::ffi::ffi_fn! {
         // to give (its game connects at once), and a companion server leaves the parent's
         // overlay and LAN session untouched.
         let event = (matches!(mode, Follow::HandOver | Follow::Share) && !is_helper() && crate::ipc::enabled())
-            .then(|| make_follow_event(info.pid))
+            .then(|| make_follow_event(info.pid, mode == Follow::Share))
             .flatten();
         match inject(info, &image) {
             Ok(()) => {
@@ -155,16 +155,28 @@ crate::sys::ffi::ffi_fn! {
                         log!("child: peerparty goes into {image} (pid {}){console}", info.pid);
                     }
                 }
-                if let Some(event) = event {
-                    hand_over_when_claimed(event, info.process, info.pid, &image, mode == Follow::Share);
+                if let Some((event, share_ev)) = event {
+                    hand_over_when_claimed(
+                        event,
+                        share_ev,
+                        info.process,
+                        info.pid,
+                        &image,
+                        mode == Follow::Share,
+                    );
                 } else if mode == Follow::HandOver && is_helper() {
                     signal_parent_handover();
                 }
             }
             Err(e) => {
-                if let Some(event) = event {
-                    // SAFETY: `event` is an owned event handle returned by `make_follow_event` and is closed once here.
-                    unsafe { windows_sys::Win32::Foundation::CloseHandle(event as _) };
+                if let Some((event, share_ev)) = event {
+                    // SAFETY: `event` and optional `share_ev` are owned event handles returned by `make_follow_event` and closed once here.
+                    unsafe {
+                        windows_sys::Win32::Foundation::CloseHandle(event as _);
+                        if share_ev != 0 {
+                            windows_sys::Win32::Foundation::CloseHandle(share_ev as _);
+                        }
+                    }
                     // Nothing will claim its grant: left listed, this starter would look
                     // pending (`starter_pending`) for the whole run.
                     if let Some(g) = STATE.remove_grant(info.pid) {

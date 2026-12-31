@@ -300,7 +300,6 @@ fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>
         && st.internet.is_empty()
         && st.pending.is_empty()
         && st.lobby.is_none()
-        && st.me_id.is_empty()
     {
         merge_bridge_net_state(&mut st, &inst.state);
     }
