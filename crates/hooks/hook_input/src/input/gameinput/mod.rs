@@ -41,7 +41,8 @@ pub fn hidden() {
     let held: Vec<(u32, usize, usize)> =
         crate::input::lock_state(&STATE.held, "input.gameinput.held").drain_and_bump();
     for (_, _, r) in held {
-        release(r);
+        // SAFETY: `r` is a live held `IGameInputReading` COM pointer owned by `STATE.held`.
+        unsafe { release(r) };
     }
 }
 

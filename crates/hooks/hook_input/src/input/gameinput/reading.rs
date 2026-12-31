@@ -118,7 +118,8 @@ fn walk_current(
         return hr;
     }
     if !has_previous(this) || !can_walk {
-        release(r);
+        // SAFETY: `r` is a live `IGameInputReading` returned by `GetCurrentReading`.
+        unsafe { release(r) };
         return NOT_FOUND;
     }
     // IGameInput::GetPreviousReading (slot 6 on v0..v4): (this, reference, kind, device, out).
@@ -128,7 +129,8 @@ fn walk_current(
         let mut p = 0usize;
         // SAFETY: `this` and `r` are live COM pointers and `p` is a writable stack out-pointer.
         let found = unsafe { previous(this, r, kind, device, &mut p) } >= 0 && p != 0;
-        release(r);
+        // SAFETY: `r` is a live `IGameInputReading` owned by this loop iteration.
+        unsafe { release(r) };
         if !found {
             return NOT_FOUND;
         }
@@ -139,7 +141,8 @@ fn walk_current(
         }
         r = p;
     }
-    release(r);
+    // SAFETY: `r` is a live `IGameInputReading` left over after exhausting `WALK`.
+    unsafe { release(r) };
     NOT_FOUND
 }
 
@@ -158,7 +161,8 @@ fn walk_next(
         let mut r = 0usize;
         let hr = call(this, at, kind, device, &mut r);
         if taken != 0 {
-            release(taken);
+            // SAFETY: `taken` is a live `IGameInputReading` returned by the previous iteration.
+            unsafe { release(taken) };
         }
         if hr < 0 || r == 0 {
             // SAFETY: Caller verified `out` is non-null.
@@ -174,7 +178,8 @@ fn walk_next(
         taken = r;
     }
     if taken != 0 {
-        release(taken);
+        // SAFETY: `taken` is a live `IGameInputReading` left over after exhausting `WALK`.
+        unsafe { release(taken) };
     }
     // SAFETY: Caller verified `out` is non-null.
     unsafe { *out = 0 };

@@ -70,7 +70,9 @@ mod x86 {
                 log!("ubisoft agora: no certificate check in this game");
                 return;
             };
-            let armed = VERIFY.try_arm_at(at, verify, "ubisoft", "agora certificate", true);
+            // SAFETY: `at` was matched by `PATTERN` in the game module as the certificate check entry.
+            let armed =
+                unsafe { VERIFY.try_arm_at(at, verify, "ubisoft", "agora certificate", true) };
             if armed != Armed::Hooked {
                 log!("ubisoft agora: the game's certificate check could not be hooked");
             }

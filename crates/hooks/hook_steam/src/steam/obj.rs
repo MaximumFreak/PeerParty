@@ -68,7 +68,7 @@ pub(crate) use call_flat_id;
 /// forwarding stubs read it.
 #[repr(C)]
 pub(super) struct Proxy {
-    vtable: *const usize,
+    vtable: *const std::sync::atomic::AtomicUsize,
     real: usize,
     version: &'static str,
     /// A game server's interface.
@@ -384,7 +384,7 @@ pub(super) fn wrap_as_if(real: usize, version: &str, server: bool, active: bool)
         if let Some(p) = proxies.get(&(real, server)) {
             return *p;
         }
-        let vtable = Box::leak(table).as_mut_ptr() as *const usize;
+        let vtable = vtable::leak_atomic(table);
         let proxy = Box::leak(Box::new(Proxy {
             vtable,
             real,
@@ -430,7 +430,7 @@ pub(super) fn noted(family: &str, server: bool) -> bool {
 
 crate::sys::ffi::ffi_fn! {
     /// A noting stub's first call into slot `slot` of stand-in `this`: logged once, then the
-    /// slot forwards straight to steam_api like any other (`vtable::forwarded`).
+    /// slot forwards straight to steam_api like any other (`vtable::forwarded_atomic`).
     unsafe extern "C" fn note_forwarded(this: usize, slot: usize) {
         if !STATE.reals.read().contains_key(&this) {
             return;
@@ -443,8 +443,8 @@ crate::sys::ffi::ffi_fn! {
             proxy.version,
             if proxy.server { " (game server)" } else { "" }
         );
-        // SAFETY: `proxy.vtable` was built by `vtable::build_noted` and `slot` is the stub's own slot index.
-        unsafe { vtable::forwarded(proxy.vtable, slot) };
+        // SAFETY: `proxy.vtable` was leaked via `vtable::leak_atomic` and `slot` is the stub's own slot index.
+        unsafe { vtable::forwarded_atomic(proxy.vtable, slot) };
     }
 }
 

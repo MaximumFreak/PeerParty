@@ -43,25 +43,31 @@ pub(crate) fn install() -> usize {
     };
     let mut n = 0;
     if let Some(a) = proc_addr(kb, c"GetOverlappedResult") {
+        // SAFETY: `a` is the `GetOverlappedResult` export matching `GetResult`.
         n += usize::from(
-            HOOKS.result.try_arm_at(
-                a,
-                get_result as GetResult,
-                "overlapped",
-                "GetOverlappedResult",
-                true,
-            ) == Armed::Hooked,
+            unsafe {
+                HOOKS.result.try_arm_at(
+                    a,
+                    get_result as GetResult,
+                    "overlapped",
+                    "GetOverlappedResult",
+                    true,
+                )
+            } == Armed::Hooked,
         );
     }
     if let Some(a) = proc_addr(kb, c"GetOverlappedResultEx") {
+        // SAFETY: `a` is the `GetOverlappedResultEx` export matching `GetResultEx`.
         n += usize::from(
-            HOOKS.result_ex.try_arm_at(
-                a,
-                get_result_ex as GetResultEx,
-                "overlapped",
-                "GetOverlappedResultEx",
-                true,
-            ) == Armed::Hooked,
+            unsafe {
+                HOOKS.result_ex.try_arm_at(
+                    a,
+                    get_result_ex as GetResultEx,
+                    "overlapped",
+                    "GetOverlappedResultEx",
+                    true,
+                )
+            } == Armed::Hooked,
         );
     }
     n

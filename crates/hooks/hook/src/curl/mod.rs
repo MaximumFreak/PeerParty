@@ -374,7 +374,8 @@ fn install(
     };
     let _ = copy.what.set((kind, module.to_string()));
     let arm = |slot: &DetourSlot<Cleanup>, at: usize, detour: Cleanup, label: &str| {
-        slot.try_arm_at(at, detour, "curl", label, late) == Armed::Hooked
+        // SAFETY: Caller supplies a resolved libcurl function address matching `Cleanup`.
+        unsafe { slot.try_arm_at(at, detour, "curl", label, late) == Armed::Hooked }
     };
     // Cleanup and reset first: by the time setopt notes a handle, its end is seen too.
     if !arm(&copy.cleanup, cleanup, cleanup_d, "curl_easy_cleanup") {
@@ -386,10 +387,11 @@ fn install(
         return 0;
     }
     let reset_armed = arm(&copy.reset, reset, reset_d, "curl_easy_reset");
-    let setopt_armed = copy
-        .setopt
-        .try_arm_at(setopt, setopt_d, "curl", "curl_easy_setopt", late)
-        == Armed::Hooked;
+    // SAFETY: `setopt` is a resolved `curl_easy_setopt` address matching `Setopt`.
+    let setopt_armed = unsafe {
+        copy.setopt
+            .try_arm_at(setopt, setopt_d, "curl", "curl_easy_setopt", late)
+    } == Armed::Hooked;
     if !setopt_armed {
         {
             let _g = crate::sys::hook::hook_lock();

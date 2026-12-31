@@ -79,7 +79,8 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: Forwards disconnected event for this copy's own controller.
                 unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
                 if let Some((dev_ref, _)) = removed {
-                    release(dev_ref);
+                    // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+                    unsafe { release(dev_ref) };
                 }
             }
         } else if connected {
@@ -96,7 +97,8 @@ crate::sys::ffi::ffi_fn! {
         } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
             // SAFETY: Forwards disconnect for a previously announced controller.
             unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-            release(dev_ref);
+            // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+            unsafe { release(dev_ref) };
         }
     }
 }
@@ -170,12 +172,14 @@ crate::sys::ffi::ffi_fn! {
                     // SAFETY: Forwards v4 disconnected event for this copy's own controller.
                     unsafe { f(token, r.context, device_event, device) };
                     if let Some((dev_ref, _)) = removed {
-                        release(dev_ref);
+                        // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+                        unsafe { release(dev_ref) };
                     }
                 } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
                     // SAFETY: Forwards v4 disconnect for a previously announced controller.
                     unsafe { f(token, r.context, device_event, device) };
-                    release(dev_ref);
+                    // SAFETY: `dev_ref` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+                    unsafe { release(dev_ref) };
                 }
             }
             _ => {
@@ -282,7 +286,8 @@ fn probe_loop() {
                             {
                                 let got = gamepad_state(reading);
                                 let non_gamepad = got.is_none() && controller_has_input(reading);
-                                release(reading);
+                                // SAFETY: `reading` is a live `IGameInputReading` returned by `call_current`.
+                                unsafe { release(reading) };
                                 if let Some(got) = got {
                                     if let Some(idx) =
                                         wanted.iter().position(|(_, w)| gamepad_matches(w, &got))
@@ -308,7 +313,8 @@ fn probe_loop() {
                             learned.push((port, dev_id, want.buttons != 0));
                         }
                         for (_, dev_ptr) in devs {
-                            release(dev_ptr);
+                            // SAFETY: `dev_ptr` was AddRef'd while collecting `devs`.
+                            unsafe { release(dev_ptr) };
                         }
                         drop(_guard);
                         if !learned.is_empty() {

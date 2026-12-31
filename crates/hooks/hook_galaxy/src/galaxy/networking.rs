@@ -691,7 +691,8 @@ pub fn attach(base: usize, name: &str, exports: &[Export]) -> Vec<usize> {
     let mut patched = Vec::new();
     for &(prefix, slot, f) in ACCESSOR_SPECS {
         let Some(a) = find(prefix) else { continue };
-        if slot.arm_at(a, f, "galaxy", prefix) {
+        // SAFETY: `a` is the Galaxy accessor export matching `f`'s signature.
+        if unsafe { slot.arm_at(a, f, "galaxy", prefix) } {
             patched.push(a);
         } else {
             log!("galaxy {prefix}: not hooked");
@@ -719,5 +720,6 @@ pub(super) fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    slot.arm_at(addr, detour, "galaxy", "detour")
+    // SAFETY: Callers pass a resolved Galaxy export address matching `T`.
+    unsafe { slot.arm_at(addr, detour, "galaxy", "detour") }
 }

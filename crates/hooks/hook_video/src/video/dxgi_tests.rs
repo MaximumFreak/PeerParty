@@ -420,20 +420,20 @@ fn forget_and_nonblocking_evict_clear_swap_state_and_color_space() {
 
 #[test]
 fn in_present_only_true_during_real_present() {
-    assert!(!in_present());
+    assert!(!super::super::in_real_present());
     {
         let _outer = super::super::FlagGuard::enter(&IN_PRESENT);
         assert!(
-            !in_present(),
-            "on_present submissions must not mark in_present()"
+            !super::super::in_real_present(),
+            "on_present submissions must not mark in_real_present()"
         );
         {
-            let _real = super::super::FlagGuard::enter(&IN_REAL_PRESENT);
-            assert!(in_present());
+            let _real = super::super::enter_real_present();
+            assert!(super::super::in_real_present());
         }
-        assert!(!in_present());
+        assert!(!super::super::in_real_present());
     }
-    assert!(!in_present());
+    assert!(!super::super::in_real_present());
 }
 
 #[test]

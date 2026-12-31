@@ -207,7 +207,8 @@ fn arm<T>(slot: &'static DetourSlot<T>, addr: usize, detour: T, label: &str)
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    let _ = slot.try_arm_at_batched(addr, detour, "video", label, true);
+    // SAFETY: Caller passes a vtable slot address resolved from a live DXGI COM object matching `T`.
+    let _ = unsafe { slot.try_arm_at_batched(addr, detour, "video", label, true) };
 }
 
 /// Handles outbound capture, viewport reporting, and inbound overlay blitting for `swap`.
@@ -410,15 +411,6 @@ thread_local! {
     /// Inside one of our present hooks: a present that calls the other one internally
     /// draws once.
     static IN_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Inside the underlying DXGI `Present`/`Present1` call (excluding PeerParty's own
-    /// `on_present` overlay/capture submissions) so `d3d12.rs` only promotes the queue
-    /// DXGI itself submits on.
-    static IN_REAL_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether this thread is currently inside the underlying DXGI `Present`/`Present1` call.
-pub(super) fn in_present() -> bool {
-    IN_REAL_PRESENT.with(|p| p.get())
 }
 
 fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
@@ -447,7 +439,7 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
         let _ = std::panic::catch_unwind(|| on_present(swap, lower));
     }
     let hr = {
-        let _real_guard = super::FlagGuard::enter(&IN_REAL_PRESENT);
+        let _real_guard = super::enter_real_present();
         real(suppress_sync)
     };
     drop(guard);

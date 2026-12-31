@@ -693,7 +693,7 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(len(missing_errs), 1)
             self.assertIn("baseline file missing", missing_errs[0])
 
-            # Clean match against baseline.
+            # Clean match against baseline (ratchet mode).
             bp.write_text(
                 json.dumps({"demo": [["a", "b"]]}),
                 encoding="utf-8",
@@ -702,14 +702,20 @@ class HygieneCheckTests(unittest.TestCase):
                 "workspace_graph.find_module_cycles",
                 return_value={"demo": [["b", "a"]]},
             ):
-                self.assertEqual(hc.check_module_cycles(root, members), [])
+                self.assertEqual(
+                    hc.check_module_cycles(root, members, require_empty_baseline=False),
+                    [],
+                )
+                empty_errs = hc.check_module_cycles(root, members)
+                self.assertEqual(len(empty_errs), 1)
+                self.assertIn("baseline must remain empty", empty_errs[0])
 
             # Newly introduced cycle rejected.
             with mock.patch(
                 "workspace_graph.find_module_cycles",
                 return_value={"demo": [["a", "b"], ["c", "d"]]},
             ):
-                errs = hc.check_module_cycles(root, members)
+                errs = hc.check_module_cycles(root, members, require_empty_baseline=False)
                 self.assertEqual(len(errs), 1)
                 self.assertIn("new intra-crate module cycle c <-> d", errs[0])
 
@@ -718,7 +724,7 @@ class HygieneCheckTests(unittest.TestCase):
                 "workspace_graph.find_module_cycles",
                 return_value={},
             ):
-                errs = hc.check_module_cycles(root, members)
+                errs = hc.check_module_cycles(root, members, require_empty_baseline=False)
                 self.assertEqual(len(errs), 1)
                 self.assertIn("stale cycle entry in demo: a <-> b", errs[0])
 

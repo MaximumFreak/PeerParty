@@ -129,7 +129,8 @@ fn collect(obj: usize, legacy: bool, found: &mut Vec<Found>) {
         if !found.iter().any(|f: &Found| f.vt == vt) {
             found.push(Found { api, vt });
         }
-        release(o);
+        // SAFETY: `o` is a live COM interface pointer in `objects`.
+        unsafe { release(o) };
     }
 }
 
@@ -141,7 +142,8 @@ pub(super) fn versions() -> Vec<Found> {
             let mut legacy = 0usize;
             if call_create(create, &mut legacy) >= 0 && legacy != 0 {
                 collect(legacy, true, &mut found);
-                release(legacy);
+                // SAFETY: `legacy` is a live `IGameInput` returned by `GameInputCreate`.
+                unsafe { release(legacy) };
             }
         }
         if let Some(init) = proc_addr(m, c"GameInputInitialize".as_ptr().cast()) {
@@ -149,7 +151,8 @@ pub(super) fn versions() -> Vec<Found> {
                 let mut o = 0usize;
                 if call_initialize(init, iid, &mut o) >= 0 && o != 0 {
                     collect(o, false, &mut found);
-                    release(o);
+                    // SAFETY: `o` is a live `IGameInput` returned by `GameInputInitialize`.
+                    unsafe { release(o) };
                 }
             }
         }

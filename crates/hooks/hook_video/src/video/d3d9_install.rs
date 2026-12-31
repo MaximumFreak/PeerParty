@@ -209,5 +209,6 @@ where
     if addr == 0 || slot.is_armed() {
         return 0;
     }
-    usize::from(slot.try_arm_at(addr, detour, "present", label, true) == Armed::Hooked)
+    // SAFETY: Caller passes a vtable slot address resolved from a live D3D9 COM object matching `T`.
+    usize::from(unsafe { slot.try_arm_at(addr, detour, "present", label, true) } == Armed::Hooked)
 }

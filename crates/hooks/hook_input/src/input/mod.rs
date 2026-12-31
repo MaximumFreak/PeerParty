@@ -573,12 +573,20 @@ where
                     set_addr(&mut addrs, addr);
                     return Some(i);
                 }
-                // SAFETY: `frozen` suspends other threads while patching `addr` with the initialized detour.
-                if let Err(e) = crate::sys::hook::frozen(addr, || unsafe { hook.enable() }) {
-                    log!("input {label}: {e}");
-                    // The slot keeps this detour (a DetourSlot), so it can't be handed out again.
-                    set_addr(&mut addrs, usize::MAX);
-                    return None;
+                // SAFETY: `try_frozen` suspends other threads while patching `addr` with the initialized detour.
+                match crate::sys::hook::try_frozen(addr, || unsafe { hook.enable() }) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        log!("input {label}: {e}");
+                        // The slot keeps this detour (a DetourSlot), so it can't be handed out again.
+                        set_addr(&mut addrs, usize::MAX);
+                        return None;
+                    }
+                    Err(_) => {
+                        log!("input {label}: timed out freezing threads to enable detour");
+                        set_addr(&mut addrs, usize::MAX);
+                        return None;
+                    }
                 }
                 set_addr(&mut addrs, addr);
                 Some(i)
@@ -607,7 +615,8 @@ pub(super) fn arm_detour<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label:
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    usize::from(slot.try_arm_at(addr, detour, "input", label, true) == Armed::Hooked)
+    // SAFETY: Caller passes a resolved function or COM vtable entry address matching `T`.
+    usize::from(unsafe { slot.try_arm_at(addr, detour, "input", label, true) } == Armed::Hooked)
 }
 
 /// The function at `i` of `obj`'s COM vtable.

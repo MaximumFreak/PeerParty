@@ -636,7 +636,8 @@ fn arm_export<F: Copy + 'static + retour::Function + Send + Sync>(
     let Some(e) = exports.iter().find(|e| e.name == name) else {
         return 0;
     };
-    usize::from(slot.arm_at(e.addr as usize, detour, "normcore", name))
+    // SAFETY: `e.addr` is the resolved Normcore export `name` matching signature `F`.
+    usize::from(unsafe { slot.arm_at(e.addr as usize, detour, "normcore", name) })
 }
 
 /// Hooks `MatcherCreate` and `Client*` entry points in a loaded Normcore native plugin DLL.

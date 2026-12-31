@@ -593,9 +593,11 @@ pub fn attach(exports: &[Export]) -> usize {
         ($cell:ident, $name:literal, $detour:ident) => {
             if !$cell.is_armed()
                 && let Some(addr) = find($name)
-                && $cell.arm_at(addr, $detour, "schannel", $name)
             {
-                n += 1;
+                // SAFETY: `addr` is the named SSP/Schannel export matching `$detour`'s signature.
+                if unsafe { $cell.arm_at(addr, $detour, "schannel", $name) } {
+                    n += 1;
+                }
             }
         };
     }

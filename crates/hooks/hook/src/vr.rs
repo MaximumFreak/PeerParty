@@ -196,59 +196,63 @@ pub fn attach(full: &str, kind: Runtime, exports: &[Export]) {
             .unwrap_or(0)
     };
     let arm = |hooked: bool| usize::from(hooked);
-    let n = match kind {
-        Runtime::OpenVr => {
-            arm(HOOKS.hmd_present.arm_at(
-                find("VR_IsHmdPresent"),
-                hmd_present as VrBool,
+    // SAFETY: Every `find(...)` address comes from the runtime DLL's export table and
+    // matches the paired detour signature (or is `0`, which `arm_at` treats as a no-op).
+    let n = unsafe {
+        match kind {
+            Runtime::OpenVr => {
+                arm(HOOKS.hmd_present.arm_at(
+                    find("VR_IsHmdPresent"),
+                    hmd_present as VrBool,
+                    "vr",
+                    "VR_IsHmdPresent",
+                )) + arm(HOOKS.runtime_installed.arm_at(
+                    find("VR_IsRuntimeInstalled"),
+                    runtime_installed as VrBool,
+                    "vr",
+                    "VR_IsRuntimeInstalled",
+                )) + arm(HOOKS.init.arm_at(
+                    find("VR_InitInternal"),
+                    init as VrInit,
+                    "vr",
+                    "VR_InitInternal",
+                )) + arm(HOOKS.init2.arm_at(
+                    find("VR_InitInternal2"),
+                    init2 as VrInit2,
+                    "vr",
+                    "VR_InitInternal2",
+                )) + arm(HOOKS.get_interface.arm_at(
+                    find("VR_GetGenericInterface"),
+                    get_interface as VrGetInterface,
+                    "vr",
+                    "VR_GetGenericInterface",
+                ))
+            }
+            Runtime::OpenXr => {
+                arm(HOOKS.xr_create.arm_at(
+                    find("xrCreateInstance"),
+                    xr_create as XrCreateInstance,
+                    "vr",
+                    "xrCreateInstance",
+                )) + arm(HOOKS.xr_extensions.arm_at(
+                    find("xrEnumerateInstanceExtensionProperties"),
+                    xr_extensions as XrEnumExtensions,
+                    "vr",
+                    "xrEnumerateInstanceExtensionProperties",
+                )) + arm(HOOKS.xr_get_proc.arm_at(
+                    find("xrGetInstanceProcAddr"),
+                    xr_get_proc as XrGetProc,
+                    "vr",
+                    "xrGetInstanceProcAddr",
+                ))
+            }
+            Runtime::LibOvr => arm(HOOKS.ovr_detect.arm_at(
+                find("ovr_Detect"),
+                ovr_detect as OvrDetect,
                 "vr",
-                "VR_IsHmdPresent",
-            )) + arm(HOOKS.runtime_installed.arm_at(
-                find("VR_IsRuntimeInstalled"),
-                runtime_installed as VrBool,
-                "vr",
-                "VR_IsRuntimeInstalled",
-            )) + arm(HOOKS.init.arm_at(
-                find("VR_InitInternal"),
-                init as VrInit,
-                "vr",
-                "VR_InitInternal",
-            )) + arm(HOOKS.init2.arm_at(
-                find("VR_InitInternal2"),
-                init2 as VrInit2,
-                "vr",
-                "VR_InitInternal2",
-            )) + arm(HOOKS.get_interface.arm_at(
-                find("VR_GetGenericInterface"),
-                get_interface as VrGetInterface,
-                "vr",
-                "VR_GetGenericInterface",
-            ))
+                "ovr_Detect",
+            )),
         }
-        Runtime::OpenXr => {
-            arm(HOOKS.xr_create.arm_at(
-                find("xrCreateInstance"),
-                xr_create as XrCreateInstance,
-                "vr",
-                "xrCreateInstance",
-            )) + arm(HOOKS.xr_extensions.arm_at(
-                find("xrEnumerateInstanceExtensionProperties"),
-                xr_extensions as XrEnumExtensions,
-                "vr",
-                "xrEnumerateInstanceExtensionProperties",
-            )) + arm(HOOKS.xr_get_proc.arm_at(
-                find("xrGetInstanceProcAddr"),
-                xr_get_proc as XrGetProc,
-                "vr",
-                "xrGetInstanceProcAddr",
-            ))
-        }
-        Runtime::LibOvr => arm(HOOKS.ovr_detect.arm_at(
-            find("ovr_Detect"),
-            ovr_detect as OvrDetect,
-            "vr",
-            "ovr_Detect",
-        )),
     };
     let what = match kind {
         Runtime::OpenVr => "OpenVR",

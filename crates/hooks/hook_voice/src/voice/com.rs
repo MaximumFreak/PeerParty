@@ -145,7 +145,8 @@ pub fn device_name(dev: usize) -> Option<String> {
         &FRIENDLY_NAME,
         &mut v
     ) >= 0;
-    release(store);
+    // SAFETY: `store` is a live `IPropertyStore` returned by `OpenPropertyStore`.
+    unsafe { release(store) };
     // VT_LPWSTR
     let name = if ok && v.vt == 31 {
         let p = v.value[0] as usize as *const u16;
@@ -205,7 +206,8 @@ pub fn active_devices(enumerator: usize, flow: u32) -> Vec<usize> {
             out.push(dev);
         }
     }
-    release(coll);
+    // SAFETY: `coll` is a live `IMMDeviceCollection` returned by `EnumAudioEndpoints`.
+    unsafe { release(coll) };
     out
 }
 

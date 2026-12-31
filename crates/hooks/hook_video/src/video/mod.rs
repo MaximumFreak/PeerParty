@@ -757,5 +757,22 @@ fn ensure_hooks() {
     log!("{line}");
 }
 
+thread_local! {
+    /// Inside the underlying DXGI `Present`/`Present1` call (excluding PeerParty's own
+    /// `on_present` overlay/capture submissions) so `d3d12.rs` only promotes the queue
+    /// DXGI itself submits on without forming a `d3d12 <-> dxgi` module cycle.
+    static IN_REAL_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread is currently inside the underlying DXGI `Present`/`Present1` call.
+pub(super) fn in_real_present() -> bool {
+    IN_REAL_PRESENT.with(|p| p.get())
+}
+
+/// Marks this thread as inside the underlying DXGI `Present`/`Present1` call until dropped.
+pub(super) fn enter_real_present() -> FlagGuard {
+    FlagGuard::enter(&IN_REAL_PRESENT)
+}
+
 #[cfg(test)]
 mod tests;

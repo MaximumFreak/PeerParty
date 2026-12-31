@@ -32,11 +32,12 @@ pub(crate) fn arm_crypt32() -> usize {
     let addr = STATE
         .chain_target
         .load(std::sync::atomic::Ordering::Relaxed);
-    usize::from(
+    // SAFETY: `STATE.chain_target` stores the resolved `CertGetCertificateChain` export address.
+    usize::from(unsafe {
         STATE
             .get_chain
-            .arm_at(addr, detour_get_chain, "https", "CertGetCertificateChain"),
-    )
+            .arm_at(addr, detour_get_chain, "https", "CertGetCertificateChain")
+    })
 }
 
 /// Whether a DER-encoded certificate is the server's own (for the GDK's pin check,
