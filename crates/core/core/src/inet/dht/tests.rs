@@ -756,3 +756,75 @@ fn lookup_add_skips_impossibly_close_id_on_public_dht() {
     assert_eq!(d.lookups[0].cands.len(), 2);
     assert_eq!(d.lookups[0].cands[0].addr, close_addr);
 }
+
+#[test]
+fn missing_or_malformed_id_is_rejected_on_public_dht() {
+    let target = [0xEE; 20];
+    let advertised_id = [0x44; 20];
+    let cached_node = SocketAddr::from(([203, 0, 113, 50], 6881));
+    let seed_node = SocketAddr::from(([203, 0, 114, 51], 6881));
+    let fake_peer = SocketAddrV4::new([198, 51, 100, 77].into(), 4567);
+    let injected_node = SocketAddrV4::new([203, 0, 115, 52].into(), 6881);
+    let mut compact_node = [0u8; 26];
+    compact_node[..20].copy_from_slice(&[0x33; 20]);
+    compact_node[20..26].copy_from_slice(&to_compact(injected_node));
+
+    let mut d = Dht::new(vec![seed_node], vec![(advertised_id, cached_node)]);
+    let now = Instant::now();
+    d.lookup(target, Some(5000), now);
+    d.tick(now);
+    let out = d.drain_out();
+    assert_eq!(out.len(), 2);
+
+    // Cached node replies without `id`, attempting to bypass expected_id check.
+    let (to_cached, q_cached) = out.iter().find(|(a, _)| *a == cached_node).unwrap();
+    let Some(reply_missing) = reply_with_r(
+        q_cached,
+        vec![
+            ("token", bytes(b"tok")),
+            ("nodes", bytes(&compact_node)),
+            ("values", B::List(vec![bytes(&to_compact(fake_peer))])),
+        ],
+    ) else {
+        panic!("failed to encode reply without id");
+    };
+    assert!(d.handle(*to_cached, &reply_missing));
+    assert!(
+        d.good_nodes().is_empty(),
+        "node omitting id must be evicted"
+    );
+    assert!(
+        d.drain_found().is_empty(),
+        "values from reply without id must be ignored"
+    );
+    assert_eq!(d.lookups[0].evicted, 1);
+
+    // Seed node replies with a wrong-length (19-byte) `id`.
+    let (to_seed, q_seed) = out.iter().find(|(a, _)| *a == seed_node).unwrap();
+    let Some(reply_short) = reply_with_r(
+        q_seed,
+        vec![
+            ("id", bytes(&[0x11; 19])),
+            ("token", bytes(b"tok")),
+            ("nodes", bytes(&compact_node)),
+            ("values", B::List(vec![bytes(&to_compact(fake_peer))])),
+        ],
+    ) else {
+        panic!("failed to encode reply with short id");
+    };
+    assert!(d.handle(*to_seed, &reply_short));
+    assert!(d.drain_found().is_empty());
+    assert_eq!(
+        d.lookups[0].cands.len(),
+        2,
+        "injected nodes must be ignored"
+    );
+    assert!(d.lookups[0].cands.iter().all(|c| c.ask == Ask::Failed));
+
+    let done = d.tick(now);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].replied, 0);
+    assert_eq!(done[0].announced, 0);
+    assert_eq!(done[0].evicted, 1);
+    assert!(d.drain_out().is_empty());
+}
