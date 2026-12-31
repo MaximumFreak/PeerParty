@@ -304,19 +304,26 @@ unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) -> Option<HANDLE> {
             DUPLICATE_SAME_ACCESS,
         );
         let (event, process, pid) = (event as usize, process as usize, pi.dwProcessId);
-        std::thread::spawn(move || {
-            let handles = [event as _, process as _];
-            let r = WaitForMultipleObjects(2, handles.as_ptr(), 0, LOAD_WAIT);
-            // Loaded (WAIT_OBJECT_0), or the game ended first: nothing to say.
-            if r == WAIT_TIMEOUT {
-                launch::shell_note(&format!(
-                    "the game (pid {pid}) runs without peerparty: its hook hasn't loaded after {} s (security software may have stopped it)",
-                    LOAD_WAIT / 1000
-                ));
-            }
+        if std::thread::Builder::new()
+            .name("peerparty-hook-watch".into())
+            .spawn(move || {
+                let handles = [event as _, process as _];
+                let r = WaitForMultipleObjects(2, handles.as_ptr(), 0, LOAD_WAIT);
+                // Loaded (WAIT_OBJECT_0), or the game ended first: nothing to say.
+                if r == WAIT_TIMEOUT {
+                    launch::shell_note(&format!(
+                        "the game (pid {pid}) runs without peerparty: its hook hasn't loaded after {} s (security software may have stopped it)",
+                        LOAD_WAIT / 1000
+                    ));
+                }
+                CloseHandle(event as _);
+                CloseHandle(process as _);
+            })
+            .is_err()
+        {
             CloseHandle(event as _);
             CloseHandle(process as _);
-        });
+        }
         (!caller_event.is_null()).then_some(caller_event)
     }
 }

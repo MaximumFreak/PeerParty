@@ -38,6 +38,13 @@ pub fn data_dir() -> PathBuf {
         .unwrap_or_else(usual_data_dir)
 }
 
+/// Current Unix timestamp in seconds, or `0` if the system clock precedes the epoch.
+pub fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 #[cfg(windows)]
 pub use windows::{
     default_games_dir, languages, local_time, logs_dir, process_exe, quiet, user_name,

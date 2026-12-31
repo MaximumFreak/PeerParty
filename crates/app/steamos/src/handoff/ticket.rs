@@ -337,9 +337,7 @@ pub fn consume_handoff_files(
 }
 
 pub(super) fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    peerparty_rt::os::now_unix_secs()
 }
 
 /// Resolves the live ticket path (`<data_dir>/multidisplay-handoff.json`).
@@ -356,12 +354,7 @@ pub fn autostart_path() -> Option<PathBuf> {
 /// Resolves the user's tmpfs runtime directory (`$XDG_RUNTIME_DIR`, or `/run/user/<euid>`).
 #[cfg(unix)]
 pub fn runtime_dir() -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(v));
-    }
-    let uid = peerparty_rt::os::linux::effective_user_id();
-    let p = PathBuf::from(format!("/run/user/{uid}"));
-    p.is_dir().then_some(p)
+    peerparty_rt::os::linux::existing_runtime_dir()
 }
 
 /// Signals the parent `--resume-handoff` process to dismiss its native Wayland Launching

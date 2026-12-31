@@ -40,7 +40,7 @@ use std::cmp::Ordering;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use peerparty_rt::t;
 use peerparty_sys::release;
@@ -185,10 +185,7 @@ pub fn in_addon() -> bool {
 }
 
 pub fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    peerparty_rt::os::now_unix_secs()
 }
 
 /// Asks GitHub on its own thread; `wake` runs when the answer is in [`status`].
@@ -371,18 +368,22 @@ fn nightly_is_newer(
     {
         return !shas_match(rel, build_sha);
     }
-    // Fallback when built outside git (no BUILD_SHA): on Windows, compare the running exe's
-    // SHA-256 against the nightly asset's digest so we don't re-offer the exact same exe.
-    #[cfg(windows)]
-    if let Some(exp) = expected
-        && let Ok(exe) = std::env::current_exe()
-        && let Ok((sha, _)) = release::sha256_file(&exe)
-        && sha == exp.sha256
-    {
-        return false;
+    // Fallback when built outside git (no BUILD_SHA): compare the installed binary's
+    // SHA-256 against the nightly asset's digest so we don't re-offer the exact same build.
+    if let Some(exp) = expected {
+        #[cfg(target_os = "linux")]
+        let target = install::linux_install_target()
+            .ok()
+            .or_else(|| std::env::current_exe().ok());
+        #[cfg(not(target_os = "linux"))]
+        let target = std::env::current_exe().ok();
+        if let Some(exe) = target
+            && let Ok((sha, _)) = release::sha256_file(&exe)
+            && sha == exp.sha256
+        {
+            return false;
+        }
     }
-    #[cfg(not(windows))]
-    let _ = expected;
     true
 }
 
