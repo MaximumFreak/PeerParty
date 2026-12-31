@@ -38,7 +38,10 @@ runs:
           "-C",
           "control-flow-guard"
         )
-        $env:CARGO_ENCODED_RUSTFLAGS = $hookFlags -join [char]0x1f
+        # Keep /CETCOMPAT on the x64 app binary only; PEERPARTY_HOOK_RUSTFLAGS is also
+        # inherited by the i686 hook fallback build where CET shadow stack is x64-only.
+        $flags = $hookFlags + @("-Clink-arg=/CETCOMPAT")
+        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
         $env:PEERPARTY_HOOK_RUSTFLAGS = $hookFlags -join [char]0x1f
         Remove-Item Env:PEERPARTY_HOOKS -ErrorAction SilentlyContinue
 
