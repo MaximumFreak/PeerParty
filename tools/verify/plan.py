@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import os
 import pathlib
 import re
 import shutil
+import subprocess
 import sys
 
 import workspace_graph as wg
@@ -25,6 +28,30 @@ from .common import (
 )
 
 _LINUX_LVP_ICD_PATH = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
+
+
+def resolve_target_dir() -> str:
+    """Resolve Cargo's target directory: CARGO_TARGET_DIR, cargo metadata, or 'target'."""
+    env_dir = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    if env_dir:
+        return env_dir.rstrip("/\\") or env_dir
+    cargo = shutil.which("cargo")
+    if cargo:
+        try:
+            res = subprocess.run(
+                [cargo, "metadata", "--format-version", "1", "--no-deps", "--offline"],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode == 0:
+                data = json.loads(res.stdout)
+                target_dir = data.get("target_directory")
+                if isinstance(target_dir, str) and target_dir.strip():
+                    return target_dir.strip().rstrip("/\\") or target_dir.strip()
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    return "target"
+
 
 _TYPOS_PATHS = (
     ".github/",
@@ -482,6 +509,7 @@ def _append_linux_steps(
                 )
             )
             probe_env = {"VK_ICD_FILENAMES": _LINUX_LVP_ICD_PATH} if has_lvp_icd else {}
+            vk_layer_path = f"{resolve_target_dir()}/debug/libpeerparty_vk_layer.so"
             steps.append(
                 Step(
                     "vk-layer-probe",
@@ -489,7 +517,7 @@ def _append_linux_steps(
                         python_exe,
                         "tests/linux_runtime_probe.py",
                         "--vk-layer",
-                        "target/debug/libpeerparty_vk_layer.so",
+                        vk_layer_path,
                     ),
                     probe_env,
                 )

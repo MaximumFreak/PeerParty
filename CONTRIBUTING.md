@@ -61,8 +61,9 @@ If you use `just`, common task-runner shortcuts wrap these commands:
 
 If your environment has a local **CodeGraph** index (`.codegraph/` outside cloud-synced folders), use it for cross-crate symbol lookup, caller/callee tracing, and blast-radius impact checks before broad grep/read loops. To check crate-level DAG acyclicity and inspect intra-crate module import cycles, run `python3 tools/workspace_graph.py cycles`.
 
-For faster Windows unit tests without rebuilding embedded x64/x86 hook DLLs, run
-`tests\unit.ps1` (or set `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`).
+For faster unit tests without rebuilding embedded x64/x86 hook DLLs, run
+`tests\unit.ps1` on Windows or `tests/unit.sh` on Linux/Unix (or set `PEERPARTY_HOOKS=none`
+with `cargo test --workspace --locked`).
 `cargo nextest` skips doctests; run `cargo test --doc --locked` (or `python3 tools/verify.py`)
 to check them.
 See [README.md](README.md#build-from-source) for Windows and Linux / SteamOS build

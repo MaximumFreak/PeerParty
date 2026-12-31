@@ -152,20 +152,21 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("peerparty_vk_proto", by_name["doctests"].cmd)
 
     def test_linux_all_plans_linux_clippy_bin_check_and_tests(self) -> None:
-        _, steps, warnings = verify.build_plan(
-            self.graph,
-            platform_name="linux",
-            changed_files=None,
-            run_all=True,
-            include_x86=True,
-            skip_tests=False,
-            has_nextest=True,
-            has_i686_target=False,
-            skip_deny=True,
-            skip_machete=True,
-            check_linters=False,
-            python_exe="python3",
-        )
+        with mock.patch("verify.plan.resolve_target_dir", return_value="target"):
+            _, steps, warnings = verify.build_plan(
+                self.graph,
+                platform_name="linux",
+                changed_files=None,
+                run_all=True,
+                include_x86=True,
+                skip_tests=False,
+                has_nextest=True,
+                has_i686_target=False,
+                skip_deny=True,
+                skip_machete=True,
+                check_linters=False,
+                python_exe="python3",
+            )
         self.assertEqual(
             [s.name for s in steps],
             [

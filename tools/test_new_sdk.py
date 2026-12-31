@@ -243,6 +243,8 @@ class NewSdkTests(unittest.TestCase):
             'pub const MODE_PREFIX: &str = "PEERPARTY_MODE_";\n'
             "/// Mode override for Alpha.\n"
             'pub const MODE_ALPHA: &str = "PEERPARTY_MODE_ALPHA";\n'
+            "/// Mode override for Omega.\n"
+            'pub const MODE_OMEGA: &str = "PEERPARTY_MODE_OMEGA";\n'
             "/// Mode override for Steam player ID handling.\n"
             'pub const MODE_STEAMID: &str = "PEERPARTY_MODE_STEAMID";\n',
             encoding="utf-8",
@@ -401,10 +403,17 @@ class NewSdkTests(unittest.TestCase):
                 "mod alpha;\nmod beta;\nmod omega;",
                 (root / "crates/hooks/hook/src/lib.rs").read_text(encoding="utf-8"),
             )
+            env_rs_text = (root / "crates/core/protocol/src/env.rs").read_text(encoding="utf-8")
             self.assertIn(
-                'pub const MODE_BETA: &str = "PEERPARTY_MODE_BETA";',
-                (root / "crates/core/protocol/src/env.rs").read_text(encoding="utf-8"),
+                '/// Mode override for Beta SDK.\npub const MODE_BETA: &str = "PEERPARTY_MODE_BETA";',
+                env_rs_text,
             )
+            self.assertIn(
+                '/// Mode override for Omega.\npub const MODE_OMEGA: &str = "PEERPARTY_MODE_OMEGA";',
+                env_rs_text,
+            )
+            self.assertLess(env_rs_text.index("MODE_ALPHA"), env_rs_text.index("MODE_BETA"))
+            self.assertLess(env_rs_text.index("MODE_BETA"), env_rs_text.index("MODE_OMEGA"))
             cat_text = (root / "crates/core/protocol/src/catalog.rs").read_text(encoding="utf-8")
             self.assertIn('layer: Some("beta")', cat_text)
             self.assertIn('..service("beta", false)', cat_text)

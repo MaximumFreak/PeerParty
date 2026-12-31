@@ -89,12 +89,62 @@ class UnitRunnersTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(calls, ["test --locked -p peerparty_base"])
 
+    def test_unit_sh_double_dash_stops_flag_parsing(self) -> None:
+        rc, calls = self._run_unit_sh(["-p", "peerparty_core", "--", "-p", "bogus", "--nocapture"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            calls,
+            [
+                "nextest run --profile ci --test-threads 6 --locked "
+                "-p peerparty_core -- -p bogus --nocapture"
+            ],
+        )
+
+    def test_unit_sh_fails_when_workspace_graph_fails_or_is_empty(self) -> None:
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("bash not available")
+        for script_body in ("exit 1\n", "exit 0\n"):
+            with tempfile.TemporaryDirectory() as tmp:
+                bin_dir = pathlib.Path(tmp) / "bin"
+                bin_dir.mkdir()
+                log_file = pathlib.Path(tmp) / "cargo.log"
+                cargo_path = bin_dir / "cargo"
+                cargo_path.write_text(
+                    f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{log_file}"\nexit 0\n',
+                    encoding="utf-8",
+                )
+                cargo_path.chmod(cargo_path.stat().st_mode | stat.S_IXUSR)
+                py_path = bin_dir / "python3"
+                py_path.write_text(f"#!/usr/bin/env bash\n{script_body}", encoding="utf-8")
+                py_path.chmod(py_path.stat().st_mode | stat.S_IXUSR)
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+                proc = subprocess.run(
+                    [bash, str(UNIT_SH)],
+                    cwd=REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse(log_file.is_file())
+
     def test_unit_ps1_contract_parity(self) -> None:
         text = UNIT_PS1.read_text(encoding="utf-8")
         self.assertIn("$env:PEERPARTY_HOOKS = 'none'", text)
         self.assertIn("$env:PEERPARTY_LOOPBACK = '1'", text)
         self.assertIn("$env:PEERPARTY_TEST_TURNS = '10'", text)
-        self.assertIn("elseif ($a -eq '--manifest-path')", text)
+        self.assertIn("if ($a -eq '--')", text)
+        self.assertIn("elseif ($a -eq '-p' -or $a -eq '--package')", text)
+        self.assertLess(
+            text.index("if ($a -eq '--')"),
+            text.index("elseif ($a -eq '-p' -or $a -eq '--package')"),
+        )
+        dd_idx = text.index("if ($a -eq '--')")
+        dd_branch = text[dd_idx : dd_idx + 200]
+        self.assertIn("$restArgs.Add($CargoArgs[$j])", dd_branch)
+        self.assertIn("break", dd_branch)
         self.assertIn("elseif ($a -like '--manifest-path=*')", text)
         self.assertIn("$restArgs.Add($CargoArgs[$i + 1])", text)
         self.assertIn("@('--test-threads', '6')", text)

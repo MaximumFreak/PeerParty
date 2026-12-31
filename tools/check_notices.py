@@ -19,7 +19,11 @@ import json
 import pathlib
 import re
 import sys
-import tomllib
+
+if sys.version_info < (3, 11):
+    raise SystemExit("check_notices.py requires Python 3.11+ (stdlib tomllib)")
+
+import tomllib  # noqa: E402
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -299,19 +303,19 @@ def parse_direct_runtime_deps(root: pathlib.Path) -> set[str]:
     return external_deps
 
 
-def check_notices(root: pathlib.Path = ROOT_DEFAULT) -> list[str]:
-    """Return a list of violation strings (empty when THIRD-PARTY-NOTICES.md is fresh)."""
+def _check_notices_with_count(root: pathlib.Path = ROOT_DEFAULT) -> tuple[int, list[str]]:
+    """Return `(entry_count, errors)` while reading `THIRD-PARTY-NOTICES.md` only once."""
     lock_path = root / "Cargo.lock"
     notices_path = root / "THIRD-PARTY-NOTICES.md"
     if not lock_path.is_file():
-        return [f"Missing {lock_path}"]
+        return 0, [f"Missing {lock_path}"]
     if not notices_path.is_file():
-        return [f"Missing {notices_path}"]
+        return 0, [f"Missing {notices_path}"]
 
     lock_pkgs = parse_lock_packages(lock_path)
     declared_count, entries = parse_notices(notices_path)
     if not entries:
-        return [f"THIRD-PARTY-NOTICES.md: no crate bullets found under '{SECTION_HEADER}'"]
+        return 0, [f"THIRD-PARTY-NOTICES.md: no crate bullets found under '{SECTION_HEADER}'"]
 
     errors: list[str] = []
     if declared_count is not None and declared_count != len(entries):
@@ -342,7 +346,12 @@ def check_notices(root: pathlib.Path = ROOT_DEFAULT) -> list[str]:
                     f"THIRD-PARTY-NOTICES.md: direct runtime dependency '{dep}' "
                     "is missing from notices"
                 )
-    return errors
+    return len(entries), errors
+
+
+def check_notices(root: pathlib.Path = ROOT_DEFAULT) -> list[str]:
+    """Return a list of violation strings (empty when THIRD-PARTY-NOTICES.md is fresh)."""
+    return _check_notices_with_count(root)[1]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -360,15 +369,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Emit structured {ok, count, errors} JSON output to stdout",
     )
     args = parser.parse_args(argv)
-    errors = check_notices(args.root)
-    notices_path = args.root / "THIRD-PARTY-NOTICES.md"
-    _, entries = parse_notices(notices_path) if notices_path.is_file() else (None, [])
+    count, errors = _check_notices_with_count(args.root)
     if args.as_json:
         print(
             json.dumps(
                 {
                     "ok": not errors,
-                    "count": len(entries),
+                    "count": count,
                     "errors": errors,
                 },
                 indent=2,
@@ -379,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
         for err in errors:
             print(err, file=sys.stderr)
         return 1
-    print(f"THIRD-PARTY-NOTICES.md OK ({len(entries)} crates verified against Cargo.lock)")
+    print(f"THIRD-PARTY-NOTICES.md OK ({count} crates verified against Cargo.lock)")
     return 0
 
 
