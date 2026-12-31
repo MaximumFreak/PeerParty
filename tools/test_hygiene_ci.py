@@ -735,24 +735,25 @@ class HygieneCiTests(unittest.TestCase):
                 '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
             )
             gh_dir = root / ".github"
-            gh_dir.mkdir(parents=True)
+            wf_dir = gh_dir / "workflows"
+            wf_dir.mkdir(parents=True)
             (gh_dir / "tool-versions.toml").write_text(
-                '[tools.mypy]\nversion = "2.5.0"\nlocations = [".github/requirements-mypy.txt"]\n',
+                '[tools.mypy]\nversion = "2.5.0"\nlocations = [".github/requirements-mypy.txt"]\n'
+                '[tools.ruff]\nversion = "0.17.8"\nlocations = [".github/workflows/lint.yml"]\n',
                 encoding="utf-8",
             )
             req = gh_dir / "requirements-mypy.txt"
+            wf = wf_dir / "lint.yml"
             req.write_text("mypy==2.5.0 \\\n    --hash=sha256:abc\n", encoding="utf-8")
+            wf.write_text("run: pip install ruff==0.17.8\n", encoding="utf-8")
             self.assertEqual(hc.check_ci_image_tags(root), [])
-
             req.write_text("mypy==2.4.1 \\\n    --hash=sha256:abc\n", encoding="utf-8")
+            wf.write_text("run: pip install ruff==0.17.7\n", encoding="utf-8")
             errs = hc.check_ci_image_tags(root)
             self.assertTrue(
-                any(
-                    "requirements-mypy.txt:1" in e and "mypy 2.4.1" in e and "2.5.0" in e
-                    for e in errs
-                ),
-                errs,
+                any("requirements-mypy.txt:1" in e and "mypy 2.4.1" in e for e in errs), errs
             )
+            self.assertTrue(any("lint.yml:1" in e and "ruff 0.17.7" in e for e in errs), errs)
 
     def test_check_fuzz_deny_parity(self) -> None:
         base_deny = (

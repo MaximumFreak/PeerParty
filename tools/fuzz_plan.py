@@ -40,23 +40,44 @@ _FULL_TRIGGER_RE = re.compile(
 )
 
 
-def _read_target_sources(target_file: pathlib.Path) -> list[str]:
+def _read_target_source_map(target_file: pathlib.Path) -> dict[pathlib.Path, str]:
     """Read a fuzz target and any local modules referenced via `#[path = "..."]`."""
-    sources: list[str] = []
-    seen: set[pathlib.Path] = set()
+    sources: dict[pathlib.Path, str] = {}
     stack = [target_file.resolve()]
     while stack:
         current = stack.pop()
-        if current in seen or not current.is_file():
+        if current in sources or not current.is_file():
             continue
-        seen.add(current)
         text = current.read_text(encoding="utf-8")
-        sources.append(text)
+        sources[current] = text
         for rel in _PATH_MOD_RE.findall(text):
             mod_path = (current.parent / rel).resolve()
-            if mod_path.is_file() and mod_path not in seen:
+            if mod_path.is_file() and mod_path not in sources:
                 stack.append(mod_path)
     return sources
+
+
+def _read_target_sources(target_file: pathlib.Path) -> list[str]:
+    """Read a fuzz target and any local modules referenced via `#[path = "..."]`."""
+    return list(_read_target_source_map(target_file).values())
+
+
+def discover_fuzz_target_helpers(graph: WorkspaceGraph) -> dict[str, tuple[str, ...]]:
+    """Return `{repo_rel_helper_path: sorted_target_stems}` for `#[path = "..."]` helpers."""
+    root_resolved = graph.root.resolve()
+    targets_dir = root_resolved / "fuzz" / "fuzz_targets"
+    helpers: dict[str, set[str]] = {}
+    for target_file in sorted(targets_dir.glob("*.rs")):
+        target_resolved = target_file.resolve()
+        for src_path in _read_target_source_map(target_resolved):
+            if src_path == target_resolved:
+                continue
+            try:
+                rel = src_path.relative_to(root_resolved).as_posix()
+            except ValueError:
+                continue
+            helpers.setdefault(rel, set()).add(target_file.stem)
+    return {rel: tuple(sorted(stems)) for rel, stems in helpers.items()}
 
 
 def discover_fuzz_target_closures(
@@ -94,6 +115,7 @@ def compute_fuzz_plan(
 ) -> dict[str, Any]:
     """Compute affected fuzz targets and dynamic shard list for `fuzz.yml`."""
     closures = discover_fuzz_target_closures(graph)
+    helpers = discover_fuzz_target_helpers(graph)
     all_targets = sorted(closures)
     if not all_targets:
         raise RuntimeError("No fuzz targets found in fuzz/fuzz_targets/*.rs")
@@ -109,6 +131,9 @@ def compute_fuzz_plan(
             if _FULL_TRIGGER_RE.match(f):
                 run_all = True
                 break
+            if f in helpers:
+                selected.update(helpers[f])
+                continue
             if f.startswith("fuzz/fuzz_targets/") and f.endswith(".rs"):
                 stem = pathlib.Path(f).stem
                 if stem in closures:

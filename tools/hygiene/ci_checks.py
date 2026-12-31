@@ -285,6 +285,8 @@ def _check_tool_versions_toml(
                 _record_ver("actionlint", rel, ln, al_cache)
             for m in _MYPY_PIP_RE.finditer(line):
                 _record_ver("mypy", rel, ln, m.group(1))
+            for m in _RUFF_PIP_RE.finditer(line):
+                _record_ver("ruff", rel, ln, m.group(1))
             if not stripped.startswith("#") and _COSIGN_INSTALLER_RE.search(line):
                 seen_in_file.add(("cosign", rel))
                 if (
