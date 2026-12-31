@@ -116,9 +116,22 @@ impl Pattern {
         self.find(s, 0).is_some()
     }
 
-    /// The leftmost match at or after `from`: (start, end).
+    /// The leftmost match at or after `from`: `(start, end)` byte offsets.
+    ///
+    /// Iterates UTF-8 character boundaries (plus `s.len()`) and ensures `end` is also a
+    /// valid UTF-8 character boundary so returned offsets are safe to slice `s`.
     pub fn find(&self, s: &str, from: usize) -> Option<(usize, usize)> {
-        (from..=s.len()).find_map(|i| self.match_at(s, i).map(|e| (i, e)))
+        if from > s.len() {
+            return None;
+        }
+        s.char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(s.len()))
+            .filter(|&i| i >= from)
+            .find_map(|i| {
+                let e = self.match_at(s, i)?;
+                s.is_char_boundary(e).then_some((i, e))
+            })
     }
 }
 
@@ -372,5 +385,21 @@ mod tests {
             .spawn(move || Pattern::try_new(&src))
             .unwrap();
         assert_eq!(handle.join().unwrap().unwrap_err(), PatternError::TooDeep);
+    }
+
+    #[test]
+    fn find_returns_utf8_char_boundaries() {
+        let pat = Pattern::new("é");
+        assert_eq!(pat.find("aé", 0), Some((1, 3)));
+        assert_eq!(pat.find("aé", 2), None);
+        assert_eq!(pat.find("aé", 99), None);
+        let any = Pattern::new(".");
+        assert_eq!(any.find("éx", 0), Some((2, 3)));
+        let empty = Pattern::new("a?");
+        assert_eq!(empty.find("é", 2), Some((2, 2)));
+        let both = Pattern::new("a.*b");
+        let s = "xxaébyy";
+        let (start, end) = both.find(s, 0).unwrap();
+        assert_eq!(s.get(start..end), Some("aéb"));
     }
 }

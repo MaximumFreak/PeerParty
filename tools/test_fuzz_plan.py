@@ -225,6 +225,21 @@ class FuzzPlanTests(unittest.TestCase):
             self.assertIn("sample", closures)
             self.assertIn("crates/hooks/hook_photon", closures["sample"])
 
+    def test_fuzz_common_helper_scopes_only_including_targets(self) -> None:
+        helpers = fp.discover_fuzz_target_helpers(self.graph)
+        self.assertIn("fuzz/common.rs", helpers)
+        expected = list(helpers["fuzz/common.rs"])
+        self.assertEqual(len(expected), 12)
+        plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["fuzz/common.rs"],
+        )
+        self.assertFalse(plan["run_all"])
+        self.assertTrue(plan["run_fuzz"])
+        self.assertEqual(plan["targets"], expected)
+        self.assertEqual(plan["shard_count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
