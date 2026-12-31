@@ -47,13 +47,36 @@ pub fn answer(packet: &[u8], from: SocketAddr, server: SocketAddr) -> Option<Vec
     Some(out)
 }
 
+fn is_transient_recv_err(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionReset
+    ) || err.raw_os_error() == Some(10054)
+}
+
 /// Runs the local Demonware STUN UDP responder loop on `sock`.
 pub fn serve(sock: UdpSocket) {
     let server = sock.local_addr().ok();
     let mut buf = [0u8; 2048];
     loop {
-        let Ok((n, from)) = sock.recv_from(&mut buf) else {
-            continue;
+        let (n, from) = match sock.recv_from(&mut buf) {
+            Ok(v) => v,
+            Err(e) if is_transient_recv_err(&e) => {
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                continue;
+            }
+            Err(e) => {
+                log!("demonware stun: fatal recv error, stopping loop: {e}");
+                break;
+            }
         };
         let Some(packet) = buf.get(..n) else {
             continue;
