@@ -228,9 +228,8 @@ pub fn handle_worlds() -> (u16, String) {
     let (rs_ip, rs_port) = rs::rs_endpoint();
     let mut worlds: Vec<Json> = Vec::new();
 
-    if let Some(lan) = crate::net::lan_if_started()
-        && let Ok(sid) = lan.search(WORLD_NS, Query::default())
-    {
+    if let Some(lan) = crate::net::lan_if_started() {
+        let sid = lan.search(Query::new(WORLD_NS));
         let waiter = ws::register_search_waiter(sid);
         if let Ok(lobbies) = waiter.recv_timeout(SEARCH_WAIT) {
             for (idx, lobby) in lobbies.into_iter().enumerate() {
