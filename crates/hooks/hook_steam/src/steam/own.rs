@@ -32,7 +32,7 @@
 use peerparty_core::sync::{RwLock, traced};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::log;
 use crate::sys::vtable::vmethod;
@@ -218,9 +218,12 @@ pub unsafe fn wrap(obj: usize) {
             }
         }
     };
-    if writable(obj, W) {
-        // SAFETY: `writable(obj, W)` verified the vtable pointer word is writable.
-        unsafe { *(obj as *mut usize) = copy };
+    if writable(obj, W) && obj.is_multiple_of(align_of::<AtomicUsize>()) {
+        // SAFETY: `obj` is non-null, `writable(obj, W)` verified the vtable pointer word is
+        // writable, and `obj` is aligned for `AtomicUsize`. Using `compare_exchange` against
+        // the `vtable` we observed ensures we do not clobber a concurrent swap.
+        let slot = unsafe { &*(obj as *const AtomicUsize) };
+        let _ = slot.compare_exchange(vtable, copy, Ordering::AcqRel, Ordering::Acquire);
     }
 }
 
