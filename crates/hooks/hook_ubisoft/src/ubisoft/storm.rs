@@ -529,10 +529,10 @@ fn build_session_json(req: &Request, server_ip: Ipv4Addr) -> String {
 fn build_profile_obj(uuid: &str, name: &str) -> String {
     format!(
         r#"{{"profileId":{},"userId":{},"platformType":"uplay","idOnPlatform":{},"nameOnPlatform":{}}}"#,
-        json_str(uuid),
-        json_str(uuid),
-        json_str(uuid),
-        json_str(name),
+        crate::util::json::Json::str(uuid),
+        crate::util::json::Json::str(uuid),
+        crate::util::json::Json::str(uuid),
+        crate::util::json::Json::str(name),
     )
 }
 
@@ -558,8 +558,8 @@ fn build_friends_json() -> String {
             let pid = quazal::pid_from_peer(peer);
             entries.push(format!(
                 r#"{{"pid":{pid},"profileId":{},"nameOnPlatform":{},"state":"Friends"}}"#,
-                json_str(&uuid),
-                json_str(&name),
+                crate::util::json::Json::str(&uuid),
+                crate::util::json::Json::str(&name),
             ));
         }
     }
@@ -813,12 +813,6 @@ fn render_session_json(rec: &quazal::SessionRecord) -> String {
         crate::util::json::push_json_str(&mut out, u);
     }
     out.push('}');
-    out
-}
-
-fn json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    crate::util::json::push_json_str(&mut out, s);
     out
 }
 

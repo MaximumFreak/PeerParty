@@ -173,7 +173,8 @@ fn alloc_req(kind: i32) -> usize {
         // SAFETY: `p` is a newly allocated zeroed `REQ_SIZE`-byte heap block.
         unsafe {
             wr_i32(p, MSG_TYPE, MSG_REQUEST);
-            ((p + MSG_CREATE_TIME) as *mut u64).write_unaligned(now_ms());
+            ((p + MSG_CREATE_TIME) as *mut u64)
+                .write_unaligned(peerparty_hook_rt::util::time::unix_ms() as u64);
             wr_i32(p, REQ_TYPE, kind);
         }
         crate::sys::lock(&OWNED_REQS).insert(p);

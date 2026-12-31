@@ -76,18 +76,34 @@ fn handle_match_envelope(
         } else {
             format!("{name}.peerparty")
         };
+        {
+            let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+            if !sockets
+                .get(&conn_id)
+                .is_some_and(|s| s.matches.len() < MAX_PER_SOCKET)
+            {
+                return Some(Some(error_reply(cid, 0, "too many matches")));
+            }
+        }
         let lobby = make_lobby(match_id, MATCH_NS, lan.me(), 64, Permission::Public, name);
         let Ok(created) = lan.create_lobby(lobby) else {
             return Some(Some(error_reply(cid, 0, "failed to create match")));
         };
-        {
+        let inserted = {
             let mut sockets =
                 lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
             if let Some(s) = sockets.get_mut(&conn_id)
                 && s.matches.len() < MAX_PER_SOCKET
             {
                 s.matches.insert(created.id.clone());
+                true
+            } else {
+                false
             }
+        };
+        if !inserted {
+            let _ = lan.leave(&created.id);
+            return Some(Some(error_reply(cid, 0, "too many matches")));
         }
         return Some(Some(reply_with(
             cid,
@@ -242,6 +258,15 @@ fn handle_party_envelope(
         } else {
             Permission::InviteOnly
         };
+        {
+            let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+            if !sockets
+                .get(&conn_id)
+                .is_some_and(|s| s.parties.len() < MAX_PER_SOCKET)
+            {
+                return Some(Some(error_reply(cid, 13, "too many parties")));
+            }
+        }
         let lobby = make_lobby(party_id, PARTY_NS, lan.me(), max_size, perm, label);
         let created = match lan.create_lobby(lobby) {
             Ok(l) => l,
@@ -250,13 +275,22 @@ fn handle_party_envelope(
                 return Some(Some(error_reply(cid, 13, "failed to create party")));
             }
         };
-        let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
-        if let Some(s) = sockets.get_mut(&conn_id)
-            && s.parties.len() < MAX_PER_SOCKET
-        {
-            s.parties.insert(created.id.clone());
+        let inserted = {
+            let mut sockets =
+                lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+            if let Some(s) = sockets.get_mut(&conn_id)
+                && s.parties.len() < MAX_PER_SOCKET
+            {
+                s.parties.insert(created.id.clone());
+                true
+            } else {
+                false
+            }
+        };
+        if !inserted {
+            let _ = lan.leave(&created.id);
+            return Some(Some(error_reply(cid, 13, "too many parties")));
         }
-        drop(sockets);
         return Some(Some(reply_with(
             cid,
             Some(("party", lobby_to_party_json(lan, &created, session_id))),
@@ -452,10 +486,19 @@ fn handle_matchmaker_envelope(
             .clamp(min_count as u64, 64) as usize;
         let query = mm.get_str("query").unwrap_or("*").to_string();
         let party_id = mm.get_str("party_id").map(String::from);
+        {
+            let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+            if !sockets
+                .get(&conn_id)
+                .is_some_and(|s| s.tickets.len() < MAX_PER_SOCKET)
+            {
+                return Some(Some(error_reply(cid, 0, "too many matchmaker tickets")));
+            }
+        }
         let ticket = uuid();
         let lobby_id = format!("mm-{}", uuid());
         let mut lobby = make_lobby(
-            lobby_id.clone(),
+            lobby_id,
             MM_NS,
             lan.me(),
             max_count as u32,
@@ -467,8 +510,14 @@ fn handle_matchmaker_envelope(
             value: Value::Str(query.clone()),
             public: true,
         });
-        let _ = lan.create_lobby(lobby);
-        {
+        let Ok(created) = lan.create_lobby(lobby) else {
+            return Some(Some(error_reply(
+                cid,
+                0,
+                "failed to create matchmaker ticket",
+            )));
+        };
+        let inserted = {
             let mut sockets =
                 lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
             if let Some(s) = sockets.get_mut(&conn_id)
@@ -476,12 +525,19 @@ fn handle_matchmaker_envelope(
             {
                 s.tickets.push(MatchmakerTicket {
                     ticket: ticket.clone(),
-                    lobby_id,
+                    lobby_id: created.id.clone(),
                     min_count,
                     max_count,
                     query,
                 });
+                true
+            } else {
+                false
             }
+        };
+        if !inserted {
+            let _ = lan.leave(&created.id);
+            return Some(Some(error_reply(cid, 0, "too many matchmaker tickets")));
         }
         let sid = lan.search(Query::new(MM_NS));
         register_search(sid, MM_NS);

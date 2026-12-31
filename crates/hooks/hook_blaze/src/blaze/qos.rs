@@ -101,8 +101,7 @@ pub fn handle_http(
     main_port: u16,
     qos_port: u16,
 ) -> HttpResponse {
-    let path_only = req.path.split('?').next().unwrap_or(req.path.as_str());
-    let query = req.path.split_once('?').map_or("", |(_, q)| q);
+    let (path_only, pairs) = peerparty_hook_rt::util::http::split_path_query(&req.path);
     let lower = path_only.to_ascii_lowercase();
     let ip_u32 = u32::from(server_ip);
 
@@ -134,12 +133,20 @@ pub fn handle_http(
 
     // DirtySDK Demangler NAT helper
     if lower.contains("getpeeraddress") {
-        let peer_ip = query_param(query, "myIP")
-            .or_else(|| query_param(query, "ip"))
+        let peer_ip = peerparty_hook_rt::util::http::query_one_ignore_case(&pairs, "myIP")
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                peerparty_hook_rt::util::http::query_one_ignore_case(&pairs, "ip")
+                    .filter(|v| !v.is_empty())
+            })
             .and_then(|v| v.parse::<Ipv4Addr>().ok())
             .unwrap_or(server_ip);
-        let peer_port = query_param(query, "myPort")
-            .or_else(|| query_param(query, "port"))
+        let peer_port = peerparty_hook_rt::util::http::query_one_ignore_case(&pairs, "myPort")
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                peerparty_hook_rt::util::http::query_one_ignore_case(&pairs, "port")
+                    .filter(|v| !v.is_empty())
+            })
             .and_then(|v| v.parse::<u16>().ok())
             .filter(|&p| p > 0)
             .unwrap_or(qos_port);
@@ -168,22 +175,11 @@ pub fn handle_http(
         return xml_ok(xml);
     }
 
-    // ByteVault / Unlocks endpoints: strictly empty (never grant store/DLC items).
-    if lower.contains("bytevault") || lower.contains("entitlement") || lower.contains("unlock") {
-        return HttpResponse::json(200, "{}");
-    }
-
-    // Generic OK for ancillary health / config checks on Blaze hosts.
+    // ByteVault / Unlocks endpoints strictly return empty (never grant store/DLC items),
+    // matching the generic empty OK for ancillary health / config checks on Blaze hosts.
     HttpResponse::json(200, "{}")
 }
 
 fn xml_ok(xml: String) -> HttpResponse {
     HttpResponse::binary(200, "application/xml; charset=utf-8", xml.into_bytes())
-}
-
-fn query_param(query: &str, key: &str) -> Option<String> {
-    let pairs = peerparty_hook_rt::util::http::parse_form(query);
-    peerparty_hook_rt::util::http::query_one_ignore_case(&pairs, key)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
 }
