@@ -18,10 +18,11 @@ except ModuleNotFoundError:  # Python 3.10 (e.g. Ubuntu 22.04)
     tomllib = None  # type: ignore[assignment]
 
 
-def _strip_toml_comment(line: str) -> str:
+def _find_unquoted_char(text: str, target: str) -> int:
+    """Return index of first `target` outside single/double-quoted TOML strings, or -1."""
     quote: str | None = None
     escaped = False
-    for idx, ch in enumerate(line):
+    for idx, ch in enumerate(text):
         if quote is not None:
             if escaped:
                 escaped = False
@@ -31,9 +32,14 @@ def _strip_toml_comment(line: str) -> str:
                 quote = None
         elif ch in ('"', "'"):
             quote = ch
-        elif ch == "#":
-            return line[:idx]
-    return line
+        elif ch == target:
+            return idx
+    return -1
+
+
+def _strip_toml_comment(line: str) -> str:
+    idx = _find_unquoted_char(line, "#")
+    return line[:idx] if idx != -1 else line
 
 
 def _extract_quoted_strings(text: str) -> list[str]:
@@ -121,8 +127,10 @@ def _fallback_parse_manifest(text: str) -> dict[str, object]:
         if not line:
             continue
         if collecting_members:
-            members.extend(_extract_quoted_strings(line))
-            if "]" in line:
+            close_idx = _find_unquoted_char(line, "]")
+            chunk = line[:close_idx] if close_idx != -1 else line
+            members.extend(_extract_quoted_strings(chunk))
+            if close_idx != -1:
                 collecting_members = False
                 ensure_dict(result, "workspace")["members"] = members
             continue
@@ -145,11 +153,13 @@ def _fallback_parse_manifest(text: str) -> dict[str, object]:
             continue
 
         if section == "workspace" and key == "members":
-            bracket = rhs.find("[")
+            bracket = _find_unquoted_char(rhs, "[")
             if bracket != -1:
                 after = rhs[bracket + 1 :]
-                members = _extract_quoted_strings(after)
-                if "]" in after:
+                close_idx = _find_unquoted_char(after, "]")
+                chunk = after[:close_idx] if close_idx != -1 else after
+                members = _extract_quoted_strings(chunk)
+                if close_idx != -1:
                     ensure_dict(result, "workspace")["members"] = members
                 else:
                     collecting_members = True

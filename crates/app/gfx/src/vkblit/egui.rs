@@ -37,6 +37,7 @@ struct VkEguiTex {
     width: u32,
     height: u32,
     rev: u64,
+    uploaded: bool,
     linear: bool,
     image: u64,
     mem: u64,
@@ -443,7 +444,9 @@ fn ensure_host_buf(
             (blitter.fx.free_mem)(blitter.dev, old.memory, 0);
         }
     }
-    let cap = min_bytes.next_power_of_two().max(4096);
+    let Some(cap) = min_bytes.checked_next_power_of_two().map(|c| c.max(4096)) else {
+        return false;
+    };
     let Some((buffer, memory, mapped)) = blitter.buffer(cap, usage) else {
         return false;
     };
@@ -519,7 +522,8 @@ impl Blitter {
             let tex_key = (cache_id, id);
             let need_alloc = match egui.textures.get(&tex_key) {
                 Some(t)
-                    if t.rev == c.rev
+                    if t.uploaded
+                        && t.rev == c.rev
                         && t.width == c.width
                         && t.height == c.height
                         && t.linear == linear =>
@@ -559,6 +563,7 @@ impl Blitter {
                         width: c.width,
                         height: c.height,
                         rev: 0,
+                        uploaded: false,
                         linear,
                         image,
                         mem,
@@ -568,8 +573,12 @@ impl Blitter {
                     },
                 );
             }
+            let Some(next_total) = total_bytes.checked_add(bytes) else {
+                egui.pending_uploads.clear();
+                return false;
+            };
             dirty_ids.push((id, c.width, c.height, bytes));
-            total_bytes = total_bytes.saturating_add(bytes);
+            total_bytes = next_total;
         }
 
         if total_bytes > 0
@@ -587,6 +596,7 @@ impl Blitter {
                         std::ptr::copy_nonoverlapping(c.rgba.as_ptr(), dst_base.add(off), bytes);
                     }
                     t.rev = c.rev;
+                    t.uploaded = true;
                     egui.pending_uploads.push(PendingUpload {
                         cache_id,
                         tex_id: id,

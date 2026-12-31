@@ -706,6 +706,14 @@ class WorkspaceGraphCliTests(unittest.TestCase):
             mod test_util {
                 use crate::fake_any_test::G;
             }
+            #[cfg(all(unix, test))]
+            mod unix_tests {
+                use crate::fake_unix_test::H;
+            }
+            #[cfg(all(unix, not(test)))]
+            mod unix_prod {
+                use crate::real_not_test::I;
+            }
             use crate::real_mod::E;
             """
         )
@@ -716,7 +724,9 @@ class WorkspaceGraphCliTests(unittest.TestCase):
         self.assertNotIn("fake_raw", stripped)
         self.assertNotIn("fake_test", stripped)
         self.assertNotIn("fake_any_test", stripped)
+        self.assertNotIn("fake_unix_test", stripped)
         self.assertNotIn("'", stripped)
+        self.assertIn("use crate::real_not_test::I;", stripped)
         self.assertIn("use crate::real_mod::E;", stripped)
 
     def test_cycles_path_attr_extraction_and_resolution(self) -> None:

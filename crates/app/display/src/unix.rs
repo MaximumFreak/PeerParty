@@ -254,10 +254,13 @@ pub mod input {
         push_pos_queued(x, y);
     }
 
-    /// Records a monitor-tagged pointer position and queues it when UI input is captured.
+    /// Records a monitor-tagged pointer position and queues it when UI input is captured
+    /// on `monitor` (or unscoped).
     pub fn push_pos_on(monitor: usize, x: i32, y: i32) {
         record_cursor_pos_on(monitor, x, y);
-        push_pos_queued(x, y);
+        if accepts_input_from(monitor) {
+            push_pos_queued(x, y);
+        }
     }
 
     /// Enqueues a mouse button event while UI input is captured.
@@ -442,5 +445,20 @@ mod tests {
         input::record_cursor_pos(640, 360);
         assert_eq!(input::last_cursor_pos_on(0), Some((640, 360)));
         assert_eq!(input::last_cursor_pos_on(1), Some((640, 360)));
+    }
+
+    #[test]
+    fn push_pos_on_ignores_non_captured_monitor_in_queue() {
+        let _guard = input::TEST_LOCK.lock();
+        input::set_capture_monitor(Some(1));
+        input::capture(true);
+        let _ = input::take();
+
+        input::push_pos_on(1, 300, 400);
+        input::push_pos_on(0, 999, 888);
+        let evs = input::take();
+        input::capture(false);
+
+        assert_eq!(evs, vec![input::Input::Pos { x: 300, y: 400 }]);
     }
 }

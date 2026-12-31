@@ -291,7 +291,10 @@ fn render_unix_monitor_toasts_cpu(host: &mut SessionHost, args: UnixToastRenderA
         c.mark_unix_toast_gpu_seeded(args.mon, false);
     }
     let (mw, mh) = (args.mon_w as usize, args.mon_h as usize);
-    let mut rgba = vec![0u8; mw * mh * 4];
+    let Some(rgba_len) = mw.checked_mul(mh).and_then(|n| n.checked_mul(4)) else {
+        return;
+    };
+    let mut rgba = vec![0u8; rgba_len];
     let mut any_drawn = false;
     if let Some(snap) = args.perf_snap {
         for &(i, pr) in args.hud_panes {
