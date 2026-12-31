@@ -464,6 +464,7 @@ struct Gate {
     addr: SocketAddr,
     open: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    t: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Gate {
@@ -480,7 +481,7 @@ impl Gate {
             Arc::new(AtomicBool::new(false)),
         );
         let (o, s) = (open.clone(), stop.clone());
-        std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
             let mut buf = vec![0u8; 65536];
             let mut back: Option<SocketAddr> = None;
             while !s.load(Ordering::Relaxed) {
@@ -498,13 +499,21 @@ impl Gate {
                 }
             }
         });
-        Gate { addr, open, stop }
+        Gate {
+            addr,
+            open,
+            stop,
+            t: Some(handle),
+        }
     }
 }
 
 impl Drop for Gate {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.t.take() {
+            let _ = t.join();
+        }
     }
 }
 

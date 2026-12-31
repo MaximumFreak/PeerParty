@@ -334,12 +334,8 @@ pub fn udp_buffers(sock: &UdpSocket, bytes: i32) {
 /// Drains up to `bufs.len()` immediately-available datagrams from `sock` without blocking
 /// or mutating socket flags, appending `(base_idx + i, len, from)` to `out`.
 ///
-/// On Windows Winsock, `ioctlsocket(FIONREAD)` on a `SOCK_DGRAM` socket returns the total
-/// payload bytes queued across all pending datagrams (never more than what is queued, and
-/// capped at the socket receive buffer). Tracking the remaining unread byte budget lets a
-/// burst drain with a single `FIONREAD` check instead of calling `WSAPoll` before every
-/// `recv_from`, while re-checking whenever the budget reaches zero so `recv_from` never
-/// blocks.
+/// Re-checks `ioctlsocket(FIONREAD)` before each `recv_from` so a blocking UDP socket
+/// never blocks if the queued byte count drifts between reads.
 pub fn recv_batch_nonblocking(
     sock: &UdpSocket,
     bufs: &mut [Vec<u8>],
@@ -351,20 +347,15 @@ pub fn recv_batch_nonblocking(
         return;
     }
     let fd = sock.as_raw_socket() as SOCKET;
-    let mut remaining = 0usize;
     for (i, buf) in bufs.iter_mut().enumerate() {
-        if remaining == 0 {
-            let mut avail = 0u32;
-            // SAFETY: `fd` is a valid socket owned by `sock` and `avail` is writable.
-            if unsafe { ioctlsocket(fd, FIONREAD, &mut avail) } != 0 || avail == 0 {
-                break;
-            }
-            remaining = avail as usize;
+        let mut avail = 0u32;
+        // SAFETY: `fd` is a valid socket owned by `sock` and `avail` is writable.
+        if unsafe { ioctlsocket(fd, FIONREAD, &mut avail) } != 0 || avail == 0 {
+            break;
         }
         match sock.recv_from(buf) {
             Ok((n, from)) => {
                 out.push((base_idx + i, n, from));
-                remaining = remaining.saturating_sub(n);
             }
             Err(_) => break,
         }
