@@ -363,12 +363,15 @@ fn ensure_plugin_dll_dir(exe: &Path) {
     let Some(addr) = (unsafe { GetProcAddress(kb, c"LoadLibraryExW".as_ptr().cast()) }) else {
         return;
     };
-    if LOAD_EX_W_SLOT.arm_at(
-        addr as usize,
-        load_library_ex_w_hook as LoadLibraryExWFn,
-        "loader:",
-        "LoadLibraryExW",
-    ) {
+    // SAFETY: `addr` is the resolved `LoadLibraryExW` export matching `LoadLibraryExWFn`.
+    if unsafe {
+        LOAD_EX_W_SLOT.arm_at(
+            addr as usize,
+            load_library_ex_w_hook as LoadLibraryExWFn,
+            "loader:",
+            "LoadLibraryExW",
+        )
+    } {
         log!(
             "loader: install path contains ';'; hooked LoadLibraryExW for {}",
             plugin_dir.display()

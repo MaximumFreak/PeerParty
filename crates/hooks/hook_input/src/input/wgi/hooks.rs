@@ -210,7 +210,8 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `obj` is a live `IGamepadStatics` interface pointer; slot 10 returns its vector view.
                 if let Some(c) = unsafe { first_of(obj, 10) } {
                     hook_gamepad_item(c);
-                    release(c);
+                    // SAFETY: `c` is a live COM controller returned by `first_of`.
+                    unsafe { release(c) };
                 }
             }
         } else if got == IID_RAW_STATICS {
@@ -219,7 +220,8 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `obj` is a live `IRawGameControllerStatics` interface pointer; slot 10 returns its vector view.
                 if let Some(c) = unsafe { first_of(obj, 10) } {
                     hook_raw_item(c);
-                    release(c);
+                    // SAFETY: `c` is a live COM controller returned by `first_of`.
+                    unsafe { release(c) };
                 }
             }
         } else if got == IID_NAV_STATICS {
@@ -228,7 +230,8 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `obj` is a live `IUINavigationControllerStatics` interface pointer; slot 10 returns its vector view.
                 if let Some(c) = unsafe { first_of(obj, 10) } {
                     hook_nav_item(c);
-                    release(c);
+                    // SAFETY: `c` is a live COM controller returned by `first_of`.
+                    unsafe { release(c) };
                 }
             }
         } else if got == IID_ARCADE_STATICS
@@ -245,7 +248,8 @@ crate::sys::ffi::ffi_fn! {
                 {
                     STATE.counters.enabled.fetch_or(ARCADE_BIT, Ordering::Relaxed);
                 }
-                release(c);
+                // SAFETY: `c` is a live COM controller returned by `first_of`.
+                unsafe { release(c) };
             }
         } else if got == IID_FLIGHT_STATICS
             && STATE.counters.enabled.load(Ordering::Relaxed) & FLIGHT_BIT == 0
@@ -261,7 +265,8 @@ crate::sys::ffi::ffi_fn! {
                 {
                     STATE.counters.enabled.fetch_or(FLIGHT_BIT, Ordering::Relaxed);
                 }
-                release(c);
+                // SAFETY: `c` is a live COM controller returned by `first_of`.
+                unsafe { release(c) };
             }
         } else if got == IID_WHEEL_STATICS
             && STATE.counters.enabled.load(Ordering::Relaxed) & WHEEL_BIT == 0
@@ -277,7 +282,8 @@ crate::sys::ffi::ffi_fn! {
             {
                 STATE.counters.enabled.fetch_or(WHEEL_BIT, Ordering::Relaxed);
             }
-            release(c);
+            // SAFETY: `c` is a live COM controller returned by `first_of`.
+            unsafe { release(c) };
         }
         hr
     }
@@ -351,7 +357,8 @@ fn hook_first_in_view(
         // SAFETY: `view` is either null or a live `IVectorView` returned by the real call.
         if let Some(c) = unsafe { first_in_view(view) } {
             hook_item(c);
-            release(c);
+            // SAFETY: `c` is a live COM controller returned by `first_in_view`.
+            unsafe { release(c) };
         }
     }
     hr
@@ -396,7 +403,8 @@ unsafe fn add_added_event(
         // SAFETY: Caller guarantees `this` is a live WGI statics object with vector-view getter at slot 10.
         if let Some(c) = unsafe { first_of(this, 10) } {
             hook_item(c);
-            release(c);
+            // SAFETY: `c` is a live COM controller returned by `first_of`.
+            unsafe { release(c) };
         }
     }
     let proxy = wrap_event_handler(handler, iid, hook_item);
@@ -406,7 +414,8 @@ unsafe fn add_added_event(
     }
     // SAFETY: `proxy` is a newly created live COM event handler wrapping `handler`.
     let hr = unsafe { h.call(this, proxy, token) };
-    release(proxy);
+    // SAFETY: Balances the initial refcount on `proxy` created by `wrap_event_handler`.
+    unsafe { release(proxy) };
     hr
 }
 
@@ -616,13 +625,15 @@ unsafe fn hook_classes(
                 STATE.counters.enabled.fetch_or(bit, Ordering::Relaxed);
             }
             n += k;
-            release(c);
+            // SAFETY: `c` is a live COM controller returned by `first_of`.
+            unsafe { release(c) };
         } else if STATE.counters.tried.fetch_or(bit, Ordering::Relaxed) & bit == 0
             && bit & (GAMEPAD_BIT | RAW_BIT) != 0
         {
             log!("input: Windows.Gaming.Input has no {class} connected yet; retried next time");
         }
-        release(s);
+        // SAFETY: `s` is a live WinRT statics object returned by `RoGetActivationFactory`.
+        unsafe { release(s) };
     };
     each(
         "Windows.Gaming.Input.Gamepad",

@@ -312,19 +312,22 @@ fn install_now() {
     drop(unwrapped_queue);
     drop(queue);
     drop(dev);
-    let _ = HOOKS.execute.try_arm_at(
-        addr,
-        execute_hook as Execute,
-        "present",
-        "ExecuteCommandLists",
-        true,
-    );
+    // SAFETY: `addr` was resolved from `ID3D12CommandQueue` vtable slot 10 (`ExecuteCommandLists`).
+    let _ = unsafe {
+        HOOKS.execute.try_arm_at(
+            addr,
+            execute_hook as Execute,
+            "present",
+            "ExecuteCommandLists",
+            true,
+        )
+    };
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn execute_hook(queue: usize, n: u32, lists: *const usize) {
         if queue != 0 {
-            let in_present = super::dxgi::in_present();
+            let in_present = super::in_real_present();
             let need_note = if in_present {
                 !STATE.is_present_direct(queue)
             } else {

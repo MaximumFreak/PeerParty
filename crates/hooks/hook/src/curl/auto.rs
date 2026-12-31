@@ -960,28 +960,29 @@ pub fn install_ossl(base: usize, module: &str, late: bool) -> bool {
     }
     copy.load_verify_locations
         .store(t.load_verify_locations, Ordering::Release);
-    let arm = |ok: Armed| ok == Armed::Hooked;
-    let new_ok = arm(copy
-        .ssl_new
-        .try_arm_at(t.ssl_new, new_d, "curl", "SSL_new", late));
-    let ctrl_ok = arm(copy
-        .ssl_ctrl
-        .try_arm_at(t.ssl_ctrl, ctrl_d, "curl", "SSL_ctrl", late));
-    // Only wrap SSL_CTX_set_verify if SSL_connect was also discovered and hooked, so
-    // non-PeerParty connections always have their game verify callback dispatched.
-    let (sv_ok, conn_ok) = match (t.set_verify, t.ssl_connect) {
-        (Some(sv), Some(conn)) => {
-            let c = arm(copy
-                .ssl_connect
-                .try_arm_at(conn, conn_d, "curl", "SSL_connect", late));
-            let s = c
-                && arm(copy
-                    .set_verify
-                    .try_arm_at(sv, sv_d, "curl", "SSL_CTX_set_verify", late));
-            (s, c)
-        }
-        _ => (false, false),
-    };
+    /// # Safety
+    /// Caller guarantees `at` is a discovered function entry matching `F`.
+    unsafe fn arm<F: retour::Function + Copy + Send>(
+        slot: &DetourSlot<F>,
+        at: usize,
+        d: F,
+        name: &str,
+        late: bool,
+    ) -> bool {
+        // SAFETY: Forwarded from caller's safety contract.
+        unsafe { slot.try_arm_at(at, d, "curl", name, late) == Armed::Hooked }
+    }
+    // SAFETY: `t.ssl_new` was discovered by signature match for `SSL_new`.
+    let new_ok = unsafe { arm(&copy.ssl_new, t.ssl_new, new_d, "SSL_new", late) };
+    // SAFETY: `t.ssl_ctrl` was discovered by signature match for `SSL_ctrl`.
+    let ctrl_ok = unsafe { arm(&copy.ssl_ctrl, t.ssl_ctrl, ctrl_d, "SSL_ctrl", late) };
+    let (mut sv_ok, mut conn_ok) = (false, false);
+    if let (Some(sv), Some(conn)) = (t.set_verify, t.ssl_connect) {
+        // SAFETY: `conn` was discovered by signature match for `SSL_connect`.
+        conn_ok = unsafe { arm(&copy.ssl_connect, conn, conn_d, "SSL_connect", late) };
+        // SAFETY: `sv` was discovered by signature match for `SSL_CTX_set_verify`.
+        sv_ok = conn_ok && unsafe { arm(&copy.set_verify, sv, sv_d, "SSL_CTX_set_verify", late) };
+    }
     log!(
         "curl {module}: static OpenSSL via ossl_connect_step1 +{:#x} (SSL_new +{:#x} ok={new_ok}, SSL_ctrl +{:#x} ok={ctrl_ok}, load_verify +{:#x}, set_verify ok={sv_ok}, SSL_connect ok={conn_ok})",
         t.step1 - base,

@@ -160,9 +160,11 @@ fn hook_existing() -> usize {
         };
         if made >= 0 && dev_ptr != 0 {
             device_vtables.push(device_vtable_slots(dev_ptr));
-            release(dev_ptr);
+            // SAFETY: `dev_ptr` is a live `IDirectInputDevice` returned by `CreateDevice`.
+            unsafe { release(dev_ptr) };
         }
-        release(di);
+        // SAFETY: `di` is a live `IDirectInput` COM interface pointer.
+        unsafe { release(di) };
     }
     drop(_com);
     // Keep external COM calls outside `detour::batch` so `addrs` slots are not published
@@ -183,7 +185,8 @@ fn hook_existing() -> usize {
 /// The `(effective_this, hook)` of `di`'s interface's `CreateDevice` (its `call` is the
 /// real one), once hooked.
 fn real_create_device(di: usize) -> Option<(usize, &'static DetourSlot<CreateDevice>)> {
-    let (target_di, at) = hook_target(di, 3);
+    // SAFETY: `di` is a live `IDirectInput` COM object with vtable slot 3 (`CreateDevice`).
+    let (target_di, at) = unsafe { hook_target(di, 3) };
     let i = DETOURS
         .create_device
         .addrs
@@ -195,20 +198,24 @@ fn real_create_device(di: usize) -> Option<(usize, &'static DetourSlot<CreateDev
 }
 
 fn input_vtable_slots(di: usize) -> [usize; 2] {
-    [hook_slot(di, 3), hook_slot(di, 4)]
+    // SAFETY: `di` is a live `IDirectInput` COM object with vtable slots 3 and 4.
+    unsafe { [hook_slot(di, 3), hook_slot(di, 4)] }
 }
 
 fn device_vtable_slots(dev_ptr: usize) -> [usize; 8] {
-    [
-        hook_slot(dev_ptr, 2),
-        hook_slot(dev_ptr, 6),
-        hook_slot(dev_ptr, 9),
-        hook_slot(dev_ptr, 10),
-        hook_slot(dev_ptr, 11),
-        hook_slot(dev_ptr, 13),
-        hook_slot(dev_ptr, 18),
-        hook_slot(dev_ptr, 22),
-    ]
+    // SAFETY: `dev_ptr` is a live `IDirectInputDevice` COM object with at least 23 vtable slots.
+    unsafe {
+        [
+            hook_slot(dev_ptr, 2),
+            hook_slot(dev_ptr, 6),
+            hook_slot(dev_ptr, 9),
+            hook_slot(dev_ptr, 10),
+            hook_slot(dev_ptr, 11),
+            hook_slot(dev_ptr, 13),
+            hook_slot(dev_ptr, 18),
+            hook_slot(dev_ptr, 22),
+        ]
+    }
 }
 
 /// `IDirectInput8A/W` (and `IDirectInputA/W` / `IDirectInput7A/W`): CreateDevice is slot 3,
@@ -315,10 +322,11 @@ crate::sys::ffi::ffi_fn! {
         {
             // SAFETY: `out` is non-null and holds a live `IClassFactory` pointer.
             let factory = unsafe { *out };
-            // IClassFactory::CreateInstance is slot 3.
+            // SAFETY: `factory` is a live `IClassFactory` pointer with slot 3 (`CreateInstance`).
+            let create_slot = unsafe { hook_slot(factory, 3) };
             arm_detour(
                 &DETOURS.class_create,
-                hook_slot(factory, 3),
+                create_slot,
                 create_instance as CreateInstance,
                 "dinput8 IClassFactory::CreateInstance",
             );
@@ -492,7 +500,8 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
         return false;
     }
     let info = probe_dev(d);
-    release(d);
+    // SAFETY: `d` is a live `IDirectInputDevice` returned by `CreateDevice`.
+    unsafe { release(d) };
     if info.kind != Kind::Joystick {
         return false;
     }
@@ -618,7 +627,8 @@ fn create_device(
                 hid.vid,
                 hid.pid
             );
-            release(made);
+            // SAFETY: `made` is a live `IDirectInputDevice` returned by `CreateDevice`.
+            unsafe { release(made) };
             // SAFETY: `out` is non-null and writable; clearing it after releasing `made`.
             unsafe { *out = 0 };
             return DIERR_DEVICENOTREG;

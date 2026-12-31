@@ -690,7 +690,8 @@ pub(super) fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    slot.arm_at(addr, detour, "steam-gs", "detour")
+    // SAFETY: Callers pass a resolved Steam GameServer export address matching `T`.
+    unsafe { slot.arm_at(addr, detour, "steam-gs", "detour") }
 }
 
 /// The game server exports `attach` hooks.

@@ -76,7 +76,7 @@ pub(super) unsafe fn member(this: usize, name: &str) -> Option<usize> {
     let proxy = unsafe { &*(this as *const Proxy) };
     let i = stand_in_slot(proxy.version, name)?;
     // SAFETY: `stand_in_slot` returned an in-bounds slot index for `proxy.vtable`.
-    Some(unsafe { *proxy.vtable.add(i) })
+    Some(unsafe { (*proxy.vtable.add(i)).load(std::sync::atomic::Ordering::Acquire) })
 }
 
 /// Fallback for flat API calls into an older interface version whose vtable entry carries

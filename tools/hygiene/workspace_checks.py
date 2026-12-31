@@ -497,7 +497,7 @@ def check_module_cycles(
     members: list[str],
     *,
     baseline_path: pathlib.Path | None = None,
-    require_empty_baseline: bool = False,
+    require_empty_baseline: bool = True,
 ) -> list[str]:
     """Ratchet intra-crate module import cycles against `tools/module_cycles_baseline.json`."""
     bp = baseline_path if baseline_path is not None else (root / MODULE_CYCLES_BASELINE_REL)

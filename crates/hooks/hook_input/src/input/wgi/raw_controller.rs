@@ -45,7 +45,8 @@ fn raw_meta_of(raw: usize) -> Option<RawMeta> {
         |wr| unsafe { add_ref_raw(wr) },
         // SAFETY: `wr` is a live `IWeakReference` cached in `STATE.raw_meta`.
         |wr| unsafe { weak_ref_alive(wr) },
-        release,
+        // SAFETY: `wr` is a live `IWeakReference` cached in `STATE.raw_meta`.
+        |wr| unsafe { release(wr) },
         // SAFETY: `obj` is a live `IRawGameController` COM object pointer.
         |obj| unsafe { get_weak_ref(obj) },
         // SAFETY: `obj` is a live `IRawGameController` COM object pointer.
@@ -105,7 +106,8 @@ unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
                 unsafe { del_str(hs) };
             }
         }
-        release(raw2);
+        // SAFETY: `raw2` is a live `IRawGameController2` returned by `QueryInterface`.
+        unsafe { release(raw2) };
     }
     let wgi_id = if nrid.trim().is_empty() {
         0

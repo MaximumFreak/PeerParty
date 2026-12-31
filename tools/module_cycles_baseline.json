@@ -1,8 +1,1 @@
-{
-  "crates/hooks/hook_video": [
-    [
-      "video::d3d12",
-      "video::dxgi"
-    ]
-  ]
-}
+{}

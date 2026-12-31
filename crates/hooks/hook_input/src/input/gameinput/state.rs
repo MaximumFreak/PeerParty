@@ -226,11 +226,13 @@ impl Drop for DeviceRelay {
         let announced: Vec<(usize, usize, u32)> = self.announced.lock().drain(..).collect();
         for (_, dev, _) in announced {
             if dev != 0 {
-                release(dev);
+                // SAFETY: `dev` is a live `IGameInputDevice` owned by `self.announced`.
+                unsafe { release(dev) };
             }
         }
         if self.gi != 0 {
-            release(self.gi);
+            // SAFETY: `self.gi` is a live `IGameInput` owned by `DeviceRelay`.
+            unsafe { release(self.gi) };
         }
     }
 }
@@ -411,7 +413,8 @@ impl GameInputState {
             crate::input::lock_state(&self.held, "input.gameinput.held").drain_and_bump();
         for (_, _, r) in held {
             if r != 0 {
-                release(r);
+                // SAFETY: `r` is a live held `IGameInputReading` owned by `self.held`.
+                unsafe { release(r) };
             }
         }
         {
@@ -422,7 +425,8 @@ impl GameInputState {
         let seen: Vec<SeenDevice> = self.seen_devices.lock().drain(..).collect();
         for s in seen {
             if s.device != 0 {
-                release(s.device);
+                // SAFETY: `s.device` is a live AddRef'd `IGameInputDevice` owned by `self.seen_devices`.
+                unsafe { release(s.device) };
             }
         }
         let dev_relays: Vec<(usize, Arc<DeviceRelay>)> =

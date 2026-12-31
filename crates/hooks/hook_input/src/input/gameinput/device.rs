@@ -36,7 +36,8 @@ pub(super) fn raw_device_of(reading: usize) -> Option<usize> {
     let mut dev = 0usize;
     // SAFETY: `r` is live and `dev` is a writable stack out-pointer.
     unsafe { get(r, &mut dev) };
-    release(r);
+    // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+    unsafe { release(r) };
     (dev != 0).then_some(dev)
 }
 
@@ -45,7 +46,8 @@ pub(super) fn device_of(reading: usize) -> Option<usize> {
     let dev = raw_device_of(reading)?;
     let id = identity(dev);
     hook_rumble(dev);
-    release(dev);
+    // SAFETY: `dev` is a live `IGameInputDevice` returned by `raw_device_of`.
+    unsafe { release(dev) };
     id
 }
 
@@ -62,7 +64,8 @@ pub(super) fn reading_input_kind(reading: usize) -> u32 {
         unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(3)) };
     // SAFETY: `r` is a live `IGameInputReading` interface pointer.
     let kind = unsafe { get(r) };
-    release(r);
+    // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+    unsafe { release(r) };
     kind
 }
 
@@ -84,7 +87,8 @@ pub(super) fn device_supported_input(device: usize) -> Option<u32> {
         } else {
             None
         };
-        release(d);
+        // SAFETY: `d` is a live `IGameInputDevice` v0 returned by `query`.
+        unsafe { release(d) };
         if supported.is_some() {
             return supported;
         }
@@ -96,7 +100,8 @@ pub(super) fn device_supported_input(device: usize) -> Option<u32> {
             unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(12)) };
         // SAFETY: `d` is a live v4 `IGameInputDevice` pointer.
         let supported = unsafe { get_supported(d) };
-        release(d);
+        // SAFETY: `d` is a live `IGameInputDevice` v4 returned by `query`.
+        unsafe { release(d) };
         return Some(supported);
     }
     None
@@ -139,7 +144,8 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
         } else {
             None
         };
-        release(d);
+        // SAFETY: `d` is a live `IGameInputDevice` v4 returned by `query`.
+        unsafe { release(d) };
         if key.is_some() {
             return key;
         }
@@ -165,7 +171,8 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
         } else {
             None
         };
-        release(d);
+        // SAFETY: `d` is a live `IGameInputDevice` v1 returned by `query`.
+        unsafe { release(d) };
         if key.is_some() {
             return key;
         }
@@ -213,7 +220,8 @@ pub(super) fn own_kbm_reading(reading: usize, kind_hint: u32, snap: &InputSnapsh
         return false;
     };
     let pnp = device_pnp_key(raw_dev);
-    release(raw_dev);
+    // SAFETY: `raw_dev` is a live `IGameInputDevice` returned by `raw_device_of`.
+    unsafe { release(raw_dev) };
     (kb_key != 0 && pnp == Some(kb_key)) || (mouse_key != 0 && pnp == Some(mouse_key))
 }
 
@@ -231,7 +239,8 @@ pub(super) fn gamepad_state(reading: usize) -> Option<GamepadState> {
     let mut s = GamepadState::default();
     // SAFETY: `r` is live and `s` is a writable stack out-struct.
     let ok = unsafe { get(r, &mut s) };
-    release(r);
+    // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+    unsafe { release(r) };
     ok.then_some(s)
 }
 
@@ -267,7 +276,8 @@ pub(super) fn controller_has_input(reading: usize) -> bool {
         let got = (unsafe { get_btn_state(r, btn_cnt as u32, buttons.as_mut_ptr()) } as usize)
             .min(btn_cnt);
         if buttons.get(..got).is_some_and(|s| s.iter().any(|&b| b)) {
-            release(r);
+            // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+            unsafe { release(r) };
             return true;
         }
     }
@@ -288,11 +298,13 @@ pub(super) fn controller_has_input(reading: usize) -> bool {
             .get(..got)
             .is_some_and(|s| s.iter().any(|&sw| sw != 0))
         {
-            release(r);
+            // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+            unsafe { release(r) };
             return true;
         }
     }
-    release(r);
+    // SAFETY: `r` is a live `IGameInputReading` returned by `query`.
+    unsafe { release(r) };
     false
 }
 
@@ -536,7 +548,8 @@ pub(super) fn note_seen_device(dev_id: usize, device: usize, timestamp: u64, sta
         }
     }
     if old_ref != 0 {
-        release(old_ref);
+        // SAFETY: `old_ref` is a live AddRef'd `IGameInputDevice` removed from `STATE.seen_devices`.
+        unsafe { release(old_ref) };
     }
 }
 
@@ -610,7 +623,8 @@ pub(super) fn replay_device_callbacks(own_id: usize) {
                     );
                 }
             }
-            release(old_dev);
+            // SAFETY: `old_dev` is a live AddRef'd `IGameInputDevice` removed from `r.announced`.
+            unsafe { release(old_dev) };
         }
         // Announce this copy's own controller if it is connected and not yet announced.
         if let Some((own_dev, ts, status)) = own_seen
@@ -643,6 +657,7 @@ pub(super) fn replay_device_callbacks(own_id: usize) {
         }
     }
     if let Some((own_dev, _, _)) = own_seen {
-        release(own_dev);
+        // SAFETY: `own_dev` was AddRef'd at the top of this function.
+        unsafe { release(own_dev) };
     }
 }

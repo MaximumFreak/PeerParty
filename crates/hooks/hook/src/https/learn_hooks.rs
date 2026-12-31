@@ -253,7 +253,8 @@ where
     let Some(e) = exports.iter().find(|e| e.name == name) else {
         return 0;
     };
-    usize::from(slot.arm_at(e.addr as usize, detour, "https-learn", name))
+    // SAFETY: `e.addr` is the resolved WinHTTP export `name` matching signature `T`.
+    usize::from(unsafe { slot.arm_at(e.addr as usize, detour, "https-learn", name) })
 }
 
 /// Hooks `WinHttpConnect` + `WinHttpOpenRequest` in `winhttp.dll` for pre-DNS host learning.

@@ -18,12 +18,15 @@ pub(crate) fn attach_kernelbase(exports: &[Export]) -> usize {
         log!("child: CreateProcessInternalW not exported");
         return 0;
     };
-    usize::from(STATE.create.arm_at(
-        e.addr as usize,
-        create_hook as CreateInternal,
-        "child:",
-        "CreateProcessInternalW",
-    ))
+    // SAFETY: `e.addr` is the `CreateProcessInternalW` export matching `CreateInternal`.
+    usize::from(unsafe {
+        STATE.create.arm_at(
+            e.addr as usize,
+            create_hook as CreateInternal,
+            "child:",
+            "CreateProcessInternalW",
+        )
+    })
 }
 
 crate::sys::ffi::ffi_fn! {

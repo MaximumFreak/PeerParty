@@ -511,7 +511,10 @@ fn install_now() {
         let addrs: Vec<usize> = prepared.iter().map(|(a, _)| *a).collect();
         let mut n = 0;
         {
-            let _guard = crate::sys::hook::freeze(&addrs);
+            let Ok(_guard) = crate::sys::hook::try_freeze(&addrs) else {
+                log!("present: timed out freezing threads to hook Vulkan lookups");
+                return 0;
+            };
             for (_, d) in &prepared {
                 // SAFETY: Other threads are frozen outside the detour target addresses.
                 n += usize::from(unsafe { d.enable() }.is_ok());

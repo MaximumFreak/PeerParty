@@ -73,11 +73,12 @@ pub(crate) fn arm_root_store() -> usize {
     let addr = STATE
         .open_store_target
         .load(std::sync::atomic::Ordering::Relaxed);
-    usize::from(
+    // SAFETY: `STATE.open_store_target` stores the resolved `CertOpenStore` export address.
+    usize::from(unsafe {
         STATE
             .open_store
-            .arm_at(addr, detour_open_store, "tls", "CertOpenStore"),
-    )
+            .arm_at(addr, detour_open_store, "tls", "CertOpenStore")
+    })
 }
 
 /// Whether a `CertOpenStore` call opens a system store named ROOT (any location).

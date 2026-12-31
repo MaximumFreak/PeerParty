@@ -517,7 +517,8 @@ impl WgiState {
         super::super::lock_state(&self.stamps, "wgi::stamps").clear();
         super::super::lock_state(&self.axes, "wgi::axes").clear();
         self.rest.lock().clear();
-        self.raw_meta.clear(release);
+        // SAFETY: Cached `IWeakReference` pointers are live and owned by `raw_meta`.
+        self.raw_meta.clear(|p| unsafe { release(p) });
         self.counters.tried.store(0, Ordering::Relaxed);
     }
 

@@ -35,7 +35,8 @@ pub(super) fn hook_rumble(dev: usize) {
             *slot = unsafe { *(*(d as *const *const usize)).add(10) };
             count += 1;
         }
-        release(d);
+        // SAFETY: `d` is a live `IGameInputDevice` returned by `query`.
+        unsafe { release(d) };
     }
     // SAFETY: Queries `dev` for `IGameInputDevice` v4.
     if let Some(d) = unsafe { query(dev, &IID_DEVICE_V4) } {
@@ -44,7 +45,8 @@ pub(super) fn hook_rumble(dev: usize) {
             *slot = unsafe { *(*(d as *const *const usize)).add(47) };
             count += 1;
         }
-        release(d);
+        // SAFETY: `d` is a live `IGameInputDevice` v4 returned by `query`.
+        unsafe { release(d) };
     }
     if count == 0 {
         return;

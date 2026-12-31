@@ -63,12 +63,15 @@ pub fn attach(_base: usize, name: &str, exports: &[Export]) -> Vec<usize> {
     let mut patched = Vec::new();
     if let Some(exp) = exports.iter().find(|e| e.name == "DiscordCreate") {
         let addr = exp.addr as usize;
-        if DISCORD_CREATE.arm_at(
-            addr,
-            detour_discord_create as DiscordCreateFn,
-            "discord",
-            "DiscordCreate",
-        ) {
+        // SAFETY: `addr` is the resolved `DiscordCreate` export matching `DiscordCreateFn`.
+        if unsafe {
+            DISCORD_CREATE.arm_at(
+                addr,
+                detour_discord_create as DiscordCreateFn,
+                "discord",
+                "DiscordCreate",
+            )
+        } {
             patched.push(addr);
         } else {
             log!("discord DiscordCreate: not hooked");

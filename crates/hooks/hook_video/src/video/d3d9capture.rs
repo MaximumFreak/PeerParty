@@ -836,22 +836,28 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
     let a9ex = com::proc(system, c"Direct3DCreate9Ex");
     crate::sys::detour::batch(|| {
         if let Some(a) = a9 {
-            HOOKS.create9.try_arm_at_batched(
-                a,
-                create9 as Create9,
-                "video",
-                "Direct3DCreate9",
-                true,
-            );
+            // SAFETY: `a` is the `Direct3DCreate9` export matching `Create9`.
+            unsafe {
+                HOOKS.create9.try_arm_at_batched(
+                    a,
+                    create9 as Create9,
+                    "video",
+                    "Direct3DCreate9",
+                    true,
+                );
+            }
         }
         if let Some(a) = a9ex {
-            HOOKS.create9ex.try_arm_at_batched(
-                a,
-                create9ex as Create9Ex,
-                "video",
-                "Direct3DCreate9Ex",
-                true,
-            );
+            // SAFETY: `a` is the `Direct3DCreate9Ex` export matching `Create9Ex`.
+            unsafe {
+                HOOKS.create9ex.try_arm_at_batched(
+                    a,
+                    create9ex as Create9Ex,
+                    "video",
+                    "Direct3DCreate9Ex",
+                    true,
+                );
+            }
         }
     });
     let n = usize::from(HOOKS.create9.get().is_some_and(|h| h.is_enabled()))

@@ -642,7 +642,8 @@ pub(super) fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    slot.arm_at(addr, detour, "steam-lan", "detour")
+    // SAFETY: Callers pass a resolved Steam API export address matching `T`.
+    unsafe { slot.arm_at(addr, detour, "steam-lan", "detour") }
 }
 
 /// A module's readable, initialized, non-code sections (where its strings are): not the

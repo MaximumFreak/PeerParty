@@ -242,12 +242,14 @@ fn side(enumerator: usize, flow: u32) -> Side {
             let name = com::device_name(dev).unwrap_or_else(|| id.clone());
             list.push(Endpoint { id, name });
         }
-        release(dev);
+        // SAFETY: `dev` is a live `IMMDevice` returned by `com::active_devices`.
+        unsafe { release(dev) };
     }
     let default = |role| {
         com::default_device(enumerator, flow, role).and_then(|d| {
             let id = com::device_id(d);
-            release(d);
+            // SAFETY: `d` is a live `IMMDevice` returned by `com::default_device`.
+            unsafe { release(d) };
             id
         })
     };
@@ -279,7 +281,8 @@ fn refresh() {
             return;
         };
         let (input, output) = (side(e, CAPTURE), side(e, RENDER));
-        release(e);
+        // SAFETY: `e` is a live `IMMDeviceEnumerator` returned by `com::enumerator`.
+        unsafe { release(e) };
         let changed = {
             let mut s = crate::sys::lock(&SNAP);
             if TAKEN.load(Ordering::Relaxed) == 0 || s.input != input || s.output != output {

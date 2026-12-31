@@ -557,7 +557,7 @@ def check_repo(
             record(
                 "module-cycles",
                 "Intra-crate module import cycle ratchet violations",
-                check_module_cycles(root, members, require_empty_baseline=False),
+                check_module_cycles(root, members, require_empty_baseline=True),
                 f"Break the new module cycle or update {MODULE_CYCLES_BASELINE_REL} when removing a cycle",
             )
             record(

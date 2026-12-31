@@ -152,57 +152,72 @@ pub fn init_from_env() {
     STATE.cap.store(cap, Ordering::Release);
     let mut hooked = 0usize;
     if let Some(addr) = get_sys_info
-        && STATE.get_system_info.try_arm_at(
-            addr,
-            get_system_info_hook as GetSystemInfoFn,
-            "cpu",
-            "GetSystemInfo",
-            true,
-        ) == Armed::Hooked
+        // SAFETY: `addr` is the resolved `GetSystemInfo` export matching `GetSystemInfoFn`.
+        && unsafe {
+            STATE.get_system_info.try_arm_at(
+                addr,
+                get_system_info_hook as GetSystemInfoFn,
+                "cpu",
+                "GetSystemInfo",
+                true,
+            )
+        } == Armed::Hooked
     {
         hooked += 1;
     }
     if let Some(addr) = resolve_kernel(c"GetNativeSystemInfo")
-        && STATE.get_native_system_info.try_arm_at(
-            addr,
-            get_native_system_info_hook as GetSystemInfoFn,
-            "cpu",
-            "GetNativeSystemInfo",
-            true,
-        ) == Armed::Hooked
+        // SAFETY: `addr` is the resolved `GetNativeSystemInfo` export matching `GetSystemInfoFn`.
+        && unsafe {
+            STATE.get_native_system_info.try_arm_at(
+                addr,
+                get_native_system_info_hook as GetSystemInfoFn,
+                "cpu",
+                "GetNativeSystemInfo",
+                true,
+            )
+        } == Armed::Hooked
     {
         hooked += 1;
     }
     if let Some(addr) = resolve_kernel(c"GetActiveProcessorCount")
-        && STATE.get_active_processor_count.try_arm_at(
-            addr,
-            get_active_processor_count_hook as GetActiveProcessorCountFn,
-            "cpu",
-            "GetActiveProcessorCount",
-            true,
-        ) == Armed::Hooked
+        // SAFETY: `addr` is the resolved `GetActiveProcessorCount` export matching `GetActiveProcessorCountFn`.
+        && unsafe {
+            STATE.get_active_processor_count.try_arm_at(
+                addr,
+                get_active_processor_count_hook as GetActiveProcessorCountFn,
+                "cpu",
+                "GetActiveProcessorCount",
+                true,
+            )
+        } == Armed::Hooked
     {
         hooked += 1;
     }
     if let Some(addr) = resolve_kernel(c"GetLogicalProcessorInformation")
-        && STATE.get_logical_processor_information.try_arm_at(
-            addr,
-            get_logical_processor_information_hook as GetLogicalProcessorInformationFn,
-            "cpu",
-            "GetLogicalProcessorInformation",
-            true,
-        ) == Armed::Hooked
+        // SAFETY: `addr` is the resolved `GetLogicalProcessorInformation` export matching `GetLogicalProcessorInformationFn`.
+        && unsafe {
+            STATE.get_logical_processor_information.try_arm_at(
+                addr,
+                get_logical_processor_information_hook as GetLogicalProcessorInformationFn,
+                "cpu",
+                "GetLogicalProcessorInformation",
+                true,
+            )
+        } == Armed::Hooked
     {
         hooked += 1;
     }
     if let Some(addr) = resolve_kernel(c"GetLogicalProcessorInformationEx")
-        && STATE.get_logical_processor_information_ex.try_arm_at(
-            addr,
-            get_logical_processor_information_ex_hook as GetLogicalProcessorInformationExFn,
-            "cpu",
-            "GetLogicalProcessorInformationEx",
-            true,
-        ) == Armed::Hooked
+        // SAFETY: `addr` is the resolved `GetLogicalProcessorInformationEx` export matching `GetLogicalProcessorInformationExFn`.
+        && unsafe {
+            STATE.get_logical_processor_information_ex.try_arm_at(
+                addr,
+                get_logical_processor_information_ex_hook as GetLogicalProcessorInformationExFn,
+                "cpu",
+                "GetLogicalProcessorInformationEx",
+                true,
+            )
+        } == Armed::Hooked
     {
         hooked += 1;
     }

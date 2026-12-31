@@ -114,7 +114,8 @@ fn index_of(enumerator: usize, flow: u32, id: &str) -> Option<u32> {
         if found.is_none() && com::device_id(dev).as_deref() == Some(id) {
             found = Some(i as u32);
         }
-        release(dev);
+        // SAFETY: `dev` is a live `IMMDevice` returned by `com::active_devices`.
+        unsafe { release(dev) };
     }
     found
 }
@@ -333,7 +334,8 @@ impl Silence {
             ) < 0
             || render == 0
         {
-            release(client);
+            // SAFETY: `client` is a live `IAudioClient` owned by `Silence::start`.
+            unsafe { release(client) };
             return None;
         }
         let mut s = Silence {
@@ -385,8 +387,10 @@ impl Drop for Silence {
         if self.started {
             vcall!(self.client, 11, fn() -> Hresult);
         }
-        release(self.render);
-        release(self.client);
+        // SAFETY: `self.render` is a live `IAudioRenderClient` owned by `Silence`.
+        unsafe { release(self.render) };
+        // SAFETY: `self.client` is a live `IAudioClient` owned by `Silence`.
+        unsafe { release(self.client) };
     }
 }
 
@@ -412,12 +416,14 @@ impl Capture {
             .and_then(|id| com::device_by_id(enumerator, id))
             .and_then(|d| {
                 let s = Silence::start(d);
-                release(d);
+                // SAFETY: `d` is a live `IMMDevice` returned by `com::device_by_id`.
+                unsafe { release(d) };
                 s
             });
         let speakers = speakers.and_then(|id| index_of(enumerator, RENDER, id));
         let mic = index_of(enumerator, CAPTURE, mic);
-        release(enumerator);
+        // SAFETY: `enumerator` is a live `IMMDeviceEnumerator` returned by `com::enumerator`.
+        unsafe { release(enumerator) };
         let mic = mic?;
         let mut dmo = 0usize;
         // SAFETY: `CLSID_AEC` and `IID_MEDIA_OBJECT` are valid static GUIDs, outer is null, and `dmo` is a valid out-pointer.
@@ -438,10 +444,12 @@ impl Capture {
             && set_prop(store, FEATURE_MODE, 11, -1) // VT_BOOL VARIANT_TRUE
             && set_prop(store, FEATR_NS, 3, 1)
             && set_prop(store, FEATR_AGC, 11, -1);
-        release(store);
+        // SAFETY: `store` is either 0 (no-op in `release`) or a live `IPropertyStore` returned by `QueryInterface`.
+        unsafe { release(store) };
         if !ok {
             log!("voice: Voice Capture DSP refused its settings; echo cancellation off");
-            release(dmo);
+            // SAFETY: `dmo` is a live `IMediaObject` returned by `CoCreateInstance`.
+            unsafe { release(dmo) };
             return None;
         }
         let wf = WaveFormatEx {
@@ -472,7 +480,8 @@ impl Capture {
         };
         if hr2 < 0 {
             log!("voice: Voice Capture DSP didn't start ({hr2:#x}); echo cancellation off");
-            release(dmo);
+            // SAFETY: `dmo` is a live `IMediaObject` returned by `CoCreateInstance`.
+            unsafe { release(dmo) };
             return None;
         }
         // A second of audio; the DSP hands out 10 ms at a time.
@@ -532,7 +541,8 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         vcall!(self.dmo, 19, fn() -> Hresult); // FreeStreamingResources
-        release(self.dmo);
+        // SAFETY: `self.dmo` is a live `IMediaObject` owned by `Capture`.
+        unsafe { release(self.dmo) };
     }
 }
 
