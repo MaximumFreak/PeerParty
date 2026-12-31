@@ -226,6 +226,43 @@ fn mark_own_udp_socket(sender: &UdpSocket) {
     let _ = sender;
 }
 
+/// Backoff tracker for blocking UDP `recv_from` loops with a read timeout.
+/// Sleeps 1 ms on non-timeout errors (such as Windows WSAECONNRESET after ICMP
+/// port-unreachable) or after consecutive immediate `WouldBlock` returns so a
+/// failed timeout or non-blocking socket cannot spin at 100% CPU.
+struct RecvBackoff {
+    fast_would_block: u32,
+}
+
+impl RecvBackoff {
+    fn new() -> Self {
+        Self {
+            fast_would_block: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.fast_would_block = 0;
+    }
+
+    fn on_err(&mut self, err: &io::Error, elapsed: Duration) {
+        if !matches!(
+            err.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ) {
+            self.fast_would_block = 0;
+            thread::sleep(Duration::from_millis(1));
+        } else if err.kind() == io::ErrorKind::WouldBlock && elapsed < Duration::from_millis(1) {
+            self.fast_would_block = self.fast_would_block.saturating_add(1);
+            if self.fast_would_block >= 4 {
+                thread::sleep(Duration::from_millis(1));
+            }
+        } else {
+            self.fast_would_block = 0;
+        }
+    }
+}
+
 fn spawn_udp_reader_thread(
     s: UdpSocket,
     name: String,
@@ -238,10 +275,15 @@ fn spawn_udp_reader_thread(
     let mut allowed = Allowed::new(allow);
     threads.push(thread::Builder::new().name(name).spawn(move || {
         let mut buf = vec![0u8; 65536];
+        let mut backoff = RecvBackoff::new();
         while !stop.load(Ordering::Relaxed) {
+            let started = Instant::now();
             match s.recv_from(&mut buf) {
-                Ok((_, from)) if !allowed.check(from) => {}
+                Ok((_, from)) if !allowed.check(from) => {
+                    backoff.reset();
+                }
                 Ok((n, from)) => {
+                    backoff.reset();
                     let Some(data) = buf.get(..n) else {
                         continue;
                     };
@@ -256,7 +298,7 @@ fn spawn_udp_reader_thread(
                 }
                 // Timeouts, and Windows' WSAECONNRESET after an ICMP
                 // port-unreachable, are both just "nothing to read".
-                Err(_) => {}
+                Err(e) => backoff.on_err(&e, started.elapsed()),
             }
         }
     })?);
@@ -303,7 +345,11 @@ fn spawn_aux_udp(
     let mut chat_udp_sender = None;
     match UdpSocket::bind(SocketAddr::new(opt.bind, CHAT_UDP_PORT)) {
         Ok(s) => {
-            let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+            if let Err(e) = s.set_read_timeout(Some(Duration::from_millis(200))) {
+                (opt.log)(&format!(
+                    "photon: Chat UDP port {CHAT_UDP_PORT} set_read_timeout failed ({e})"
+                ));
+            }
             if let Ok(sender) = s.try_clone() {
                 mark_own_udp_socket(&sender);
                 chat_udp_sender = Some(sender);
@@ -326,23 +372,32 @@ fn spawn_aux_udp(
     }
     match UdpSocket::bind(SocketAddr::new(opt.bind, STUN_UDP_PORT)) {
         Ok(s) => {
-            let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+            if let Err(e) = s.set_read_timeout(Some(Duration::from_millis(200))) {
+                (opt.log)(&format!(
+                    "photon: STUN UDP port {STUN_UDP_PORT} set_read_timeout failed ({e})"
+                ));
+            }
             let stop = stop.clone();
             let mut allowed = Allowed::new(opt.allow.clone());
             threads.push(thread::Builder::new().name("pp-photon-stun".into()).spawn(
                 move || {
                     let mut buf = [0u8; 2048];
+                    let mut backoff = RecvBackoff::new();
                     while !stop.load(Ordering::Relaxed) {
+                        let started = Instant::now();
                         match s.recv_from(&mut buf) {
-                            Ok((_, from)) if !allowed.check(from) => {}
+                            Ok((_, from)) if !allowed.check(from) => {
+                                backoff.reset();
+                            }
                             Ok((n, from)) => {
+                                backoff.reset();
                                 if let Some(pkt) = buf.get(..n)
                                     && let Some(reply) = stun_binding_response(pkt, from)
                                 {
                                     let _ = s.send_to(&reply, from);
                                 }
                             }
-                            Err(_) => {}
+                            Err(e) => backoff.on_err(&e, started.elapsed()),
                         }
                     }
                 },

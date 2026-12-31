@@ -259,6 +259,7 @@ pub fn serve_frames_with_keepalive<S, Out, W, M, K>(
     let mut chunk = [0u8; 4096];
     let mut last_keepalive = Instant::now();
     let mut last_recv = Instant::now();
+    let mut fast_would_block = 0u32;
 
     loop {
         if !drain_outgoing(stream, rx, &mut write_out) {
@@ -352,9 +353,11 @@ pub fn serve_frames_with_keepalive<S, Out, W, M, K>(
             }
         }
 
+        let read_started = Instant::now();
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
+                fast_would_block = 0;
                 last_recv = Instant::now();
                 if read_buf.len().saturating_add(n) > max_msg_bytes.saturating_add(14) {
                     send_close(stream, Some(1009));
@@ -364,14 +367,20 @@ pub fn serve_frames_with_keepalive<S, Out, W, M, K>(
                     read_buf.extend_from_slice(bytes);
                 }
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => break,
+            Err(e) => match e.kind() {
+                io::ErrorKind::WouldBlock => {
+                    if read_started.elapsed() < Duration::from_millis(1) {
+                        fast_would_block = fast_would_block.saturating_add(1);
+                    } else {
+                        fast_would_block = 0;
+                    }
+                    if fast_would_block >= 4 {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                io::ErrorKind::TimedOut | io::ErrorKind::Interrupted => fast_would_block = 0,
+                _ => break,
+            },
         }
     }
 }
