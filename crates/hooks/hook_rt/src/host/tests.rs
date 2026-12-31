@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_protocol::ipc::{HookMsg, Notice};
-#[cfg(windows)]
-use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::*;
 use crate::sys::pe::Export;
@@ -80,8 +78,7 @@ macro_rules! impl_test_host {
             ) -> Result<(u16, String), HostRpcError> {
                 Ok(($status, String::new()))
             }
-            #[cfg(windows)]
-            fn tls_is_peerparty(&self, _: *const CERT_CONTEXT) -> bool {
+            fn tls_is_peerparty(&self, _: &[u8]) -> bool {
                 false
             }
             fn tls_accept(&self, _: TcpStream) -> io::Result<Box<dyn TlsConn>> {

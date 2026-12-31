@@ -224,7 +224,18 @@ fn check_server(ctx: &SecHandle, host: &str) -> io::Result<()> {
     if rc != SEC_E_OK || cert.is_null() {
         return Err(io::Error::other(format!("no server certificate ({rc:#x})")));
     }
-    let verdict = if is_peerparty(cert) {
+    // SAFETY: `cert` was checked non-null above and is freed after `verdict` is computed;
+    // `pbCertEncoded` and `cbCertEncoded` are checked before forming the slice.
+    let ours = unsafe {
+        let c = &*cert;
+        if c.pbCertEncoded.is_null() || c.cbCertEncoded == 0 {
+            false
+        } else {
+            let der = std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize);
+            is_peerparty(der)
+        }
+    };
+    let verdict = if ours {
         Err(io::Error::other("the server is PeerParty's own"))
     } else {
         ssl_policy(cert, host)

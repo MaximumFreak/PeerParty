@@ -489,7 +489,18 @@ crate::sys::ffi::ffi_fn! {
         let ours = {
             let _err = LastErrorGuard::new();
             if let Some(cert) = server_cert(request) {
-                let matched = crate::https::tls::is_peerparty(cert);
+                // SAFETY: `cert` is non-null and owned until `CertFreeCertificateContext` below;
+                // `pbCertEncoded` and `cbCertEncoded` are checked before forming the slice.
+                let matched = unsafe {
+                    let c = &*cert;
+                    if c.pbCertEncoded.is_null() || c.cbCertEncoded == 0 {
+                        false
+                    } else {
+                        let der =
+                            std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize);
+                        crate::https::tls::is_peerparty(der)
+                    }
+                };
                 // SAFETY: `cert` was returned by `WinHttpQueryOption(WINHTTP_OPTION_SERVER_CERT_CONTEXT)`
                 // and must be freed via `CertFreeCertificateContext`.
                 unsafe { windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(cert) };

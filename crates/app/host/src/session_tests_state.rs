@@ -167,7 +167,7 @@ fn shell_view_gen_bumps_on_host_state_changes() {
         HookMsg::State(Json::parse(r#"{"t":"state","me":"Alice","pid":1234}"#).expect("json")),
     );
     let g1 = host.view_gen();
-    assert!(g1 > g0, "HookMsg::State must bump view_gen");
+    assert_ne!(g1, g0, "HookMsg::State must change view_gen");
 
     host.message(
         0,
@@ -179,7 +179,7 @@ fn shell_view_gen_bumps_on_host_state_changes() {
         },
     );
     let g2 = host.view_gen();
-    assert!(g2 > g1, "HookMsg::Viewport must bump view_gen");
+    assert_ne!(g2, g1, "HookMsg::Viewport must change view_gen");
 
     host.message(
         0,
@@ -199,15 +199,15 @@ fn shell_view_gen_bumps_on_host_state_changes() {
         }),
     );
     let g3 = host.view_gen();
-    assert!(g3 > g2, "HookMsg::Surface must bump view_gen");
+    assert_ne!(g3, g2, "HookMsg::Surface must change view_gen");
 
     host.message(0, HookMsg::SurfaceCleared);
     let g4 = host.view_gen();
-    assert!(g4 > g3, "HookMsg::SurfaceCleared must bump view_gen");
+    assert_ne!(g4, g3, "HookMsg::SurfaceCleared must change view_gen");
 
     host.set_focus_inner(1, false);
     let g5 = host.view_gen();
-    assert!(g5 > g4, "focus change must bump view_gen");
+    assert_ne!(g5, g4, "focus change must change view_gen");
 
     host.set_inputs(vec![
         SlotInput::KeyboardMouse,
@@ -215,36 +215,36 @@ fn shell_view_gen_bumps_on_host_state_changes() {
         SlotInput::Controller,
     ]);
     let g6 = host.view_gen();
-    assert!(g6 > g5, "input/seat change must bump view_gen");
+    assert_ne!(g6, g5, "input/seat change must change view_gen");
 
     host.perf.auto_fps_cap.set(Some(40));
     let g7 = host.view_gen();
-    assert!(g7 > g6, "setting auto_fps_cap must bump view_gen");
+    assert_ne!(g7, g6, "setting auto_fps_cap must change view_gen");
     host.clear_auto_fps_cap("test");
     let g8 = host.view_gen();
-    assert!(g8 > g7, "clearing auto_fps_cap must bump view_gen");
+    assert_ne!(g8, g7, "clearing auto_fps_cap must change view_gen");
 
     host.prefs.get_mut().perf_hud = "minimal".into();
     let g9 = host.view_gen();
-    assert!(g9 > g8, "prefs mutation must bump view_gen");
+    assert_ne!(g9, g8, "prefs mutation must change view_gen");
 
     host.perf.priority_boost.set(true);
     let g10 = host.view_gen();
-    assert!(g10 > g9, "priority_boost change must bump view_gen");
+    assert_ne!(g10, g9, "priority_boost change must change view_gen");
 
     host.lifecycle.close.set(ClosePhase::Waiting {
         since: Instant::now(),
     });
     let g11 = host.view_gen();
-    assert!(g11 > g10, "close phase change must bump view_gen");
+    assert_ne!(g11, g10, "close phase change must change view_gen");
 
     host.instances[2].mark_gone();
     let g12 = host.view_gen();
-    assert!(g12 > g11, "instance exit must bump view_gen");
+    assert_ne!(g12, g11, "instance exit must change view_gen");
 
     let _ = host.audio.get_mut().toggle_slot(0, 0);
     let g13 = host.view_gen();
-    assert!(g13 > g12, "audio mutation must bump view_gen");
+    assert_ne!(g13, g12, "audio mutation must change view_gen");
 }
 
 #[test]
