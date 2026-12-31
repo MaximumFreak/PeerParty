@@ -21,15 +21,38 @@ def _iter_doc_commands(text: str) -> list[tuple[int, str]]:
     """Return `(line_no, snippet)` for inline code spans and lines inside fenced code blocks."""
     out: list[tuple[int, str]] = []
     in_fence = False
+    buf_start: int | None = None
+    buf_parts: list[str] = []
+
+    def _flush() -> None:
+        nonlocal buf_start, buf_parts
+        if buf_start is not None:
+            out.append((buf_start, " ".join(buf_parts)))
+            buf_start = None
+            buf_parts = []
+
     for ln, line in enumerate(text.splitlines(), 1):
         if _FENCE_RE.match(line):
+            if in_fence:
+                _flush()
             in_fence = not in_fence
             continue
         if in_fence:
-            out.append((ln, line))
+            stripped = line.rstrip()
+            if stripped.endswith("\\"):
+                if buf_start is None:
+                    buf_start = ln
+                part = stripped[:-1].strip() if buf_parts else stripped[:-1].rstrip()
+                buf_parts.append(part)
+            elif buf_start is not None:
+                buf_parts.append(stripped.lstrip())
+                _flush()
+            else:
+                out.append((ln, line))
         else:
             for match in _INLINE_CODE_RE.finditer(line):
                 out.append((ln, match.group(1)))
+    _flush()
     return out
 
 

@@ -332,7 +332,10 @@ if ($ForbidDynamicCrt) {
                     $nameRva = [UInt32]$nameField
                 } else {
                     $delta = [int64]$nameField - [int64]$imageBase
-                    $nameRva = if ($delta -lt 0 -or $delta -gt [UInt32]::MaxValue) { 0 } else { [UInt32]$delta }
+                    if ($nameField -ne 0 -and ($delta -lt 0 -or $delta -gt [UInt32]::MaxValue)) {
+                        throw "PE import check failed: $label has out-of-range delay-load DLL name VA 0x$($nameField.ToString('X8')) for imageBase 0x$($imageBase.ToString('X'))"
+                    }
+                    $nameRva = if ($nameField -eq 0) { [UInt32]0 } else { [UInt32]$delta }
                 }
                 if ($attrs -eq 0 -and $nameField -eq 0) {
                     break
