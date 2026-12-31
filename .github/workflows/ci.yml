@@ -1420,7 +1420,7 @@ jobs:
     name: Release Profile Build Check (Windows)
     needs: changes
     if: >-
-      always() && (
+      always() && needs.changes.result == 'success' && (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.run_release_check == 'true')

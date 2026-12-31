@@ -102,21 +102,23 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
         .unwrap_or_else(crate::platform::logs_dir);
     let runtime_dir = crate::backend::linux::shared_frame_dir();
 
-    // PeerParty's folder too when it was named (portable.rs: `peerparty-data` beside
-    // this program, so the hook keeps its saves there as well).
-    for (k, v) in wine_paths(&[penv::LOG_DIR, penv::GAME_ROOT, penv::DATA_DIR], |k| {
-        env.get(k)
-    }) {
-        env.set(&k, v);
-    }
-    for (k, v) in wine_path_lists(&[penv::SAVE_PATHS, penv::SHARED_SAVE_PATHS], |k| env.get(k)) {
-        env.set(&k, v);
-    }
-    // This program's path means nothing inside Wine; peerparty.exe's does (the hook
-    // starts it for the game's own programs of the other bitness).
-    env.remove(penv::EXE);
     match (t.game, windows_exe()) {
         (Some(game), Some(pp)) => {
+            // PeerParty's folder too when it was named (portable.rs: `peerparty-data` beside
+            // this program, so the hook keeps its saves there as well).
+            for (k, v) in wine_paths(&[penv::LOG_DIR, penv::GAME_ROOT, penv::DATA_DIR], |k| {
+                env.get(k)
+            }) {
+                env.set(&k, v);
+            }
+            for (k, v) in
+                wine_path_lists(&[penv::SAVE_PATHS, penv::SHARED_SAVE_PATHS], |k| env.get(k))
+            {
+                env.set(&k, v);
+            }
+            // This program's path means nothing inside Wine; peerparty.exe's does (the hook
+            // starts it for the game's own programs of the other bitness).
+            env.remove(penv::EXE);
             let pp = crate::backend::linux::proton::stage_windows_exe_for_container(&pp, &data_dir);
             env.set(penv::EXE, linux_to_wine_path(&pp));
             let home = env::var_os("HOME")

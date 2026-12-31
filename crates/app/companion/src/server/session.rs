@@ -676,6 +676,10 @@ fn drain_mailbox(
             st.abr.set_target_fps(st.cur_hz);
             st.abr.request_keyframe();
         }
+        drop(g);
+        if send_state && !send_server_state(writer, st) {
+            return false;
+        }
     }
     true
 }
