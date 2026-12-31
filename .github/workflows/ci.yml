@@ -96,13 +96,27 @@ jobs:
 
       - name: Compute affected crates and hook cache key
         id: plan
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 tools/workspace_graph.py ci-plan --github-output
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            if [ -n "${BEFORE_SHA:-}" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              CHANGED="$(git diff --name-only "${BEFORE_SHA}..${AFTER_SHA}")"
+              if [ -n "$CHANGED" ]; then
+                export CHANGED
+              fi
+            fi
+          fi
+          python3 tools/workspace_graph.py ci-plan --github-output
 
       - name: Check hook DLL cache
         id: hook_cache
@@ -1265,6 +1279,8 @@ jobs:
       always() &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
+      needs.changes.outputs.win_full_build == 'true' &&
+      needs.changes.outputs.linux_full_build == 'true' &&
       needs.check.result == 'success' &&
       needs.check-linux.result == 'success'
     runs-on: ubuntu-latest

@@ -125,7 +125,7 @@ def compute_fuzz_plan(
                     run_all = True
                     break
                 continue
-            if NON_CODE_RE.match(f):
+            if NON_CODE_RE.match(f) or f.startswith(("tools/", "tests/")):
                 continue
             owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
             if owner is not None:

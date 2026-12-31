@@ -114,6 +114,38 @@ class CiPlanTriggerTests(unittest.TestCase):
                 self.assertFalse(plan["run_all"])
                 self.assertTrue(plan["run_ruff"])
 
+    def test_push_with_non_shippable_diff_skips_rust_and_nightly(self) -> None:
+        for path in ("docs/usage.md", "tools/hygiene_check.py", "README.md"):
+            with self.subTest(path=path):
+                plan = wg.compute_ci_plan(
+                    self.graph,
+                    event_name="push",
+                    changed_files=[path],
+                    pr_labels=set(),
+                )
+                self.assertFalse(plan["run_all"])
+                self.assertFalse(plan["test_core"])
+                self.assertFalse(plan["test_hook"])
+                self.assertFalse(plan["test_app"])
+                self.assertFalse(plan["linux_ci"])
+                self.assertFalse(plan["win_full_build"])
+                self.assertFalse(plan["linux_full_build"])
+
+    def test_push_with_app_diff_scopes_tests_and_keeps_full_builds(self) -> None:
+        plan = wg.compute_ci_plan(
+            self.graph,
+            event_name="push",
+            changed_files=["crates/app/shell_ui/src/lib.rs"],
+            pr_labels=set(),
+        )
+        self.assertFalse(plan["run_all"])
+        self.assertFalse(plan["test_core"])
+        self.assertFalse(plan["test_hook"])
+        self.assertTrue(plan["test_app"])
+        self.assertTrue(plan["linux_ci"])
+        self.assertTrue(plan["win_full_build"])
+        self.assertTrue(plan["linux_full_build"])
+
 
 if __name__ == "__main__":
     unittest.main()

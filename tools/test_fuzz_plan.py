@@ -128,15 +128,21 @@ class FuzzPlanTests(unittest.TestCase):
         self.assertEqual(plan["shards"], [0])
 
     def test_agents_md_inside_crate_skips_fuzzing(self) -> None:
-        plan = fp.compute_fuzz_plan(
-            self.graph,
-            event_name="pull_request",
-            changed_files=["crates/hooks/hook_photon/AGENTS.md"],
-        )
-        self.assertFalse(plan["run_all"])
-        self.assertFalse(plan["run_fuzz"])
-        self.assertEqual(plan["targets"], [])
-        self.assertEqual(plan["shards"], [])
+        for path in (
+            "crates/hooks/hook_photon/AGENTS.md",
+            "tools/hygiene_check.py",
+            "tests/sdk/common.py",
+        ):
+            with self.subTest(path=path):
+                plan = fp.compute_fuzz_plan(
+                    self.graph,
+                    event_name="pull_request",
+                    changed_files=[path],
+                )
+                self.assertFalse(plan["run_all"])
+                self.assertFalse(plan["run_fuzz"])
+                self.assertEqual(plan["targets"], [])
+                self.assertEqual(plan["shards"], [])
 
     def test_root_config_and_push_fail_open_to_all_targets(self) -> None:
         all_targets = sorted(fp.discover_fuzz_target_closures(self.graph))
