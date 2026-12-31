@@ -732,6 +732,15 @@ fn layout_helpers_accept_forward_and_mixed_slashes() {
         Some("Foo")
     );
     assert_eq!(
+        seed_root(Zone::Documents, "My Games/Foo/slot0.sav").as_deref(),
+        Some(r"My Games\Foo")
+    );
+    assert_eq!(
+        seed_root(Zone::Documents, "my games/Foo\\slot0.sav").as_deref(),
+        Some(r"my games\Foo")
+    );
+    assert_eq!(seed_root(Zone::Documents, "My Games/"), None);
+    assert_eq!(
         seed_root(Zone::SteamUserdata, "4660/123450/remote/a").as_deref(),
         Some(r"4660\123450")
     );
