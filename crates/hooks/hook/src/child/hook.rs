@@ -104,6 +104,17 @@ crate::sys::ffi::ffi_fn! {
                 companion_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0, &extras)
             }
             Follow::SdkHelper => companion_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0, &[]),
+            Follow::Share => {
+                let norm = norm_path(&image);
+                super::filter::game_library_root(&norm).and_then(|lib| {
+                    let root_val = lib.trim_end_matches('\\').to_string();
+                    super::env::with_env_overrides(
+                        env,
+                        flags & CREATE_UNICODE_ENVIRONMENT != 0,
+                        &[(peerparty_protocol::env::GAME_ROOT, root_val)],
+                    )
+                })
+            }
             Follow::HandOver => None,
         };
         let (child_env, child_flags) = match &companion_block {
@@ -122,7 +133,7 @@ crate::sys::ffi::ffi_fn! {
         // Made before the child can run (`--attach` may resume it). The helper has no pipe
         // to give (its game connects at once), and a companion server leaves the parent's
         // overlay and LAN session untouched.
-        let event = (mode == Follow::HandOver && !is_helper() && crate::ipc::enabled())
+        let event = (matches!(mode, Follow::HandOver | Follow::Share) && !is_helper() && crate::ipc::enabled())
             .then(|| make_follow_event(info.pid))
             .flatten();
         match inject(info, &image) {
@@ -136,12 +147,16 @@ crate::sys::ffi::ffi_fn! {
                         "child: peerparty goes into SDK helper {image} (pid {}){console}",
                         info.pid
                     ),
+                    Follow::Share => log!(
+                        "child: peerparty shares the overlay with {image} (pid {}){console}",
+                        info.pid
+                    ),
                     Follow::HandOver => {
                         log!("child: peerparty goes into {image} (pid {}){console}", info.pid);
                     }
                 }
                 if let Some(event) = event {
-                    hand_over_when_claimed(event, info.process, info.pid, &image);
+                    hand_over_when_claimed(event, info.process, info.pid, &image, mode == Follow::Share);
                 } else if mode == Follow::HandOver && is_helper() {
                     signal_parent_handover();
                 }

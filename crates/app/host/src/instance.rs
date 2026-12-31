@@ -123,6 +123,10 @@ pub struct InstanceConn {
     pub ingame: bool,
     /// Whether the open overlay is drawn in the frames it was handed to (`UNSEEN_FOR`).
     pub unseen: Unseen,
+    /// True once a parent bridge process has sent a `"bridge": true` state snapshot
+    /// (`Follow::Share`): keeps network/peer/room fields live from the bridge while the
+    /// rendered child game owns PID/focus/viewport/overlay commands.
+    pub bridge_active: bool,
     /// Focus history for this copy's window, used to log focus loss and return.
     pub focus: FocusHistory,
     /// How its window came to the front: as it opened, or since.
@@ -210,6 +214,7 @@ impl InstanceConn {
             prefer_ingame: false,
             ingame: false,
             unseen: Unseen::default(),
+            bridge_active: false,
             focus: FocusHistory::Never,
             front: Front::Never,
             stop: None,

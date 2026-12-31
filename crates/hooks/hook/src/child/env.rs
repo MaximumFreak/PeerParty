@@ -166,6 +166,87 @@ fn map_env_block(
     block.map(Block::Wide)
 }
 
+/// Whether an environment entry ("NAME=value") has a name matching `key` (ASCII case-insensitive).
+fn entry_matches_key<T: Copy + Into<u32>>(entry: &[T], key: &str) -> bool {
+    let eq = entry
+        .iter()
+        .position(|&c| c.into() == b'=' as u32)
+        .unwrap_or(entry.len());
+    let name = entry.get(..eq).unwrap_or(entry);
+    name.len() == key.len()
+        && name
+            .iter()
+            .zip(key.bytes())
+            .all(|(&c, s)| c.into() < 128 && (c.into() as u8).eq_ignore_ascii_case(&s))
+}
+
+/// Copies an environment block while replacing any existing keys listed in `overrides`,
+/// encoding each `KEY=VALUE` pair via `push`.
+///
+/// # Safety
+/// `block` points at a whole environment block ending in an empty entry.
+pub(super) unsafe fn override_block<T: Copy + Into<u32> + From<u8>>(
+    block: *const T,
+    overrides: &[(&str, String)],
+    push: impl Fn(&str, &mut Vec<T>),
+) -> Vec<T> {
+    let mut entries: Vec<Vec<T>> = Vec::new();
+    let mut at = block;
+    loop {
+        let len = (0..)
+            // SAFETY: Caller guarantees `block` is a valid double-NUL-terminated environment block.
+            .take_while(|&i| unsafe { *at.add(i) }.into() != 0)
+            .count();
+        if len == 0 {
+            break;
+        }
+        // SAFETY: We scanned `len` initialized elements before the NUL terminator.
+        let entry = unsafe { std::slice::from_raw_parts(at, len) };
+        if !overrides.iter().any(|(k, _)| entry_matches_key(entry, k)) {
+            entries.push(entry.to_vec());
+        }
+        // SAFETY: Advances past the entry and its NUL terminator inside the double-NUL-terminated block.
+        at = unsafe { at.add(len + 1) };
+    }
+    for (k, v) in overrides {
+        let mut line = Vec::new();
+        push(k, &mut line);
+        line.push(T::from(b'='));
+        push(v, &mut line);
+        entries.push(line);
+    }
+    entries.sort_by_key(|a| env_key_upper(a));
+    let mut out = Vec::new();
+    for entry in entries {
+        out.extend_from_slice(&entry);
+        out.push(T::from(0));
+    }
+    if out.is_empty() {
+        out.push(T::from(0));
+    }
+    out.push(T::from(0));
+    out
+}
+
+/// The environment a shared-overlay child gets: preserves all PeerParty variables
+/// (including IPC/overlay/input/frame handles) and applies `overrides`.
+pub(super) fn with_env_overrides(
+    env: usize,
+    unicode: bool,
+    overrides: &[(&str, String)],
+) -> Option<Block> {
+    let push_wide = |s: &str, out: &mut Vec<u16>| out.extend(s.encode_utf16());
+    let push_ansi = |s: &str, out: &mut Vec<u8>| out.extend_from_slice(s.as_bytes());
+    map_env_block(
+        env,
+        unicode,
+        // SAFETY: Valid non-null double-NUL-terminated UTF-16 environment block.
+        |p| Some(unsafe { override_block(p, overrides, push_wide) }),
+        // SAFETY: Valid non-null double-NUL-terminated ANSI environment block.
+        |p| Some(unsafe { override_block(p, overrides, push_ansi) }),
+    )
+}
+
 /// The environment a companion server child gets: the caller's (or this process's)
 /// environment without split-screen/IPC vars, plus `extras`.
 pub(super) fn companion_env(env: usize, unicode: bool, extras: &[(&str, String)]) -> Option<Block> {

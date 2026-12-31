@@ -127,6 +127,34 @@ pub(super) enum Follow {
     /// the overlay, split-screen pane, and player slot while the helper keeps the room
     /// environment without `PEERPARTY_DEDICATED=1`.
     SdkHelper,
+    /// An external wrapper/bridge launcher spawning the rendered game inside a separate
+    /// game library folder: the parent keeps its network/LAN/inet/DNS/ipfwd hooks and
+    /// continues sending live peer/room state, while the child claims the overlay, focus
+    /// tracking, viewport, audio, and updated `PEERPARTY_GAME_ROOT`.
+    Share,
+}
+
+/// Whether `path` (normalized) is a wrapper or bridge launcher executable whose stem
+/// carries a companion suffix recognized by `strip_companion_suffix` (e.g.
+/// `*-launcher.exe`, `*_bridge.exe`, `*-client.exe`).
+pub(super) fn is_wrapper_launcher(path: &str) -> bool {
+    let file = path.rsplit('\\').next().unwrap_or(path);
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    peerparty_protocol::game_key::strip_companion_suffix(stem).is_some()
+}
+
+/// When `path` (normalized, lowercase, backslashes) lives inside a game library
+/// folder matching `\steamapps\common\<Dir>\<...>`, returns `<prefix>\steamapps\common\<Dir>\`.
+pub(super) fn game_library_root(path: &str) -> Option<String> {
+    const MARKER: &str = "\\steamapps\\common\\";
+    let idx = path.find(MARKER)?;
+    let after = path.get(idx + MARKER.len()..)?;
+    let slash = after.find('\\')?;
+    if slash == 0 {
+        return None;
+    }
+    let end = idx + MARKER.len() + slash;
+    path.get(..end).map(|s| format!("{s}\\"))
 }
 
 /// SDK DLL filename prefixes whose presence beside a child executable marks it as a
@@ -301,6 +329,14 @@ pub(super) fn verdict(
             } else {
                 Err("this process is the game (a game SDK loaded), so what it starts isn't")
             }
+        }
+        Some(_)
+            if self_path.is_some_and(|me| {
+                is_wrapper_launcher(me)
+                    && game_library_root(path).is_some_and(|lib| !me.starts_with(lib.as_str()))
+            }) =>
+        {
+            Ok(Follow::Share)
         }
         Some(_) => Err("outside the game's folder"),
         None if (!packages.is_empty() && in_temp) || java_runtime => {
