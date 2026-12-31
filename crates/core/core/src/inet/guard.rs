@@ -34,8 +34,11 @@ pub(super) struct AbuseGuard {
     /// The addresses players were dropped from when blocked (newest last, at most
     /// `RECENT_BLOCKS`), so an unblock forgives them too.
     recent_blocks: VecDeque<(String, SocketAddr)>,
-    /// Addresses whose handshake was turned away with every session in use, logged once each.
+    /// Addresses whose handshake was turned away with every session in use, logged once
+    /// while retained (FIFO, at most `MAX_FULL_LOGGED`).
     full_logged: HashSet<SocketAddr>,
+    /// Insertion order for `full_logged` so the oldest entry is evicted when full.
+    full_logged_order: VecDeque<SocketAddr>,
 }
 
 impl AbuseGuard {
@@ -47,6 +50,7 @@ impl AbuseGuard {
             cooldown: HashMap::new(),
             recent_blocks: VecDeque::new(),
             full_logged: HashSet::new(),
+            full_logged_order: VecDeque::new(),
         }
     }
 
@@ -140,11 +144,23 @@ impl AbuseGuard {
     }
 
     /// Records `addr` as having been logged for a full session table, returning `true`
-    /// the first time (bounded at 1024 entries).
+    /// if it was not already tracked (FIFO-bounded at `MAX_FULL_LOGGED` entries).
     pub(super) fn record_full_logged(&mut self, addr: SocketAddr) -> bool {
-        self.full_logged.len() < 1024 && self.full_logged.insert(addr)
+        if self.full_logged.contains(&addr) {
+            return false;
+        }
+        if self.full_logged_order.len() >= MAX_FULL_LOGGED
+            && let Some(oldest) = self.full_logged_order.pop_front()
+        {
+            self.full_logged.remove(&oldest);
+        }
+        self.full_logged_order.push_back(addr);
+        self.full_logged.insert(addr)
     }
 }
+
+/// Maximum number of full-table log entries retained in `AbuseGuard::full_logged`.
+const MAX_FULL_LOGGED: usize = 1024;
 
 /// Result of recording a port-mapping update under `ControlState`.
 pub(super) enum MappingUpdate {
@@ -467,5 +483,36 @@ mod tests {
             guard.unblock_fingerprint("0002-1111-1111-1111"),
             vec![SocketAddr::from((Ipv4Addr::new(203, 0, 113, 1), 40002))]
         );
+    }
+
+    #[test]
+    fn full_logged_evicts_oldest_at_capacity() {
+        let mut guard = AbuseGuard::new();
+        let addr = |i: u32| {
+            SocketAddr::from((
+                Ipv4Addr::new(198, 51, 100, (i / 256) as u8),
+                (40000 + i) as u16,
+            ))
+        };
+        for i in 0..MAX_FULL_LOGGED as u32 {
+            assert!(guard.record_full_logged(addr(i)));
+        }
+        // Re-recording an existing entry returns false and does not evict.
+        assert!(!guard.record_full_logged(addr(0)));
+        assert_eq!(guard.full_logged.len(), MAX_FULL_LOGGED);
+        assert_eq!(guard.full_logged_order.len(), MAX_FULL_LOGGED);
+
+        // Recording a new entry past capacity succeeds and evicts the oldest entry (0).
+        let extra = addr(MAX_FULL_LOGGED as u32);
+        assert!(guard.record_full_logged(extra));
+        assert_eq!(guard.full_logged.len(), MAX_FULL_LOGGED);
+        assert_eq!(guard.full_logged_order.len(), MAX_FULL_LOGGED);
+        assert!(!guard.full_logged.contains(&addr(0)));
+        assert!(guard.full_logged.contains(&addr(1)));
+        assert!(guard.full_logged.contains(&extra));
+
+        // The evicted address can be logged again, evicting entry 1 next.
+        assert!(guard.record_full_logged(addr(0)));
+        assert!(!guard.full_logged.contains(&addr(1)));
     }
 }

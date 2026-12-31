@@ -1,4 +1,5 @@
 use super::types::Control;
+use super::upnp::{is_chunked, next_element};
 use super::*;
 use crate::sync::Mutex;
 use std::io::{Read, Write};
@@ -432,4 +433,20 @@ fn chunked_transfer_encoding_handles_mixed_case_short_and_utf8() {
     let short_te = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gz\r\nContent-Length: 2\r\n\r\nok";
     assert!(complete(short_te));
     assert_eq!(parse_http(short_te).ok(), Some((200, "ok".to_string())));
+
+    assert!(is_chunked("Transfer-Encoding: gzip ,  ChUnKeD "));
+    assert!(!is_chunked("Transfer-Encoding: unchunked"));
+    assert!(!is_chunked("Transfer-Encoding: xchunked, gzip"));
+    assert!(!is_chunked("Transfer-Encoding: chunked2"));
+}
+
+#[test]
+fn next_element_skips_ascii_whitespace_in_closing_tag() {
+    let xml = "<r><a>1</a ><s:b>2</s:b\t\r\n><a>3</a><c>4</c extra></r>";
+    assert_eq!(elements(xml, "a"), vec!["1", "3"]);
+    assert_eq!(element(xml, "b"), Some("2"));
+    assert_eq!(element(xml, "c"), None);
+    let (body, next) = next_element("<a>1</a   ><d>ok</d>", "a").unwrap();
+    assert_eq!(body, "1");
+    assert_eq!(element(&"<a>1</a   ><d>ok</d>"[next..], "d"), Some("ok"));
 }
