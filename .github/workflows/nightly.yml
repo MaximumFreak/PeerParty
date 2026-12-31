@@ -32,7 +32,9 @@ jobs:
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
       hook_hash: ${{ steps.meta.outputs.hook_hash }}
-      hooks_cached: ${{ steps.hook_cache.outputs.cache-hit == 'true' }}
+      hook_x64_cached: ${{ steps.hook_cache_x64.outputs.cache-hit == 'true' }}
+      hook_x86_cached: ${{ steps.hook_cache_x86.outputs.cache-hit == 'true' }}
+      hooks_cached: ${{ steps.hook_cache_x64.outputs.cache-hit == 'true' && steps.hook_cache_x86.outputs.cache-hit == 'true' }}
     steps:
       - name: Compare main HEAD against nightly tag
         id: check
@@ -80,13 +82,23 @@ jobs:
         if: steps.check.outputs.should_build == 'true'
         run: python3 tools/workspace_graph.py hook-hash --github-output
 
-      - name: Check nightly hook DLL cache
-        id: hook_cache
+      - name: Check nightly x64 hook DLL cache
+        id: hook_cache_x64
         if: steps.check.outputs.should_build == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: hook-dlls
-          key: hooks-testexe-v5-${{ steps.meta.outputs.hook_hash }}
+          path: hook-dlls/peerparty_hook64.dll
+          key: hooks-testexe-v5-x64-${{ steps.meta.outputs.hook_hash }}
+          lookup-only: true
+          enableCrossOsArchive: true
+
+      - name: Check nightly x86 hook DLL cache
+        id: hook_cache_x86
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/peerparty_hook32.dll
+          key: hooks-testexe-v5-x86-${{ steps.meta.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -101,7 +113,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, x86]
+        arch: >-
+          ${{ fromJSON((needs.check.outputs.hook_x64_cached != 'true' && needs.check.outputs.hook_x86_cached != 'true')
+            && '["x64","x86"]'
+            || (needs.check.outputs.hook_x64_cached != 'true' && '["x64"]' || '["x86"]')) }}
 
     steps:
       - name: Check out repository
@@ -125,6 +140,22 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
           profile: testexe
+
+      - name: Stage ${{ matrix.arch }} hook DLL for cache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force "hook-dlls" | Out-Null
+          Copy-Item "hook-out/*" "hook-dlls/"
+
+      - name: Save nightly ${{ matrix.arch }} hook DLL to cache
+        if: github.ref == 'refs/heads/main' || github.event_name == 'schedule'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/${{ matrix.arch == 'x64' && 'peerparty_hook64.dll' || 'peerparty_hook32.dll' }}
+          key: hooks-testexe-v5-${{ matrix.arch }}-${{ needs.check.outputs.hook_hash }}
+          enableCrossOsArchive: true
 
       - name: Upload ${{ matrix.arch }} hook DLL
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -155,12 +186,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Restore cached nightly hook DLLs
-        if: needs.check.outputs.hooks_cached == 'true'
+      - name: Restore cached nightly x64 hook DLL
+        if: needs.check.outputs.hook_x64_cached == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: hook-dlls
-          key: hooks-testexe-v5-${{ needs.check.outputs.hook_hash }}
+          path: hook-dlls/peerparty_hook64.dll
+          key: hooks-testexe-v5-x64-${{ needs.check.outputs.hook_hash }}
+          enableCrossOsArchive: true
+
+      - name: Restore cached nightly x86 hook DLL
+        if: needs.check.outputs.hook_x86_cached == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls/peerparty_hook32.dll
+          key: hooks-testexe-v5-x86-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built hook DLLs
@@ -170,15 +209,6 @@ jobs:
           pattern: nightly-hooks-*
           merge-multiple: true
           path: hook-dlls
-
-      - name: Save nightly hook DLLs to cache
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && needs.check.outputs.hooks_cached != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: hook-dlls
-          key: hooks-testexe-v5-${{ needs.check.outputs.hook_hash }}
-          enableCrossOsArchive: true
 
       - name: Check prebuilt hook DLLs
         id: hooks_check
