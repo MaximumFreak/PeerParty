@@ -578,6 +578,26 @@ impl SearchHub {
     }
 }
 
+/// Waits on `(mutex, cv)` until `take` returns `Some(T)` or `deadline` passes.
+pub fn wait_until<S, T>(
+    waits: &(Mutex<S>, Condvar),
+    deadline: Instant,
+    mut take: impl FnMut(&mut S) -> Option<T>,
+) -> Option<T> {
+    let (m, cv) = waits;
+    let mut w = m.lock();
+    loop {
+        if let Some(r) = take(&mut w) {
+            return Some(r);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        w = w.wait_timeout(cv, left);
+    }
+}
+
 /// Default maximum number of completed searches or joins retained in [`LanWaits`].
 pub const DEFAULT_MAX_LAN_WAITS: usize = 64;
 
@@ -637,36 +657,13 @@ impl LanWaits {
         search_id: u64,
         wait: Duration,
     ) -> Option<Vec<Lobby>> {
-        let (m, cv) = waits;
-        let deadline = Instant::now() + wait;
-        let mut w = m.lock();
-        loop {
-            if let Some(r) = w.take_search(search_id) {
-                return Some(r);
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return None;
-            }
-            w = w.wait_timeout(cv, left);
-        }
+        wait_until(waits, Instant::now() + wait, |w| w.take_search(search_id))
     }
 
     /// Waits on `(mutex, cv)` until join for `lobby` completes or `wait` elapses.
     pub fn wait_join(waits: &(Mutex<Self>, Condvar), lobby: &str, wait: Duration) -> JoinResult {
-        let (m, cv) = waits;
-        let deadline = Instant::now() + wait;
-        let mut w = m.lock();
-        loop {
-            if let Some(r) = w.take_join(lobby) {
-                return r;
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return JoinResult::TimedOut;
-            }
-            w = w.wait_timeout(cv, left);
-        }
+        wait_until(waits, Instant::now() + wait, |w| w.take_join(lobby))
+            .unwrap_or(JoinResult::TimedOut)
     }
 }
 

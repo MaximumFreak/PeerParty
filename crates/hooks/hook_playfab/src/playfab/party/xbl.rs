@@ -73,6 +73,8 @@ struct State {
 
 /// Unfinished batches kept before the oldest is let go (a game that never finishes).
 const MAX_BATCHES: usize = 16;
+/// Queued state changes kept before the oldest is dropped (an unpolled game).
+const MAX_QUEUE: usize = 1024;
 /// Upper bound on Xbox Live user IDs per entity-id query.
 const MAX_XUID_QUERY: u32 = 1024;
 
@@ -147,13 +149,22 @@ fn push<T: Send + 'static>(change: T) {
     let b = Box::new(change);
     let ptr = Box::into_raw(b);
     let addr = ptr as usize;
-    with(|s| {
+    let dropped = with(|s| {
+        let old = if s.queue.len() >= MAX_QUEUE {
+            s.queue.pop_front()
+        } else {
+            None
+        };
         s.queue.push_back(Change {
             ptr: ptr as *const u32,
             // SAFETY: `addr` came from `Box::into_raw(b)` for the same `T` and this closure runs once.
             free: Box::new(move || drop(unsafe { Box::from_raw(addr as *mut T) })),
         });
+        old
     });
+    if let Some(c) = dropped {
+        (c.free)();
+    }
 }
 
 fn user_ptr(u: &ChatUser) -> usize {
@@ -809,6 +820,25 @@ mod tests {
                 assert_eq!(create_remote(h, x, &mut tmp), OK);
                 assert_eq!(destroy(h, tmp), OK);
             }
+            assert_eq!(cleanup(h), OK);
+
+            // Unpolled queue stays bounded at MAX_QUEUE and drops the oldest entries.
+            for i in 0..(MAX_QUEUE + 5) {
+                push(CreateLocalCompleted {
+                    kind: 0,
+                    result: 0,
+                    error: 0,
+                    async_id: i,
+                    user: 0,
+                });
+            }
+            let qlen = with(|s| s.queue.len());
+            assert_eq!(qlen, MAX_QUEUE);
+            assert_eq!(start(h, &mut n, &mut list), OK);
+            assert_eq!(n as usize, MAX_QUEUE);
+            let oldest = &*(*list as *const CreateLocalCompleted);
+            assert_eq!(oldest.async_id, 5);
+            assert_eq!(finish(h, n, list), OK);
             assert_eq!(cleanup(h), OK);
         }
     }
