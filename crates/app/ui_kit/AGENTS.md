@@ -1,12 +1,11 @@
 # `ui_kit` Subsystem Guide
 
-Shared `egui` UI primitives modularized from `app` (`peerparty_ui_kit`): theme tokens, font loading, vector icons, reusable widgets, animations, dialogs/headers, gamepad navigation, and lightweight pattern matching.
+Shared `egui` UI primitives modularized from `app` (`peerparty_ui_kit`): theme tokens, font loading, vector icons, reusable widgets, animations, dialogs/headers, and gamepad navigation.
 
 ## Key Modules
 - `crates/app/ui_kit/src/theme.rs`, `sys_fonts.rs`, `icons.rs`, `fx.rs`: color/spacing tokens, system font loading, vector icons, and animation helpers.
 - `crates/app/ui_kit/src/widgets.rs`, `shared.rs`, `shell_chrome.rs`, `input_stage.rs`: reusable controls, shared dialogs/headers, shell chrome, and Input Stage drawing primitives.
 - `crates/app/ui_kit/src/nav.rs`, `padgate.rs`, `pads.rs`: gamepad navigation helpers, debounce gating, and controller glyph/label helpers.
-- `crates/app/ui_kit/src/pattern.rs`: lightweight pattern-matching helpers for UI filtering.
 
 ## Invariants
 - **Strict safety & docs policy:** `#![forbid(unsafe_code)]`, `#![cfg_attr(not(test), deny(clippy::indexing_slicing))]`, and workspace `missing_docs` apply to the entire crate.
