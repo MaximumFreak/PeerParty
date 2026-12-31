@@ -711,3 +711,42 @@ fn noise_in_game_dir_streams_mixed_case_and_nested_paths() {
     assert!(!noise_in_game_dir("café\\save.dat"));
     assert!(noise_in_game_dir("café\\Logs\\save.dat"));
 }
+
+#[test]
+fn layout_helpers_accept_forward_and_mixed_slashes() {
+    assert_eq!(
+        seed_root(Zone::LocalLow, "Co/Game/x.data").as_deref(),
+        Some(r"Co\Game")
+    );
+    assert_eq!(
+        seed_root(Zone::LocalLow, "Co/Game\\x.data").as_deref(),
+        Some(r"Co\Game")
+    );
+    assert_eq!(seed_root(Zone::LocalLow, "Co/"), None);
+    assert_eq!(
+        seed_root(Zone::Roaming, "Vendor/app_userdata/G").as_deref(),
+        Some("Vendor")
+    );
+    assert_eq!(
+        seed_root(Zone::Documents, "Foo/slot0.sav").as_deref(),
+        Some("Foo")
+    );
+    assert_eq!(
+        seed_root(Zone::SteamUserdata, "4660/123450/remote/a").as_deref(),
+        Some(r"4660\123450")
+    );
+
+    assert!(strict_in_game_dir("Saves/slot1.dat"));
+    assert!(strict_in_game_dir("data/Profile\\p.bin"));
+    assert!(!strict_in_game_dir("Saves"));
+    assert!(!strict_in_game_dir("Saves/"));
+    assert!(!strict_in_game_dir("Loader/LogOutput.log"));
+
+    assert!(noise_in_game_dir("Logs/today.txt"));
+    assert!(noise_in_game_dir("Loader/cache/types.dat"));
+    assert!(noise_in_game_dir("sub//ShaderCache\\a/b.bin"));
+    assert!(noise_in_game_dir("a/b/crash.DmP"));
+    assert!(!noise_in_game_dir("saves/slot1.dat"));
+    assert!(!noise_in_game_dir("logs/"));
+    assert!(!noise_in_game_dir("///"));
+}
