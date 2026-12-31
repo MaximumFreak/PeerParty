@@ -620,10 +620,16 @@ impl Forwarder {
         }
         let mut closed_lan = false;
         {
+            const DONE_WAIT: Duration = Duration::from_secs(10);
             let mut f = t.flow.lock();
             f.reading = false;
+            let deadline = Instant::now() + DONE_WAIT;
             while f.state != FlowState::Closed && (f.writing || !f.peer_done) {
-                f = t.cv.wait_timeout(f, Duration::from_millis(500)).0;
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                f = t.cv.wait_timeout(f, left.min(Duration::from_millis(500))).0;
             }
             if f.state != FlowState::Closed {
                 drop(f);

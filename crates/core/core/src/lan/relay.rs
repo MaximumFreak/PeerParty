@@ -388,6 +388,9 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             t.phase = TryPhase::Cooldown { since: now };
             continue;
         };
+        if s.relay.ends.len() >= ENDS_MAX {
+            break;
+        }
         t.tried.push(hop);
         let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) {
             Ok(l) => l,

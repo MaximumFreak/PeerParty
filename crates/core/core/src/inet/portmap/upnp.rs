@@ -119,7 +119,7 @@ pub(super) fn complete(raw: &[u8]) -> bool {
     if let Some(n) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) {
         return body.len() >= n;
     }
-    raw.ends_with(b"\r\n0\r\n\r\n")
+    false
 }
 
 pub(super) fn http(

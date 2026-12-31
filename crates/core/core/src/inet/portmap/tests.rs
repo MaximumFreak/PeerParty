@@ -379,6 +379,10 @@ fn complete_handles_chunked_extensions_and_trailers() {
         usize::MAX
     );
     assert!(!complete(huge.as_bytes()));
+
+    // Missing both Transfer-Encoding: chunked and valid Content-Length must wait for EOF.
+    let unframed = b"HTTP/1.1 200 OK\r\n\r\nbody\r\n0\r\n\r\n";
+    assert!(!complete(unframed));
 }
 
 /// The real router: `cargo test -p peerparty_core portmap -- --ignored --nocapture`.
