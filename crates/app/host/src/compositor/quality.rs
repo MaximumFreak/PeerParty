@@ -44,6 +44,8 @@ impl CompositorWindow {
             *slot = scale.map(|s| {
                 if s == peerparty_protocol::session::RENDER_SCALE_AUTO {
                     peerparty_protocol::session::RENDER_SCALE_AUTO
+                } else if s == 0 || s >= 100 {
+                    100
                 } else {
                     s.clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100)
                 }
