@@ -561,31 +561,6 @@ fn udp_route_log_cap_stops_locking_after_limit() {
 }
 
 #[test]
-fn local_dns_ip_in_handles_empty_real_and_synthetic_hosts() {
-    let vip = Ipv4Addr::new(10, 240, 0, 5);
-    let st = State {
-        slot: 0,
-        peer_id: PeerId([0x11; 16]),
-        virtual_ip: vip,
-        virtual_mac: redact::vlan_mac(&[0x11; 16]),
-        backing_ip: backing_for_slot(0),
-        loopback_base: 0,
-        loopback_span: 16,
-        hostname_lower: "mypc".into(),
-        synthetic_hostname: Some("player-123".into()),
-        real_ifaces: OnceLock::new(),
-        board: None,
-        snap: traced::Mutex::new("vlan.test.dns.snap", (None, Vec::new())),
-    };
-    let expected = Some(vip.to_string());
-    assert_eq!(local_dns_ip_in(&st, ""), expected);
-    assert_eq!(local_dns_ip_in(&st, "  MYPC.  "), expected);
-    assert_eq!(local_dns_ip_in(&st, "mypc.local"), expected);
-    assert_eq!(local_dns_ip_in(&st, "PLAYER-123."), expected);
-    assert_eq!(local_dns_ip_in(&st, "example.com"), None);
-}
-
-#[test]
 fn native_loopback_ports_track_ephemeral_binds_per_protocol_and_evict_oldest() {
     let base_port = 55000u16;
     assert!(!is_native_loopback_port(false, 0));

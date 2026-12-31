@@ -11,11 +11,6 @@ use super::{FindWindowA, FindWindowExA, FindWindowExW, FindWindowW, HOOKS, arm, 
 /// Says whether other copies of this program are running, at the start: a copy that
 /// stops early while one is has likely met its own single-instance check.
 pub(super) fn log_other_copies() {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
     let Some(mine) = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -24,35 +19,13 @@ pub(super) fn log_other_copies() {
     };
     // SAFETY: `GetCurrentProcessId` is always safe to call.
     let me = unsafe { GetCurrentProcessId() };
-    // SAFETY: Creates a process snapshot handle with no caller pointers.
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snap == INVALID_HANDLE_VALUE {
-        return;
-    }
-    // SAFETY: `PROCESSENTRY32W` is a plain-old-data Win32 struct valid when zeroed.
-    let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-    e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
     let mut others = Vec::new();
-    // SAFETY: `snap` is a valid snapshot handle and `e` has `dwSize` set.
-    let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
-    while ok && others.len() < 16 {
-        let n = e
-            .szExeFile
-            .iter()
-            .position(|c| *c == 0)
-            .unwrap_or(e.szExeFile.len());
-        if e.th32ProcessID != me
-            && String::from_utf16_lossy(e.szExeFile.get(..n).unwrap_or(&e.szExeFile))
-                .eq_ignore_ascii_case(&mine)
-            && same_program(e.th32ProcessID)
-        {
-            others.push(e.th32ProcessID);
+    crate::config::modes::for_each_process(|pid, name| {
+        if pid != me && name.eq_ignore_ascii_case(&mine) && same_program(pid) {
+            others.push(pid);
         }
-        // SAFETY: `snap` is a valid snapshot handle and `e` is initialized.
-        ok = unsafe { Process32NextW(snap, &mut e) } != 0;
-    }
-    // SAFETY: `snap` is a valid snapshot handle owned by this function.
-    unsafe { CloseHandle(snap) };
+        others.len() < 16
+    });
     if others.is_empty() {
         log!("instance: no other copy of {mine} is running");
     } else {

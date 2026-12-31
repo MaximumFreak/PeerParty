@@ -291,15 +291,6 @@ fn helper_windows_sink_behind_compositor_without_sinking_dialogs_or_children() {
 }
 
 #[test]
-fn mode_list_key_distinguishes_wide_flags_and_device() {
-    let base = mode_list_key(true, 0, r"\\.\display1");
-    assert_ne!(base, mode_list_key(false, 0, r"\\.\display1"));
-    assert_ne!(base, mode_list_key(true, 2, r"\\.\display1"));
-    assert_ne!(base, mode_list_key(true, 4, r"\\.\display1"));
-    assert_ne!(base, mode_list_key(true, 0, r"\\.\display2"));
-}
-
-#[test]
 fn forget_window_clears_raw_devnotify_and_virtual_capture() {
     let hwnd: usize = 0xDEAD_BEEF;
     record_raw_devnotify(

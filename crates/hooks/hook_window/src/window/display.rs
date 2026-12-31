@@ -4,7 +4,7 @@ mod caller;
 mod monitors;
 
 #[cfg(test)]
-pub(super) use caller::{Caller, classify_caller_path, lookup_mode_list, mode_list_key};
+pub(super) use caller::{Caller, classify_caller_path, lookup_mode_list};
 pub use caller::{modes_for_caller, screen_for_caller};
 #[cfg(test)]
 pub(super) use monitors::{

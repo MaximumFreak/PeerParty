@@ -4,8 +4,8 @@ use super::addr::{
     ADDR_MAX, broadcast_target, connect_target, fix_accepted_peer, fix_from, fix_peer_name,
     is_datagram, parse, rewritten, udp_target,
 };
-use super::hooks::{Completion, HOOKS, INVALID_SOCKET, WSA_IO_PENDING};
-use super::pending::{PENDING, Pending, completion_shim, ov_event};
+use super::hooks::{HOOKS, INVALID_SOCKET, WSA_IO_PENDING};
+use super::pending::{PENDING, begin_overlapped_recv, finish_overlapped_recv};
 use super::state::STATE;
 use crate::log;
 use crate::sys::win::LastErrorGuard;
@@ -854,53 +854,16 @@ crate::sys::ffi::ffi_fn! {
         // collect the completion before this one returns. A completion routine is swapped
         // for ours, which fixes the sender and then calls it (it runs even when the
         // receive completes at once).
-        let track = !ov.is_null()
-            && !from.is_null()
-            && !fromlen.is_null()
-            && (STATE.fwd().is_some() || crate::net::vlan::active());
-        let mut routine = done;
-        if track {
-            // SAFETY: Checked `fromlen` is non-null.
-            let cap = unsafe { *fromlen };
-            let orig = (!done.is_null())
-                // SAFETY: Non-null `done` is the caller's `LPWSAOVERLAPPED_COMPLETION_ROUTINE`.
-                .then(|| unsafe { std::mem::transmute::<*mut u8, Completion>(done) });
-            PENDING.note_pending(
-                ov as usize,
-                Pending {
-                    socket: s,
-                    from: from as usize,
-                    cap,
-                    routine: orig,
-                    // SAFETY: `ov` is non-null and `ov_event` checks readability before reading.
-                    event: unsafe { ov_event(ov) },
-                },
-            );
-            if let Some(f) = orig {
-                PENDING.insert_routine(ov as usize, f);
-                routine = completion_shim as *const () as *mut u8;
-            }
-        } else {
-            PENDING.overlapped_reused(ov as usize);
-        }
+        // SAFETY: `fromlen`, `ov`, and `done` are the caller's `WSARecvFrom` arguments.
+        let (track, routine) = unsafe { begin_overlapped_recv(s, from, fromlen, ov, done) };
         // SAFETY: Forwarding `WSARecvFrom` arguments with our optional completion routine shim.
         let r = unsafe { real.call(s, bufs, count, got, flags, from, fromlen, ov, routine) };
         let err = LastErrorGuard::new();
         // 0: it completed now and `from` is filled in (even when overlapped). For a
         // tracked overlapped call, claim `ov` from `PENDING` first so we never race with
         // an IOCP thread that already completed it and returned `from` to the game.
-        if r == 0 {
-            if !track || PENDING.take_pending(ov as usize).is_some() {
-                // SAFETY: `from` and `fromlen` hold the completed `WSARecvFrom` sender address.
-                unsafe { fix_from(s, from, fromlen) };
-            }
-        } else if track && err.saved() != WSA_IO_PENDING as u32 {
-            // Failed at once: nothing completes later and no routine runs for it.
-            PENDING.take_pending(ov as usize);
-            if routine != done {
-                PENDING.take_routine(ov as usize);
-            }
-        }
+        // SAFETY: `from` and `fromlen` match the buffers passed to `WSARecvFrom`.
+        unsafe { finish_overlapped_recv(s, from, fromlen, ov, done, routine, track, r, err.saved()) };
         r
     }
 }

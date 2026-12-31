@@ -361,12 +361,10 @@ fn learn_host(svc: Service, host: &str, source: &str) -> bool {
 /// Inspects a `(raw_host, target)` pair before DNS/connect (Layer 1: libcurl / WinHTTP / WinINet).
 /// Returns the matched service if `raw_host` was matched (whether newly learned or already known).
 pub fn inspect_host_and_target(raw_host: &str, target: &str, source: &str) -> Option<Service> {
-    let target_norm = if target.starts_with('/') {
-        target
-    } else {
+    if !target.starts_with('/') {
         return None;
-    };
-    let svc = match_signature(target_norm, |s| s.enabled())?;
+    }
+    let svc = match_signature(target, |s| s.enabled())?;
     let host = sanitize_learned_host(raw_host)?;
     learn_host(svc, &host, source);
     Some(svc)

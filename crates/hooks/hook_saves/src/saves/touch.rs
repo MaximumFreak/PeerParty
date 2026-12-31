@@ -10,7 +10,7 @@ use crate::sys::read;
 
 use super::copy::{copy_fresh, is_empty_dir, replace, size_of_tree, worth_copying};
 use super::guess::{guess_earlier, guess_gfwl};
-use super::state::{BUSY, MAX_COPY, Pair, STATE, lock_sdk};
+use super::state::{BUSY, Busy, MAX_COPY, Pair, STATE, lock_sdk};
 use super::vfs;
 
 /// Where `path`'s save comes from, in the order to try: (root, source, once, fallback),
@@ -335,7 +335,7 @@ pub(super) fn touch(name: *const u16) {
     if !STATE.active.load(Ordering::Acquire) || name.is_null() || BUSY.with(|b| b.get()) {
         return;
     }
-    BUSY.with(|b| b.set(true));
+    let _busy = Busy::enter();
     let _ = std::panic::catch_unwind(|| {
         // SAFETY: `name` is the non-null UTF-16 path passed to the hooked Win32 API.
         if unsafe { might_match_w(name) }
@@ -344,7 +344,6 @@ pub(super) fn touch(name: *const u16) {
             seen(&path);
         }
     });
-    BUSY.with(|b| b.set(false));
 }
 
 /// As `touch`, for an ANSI path (the system code page).
@@ -352,7 +351,7 @@ pub(super) fn touch_a(name: *const u8) {
     if !STATE.active.load(Ordering::Acquire) || name.is_null() || BUSY.with(|b| b.get()) {
         return;
     }
-    BUSY.with(|b| b.set(true));
+    let _busy = Busy::enter();
     let _ = std::panic::catch_unwind(|| {
         // SAFETY: `name` is the non-null ANSI path passed to the hooked Win32 API.
         if unsafe { might_match_a(name) }
@@ -361,7 +360,6 @@ pub(super) fn touch_a(name: *const u8) {
             seen(&path);
         }
     });
-    BUSY.with(|b| b.set(false));
 }
 
 pub(crate) fn ansi(p: *const u8) -> Option<String> {
