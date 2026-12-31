@@ -9,9 +9,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Attr, Lobby, Permission, Query, Value};
+use peerparty_core::{Lobby, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::{attr_string, bounded_fifo_insert, pub_attr};
 use crate::util::encoding::{random_text, uuid};
 use crate::util::json::Json;
 use crate::util::time::unix_now as unix_secs;
@@ -93,16 +94,14 @@ impl RoomsState {
     }
 
     fn insert_gameserver(&mut self, id: String, rec: GameServerRecord) {
-        if !self.gameservers.contains_key(&id) {
-            while self.gameservers.len() >= MAX_ROOMS {
-                let Some(oldest) = self.gameserver_order.pop_front() else {
-                    break;
-                };
-                self.gameservers.remove(&oldest);
-            }
-            self.gameserver_order.push_back(id.clone());
-        }
-        self.gameservers.insert(id, rec);
+        bounded_fifo_insert(
+            &mut self.gameservers,
+            &mut self.gameserver_order,
+            id,
+            rec,
+            MAX_ROOMS,
+            false,
+        );
     }
 
     fn remove_gameserver(&mut self, id: &str) -> Option<GameServerRecord> {
@@ -156,13 +155,7 @@ pub fn room_to_json(room: &RoomRecord, include_secret: bool) -> Json {
 }
 
 fn room_from_lan_lobby(lobby: &Lobby) -> Option<RoomRecord> {
-    let attr_str = |k: &str| -> Option<String> {
-        lobby
-            .attrs
-            .iter()
-            .find(|a| a.key == k)
-            .map(|a| a.value.text())
-    };
+    let attr_str = |k: &str| attr_string(lobby, k);
     let unique_id: u64 = attr_str("coh_uid")?.parse().ok()?;
     let room_id = (unique_id & 0xFFFF).max(1) as u16;
     let (rs_ip, rs_port) = rs::rs_endpoint();
@@ -252,46 +245,14 @@ fn publish_room_to_lan(room: &mut RoomRecord) -> Result<(), RoomSyncError> {
     .to_string();
     let tags_json = Json::Arr(room.tags.iter().map(Json::str).collect()).to_string();
     lobby.attrs = vec![
-        Attr {
-            key: "coh_uid".to_string(),
-            value: Value::Str(room.unique_id.to_string()),
-            public: true,
-        },
-        Attr {
-            key: "coh_region".to_string(),
-            value: Value::Str(room.region.clone()),
-            public: true,
-        },
-        Attr {
-            key: "coh_rs_ver".to_string(),
-            value: Value::Str(room.rs_version.clone()),
-            public: true,
-        },
-        Attr {
-            key: "coh_sim".to_string(),
-            value: Value::Str(room.sim_slug.clone()),
-            public: true,
-        },
-        Attr {
-            key: "coh_created".to_string(),
-            value: Value::Str(room.created_at.clone()),
-            public: true,
-        },
-        Attr {
-            key: "coh_kv".to_string(),
-            value: Value::Str(kv_json),
-            public: true,
-        },
-        Attr {
-            key: "coh_tags".to_string(),
-            value: Value::Str(tags_json),
-            public: true,
-        },
-        Attr {
-            key: "coh_unlisted".to_string(),
-            value: Value::Str(if room.unlisted { "1" } else { "0" }.to_string()),
-            public: true,
-        },
+        pub_attr("coh_uid", &room.unique_id.to_string()),
+        pub_attr("coh_region", &room.region),
+        pub_attr("coh_rs_ver", &room.rs_version),
+        pub_attr("coh_sim", &room.sim_slug),
+        pub_attr("coh_created", &room.created_at),
+        pub_attr("coh_kv", &kv_json),
+        pub_attr("coh_tags", &tags_json),
+        pub_attr("coh_unlisted", if room.unlisted { "1" } else { "0" }),
     ];
     match lan.create_lobby(lobby) {
         Ok(created) => {
@@ -433,6 +394,26 @@ pub fn handle_regions() -> (u16, String) {
     (200, body)
 }
 
+fn world_json(id: u64, name: &str, rs_ip: &str, rs_port: u16) -> Json {
+    Json::obj(vec![
+        ("id", Json::u64(id)),
+        ("name", Json::str(name)),
+        (
+            "host",
+            Json::obj(vec![
+                ("ip", Json::str(rs_ip)),
+                ("udp_port", Json::int(i64::from(rs_port))),
+                ("sig_url", Json::str("")),
+                ("sig_port", Json::int(0)),
+                ("web_port", Json::int(0)),
+                ("region", Json::str(DEFAULT_REGION)),
+            ]),
+        ),
+        ("tags", Json::Arr(Vec::new())),
+        ("region", Json::str(DEFAULT_REGION)),
+    ])
+}
+
 /// Handles `GET /worlds`. Returns a JSON array of `WorldData` objects.
 pub fn handle_worlds() -> (u16, String) {
     let (rs_ip, rs_port) = rs::rs_endpoint();
@@ -443,51 +424,15 @@ pub fn handle_worlds() -> (u16, String) {
         let waiter = ws::register_search_waiter(sid);
         if let Ok(lobbies) = waiter.recv_timeout(SEARCH_WAIT) {
             for (idx, lobby) in lobbies.into_iter().enumerate() {
-                let name = lobby
-                    .attrs
-                    .iter()
-                    .find(|a| a.key == "name")
-                    .map(|a| a.value.text())
-                    .unwrap_or_else(|| format!("LAN World {}", idx + 1));
-                worlds.push(Json::obj(vec![
-                    ("id", Json::u64((idx as u64) + 1)),
-                    ("name", Json::str(name)),
-                    (
-                        "host",
-                        Json::obj(vec![
-                            ("ip", Json::str(&rs_ip)),
-                            ("udp_port", Json::int(i64::from(rs_port))),
-                            ("sig_url", Json::str("")),
-                            ("sig_port", Json::int(0)),
-                            ("web_port", Json::int(0)),
-                            ("region", Json::str(DEFAULT_REGION)),
-                        ]),
-                    ),
-                    ("tags", Json::Arr(Vec::new())),
-                    ("region", Json::str(DEFAULT_REGION)),
-                ]));
+                let name =
+                    attr_string(&lobby, "name").unwrap_or_else(|| format!("LAN World {}", idx + 1));
+                worlds.push(world_json((idx as u64) + 1, &name, &rs_ip, rs_port));
             }
         }
     }
 
     if worlds.is_empty() {
-        worlds.push(Json::obj(vec![
-            ("id", Json::u64(1)),
-            ("name", Json::str("LAN World")),
-            (
-                "host",
-                Json::obj(vec![
-                    ("ip", Json::str(&rs_ip)),
-                    ("udp_port", Json::int(i64::from(rs_port))),
-                    ("sig_url", Json::str("")),
-                    ("sig_port", Json::int(0)),
-                    ("web_port", Json::int(0)),
-                    ("region", Json::str(DEFAULT_REGION)),
-                ]),
-            ),
-            ("tags", Json::Arr(Vec::new())),
-            ("region", Json::str(DEFAULT_REGION)),
-        ]));
+        worlds.push(world_json(1, "LAN World", &rs_ip, rs_port));
     }
 
     (200, Json::Arr(worlds).to_string())
@@ -714,11 +659,7 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
                 && let Some(mut lob) = lan.lobby(lid)
             {
                 lob.permission = Permission::InviteOnly;
-                let unlisted_attr = Attr {
-                    key: "coh_unlisted".to_string(),
-                    value: Value::Str("1".to_string()),
-                    public: true,
-                };
+                let unlisted_attr = pub_attr("coh_unlisted", "1");
                 let _ = lan.update(lid, Some(&lob), &[unlisted_attr], &[]);
             }
             (200, "{}".to_string())

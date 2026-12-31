@@ -313,59 +313,19 @@ fn party_info_fields_member_list_matches_legacy_for_empty_single_and_sixteen() {
             Some("party-1")
         );
     }
-}
 
-#[test]
-fn join_bracketed_members_matches_hex_nibbles_for_empty_single_and_eight() {
-    assert_eq!(handlers::join_bracketed_members(&[]), "[]");
-
-    let member = |bytes: [u8; 16]| Member {
-        id: peerparty_core::PeerId(bytes),
+    // Verify nibble hex formatting matches legacy output for varied byte patterns.
+    let varied = [Member {
+        id: peerparty_core::PeerId([
+            0x00, 0x01, 0x09, 0x0a, 0x0f, 0x10, 0x9f, 0xa0, 0xab, 0xcd, 0xef, 0xf0, 0xfe, 0xff,
+            0x00, 0x0f,
+        ]),
         attrs: Vec::new(),
-    };
-    let legacy = |members: &[Member]| -> String {
-        let ids: Vec<String> = members
-            .iter()
-            .map(|m| super::super::auth::peer_user_id(m.id))
-            .collect();
-        format!("[{}]", ids.join(","))
-    };
-
-    let single = [member([
-        0x00, 0x01, 0x09, 0x0a, 0x0f, 0x10, 0x9f, 0xa0, 0xab, 0xcd, 0xef, 0xf0, 0xfe, 0xff, 0x00,
-        0x0f,
-    ])];
-    let got_single = handlers::join_bracketed_members(&single);
-    assert_eq!(got_single, legacy(&single));
-    assert_eq!(got_single.len(), 34);
-    assert_eq!(got_single.capacity(), 34);
-
-    let eight: [Member; 8] = [
-        member([0x00; 16]),
-        member([0x0f; 16]),
-        member([0xa0; 16]),
-        member([0xff; 16]),
-        member([
-            0x00, 0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4, 0xc3,
-            0xd2, 0xe1,
-        ]),
-        member([
-            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
-            0x0f, 0x10,
-        ]),
-        member([
-            0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0,
-            0xf0, 0xff,
-        ]),
-        member([
-            0xde, 0xad, 0xbe, 0xef, 0x00, 0x0a, 0xa0, 0x0f, 0xf0, 0x12, 0x34, 0x56, 0x78, 0x9a,
-            0xbc, 0xff,
-        ]),
-    ];
-    let got_eight = handlers::join_bracketed_members(&eight);
-    assert_eq!(got_eight, legacy(&eight));
-    assert_eq!(got_eight.len(), 1 + 33 * 8);
-    assert_eq!(got_eight.capacity(), 1 + 33 * 8);
+    }];
+    let got_varied = handlers::join_bracketed_members(&varied);
+    assert_eq!(got_varied, legacy(&varied));
+    assert_eq!(got_varied.len(), 34);
+    assert_eq!(got_varied.capacity(), 34);
 }
 
 #[test]

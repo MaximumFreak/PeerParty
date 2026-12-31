@@ -9,36 +9,22 @@ use super::{
     CHAT_SOCK, CloudAttr, INVITE_SOCK, JOIN_CODE_ALPHABET, LobbyRec, MAX_CHAT_LEN,
     MAX_INVITE_TOKENS, MAX_RESERVATIONS, ReservationRec, SIG_SOCK, apply_attr_patch,
     create_lobby_internal, discover_all_lobbies, eval_filter, find_lobby_by_id,
-    find_lobby_by_join_code, join_lobby_internal, publish_lobby_to_lan, resolve_lobby_field, state,
-    ws,
+    find_lobby_by_join_code, join_lobby_internal, publish_and_sync_lan_id, resolve_lobby_field,
+    state, ws,
 };
 
-#[derive(Clone, Copy)]
-struct TotalF64(f64);
-
-impl TotalF64 {
-    fn new(v: f64) -> Self {
-        Self(if v == 0.0 { 0.0 } else { v })
-    }
+fn normalize_sort_key(l: &LobbyRec, sort_key: &str) -> Option<f64> {
+    resolve_lobby_field(l, sort_key)
+        .and_then(|v| v.as_f64())
+        .map(|v| if v == 0.0 { 0.0 } else { v })
 }
 
-impl PartialEq for TotalF64 {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == std::cmp::Ordering::Equal
-    }
-}
-
-impl Eq for TotalF64 {}
-
-impl PartialOrd for TotalF64 {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for TotalF64 {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&other.0)
+fn cmp_opt_f64(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(x), Some(y)) => x.total_cmp(&y),
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (None, None) => std::cmp::Ordering::Equal,
     }
 }
 
@@ -46,21 +32,13 @@ fn sort_lobbies_by_field(matched: &mut [LobbyRec], sort_key: &str, desc: bool) {
     if matched.len() < 2 {
         return;
     }
-    if desc {
-        matched.sort_by_cached_key(|l| {
-            std::cmp::Reverse(
-                resolve_lobby_field(l, sort_key)
-                    .and_then(|v| v.as_f64())
-                    .map(TotalF64::new),
-            )
-        });
-    } else {
-        matched.sort_by_cached_key(|l| {
-            resolve_lobby_field(l, sort_key)
-                .and_then(|v| v.as_f64())
-                .map(TotalF64::new)
-        });
-    }
+    matched.sort_by(|a, b| {
+        let ord = cmp_opt_f64(
+            normalize_sort_key(a, sort_key),
+            normalize_sort_key(b, sort_key),
+        );
+        if desc { ord.reverse() } else { ord }
+    });
 }
 
 fn handle_search_or_stats(is_stats: bool, parsed: &Json) -> (u16, String) {
@@ -193,7 +171,7 @@ fn handle_remove_player(id: &str, target_pid: &str) -> (u16, String) {
                 let _ = lan.leave(lid);
             }
         } else {
-            if let Err(err) = publish_lobby_to_lan(&mut snap) {
+            if let Err(err) = publish_and_sync_lan_id(&mut snap) {
                 lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
                     .insert_lobby(prev.id.clone(), prev);
                 return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));
@@ -276,7 +254,7 @@ fn handle_reservations(id: &str, parsed: &Json) -> (u16, String) {
     .to_string();
     let mut snap = lobby.clone();
     drop(st);
-    if let Err(err) = publish_lobby_to_lan(&mut snap) {
+    if let Err(err) = publish_and_sync_lan_id(&mut snap) {
         lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
             .insert_lobby(prev.id.clone(), prev);
         return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));
@@ -333,7 +311,7 @@ fn handle_play(id: &str) -> (u16, String) {
         lobby.room = Some(room);
         let mut snap = lobby.clone();
         drop(st);
-        if let Err(err) = publish_lobby_to_lan(&mut snap) {
+        if let Err(err) = publish_and_sync_lan_id(&mut snap) {
             rooms::remove_room_for_lobby(room_uid);
             lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
                 .insert_lobby(prev.id.clone(), prev);
@@ -511,7 +489,7 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
             }
             let mut snap = lobby.clone();
             drop(st);
-            if let Err(err) = publish_lobby_to_lan(&mut snap) {
+            if let Err(err) = publish_and_sync_lan_id(&mut snap) {
                 lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
                     .insert_lobby(prev.id.clone(), prev);
                 return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));
@@ -555,7 +533,7 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
             .to_string();
             let mut snap = lobby.clone();
             drop(st);
-            if let Err(err) = publish_lobby_to_lan(&mut snap) {
+            if let Err(err) = publish_and_sync_lan_id(&mut snap) {
                 lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
                     .insert_lobby(prev.id.clone(), prev);
                 return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));
@@ -674,7 +652,7 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
             .to_string();
             let mut snap = lobby.clone();
             drop(st);
-            if let Err(err) = publish_lobby_to_lan(&mut snap) {
+            if let Err(err) = publish_and_sync_lan_id(&mut snap) {
                 lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
                     .insert_lobby(prev.id.clone(), prev);
                 return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));
@@ -706,7 +684,7 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
             .to_string();
             let mut snap = lobby.clone();
             drop(st);
-            if let Err(err) = publish_lobby_to_lan(&mut snap) {
+            if let Err(err) = publish_and_sync_lan_id(&mut snap) {
                 lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
                     .insert_lobby(prev.id.clone(), prev);
                 return (500, error_json("ERR_LAN_SYNC_FAILED", &err.to_string()));

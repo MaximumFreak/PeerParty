@@ -15,14 +15,9 @@ static QOS_UDP_PORT: AtomicU16 = AtomicU16::new(0);
 /// Default fallback UDP QoS port when the local probe responder is not bound.
 const DEFAULT_QOS_PORT: u16 = 17502;
 
-/// Returns the local UDP QoS probe port (0 if not yet bound).
-pub fn udp_port() -> u16 {
-    QOS_UDP_PORT.load(Ordering::Relaxed)
-}
-
 /// Returns the bound local UDP QoS probe port, or `DEFAULT_QOS_PORT` if not yet bound.
 pub fn udp_port_or_default() -> u16 {
-    let port = udp_port();
+    let port = QOS_UDP_PORT.load(Ordering::Relaxed);
     if port == 0 { DEFAULT_QOS_PORT } else { port }
 }
 

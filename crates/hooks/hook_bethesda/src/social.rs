@@ -212,18 +212,3 @@ pub fn handle_friends(clean_path: &str, body: &Json) -> Option<(u16, Json)> {
 }
 
 use crate::util::baas::contains_ascii_ci;
-
-#[cfg(test)]
-mod tests {
-    use super::contains_ascii_ci;
-
-    #[test]
-    fn contains_ascii_ci_handles_case_empty_short_and_utf8() {
-        assert!(contains_ascii_ci("Alice_01", ""));
-        assert!(contains_ascii_ci("Alice_01", "ALICE"));
-        assert!(contains_ascii_ci("café_Bob", "bOb"));
-        assert!(!contains_ascii_ci("", "a"));
-        assert!(!contains_ascii_ci("al", "alice"));
-        assert!(!contains_ascii_ci("café", "cafe"));
-    }
-}
