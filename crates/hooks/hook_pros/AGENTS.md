@@ -17,4 +17,4 @@ PROS / Hydra local LAN stand-in (`peerparty_hook_pros`).
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_pros -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_pros`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_pros`

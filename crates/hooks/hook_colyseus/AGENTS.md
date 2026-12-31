@@ -14,4 +14,4 @@ Colyseus local LAN stand-in (`peerparty_hook_colyseus`).
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_colyseus -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_colyseus`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_colyseus`

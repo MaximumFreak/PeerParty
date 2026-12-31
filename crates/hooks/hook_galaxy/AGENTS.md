@@ -18,4 +18,4 @@ GOG Galaxy SDK (`Galaxy.dll` / `Galaxy64.dll`, SDK 1.57+) interception layer: si
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_galaxy -- -D warnings -D dead_code -D unused_imports`
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_galaxy --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_galaxy`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_galaxy`

@@ -20,4 +20,4 @@ Photon Realtime, PUN, Chat, Voice, Bolt, Fusion, and Quantum LAN server layer (E
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_photon -- -D warnings -D dead_code -D unused_imports`
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_photon --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_photon`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_photon`

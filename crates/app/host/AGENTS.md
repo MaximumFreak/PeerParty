@@ -19,4 +19,4 @@ Split-screen session host, per-monitor compositor coordination, IPC pipe handlin
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_host -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_host`
+- `cargo nextest run --profile ci --locked -p peerparty_host`

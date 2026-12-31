@@ -16,4 +16,4 @@ SteamOS / Linux Gaming Mode self-installation, binary `shortcuts.vdf` parsing an
 
 ## Verification
 - `PEERPARTY_HOOKS=none cargo clippy --locked --no-deps --all-targets -p peerparty_steamos -- -D warnings -D dead_code -D unused_imports`
-- `PEERPARTY_HOOKS=none cargo nextest run --locked -p peerparty_steamos`
+- `PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked -p peerparty_steamos`

@@ -16,4 +16,4 @@ Shared app runtime, persistent settings, localization, OS primitives, display di
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_rt -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_rt`
+- `cargo nextest run --profile ci --locked -p peerparty_rt`

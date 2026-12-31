@@ -17,4 +17,4 @@ Games for Windows Live (`xlive.dll`) legacy ordinal interception layer: local id
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_gfwl -- -D warnings -D dead_code -D unused_imports`
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_gfwl --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_gfwl`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_gfwl`

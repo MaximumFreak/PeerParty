@@ -18,4 +18,4 @@ Local LAN stand-in for Bethesda.net HTTPS/HTTP REST endpoints (`*.bethesda.net`)
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_bethesda -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_bethesda`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_bethesda`

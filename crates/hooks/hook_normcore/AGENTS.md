@@ -18,4 +18,4 @@ Normcore Matcher (`*.normcore.io`, port 3000) and native `RealtimeClient` interc
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_normcore -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_normcore`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_normcore`

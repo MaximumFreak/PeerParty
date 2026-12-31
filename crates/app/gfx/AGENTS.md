@@ -19,6 +19,6 @@ D3D11/Vulkan split-screen compositing, DMA-BUF and shared-memory frame rings, HD
 - **Documented unsafe:** Every `unsafe` block/fn requires a `// SAFETY:` or `# Safety` note.
 
 ## Verification
-- Windows: `PEERPARTY_HOOKS=none cargo clippy --locked --no-deps --all-targets -p peerparty_gfx -- -D warnings -D dead_code -D unused_imports` and `PEERPARTY_HOOKS=none cargo nextest run --locked -p peerparty_gfx`
-- Linux (with Lavapipe ICD): `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json PEERPARTY_HOOKS=none cargo nextest run --locked -p peerparty_gfx`
+- Windows: `PEERPARTY_HOOKS=none cargo clippy --locked --no-deps --all-targets -p peerparty_gfx -- -D warnings -D dead_code -D unused_imports` and `PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked -p peerparty_gfx`
+- Linux (with Lavapipe ICD): `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked -p peerparty_gfx`
 - `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p peerparty_gfx`

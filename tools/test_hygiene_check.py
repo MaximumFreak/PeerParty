@@ -513,6 +513,21 @@ class HygieneCheckTests(unittest.TestCase):
             )
             self.assertEqual(hc.check_agents_guide_sync(root), [])
 
+            a.write_text(
+                "# alpha\n"
+                "- `cargo nextest run --locked -p alpha`\n"
+                "```sh\n"
+                "cargo nextest run --locked -p alpha\n"
+                "cargo nextest run --profile ci --locked -p alpha\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            nextest_errs = hc.check_agents_guide_sync(root)
+            self.assertEqual(len(nextest_errs), 2, nextest_errs)
+            self.assertTrue(all("missing --profile ci" in e for e in nextest_errs), nextest_errs)
+            self.assertTrue(any("AGENTS.md:2:" in e for e in nextest_errs), nextest_errs)
+            self.assertTrue(any("AGENTS.md:4:" in e for e in nextest_errs), nextest_errs)
+
     def test_check_repo_emits_non_empty_fix_cmd_for_all_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

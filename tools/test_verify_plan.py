@@ -491,6 +491,19 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
             [s.name for s in steps_without_ruff], ["fix-fmt", "fix-fmt-fuzz", "fix-map"]
         )
 
+        steps_docs_only = vp.build_fix_steps("python3", has_ruff=False, changed_files=["README.md"])
+        self.assertEqual([s.name for s in steps_docs_only], ["fix-map"])
+
+        steps_fuzz_only = vp.build_fix_steps(
+            "python3", has_ruff=False, changed_files=["fuzz/fuzz_targets/wire.rs"]
+        )
+        self.assertEqual([s.name for s in steps_fuzz_only], ["fix-fmt", "fix-fmt-fuzz", "fix-map"])
+
+        steps_ws_only = vp.build_fix_steps(
+            "python3", has_ruff=False, changed_files=["crates/core/base/src/lib.rs"]
+        )
+        self.assertEqual([s.name for s in steps_ws_only], ["fix-fmt", "fix-map"])
+
     def test_build_plan_json_flags_for_optional_linters_and_cargo_deny(self) -> None:
         _, json_steps, _ = vp.build_plan(
             self.graph,

@@ -17,4 +17,4 @@ Unified out-of-game and in-game zoom-out top-tab shell UI built on `egui` and `p
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_shell_ui -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_shell_ui`
+- `cargo nextest run --profile ci --locked -p peerparty_shell_ui`

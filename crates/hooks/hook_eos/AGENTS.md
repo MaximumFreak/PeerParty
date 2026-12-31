@@ -20,4 +20,4 @@ Epic Online Services (EOS) SDK interception layer: Connect/Auth, UserInfo, Frien
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_eos -- -D warnings -D dead_code -D unused_imports`
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_eos --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_eos`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_eos`

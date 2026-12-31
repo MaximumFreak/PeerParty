@@ -16,4 +16,4 @@ RallyHere HTTP, session, matchmaking, and config-harvest layer (`peerparty_hook_
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_rallyhere -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_hook_rallyhere`
+- `cargo nextest run --profile ci --locked -p peerparty_hook_rallyhere`

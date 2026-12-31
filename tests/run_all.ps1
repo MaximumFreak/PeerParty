@@ -693,7 +693,7 @@ print(json.dumps(wg.filter_doctest_crates(g, candidates)))
         if ($needX86) { Remove-Item Env:\PEERPARTY_HOOKS -ErrorAction SilentlyContinue }
         else { $env:PEERPARTY_HOOKS = 'x64' }
         $t = Get-Date
-        cargo build --profile testexe -p peerparty 2>&1 | Tee-Object -Variable buildOut | Select-Object -Last 4
+        cargo build --locked --profile testexe -p peerparty 2>&1 | Tee-Object -Variable buildOut | Select-Object -Last 4
         if ($LASTEXITCODE -ne 0) {
             $buildOut | Select-String 'error' | Select-Object -Last 20 | ForEach-Object Line
             throw 'testexe build failed'

@@ -17,4 +17,4 @@ Interactive split-screen Layout Studio editor, pane geometry, pad navigation, an
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_layout -- -D warnings -D dead_code -D unused_imports`
-- `cargo nextest run --locked -p peerparty_layout`
+- `cargo nextest run --profile ci --locked -p peerparty_layout`

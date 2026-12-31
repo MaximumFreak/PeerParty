@@ -17,4 +17,4 @@ Dependency-free Vulkan and Linux DMA-BUF wire types, frame pacing, lock-free dis
 
 ## Verification
 - `PEERPARTY_HOOKS=none cargo clippy --locked --no-deps --all-targets -p peerparty_vk_proto -- -D warnings -D dead_code -D unused_imports`
-- `PEERPARTY_HOOKS=none cargo nextest run --locked -p peerparty_vk_proto`
+- `PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked -p peerparty_vk_proto`
