@@ -52,9 +52,9 @@ pub(crate) fn query_copy_stats(
 ) -> (Option<u64>, u32, u32, Option<f32>, Option<u32>) {
     let (cpu, ram, thr) = proc_groups
         .get(&stat_pid)
-        .map_or((0, 0, 0), |&(c, r, t, _)| (c, r, t));
+        .map_or((None, 0, 0), |&(c, r, t, _)| (Some(c), r, t));
     (
-        Some(cpu),
+        cpu,
         ram,
         thr,
         gpu.process_gpu_pct(stat_pid),

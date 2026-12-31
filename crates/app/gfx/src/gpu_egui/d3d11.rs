@@ -43,8 +43,10 @@ pub struct D3d11PipelineState {
     pub raster_scissor: usize,
     /// Raw `ID3D11DepthStencilState` pointer.
     pub depth: usize,
-    /// Raw `ID3D11SamplerState` pointer.
+    /// Raw `ID3D11SamplerState` pointer for bilinear filtering.
     pub sampler: usize,
+    /// Raw `ID3D11SamplerState` pointer for nearest-neighbor filtering.
+    pub sampler_nearest: usize,
 }
 
 const EGUI_HLSL: &str = r#"
@@ -106,6 +108,7 @@ struct GpuTex {
     width: u32,
     height: u32,
     rev: u64,
+    linear: bool,
 }
 
 /// Cached compiled GPU geometry for one layer namespace (`0` = underlay, `1` = overlay),
@@ -311,24 +314,28 @@ impl D3d11Egui {
             if c.byte_len().is_none() {
                 continue;
             }
+            let linear = c.uses_linear_filter();
             // Update DEFAULT texture in place when dimensions match (avoids destroying
             // and recreating the entire font atlas texture + SRV on glyph patches).
             if let Some(existing) = map.get_mut(&id) {
-                if existing.rev == c.rev {
+                if existing.rev == c.rev && existing.linear == linear {
                     continue;
                 }
                 if existing.width == c.width && existing.height == c.height {
-                    // SAFETY: `c.byte_len().is_some()` verified `c.rgba` contains at least `c.width * c.height * 4` bytes matching `existing.tex`.
-                    unsafe {
-                        ctx.update_subresource(
-                            &existing.tex,
-                            0,
-                            c.rgba.as_ptr().cast(),
-                            c.width * 4,
-                            0,
-                        );
+                    if existing.rev != c.rev {
+                        // SAFETY: `c.byte_len().is_some()` verified `c.rgba` contains at least `c.width * c.height * 4` bytes matching `existing.tex`.
+                        unsafe {
+                            ctx.update_subresource(
+                                &existing.tex,
+                                0,
+                                c.rgba.as_ptr().cast(),
+                                c.width * 4,
+                                0,
+                            );
+                        }
+                        existing.rev = c.rev;
                     }
-                    existing.rev = c.rev;
+                    existing.linear = linear;
                     continue;
                 }
             }
@@ -357,6 +364,7 @@ impl D3d11Egui {
                         width: c.width,
                         height: c.height,
                         rev: c.rev,
+                        linear,
                     },
                 );
             }
@@ -386,6 +394,7 @@ impl D3d11Egui {
             raster_scissor,
             depth,
             sampler,
+            sampler_nearest,
         } = state;
         if target_size.0 == 0 || target_size.1 == 0 || layer.shapes.is_empty() {
             return;
@@ -509,6 +518,8 @@ impl D3d11Egui {
         let depth = unsafe { ComRef::<ID3D11DepthStencilState>::from_raw(depth) };
         // SAFETY: Caller supplies a live borrowed `ID3D11SamplerState` pointer (or 0).
         let sampler = unsafe { ComRef::<ID3D11SamplerState>::from_raw(sampler) };
+        // SAFETY: Caller supplies a live borrowed `ID3D11SamplerState` pointer (or 0).
+        let sampler_nearest = unsafe { ComRef::<ID3D11SamplerState>::from_raw(sampler_nearest) };
 
         let vp: [f32; 6] = [
             0.0,
@@ -531,12 +542,12 @@ impl D3d11Egui {
         ctx.ps_set_shader(&self.ps);
         ctx.vs_set_constant_buffer(0, &self.cb);
         ctx.ps_set_constant_buffer(0, &self.cb);
-        ctx.ps_set_sampler(0, sampler.as_deref());
 
         let Some(map) = self.textures.get(ns) else {
             return;
         };
         let mut bound_tex: Option<egui::TextureId> = None;
+        let mut bound_linear: Option<bool> = None;
         let mut bound_scissor: Option<[i32; 4]> = None;
         for b in &mesh_slot.batches {
             let Some(tex) = map.get(&b.tex_id) else {
@@ -546,6 +557,15 @@ impl D3d11Egui {
             if bound_scissor != Some(scissor) {
                 ctx.rs_set_scissor_rect(Some(&scissor));
                 bound_scissor = Some(scissor);
+            }
+            if bound_linear != Some(tex.linear) {
+                let s = if tex.linear {
+                    sampler.as_deref()
+                } else {
+                    sampler_nearest.as_deref()
+                };
+                ctx.ps_set_sampler(0, s);
+                bound_linear = Some(tex.linear);
             }
             if bound_tex != Some(b.tex_id) {
                 ctx.ps_set_shader_resource(0, Some(&tex.srv));
@@ -640,6 +660,11 @@ mod tests {
             .create_rasterizer_state(&raster_desc)
             .expect("raster state");
         let sampler = dev.create_sampler_state(&smp_desc).expect("sampler state");
+        let mut smp_nearest_desc = smp_desc;
+        smp_nearest_desc[0] = 0x00;
+        let sampler_nearest = dev
+            .create_sampler_state(&smp_nearest_desc)
+            .expect("nearest sampler state");
 
         // Generate a real egui frame with a solid white box.
         let ectx = egui::Context::default();
@@ -723,6 +748,7 @@ mod tests {
                 raster_scissor: raster.as_raw(),
                 depth: depth.as_raw(),
                 sampler: sampler.as_raw(),
+                sampler_nearest: sampler_nearest.as_raw(),
             },
         );
         ctx.copy_resource(&stg, &rt);
@@ -767,6 +793,7 @@ mod tests {
                 raster_scissor: raster.as_raw(),
                 depth: depth.as_raw(),
                 sampler: sampler.as_raw(),
+                sampler_nearest: sampler_nearest.as_raw(),
             },
         );
         ctx.copy_resource(&hstg, &hrt);

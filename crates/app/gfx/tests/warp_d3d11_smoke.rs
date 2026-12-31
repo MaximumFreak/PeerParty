@@ -254,6 +254,7 @@ struct EguiStates {
     depth: ComObj,
     raster_scissor: ComObj,
     sampler: ComObj,
+    sampler_nearest: ComObj,
 }
 
 impl EguiStates {
@@ -306,6 +307,9 @@ impl EguiStates {
                 &mut raster
             ) >= 0
         );
+        let mut sampler_nearest = 0usize;
+        let mut smp_nearest_desc = smp_desc;
+        smp_nearest_desc[0] = 0x00;
         assert!(
             vcall!(
                 dev.raw(),
@@ -315,11 +319,21 @@ impl EguiStates {
                 &mut sampler
             ) >= 0
         );
+        assert!(
+            vcall!(
+                dev.raw(),
+                23,
+                fn(*const u32, *mut usize) -> i32,
+                smp_nearest_desc.as_ptr(),
+                &mut sampler_nearest
+            ) >= 0
+        );
         Self {
             blend: ComObj(blend),
             depth: ComObj(depth),
             raster_scissor: ComObj(raster),
             sampler: ComObj(sampler),
+            sampler_nearest: ComObj(sampler_nearest),
         }
     }
 }
@@ -563,6 +577,7 @@ fn warp_d3d11_egui_draw_rev_cache_hit_and_slot_eviction() {
             raster_scissor: states.raster_scissor.raw(),
             depth: states.depth.raw(),
             sampler: states.sampler.raw(),
+            sampler_nearest: states.sampler_nearest.raw(),
         },
     );
     let pass1 = warp.read_rgba8(&rt_tex, w, h);
@@ -616,6 +631,7 @@ fn warp_d3d11_egui_draw_rev_cache_hit_and_slot_eviction() {
             raster_scissor: states.raster_scissor.raw(),
             depth: states.depth.raw(),
             sampler: states.sampler.raw(),
+            sampler_nearest: states.sampler_nearest.raw(),
         },
     );
     let pass2 = warp.read_rgba8(&rt_tex, w, h);
@@ -661,6 +677,7 @@ fn warp_d3d11_egui_draw_rev_cache_hit_and_slot_eviction() {
             raster_scissor: states.raster_scissor.raw(),
             depth: states.depth.raw(),
             sampler: states.sampler.raw(),
+            sampler_nearest: states.sampler_nearest.raw(),
         },
     );
     let pass3 = warp.read_rgba8(&rt_tex, w, h);
@@ -733,6 +750,7 @@ fn warp_d3d11_egui_scissor_clip_and_multi_namespace_overlay() {
             raster_scissor: states.raster_scissor.raw(),
             depth: states.depth.raw(),
             sampler: states.sampler.raw(),
+            sampler_nearest: states.sampler_nearest.raw(),
         },
     );
     egui_gpu.draw_rev(
@@ -754,6 +772,7 @@ fn warp_d3d11_egui_scissor_clip_and_multi_namespace_overlay() {
             raster_scissor: states.raster_scissor.raw(),
             depth: states.depth.raw(),
             sampler: states.sampler.raw(),
+            sampler_nearest: states.sampler_nearest.raw(),
         },
     );
 

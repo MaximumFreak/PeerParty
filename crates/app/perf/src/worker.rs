@@ -125,7 +125,9 @@ impl BackgroundPerfMonitor {
         build_request: impl FnOnce() -> PerfSampleRequest,
     ) -> Arc<PerfSnapshot> {
         if self.needs_sample(instance_count, mode, now) {
-            self.ensure_worker();
+            if !self.ensure_worker() {
+                return self.snapshot();
+            }
             self.last_submitted_at = Some(now);
             self.last_submitted_mode = mode;
             self.last_submitted_count = instance_count;
@@ -144,20 +146,24 @@ impl BackgroundPerfMonitor {
         self.worker.is_some()
     }
 
-    fn ensure_worker(&mut self) {
+    fn ensure_worker(&mut self) -> bool {
         if self.worker.is_some() {
-            return;
+            return true;
         }
         let shared = Arc::clone(&self.shared);
         match std::thread::Builder::new()
             .name("peerparty-perf".into())
             .spawn(move || perf_worker_loop(shared))
         {
-            Ok(handle) => self.worker = Some(handle),
+            Ok(handle) => {
+                self.worker = Some(handle);
+                true
+            }
             Err(err) => {
                 peerparty_rt::logging::shell_note(&format!(
                     "perf: failed to spawn peerparty-perf background thread: {err}"
                 ));
+                false
             }
         }
     }

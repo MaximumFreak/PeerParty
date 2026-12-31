@@ -106,18 +106,26 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
 
 fn lutris_game_field(yml: &str, field: &str) -> Option<String> {
     let mut in_game = false;
+    let mut field_indent: Option<usize> = None;
     for line in yml.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if !line.starts_with([' ', '\t']) {
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        if indent == 0 {
             in_game = strip_yaml_inline_comment(trimmed).trim() == "game:";
+            field_indent = None;
             continue;
         }
-        if in_game && let Some(v) = trimmed.strip_prefix(field) {
-            let v = strip_yaml_scalar(v);
-            return (!v.is_empty()).then(|| v.to_string());
+        if in_game {
+            let expected = *field_indent.get_or_insert(indent);
+            if indent == expected
+                && let Some(v) = trimmed.strip_prefix(field)
+            {
+                let v = strip_yaml_scalar(v);
+                return (!v.is_empty()).then(|| v.to_string());
+            }
         }
     }
     None
@@ -412,6 +420,17 @@ mod tests {
         assert_eq!(
             lutris_exe("game:\n  # exe: commented\n  exe: /g/x.exe\n").as_deref(),
             Some("/g/x.exe")
+        );
+        assert_eq!(
+            lutris_exe("game:\n  env:\n    exe: /wrong/nested.exe\n  exe: /g/right.exe\n")
+                .as_deref(),
+            Some("/g/right.exe"),
+            "ignores nested mappings under game:"
+        );
+        assert_eq!(
+            lutris_exe("game:\n  env:\n    exe: /wrong/nested.exe\n"),
+            None,
+            "does not match exe inside nested mapping"
         );
         assert_eq!(
             lutris_exe("game: # inline comment\n  exe: \"/g/x.exe\" # note\n").as_deref(),

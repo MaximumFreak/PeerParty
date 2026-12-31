@@ -111,6 +111,7 @@ impl Renderer {
                     raster_scissor: self.raster_scissor.as_raw(),
                     depth: self.depth.as_raw(),
                     sampler: self.sampler.as_raw(),
+                    sampler_nearest: self.sampler_nearest.as_raw(),
                 },
             );
         }
@@ -223,6 +224,7 @@ impl Renderer {
                     raster_scissor: self.raster_scissor.as_raw(),
                     depth: self.depth.as_raw(),
                     sampler: self.sampler.as_raw(),
+                    sampler_nearest: self.sampler_nearest.as_raw(),
                 },
             );
             // Restore quad VS/topology/layout before cursor pass.

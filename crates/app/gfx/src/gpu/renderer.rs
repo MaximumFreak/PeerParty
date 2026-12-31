@@ -42,6 +42,7 @@ pub(super) struct Renderer {
     pub(super) cursor_blend: ComPtr<ID3D11BlendState>,
     pub(super) blend: ComPtr<ID3D11BlendState>,
     pub(super) sampler: ComPtr<ID3D11SamplerState>,
+    pub(super) sampler_nearest: ComPtr<ID3D11SamplerState>,
     /// `cbuffer Pane`, and what it holds now.
     pub(super) cb: ComPtr<ID3D11Buffer>,
     pub(super) cursor_ps: ComPtr<ID3D11PixelShader>,
@@ -186,6 +187,7 @@ impl Renderer {
             cursor_blend,
             blend,
             sampler,
+            sampler_nearest,
         } = create_pipeline_states(&dev)?;
 
         note_external_osd();
@@ -207,6 +209,7 @@ impl Renderer {
             cursor_blend,
             blend,
             sampler,
+            sampler_nearest,
             cb,
             cursor_ps,
             ps,
