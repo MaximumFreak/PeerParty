@@ -28,6 +28,7 @@ use common::{
 use common::{exe_is_in_dir, lexical_normalize};
 use heroic::resolve_heroic;
 use lutris::resolve_lutris;
+pub use lutris::{expand_lutris_path, strip_yaml_inline_comment, strip_yaml_scalar};
 pub use slot::{
     command_for_split_slot, compat_data_for_split_slot, proton_log_dir_for_slot,
     seed_vkd3d_slot_cache, shared_shader_cache_dir, shared_shader_cache_env,

@@ -298,23 +298,12 @@ fn render_unix_monitor_toasts_cpu(host: &mut SessionHost, args: UnixToastRenderA
             let Some(copy) = snap.copies.get(i) else {
                 continue;
             };
-            let cap = host
-                .perf
-                .pane_fps_caps
-                .get(i)
-                .copied()
-                .flatten()
-                .unwrap_or(args.global_cap);
-            let tfps = if cap > 0 {
-                f32::from(cap)
-            } else {
-                let hz = copy.monitor_hz.max(30) as f32;
-                match args.sync {
-                    StudioSync::Half => hz * 0.5,
-                    StudioSync::Third => hz / 3.0,
-                    _ => hz,
-                }
-            };
+            let tfps = perf::hud_target_fps(
+                host.perf.pane_fps_caps.get(i).copied().flatten(),
+                args.global_cap,
+                copy.monitor_hz,
+                args.sync,
+            );
             if let Some((ox, oy, _, _)) =
                 host.perf
                     .hud_renderer

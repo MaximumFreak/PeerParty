@@ -75,6 +75,26 @@ pub fn sample_instances(
     })
 }
 
+/// Computes the target FPS displayed in the performance HUD for a single pane.
+pub(crate) fn hud_target_fps(
+    pane_cap: Option<u16>,
+    global_cap: u16,
+    monitor_hz: u32,
+    sync: peerparty_layout::StudioSync,
+) -> f32 {
+    let cap = pane_cap.unwrap_or(global_cap);
+    if cap > 0 {
+        f32::from(cap)
+    } else {
+        let hz = monitor_hz.max(30) as f32;
+        match sync {
+            peerparty_layout::StudioSync::Half => hz * 0.5,
+            peerparty_layout::StudioSync::Third => hz / 3.0,
+            _ => hz,
+        }
+    }
+}
+
 /// Applies or clears live CPU core affinity partitioning across running game processes.
 pub fn apply_cpu_balance_live(instances: &[InstanceConn], enable: bool) -> usize {
     let pids = active_pids(instances);

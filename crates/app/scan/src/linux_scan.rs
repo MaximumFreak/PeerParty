@@ -17,6 +17,9 @@ use std::path::{Path, PathBuf};
 use crate::heroic::{self, Installed};
 use crate::scan::{Game, Source, acf_value, clean_name, steam_games};
 use peerparty_rt::os::linux::{home, xdg_dir};
+use peerparty_sys::linux_proton::{
+    expand_lutris_path, strip_yaml_inline_comment, strip_yaml_scalar,
+};
 
 /// Steam's folder: the first of the usual places that has a `steamapps` folder.
 pub fn steam_dir() -> Option<PathBuf> {
@@ -101,57 +104,6 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
     libs
 }
 
-fn strip_yaml_inline_comment(raw: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    let mut prev_ws = true;
-    let mut chars = raw.char_indices().peekable();
-    while let Some((idx, ch)) = chars.next() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            prev_ws = false;
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                if chars.peek().is_some_and(|&(_, next)| next == '\'') {
-                    let _ = chars.next();
-                } else {
-                    in_single = false;
-                }
-            }
-            prev_ws = false;
-            continue;
-        }
-        match ch {
-            '\'' => in_single = true,
-            '"' => in_double = true,
-            '#' if prev_ws => return &raw[..idx],
-            _ => {}
-        }
-        prev_ws = ch.is_ascii_whitespace();
-    }
-    raw
-}
-
-fn unquote_yaml_scalar(raw: &str) -> &str {
-    let v = strip_yaml_inline_comment(raw).trim();
-    if v.len() >= 2
-        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
-    {
-        &v[1..v.len() - 1]
-    } else {
-        v
-    }
-}
-
 fn lutris_game_field(yml: &str, field: &str) -> Option<String> {
     let mut in_game = false;
     for line in yml.lines() {
@@ -164,7 +116,7 @@ fn lutris_game_field(yml: &str, field: &str) -> Option<String> {
             continue;
         }
         if in_game && let Some(v) = trimmed.strip_prefix(field) {
-            let v = unquote_yaml_scalar(v);
+            let v = strip_yaml_scalar(v);
             return (!v.is_empty()).then(|| v.to_string());
         }
     }
@@ -285,19 +237,6 @@ fn heroic_games_folder(root: &Path, seen: &mut heroic::Seen, send: &dyn Fn(Game)
             send,
         );
     }
-}
-
-fn expand_lutris_path(raw: &str, home: Option<&Path>) -> PathBuf {
-    let normalized = raw.replace('\\', "/");
-    if let Some(h) = home {
-        if normalized == "~" {
-            return h.to_path_buf();
-        }
-        if let Some(rest) = normalized.strip_prefix("~/") {
-            return h.join(rest);
-        }
-    }
-    PathBuf::from(normalized)
 }
 
 fn lutris(send: &dyn Fn(Game)) {
@@ -497,30 +436,6 @@ mod tests {
             lutris_name("orbit-couriers-2"),
             "Orbit Couriers 2",
             "a short number is the name's own"
-        );
-    }
-
-    #[test]
-    fn strip_yaml_inline_comment_handles_escaped_quotes() {
-        assert_eq!(
-            strip_yaml_inline_comment("\"foo \\\"bar\\\" #1/app.exe\" # real comment"),
-            "\"foo \\\"bar\\\" #1/app.exe\" "
-        );
-        assert_eq!(
-            strip_yaml_inline_comment("\"dir\\\\\" # after escaped backslash"),
-            "\"dir\\\\\" "
-        );
-        assert_eq!(
-            strip_yaml_inline_comment("'it''s #1/app.exe' # real comment"),
-            "'it''s #1/app.exe' "
-        );
-        assert_eq!(
-            strip_yaml_inline_comment("\"foo\"#not-a-comment"),
-            "\"foo\"#not-a-comment"
-        );
-        assert_eq!(
-            strip_yaml_inline_comment("plain/path.exe # tail"),
-            "plain/path.exe "
         );
     }
 }

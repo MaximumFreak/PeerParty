@@ -387,16 +387,7 @@ impl HostWindow {
         let Some(slot) = slots.get_mut(i) else {
             return false;
         };
-        let same = match (&*slot, &next) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return false;
-        }
-        *slot = next;
-        true
+        crate::compositor::surface::replace_pane_bitmap(slot, next)
     }
 
     /// Updates pane `i`'s corner toast bitmap; returns true if it changed.

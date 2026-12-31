@@ -65,11 +65,10 @@ pub fn copy_atomic(src: &Path, dst: &Path, mode: Option<u32>) -> std::io::Result
     Ok(())
 }
 
-/// Writes `bytes` to `path` via a unique sibling temp file (`create_new(true)` with PID and
-/// atomic counter suffix), `sync_all()`, and atomic rename so a crash mid-write never leaves
-/// a truncated file behind. Removes the temp file on any error.
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn atomic_write_inner(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
 
     if let Some(dir) = path.parent()
         && !dir.as_os_str().is_empty()
@@ -78,10 +77,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let tmp = unique_tmp_path(path);
     let write_res = (|| -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            opts.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         Ok(())
@@ -95,6 +99,19 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// Writes `bytes` to `path` via a unique sibling temp file (`create_new(true)` with PID and
+/// atomic counter suffix), `sync_all()`, and atomic rename so a crash mid-write never leaves
+/// a truncated file behind. Removes the temp file on any error.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_inner(path, bytes, false)
+}
+
+/// Same as [`atomic_write`], but creates the temporary file with mode `0o600` on Unix so
+/// sensitive payloads (such as saved tokens) are never world- or group-readable.
+pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_inner(path, bytes, true)
 }
 
 /// A game's identity across scans: its exe path, case folded.

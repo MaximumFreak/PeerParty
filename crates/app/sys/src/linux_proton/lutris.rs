@@ -55,7 +55,8 @@ impl LutrisYaml {
     }
 }
 
-pub(super) fn strip_yaml_inline_comment(raw: &str) -> &str {
+/// Strips an unquoted `# ...` inline YAML comment preceded by whitespace (or at start of value).
+pub fn strip_yaml_inline_comment(raw: &str) -> &str {
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
@@ -95,7 +96,8 @@ pub(super) fn strip_yaml_inline_comment(raw: &str) -> &str {
     raw
 }
 
-fn strip_yaml_scalar(raw: &str) -> &str {
+/// Trims a YAML scalar after stripping any inline comment and removes matching surrounding quotes.
+pub fn strip_yaml_scalar(raw: &str) -> &str {
     let v = strip_yaml_inline_comment(raw).trim();
     if v.len() >= 2
         && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
@@ -291,8 +293,14 @@ fn lutris_dirs(
     (config_dirs, runner_dirs)
 }
 
-fn expand_lutris_path(raw: &str, home: &Path) -> PathBuf {
-    expand_tilde(&raw.replace('\\', "/"), home)
+/// Expands a Lutris path (`~/` prefix and Windows backslashes) against `home`.
+pub fn expand_lutris_path(raw: &str, home: Option<&Path>) -> PathBuf {
+    let normalized = raw.replace('\\', "/");
+    if let Some(h) = home {
+        expand_tilde(&normalized, h)
+    } else {
+        PathBuf::from(normalized)
+    }
 }
 
 fn is_proton_binary(path: &Path) -> bool {
@@ -352,7 +360,7 @@ fn resolve_lutris_wine_runner(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|p| expand_lutris_path(p, home))?;
+            .map(|p| expand_lutris_path(p, Some(home)))?;
         return custom.is_file().then(|| {
             (
                 custom.clone(),
@@ -504,11 +512,11 @@ pub(super) fn resolve_lutris(
             let Some(raw_exe) = game_cfg.exe.as_deref() else {
                 continue;
             };
-            let mut candidate_exe = expand_lutris_path(raw_exe, home);
+            let mut candidate_exe = expand_lutris_path(raw_exe, Some(home));
             if candidate_exe.is_relative()
                 && let Some(wd) = game_cfg.working_dir.as_deref()
             {
-                candidate_exe = expand_lutris_path(wd, home).join(candidate_exe);
+                candidate_exe = expand_lutris_path(wd, Some(home)).join(candidate_exe);
             }
             if !path_matches_exe(exe, &candidate_exe) {
                 continue;
@@ -547,7 +555,7 @@ pub(super) fn resolve_lutris(
             let prefix = merged
                 .prefix
                 .as_deref()
-                .map(|p| expand_lutris_path(p, home));
+                .map(|p| expand_lutris_path(p, Some(home)));
 
             let prefix_args =
                 build_proton_prefix_args(bin, is_proton, libraries, home, xdg_data_home);
