@@ -125,6 +125,13 @@ pub(super) fn init_infra_hooks() {
 
 /// Registers cross-SDK bridge adapter tables.
 pub(super) fn init_sdk_bridge_hooks() {
+    crate::steam::set_session_matcher(|peer| {
+        crate::demonware::active()
+            && crate::demonware::mm::together(
+                crate::steam::lan::my_steam_id(),
+                crate::steam::lan::steam_id(peer),
+            )
+    });
     peerparty_hook_steam::set_peer_hooks(peerparty_hook_steam::PeerHooks {
         playfab_lobby_address: crate::playfab::lobby_address,
         demonware_active: crate::demonware::active,

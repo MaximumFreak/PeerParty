@@ -41,13 +41,19 @@ macro_rules! baas_hook_prelude {
         $(pub(crate) use $crate::$item;)*
 
         pub(crate) mod config {
-            pub use $crate::config::*;
+            pub use $crate::config::{
+                HookConfig, LoggingConfig, NetworkConfig, ProcessConfig, SavesConfig, SdkConfig,
+                SplitScreenConfig, hooks, screen_on, settings,
+            };
             pub use $crate::host::modes;
         }
 
         pub(crate) mod https {
             pub use $crate::host::https::server::{HttpResponse, Request};
-            pub use $crate::host::https::*;
+            pub use $crate::host::https::{
+                client, learn, schannel_active, schannel_host, server, serving, spawn_accept_loop,
+                spawn_auto_listener, tls,
+            };
         }
     };
 }

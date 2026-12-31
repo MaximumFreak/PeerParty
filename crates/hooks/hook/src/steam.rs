@@ -1,8 +1,17 @@
 pub(crate) use peerparty_hook_steam::{Typed, client_started, gs, ids, lan, note_call, obj};
 
+use std::sync::OnceLock;
+
 use crate::service_types::{Claim, Front, InviteCarrier, OverlayListener};
 use crate::sys::pe::Export;
 use crate::watch::sdk::Sdk;
+
+static SESSION_MATCHER: OnceLock<fn(peerparty_core::PeerId) -> bool> = OnceLock::new();
+
+/// Registers the cross-SDK session membership predicate wired by the hub composition root.
+pub(crate) fn set_session_matcher(f: fn(peerparty_core::PeerId) -> bool) {
+    let _ = SESSION_MATCHER.set(f);
+}
 
 pub(crate) fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
     match sdk {
@@ -31,10 +40,7 @@ pub(crate) static INVITES: InviteCarrier = InviteCarrier {
             .filter(|c| !c.is_empty())
             .or_else(gs::server_invite)
     },
-    in_our_session: |peer| {
-        crate::demonware::active()
-            && crate::demonware::mm::together(lan::my_steam_id(), lan::steam_id(peer))
-    },
+    in_our_session: |peer| SESSION_MATCHER.get().is_some_and(|f| f(peer)),
     accept_invite: |connect, ns| {
         let server = gs::is_server_invite(connect);
         if ns == Some(peerparty_hook_steam::mm::NS)
