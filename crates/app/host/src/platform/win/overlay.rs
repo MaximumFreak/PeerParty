@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use peerparty_layout::{LayoutStudio, StudioSync};
+use peerparty_layout::LayoutStudio;
 use peerparty_shell_ui as shell_ui;
 
 use super::crate_exports;
@@ -227,23 +227,12 @@ pub(crate) fn frame_perf_hud(host: &mut SessionHost) {
             updates.push((i, None));
             continue;
         };
-        let cap = host
-            .perf
-            .pane_fps_caps
-            .get(i)
-            .copied()
-            .flatten()
-            .unwrap_or(global_cap);
-        let tfps = if cap > 0 {
-            f32::from(cap)
-        } else {
-            let hz = copy.monitor_hz.max(30) as f32;
-            match sync {
-                StudioSync::Half => hz * 0.5,
-                StudioSync::Third => hz / 3.0,
-                _ => hz,
-            }
-        };
+        let tfps = perf::hud_target_fps(
+            host.perf.pane_fps_caps.get(i).copied().flatten(),
+            global_cap,
+            copy.monitor_hz,
+            sync,
+        );
         let hud = host
             .perf
             .hud_renderer

@@ -531,13 +531,12 @@ impl Translate {
 #[path = "linux_pads_device.rs"]
 mod device;
 
-#[cfg(unix)]
-pub(crate) use device::{
-    EVIOCGBIT_EV, EVIOCGBIT_KEY, EVIOCGID, EVIOCGNAME, EVIOCGPHYS, EVIOCGUNIQ, list_kbm_devices,
-    list_kbm_devices_with_wake, read_ioctl_str, scan,
-};
 #[cfg(target_os = "linux")]
 pub(crate) use device::{clear_non_gamepads, watch_hotplug};
+#[cfg(unix)]
+pub(crate) use device::{
+    list_event_paths, list_kbm_devices, list_kbm_devices_with_wake, probe_kbm_fd, scan,
+};
 
 /// Linux UAPI force-feedback trigger descriptor (`struct ff_trigger`).
 #[cfg(any(target_os = "linux", test))]

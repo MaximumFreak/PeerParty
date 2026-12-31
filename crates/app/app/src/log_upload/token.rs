@@ -29,39 +29,9 @@ pub(super) fn save_token(token: &str) {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt;
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = peerparty_rt::store::unique_tmp_path(path);
-    let write_res = (|| -> std::io::Result<()> {
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        opts.mode(0o600);
-        let mut f = opts.open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
-}
-
 #[cfg(unix)]
 pub(super) fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
-    write_atomic(path, token.trim().as_bytes())
+    peerparty_rt::store::atomic_write_private(path, token.trim().as_bytes())
 }
 
 #[cfg(unix)]
@@ -114,7 +84,7 @@ pub(super) fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
         unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
     // SAFETY: `out_blob.pbData` was allocated by `CryptProtectData` and is freed once after copying.
     unsafe { LocalFree(out_blob.pbData.cast()) };
-    write_atomic(path, &protected)
+    peerparty_rt::store::atomic_write_private(path, &protected)
 }
 
 #[cfg(windows)]

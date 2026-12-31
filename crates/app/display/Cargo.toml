@@ -10,7 +10,6 @@ publish = false
 [dependencies]
 peerparty_base = { path = "../../core/base" }
 peerparty_gfx = { path = "../gfx" }
-peerparty_input = { path = "../input" }
 peerparty_rt = { path = "../rt" }
 peerparty_protocol = { path = "../../core/protocol" }
 
@@ -28,6 +27,7 @@ windows-sys = { workspace = true, features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+peerparty_input = { path = "../input" }
 wayland-client = { workspace = true }
 wayland-protocols = { workspace = true }
 

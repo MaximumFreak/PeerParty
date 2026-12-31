@@ -226,13 +226,7 @@ pub(super) fn try_launch_via_steam_rungameid(
             "handoff: Steam not running; starting `{} -silent -nochatui -nofriendsui {uri}`",
             steam_bin.display()
         ));
-        Command::new(&steam_bin)
-            .args(["-silent", "-nochatui", "-nofriendsui", &uri])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(|_| ())
+        spawn_steam_silent(&steam_bin, Some(&uri))
     };
 
     let mut launched_steam = false;

@@ -200,8 +200,8 @@ pub(super) fn classify_kind(product: &str, keys: &[u8; 96]) -> DeviceKind {
     DeviceKind::Gamepad
 }
 
-/// Enumerates physical keyboards and mice visible in `/dev/input/event*` (static descriptors only).
-fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
+/// Returns sorted `/dev/input/event*` paths ordered by numeric event index.
+pub(crate) fn list_event_paths() -> Vec<String> {
     let Ok(dir) = std::fs::read_dir("/dev/input") else {
         return Vec::new();
     };
@@ -215,73 +215,115 @@ fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
             .cmp(&super::event_node_num(b))
             .then_with(|| a.cmp(b))
     });
+    paths
+}
+
+/// Metadata probed from a non-gamepad evdev keyboard/mouse file descriptor.
+pub(crate) struct KbmProbe {
+    pub(crate) is_kb: bool,
+    pub(crate) is_mouse: bool,
+    pub(crate) bustype: u16,
+    pub(crate) vendor: u16,
+    pub(crate) product: u16,
+    pub(crate) label: String,
+    pub(crate) phys: String,
+    pub(crate) key_seed: String,
+}
+
+/// Queries evdev capability/identity ioctls for `fd` and returns `Some` for keyboards/mice
+/// (skipping gamepads advertising `BTN_SOUTH`).
+pub(crate) fn probe_kbm_fd(fd: libc::c_int, path: &str) -> Option<KbmProbe> {
+    let mut ev_bits = [0u8; 4];
+    let mut keys = [0u8; 96];
+    // SAFETY: `fd` is an open evdev descriptor and `ev_bits` matches `EVIOCGBIT_EV` (4 bytes).
+    let ev_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) };
+    // SAFETY: `fd` is an open evdev descriptor and `keys` matches `EVIOCGBIT_KEY` (96 bytes).
+    let key_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_KEY, keys.as_mut_ptr()) };
+    if ev_rc < 0 || key_rc < 0 {
+        return None;
+    }
+    let has_ev = |ev: u8| {
+        ev_bits
+            .get(usize::from(ev / 8))
+            .is_some_and(|b| b & (1 << (ev % 8)) != 0)
+    };
+    let has_key = |code: u16| {
+        keys.get(usize::from(code / 8))
+            .is_some_and(|b| b & (1 << (code % 8)) != 0)
+    };
+    // Skip gamepads (BTN_SOUTH).
+    if has_key(BTN_SOUTH) {
+        return None;
+    }
+    let is_kb = has_ev(1) && has_key(30) && has_key(28); // KEY_A (30) + KEY_ENTER (28)
+    let is_mouse = has_ev(2) && has_key(0x110); // EV_REL (2) + BTN_LEFT (0x110)
+    if !is_kb && !is_mouse {
+        return None;
+    }
+    let mut id = [0u16; 4];
+    // SAFETY: `fd` is an open evdev descriptor and `id` matches `EVIOCGID` (8 bytes).
+    let id_rc = unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) };
+    let (bustype, vendor, product) = if id_rc >= 0 {
+        (id[0], id[1], id[2])
+    } else {
+        (0, 0, 0)
+    };
+    let label = read_ioctl_str(fd, EVIOCGNAME);
+    let phys = read_ioctl_str(fd, EVIOCGPHYS);
+    let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
+    let key_seed = if !uniq.is_empty() {
+        uniq
+    } else if !phys.is_empty() {
+        phys.clone()
+    } else {
+        path.to_string()
+    };
+    Some(KbmProbe {
+        is_kb,
+        is_mouse,
+        bustype,
+        vendor,
+        product,
+        label,
+        phys,
+        key_seed,
+    })
+}
+
+/// Enumerates physical keyboards and mice visible in `/dev/input/event*` (static descriptors only).
+fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
     let mut out = Vec::new();
-    for path in paths {
+    for path in list_event_paths() {
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
-        let fd = file.as_raw_fd();
-        let mut ev_bits = [0u8; 4];
-        let mut keys = [0u8; 96];
-        // SAFETY: `fd` is an open evdev descriptor and `ev_bits` matches `EVIOCGBIT_EV` (4 bytes).
-        let ev_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) };
-        // SAFETY: `fd` is an open evdev descriptor and `keys` matches `EVIOCGBIT_KEY` (96 bytes).
-        let key_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_KEY, keys.as_mut_ptr()) };
-        if ev_rc < 0 || key_rc < 0 {
+        let Some(probe) = probe_kbm_fd(file.as_raw_fd(), &path) else {
+            continue;
+        };
+        if crate::input_hub::linux_raw::is_steam_virtual_kbm(
+            probe.bustype,
+            probe.vendor,
+            probe.product,
+            &probe.label,
+        ) {
             continue;
         }
-        let has_ev = |ev: u8| {
-            ev_bits
-                .get(usize::from(ev / 8))
-                .is_some_and(|b| b & (1 << (ev % 8)) != 0)
-        };
-        let has_key = |code: u16| {
-            keys.get(usize::from(code / 8))
-                .is_some_and(|b| b & (1 << (code % 8)) != 0)
-        };
-        // Skip gamepads (BTN_SOUTH).
-        if has_key(BTN_SOUTH) {
-            continue;
-        }
-        let is_kb = has_ev(1) && has_key(30) && has_key(28); // KEY_A (30) + KEY_ENTER (28)
-        let is_mouse = has_ev(2) && has_key(0x110); // EV_REL (2) + BTN_LEFT (0x110)
-        if !is_kb && !is_mouse {
-            continue;
-        }
-        let mut id = [0u16; 4];
-        // SAFETY: `fd` is an open evdev descriptor and `id` matches `EVIOCGID` (8 bytes).
-        let id_rc = unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) };
-        let (bustype, vendor, product) = if id_rc >= 0 {
-            (id[0], id[1], id[2])
-        } else {
-            (0, 0, 0)
-        };
-        let label = read_ioctl_str(fd, EVIOCGNAME);
-        if crate::input_hub::linux_raw::is_steam_virtual_kbm(bustype, vendor, product, &label) {
-            continue;
-        }
-        let phys = read_ioctl_str(fd, EVIOCGPHYS);
-        let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
-        let key_seed = if !uniq.is_empty() {
-            uniq.as_str()
-        } else if !phys.is_empty() {
-            phys.as_str()
-        } else {
-            path.as_str()
-        };
-        let (kb_key, ms_key) =
-            crate::input_hub::linux_raw::kbm_device_keys(key_seed, is_kb, is_mouse);
+        let (kb_key, ms_key) = crate::input_hub::linux_raw::kbm_device_keys(
+            &probe.key_seed,
+            probe.is_kb,
+            probe.is_mouse,
+        );
         if let Some(key) = kb_key {
             out.push(KbmDeviceInfo {
                 key,
                 token: format!("kb:{key:016x}"),
                 kind: KbmKind::Keyboard,
-                label: if label.is_empty() {
+                label: if probe.label.is_empty() {
                     format!("Keyboard ({path})")
                 } else {
-                    label.clone()
+                    probe.label.clone()
                 },
-                badge: if phys.contains("usb") {
+                badge: if probe.phys.contains("usb") {
                     "USB".into()
                 } else {
                     "evdev".into()
@@ -295,12 +337,12 @@ fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
                 key: mkey,
                 token: format!("mouse:{mkey:016x}"),
                 kind: KbmKind::Mouse,
-                label: if label.is_empty() {
+                label: if probe.label.is_empty() {
                     format!("Mouse ({path})")
                 } else {
-                    label
+                    probe.label
                 },
-                badge: if phys.contains("usb") {
+                badge: if probe.phys.contains("usb") {
                     "USB".into()
                 } else {
                     "evdev".into()
@@ -349,23 +391,9 @@ pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
 
 /// Opens every gamepad in `/dev/input` not read yet, each read on one of `threads`.
 pub(crate) fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
-    let Ok(dir) = std::fs::read_dir("/dev/input") else {
-        return;
-    };
-    let mut paths: Vec<String> = dir
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
-        .map(|e| e.path().to_string_lossy().into_owned())
-        .collect();
-    paths.sort_by(|a, b| {
-        super::event_node_num(a)
-            .cmp(&super::event_node_num(b))
-            .then_with(|| a.cmp(b))
-    });
-
     let mut physical = Vec::new();
     let mut virtual_xbox = Vec::new();
-    for path in paths {
+    for path in list_event_paths() {
         if threads.stopping() {
             return;
         }
