@@ -78,7 +78,9 @@ use dht::Dht;
 #[cfg(test)]
 use dispatch::RECV_BATCH;
 use dispatch::{recv_loop, recv6_loop, run, tick_loop};
-use guard::{AbuseGuard, ControlState, CookieJar, MappingUpdate};
+use guard::{
+    AbuseGuard, ControlState, CookieJar, DUP_COOLDOWN, MappingUpdate, PunchLogKind, REJECT_COOLDOWN,
+};
 use shared::{Naps, PubState, RoomSig, Shared, Workers, spawn};
 use stream::Stream;
 
@@ -365,6 +367,7 @@ impl Inet {
         let removed = p.blocked.remove(fp)?;
         let norm = public::normalize_fingerprint(fp).unwrap_or_default();
         let addrs = self.sh.abuse.lock().unblock_fingerprint(&norm);
+        self.sh.clear_dup_rejections();
         let now = Instant::now();
         if !addrs.is_empty() {
             let mut d = self.sh.disc.lock();

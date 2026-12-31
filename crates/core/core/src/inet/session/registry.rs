@@ -284,10 +284,15 @@ impl<'a> SessionRegistry<'a> {
             } else if ss.len() >= self.sh.max_sessions {
                 None
             } else {
-                acts.push(Act::Log(format!(
-                    "{} is punching through to us",
-                    redact::RedactedAddr::new(from)
-                )));
+                if self
+                    .sh
+                    .allow_punch_log(from, PunchLogKind::InboundPunch, now)
+                {
+                    acts.push(Act::Log(format!(
+                        "{} is punching through to us",
+                        redact::RedactedAddr::new(from)
+                    )));
+                }
                 let mut sess = Session::new(from, self.sh.epoch(), now, true, self.sh.mode());
                 sess.set_relay_token(relay_token);
                 let new_slot = SessionSlot::new(sess);

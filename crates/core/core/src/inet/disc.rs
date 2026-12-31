@@ -423,7 +423,7 @@ pub(super) fn unix_now() -> u64 {
 /// `punch_for` at most.
 pub(super) fn punch(sh: &Arc<Shared>, addr: SocketAddr, punch_for: Duration) -> bool {
     let now = Instant::now();
-    if sh.is_blocked_addr(addr, now) {
+    if sh.is_blocked_addr(addr, now) || sh.is_rejected_addr(addr, now) {
         return false;
     }
     let mut tx = TxBatch::default();
@@ -521,6 +521,7 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
             }
         }
         if !removed.is_empty() {
+            sh.clear_dup_rejections();
             let mut alts = sh.alt_sessions.write();
             alts.retain(|_, list| {
                 list.retain(|(_, cur)| !removed.iter().any(|(_, s)| Arc::ptr_eq(cur, s)));

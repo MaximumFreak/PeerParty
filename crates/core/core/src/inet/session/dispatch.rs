@@ -134,6 +134,9 @@ fn handle_init_packet(ctx: InitPacketCtx<'_>, d: &mut [u8], cx: &mut Ctx<'_>, ac
     let Some(pkt) = parse_init(d, &cx.room_id, cx.init_key) else {
         return;
     };
+    if sh.is_rejected_addr(from, now) {
+        return;
+    }
     let existing = reg.get(from);
     if sh.mode() == Mode::Public {
         // Anyone can send these: limit what a stranger can make us do.
@@ -304,8 +307,14 @@ fn handle_confirm_packet(
             ConfirmVerify::Ignore => return,
             ConfirmVerify::RejectAndBan { log } => {
                 drop(s);
+                sh.reject_addr(from, REJECT_COOLDOWN, false, now);
+                if key_addr != from {
+                    sh.reject_addr(key_addr, REJECT_COOLDOWN, false, now);
+                }
                 reg.ban_and_remove(key_addr, from, &slot, acts);
-                acts.push(Act::Log(log));
+                if sh.allow_punch_log(from, PunchLogKind::Rejected, now) {
+                    acts.push(Act::Log(log));
+                }
                 return;
             }
             ConfirmVerify::Verified(v) => {
@@ -395,11 +404,17 @@ fn handle_confirm_packet(
             slot.inner.lock().removed = true;
             slot.notify_all();
             reg.remove_slot(key_addr, &slot);
-            acts.push(Act::Log(format!(
-                "{} is {} again (already connected at {at})",
-                redact::RedactedAddr::new(from),
-                verified.info.name
-            )));
+            sh.reject_addr(from, DUP_COOLDOWN, true, now);
+            if key_addr != from {
+                sh.reject_addr(key_addr, DUP_COOLDOWN, true, now);
+            }
+            if sh.allow_punch_log(from, PunchLogKind::Duplicate, now) {
+                acts.push(Act::Log(format!(
+                    "{} is {} again (already connected at {at})",
+                    redact::RedactedAddr::new(from),
+                    verified.info.name
+                )));
+            }
             acts.push(Act::Ended(key_addr, false));
             return;
         }

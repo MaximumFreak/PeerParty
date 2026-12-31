@@ -4,6 +4,7 @@ use super::state_machine::*;
 use crate::inet::*;
 
 mod fsm;
+mod punch_throttle;
 
 struct DummyHost(PeerId);
 
