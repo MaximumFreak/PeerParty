@@ -27,8 +27,10 @@ pub(super) fn hid_key_from_non_roamable(vid: u16, pid: u16, non_roamable: &str) 
     }
     // Some drivers prefix with `{guid}\HID\...` or `USB\...`; locate an embedded `HID\` segment.
     let lower = trimmed.to_ascii_lowercase();
-    if let Some(at) = lower.find("hid\\").or_else(|| lower.find("hid#")) {
-        let tail = trimmed[at..].replace('\\', "#");
+    if let Some(at) = lower.find("hid\\").or_else(|| lower.find("hid#"))
+        && let Some(slice) = trimmed.get(at..)
+    {
+        let tail = slice.replace('\\', "#");
         if let Some(k) = peerparty_protocol::input_shm::hid_instance_key(vid, pid, &tail) {
             return k;
         }
