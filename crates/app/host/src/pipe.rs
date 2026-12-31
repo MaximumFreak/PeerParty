@@ -24,9 +24,9 @@
 //! only and keeps a connection only once it has sent the run's token (transport.rs).
 
 use std::io::{self, BufReader, IoSlice, Read, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use peerparty_protocol::ipc::{HookMsg, HostMsg, MAX_HOOK_LINE, read_line_capped};
@@ -54,31 +54,51 @@ pub(crate) fn hook_msg_seq() -> u64 {
     HOOK_MSG_SEQ.load(Ordering::Acquire)
 }
 
+type PendingReplace = Arc<Mutex<Option<(u64, Box<dyn Write + Send>)>>>;
+
 pub(crate) enum WriterCmd {
-    Replace {
-        id: u64,
-        write: Box<dyn Write + Send>,
-    },
+    Replace,
     Send(String),
 }
 
-/// Lock-free handle used by listener threads to hand each newly accepted connection's
-/// writing end to the writer thread without blocking on in-flight writes.
+/// Handle used by listener threads to hand each newly accepted connection's writing end
+/// to the writer thread without blocking on in-flight writes or a full outbound queue.
 #[derive(Clone)]
 pub(crate) struct PipeWriter {
     tx: SyncSender<WriterCmd>,
     next_id: Arc<AtomicU64>,
     connected_id: Arc<AtomicU64>,
+    pending_replace: PendingReplace,
 }
 
 impl PipeWriter {
     pub(crate) fn replace(&self, write: Box<dyn Write + Send>) {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        self.connected_id.store(id, Ordering::Release);
-        if self.tx.send(WriterCmd::Replace { id, write }).is_err() {
-            let _ = self
-                .connected_id
-                .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
+        let id = {
+            let mut slot = self
+                .pending_replace
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+            self.connected_id.store(id, Ordering::Release);
+            *slot = Some((id, write));
+            id
+        };
+        match self.tx.try_send(WriterCmd::Replace) {
+            // If full, the writer still has queued items to drain and checks `pending_replace`
+            // on every iteration before sending the next line.
+            Ok(()) | Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => {
+                let mut slot = self
+                    .pending_replace
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if slot.as_ref().is_some_and(|(cur_id, _)| *cur_id == id) {
+                    *slot = None;
+                }
+                let _ =
+                    self.connected_id
+                        .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
+            }
         }
     }
 }
@@ -155,11 +175,13 @@ impl Pipe {
         let (tx, out_rx) = mpsc::sync_channel::<WriterCmd>(OUTBOUND_CAP);
         let next_id = Arc::new(AtomicU64::new(0));
         let connected_id = Arc::new(AtomicU64::new(0));
+        let pending_replace: PendingReplace = Arc::new(Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
         let listen_writer = PipeWriter {
             tx: tx.clone(),
             next_id,
             connected_id: connected_id.clone(),
+            pending_replace: pending_replace.clone(),
         };
         let listen_shutdown = shutdown.clone();
         let writer_connected = connected_id.clone();
@@ -167,7 +189,7 @@ impl Pipe {
         // `tx` exits the writer cleanly without leaking an open listener thread/socket.
         std::thread::Builder::new()
             .name("peerparty-pipe-out".into())
-            .spawn(move || writer(out_rx, writer_connected))
+            .spawn(move || writer(out_rx, writer_connected, pending_replace))
             .ok()?;
         std::thread::Builder::new()
             .name("peerparty-pipe-listen".into())
@@ -332,13 +354,25 @@ fn write_line_vectored(out: &mut impl Write, line: &[u8]) -> io::Result<()> {
     out.flush()
 }
 
-fn writer(rx: Receiver<WriterCmd>, connected_id: Arc<AtomicU64>) {
+fn take_pending_replace(
+    pending_replace: &PendingReplace,
+    current: &mut Option<(u64, Box<dyn Write + Send>)>,
+) {
+    if let Some(next) = pending_replace
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        *current = Some(next);
+    }
+}
+
+fn writer(rx: Receiver<WriterCmd>, connected_id: Arc<AtomicU64>, pending_replace: PendingReplace) {
     let mut current: Option<(u64, Box<dyn Write + Send>)> = None;
     for cmd in rx {
+        take_pending_replace(&pending_replace, &mut current);
         match cmd {
-            WriterCmd::Replace { id, write } => {
-                current = Some((id, write));
-            }
+            WriterCmd::Replace => {}
             WriterCmd::Send(msg) => {
                 if let Some((id, out)) = current.as_mut()
                     && write_line_vectored(out, msg.as_bytes()).is_err()
@@ -497,13 +531,15 @@ pub(crate) mod tests {
         let (tx, rx) = mpsc::sync_channel(OUTBOUND_CAP);
         let next_id = Arc::new(AtomicU64::new(0));
         let connected_id = Arc::new(AtomicU64::new(0));
+        let pending_replace: PendingReplace = Arc::new(Mutex::new(None));
         let pw = PipeWriter {
             tx: tx.clone(),
             next_id,
             connected_id: connected_id.clone(),
+            pending_replace: pending_replace.clone(),
         };
         let writer_connected = connected_id.clone();
-        let handle = std::thread::spawn(move || writer(rx, writer_connected));
+        let handle = std::thread::spawn(move || writer(rx, writer_connected, pending_replace));
 
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -516,19 +552,23 @@ pub(crate) mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("writer entered blocking write");
 
-        // Replacing the connection while the old write is blocked must not deadlock.
+        // Fill the bounded outbound queue completely before calling replace.
+        while tx.try_send(WriterCmd::Send("queued".into())).is_ok() {}
+
+        // Replacing the connection while the old write is blocked and the queue is full
+        // must return immediately without blocking or deadlocking.
         let (rec_tx, rec_rx) = mpsc::channel();
         pw.replace(Box::new(RecordingWriter { out: rec_tx }));
         let new_id = connected_id.load(Ordering::Acquire);
         assert_eq!(new_id, 2);
 
-        // Unblock the old writer so it returns an error; connected_id must stay at 2.
+        // Unblock the old writer so it returns an error; connected_id must stay at 2,
+        // and the replacement writer must receive queued messages without dropping Replace.
         release_tx.send(()).unwrap();
-        tx.send(WriterCmd::Send("fresh".into())).unwrap();
         let received = rec_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("new connection should receive queued message");
-        assert_eq!(received, "fresh");
+        assert_eq!(received, "queued");
         assert_eq!(connected_id.load(Ordering::Acquire), 2);
 
         drop(pw);
