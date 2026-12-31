@@ -395,9 +395,13 @@ pub fn init_from_env() {
     if skipped() {
         return;
     }
+    let outcome = shm::init_from_env();
+    if matches!(outcome, shm::AttachOutcome::AttachedNew { .. }) {
+        cursor::on_shm_attached();
+    }
     GLOBALS
         .session
-        .on_attach(shm::init_from_env(), reset_transient_components, install);
+        .on_attach(outcome, reset_transient_components, install);
 }
 
 /// Attaches a virtual input SHM block announced by the host via `HostMsg::InputShm`.
@@ -411,9 +415,13 @@ pub fn attach_shm(name: &str) {
     if skipped() {
         return;
     }
+    let outcome = shm::attach(name);
+    if matches!(outcome, shm::AttachOutcome::AttachedNew { .. }) {
+        cursor::on_shm_attached();
+    }
     GLOBALS
         .session
-        .on_attach(shm::attach(name), reset_transient_components, install);
+        .on_attach(outcome, reset_transient_components, install);
 }
 
 /// Resets all transient per-opening and per-session input state across `hook_input`:

@@ -500,11 +500,14 @@ pub(super) fn chan_request_to_accept(
 /// Drains pending [`XMPP_SOCKET`] channel requests from `Front::Shift` and accepts
 /// them for known peers, leaving lobby search/join events queued for `session.rs`.
 fn drain_chan_requests(lan: &peerparty_core::Lan) {
-    while let Some(ev) = crate::host::net::take_one(
-        crate::host::net::Front::Shift,
-        is_xmpp_chan_request,
-        super::session::is_lobby_event,
-    ) {
+    while let Some(ev) =
+        crate::host::net::take_one(crate::host::net::Front::Shift, is_xmpp_chan_request, |e| {
+            matches!(
+                e,
+                peerparty_core::Event::SearchDone { .. } | peerparty_core::Event::JoinDone { .. }
+            )
+        })
+    {
         if let Some((peer, socket)) = chan_request_to_accept(&ev, |p| lan.knows(p)) {
             lan.accept(peer, socket);
         }

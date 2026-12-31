@@ -95,7 +95,7 @@ fn publisher_dirs_in(storage: &StorageDirs) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(r) = storage.dw.as_deref() {
         let pub_root = r.join("publisher");
-        let title = super::auth::title();
+        let title = super::state().auth.title();
         if title != 0 {
             dirs.push(pub_root.join(title.to_string()));
         }
@@ -119,7 +119,7 @@ pub fn publisher_hint_dir() -> Option<PathBuf> {
 
 fn publisher_hint_dir_in(dw: Option<&Path>) -> Option<PathBuf> {
     let pub_root = dw?.join("publisher");
-    let title = super::auth::title();
+    let title = super::state().auth.title();
     if title != 0 {
         return Some(pub_root.join(title.to_string()));
     }
@@ -150,7 +150,7 @@ fn read_bounded(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn title_folder() -> String {
-    let title = super::auth::title();
+    let title = super::state().auth.title();
     if title != 0 {
         return title.to_string();
     }
@@ -161,7 +161,7 @@ fn account_for(owner: u64) -> u64 {
     if owner != 0 {
         return owner;
     }
-    let signed = super::auth::signed_in();
+    let signed = super::state().auth.signed_in();
     if signed != 0 {
         return signed;
     }

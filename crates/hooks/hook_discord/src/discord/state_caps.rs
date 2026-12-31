@@ -18,23 +18,6 @@ pub(crate) const MAX_IDS: usize = 512;
 pub(crate) const MAX_ACHIEVEMENTS: usize = 1024;
 pub(crate) const MAX_VOICE_USERS: usize = 512;
 
-#[derive(Default)]
-pub(crate) struct StateOrder {
-    pub(crate) pending_invites: VecDeque<DiscordUserId>,
-    pub(crate) lobbies: VecDeque<DiscordLobbyId>,
-    pub(crate) lan_to_discord_lobby: VecDeque<String>,
-    pub(crate) pending_joins: VecDeque<String>,
-    pub(crate) pending_searches: VecDeque<u64>,
-    pub(crate) lobby_network_connected: VecDeque<DiscordLobbyId>,
-    pub(crate) lobby_channels: VecDeque<(DiscordLobbyId, u8)>,
-    pub(crate) net_peers: VecDeque<DiscordNetworkPeerId>,
-    pub(crate) net_channels: VecDeque<(DiscordNetworkPeerId, u8)>,
-    pub(crate) voice_local_mute: VecDeque<i64>,
-    pub(crate) voice_local_volume: VecDeque<i64>,
-    pub(crate) ids: VecDeque<DiscordUserId>,
-    pub(crate) achievements: VecDeque<i64>,
-}
-
 fn fifo_set_insert<K: Eq + std::hash::Hash + Clone>(
     set: &mut HashSet<K>,
     order: &mut VecDeque<K>,

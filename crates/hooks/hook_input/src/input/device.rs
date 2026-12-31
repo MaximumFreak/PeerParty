@@ -382,7 +382,7 @@ fn hid() -> Option<&'static HidFns> {
         };
         (!m.is_null()).then_some(m)
     })?;
-    super::hid::module_loaded();
+    super::module_loaded("hid.dll");
     let get = |name: &std::ffi::CStr| proc_addr(m, name.as_ptr().cast());
     STATE
         .hid_fns

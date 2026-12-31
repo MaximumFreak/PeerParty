@@ -977,7 +977,7 @@ pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
                 "gstats",
             ),
         ] {
-            super::ms::start_tcp_server(
+            super::tcp::start_tcp_server(
                 ip,
                 default_port,
                 slot,

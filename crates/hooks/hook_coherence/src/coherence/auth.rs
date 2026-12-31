@@ -178,15 +178,9 @@ fn build_login_response(
 }
 
 /// Handles `POST /login/*`, `POST /account`, and `POST /session`.
-pub fn handle_login(path: &str, body: &str) -> (u16, String) {
+pub fn handle_login(path: &str, body: &str, kv: Vec<Json>, lobbies: Vec<Json>) -> (u16, String) {
     let (player_id, default_name) = local_identity();
     let parsed = Json::parse(body);
-    // Fetch sibling module state before acquiring coherence.auth (same LockLevel::SdkState).
-    let kv = super::storage::kv_json_array(&player_id);
-    let lobbies: Vec<Json> = super::lobbies::local_lobby_ids()
-        .into_iter()
-        .map(Json::str)
-        .collect();
     let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.auth");
 
     if let Some(obj) = parsed.as_ref() {
@@ -412,7 +406,7 @@ mod tests {
 
     #[test]
     fn guest_login_and_display_name_roundtrip() {
-        let (code, body) = handle_login("/login/guest", r#"{"username":"alice"}"#);
+        let (code, body) = handle_login("/login/guest", r#"{"username":"alice"}"#, vec![], vec![]);
         assert_eq!(code, 200);
         let j = Json::parse(&body).expect("valid json");
         assert!(

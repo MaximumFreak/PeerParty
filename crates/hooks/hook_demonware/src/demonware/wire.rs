@@ -132,6 +132,9 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Marks a server ticket PeerParty made; the session key is the 24 bytes before it.
+pub const SERVER_TICKET_MARK: &[u8; 4] = b"PPST";
+
 /// Appends a typed length-prefixed byte blob to `out`.
 pub fn blob(out: &mut Vec<u8>, v: &[u8]) {
     out.push(BLOB);

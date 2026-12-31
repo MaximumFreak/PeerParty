@@ -522,13 +522,14 @@ def find_module_cycles(
     root: pathlib.Path,
     members: Iterable[str],
     *,
-    include_inline_relative: bool = False,
+    include_inline_relative: bool = True,
 ) -> dict[str, list[list[str]]]:
     """Find intra-crate module-level import cycles without cross-crate false positives.
 
-    When ``include_inline_relative=True``, inline ``super::...::`` and ``self::...::``
-    paths (outside ``use`` statements) are also scanned; this is opt-in because existing
-    sibling/cross-subtree inline calls across 17 crates have not yet been refactored.
+    When ``include_inline_relative=True`` (the default, matching CI hygiene checks),
+    inline ``super::...::`` and ``self::...::`` paths outside ``use`` statements are
+    also scanned. Pass ``include_inline_relative=False`` to scan only ``use`` statements
+    and inline ``crate::`` paths.
     """
     results: dict[str, list[list[str]]] = {}
     for member in sorted(members):

@@ -379,7 +379,7 @@ fn handle_session(req: &Request, path: &str, lower: &str) -> (&'static str, u16,
     }
 }
 
-pub(super) fn is_lobby_event(e: &Event) -> bool {
+fn is_lobby_event(e: &Event) -> bool {
     matches!(e, Event::SearchDone { .. } | Event::JoinDone { .. })
 }
 

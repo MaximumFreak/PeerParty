@@ -29,8 +29,8 @@ use std::time::Duration;
 
 use crate::log;
 
-use super::auth::SERVER_TICKET_MARK;
 use super::crypto::{self, Keys};
+use super::wire::SERVER_TICKET_MARK;
 pub use super::wire::typed;
 use super::wire::{Reader, hex, lock_sdk};
 
@@ -759,7 +759,7 @@ mod tests {
             panic!("expected bdDML result")
         };
         assert_eq!(dml.len(), 1);
-        let mut r = super::super::mm::Reader::new(&dml[0]);
+        let mut r = super::super::wire::Reader::new(&dml[0]);
         assert_eq!(r.string(), Some(&b"US"[..]));
         assert_eq!(r.string(), Some(&b"United States"[..]));
         assert_eq!(r.string(), Some(&b"New York"[..]));

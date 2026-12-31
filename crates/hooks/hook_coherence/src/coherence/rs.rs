@@ -273,7 +273,9 @@ fn handle_oob(
             }
             let udp = st.udp_socket.clone();
             drop(st);
-            super::rooms::ensure_remote_room_joined(room_uid);
+            if let Some(bridge) = ROOM_BRIDGE.get() {
+                (bridge.ensure_remote_room_joined)(room_uid);
+            }
             send_to_sink(udp.as_deref(), &sink, &resp);
             Some(cid)
         }
@@ -332,8 +334,10 @@ fn handle_oob(
             } else {
                 None
             };
-            if let Some(room_uid) = left_room {
-                super::rooms::leave_room_if_remote(room_uid);
+            if let Some(room_uid) = left_room
+                && let Some(bridge) = ROOM_BRIDGE.get()
+            {
+                (bridge.leave_room_if_remote)(room_uid);
             }
             None
         }
@@ -444,7 +448,10 @@ fn handle_normal_mode(tend: TendHeader, normal_payload: &[u8], sender_cid: Optio
         wire.push(u8::from(tend.is_reliable));
         wire.extend_from_slice(normal_payload);
         let me = lan.me();
-        let Some(recipients) = super::rooms::room_member_peers(room_uid) else {
+        let Some(recipients) = ROOM_BRIDGE
+            .get()
+            .and_then(|bridge| (bridge.room_member_peers)(room_uid))
+        else {
             return;
         };
         for peer in recipients {
@@ -481,7 +488,10 @@ pub fn ingest_lan_rs_packet(from: PeerId, data: &[u8]) {
     let Some(payload) = data.get(13..) else {
         return;
     };
-    let Some(members) = super::rooms::room_member_peers(room_uid) else {
+    let Some(members) = ROOM_BRIDGE
+        .get()
+        .and_then(|bridge| (bridge.room_member_peers)(room_uid))
+    else {
         return;
     };
     if !members.contains(&from) {
@@ -730,8 +740,10 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
     } else {
         None
     };
-    if let Some(room_uid) = left_room {
-        super::rooms::leave_room_if_remote(room_uid);
+    if let Some(room_uid) = left_room
+        && let Some(bridge) = ROOM_BRIDGE.get()
+    {
+        (bridge.leave_room_if_remote)(room_uid);
     }
 }
 
@@ -806,6 +818,19 @@ fn spawn_rs_servers() -> (String, u16) {
     }
 
     ("127.0.0.1".to_string(), port)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RoomBridge {
+    pub ensure_remote_room_joined: fn(u64),
+    pub leave_room_if_remote: fn(u64),
+    pub room_member_peers: fn(u64) -> Option<Vec<peerparty_core::PeerId>>,
+}
+
+static ROOM_BRIDGE: OnceLock<RoomBridge> = OnceLock::new();
+
+pub(super) fn set_room_bridge(bridge: RoomBridge) {
+    let _ = ROOM_BRIDGE.set(bridge);
 }
 
 /// Returns `(ip, port)` of the local coherence Replication Server, starting it once.

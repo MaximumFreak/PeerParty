@@ -24,9 +24,9 @@ use super::{Kind, call, for_each_listener, lan, later, later_after, release, tra
 #[path = "lobby_mod_search.rs"]
 mod mod_search;
 
-pub(crate) use mod_search::has_rtc_room;
+use super::rtc::FLAG_RTC;
 use mod_search::{
-    FLAG_PRESENCE, FLAG_REJOIN, FLAG_RTC, copy_by_invite, copy_by_ui_event, copy_details_handle,
+    FLAG_PRESENCE, FLAG_REJOIN, copy_by_invite, copy_by_ui_event, copy_details_handle,
     create_search, details_attr_by_index, details_attr_by_key, details_attr_count,
     details_copy_info, details_member_attr_by_index, details_member_attr_by_key,
     details_member_attr_count, details_member_by_index, details_member_count, details_member_info,

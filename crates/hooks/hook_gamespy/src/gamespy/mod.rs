@@ -20,6 +20,7 @@ pub mod gp;
 pub mod ms;
 pub mod natneg;
 pub mod qr;
+mod tcp;
 #[cfg(test)]
 mod tests;
 

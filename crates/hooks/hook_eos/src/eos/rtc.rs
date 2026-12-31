@@ -208,10 +208,18 @@ pub(crate) fn lobby_voice() {
     }
 }
 
-/// Whether a lobby has a voice room: its creator asked for one (lobby.rs keeps that
-/// with the lobby, so every member's PC knows).
+/// Lobby attribute key marking that a lobby creator enabled a voice room.
+pub(crate) const FLAG_RTC: &str = "\u{1}eos:rtc";
+
+/// Whether a lobby has a voice room (its creator asked for one).
+pub(crate) fn has_rtc_room(l: &peerparty_core::Lobby) -> bool {
+    l.attr(FLAG_RTC).is_some()
+}
+
+/// Whether a lobby has a voice room: its creator asked for one (kept with the lobby, so
+/// every member's PC knows).
 fn lobby_has_room(lobby: &peerparty_core::Lobby) -> bool {
-    super::lobby::has_rtc_room(lobby)
+    has_rtc_room(lobby)
 }
 
 fn log_once(what: &str) {

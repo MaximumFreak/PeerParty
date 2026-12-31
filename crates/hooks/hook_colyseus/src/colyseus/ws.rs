@@ -13,12 +13,12 @@ use peerparty_core::sync::traced::Mutex;
 use crate::https::Request;
 use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::ws;
 
 use super::ROOM_SOCK;
 use super::protocol::{self, ClientFrame};
 use super::rooms;
+use super::search;
 
 /// Read poll interval so outbound relay frames are flushed promptly.
 pub const POLL: Duration = Duration::from_millis(25);
@@ -35,31 +35,15 @@ struct WsClient {
     tx: SyncSender<Vec<u8>>,
 }
 
-const MAX_PENDING_SEARCHES: usize = 64;
-const MAX_EARLY_SEARCHES: usize = 32;
-const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
-
 #[derive(Default)]
 struct WsState {
     next_conn_id: u64,
     clients: Vec<WsClient>,
 }
 
-fn searches() -> &'static SearchHub {
-    static HUB: OnceLock<SearchHub> = OnceLock::new();
-    HUB.get_or_init(|| {
-        SearchHub::with_limits(
-            "colyseus.ws.search",
-            MAX_PENDING_SEARCHES,
-            MAX_EARLY_SEARCHES,
-            EARLY_SEARCH_TTL,
-        )
-    })
-}
-
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
-pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
-    searches().register(search_id)
+pub fn register_search_waiter(search_id: u64) -> crate::util::baas::SearchWaiter {
+    search::register_search_waiter(search_id)
 }
 
 fn state() -> &'static Mutex<WsState> {
@@ -120,7 +104,7 @@ pub fn ensure_pump() {
                                 }
                             }
                             Event::SearchDone { search, results } => {
-                                searches().complete(search, results);
+                                search::complete_search(search, results);
                             }
                             _ => {}
                         }
