@@ -61,12 +61,32 @@ runs:
         else
           cargo build --profile "$APP_PROFILE" --locked -p peerparty
         fi
-        cargo rustc --locked --release -p peerparty_vk_layer -- -D warnings
-        cargo rustc --locked --release --target i686-unknown-linux-gnu -p peerparty_vk_layer -- -D warnings
+
+        # Build 64-bit and 32-bit Vulkan capture layers concurrently using a dedicated
+        # target-dir for the 32-bit layer so Cargo locks do not serialize the two builds.
+        vk_log_dir="$(mktemp -d)"
+        cargo rustc --locked --release -p peerparty_vk_layer -- -D warnings > "$vk_log_dir/x64.log" 2>&1 &
+        pid_x64=$!
+        cargo rustc --locked --release --target i686-unknown-linux-gnu --target-dir target/vk32 -p peerparty_vk_layer -- -D warnings > "$vk_log_dir/x86.log" 2>&1 &
+        pid_x86=$!
+        rc_x64=0
+        rc_x86=0
+        wait "$pid_x64" || rc_x64=$?
+        wait "$pid_x86" || rc_x86=$?
+        echo "::group::peerparty_vk_layer x64 build (exit $rc_x64)"
+        cat "$vk_log_dir/x64.log"
+        echo "::endgroup::"
+        echo "::group::peerparty_vk_layer x86 build (exit $rc_x86)"
+        cat "$vk_log_dir/x86.log"
+        echo "::endgroup::"
+        rm -rf "$vk_log_dir"
+        if [ "$rc_x64" -ne 0 ] || [ "$rc_x86" -ne 0 ]; then
+          exit 1
+        fi
 
         mkdir -p "$VK_LAYER_OUT_DIR"
         cp target/release/libpeerparty_vk_layer.so "$VK_LAYER_OUT_DIR/libpeerparty_vk_layer.so"
-        cp target/i686-unknown-linux-gnu/release/libpeerparty_vk_layer.so "$VK_LAYER_OUT_DIR/libpeerparty_vk_layer32.so"
+        cp target/vk32/i686-unknown-linux-gnu/release/libpeerparty_vk_layer.so "$VK_LAYER_OUT_DIR/libpeerparty_vk_layer32.so"
         if [ -n "$COPY_APP_TO" ]; then
           mkdir -p "$(dirname "$COPY_APP_TO")"
           cp "target/$APP_PROFILE/peerparty" "$COPY_APP_TO"
