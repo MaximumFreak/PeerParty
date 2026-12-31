@@ -1,6 +1,7 @@
 //! Per-handle libcurl body wrapping, HTTP trace logging, and RallyHere harvest forwarding.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use peerparty_core::sync::traced;
 
@@ -168,12 +169,30 @@ pub(super) fn traced(kind: Kind, url: &str) -> bool {
     host.ends_with(".xboxlive.com") || (kind != Kind::XCurl && hooks::is_service_host(&host))
 }
 
-pub(super) fn new_slot(h: usize) -> &'static Slot {
-    Box::leak(Box::new(Slot {
+/// Maximum number of leaked callback slots allocated for the process lifetime.
+pub(super) const MAX_LEAKED_SLOTS: usize = 4096;
+static LEAKED_SLOTS: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn try_reserve_slot(counter: &AtomicUsize, cap: usize) -> bool {
+    counter
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n < cap).then_some(n + 1)
+        })
+        .is_ok()
+}
+
+pub(super) fn new_slot(h: usize) -> Option<&'static Slot> {
+    if !try_reserve_slot(&LEAKED_SLOTS, MAX_LEAKED_SLOTS) {
+        crate::log::throttled_key(("curl", "slots-cap"), 1, |n| {
+            log!("curl slot table full ({MAX_LEAKED_SLOTS}), refusing new callback slot n={n}");
+        });
+        return None;
+    }
+    Some(Box::leak(Box::new(Slot {
         handle: h,
         read: traced::Mutex::new("curl.slot.read", Side::default()),
         write: traced::Mutex::new("curl.slot.write", Side::default()),
-    }))
+    })))
 }
 
 /// A body option set on a handle (`func`: its callback, else its data pointer): what

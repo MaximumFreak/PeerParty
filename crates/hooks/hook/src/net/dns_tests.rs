@@ -165,6 +165,20 @@ fn interned_rejects_interior_nul_and_deduplicates_valid_ips() {
 }
 
 #[test]
+fn intern_in_enforces_cap_while_serving_existing_entries() {
+    let mut table = InternedTexts::new();
+    let (a1, _) = intern_in(&mut table, "127.80.1.10".into(), 2).expect("first");
+    assert!(intern_in(&mut table, "127.80.1.11".into(), 2).is_some());
+    assert_eq!(table.len(), 2);
+    // Existing entry still resolves after hitting cap.
+    let (a1_again, _) = intern_in(&mut table, "127.80.1.10".into(), 2).expect("cached");
+    assert_eq!(a1.as_ptr(), a1_again.as_ptr());
+    // New entry is refused once at cap.
+    assert!(intern_in(&mut table, "127.80.1.12".into(), 2).is_none());
+    assert_eq!(table.len(), 2);
+}
+
+#[test]
 fn strip_peer_ip_port_normalizes_only_nonzero_peerparty_virtual_ips() {
     // Stand-in range 198.18.0.0/15 (both 198.18.x.y and 198.19.x.y).
     assert_eq!(
