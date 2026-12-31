@@ -17,7 +17,11 @@ import hashlib
 import json
 import pathlib
 import sys
-import tomllib
+
+if sys.version_info < (3, 11):
+    raise SystemExit("check_vendor_retour.py requires Python 3.11+ (stdlib tomllib)")
+
+import tomllib  # noqa: E402
 
 ROOT_DEFAULT = pathlib.Path(__file__).resolve().parent.parent
 EXPECTED_NAME = "retour"
@@ -197,10 +201,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Emit structured {ok, version, count, errors} JSON output to stdout.",
     )
     args = parser.parse_args(argv)
+    root = args.root.resolve()
     if args.print_hashes:
-        return print_hashes(args.root)
+        return print_hashes(root)
 
-    errors = check_vendor_retour(args.root)
+    errors = check_vendor_retour(root)
     if args.as_json:
         print(
             json.dumps(

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -186,6 +187,25 @@ class UnitRunnersTests(unittest.TestCase):
                 [f"{REPO_ROOT}|1"],
             )
 
+    @staticmethod
+    def _extract_ps_branch(text: str, header_pattern: str) -> str:
+        match = re.search(header_pattern, text)
+        if match is None:
+            raise AssertionError(f"PowerShell branch header not found: {header_pattern!r}")
+        brace_start = text.find("{", match.end() - 1)
+        if brace_start == -1:
+            raise AssertionError(f"Opening brace not found for branch: {header_pattern!r}")
+        depth = 0
+        for idx in range(brace_start, len(text)):
+            ch = text[idx]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[brace_start : idx + 1]
+        raise AssertionError(f"Unclosed brace for branch: {header_pattern!r}")
+
     def test_unit_ps1_contract_parity(self) -> None:
         text = UNIT_PS1.read_text(encoding="utf-8")
         self.assertIn("$env:PEERPARTY_HOOKS = 'none'", text)
@@ -199,28 +219,25 @@ class UnitRunnersTests(unittest.TestCase):
             text.index("if ($a -eq '--')"),
             text.index("elseif ($a -eq '-p' -or $a -eq '--package')"),
         )
-        dd_idx = text.index("if ($a -eq '--')")
-        dd_branch = text[dd_idx : dd_idx + 200]
+        dd_branch = self._extract_ps_branch(text, r"if\s*\(\$a -eq '--'\)\s*\{")
         self.assertIn("$restArgs.Add($CargoArgs[$j])", dd_branch)
         self.assertIn("break", dd_branch)
         self.assertIn("elseif ($a -like '--manifest-path=*')", text)
         self.assertIn("$restArgs.Add($CargoArgs[$i + 1])", text)
         self.assertIn("@('--test-threads', '6')", text)
         self.assertIn("$excludedPkgs = [System.Collections.Generic.List[string]]::new()", text)
-        ex_idx = text.index("elseif ($a -eq '--exclude')")
-        ex_eq_idx = text.index("elseif ($a -like '--exclude=*')")
-        tt_idx = text.index("elseif ($a -eq '--test-threads')")
-        ex_branch = text[ex_idx:ex_eq_idx]
+        ex_branch = self._extract_ps_branch(text, r"elseif\s*\(\$a -eq '--exclude'\)\s*\{")
         self.assertIn("$excludedPkgs.Add($pkg)", ex_branch)
         self.assertNotIn("$restArgs.Add", ex_branch)
-        ex_eq_branch = text[ex_eq_idx:tt_idx]
+        ex_eq_branch = self._extract_ps_branch(text, r"elseif\s*\(\$a -like '--exclude=\*'\)\s*\{")
         self.assertIn("$excludedPkgs.Add($pkg)", ex_eq_branch)
         self.assertNotIn("$restArgs.Add", ex_eq_branch)
         self.assertIn("@otherExcludeArgs @restArgs", text)
         # Ensure the --manifest-path branch advances $i to consume its value.
-        idx = text.index("elseif ($a -eq '--manifest-path')")
-        branch = text[idx : idx + 280]
-        self.assertIn("$i++", branch)
+        manifest_branch = self._extract_ps_branch(
+            text, r"elseif\s*\(\$a -eq '--manifest-path'\)\s*\{"
+        )
+        self.assertIn("$i++", manifest_branch)
 
 
 if __name__ == "__main__":

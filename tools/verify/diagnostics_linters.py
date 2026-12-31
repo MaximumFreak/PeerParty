@@ -487,14 +487,28 @@ def parse_notices_diagnostics(
 def parse_vendor_retour_diagnostics(
     stdout: str, root: pathlib.Path | None = None
 ) -> list[dict[str, object]]:
-    """Parse `tools/check_vendor_retour.py` output into structured diagnostics."""
+    """Parse `tools/check_vendor_retour.py` output (text or `--json`) into diagnostics."""
     diags: list[dict[str, object]] = []
     seen: set[tuple[str, int | None, str, str]] = set()
     suggestion = (
         "Update vendor/retour/PATCHES.md and PATCHED_FILE_SHA256 "
         "in tools/check_vendor_retour.py if intentional"
     )
-    for raw_line in (stdout or "").splitlines():
+    raw_lines: list[str]
+    stripped_out = (stdout or "").strip()
+    if stripped_out.startswith("{"):
+        try:
+            payload = json.loads(stripped_out)
+        except json.JSONDecodeError:
+            raw_lines = (stdout or "").splitlines()
+        else:
+            if isinstance(payload, dict) and isinstance(payload.get("errors"), list):
+                raw_lines = [str(e) for e in payload["errors"]]
+            else:
+                raw_lines = (stdout or "").splitlines()
+    else:
+        raw_lines = (stdout or "").splitlines()
+    for raw_line in raw_lines:
         line = raw_line.strip()
         if not line:
             continue

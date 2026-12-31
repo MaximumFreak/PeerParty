@@ -165,7 +165,12 @@ if [ "$has_target" -eq 0 ]; then
         echo "error: tools/workspace_graph.py linux-test-pkgs returned no packages" >&2
         exit 1
     fi
-    mapfile -t default_toks < <(printf '%s\n' "$raw_toks" | tr '[:space:]' '\n')
+    default_toks=()
+    while IFS= read -r tok; do
+        if [ -n "$tok" ]; then
+            default_toks+=("$tok")
+        fi
+    done < <(printf '%s\n' "$raw_toks" | tr '[:space:]' '\n')
     j=0
     while [ "$j" -lt "${#default_toks[@]}" ]; do
         tok="${default_toks[$j]}"

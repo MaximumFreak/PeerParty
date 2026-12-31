@@ -433,6 +433,21 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertEqual(vdiags[1]["file"], "vendor/retour/PATCHES.md")
         self.assertEqual(vdiags[1]["code"], "missing-file")
 
+        retour_json = json.dumps(
+            {
+                "ok": False,
+                "version": "0.3.1",
+                "count": 41,
+                "errors": [
+                    "vendor/retour/src/error.rs: SHA-256 mismatch (expected aaa, actual bbb)",
+                    "vendor/retour/PATCHES.md: missing documentation entry for `src/error.rs`",
+                ],
+            }
+        )
+        vjdiags = vd.parse_vendor_retour_diagnostics(retour_json)
+        self.assertEqual(len(vjdiags), 2)
+        self.assertEqual([d["code"] for d in vjdiags], ["sha256-mismatch", "missing-file"])
+
     def test_run_steps_dispatches_rustfmt_notices_vendor_retour_diagnostics(self) -> None:
         root = pathlib.Path(__file__).resolve().parent.parent
         steps = [

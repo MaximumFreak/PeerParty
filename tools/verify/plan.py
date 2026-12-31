@@ -622,7 +622,12 @@ def build_plan(
             )
         )
     # Matches ci.yml, which always runs vendor/retour patch verification.
-    steps.append(Step("check-vendor-retour", (python_exe, "tools/check_vendor_retour.py")))
+    vendor_retour_cmd = (
+        (python_exe, "tools/check_vendor_retour.py", "--json")
+        if as_json
+        else (python_exe, "tools/check_vendor_retour.py")
+    )
+    steps.append(Step("check-vendor-retour", vendor_retour_cmd))
     warnings: list[str] = []
     if run_shaders:
         # CI does not run `naga`, so keep strict=False to match CI behavior.
