@@ -76,7 +76,7 @@ impl Zone {
 
 /// A path's first component.
 fn first(rel: &str) -> Option<&str> {
-    rel.split('\\').find(|c| !c.is_empty())
+    rel.split(['\\', '/']).find(|c| !c.is_empty())
 }
 
 /// Whether `rel` is a safe relative path below a zone root (no traversal, root, drive, or NUL).
