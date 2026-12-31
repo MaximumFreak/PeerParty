@@ -22,6 +22,7 @@ const MAX_TICKETS: usize = 64;
 const MAX_MATCHES: usize = 64;
 const MAX_DATA_ENTRIES: usize = 64;
 const MAX_TAGS: usize = 32;
+const MAX_ID_LEN: usize = 128;
 const SEARCH_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
@@ -46,8 +47,17 @@ impl LobbyPlayerRec {
     }
 
     fn from_json(j: &Json) -> Option<Self> {
-        let pid = j.get_str("playerId")?.to_string();
-        let joined = j.get_str("joined").unwrap_or("").to_string();
+        let raw_pid = j.get_str("playerId")?;
+        if raw_pid.is_empty() || raw_pid.len() > MAX_ID_LEN {
+            return None;
+        }
+        let pid = raw_pid.to_string();
+        let joined: String = j
+            .get_str("joined")
+            .unwrap_or("")
+            .chars()
+            .take(MAX_ID_LEN)
+            .collect();
         let mut tags = BTreeMap::new();
         for t in j.get("tags").as_arr() {
             if let Some(name) = t.get_str("name") {
@@ -667,7 +677,11 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
             if match_types.is_empty() {
                 match_types.push("default".to_string());
             }
-            let team = parsed.get_str("team").unwrap_or("team_0").to_string();
+            let team = parsed
+                .get_str("team")
+                .filter(|s| !s.is_empty() && s.len() <= MAX_ID_LEN)
+                .unwrap_or("team_0")
+                .to_string();
             let match_type = match_types
                 .first()
                 .cloned()

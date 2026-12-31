@@ -10,7 +10,7 @@ use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Lobby, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::baas::{attr_string as attr_str, pub_attr};
+use crate::util::baas::{attr_string as attr_str, clamp_trimmed_chars, pub_attr};
 use crate::util::encoding::uuid;
 use crate::util::json::Json;
 
@@ -509,7 +509,7 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             },
         ),
         ("PUT", ["api", "parties", id, "promote"]) => {
-            let target = parsed.get_str("playerId").unwrap_or("").to_string();
+            let target = clamp_trimmed_chars(parsed.get_str("playerId").unwrap_or(""), 128);
             mutate_party_as_leader(
                 id,
                 &local_pid,
@@ -523,15 +523,21 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             )
         }
         ("POST", ["api", "parties", id, "invite"]) => {
-            let target = parsed.get_str("playerId").unwrap_or("").to_string();
+            let target = parsed.get_str("playerId").unwrap_or("");
+            if target.is_empty() || target.len() > 128 {
+                return (400, error_json(400, "ERR_INVALID", "invalid playerId"));
+            }
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                if let Some(p) = st.parties.get_mut(*id)
-                    && !target.is_empty()
-                    && !p.pending_invites.contains(&target)
-                    && p.pending_invites.len() < MAX_INVITES
-                {
-                    p.pending_invites.push(target.clone());
+                let Some(p) = st.parties.get_mut(*id) else {
+                    return (404, error_json(404, "ERR_PARTY_NOT_FOUND", "not found"));
+                };
+                if p.leader != local_pid && !p.members.iter().any(|m| m == &local_pid) {
+                    return (403, error_json(403, "ERR_FORBIDDEN", "not party member"));
+                }
+                let inv = &mut p.pending_invites;
+                if inv.len() < MAX_INVITES && !inv.iter().any(|x| x == target) {
+                    inv.push(target.to_string());
                 }
             }
             if let Ok(target_tag) = target.parse::<i64>()
@@ -948,7 +954,7 @@ pub fn handle_chat(method: &str, path: &str, body: &str) -> (u16, String) {
             )
         }
         ("POST", ["object", "chatV2" | "chatv2", _, "messages"]) => {
-            let room_id = parsed.get_str("roomId").unwrap_or("global").to_string();
+            let room_id = clamp_trimmed_chars(parsed.get_str("roomId").unwrap_or("global"), 128);
             let content: String = parsed
                 .get_str("content")
                 .unwrap_or("")

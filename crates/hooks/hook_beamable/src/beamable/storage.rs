@@ -18,6 +18,7 @@ use super::config;
 /// Bounds on untrusted stat/cloud-save payloads.
 const MAX_STAT_OBJECTS: usize = 256;
 const MAX_STAT_KEYS: usize = 2048;
+const MAX_STAT_KEY_LEN: usize = 256;
 const MAX_STAT_VALUE_LEN: usize = 16 * 1024;
 const MAX_SAVE_OBJECTS: usize = 512;
 const MAX_SAVE_BLOB_BYTES: usize = 16 * 1024 * 1024;
@@ -166,6 +167,12 @@ fn snapshot_stats(st: &StorageState) -> String {
 }
 
 fn write_stats_snapshot(rev: u64, bytes: &str) -> std::io::Result<()> {
+    if bytes.len() > MAX_SAVE_BLOB_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "stats snapshot exceeds limit",
+        ));
+    }
     let mut last_rev = lock_ordered(
         stats_persist_lock(),
         LockLevel::SdkState,
@@ -325,6 +332,12 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
         ("POST", ["object", "stats", object_id])
         | ("POST", ["object", "stats", object_id, "client"])
         | ("POST", ["object", "stats", object_id, "client", "stringlist"]) => {
+            if object_id.len() > MAX_STAT_KEY_LEN {
+                return (
+                    400,
+                    error_json(400, "ERR_INVALID_KEY", "stat object id too long"),
+                );
+            }
             if let Some(parsed) = Json::parse(body) {
                 if st.stats.len() >= MAX_STAT_OBJECTS && !st.stats.contains_key(*object_id) {
                     return (
@@ -336,6 +349,9 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                 let prev_rev = st.stats_rev;
                 let map = st.stats.entry((*object_id).to_string()).or_default();
                 for (k, v) in parsed.get("set").as_obj() {
+                    if k.len() > MAX_STAT_KEY_LEN {
+                        continue;
+                    }
                     if map.len() >= MAX_STAT_KEYS && !map.contains_key(k) {
                         break;
                     }
@@ -348,6 +364,9 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                     }
                 }
                 for (k, v) in parsed.get("add").as_obj() {
+                    if k.len() > MAX_STAT_KEY_LEN {
+                        continue;
+                    }
                     if map.len() >= MAX_STAT_KEYS && !map.contains_key(k) {
                         break;
                     }

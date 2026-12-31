@@ -273,15 +273,25 @@ crate::sys::ffi::ffi_fn! {
     ) -> u8 {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            if out_event.is_null() {
+            if out_event.is_null()
+                || !crate::sys::win::writable(
+                    out_event as usize,
+                    std::mem::size_of::<ClientStateEventBridged>(),
+                )
+            {
                 return 0;
             }
             if let Some(ev) = client::poll_state_event(h) {
-                // SAFETY: `out_event` is non-null and provided by the caller to receive the event struct.
+                // SAFETY: `out_event` was verified writable for `size_of::<ClientStateEventBridged>()` bytes.
                 unsafe {
-                    (*out_event).event_code = ev.code;
-                    (*out_event).message = alloc_com_str(&ev.message);
-                    (*out_event).internals = alloc_com_str(&ev.internals);
+                    std::ptr::write_unaligned(
+                        out_event,
+                        ClientStateEventBridged {
+                            event_code: ev.code,
+                            message: alloc_com_str(&ev.message),
+                            internals: alloc_com_str(&ev.internals),
+                        },
+                    );
                 }
                 1
             } else {
@@ -338,23 +348,31 @@ crate::sys::ffi::ffi_fn! {
     ) {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            if !out_stats.is_null() {
-                let s = client::stats(h);
-                // SAFETY: `out_stats` is non-null and provided by the caller to receive the stats struct.
+            if !out_stats.is_null()
+                && crate::sys::win::writable(
+                    out_stats as usize,
+                    std::mem::size_of::<ConnectionStatisticsBridged>(),
+                )
+            {
+                let (s, ping_ms) = client::stats_and_ping(h);
+                // SAFETY: `out_stats` was verified writable for `size_of::<ConnectionStatisticsBridged>()` bytes.
                 unsafe {
-                    (*out_stats) = ConnectionStatisticsBridged {
-                        stats_ready: 1,
-                        connection_ping: client::ping(h),
-                        connection_sent_packets: s.sent_packets,
-                        connection_received_packets: s.received_packets,
-                        channel_sent_bytes: s.sent_bytes,
-                        channel_sent_messages: s.sent_messages,
-                        channel_send_rate: 0.0,
-                        channel_received_bytes: s.received_bytes,
-                        channel_received_messages: s.received_messages,
-                        channel_receive_rate: 0.0,
-                        channel_receive_jitter: 0.0,
-                    };
+                    std::ptr::write_unaligned(
+                        out_stats,
+                        ConnectionStatisticsBridged {
+                            stats_ready: 1,
+                            connection_ping: ping_ms,
+                            connection_sent_packets: s.sent_packets,
+                            connection_received_packets: s.received_packets,
+                            channel_sent_bytes: s.sent_bytes,
+                            channel_sent_messages: s.sent_messages,
+                            channel_send_rate: 0.0,
+                            channel_received_bytes: s.received_bytes,
+                            channel_received_messages: s.received_messages,
+                            channel_receive_rate: 0.0,
+                            channel_receive_jitter: 0.0,
+                        },
+                    );
                 }
             }
         } else {
@@ -404,17 +422,25 @@ crate::sys::ffi::ffi_fn! {
     ) -> u8 {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            if out_evt.is_null() {
+            if out_evt.is_null()
+                || !crate::sys::win::writable(
+                    out_evt as usize,
+                    std::mem::size_of::<PersistenceMessageEvent>(),
+                )
+            {
                 return 0;
             }
             if let Some((cid, len, reliable)) = client::poll_persistence(h) {
-                // SAFETY: `out_evt` is non-null and provided by the caller to receive the event struct.
+                // SAFETY: `out_evt` was verified writable for `size_of::<PersistenceMessageEvent>()` bytes.
                 unsafe {
-                    (*out_evt) = PersistenceMessageEvent {
-                        client_id: cid,
-                        message_length: len,
-                        reliable: u8::from(reliable),
-                    };
+                    std::ptr::write_unaligned(
+                        out_evt,
+                        PersistenceMessageEvent {
+                            client_id: cid,
+                            message_length: len,
+                            reliable: u8::from(reliable),
+                        },
+                    );
                 }
                 1
             } else {
@@ -515,17 +541,25 @@ crate::sys::ffi::ffi_fn! {
     ) -> u8 {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            if out_evt.is_null() {
+            if out_evt.is_null()
+                || !crate::sys::win::writable(
+                    out_evt as usize,
+                    std::mem::size_of::<RpcMessageEvent>(),
+                )
+            {
                 return 0;
             }
             if let Some((cid, len, reliable)) = client::poll_rpc(h) {
-                // SAFETY: `out_evt` is non-null and provided by the caller to receive the event struct.
+                // SAFETY: `out_evt` was verified writable for `size_of::<RpcMessageEvent>()` bytes.
                 unsafe {
-                    (*out_evt) = RpcMessageEvent {
-                        client_id: cid,
-                        message_length: len,
-                        reliable: u8::from(reliable),
-                    };
+                    std::ptr::write_unaligned(
+                        out_evt,
+                        RpcMessageEvent {
+                            client_id: cid,
+                            message_length: len,
+                            reliable: u8::from(reliable),
+                        },
+                    );
                 }
                 1
             } else {

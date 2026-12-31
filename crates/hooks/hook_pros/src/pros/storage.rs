@@ -237,9 +237,16 @@ fn handle_get_data(body: &[u8]) -> Vec<u8> {
 fn handle_set_data(body: &[u8]) -> Vec<u8> {
     // SetDataRequest { 1: UserContext; 2: rep AbstractDataKeyContainers }
     let mut updates: Vec<(String, Vec<(String, ContainerRecord)>)> = Vec::new();
+    let mut total_entries: usize = 0;
     let mut r = PbReader::new(body);
     while let Some((f, wire)) = r.next_tag() {
         if f == 2 && wire == WIRE_LEN {
+            if total_entries >= MAX_RECORDS {
+                if r.skip(wire).is_none() {
+                    break;
+                }
+                continue;
+            }
             if let Some(b) = r.read_bytes() {
                 let mut key = String::new();
                 let mut containers = Vec::new();
@@ -252,6 +259,12 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
                             }
                         }
                         (2, WIRE_LEN) => {
+                            if total_entries >= MAX_RECORDS {
+                                if kr.skip(kw).is_none() {
+                                    break;
+                                }
+                                continue;
+                            }
                             if let Some(cb) = kr.read_bytes() {
                                 let mut cname = String::new();
                                 let mut rec = ContainerRecord {
@@ -308,12 +321,14 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
                                         }
                                     }
                                 }
-                                if !cname.is_empty()
+                                if total_entries < MAX_RECORDS
+                                    && !cname.is_empty()
                                     && cname.len() <= MAX_NAME_LEN
                                     && !oversized
                                     && containers.len() < MAX_RECORDS
                                 {
                                     containers.push((cname, rec));
+                                    total_entries += 1;
                                 }
                             }
                         }
@@ -338,7 +353,7 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
     // disk I/O so readers never block on persistence.
     let mut last_rev = persist_lock().lock();
     let mut resp = PbWriter::new();
-    let mut prev_entries: Vec<((String, String), Option<ContainerRecord>)> = Vec::new();
+    let mut prev_entries = Vec::new();
     let mut status_ok: Vec<(String, Vec<(String, bool)>)> = Vec::new();
     let snapshot = {
         let mut st = lock_ordered(store(), LockLevel::SdkState, "pros.storage");
@@ -353,8 +368,8 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
                 let ok = st.records.len() < MAX_RECORDS || st.records.contains_key(&k);
                 if ok {
                     let prev = st.records.insert(k.clone(), rec);
-                    st.key_revs.insert(k.clone(), next_rev);
-                    prev_entries.push((k, prev));
+                    let prev_key_rev = st.key_revs.insert(k.clone(), next_rev);
+                    prev_entries.push((k, prev, prev_key_rev));
                     mutated = true;
                 }
                 cstatuses.push((cname, ok));
@@ -374,13 +389,21 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
         if let Err(e) = persist_snapshot_locked(&mut last_rev, rev, &payload) {
             crate::log!("pros storage: persist_snapshot failed: {e}");
             let mut st = lock_ordered(store(), LockLevel::SdkState, "pros.storage");
-            for (k, prev) in prev_entries.into_iter().rev() {
+            for (k, prev, prev_key_rev) in prev_entries.into_iter().rev() {
                 if st.key_revs.get(&k) != Some(&rev) {
                     continue;
                 }
                 match prev {
                     Some(old) => {
-                        st.records.insert(k, old);
+                        st.records.insert(k.clone(), old);
+                        match prev_key_rev {
+                            Some(kr) => {
+                                st.key_revs.insert(k, kr);
+                            }
+                            None => {
+                                st.key_revs.remove(&k);
+                            }
+                        }
                     }
                     None => {
                         st.records.remove(&k);
