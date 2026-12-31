@@ -1,6 +1,6 @@
-"""Generates hook/src/eos/table.rs from the EOS SDK C headers.
+"""Generates crates/hooks/hook_eos/src/eos/table.rs from the EOS SDK C headers.
 
-    python tools/eos_table.py <dir with eos_*.h> > hook/src/eos/table.rs
+    python tools/eos_table.py <dir with eos_*.h> > crates/hooks/hook_eos/src/eos/table.rs
 
 Every exported EOS function gets a class saying what the LAN layer does with it when it
 doesn't implement the function itself:

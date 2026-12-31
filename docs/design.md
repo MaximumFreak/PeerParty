@@ -75,11 +75,11 @@ One-hop map tracing cross-cutting flows from launcher to network (`app -> host -
   ▼
 [host] crates/app/host/ (SessionHost, per-monitor compositor, input routing, session IPC)
   │  ├── IPC: named pipe (Win32) / Unix socket (Linux), JSON lines
-  │  │        (`protocol/src/ipc.rs` <-> `hook/src/ipc.rs` <-> `host/src/session_ipc.rs`)
+  │  │        (`crates/core/protocol/src/ipc.rs` <-> `crates/hooks/hook/src/ipc.rs` <-> `crates/app/host/src/session_ipc.rs`)
   │  ├── Frames (Win32): `hook_video` copies backbuffer -> shared textures + GPU fences
-  │  │        (`protocol/src/frame_ring.rs` -> `gfx/src/gpu/`)
+  │  │        (`crates/core/protocol/src/frame_ring.rs` -> `crates/app/gfx/src/gpu/`)
   │  └── Frames (Linux): `vk_layer` (`libpeerparty_vk_layer.so`) sends DMA-BUF fds over
-  │           0600 Unix socket (`vk_proto/src/dmabuf.rs` -> `gfx/src/dmabuf.rs` / `vkblit/`)
+  │           0600 Unix socket (`crates/core/vk_proto/src/dmabuf.rs` -> `crates/app/gfx/src/dmabuf.rs` / `crates/app/gfx/src/vkblit/`)
   ▼
 [hook_video / hook_input / hook_saves / hook_*] crates/hooks/hook_*/
   │  ffi_fn! boundary · DetourSlot · LastErrorGuard · traced::Mutex (LockLevel 1..8)
@@ -90,8 +90,8 @@ One-hop map tracing cross-cutting flows from launcher to network (`app -> host -
   ▼
 [core] crates/core/core/   (identity, discovery/peer board, mesh, lobbies, presence, voice)
      ├── LAN: TCP reliable (acked/resumed) + UDP unreliable + peer relay
-     └── Internet (`core/src/inet/`): DHT, UDP hole punch, encrypted tunnel,
-         typed-IP forwarder (`core/src/fwd/` <-> `hook/src/net/ipfwd/`)
+     └── Internet (`crates/core/core/src/inet/`): DHT, UDP hole punch, encrypted tunnel,
+         typed-IP forwarder (`crates/core/core/src/fwd/` <-> `crates/hooks/hook/src/net/ipfwd/`)
          (uses `crates/core/base/src/redact.rs` and `crates/core/base/src/own.rs`)
 ```
 

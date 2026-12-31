@@ -68,7 +68,7 @@ runs:
         # x86 uses frame-based SEH and Windows CET shadow stack is x64-only.
         & ./tools/pe_hardening.ps1 -Path $hook32 -Format PE32 -RequireCfg -ForbidDynamicCrt
 
-        pwsh -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
+        & ./tools/dll-search-check.ps1 -Exe $exe -NoWindow
         if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
 
         $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()

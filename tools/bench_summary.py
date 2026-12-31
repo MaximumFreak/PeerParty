@@ -181,13 +181,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--warning-threshold",
         type=float,
-        default=float(os.environ.get("WARNING_THRESHOLD_PCT", "15.0")),
+        default=float(os.environ.get("WARNING_THRESHOLD_PCT") or "15.0"),
         help="Slowdown percentage threshold for warnings.",
     )
     parser.add_argument(
         "--regression-threshold",
         type=float,
-        default=float(os.environ.get("REGRESSION_THRESHOLD_PCT", "30.0")),
+        default=float(os.environ.get("REGRESSION_THRESHOLD_PCT") or "30.0"),
         help="Slowdown percentage threshold for failure.",
     )
     args = parser.parse_args(argv)
