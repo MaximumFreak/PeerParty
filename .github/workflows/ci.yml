@@ -1135,43 +1135,7 @@ jobs:
 
       - name: Verify Linux release ELF hardening flags
         shell: bash
-        run: |
-          python3 - << 'EOF'
-          import pathlib, re, shutil, subprocess
-
-          elf = pathlib.Path("target/release/peerparty")
-          assert elf.read_bytes()[:5] == b"\x7fELF\x02", f"Expected 64-bit ELF binary at {elf}"
-          readelf = shutil.which("readelf")
-          assert readelf is not None, "readelf is required to verify Linux ELF hardening"
-
-          hdr = subprocess.check_output([readelf, "-h", str(elf)], text=True)
-          if not re.search(r"^\s*Type:\s+DYN\b", hdr, re.MULTILINE):
-              raise SystemExit(f"ELF hardening check failed: {elf} is not PIE/shared ET_DYN")
-          phdrs = subprocess.check_output([readelf, "-lW", str(elf)], text=True)
-          if "GNU_RELRO" not in phdrs:
-              raise SystemExit(f"ELF hardening check failed: {elf} is missing GNU_RELRO")
-          dyn = subprocess.check_output([readelf, "-dW", str(elf)], text=True)
-          if not re.search(r"\b(?:BIND_NOW|DF_1_NOW)\b|FLAGS_1[^\n]*\bNOW\b", dyn):
-              raise SystemExit(
-                  f"ELF hardening check failed: {elf} is missing Full RELRO (BIND_NOW / FLAGS_1 NOW)"
-              )
-          if re.search(r"\((?:RPATH|RUNPATH)\)", dyn):
-              raise SystemExit(f"ELF hardening check failed: {elf} contains disallowed RPATH/RUNPATH")
-          stack_match = re.search(
-              r"^\s*GNU_STACK\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S+)", phdrs, re.MULTILINE
-          )
-          if not stack_match:
-              raise SystemExit(f"ELF hardening check failed: {elf} is missing GNU_STACK header")
-          stack_flags = stack_match.group(1)
-          if "E" in stack_flags:
-              raise SystemExit(
-                  f"ELF hardening check failed: {elf} has executable stack (GNU_STACK flags={stack_flags!r})"
-              )
-          print(
-              f"Verified Linux release ELF hardening (PIE/ET_DYN, Full RELRO GNU_RELRO+BIND_NOW, "
-              f"no RPATH/RUNPATH, NX GNU_STACK={stack_flags})."
-          )
-          EOF
+        run: bash tools/elf_hardening.sh --max-glibc 2.35 target/release/peerparty
 
   win-release-check:
     name: Release Profile Build Check (Windows)

@@ -20,6 +20,7 @@ version = "0.22.3"
 installer = "taiki-e/install-action (cargo-deny@0.22.3)"
 locations = [
   ".github/workflows/ci.yml",
+  ".devcontainer/Dockerfile",
 ]
 
 [tools.cargo-machete]
@@ -27,13 +28,16 @@ version = "0.10.1"
 installer = "taiki-e/install-action (cargo-machete@0.10.1)"
 locations = [
   ".github/workflows/ci.yml",
+  ".devcontainer/Dockerfile",
 ]
 
 [tools.ruff]
 version = "0.17.8"
-installer = "taiki-e/install-action (ruff@0.17.8)"
+installer = "taiki-e/install-action (ruff@0.17.8) / pip install --require-hashes -r .github/requirements-ruff.txt"
 locations = [
   ".github/workflows/ci.yml",
+  ".github/requirements-ruff.txt",
+  ".devcontainer/Dockerfile",
 ]
 
 [tools.mypy]
@@ -41,6 +45,7 @@ version = "2.5.0"
 installer = "pip install --require-hashes -r .github/requirements-mypy.txt"
 locations = [
   ".github/workflows/ci.yml",
+  ".github/requirements-mypy.txt",
 ]
 
 [tools.typos]
@@ -48,6 +53,7 @@ version = "1.53.0"
 installer = "taiki-e/install-action (typos@1.53.0)"
 locations = [
   ".github/workflows/ci.yml",
+  ".devcontainer/Dockerfile",
 ]
 
 [tools.actionlint]
@@ -57,6 +63,32 @@ url_linux_x86_64 = "https://github.com/rhysd/actionlint/releases/download/v1.7.1
 installer = "curl + sha256sum"
 locations = [
   ".github/workflows/ci.yml",
+  ".devcontainer/Dockerfile",
+]
+
+[tools.just]
+version = "1.60.0"
+installer = "cargo install --locked (just@1.60.0)"
+locations = [
+  ".devcontainer/Dockerfile",
+]
+
+[tools.rustup]
+version = "1.29.4"
+sha256_linux_x86_64 = "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13"
+url_linux_x86_64 = "https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init"
+installer = "curl + sha256sum in Dockerfile.linux"
+locations = [
+  ".github/ci/Dockerfile.linux",
+]
+
+[tools.cosign]
+version = "3.1.5"
+sha256_linux_x86_64 = "912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6"
+installer = "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4"
+locations = [
+  ".github/actions/verify-ci-image/action.yml",
+  ".github/actions/sign-release-assets/action.yml",
 ]
 
 [tools.cargo-llvm-cov]

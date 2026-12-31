@@ -12,6 +12,7 @@ ARG TYPOS_VERSION=1.53.0
 ARG JUST_VERSION=1.60.0
 
 COPY .github/requirements-mypy.txt /tmp/requirements-mypy.txt
+COPY .github/requirements-ruff.txt /tmp/requirements-ruff.txt
 
 RUN apt-get update -qq -o Acquire::Retries=3 \
     && apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 \
@@ -25,8 +26,8 @@ RUN apt-get update -qq -o Acquire::Retries=3 \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
     && python3.11 -m venv /opt/peerparty-tools \
     && /opt/peerparty-tools/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-mypy.txt \
-    && /opt/peerparty-tools/bin/pip install --no-cache-dir "ruff==${RUFF_VERSION}" \
-    && rm -f /tmp/requirements-mypy.txt \
+    && /opt/peerparty-tools/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-ruff.txt \
+    && rm -f /tmp/requirements-mypy.txt /tmp/requirements-ruff.txt \
     && curl -fsSL --retry 4 --retry-all-errors -o /tmp/actionlint.tar.gz \
       "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
     && printf "%s  /tmp/actionlint.tar.gz\n" "${ACTIONLINT_SHA256}" | sha256sum -c - \

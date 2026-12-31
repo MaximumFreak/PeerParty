@@ -69,6 +69,19 @@ _ACTIONLINT_CACHE_KEY_RE = re.compile(
 )
 _ACTIONLINT_SHA_RE = re.compile(r'^\s*sha\s*=\s*"([0-9a-fA-F]{64})"')
 _MYPY_PIP_RE = re.compile(r"\bmypy==([0-9]+\.[0-9]+\.[0-9]+(?:[A-Za-z0-9_+-]+|\.[A-Za-z0-9_+-]+)*)")
+_RUFF_PIP_RE = re.compile(r"\bruff==([0-9]+\.[0-9]+\.[0-9]+(?:[A-Za-z0-9_+-]+|\.[A-Za-z0-9_+-]+)*)")
+_RUSTUP_DOCKERFILE_RE = re.compile(r'RUSTUP_VERSION\s*=\s*"([^"]+)"')
+_RUSTUP_SHA_DOCKERFILE_RE = re.compile(r'RUSTUP_SHA256\s*=\s*"([0-9a-fA-F]{64})"')
+_COSIGN_INSTALLER_RE = re.compile(r"\bsigstore/cosign-installer@[0-9a-fA-F]{40}\b")
+_DEVCONTAINER_ARG_MAP: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^\s*ARG\s+ACTIONLINT_VERSION=([^\s#]+)"), "actionlint"),
+    (re.compile(r"^\s*ARG\s+CARGO_DENY_VERSION=([^\s#]+)"), "cargo-deny"),
+    (re.compile(r"^\s*ARG\s+CARGO_MACHETE_VERSION=([^\s#]+)"), "cargo-machete"),
+    (re.compile(r"^\s*ARG\s+RUFF_VERSION=([^\s#]+)"), "ruff"),
+    (re.compile(r"^\s*ARG\s+TYPOS_VERSION=([^\s#]+)"), "typos"),
+    (re.compile(r"^\s*ARG\s+JUST_VERSION=([^\s#]+)"), "just"),
+)
+_DEVCONTAINER_ACTIONLINT_SHA_RE = re.compile(r"^\s*ARG\s+ACTIONLINT_SHA256=([0-9a-fA-F]{64})\b")
 _CI_IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 
 
@@ -163,10 +176,28 @@ def _check_tool_versions_toml(
             m = _NEXTEST_SHA_DOCKERFILE_RE.search(line)
             if m:
                 _record_sha("cargo-nextest", df_rel, ln, m.group(1))
+            m = _RUSTUP_DOCKERFILE_RE.search(line)
+            if m:
+                _record_ver("rustup", df_rel, ln, m.group(1))
+            m = _RUSTUP_SHA_DOCKERFILE_RE.search(line)
+            if m:
+                _record_sha("rustup", df_rel, ln, m.group(1))
             for ver in _scan_appimagetool_line(line)[0]:
                 _record_ver("appimagetool", df_rel, ln, ver)
             for sha in _scan_appimagetool_line(line)[1]:
                 _record_sha("appimagetool", df_rel, ln, sha)
+
+    dev_df = root / ".devcontainer" / "Dockerfile"
+    if dev_df.is_file():
+        dev_rel = ".devcontainer/Dockerfile"
+        for ln, line in enumerate(dev_df.read_text(encoding="utf-8").splitlines(), 1):
+            for pat, tool_key in _DEVCONTAINER_ARG_MAP:
+                m = pat.match(line)
+                if m:
+                    _record_ver(tool_key, dev_rel, ln, m.group(1).strip("\"'"))
+            m = _DEVCONTAINER_ACTIONLINT_SHA_RE.match(line)
+            if m:
+                _record_sha("actionlint", dev_rel, ln, m.group(1))
 
     for wf in scan_files:
         rel = wf.relative_to(root).as_posix()
@@ -174,14 +205,14 @@ def _check_tool_versions_toml(
         for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
             tm = _INSTALL_ACTION_TOOL_RE.match(line)
             if tm:
-                tool_key = alias_to_tool.get(tm.group(1))
-                if tool_key is not None:
-                    _record_ver(tool_key, rel, ln, tm.group(2))
+                mapped_key = alias_to_tool.get(tm.group(1))
+                if mapped_key is not None:
+                    _record_ver(mapped_key, rel, ln, tm.group(2))
             km = _INSTALL_ACTION_CACHE_KEY_RE.match(line)
             if km:
-                tool_key = alias_to_tool.get(km.group(1))
-                if tool_key is not None:
-                    _record_ver(tool_key, rel, ln, km.group(2))
+                mapped_key = alias_to_tool.get(km.group(1))
+                if mapped_key is not None:
+                    _record_ver(mapped_key, rel, ln, km.group(2))
             app_vers, app_shas = _scan_appimagetool_line(line)
             for ver in app_vers:
                 _record_ver("appimagetool", rel, ln, ver)
@@ -195,6 +226,8 @@ def _check_tool_versions_toml(
                 _record_ver("actionlint", rel, ln, al_cache)
             for m in _MYPY_PIP_RE.finditer(line):
                 _record_ver("mypy", rel, ln, m.group(1))
+            if _COSIGN_INSTALLER_RE.search(line):
+                seen_in_file.add(("cosign", rel))
             if al_hit:
                 in_actionlint_step = True
             elif in_actionlint_step:
@@ -207,6 +240,7 @@ def _check_tool_versions_toml(
 
     for doc_rel in (
         ".github/requirements-mypy.txt",
+        ".github/requirements-ruff.txt",
         "AGENTS.md",
         "CONTRIBUTING.md",
         "pyproject.toml",
@@ -217,6 +251,8 @@ def _check_tool_versions_toml(
         for ln, line in enumerate(doc_path.read_text(encoding="utf-8").splitlines(), 1):
             for m in _MYPY_PIP_RE.finditer(line):
                 _record_ver("mypy", doc_rel, ln, m.group(1))
+            for m in _RUFF_PIP_RE.finditer(line):
+                _record_ver("ruff", doc_rel, ln, m.group(1))
 
     for tool_name, entry in tools_tbl.items():
         if not isinstance(entry, dict):
@@ -259,7 +295,12 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     if actions_dir.is_dir():
         scan_files.extend(sorted(actions_dir.glob("*/action.yml")))
 
-    for wf in scan_files:
+    image_scan_files = list(scan_files)
+    dev_dockerfile = root / ".devcontainer" / "Dockerfile"
+    if dev_dockerfile.is_file():
+        image_scan_files.append(dev_dockerfile)
+
+    for wf in image_scan_files:
         rel = wf.relative_to(root).as_posix()
         for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
             for m in CI_IMAGE_TAG_RE.finditer(line):
@@ -491,11 +532,8 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
 
     errors.extend(_check_tool_versions_toml(root, df_text, scan_files))
     errors.extend(check_signing_steps(root))
-    # Run repo-wide parity & SHA-pin checks when nightly.yml is present so
-    # minimal single-workflow fixtures in test_hygiene_ci.py stay isolated.
-    if (root / ".github" / "workflows" / "nightly.yml").is_file():
-        errors.extend(check_hook_cache_key_parity(root))
-        errors.extend(check_action_sha_pinning(root))
+    errors.extend(check_hook_cache_key_parity(root))
+    errors.extend(check_action_sha_pinning(root))
 
     return errors
 
