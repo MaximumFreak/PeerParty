@@ -200,18 +200,38 @@ class CheckNoticesTests(unittest.TestCase):
                 ),
             )
             buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err_buf):
                 rc = cn.main(["--root", str(root), "--json"])
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
-            self.assertEqual(payload, {"ok": True, "count": 1, "errors": []})
+            self.assertEqual(
+                payload,
+                {
+                    "ok": True,
+                    "count": 1,
+                    "resolution_mode": "lockfile-bfs",
+                    "errors": [],
+                },
+            )
+            self.assertIn("falling back to Cargo.lock BFS", err_buf.getvalue())
 
             from unittest import mock
 
             buf = io.StringIO()
             with (
+                mock.patch.object(cn, "_cargo_metadata_runtime_deps", return_value={}),
+                contextlib.redirect_stdout(buf),
+            ):
+                rc = cn.main(["--root", str(root), "--json"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf.getvalue())["resolution_mode"], "cargo-metadata")
+
+            buf = io.StringIO()
+            with (
                 mock.patch.object(cn, "parse_notices", wraps=cn.parse_notices) as spy,
                 contextlib.redirect_stdout(buf),
+                contextlib.redirect_stderr(io.StringIO()),
             ):
                 rc = cn.main(["--root", str(root), "--json"])
             self.assertEqual(rc, 0)
@@ -222,14 +242,38 @@ class CheckNoticesTests(unittest.TestCase):
                 encoding="utf-8",
             )
             buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
                 rc = cn.main(["--root", str(root), "--json"])
             self.assertEqual(rc, 1)
             payload = json.loads(buf.getvalue())
             self.assertFalse(payload["ok"])
             self.assertEqual(payload["count"], 1)
+            self.assertEqual(payload["resolution_mode"], "lockfile-bfs")
             self.assertEqual(len(payload["errors"]), 1)
             self.assertIn("alpha 1.0.0", payload["errors"][0])
+
+    def test_cargo_metadata_timeout_warns_and_falls_back(self) -> None:
+        import contextlib
+        import io
+        import subprocess
+        from unittest import mock
+
+        err_buf = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(cn.shutil, "which", return_value="/usr/bin/cargo"),
+            mock.patch.object(
+                cn.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(cmd=["cargo", "metadata"], timeout=5),
+            ) as mock_run,
+            contextlib.redirect_stderr(err_buf),
+        ):
+            res = cn._cargo_metadata_runtime_deps(pathlib.Path(tmp), timeout_s=5)
+        self.assertIsNone(res)
+        self.assertEqual(mock_run.call_args.kwargs.get("timeout"), 5)
+        self.assertIn("timed out", err_buf.getvalue())
+        self.assertIn("Cargo.lock BFS", err_buf.getvalue())
 
     def test_detects_missing_dep_under_negated_macos_cfg(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

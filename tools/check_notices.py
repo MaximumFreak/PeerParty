@@ -389,7 +389,14 @@ _SHIPPED_TARGET_TRIPLES: tuple[str, ...] = (
 )
 
 
-def _cargo_metadata_runtime_deps(root: pathlib.Path) -> dict[str, list[str]] | None:
+_CARGO_METADATA_TIMEOUT_SECONDS = 120
+
+
+def _cargo_metadata_runtime_deps(
+    root: pathlib.Path,
+    *,
+    timeout_s: float = _CARGO_METADATA_TIMEOUT_SECONDS,
+) -> dict[str, list[str]] | None:
     """Resolve shipped transitive normal/runtime dependencies via `cargo metadata`.
 
     Returns `{crate_name: chain}` using the exact target triples and normal-dep-only
@@ -397,6 +404,10 @@ def _cargo_metadata_runtime_deps(root: pathlib.Path) -> dict[str, list[str]] | N
     unavailable or the workspace cannot be resolved offline (e.g., synthetic fixtures).
     """
     if shutil.which("cargo") is None:
+        print(
+            "warning: check_notices.py: cargo not found; falling back to Cargo.lock BFS",
+            file=sys.stderr,
+        )
         return None
 
     reachable: dict[str, list[str]] = {}
@@ -418,20 +429,48 @@ def _cargo_metadata_runtime_deps(root: pathlib.Path) -> dict[str, list[str]] | N
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=timeout_s,
             )
-        except OSError:
+        except subprocess.TimeoutExpired:
+            print(
+                f"warning: check_notices.py: cargo metadata timed out after {timeout_s:g}s "
+                f"for {target}; falling back to Cargo.lock BFS",
+                file=sys.stderr,
+            )
+            return None
+        except OSError as exc:
+            print(
+                f"warning: check_notices.py: cargo metadata failed to execute for {target} "
+                f"({exc}); falling back to Cargo.lock BFS",
+                file=sys.stderr,
+            )
             return None
         if proc.returncode != 0:
+            print(
+                f"warning: check_notices.py: cargo metadata exited {proc.returncode} "
+                f"for {target}; falling back to Cargo.lock BFS",
+                file=sys.stderr,
+            )
             return None
         try:
             md = json.loads(proc.stdout)
         except json.JSONDecodeError:
+            print(
+                f"warning: check_notices.py: cargo metadata returned invalid JSON "
+                f"for {target}; falling back to Cargo.lock BFS",
+                file=sys.stderr,
+            )
             return None
 
         pkgs = {p["id"]: p["name"] for p in md.get("packages", []) if "id" in p and "name" in p}
         nodes = {n["id"]: n for n in md.get("resolve", {}).get("nodes", []) if "id" in n}
         members = set(md.get("workspace_members", []))
         if not members:
+            print(
+                f"warning: check_notices.py: cargo metadata returned no workspace members "
+                f"for {target}; falling back to Cargo.lock BFS",
+                file=sys.stderr,
+            )
             return None
 
         queue: list[tuple[str, list[str]]] = [
@@ -463,19 +502,26 @@ def _cargo_metadata_runtime_deps(root: pathlib.Path) -> dict[str, list[str]] | N
     return reachable
 
 
-def _check_notices_with_count(root: pathlib.Path = ROOT_DEFAULT) -> tuple[int, list[str]]:
-    """Return `(entry_count, errors)` while reading `THIRD-PARTY-NOTICES.md` only once."""
+def _check_notices_details(
+    root: pathlib.Path = ROOT_DEFAULT,
+) -> tuple[int, list[str], str]:
+    """Return `(entry_count, errors, resolution_mode)` while reading notices once."""
     lock_path = root / "Cargo.lock"
     notices_path = root / "THIRD-PARTY-NOTICES.md"
+    resolution_mode = "lockfile-bfs"
     if not lock_path.is_file():
-        return 0, [f"Missing {lock_path}"]
+        return 0, [f"Missing {lock_path}"], resolution_mode
     if not notices_path.is_file():
-        return 0, [f"Missing {notices_path}"]
+        return 0, [f"Missing {notices_path}"], resolution_mode
 
     lock_pkgs, lock_graph = _parse_lock_data(lock_path)
     declared_count, entries = parse_notices(notices_path)
     if not entries:
-        return 0, [f"THIRD-PARTY-NOTICES.md: no crate bullets found under '{SECTION_HEADER}'"]
+        return (
+            0,
+            [f"THIRD-PARTY-NOTICES.md: no crate bullets found under '{SECTION_HEADER}'"],
+            resolution_mode,
+        )
 
     errors: list[str] = []
     if declared_count is not None and declared_count != len(entries):
@@ -512,7 +558,9 @@ def _check_notices_with_count(root: pathlib.Path = ROOT_DEFAULT) -> tuple[int, l
         # non-shipped-target crates do not produce false positives. Fall back to
         # Cargo.lock BFS for synthetic fixtures where `cargo` cannot resolve offline.
         reachable = _cargo_metadata_runtime_deps(root)
-        if reachable is None:
+        if reachable is not None:
+            resolution_mode = "cargo-metadata"
+        else:
             root_cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
             ws_names: set[str] = set()
             for rel in root_cargo.get("workspace", {}).get("members", []):
@@ -537,12 +585,18 @@ def _check_notices_with_count(root: pathlib.Path = ROOT_DEFAULT) -> tuple[int, l
                 f"THIRD-PARTY-NOTICES.md: transitive runtime dependency '{dep}' "
                 f"is missing from notices ({chain})"
             )
-    return len(entries), errors
+    return len(entries), errors, resolution_mode
+
+
+def _check_notices_with_count(root: pathlib.Path = ROOT_DEFAULT) -> tuple[int, list[str]]:
+    """Return `(entry_count, errors)` while reading `THIRD-PARTY-NOTICES.md` only once."""
+    count, errors, _mode = _check_notices_details(root)
+    return count, errors
 
 
 def check_notices(root: pathlib.Path = ROOT_DEFAULT) -> list[str]:
     """Return a list of violation strings (empty when THIRD-PARTY-NOTICES.md is fresh)."""
-    return _check_notices_with_count(root)[1]
+    return _check_notices_details(root)[1]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -557,16 +611,17 @@ def main(argv: list[str] | None = None) -> int:
         "--json",
         action="store_true",
         dest="as_json",
-        help="Emit structured {ok, count, errors} JSON output to stdout",
+        help="Emit structured {ok, count, resolution_mode, errors} JSON output to stdout",
     )
     args = parser.parse_args(argv)
-    count, errors = _check_notices_with_count(args.root.resolve())
+    count, errors, resolution_mode = _check_notices_details(args.root.resolve())
     if args.as_json:
         print(
             json.dumps(
                 {
                     "ok": not errors,
                     "count": count,
+                    "resolution_mode": resolution_mode,
                     "errors": errors,
                 },
                 indent=2,
