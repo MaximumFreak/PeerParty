@@ -1,6 +1,7 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::ptr;
+use std::sync::Arc;
 
 use windows_sys::Win32::Security::Authentication::Identity::{
     AcceptSecurityContext, DecryptMessage, DeleteSecurityContext, EncryptMessage,
@@ -11,7 +12,7 @@ use windows_sys::Win32::Security::Credentials::SecHandle;
 
 use super::cache::{cert, cert_for_host};
 use super::types::{
-    ASC_FLAGS, MAX_HANDSHAKE, SEC_E_INCOMPLETE_MESSAGE, SEC_E_OK, SEC_I_CONTEXT_EXPIRED,
+    ASC_FLAGS, Cert, MAX_HANDSHAKE, SEC_E_INCOMPLETE_MESSAGE, SEC_E_OK, SEC_I_CONTEXT_EXPIRED,
     SEC_I_CONTINUE_NEEDED, SEC_I_RENEGOTIATE, SECBUFFER_DATA, SECBUFFER_EMPTY, SECBUFFER_EXTRA,
     SECBUFFER_STREAM_HEADER, SECBUFFER_STREAM_TRAILER, SECBUFFER_TOKEN, SECPKG_ATTR_STREAM_SIZES,
 };
@@ -35,6 +36,8 @@ pub(crate) struct TlsStream {
     /// Whether `sock` is currently in non-blocking mode.
     pub(in crate::https) nonblocking: bool,
     pub(in crate::https) eof: bool,
+    /// Server credential handle that established this session, reused on renegotiation.
+    pub(in crate::https) server_cert: Option<Arc<Cert>>,
     /// A client stream's credentials and the server name it checks.
     pub(in crate::https) client: Option<(SecHandle, Vec<u16>)>,
 }
@@ -78,13 +81,16 @@ impl TlsStream {
             dwUpper: 0,
         };
         let mut incoming = Vec::new();
-        if let Err(e) = handshake(&mut sock, &mut ctx, false, &mut incoming) {
-            if ctx.dwLower != 0 || ctx.dwUpper != 0 {
-                // SAFETY: `ctx` is an initialized owned SChannel context being cleaned up on error.
-                unsafe { DeleteSecurityContext(&ctx) };
+        let server_cert = match handshake(&mut sock, &mut ctx, false, &mut incoming, None) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                if ctx.dwLower != 0 || ctx.dwUpper != 0 {
+                    // SAFETY: `ctx` is an initialized owned SChannel context being cleaned up on error.
+                    unsafe { DeleteSecurityContext(&ctx) };
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
+        };
         // SAFETY: `SecPkgContext_StreamSizes` is a plain Win32 C struct for which all-zeroes is valid.
         let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
         // SAFETY: `ctx` is an initialized SChannel context and `sizes` is a valid writable out-pointer.
@@ -111,6 +117,7 @@ impl TlsStream {
             needs_more_input: false,
             nonblocking: false,
             eof: false,
+            server_cert,
             client: None,
         })
     }
@@ -191,8 +198,11 @@ fn handshake(
     ctx: &mut SecHandle,
     mut have_ctx: bool,
     incoming: &mut Vec<u8>,
-) -> io::Result<()> {
-    let cert = if !have_ctx {
+    reuse_cert: Option<&Arc<Cert>>,
+) -> io::Result<Arc<Cert>> {
+    let cert = if let Some(c) = reuse_cert {
+        Arc::clone(c)
+    } else if !have_ctx {
         // Read the first TLS record so we can inspect SNI and serve a per-host leaf cert
         // signed by our session Root CA for probed or dynamically learned hosts.
         while incoming.len() < 5 {
@@ -212,10 +222,10 @@ fn handshake(
             Some(host) if crate::https::learn::needs_dynamic_cert(host) => cert_for_host(host),
             _ => cert(),
         }
+        .ok_or_else(|| io::Error::other("no certificate"))?
     } else {
-        cert()
-    }
-    .ok_or_else(|| io::Error::other("no certificate"))?;
+        cert().ok_or_else(|| io::Error::other("no certificate"))?
+    };
     {
         loop {
             if incoming.is_empty() {
@@ -275,7 +285,7 @@ fn handshake(
                         incoming.clear();
                     }
                     if rc == SEC_E_OK {
-                        return Ok(());
+                        return Ok(cert);
                     }
                 }
                 other => {
@@ -408,7 +418,16 @@ impl TlsStream {
                 true,
                 &mut self.incoming,
             ),
-            None => handshake(&mut self.sock, &mut self.ctx, true, &mut self.incoming),
+            None => handshake(
+                &mut self.sock,
+                &mut self.ctx,
+                true,
+                &mut self.incoming,
+                self.server_cert.as_ref(),
+            )
+            .map(|c| {
+                self.server_cert.get_or_insert(c);
+            }),
         });
         if self.nonblocking {
             let _ = self.sock.set_read_timeout(None);

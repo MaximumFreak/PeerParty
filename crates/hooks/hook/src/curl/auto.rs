@@ -18,7 +18,7 @@
 //!    PeerParty-answered host, OpenSSL's real `preverify_ok` result (verified against
 //!    PeerParty's session Root CA + SAN) is returned without running the game's CA pin.
 //!
-//! External hosts are never modified: PeerParty's Root CA is not loaded into their `SSL_CTX`, and their original `SSL_CTX_set_verify` callback runs untouched.
+//! External hosts normally get their own `SSL_CTX` (`libcurl` creates a fresh one per connection) with the original `SSL_CTX_set_verify` callback untouched. A caller reusing one `SSL_CTX` across PeerParty and external hosts will inherit the loaded CA on that context.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -253,9 +253,12 @@ struct Tracked {
     /// `CURLOPT_SSL_CTX_FUNCTION` (via `SSL_CTX_set_cert_verify_callback`).
     ssl_app_verify: HashMap<usize, (usize, usize)>,
     ssl_app_verify_order: VecDeque<usize>,
-    /// `ctx -> slot_addr` for any `SSL_CTX` whose `app_verify_callback` slot was observed.
-    ctx_app_verify: HashMap<usize, usize>,
+    /// `ctx -> (slot_addr, callback_addr)` for any `SSL_CTX` whose `app_verify_callback` slot was observed.
+    ctx_app_verify: HashMap<usize, (usize, usize)>,
     ctx_app_verify_order: VecDeque<usize>,
+    /// `SSL_CTX` pointers that already had PeerParty's session Root CA loaded (bounded).
+    ctx_ca_loaded: HashMap<usize, ()>,
+    ctx_ca_loaded_order: VecDeque<usize>,
     ssl_verify_cb: HashMap<usize, usize>,
     peerparty_ssls: HashSet<usize>,
     peerparty_ssls_order: VecDeque<usize>,
@@ -276,6 +279,10 @@ impl Tracked {
         self.peerparty_ssls_order.push_back(ssl);
         self.peerparty_ssls.insert(ssl);
     }
+}
+
+fn track_fifo<V>(map: &mut HashMap<usize, V>, order: &mut VecDeque<usize>, key: usize, val: V) {
+    crate::util::baas::bounded_fifo_insert(map, order, key, val, MAX_TRACKED, true);
 }
 
 struct OsslCopy {
@@ -465,14 +472,7 @@ fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
             t.ctx_verify_cb.remove(&ctx);
             if let Some(mask) = zero_word_mask(ctx) {
                 let t = &mut *t;
-                crate::util::baas::bounded_fifo_insert(
-                    &mut t.ctx_zero_mask,
-                    &mut t.ctx_zero_mask_order,
-                    ctx,
-                    mask,
-                    MAX_TRACKED,
-                    true,
-                );
+                track_fifo(&mut t.ctx_zero_mask, &mut t.ctx_zero_mask_order, ctx, mask);
             }
         }
     }
@@ -493,14 +493,7 @@ fn handle_ssl_new(index: usize, ctx: usize) -> usize {
     if ssl != 0 && ctx != 0 {
         let mut t = crate::sys::lock(&OSSL.tracked);
         let t = &mut *t;
-        crate::util::baas::bounded_fifo_insert(
-            &mut t.ssl_to_ctx,
-            &mut t.ssl_to_ctx_order,
-            ssl,
-            ctx,
-            MAX_TRACKED,
-            true,
-        );
+        track_fifo(&mut t.ssl_to_ctx, &mut t.ssl_to_ctx_order, ssl, ctx);
         if let Some(cb) = t.ctx_verify_cb.get(&ctx).copied() {
             // Never wipe ssl_verify_cb: live SSL handles on wrapped contexts rely on it
             // to invoke the game's callback for external hosts.
@@ -508,25 +501,22 @@ fn handle_ssl_new(index: usize, ctx: usize) -> usize {
         } else {
             t.ssl_verify_cb.remove(&ssl);
         }
-        if let Some(zero_mask) = t.ctx_zero_mask.remove(&ctx)
-            && let Some(ranges) = copy.code_ranges.get()
-            && let Some(app_cb) = find_new_ctx_code_cb(ctx, zero_mask, ranges)
-        {
-            crate::util::baas::bounded_fifo_insert(
+        let app_cb = if let Some(zero_mask) = t.ctx_zero_mask.remove(&ctx) {
+            copy.code_ranges
+                .get()
+                .and_then(|r| find_new_ctx_code_cb(ctx, zero_mask, r))
+                .inspect(|&cb| {
+                    track_fifo(&mut t.ctx_app_verify, &mut t.ctx_app_verify_order, ctx, cb);
+                })
+        } else {
+            t.ctx_app_verify.get(&ctx).copied()
+        };
+        if let Some(app_cb) = app_cb {
+            track_fifo(
                 &mut t.ssl_app_verify,
                 &mut t.ssl_app_verify_order,
                 ssl,
                 app_cb,
-                MAX_TRACKED,
-                true,
-            );
-            crate::util::baas::bounded_fifo_insert(
-                &mut t.ctx_app_verify,
-                &mut t.ctx_app_verify_order,
-                ctx,
-                app_cb.0,
-                MAX_TRACKED,
-                true,
             );
         } else {
             t.ssl_app_verify.remove(&ssl);
@@ -561,7 +551,7 @@ fn handle_ssl_connect(index: usize, ssl: usize) -> i32 {
         let ext = app.map(|a| a.0).or_else(|| {
             t.ssl_to_ctx
                 .get(&ssl)
-                .and_then(|ctx| t.ctx_app_verify.get(ctx).copied())
+                .and_then(|ctx| t.ctx_app_verify.get(ctx).map(|a| a.0))
         });
         (
             t.peerparty_ssls.contains(&ssl),
@@ -582,18 +572,24 @@ fn handle_ssl_connect(index: usize, ssl: usize) -> i32 {
 }
 
 fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
-    let ctx = crate::sys::lock(&OSSL.tracked)
-        .ssl_to_ctx
-        .get(&ssl)
-        .copied();
-    let Some(ctx) = ctx else {
-        return;
+    let (ctx, already_loaded) = {
+        let t = crate::sys::lock(&OSSL.tracked);
+        let Some(ctx) = t.ssl_to_ctx.get(&ssl).copied() else {
+            return;
+        };
+        (ctx, t.ctx_ca_loaded.contains_key(&ctx))
     };
     let Some(host) = crate::sys::read::utf8(host_ptr, 512) else {
         return;
     };
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() || !super::hooks::answered_here(&host) {
+        return;
+    }
+    if already_loaded {
+        let mut t = crate::sys::lock(&OSSL.tracked);
+        t.ssl_to_ctx.remove(&ssl);
+        t.insert_peerparty_ssl(ssl);
         return;
     }
     let copy = match OSSL.copies.get(index) {
@@ -612,6 +608,8 @@ fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
         let mut t = crate::sys::lock(&OSSL.tracked);
         t.ssl_to_ctx.remove(&ssl);
         t.insert_peerparty_ssl(ssl);
+        let t = &mut *t;
+        track_fifo(&mut t.ctx_ca_loaded, &mut t.ctx_ca_loaded_order, ctx, ());
     }
     let label = copy.label();
     crate::log::throttled_key(("curl ossl ca", label, &host), 1, |_| {
