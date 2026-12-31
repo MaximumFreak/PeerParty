@@ -657,7 +657,12 @@ fn poll_wait(x11_fd: c_int, shared: &Shared, timeout_ms: c_int) -> bool {
             return false;
         }
     } else {
-        std::thread::sleep(std::time::Duration::from_millis(timeout_ms as u64));
+        let ms = if timeout_ms < 0 {
+            16
+        } else {
+            timeout_ms as u64
+        };
+        std::thread::sleep(std::time::Duration::from_millis(ms));
     }
     true
 }
