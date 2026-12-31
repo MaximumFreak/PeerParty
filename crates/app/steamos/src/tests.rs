@@ -586,11 +586,11 @@ fn desktop_entry_quotes_exec_path_with_spaces_and_percent() {
         "unexpected desktop entry:\n{entry}"
     );
     assert!(
-        entry.contains("Path=/home/deck/My Apps 100%%/peerparty\n"),
+        entry.contains("Path=/home/deck/My Apps 100%/peerparty\n"),
         "unexpected desktop entry Path:\n{entry}"
     );
     assert!(
-        entry.contains("Icon=/home/deck/My Apps 100%%/peerparty/peerparty.png\n"),
+        entry.contains("Icon=/home/deck/My Apps 100%/peerparty/peerparty.png\n"),
         "unexpected desktop entry Icon:\n{entry}"
     );
     assert!(desktop_entry_content(Path::new("/home/deck/bad\npath")).is_err());

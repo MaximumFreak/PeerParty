@@ -84,15 +84,14 @@ pub(crate) fn desktop_entry_content(install_dir: &Path) -> Result<String, Steamo
     }
     let exec_path = format!("{raw_dir}/peerparty");
     let exec_bin = handoff::desktop_exec_arg(Path::new(&exec_path));
-    let escaped_dir = raw_dir.replace('%', "%%");
     Ok(format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=PeerParty\n\
          Comment=Local LAN, split-screen, and internet co-op\n\
          Exec={exec_bin}\n\
-         Path={escaped_dir}\n\
-         Icon={escaped_dir}/peerparty.png\n\
+         Path={raw_dir}\n\
+         Icon={raw_dir}/peerparty.png\n\
          Terminal=false\n\
          Categories=Game;Utility;\n\
          StartupWMClass=peerparty\n"
