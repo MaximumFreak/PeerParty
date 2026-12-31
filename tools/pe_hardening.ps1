@@ -117,6 +117,9 @@ if ($ForbidDynamicCrt -or $RequireCet -or $RequireCfg -or $Format -eq "PE32") {
 
     function Convert-RvaToOffset {
         param([UInt32]$Rva)
+        if ($Rva -eq 0) {
+            return -1
+        }
         if ($Rva -lt $sizeOfHeaders -and $Rva -lt $bytes.Length) {
             return [int64]$Rva
         }
@@ -207,6 +210,7 @@ if ($RequireCfg -or $Format -eq "PE32") {
 if ($RequireCet) {
     $cetVerified = $false
     $exDllChars = [UInt32]0
+    $exDllCharsCount = 0
     # IMAGE_DIRECTORY_ENTRY_DEBUG (index 6)
     if ($numRvaAndSizes -gt 6 -and ($dataDirStart + 7 * 8) -le $bytes.Length) {
         $debugRva = [BitConverter]::ToUInt32($bytes, $dataDirStart + 6 * 8)
@@ -225,20 +229,32 @@ if ($RequireCet) {
                     $sizeOfData = [BitConverter]::ToUInt32($bytes, $entryOff + 16)
                     $addrOfRawData = [BitConverter]::ToUInt32($bytes, $entryOff + 20)
                     $ptrToRawData = [BitConverter]::ToUInt32($bytes, $entryOff + 24)
+                    if ($ptrToRawData -eq 0 -and $addrOfRawData -eq 0) {
+                        throw "PE CET check failed: $label has EX_DLLCHARACTERISTICS debug entry with zero PointerToRawData and AddressOfRawData"
+                    }
                     $dataOff = if ($ptrToRawData -ne 0) {
                         [int64]$ptrToRawData
-                    } else {
+                    } elseif ($addrOfRawData -ne 0) {
                         Convert-RvaToOffset $addrOfRawData
+                    } else {
+                        -1
                     }
                     if ($sizeOfData -lt 4 -or $dataOff -lt 0 -or ($dataOff + 4) -gt $bytes.Length) {
                         throw "PE CET check failed: $label has invalid EX_DLLCHARACTERISTICS debug data"
                     }
-                    $exDllChars = [BitConverter]::ToUInt32($bytes, [int]$dataOff)
+                    $entryVal = [BitConverter]::ToUInt32($bytes, [int]$dataOff)
+                    if ($exDllCharsCount -gt 0) {
+                        if ($entryVal -ne $exDllChars) {
+                            throw "PE CET check failed: $label has multiple disagreeing EX_DLLCHARACTERISTICS debug entries (0x$($exDllChars.ToString('X8')) vs 0x$($entryVal.ToString('X8')))"
+                        }
+                        throw "PE CET check failed: $label has multiple EX_DLLCHARACTERISTICS debug entries ($($exDllCharsCount + 1))"
+                    }
+                    $exDllCharsCount++
+                    $exDllChars = $entryVal
                     # IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT == 0x0001
                     if (($exDllChars -band 0x0001) -ne 0) {
                         $cetVerified = $true
                     }
-                    break
                 }
             }
         }
