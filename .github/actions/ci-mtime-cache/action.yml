@@ -1,10 +1,14 @@
 name: CI Workspace Mtime Cache
-description: Restores or saves SHA-256-verified source mtimes alongside Swatinem/rust-cache workspace artifacts.
+description: Stamps rolling cache buckets and restores/saves SHA-256-verified source mtimes alongside Swatinem/rust-cache workspace artifacts.
 
 inputs:
   mode:
-    description: "'restore' before cargo builds, or 'save' after cargo builds on cache miss"
+    description: "'stamp' before rust-cache, 'restore' after rust-cache, or 'save' after cargo builds on cache miss"
     required: true
+  bucket:
+    description: "Rolling cache bucket identifier used when mode is 'stamp'"
+    required: false
+    default: ""
   no-build-sha:
     description: "Set to '1' when the following cargo step embeds no git SHA (required to restore mtimes)"
     required: false
@@ -17,6 +21,7 @@ runs:
       shell: bash
       env:
         MTIME_MODE: ${{ inputs.mode }}
+        MTIME_BUCKET: ${{ inputs.bucket }}
         PEERPARTY_NO_BUILD_SHA: ${{ inputs.no-build-sha }}
       run: |
         set -euo pipefail
@@ -24,4 +29,8 @@ runs:
         if ! command -v "$py" >/dev/null 2>&1; then
           py=python
         fi
-        "$py" tools/ci_mtime_cache.py "$MTIME_MODE"
+        if [ "$MTIME_MODE" = "stamp" ]; then
+          "$py" tools/ci_mtime_cache.py stamp "$MTIME_BUCKET"
+        else
+          "$py" tools/ci_mtime_cache.py "$MTIME_MODE"
+        fi

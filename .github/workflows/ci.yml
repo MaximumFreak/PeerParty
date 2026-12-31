@@ -55,6 +55,7 @@ jobs:
       hook_x64_cached: ${{ steps.hook_cache_x64.outputs.cache-hit == 'true' }}
       hook_x86_cached: ${{ steps.hook_cache_x86.outputs.cache-hit == 'true' }}
       hooks_cached: ${{ steps.hook_cache_x64.outputs.cache-hit == 'true' && steps.hook_cache_x86.outputs.cache-hit == 'true' }}
+      ws_cache_bucket: ${{ steps.plan.outputs.ws_cache_bucket }}
 
     steps:
       - name: Check out repository
@@ -122,6 +123,10 @@ jobs:
             fi
           fi
           python3 tools/workspace_graph.py ci-plan --github-output
+          # 4-hour UTC rolling bucket so main refreshes workspace crate caches cleanly
+          # without waiting for Cargo.lock to change (old buckets prefix-restore and are pruned).
+          utc_hour="$(date -u +%H)"
+          printf 'ws_cache_bucket=b-%s-%02d\n' "$(date -u +%Y%m%d)" "$(( 10#$utc_hour / 4 ))" >> "$GITHUB_OUTPUT"
 
       - name: Check x64 hook DLL cache
         id: hook_cache_x64
@@ -420,6 +425,12 @@ jobs:
         with:
           component: clippy
 
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
       - name: Cache Cargo artifacts
         id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -487,6 +498,12 @@ jobs:
         uses: ./.github/actions/setup-rust-win
         with:
           component: clippy
+
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
 
       - name: Cache Cargo artifacts
         id: rust_cache
@@ -612,6 +629,12 @@ jobs:
           target: i686-pc-windows-msvc
           component: clippy
 
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
       - name: Cache Cargo artifacts
         id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -688,6 +711,12 @@ jobs:
         uses: ./.github/actions/setup-rust-win
         with:
           component: clippy
+
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
 
       - name: Cache Cargo artifacts
         id: rust_cache
@@ -789,6 +818,12 @@ jobs:
         uses: ./.github/actions/setup-rust-win
         with:
           target: ${{ matrix.arch == 'x86' && 'i686-pc-windows-msvc' || '' }}
+
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
 
       - name: Cache Cargo artifacts
         id: rust_cache
@@ -894,6 +929,12 @@ jobs:
         with:
           target: ${{ steps.hooks_check.outputs.need_i686 }}
 
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
       - name: Cache Cargo artifacts
         id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -970,6 +1011,12 @@ jobs:
         uses: ./.github/actions/setup-rust-linux
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
 
       - name: Cache Cargo artifacts
         id: rust_cache
@@ -1087,6 +1134,12 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
+
       - name: Cache Cargo artifacts
         id: rust_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -1184,6 +1237,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
 
       - name: Cache Cargo artifacts
         id: rust_cache
@@ -1293,6 +1352,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Stamp rolling workspace cache bucket
+        uses: ./.github/actions/ci-mtime-cache
+        with:
+          mode: stamp
+          bucket: ${{ needs.changes.outputs.ws_cache_bucket }}
 
       - name: Cache Cargo artifacts
         id: rust_cache
@@ -1558,6 +1623,7 @@ jobs:
       group: nightly-release
       cancel-in-progress: false
     permissions:
+      actions: write
       contents: write
       id-token: write
       attestations: write
@@ -1653,3 +1719,12 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           target-sha: ${{ github.sha }}
+
+      - name: Prune superseded workspace caches
+        if: steps.guard.outputs.should_publish == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: python3 tools/ci_prune_caches.py

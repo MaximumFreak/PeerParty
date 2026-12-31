@@ -225,6 +225,28 @@ class CiMtimeCacheTests(unittest.TestCase):
             self.assertIn("Compiling a", r4.stderr)
             self.assertIn("Compiling b", r4.stderr)
 
+    def test_stamp_bucket_and_restore_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._make_mini_workspace(root)
+            marker = root / cmc.BUCKET_DIR / cmc.BUCKET_FILE
+
+            rc = cmc.main(["--root", str(root), "stamp", "b-20261231-04"])
+            self.assertEqual(rc, 0)
+            self.assertTrue(marker.is_file())
+            self.assertEqual(marker.read_text(encoding="utf-8").strip(), "b-20261231-04")
+
+            # Restore removes the bucket marker even when PEERPARTY_NO_BUILD_SHA=0.
+            env_zero = dict(os.environ, PEERPARTY_NO_BUILD_SHA="0")
+            r = subprocess.run(
+                [sys.executable, str(pathlib.Path(cmc.__file__)), "--root", str(root), "restore"],
+                env=env_zero,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse((root / cmc.BUCKET_DIR).exists())
+
 
 if __name__ == "__main__":
     unittest.main()
