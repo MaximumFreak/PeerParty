@@ -377,23 +377,31 @@ pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
     super::send_batch_seq(sock, pkts)
 }
 
-/// with broadcast on. std can't set SO_REUSEADDR before bind, so this builds the socket
-/// with winsock.
+/// A UDP socket on `ip:port` that every copy on this machine can share (`SO_REUSEADDR`:
+/// each gets the broadcasts), with broadcast on. std can't set `SO_REUSEADDR` before bind,
+/// so this builds the socket with winsock.
 pub fn shared_udp_socket(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
     use windows_sys::Win32::Networking::WinSock::{
         AF_INET, IN_ADDR, INVALID_SOCKET, IPPROTO_UDP, SO_BROADCAST, SO_REUSEADDR, SOCK_DGRAM,
         SOCKADDR, SOCKADDR_IN, SOL_SOCKET, WSADATA, WSAStartup, bind, closesocket, setsockopt,
         socket,
     };
-    // SAFETY: Standard Winsock init/socket/setsockopt/bind sequence; socket is closed on error
-    // and transferred into `UdpSocket` on success.
-    unsafe {
-        let mut data: WSADATA = std::mem::zeroed();
-        // Returns the error itself (WSAGetLastError isn't usable before it succeeds).
-        let ret = WSAStartup(0x0202, &mut data);
-        if ret != 0 {
-            return Err(io::Error::from_raw_os_error(ret));
+    static WSA_INIT: std::sync::OnceLock<Result<(), i32>> = std::sync::OnceLock::new();
+    let wsa = *WSA_INIT.get_or_init(|| {
+        // SAFETY: Standard one-time Winsock initialization with a zeroed `WSADATA` out buffer.
+        unsafe {
+            let mut data: WSADATA = std::mem::zeroed();
+            // Returns the error itself (WSAGetLastError isn't usable before it succeeds).
+            let ret = WSAStartup(0x0202, &mut data);
+            if ret == 0 { Ok(()) } else { Err(ret) }
         }
+    });
+    if let Err(ret) = wsa {
+        return Err(io::Error::from_raw_os_error(ret));
+    }
+    // SAFETY: Winsock is initialized above; socket is closed on error and transferred into
+    // `UdpSocket` on success.
+    unsafe {
         let s = socket(AF_INET as i32, SOCK_DGRAM, IPPROTO_UDP);
         if s == INVALID_SOCKET {
             return Err(io::Error::last_os_error());

@@ -14,27 +14,9 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
         0xC3D2_E1F0,
     ];
     let bits = (data.len() as u64).wrapping_mul(8);
-    let (blocks, rem) = data.as_chunks::<64>();
-    for block in blocks {
+    crate::for_each_padded_block(data, bits.to_be_bytes(), |block| {
         compress_block(&mut h, block);
-    }
-    let mut tail = [0u8; 128];
-    if let Some(dst) = tail.get_mut(..rem.len()) {
-        dst.copy_from_slice(rem);
-    }
-    if let Some(slot) = tail.get_mut(rem.len()) {
-        *slot = 0x80;
-    }
-    let total_tail_len = if rem.len() < 56 { 64 } else { 128 };
-    if let Some(dst) = tail.get_mut(total_tail_len - 8..total_tail_len) {
-        dst.copy_from_slice(&bits.to_be_bytes());
-    }
-    if let Some(active) = tail.get(..total_tail_len) {
-        let (tail_blocks, _) = active.as_chunks::<64>();
-        for block in tail_blocks {
-            compress_block(&mut h, block);
-        }
-    }
+    });
     let mut out = [0u8; 20];
     for (dst, x) in out.as_chunks_mut::<4>().0.iter_mut().zip(h.iter()) {
         *dst = x.to_be_bytes();

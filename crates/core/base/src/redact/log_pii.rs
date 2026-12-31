@@ -120,16 +120,14 @@ impl LogPii {
                 hostnames.push(short.to_string());
             }
         }
-        hostnames.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        hostnames.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        sort_dedup_ci(&mut hostnames);
 
         let mut usernames: Vec<String> = candidate_users
             .into_iter()
             .map(|u| u.trim().to_string())
             .filter(|u| u.len() >= 3 && !is_generic_username(u) && !is_non_personal_user_dir(u))
             .collect();
-        usernames.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        usernames.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        sort_dedup_ci(&mut usernames);
 
         Self {
             home_prefixes,
@@ -137,6 +135,11 @@ impl LogPii {
             usernames,
         }
     }
+}
+
+fn sort_dedup_ci(items: &mut Vec<String>) {
+    items.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    items.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
 }
 
 fn is_bare_root(p: &str) -> bool {
