@@ -683,7 +683,7 @@ pub fn sandbox_path(fs: &Path, zone: Zone, rel: &str) -> PathBuf {
 /// The part of `rel` that is one game's saves (`Zone::seed_depth`), None when `rel` is
 /// above that (the vendor's folder alone).
 pub fn seed_root(zone: Zone, rel: &str) -> Option<String> {
-    let comps: Vec<&str> = rel.split('\\').filter(|c| !c.is_empty()).collect();
+    let comps: Vec<&str> = rel.split(['\\', '/']).filter(|c| !c.is_empty()).collect();
     let n = zone.seed_depth(rel);
     comps.get(..n).map(|s| s.join("\\"))
 }
@@ -691,7 +691,7 @@ pub fn seed_root(zone: Zone, rel: &str) -> Option<String> {
 /// Whether a path in the game's folder is in a folder of saves (`STRICT_GAME_DIR`): a
 /// later player never reads player 1's there.
 pub fn strict_in_game_dir(rel: &str) -> bool {
-    let mut it = rel.split('\\').filter(|c| !c.is_empty());
+    let mut it = rel.split(['\\', '/']).filter(|c| !c.is_empty());
     let Some(mut prev) = it.next() else {
         return false;
     };
@@ -722,7 +722,7 @@ const NOISE_EXTENSIONS: &[&str] = &["log", "tmp", "dmp"];
 /// loader's log, say) rather than a save: the save manager doesn't list or copy it.
 pub fn noise_in_game_dir(rel: &str) -> bool {
     let mut prev: Option<&str> = None;
-    for comp in rel.split('\\').filter(|c| !c.is_empty()) {
+    for comp in rel.split(['\\', '/']).filter(|c| !c.is_empty()) {
         if let Some(dir) = prev
             && NOISE_GAME_DIR.iter().any(|d| dir.eq_ignore_ascii_case(d))
         {

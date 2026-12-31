@@ -186,6 +186,10 @@ impl GlSurfaceCapture {
                     return true;
                 }
                 let Some(wait) = gl.client_wait_sync else {
+                    if let Some(del) = gl.delete_sync {
+                        // SAFETY: `s` is a valid non-null GL sync object owned by this slot.
+                        unsafe { del(s) };
+                    }
                     slot.sync = GlSlotSync::Ready;
                     return true;
                 };
