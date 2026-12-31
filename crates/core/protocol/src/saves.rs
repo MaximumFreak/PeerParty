@@ -353,6 +353,7 @@ fn normalize_slow(path: &str) -> String {
         return p.to_string();
     }
     let (prefix, rest) = split_drive_prefix(p);
+    let leading_sep = prefix.is_empty() && rest.starts_with('\\');
     let mut stack: Vec<&str> = Vec::new();
     for comp in rest.split('\\') {
         match comp {
@@ -364,7 +365,13 @@ fn normalize_slow(path: &str) -> String {
         }
     }
     if stack.is_empty() {
-        prefix.to_string()
+        if leading_sep {
+            "\\".to_string()
+        } else {
+            prefix.to_string()
+        }
+    } else if leading_sep {
+        format!("\\{}", stack.join("\\"))
     } else if prefix.is_empty() || prefix.ends_with('\\') {
         format!("{prefix}{}", stack.join("\\"))
     } else {
