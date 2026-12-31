@@ -111,10 +111,14 @@ fn key(room: &str) -> String {
 /// UTF-8 bytes, falling back to an owned lossy `String` otherwise.
 fn with_key_bytes<R>(room: &[u8], f: impl FnOnce(&str) -> R) -> R {
     let mut buf = [0u8; 64];
-    buf[..4].copy_from_slice(b"eos:");
-    if let Some(dst) = buf.get_mut(4..4 + room.len()) {
+    if let Some(prefix) = buf.get_mut(..4) {
+        prefix.copy_from_slice(b"eos:");
+    }
+    if let Some(end) = 4usize.checked_add(room.len())
+        && let Some(dst) = buf.get_mut(4..end)
+    {
         dst.copy_from_slice(room);
-        if let Some(slice) = buf.get(..4 + room.len())
+        if let Some(slice) = buf.get(..end)
             && let Ok(k) = std::str::from_utf8(slice)
         {
             return f(k);

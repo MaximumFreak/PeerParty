@@ -275,7 +275,10 @@ pub unsafe fn to_string(kind: Kind, id: usize, buf: *mut c_char, len: *mut i32) 
         return INVALID_PARAMETERS;
     };
     let hex = peer_hex_cstr(peer);
-    let text = std::str::from_utf8(&hex[..32]).unwrap_or("");
+    let text = hex
+        .get(..32)
+        .and_then(|s| std::str::from_utf8(s).ok())
+        .unwrap_or("");
     // SAFETY: Caller upholds `copy_cstr_i32`'s buffer/length contract.
     unsafe { copy_cstr_i32(text, buf, len) }
 }

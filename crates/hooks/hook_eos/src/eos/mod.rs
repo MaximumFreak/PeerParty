@@ -579,7 +579,7 @@ fn lan_answer(name: &str) -> Option<usize> {
 fn interface_of(name: &str) -> Option<&str> {
     let rest = name.strip_prefix("EOS_")?;
     let end = rest.find('_')?;
-    Some(&name[..4 + end + 1])
+    name.get(..4 + end + 1)
 }
 
 /// Whether the LAN layer answers functions of `name`'s interface (so its handles there
