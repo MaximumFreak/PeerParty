@@ -36,6 +36,9 @@ runs:
           "-C",
           "control-flow-guard"
         )
+        if ($env:HOOK_ARCH -eq "x64") {
+          $flags += "-Clink-arg=/CETCOMPAT"
+        }
         $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
 
         if ($env:HOOK_PROFILE -eq "release") {
@@ -50,8 +53,13 @@ runs:
         $dll = (Resolve-Path "target/$targetTriple/$profileDir/peerparty_hook.dll").Path
 
         # Verify PE DllCharacteristics hardening flags (including /GUARD:CF) and static CRT imports.
-        $peFormat = if ($env:HOOK_ARCH -eq "x64") { "PE32+" } else { "PE32" }
-        & ./tools/pe_hardening.ps1 -Path $dll -Format $peFormat -DisplayName $outName -RequireCfg -ForbidDynamicCrt
+        # -RequireNoSeh is omitted because lld-link leaves NO_SEH (0x0400) unset (DllCharacteristics=0x4160).
+        if ($env:HOOK_ARCH -eq "x64") {
+          & ./tools/pe_hardening.ps1 -Path $dll -Format PE32+ -DisplayName $outName -RequireCfg -RequireCet -ForbidDynamicCrt
+        } else {
+          # x86 uses frame-based SEH and Windows CET shadow stack is x64-only.
+          & ./tools/pe_hardening.ps1 -Path $dll -Format PE32 -DisplayName $outName -RequireCfg -ForbidDynamicCrt
+        }
 
         New-Item -ItemType Directory -Force "hook-out" | Out-Null
         Copy-Item $dll "hook-out/$outName"

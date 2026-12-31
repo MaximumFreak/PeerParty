@@ -46,6 +46,7 @@ runs:
         target: x86_64-pc-windows-msvc
         profile: testexe
         artifacts: peerparty.exe=${{ steps.win_sha.outputs.sha256 }}
+        extra-artifacts-dir: hook-dlls
 
     - name: Generate Linux nightly CycloneDX SBOM
       uses: ./.github/actions/generate-sbom

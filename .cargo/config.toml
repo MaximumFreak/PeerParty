@@ -1,7 +1,7 @@
 # Static CRT: no vcruntime140.dll dependency, so peerparty.exe runs on PCs without the
 # VC++ redistributable (and nothing extra has to be injected next to the hook DLL).
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/CETCOMPAT"]
 
 # 32-bit games: the x86 hook DLL. Keep EBP frame pointers so RtlCaptureStackBackTrace
 # (caller-origin single-instance checks, driver stack checks, exit traces) can walk out

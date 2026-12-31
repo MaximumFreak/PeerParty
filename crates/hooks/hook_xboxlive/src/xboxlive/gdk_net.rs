@@ -117,7 +117,7 @@ pub(super) unsafe fn arm_opt<T>(
         && addr != skip_if_eq
     {
         // SAFETY: Caller guarantees `a` is a verified `xgameruntime.dll` vtable entry for `T`.
-        let target: T = unsafe { std::mem::transmute_copy(&a) };
+        let target: T = unsafe { T::from_ptr(a as *const ()) };
         let _ = arm(slot, target, detour, label);
     }
 }

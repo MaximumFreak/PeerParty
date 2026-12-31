@@ -1129,6 +1129,8 @@ jobs:
 
       - name: Verify Linux release ELF hardening flags
         shell: bash
+        # --require-cet is omitted because stable rustc does not emit CET IBT+SHSTK notes
+        # on Linux GNU targets (-Zcf-protection=full is nightly-only).
         run: bash tools/elf_hardening.sh --max-glibc 2.35 target/release/peerparty
 
   win-release-check:
@@ -1171,7 +1173,8 @@ jobs:
             "-Clink-arg=/PDBALTPATH:%_PDB%",
             "-Ctarget-feature=+crt-static",
             "-C",
-            "control-flow-guard"
+            "control-flow-guard",
+            "-Clink-arg=/CETCOMPAT"
           )
           $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
           cargo build --locked --release -p peerparty --bin peerparty
@@ -1181,7 +1184,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          & ./tools/pe_hardening.ps1 -Path target/release/peerparty.exe -Format PE32+ -RequireCfg -ForbidDynamicCrt
+          # -RequireNoSeh is omitted because lld-link leaves NO_SEH (0x0400) unset (DllCharacteristics=0x4160).
+          & ./tools/pe_hardening.ps1 -Path target/release/peerparty.exe -Format PE32+ -RequireCfg -RequireCet -ForbidDynamicCrt
 
   check:
     name: Build & Test
@@ -1256,7 +1260,7 @@ jobs:
 
   publish-nightly:
     name: Publish Rolling Nightly Pre-release
-    needs: [check, check-linux]
+    needs: [changes, check, check-linux]
     if: >-
       always() &&
       github.event_name == 'push' &&
@@ -1312,6 +1316,22 @@ jobs:
         with:
           name: peerparty-exe
           path: release-assets
+
+      - name: Restore cached hook DLLs for SBOM
+        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hooks_cached == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hook-dlls
+          key: hooks-testexe-v5-${{ needs.changes.outputs.hook_hash }}
+          enableCrossOsArchive: true
+
+      - name: Download freshly built hook DLLs for SBOM
+        if: steps.guard.outputs.should_publish == 'true' && needs.changes.outputs.hooks_cached != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ci-hooks-*
+          merge-multiple: true
+          path: hook-dlls
 
       - name: Download Linux CI binary
         if: steps.guard.outputs.should_publish == 'true'
