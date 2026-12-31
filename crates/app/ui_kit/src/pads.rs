@@ -148,6 +148,7 @@ pub struct PadThread {
     devices: Arc<Mutex<Vec<DeviceInfo>>>,
     devices_gen: Arc<AtomicU64>,
     device_count: Arc<AtomicUsize>,
+    thread: Option<std::thread::JoinHandle<()>>,
     held: u32,
     right_stick_y: f32,
     triggers: u8,
@@ -160,6 +161,9 @@ impl Drop for PadThread {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.wake.request_stop();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
 
@@ -181,7 +185,7 @@ impl PadThread {
         let devs_shared = devices.clone();
         let devs_gen = devices_gen.clone();
         let devs_count = device_count.clone();
-        if let Err(e) = std::thread::Builder::new()
+        let thread = match std::thread::Builder::new()
             .name("pads".into())
             .spawn(move || {
                 let mut pads = pad::Pads::new();
@@ -262,10 +266,13 @@ impl PadThread {
                     }
                     std::thread::sleep(Duration::from_millis(16));
                 }
-            })
-        {
-            eprintln!("peerparty: pads thread failed to spawn: {e}");
-        }
+            }) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                eprintln!("peerparty: pads thread failed to spawn: {e}");
+                None
+            }
+        };
         PadThread {
             rx,
             front,
@@ -275,6 +282,7 @@ impl PadThread {
             devices,
             devices_gen,
             device_count,
+            thread,
             held: 0,
             right_stick_y: 0.0,
             triggers: 0,

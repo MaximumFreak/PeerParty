@@ -93,6 +93,8 @@ pub fn stable_id(non_roamable_id: &str, vid: u16, pid: u16, ordinal: usize) -> u
 pub struct WgiPads {
     list: Arc<Mutex<Vec<WgiPad>>>,
     stop: Arc<AtomicBool>,
+    #[cfg(windows)]
+    wake: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -102,10 +104,11 @@ impl WgiPads {
     pub fn start() -> WgiPads {
         let list = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (l, s) = (list.clone(), stop.clone());
+        let wake = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let (l, s, w) = (list.clone(), stop.clone(), wake.clone());
         let thread = match std::thread::Builder::new()
             .name("peerparty-wgi-pads".into())
-            .spawn(move || win::run(l, s))
+            .spawn(move || win::run(l, s, w))
         {
             Ok(h) => Some(h),
             Err(e) => {
@@ -115,7 +118,12 @@ impl WgiPads {
                 None
             }
         };
-        WgiPads { list, stop, thread }
+        WgiPads {
+            list,
+            stop,
+            wake,
+            thread,
+        }
     }
 
     /// Starts a no-op reader on non-Windows targets.
@@ -134,6 +142,8 @@ impl WgiPads {
         WgiPads {
             list: Arc::new(Mutex::new(Vec::new())),
             stop: Arc::new(AtomicBool::new(false)),
+            #[cfg(windows)]
+            wake: Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
             thread: None,
         }
     }
@@ -153,6 +163,13 @@ impl WgiPads {
 impl Drop for WgiPads {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        #[cfg(windows)]
+        {
+            let (lock, cv) = &*self.wake;
+            let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *stopped = true;
+            cv.notify_all();
+        }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -434,7 +451,11 @@ mod win {
         (vid, pid, non_roamable, display)
     }
 
-    pub(super) fn run(list: Arc<Mutex<Vec<WgiPad>>>, stop: Arc<AtomicBool>) {
+    pub(super) fn run(
+        list: Arc<Mutex<Vec<WgiPad>>>,
+        stop: Arc<AtomicBool>,
+        wake: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    ) {
         let Some(com) = ComBase::load() else { return };
         // RO_INIT_MULTITHREADED (1).
         // SAFETY: Initializes WinRT MTA on this dedicated thread; matched by `com.uninit` below.
@@ -560,7 +581,9 @@ mod win {
                 } else {
                     250
                 };
-                std::thread::sleep(Duration::from_millis(sleep_ms));
+                let (lock, cv) = &*wake;
+                let stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = cv.wait_timeout_while(stopped, Duration::from_millis(sleep_ms), |s| !*s);
             }
             // Drop cached COM refs while WinRT MTA is still initialized.
             drop(meta_cache);
