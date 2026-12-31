@@ -52,6 +52,7 @@ runs:
         profile: nightly
         artifacts: peerparty.exe=${{ steps.win_sha.outputs.sha256 }}
         extra-artifacts-dir: hook-dlls
+        require_extra_artifacts: "true"
 
     - name: Generate Linux nightly CycloneDX SBOM
       uses: ./.github/actions/generate-sbom
@@ -62,6 +63,7 @@ runs:
         profile: nightly
         artifacts: PeerParty-Linux-SteamOS.AppImage=${{ steps.package.outputs.sha256 }}
         extra-artifacts-dir: linux-bin
+        require_extra_artifacts: "true"
 
     - name: Stage THIRD-PARTY-NOTICES.md and SHA256SUMS for attestation and signing
       shell: bash
