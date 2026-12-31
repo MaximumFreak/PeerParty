@@ -27,6 +27,7 @@
 mod bridge;
 pub mod code;
 mod config;
+pub(crate) mod dgram_wire;
 pub mod dht;
 mod disc;
 mod dispatch;

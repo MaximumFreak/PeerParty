@@ -19,10 +19,6 @@ use crate::wire::{MAX_FRAME, Msg};
 /// of its memory. Both sides of a public session are public to each other, so a sender
 /// drops a frame this big instead of having its connection cut.
 pub(crate) const PUBLIC_FRAME_MAX: usize = 2 << 20;
-/// Bytes queued for one peer that hasn't taken them yet. A peer that stops reading (a
-/// hung game, a broken path) is cut at this point instead of growing our memory without
-/// end: it reconnects and starts again. Four of the largest frames.
-pub(crate) const SEND_QUEUE_MAX: usize = 4 * MAX_FRAME;
 /// How long a connection that lost a tie-break (see `Conn::retire`) gets to deliver what
 /// was already queued on it before it is cut.
 const RETIRE_GRACE: Duration = Duration::from_secs(10);

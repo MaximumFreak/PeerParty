@@ -50,15 +50,18 @@ pub use lobby::{
     Attr, Filter, Lobby, Member, Op, Permission, Query, Value, find_attr, remove_attr, set_attr,
 };
 pub use mesh::DISCOVERY_PORT;
-#[cfg(feature = "test-util")]
-#[doc(hidden)]
-pub use peerparty_base::force_loopback_for_test;
+pub use peerparty_base::unhex;
 pub use peerparty_base::{
-    com, hash, hex, hmac_sha256, loopback_only, md5, own, redact, sha1, sync, unhex, vcall,
-    wide_str,
+    com, hash, hex, hmac_sha256, loopback_only, md5, own, redact, sha1, sync, wide_str,
 };
 pub use sys::{PollInterest, PollReady, poll_tcp_pair};
 pub use wire::JoinResult;
+
+// --- Test & fuzz utilities ---
+
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use peerparty_base::force_loopback_for_test;
 
 /// Decodes and round-trip encodes a LAN wire message (for fuzz testing).
 #[cfg(feature = "test-util")]

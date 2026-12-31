@@ -37,7 +37,7 @@ pub fn forged_datagram(as_peer: PeerId, socket: &str, bytes: &[u8]) -> Vec<u8> {
         reliable: false,
         data: bytes.to_vec(),
     };
-    let d = crate::mesh::unreliable_datagram(as_peer, None, &msg);
+    let d = crate::inet::dgram_wire::unreliable_datagram(as_peer, None, &msg);
     let mut f = vec![F_DGRAM];
     f.extend_from_slice(&(d.len() as u16).to_le_bytes());
     f.extend_from_slice(&d);

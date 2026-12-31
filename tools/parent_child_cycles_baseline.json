@@ -174,15 +174,7 @@
       "inet::session::registry",
       "inet::session::state_machine",
       "inet::session::state_machine::frames",
-      "inet::shared",
-      "mesh",
-      "mesh::board",
-      "mesh::conn",
-      "mesh::datagram",
-      "mesh::framing",
-      "mesh::sink",
-      "mesh::transport",
-      "mesh::types"
+      "inet::shared"
     ],
     [
       "lan",
@@ -227,16 +219,6 @@
       "child::filter",
       "child::handover",
       "child::hook",
-      "demonware",
-      "https",
-      "https::client",
-      "https::learn",
-      "https::server",
-      "https::tls",
-      "https::tls::cache",
-      "https::tls::root_store",
-      "https::tls::stream",
-      "https::tls::trust",
       "invite",
       "invite::delivery",
       "invite::learned",
@@ -250,8 +232,18 @@
       "net::vlan::board",
       "net::vlan::caller",
       "net::vlan::state",
-      "net::ws2_check",
-      "steam"
+      "net::ws2_check"
+    ],
+    [
+      "https",
+      "https::client",
+      "https::learn",
+      "https::server",
+      "https::tls",
+      "https::tls::cache",
+      "https::tls::root_store",
+      "https::tls::stream",
+      "https::tls::trust"
     ],
     [
       "curl",

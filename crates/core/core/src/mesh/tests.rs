@@ -22,10 +22,11 @@ use super::types::{
     TransportHandle, WireFrame, caps_body, datagram, encode_unreliable_chan, set_seq,
 };
 use super::{
-    Config, Dialing, DialingGuard, HANDSHAKE_TIMEOUT, LAN_UPGRADE_EVERY, SEND_QUEUE_MAX, Sink,
-    Upgrades, WaitingGuard, start, subnet_broadcasts, unreliable_datagram,
+    Config, Dialing, DialingGuard, HANDSHAKE_TIMEOUT, LAN_UPGRADE_EVERY, Sink, Upgrades,
+    WaitingGuard, start, subnet_broadcasts,
 };
 use crate::id::PeerId;
+use crate::inet::dgram_wire::{SEND_QUEUE_MAX, unreliable_datagram};
 use crate::sync::Mutex;
 use crate::sys::keepalive;
 use crate::wire::{MAX_FRAME, Msg};
