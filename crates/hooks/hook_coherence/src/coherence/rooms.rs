@@ -9,16 +9,27 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Lobby, Permission, Query};
+use peerparty_core::{Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::baas::{attr_string, bounded_fifo_insert, pub_attr};
-use crate::util::encoding::{random_text, uuid};
+use crate::util::baas::{attr_string, pub_attr};
+use crate::util::encoding::random_text;
 use crate::util::json::Json;
+use crate::util::time::iso_secs as format_iso8601;
 use crate::util::time::unix_now as unix_secs;
 
-use super::auth::{error_json, local_identity};
-use super::{ROOM_NS, WORLD_NS, hub as ws, rs};
+use super::auth::error_json;
+use super::{WORLD_NS, hub as ws, rs};
+
+mod gameservers;
+mod lan;
+
+pub use gameservers::{handle_gameservers, handle_legacy_match};
+pub use lan::RoomSyncError;
+use lan::{all_visible_rooms, leave_lan_lobbies, persist_remote_room, publish_room_to_lan};
+#[cfg(test)]
+use lan::{ensure_lan_room_membership, merge_visible_rooms, should_leave_remote_room};
+pub(super) use lan::{ensure_remote_room_joined, leave_room_if_remote, room_member_peers};
 
 /// Default region advertised to coherence clients. Avoid `"local"` because some SDK
 /// code paths special-case `"local"` for WebGL/local-RS ports.
@@ -48,23 +59,10 @@ pub struct RoomRecord {
     pub lan_lobby_id: Option<String>,
 }
 
-#[derive(Clone)]
-struct GameServerRecord {
-    id: String,
-    region: String,
-    ip: String,
-    port: u16,
-    status: String,
-    tags: Vec<String>,
-    kv: HashMap<String, String>,
-}
-
 #[derive(Default)]
 struct RoomsState {
     rooms: HashMap<u64, RoomRecord>,
     room_order: VecDeque<u64>,
-    gameservers: HashMap<String, GameServerRecord>,
-    gameserver_order: VecDeque<String>,
 }
 
 impl RoomsState {
@@ -92,33 +90,12 @@ impl RoomsState {
         }
         removed
     }
-
-    fn insert_gameserver(&mut self, id: String, rec: GameServerRecord) {
-        bounded_fifo_insert(
-            &mut self.gameservers,
-            &mut self.gameserver_order,
-            id,
-            rec,
-            MAX_ROOMS,
-            false,
-        );
-    }
-
-    fn remove_gameserver(&mut self, id: &str) -> Option<GameServerRecord> {
-        let removed = self.gameservers.remove(id);
-        if removed.is_some() {
-            self.gameserver_order.retain(|k| k != id);
-        }
-        removed
-    }
 }
 
 fn state() -> &'static Mutex<RoomsState> {
     static STATE: OnceLock<Mutex<RoomsState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("coherence.rooms", RoomsState::default()))
 }
-
-use crate::util::time::iso_secs as format_iso8601;
 
 /// Serializes a `RoomRecord` into coherence `RoomData` JSON.
 pub fn room_to_json(room: &RoomRecord, include_secret: bool) -> Json {
@@ -152,174 +129,6 @@ pub fn room_to_json(room: &RoomRecord, include_secret: bool) -> Json {
         fields.push(("secret", Json::str(&room.secret)));
     }
     Json::obj(fields)
-}
-
-fn room_from_lan_lobby(lobby: &Lobby) -> Option<RoomRecord> {
-    let attr_str = |k: &str| attr_string(lobby, k);
-    let unique_id: u64 = attr_str("coh_uid")?.parse().ok()?;
-    let room_id = (unique_id & 0xFFFF).max(1) as u16;
-    let (rs_ip, rs_port) = rs::rs_endpoint();
-    let region = attr_str("coh_region").unwrap_or_else(|| DEFAULT_REGION.to_string());
-    let rs_version = attr_str("coh_rs_ver").unwrap_or_default();
-    let sim_slug = attr_str("coh_sim").unwrap_or_default();
-    let created_at = attr_str("coh_created").unwrap_or_else(|| format_iso8601(unix_secs()));
-    let unlisted = attr_str("coh_unlisted").is_some_and(|v| v == "1");
-    let mut kv = HashMap::new();
-    if let Some(raw_kv) = attr_str("coh_kv")
-        && let Some(j) = Json::parse(&raw_kv)
-    {
-        for (k, v) in j.as_obj() {
-            if kv.len() >= MAX_ROOM_META {
-                break;
-            }
-            if let Some(s) = v.as_str() {
-                kv.insert(k.clone(), s.to_string());
-            }
-        }
-    }
-    let mut tags = Vec::new();
-    if let Some(raw_tags) = attr_str("coh_tags")
-        && let Some(j) = Json::parse(&raw_tags)
-    {
-        for item in j.as_arr() {
-            if tags.len() >= MAX_ROOM_META {
-                break;
-            }
-            if let Some(s) = item.as_str() {
-                tags.push(s.to_string());
-            }
-        }
-    }
-    Some(RoomRecord {
-        room_id,
-        unique_id,
-        host_ip: rs_ip,
-        host_port: rs_port,
-        region,
-        rs_version,
-        max_players: lobby.max_members.clamp(1, 100) as i32,
-        kv,
-        tags,
-        sim_slug,
-        secret: String::new(),
-        created_at,
-        unlisted,
-        lan_lobby_id: Some(lobby.id.clone()),
-    })
-}
-
-/// Error returned when synchronizing a Coherence room with LAN discovery.
-#[derive(Debug, Clone)]
-pub enum RoomSyncError {
-    /// Failed to create the backing LAN lobby for the room.
-    CreateLobby(String),
-}
-
-impl std::fmt::Display for RoomSyncError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::CreateLobby(detail) => write!(f, "lan.create_lobby failed: {detail}"),
-        }
-    }
-}
-
-impl std::error::Error for RoomSyncError {}
-
-fn publish_room_to_lan(room: &mut RoomRecord) -> Result<(), RoomSyncError> {
-    let Some(lan) = crate::net::lan_if_started() else {
-        return Ok(());
-    };
-    let mut lobby = Lobby::new(ROOM_NS);
-    lobby.max_members = room.max_players.clamp(1, 100) as u32;
-    lobby.permission = if room.unlisted {
-        Permission::InviteOnly
-    } else {
-        Permission::Public
-    };
-    let kv_json = Json::Obj(
-        room.kv
-            .iter()
-            .map(|(k, v)| (k.clone(), Json::str(v)))
-            .collect(),
-    )
-    .to_string();
-    let tags_json = Json::Arr(room.tags.iter().map(Json::str).collect()).to_string();
-    lobby.attrs = vec![
-        pub_attr("coh_uid", &room.unique_id.to_string()),
-        pub_attr("coh_region", &room.region),
-        pub_attr("coh_rs_ver", &room.rs_version),
-        pub_attr("coh_sim", &room.sim_slug),
-        pub_attr("coh_created", &room.created_at),
-        pub_attr("coh_kv", &kv_json),
-        pub_attr("coh_tags", &tags_json),
-        pub_attr("coh_unlisted", if room.unlisted { "1" } else { "0" }),
-    ];
-    match lan.create_lobby(lobby) {
-        Ok(created) => {
-            room.lan_lobby_id = Some(created.id);
-            Ok(())
-        }
-        Err(err) => {
-            crate::log!("coherence rooms: lan.create_lobby failed: {err:?}");
-            Err(RoomSyncError::CreateLobby(format!("{err:?}")))
-        }
-    }
-}
-
-fn search_lan_rooms() -> Vec<RoomRecord> {
-    let mut out = Vec::new();
-    let Some(lan) = crate::net::lan_if_started() else {
-        return out;
-    };
-    let sid = lan.search(Query::new(ROOM_NS));
-    let waiter = ws::register_search_waiter(sid);
-    if let Ok(lobbies) = waiter.recv_timeout(SEARCH_WAIT) {
-        for lobby in lobbies {
-            if let Some(rec) = room_from_lan_lobby(&lobby) {
-                out.push(rec);
-            }
-        }
-    }
-    out
-}
-
-fn merge_visible_rooms(
-    lan_rooms: impl IntoIterator<Item = RoomRecord>,
-    local_rooms: &HashMap<u64, RoomRecord>,
-) -> Vec<RoomRecord> {
-    let mut by_uid: HashMap<u64, RoomRecord> = HashMap::new();
-    for rec in lan_rooms {
-        if !rec.unlisted {
-            by_uid.insert(rec.unique_id, rec);
-        }
-    }
-    for (uid, rec) in local_rooms {
-        if rec.unlisted {
-            by_uid.remove(uid);
-        } else {
-            by_uid.insert(*uid, rec.clone());
-        }
-    }
-    let mut list: Vec<RoomRecord> = by_uid.into_values().collect();
-    list.sort_by_key(|r| r.unique_id);
-    list
-}
-
-fn all_visible_rooms() -> Vec<RoomRecord> {
-    let lan_rooms = search_lan_rooms();
-    let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-    merge_visible_rooms(lan_rooms, &st.rooms)
-}
-
-fn leave_lan_lobbies(ids: Vec<String>) {
-    if ids.is_empty() {
-        return;
-    }
-    if let Some(lan) = crate::net::lan_if_started() {
-        for id in ids {
-            let _ = lan.leave(&id);
-        }
-    }
 }
 
 /// Removes a room created for a lobby and destroys its LAN lobby if present.
@@ -419,8 +228,9 @@ pub fn handle_worlds() -> (u16, String) {
     let (rs_ip, rs_port) = rs::rs_endpoint();
     let mut worlds: Vec<Json> = Vec::new();
 
-    if let Some(lan) = crate::net::lan_if_started() {
-        let sid = lan.search(Query::new(WORLD_NS));
+    if let Some(lan) = crate::net::lan_if_started()
+        && let Ok(sid) = lan.search(WORLD_NS, Query::default())
+    {
         let waiter = ws::register_search_waiter(sid);
         if let Ok(lobbies) = waiter.recv_timeout(SEARCH_WAIT) {
             for (idx, lobby) in lobbies.into_iter().enumerate() {
@@ -693,211 +503,6 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
             error_json("ERR_ROOMS_NOT_FOUND", "room route not found"),
         ),
     }
-}
-
-fn ensure_lan_room_membership(
-    is_owner: bool,
-    already_cached: bool,
-    join: impl FnOnce() -> Result<(), peerparty_core::LobbyError>,
-) -> bool {
-    if is_owner || already_cached {
-        return true;
-    }
-    match join() {
-        Ok(()) | Err(peerparty_core::LobbyError::AlreadyIn) => true,
-        Err(err) => {
-            crate::log!("coherence rooms: lan.join_by_id failed: {err:?}");
-            false
-        }
-    }
-}
-
-fn join_lan_room_lobby(lan_lobby_id: Option<&str>) {
-    let Some(lan_id) = lan_lobby_id.filter(|s| !s.is_empty()) else {
-        return;
-    };
-    let Some(lan) = crate::net::lan_if_started() else {
-        return;
-    };
-    ensure_lan_room_membership(lan.is_owner(lan_id), lan.lobby(lan_id).is_some(), || {
-        lan.join_by_id(ROOM_NS, lan_id).map(|_| ())
-    });
-}
-
-fn persist_remote_room(rec: RoomRecord) {
-    let lan_id = rec.lan_lobby_id.clone();
-    let evicted = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-        if st.rooms.contains_key(&rec.unique_id) {
-            Vec::new()
-        } else {
-            st.insert_room(rec.unique_id, rec)
-        }
-    };
-    leave_lan_lobbies(evicted);
-    join_lan_room_lobby(lan_id.as_deref());
-}
-
-/// Ensures a remote `ROOM_NS` room discovered via LAN is persisted in `st.rooms`
-/// and joined on the LAN engine so `RS_SOCK` relay works in both directions.
-pub(super) fn ensure_remote_room_joined(room_uid: u64) {
-    if crate::net::lan_if_started().is_none() {
-        return;
-    }
-    let existing = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-        st.rooms
-            .get(&room_uid)
-            .map(|r| (r.lan_lobby_id.clone(), !r.secret.is_empty()))
-    };
-    match existing {
-        Some((lan_id, false)) => join_lan_room_lobby(lan_id.as_deref()),
-        Some((_, true)) => {}
-        None => {
-            if let Some(rec) = search_lan_rooms()
-                .into_iter()
-                .find(|r| r.unique_id == room_uid)
-            {
-                persist_remote_room(rec);
-            }
-        }
-    }
-}
-
-fn should_leave_remote_room(is_remote: bool, connected_players: usize) -> bool {
-    is_remote && connected_players == 0
-}
-
-/// Leaves the `ROOM_NS` LAN lobby and forgets a remote room record when the last
-/// local RS client disconnects from it.
-pub(super) fn leave_room_if_remote(room_uid: u64) {
-    // Re-check after callers released rs_state so a concurrent OOB_CONNECT_REQ
-    // does not lose its remote room record and LAN lobby membership.
-    let connected = rs::connected_players_for_room(room_uid);
-    if connected > 0 {
-        return;
-    }
-    let lan_id = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-        let is_remote = st.rooms.get(&room_uid).is_some_and(|r| r.secret.is_empty());
-        if should_leave_remote_room(is_remote, connected) {
-            st.remove_room(room_uid).and_then(|r| r.lan_lobby_id)
-        } else {
-            None
-        }
-    };
-    if let Some(lid) = lan_id {
-        leave_lan_lobbies(vec![lid]);
-    }
-}
-
-pub(super) fn room_member_peers(room_uid: u64) -> Option<Vec<peerparty_core::PeerId>> {
-    let lan_lobby_id = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-        st.rooms.get(&room_uid)?.lan_lobby_id.clone()?
-    };
-    let lan = crate::net::lan_if_started()?;
-    let lobby = lan.lobby(&lan_lobby_id)?;
-    let mut peers: Vec<peerparty_core::PeerId> = lobby.members.iter().map(|m| m.id).collect();
-    if !peers.contains(&lobby.owner) {
-        peers.push(lobby.owner);
-    }
-    Some(peers)
-}
-
-fn gs_to_json(gs: &GameServerRecord) -> Json {
-    Json::obj(vec![
-        ("id", Json::str(&gs.id)),
-        ("region", Json::str(&gs.region)),
-        ("ip", Json::str(&gs.ip)),
-        ("port", Json::int(i64::from(gs.port))),
-        ("status", Json::str(&gs.status)),
-        ("tags", Json::Arr(gs.tags.iter().map(Json::str).collect())),
-        (
-            "kv",
-            Json::Obj(
-                gs.kv
-                    .iter()
-                    .map(|(k, v)| (k.clone(), Json::str(v)))
-                    .collect(),
-            ),
-        ),
-    ])
-}
-
-/// Handles `/gameservers*` endpoints.
-pub fn handle_gameservers(method: &str, raw_path: &str, body: &str) -> (u16, String) {
-    let clean = raw_path.split('?').next().unwrap_or(raw_path);
-    let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
-    let parsed = Json::parse(body);
-
-    match (method, segs.as_slice()) {
-        ("GET", ["gameservers"]) => {
-            let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-            let list: Vec<Json> = st.gameservers.values().map(gs_to_json).collect();
-            (
-                200,
-                Json::obj(vec![("gameservers", Json::Arr(list))]).to_string(),
-            )
-        }
-        ("POST", ["gameservers"]) | ("POST", ["gameservers", "match"]) => {
-            let (ip, port) = rs::rs_endpoint();
-            let id = uuid();
-            let region = parsed
-                .as_ref()
-                .and_then(|o| o.get_str("region"))
-                .filter(|s| !s.is_empty())
-                .unwrap_or(DEFAULT_REGION)
-                .to_string();
-            let rec = GameServerRecord {
-                id: id.clone(),
-                region,
-                ip,
-                port,
-                status: "ready".to_string(),
-                tags: Vec::new(),
-                kv: HashMap::new(),
-            };
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-            st.insert_gameserver(id, rec.clone());
-            (200, gs_to_json(&rec).to_string())
-        }
-        ("GET", ["gameservers", id]) => {
-            let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-            match st.gameservers.get(*id) {
-                Some(rec) => (200, gs_to_json(rec).to_string()),
-                None => (404, error_json("ERR_NOT_FOUND", "gameserver not found")),
-            }
-        }
-        ("PATCH" | "POST", ["gameservers", id, "status"]) => {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-            let Some(rec) = st.gameservers.get_mut(*id) else {
-                return (404, error_json("ERR_NOT_FOUND", "gameserver not found"));
-            };
-            if let Some(status) = parsed.as_ref().and_then(|o| o.get_str("status")) {
-                rec.status = status.chars().take(64).collect();
-            }
-            (200, gs_to_json(rec).to_string())
-        }
-        ("DELETE", ["gameservers", id]) => {
-            lock_ordered(state(), LockLevel::SdkState, "coherence.rooms").remove_gameserver(id);
-            (200, "{}".to_string())
-        }
-        _ => (
-            404,
-            error_json("ERR_NOT_FOUND", "gameserver route not found"),
-        ),
-    }
-}
-
-/// Handles legacy `POST /match` matchmaker endpoint.
-pub fn handle_legacy_match() -> (u16, String) {
-    let (pid, _) = local_identity();
-    let resp = Json::obj(vec![
-        ("match_id", Json::str(uuid())),
-        ("players", Json::Arr(vec![Json::str(pid)])),
-    ]);
-    (200, resp.to_string())
 }
 
 #[cfg(test)]

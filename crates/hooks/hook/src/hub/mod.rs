@@ -167,6 +167,12 @@ static BAAS_LEARN_SPECS: &[crate::https::learn::BaasLearnSpec] = &[
 
 /// Registers the static hub tables and cross-module callbacks with the runtime subsystems (idempotent).
 pub(crate) fn init_tables() {
+    init_infra_hooks();
+    init_sdk_bridge_hooks();
+}
+
+/// Registers loader, DNS, HTTPS, IPC, overlay, curl, and swap hooks.
+fn init_infra_hooks() {
     peerparty_hook_rt::sys::set_loader_hooks(crate::watch::starting, crate::watch::in_loader);
     peerparty_hook_rt::sys::hook::set_call_observer(peerparty_hook_rt::sys::hook::CallObserver {
         on_call: crate::steam::note_call,
@@ -244,6 +250,10 @@ pub(crate) fn init_tables() {
         vr_refused: crate::vr::refused,
         screen_swap_lookup: crate::screen_prefs::swap_lookup,
     });
+}
+
+/// Registers cross-SDK bridge adapter tables.
+fn init_sdk_bridge_hooks() {
     peerparty_hook_steam::set_peer_hooks(peerparty_hook_steam::PeerHooks {
         playfab_lobby_address: crate::playfab::lobby_address,
         demonware_active: crate::demonware::active,
