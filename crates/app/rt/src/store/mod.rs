@@ -302,6 +302,9 @@ impl Settings {
         if missing_version {
             s.ui_version = 0;
         }
+        for game in s.games.values_mut() {
+            game.normalize_companion_servers();
+        }
         Some(s)
     }
 
