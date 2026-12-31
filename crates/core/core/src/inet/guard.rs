@@ -19,6 +19,32 @@ const RECENT_BLOCKS: usize = 64;
 /// After a block, how long keys we've never seen are refused from that player's internet
 /// address (one coming back with a new key). Known keys and friends still get in.
 const NEW_KEY_COOLDOWN: Duration = Duration::from_secs(1800);
+/// How long an address rejected by `RejectAndBan` (e.g. our own announcement, wrong key id,
+/// wrong game) is dropped on inbound punch/confirm and skipped on outbound punches.
+pub(super) const REJECT_COOLDOWN: Duration = Duration::from_secs(600);
+/// How long a duplicate address (`already connected at ...`) is cooled down while the
+/// active session stays alive. Cleared when a confirmed session ends so failover is fast.
+pub(super) const DUP_COOLDOWN: Duration = Duration::from_secs(10);
+/// Minimum interval between repeated punch-related log lines per `(addr, kind)`.
+const PUNCH_LOG_EVERY: Duration = Duration::from_secs(30);
+/// Maximum number of rejected-address cooldown entries retained in `AbuseGuard`.
+const MAX_REJECTED_ADDRS: usize = 4096;
+/// Maximum number of punch log throttle entries retained in `AbuseGuard`.
+const MAX_PUNCH_LOGS: usize = 1024;
+
+/// Categories of punch/handshake log lines throttled per source address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum PunchLogKind {
+    InboundPunch,
+    Rejected,
+    Duplicate,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RejectedEntry {
+    until: Instant,
+    is_dup: bool,
+}
 
 /// Rate limits, temporary block/cooldown tables, and full-table log deduplication
 /// for public-session abuse protection. Always a leaf lock (Level 4).
@@ -34,6 +60,11 @@ pub(super) struct AbuseGuard {
     /// The addresses players were dropped from when blocked (newest last, at most
     /// `RECENT_BLOCKS`), so an unblock forgives them too.
     recent_blocks: VecDeque<(String, SocketAddr)>,
+    /// Addresses rejected by handshake verification or duplicate-session check so inbound
+    /// `T_INIT`/`T_CONFIRM` and outbound punches do not ping-pong.
+    rejected_addrs: HashMap<SocketAddr, RejectedEntry>,
+    /// Per-`(addr, kind)` timestamp of the last emitted punch/handshake log line.
+    punch_logs: HashMap<(SocketAddr, PunchLogKind), Instant>,
     /// Addresses whose handshake was turned away with every session in use, logged once
     /// while retained (FIFO, at most `MAX_FULL_LOGGED`).
     full_logged: HashSet<SocketAddr>,
@@ -49,6 +80,8 @@ impl AbuseGuard {
             blocked_addrs: HashMap::new(),
             cooldown: HashMap::new(),
             recent_blocks: VecDeque::new(),
+            rejected_addrs: HashMap::new(),
+            punch_logs: HashMap::new(),
             full_logged: HashSet::new(),
             full_logged_order: VecDeque::new(),
         }
@@ -130,6 +163,7 @@ impl AbuseGuard {
         for a in &addrs {
             if !self.recent_blocks.iter().any(|(_, other)| other == a) {
                 self.blocked_addrs.remove(a);
+                self.rejected_addrs.remove(a);
             }
             let key = public::limit_key(a.ip());
             if !self
@@ -156,6 +190,87 @@ impl AbuseGuard {
         }
         self.full_logged_order.push_back(addr);
         self.full_logged.insert(addr)
+    }
+
+    /// Places `addr` on a bounded cooldown so repeated inbound `T_INIT`/`T_CONFIRM` packets
+    /// and outbound punches cannot ping-pong. Non-duplicate rejections (`is_dup == false`)
+    /// are never downgraded to duplicate entries.
+    pub(super) fn reject_addr(
+        &mut self,
+        addr: SocketAddr,
+        ttl: Duration,
+        is_dup: bool,
+        now: Instant,
+    ) {
+        let until = now + ttl;
+        if let Some(entry) = self.rejected_addrs.get_mut(&addr) {
+            entry.until = entry.until.max(until);
+            entry.is_dup &= is_dup;
+            return;
+        }
+        if self.rejected_addrs.len() >= MAX_REJECTED_ADDRS {
+            self.rejected_addrs.retain(|_, entry| entry.until > now);
+            if self.rejected_addrs.len() >= MAX_REJECTED_ADDRS
+                && let Some(oldest) = self
+                    .rejected_addrs
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.until)
+                    .map(|(k, _)| *k)
+            {
+                self.rejected_addrs.remove(&oldest);
+            }
+        }
+        self.rejected_addrs
+            .insert(addr, RejectedEntry { until, is_dup });
+    }
+
+    /// Returns `true` if `addr` is currently on a punch-rejection cooldown.
+    pub(super) fn is_rejected_addr(&mut self, addr: SocketAddr, now: Instant) -> bool {
+        if let Some(entry) = self.rejected_addrs.get(&addr).copied() {
+            if entry.until > now {
+                return true;
+            }
+            self.rejected_addrs.remove(&addr);
+        }
+        false
+    }
+
+    /// Clears duplicate-address cooldowns while preserving non-duplicate bans (`ourselves`,
+    /// wrong key id, wrong game) so a peer can fail over immediately when an old session drops.
+    pub(super) fn clear_dup_rejections(&mut self) {
+        self.rejected_addrs.retain(|_, entry| !entry.is_dup);
+    }
+
+    /// Returns `true` if a punch/handshake log of `kind` for `addr` should be emitted now,
+    /// suppressing repeats from the same `(addr, kind)` for `PUNCH_LOG_EVERY` (bounded at
+    /// `MAX_PUNCH_LOGS` entries).
+    pub(super) fn allow_punch_log(
+        &mut self,
+        addr: SocketAddr,
+        kind: PunchLogKind,
+        now: Instant,
+    ) -> bool {
+        let key = (addr, kind);
+        if let Some(last) = self.punch_logs.get(&key).copied()
+            && now.saturating_duration_since(last) < PUNCH_LOG_EVERY
+        {
+            return false;
+        }
+        if !self.punch_logs.contains_key(&key) && self.punch_logs.len() >= MAX_PUNCH_LOGS {
+            self.punch_logs
+                .retain(|_, last| now.saturating_duration_since(*last) < PUNCH_LOG_EVERY);
+            if self.punch_logs.len() >= MAX_PUNCH_LOGS
+                && let Some(oldest) = self
+                    .punch_logs
+                    .iter()
+                    .min_by_key(|(_, last)| **last)
+                    .map(|(k, _)| *k)
+            {
+                self.punch_logs.remove(&oldest);
+            }
+        }
+        self.punch_logs.insert(key, now);
+        true
     }
 }
 
@@ -514,5 +629,73 @@ mod tests {
         // The evicted address can be logged again, evicting entry 1 next.
         assert!(guard.record_full_logged(addr(0)));
         assert!(!guard.full_logged.contains(&addr(1)));
+    }
+
+    #[test]
+    fn reject_addr_cooldown_bounds_and_dup_clearing() {
+        let mut guard = AbuseGuard::new();
+        let t0 = Instant::now();
+        let dup: SocketAddr = "198.51.100.10:40001".parse().unwrap();
+        let ban: SocketAddr = "198.51.100.11:40002".parse().unwrap();
+
+        guard.reject_addr(dup, DUP_COOLDOWN, true, t0);
+        guard.reject_addr(ban, REJECT_COOLDOWN, false, t0);
+        assert!(guard.is_rejected_addr(dup, t0));
+        assert!(guard.is_rejected_addr(ban, t0));
+
+        // Non-duplicate ban must not be downgraded by a later duplicate mark.
+        guard.reject_addr(ban, DUP_COOLDOWN, true, t0 + Duration::from_secs(1));
+        guard.clear_dup_rejections();
+        assert!(!guard.is_rejected_addr(dup, t0));
+        assert!(guard.is_rejected_addr(ban, t0 + DUP_COOLDOWN));
+        assert!(!guard.is_rejected_addr(ban, t0 + REJECT_COOLDOWN));
+
+        // Unblocking a fingerprint clears any rejection cooldown recorded for its address.
+        let fp = public::IdentityKey::generate().fingerprint();
+        let norm = public::normalize_fingerprint(&fp).unwrap();
+        let unblocked: SocketAddr = "198.51.100.12:40003".parse().unwrap();
+        guard.block_addr(unblocked, Some(&fp), t0);
+        guard.reject_addr(unblocked, REJECT_COOLDOWN, false, t0);
+        assert!(guard.is_rejected_addr(unblocked, t0));
+        assert_eq!(guard.unblock_fingerprint(&norm), vec![unblocked]);
+        assert!(!guard.is_rejected_addr(unblocked, t0));
+
+        // Capacity bound: filling past MAX_REJECTED_ADDRS keeps the map bounded.
+        for i in 0..(MAX_REJECTED_ADDRS + 16) as u32 {
+            let a = SocketAddr::from((Ipv4Addr::from(0x0B00_0000 | i), 40000));
+            guard.reject_addr(a, DUP_COOLDOWN, true, t0 + Duration::from_millis(i as u64));
+        }
+        assert!(guard.rejected_addrs.len() <= MAX_REJECTED_ADDRS);
+    }
+
+    #[test]
+    fn allow_punch_log_throttles_per_source_and_caps_table() {
+        let mut guard = AbuseGuard::new();
+        let t0 = Instant::now();
+        let a1: SocketAddr = "198.51.100.20:40001".parse().unwrap();
+        let a2: SocketAddr = "198.51.100.21:40002".parse().unwrap();
+
+        assert!(guard.allow_punch_log(a1, PunchLogKind::InboundPunch, t0));
+        assert!(!guard.allow_punch_log(
+            a1,
+            PunchLogKind::InboundPunch,
+            t0 + PUNCH_LOG_EVERY - Duration::from_nanos(1)
+        ));
+        // Distinct kind or distinct address is logged independently.
+        assert!(guard.allow_punch_log(a1, PunchLogKind::Duplicate, t0));
+        assert!(guard.allow_punch_log(a2, PunchLogKind::InboundPunch, t0));
+        // Once the throttle window elapses, the same `(addr, kind)` logs again.
+        assert!(guard.allow_punch_log(a1, PunchLogKind::InboundPunch, t0 + PUNCH_LOG_EVERY));
+
+        // Capacity bound under a flood of distinct sources.
+        for i in 0..(MAX_PUNCH_LOGS + 32) as u32 {
+            let a = SocketAddr::from((Ipv4Addr::from(0x0C00_0000 | i), 40000));
+            guard.allow_punch_log(
+                a,
+                PunchLogKind::InboundPunch,
+                t0 + Duration::from_millis(i as u64),
+            );
+        }
+        assert!(guard.punch_logs.len() <= MAX_PUNCH_LOGS);
     }
 }

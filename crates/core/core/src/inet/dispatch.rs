@@ -265,7 +265,12 @@ pub(super) fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
                 }
             }
             Act::Log(s) => sh.log(&s),
-            Act::Ended(addr, up) => sh.push_ended(addr, up),
+            Act::Ended(addr, up) => {
+                if up {
+                    sh.clear_dup_rejections();
+                }
+                sh.push_ended(addr, up);
+            }
             Act::Heard(addr) => {
                 let now = Instant::now();
                 let mut d = sh.disc.lock();

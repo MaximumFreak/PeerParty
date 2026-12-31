@@ -227,6 +227,27 @@ impl Shared {
         self.abuse.lock().record_full_logged(addr)
     }
 
+    pub(super) fn reject_addr(&self, addr: SocketAddr, ttl: Duration, is_dup: bool, now: Instant) {
+        self.abuse.lock().reject_addr(addr, ttl, is_dup, now);
+    }
+
+    pub(super) fn is_rejected_addr(&self, addr: SocketAddr, now: Instant) -> bool {
+        self.abuse.lock().is_rejected_addr(addr, now)
+    }
+
+    pub(super) fn clear_dup_rejections(&self) {
+        self.abuse.lock().clear_dup_rejections();
+    }
+
+    pub(super) fn allow_punch_log(
+        &self,
+        addr: SocketAddr,
+        kind: PunchLogKind,
+        now: Instant,
+    ) -> bool {
+        self.abuse.lock().allow_punch_log(addr, kind, now)
+    }
+
     pub(super) fn set_relay_addr(&self, addr: Option<SocketAddr>) {
         let mut guard = self.control.lock();
         guard.relay_addr = addr;
