@@ -79,7 +79,8 @@ def save_calls(slot):
     k.CopyFile2.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_void_p]
     out = {"slot": slot}
     # Together: each waits for the other before touching anything.
-    open(os.path.join(DIR, f"ready-{slot}"), "w").close()
+    with open(os.path.join(DIR, f"ready-{slot}"), "w"):
+        pass
     deadline = time.time() + 30
     while time.time() < deadline and not all(
         os.path.exists(os.path.join(DIR, f"ready-{s}")) for s in (0, 1)
@@ -173,6 +174,7 @@ if ROLE == "P":
     time.sleep(8)
     sys.exit(0)
 
+sys.path.insert(0, os.path.dirname(HERE))
 from _common import Harness  # noqa: E402
 from _win32_capture import open_k32_session_api, pid_alive, wait_for  # noqa: E402
 
@@ -289,10 +291,10 @@ args = [
     GAME,
     "S",
 ]
-err = open(os.path.join(DIR, "peerparty.err"), "w")
-session = subprocess.Popen(
-    args, env=env, stderr=err, stdout=subprocess.DEVNULL, creationflags=NO_WINDOW, cwd=DIR
-)
+with open(os.path.join(DIR, "peerparty.err"), "w") as err:
+    session = subprocess.Popen(
+        args, env=env, stderr=err, stdout=subprocess.DEVNULL, creationflags=NO_WINDOW, cwd=DIR
+    )
 log("session pid", session.pid)
 
 started = wait_for(lambda: all(read_pair(f"game-{s}.txt") for s in (0, 1)), time.time() + 60)
@@ -360,7 +362,10 @@ for s in (0, 1):
     )
     check(f"player {s + 1}'s CopyFile2 of its save worked", r.get("copy_hr", 1) < 0x80000000, r)
     check(f"player {s + 1} reads its own save", r.get("reads") == f"player {s + 1}", r)
-real = open(SAVE, encoding="utf-8", errors="replace").read() if os.path.exists(SAVE) else None
+real = None
+if os.path.exists(SAVE):
+    with open(SAVE, encoding="utf-8", errors="replace") as fh:
+        real = fh.read()
 check("player 1's save is the real one", real == "player 1", real)
 mine = glob.glob(
     os.path.join(
@@ -375,9 +380,13 @@ mine = glob.glob(
         "data_full_-99.data",
     )
 )
+mine_text = None
+if len(mine) == 1:
+    with open(mine[0]) as fh:
+        mine_text = fh.read()
 check(
     "player 2's save is in its own folder",
-    len(mine) == 1 and open(mine[0]).read() == "player 2",
+    len(mine) == 1 and mine_text == "player 2",
     mine,
 )
 check("and its CopyFile2 copy too", len(mine) == 1 and os.path.exists(mine[0] + ".bak"))
@@ -461,12 +470,13 @@ check(
     not any(alive(p) for p in games.values()),
     {s: alive(p) for s, p in games.items()},
 )
-err.close()
-out = open(os.path.join(DIR, "peerparty.err"), encoding="utf-8", errors="replace").read()
-notes = "".join(
-    open(f, encoding="utf-8", errors="replace").read()
-    for f in glob.glob(os.path.join(logs, "*.log"))
-)
+with open(os.path.join(DIR, "peerparty.err"), encoding="utf-8", errors="replace") as fh:
+    out = fh.read()
+note_parts = []
+for f in glob.glob(os.path.join(logs, "*.log")):
+    with open(f, encoding="utf-8", errors="replace") as fh:
+        note_parts.append(fh.read())
+notes = "".join(note_parts)
 check(
     "peerparty started both players",
     "started player 1" in (out + notes) and "started player 2" in (out + notes),
@@ -479,10 +489,11 @@ check(
 check("each copy's log says the session closed it", notes.count("session: closing") >= 2)
 check("player 2's log says its saves are its own", "saves: player 2's saves are its own" in notes)
 for s, pid in games.items():
-    own = "".join(
-        open(f, encoding="utf-8", errors="replace").read()
-        for f in glob.glob(os.path.join(logs, f"*-{pid}.log"))
-    )
+    own_parts = []
+    for f in glob.glob(os.path.join(logs, f"*-{pid}.log")):
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            own_parts.append(fh.read())
+    own = "".join(own_parts)
     check(
         f"player {s + 1}'s hook reads the session's input block",
         "input: mapped virtual input block" in own,
@@ -513,40 +524,44 @@ solo_args = [
     GAME,
     "P",
 ]
-solo_err = open(os.path.join(DIR, "solo.err"), "w")
-solo = subprocess.Popen(
-    solo_args, env=env, stderr=solo_err, stdout=subprocess.DEVNULL, creationflags=NO_WINDOW, cwd=DIR
-)
-got_solo = wait_for(lambda: os.path.exists(os.path.join(DIR, "solo.json")), time.time() + 40)
-check("peerparty --player 2 started the game", got_solo)
-if got_solo:
-    with open(os.path.join(DIR, "solo.json")) as fh:
-        r = json.load(fh)
-    check("alone, player 2 reads player 2's save", r.get("reads") == "player 2", r)
-    check(
-        "as player 2, not in a pane",
-        r.get("slot") == "1"
-        and not r.get("spec", {}).get("focus_spoof")
-        and not r.get("spec", {}).get("pane"),
-        r,
-    )
-    second = subprocess.run(
+with open(os.path.join(DIR, "solo.err"), "w") as solo_err:
+    solo = subprocess.Popen(
         solo_args,
         env=env,
-        capture_output=True,
-        text=True,
+        stderr=solo_err,
+        stdout=subprocess.DEVNULL,
         creationflags=NO_WINDOW,
-        timeout=60,
         cwd=DIR,
     )
-    check(
-        "a second player 2 is turned away",
-        second.returncode != 0 and "already playing" in second.stderr,
-        (second.returncode, second.stderr[-300:]),
-    )
-try:
-    solo.wait(timeout=60)
-except subprocess.TimeoutExpired:
-    solo.kill()
-solo_err.close()
+    got_solo = wait_for(lambda: os.path.exists(os.path.join(DIR, "solo.json")), time.time() + 40)
+    check("peerparty --player 2 started the game", got_solo)
+    if got_solo:
+        with open(os.path.join(DIR, "solo.json")) as fh:
+            r = json.load(fh)
+        check("alone, player 2 reads player 2's save", r.get("reads") == "player 2", r)
+        check(
+            "as player 2, not in a pane",
+            r.get("slot") == "1"
+            and not r.get("spec", {}).get("focus_spoof")
+            and not r.get("spec", {}).get("pane"),
+            r,
+        )
+        second = subprocess.run(
+            solo_args,
+            env=env,
+            capture_output=True,
+            text=True,
+            creationflags=NO_WINDOW,
+            timeout=60,
+            cwd=DIR,
+        )
+        check(
+            "a second player 2 is turned away",
+            second.returncode != 0 and "already playing" in second.stderr,
+            (second.returncode, second.stderr[-300:]),
+        )
+    try:
+        solo.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        solo.kill()
 finish()

@@ -437,7 +437,8 @@ def _collect_child_pids():
         for pat in ("ready-*", "written-*", "deleted-*"):
             for path in glob.glob(os.path.join(phase_dir, pat)):
                 try:
-                    val = int(open(path, encoding="utf-8").read().strip())
+                    with open(path, encoding="utf-8") as fh:
+                        val = int(fh.read().strip())
                     if val > 0:
                         pids.add(val)
                 except (OSError, ValueError):
@@ -730,10 +731,7 @@ try:
     )
 
     p2_pid = r1.get("pid")
-    p2_log = "".join(
-        open(f, encoding="utf-8", errors="replace").read()
-        for f in glob.glob(os.path.join(logs, f"*-{p2_pid}.log"))
-    )
+    p2_log = "".join(read_text(f) or "" for f in glob.glob(os.path.join(logs, f"*-{p2_pid}.log")))
     check(
         "player 2 hook log confirmed isolated save VFS activation",
         "saves: player 2's saves are its own" in p2_log,
@@ -750,12 +748,12 @@ check(
 )
 
 if any(not ok for ok in _H.results):
-    session_err = open(err_path, encoding="utf-8", errors="replace").read()
+    session_err = read_text(err_path) or ""
     log("--- peerparty.err tail ---")
     log(session_err[-1200:])
     for f in sorted(glob.glob(os.path.join(logs, "*.log"))):
         log(f"--- {os.path.basename(f)} ---")
-        text = open(f, encoding="utf-8", errors="replace").read()
+        text = read_text(f) or ""
         relevant = [ln for ln in text.splitlines() if "saves:" in ln or "session:" in ln]
         log("\n".join(relevant[-40:]))
 

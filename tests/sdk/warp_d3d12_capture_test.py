@@ -766,7 +766,6 @@ def run_capture_phase(label, virtual_swapchain):
         init_h=INIT_H,
         resize_w=RESIZE_W,
         resize_h=RESIZE_H,
-        frames_per_phase=FRAMES_PER_PHASE,
         expected_ring_fmt=expected_ring_fmt,
         virtual_log_needle="video: created zero-copy virtual DXGI swapchain (d3d12)",
         check_reports=check_d3d12_reports,

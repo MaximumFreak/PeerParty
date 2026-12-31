@@ -43,12 +43,14 @@ def file_version(path):
 vt_dir = os.environ.get("PPTEST_GALAXY_VT_DIR") or os.path.join(
     HERE, "..", "..", "crates", "hooks", "hook_galaxy", "src", "galaxy"
 )
-vt_src = open(os.path.join(vt_dir, "vt.rs"), encoding="utf-8").read()
-versions_src = open(os.path.join(vt_dir, "vt", "versions.rs"), encoding="utf-8").read()
-listeners_src = {
-    "listeners_a": open(os.path.join(vt_dir, "vt", "listeners_a.rs"), encoding="utf-8").read(),
-    "listeners_b": open(os.path.join(vt_dir, "vt", "listeners_b.rs"), encoding="utf-8").read(),
-}
+with open(os.path.join(vt_dir, "vt.rs"), encoding="utf-8") as fh:
+    vt_src = fh.read()
+with open(os.path.join(vt_dir, "vt", "versions.rs"), encoding="utf-8") as fh:
+    versions_src = fh.read()
+listeners_src = {}
+for _name in ("listeners_a", "listeners_b"):
+    with open(os.path.join(vt_dir, "vt", f"{_name}.rs"), encoding="utf-8") as fh:
+        listeners_src[_name] = fh.read()
 names_table = re.findall(
     r'"([^"]*)"', re.search(r"pub const NAMES: &\[&str\] = &\[(.*?)\];", vt_src, re.S).group(1)
 )
@@ -329,7 +331,11 @@ check("GetAchievement", unlocked.value and when.value > 0, (unlocked.value, when
 if has("IStats", "GetAchievementsNumber"):
     check("achievement count", call(stats, "IStats", "GetAchievementsNumber", C.c_uint32) == 1)
 tsv = os.path.join(os.environ["PEERPARTY_GALAXY_DIR"], "stats.tsv")
-check("stats on disk", os.path.isfile(tsv) and "kills\t5" in open(tsv).read())
+tsv_ok = False
+if os.path.isfile(tsv):
+    with open(tsv) as fh:
+        tsv_ok = "kills\t5" in fh.read()
+check("stats on disk", tsv_ok)
 lb = Listener(([C.c_char_p], note("lb")), ([C.c_char_p, C.c_uint32], note("lb_failed")))
 call(stats, "IStats", "FindLeaderboard", None, (C.c_char_p, b"best"), (VP, lb.ptr))
 check("leaderboard fails as offline", event("lb_failed") is not None)

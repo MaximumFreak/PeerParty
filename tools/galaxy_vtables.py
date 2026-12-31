@@ -114,7 +114,10 @@ def vkey(v):
 
 
 def main(root):
-    versions = sorted(os.listdir(root), key=vkey)
+    versions = sorted(
+        (d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))),
+        key=vkey,
+    )
     raw: dict[str, dict[str, list[Any]]] = {}
     enums: dict[str, list[str]] = {}
     for v in versions:

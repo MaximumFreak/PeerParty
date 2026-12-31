@@ -150,27 +150,46 @@ $procs = @()
 try {
     $procs = @(foreach ($role in $Roles) {
         $mine = foreach ($re in $RoleEnv) { $r, $kv = $re -split ':', 2; if ($r -eq $role) { $kv } }
-        foreach ($kv in $mine) { $k, $v = $kv -split '=', 2; Set-Item "env:$k" $v }
-        $p = if ($Direct) {
-            # The role starts peerparty (one session for every copy), so it needs the exe.
-            $env:PPTEST_PEERPARTY = $pp
-            Start-Process -FilePath $py -ArgumentList @("`"$runTest`"", $role) `
-                -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory $stageDir
-        }
-        else {
-            Start-Process -FilePath $pp -ArgumentList @('--multi-instance', '--log-dir', "`"$dir\logs`"", "`"$py`"", "`"$runTest`"", $role) `
-                -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory $stageDir
-        }
-        if ($job -ne [IntPtr]::Zero -and -not $p.HasExited) {
-            if (-not [PeerPartyTest.JobObject]::AssignProcessToJobObject($job, $p.Handle)) {
+        $savedEnv = @{}
+        try {
+            foreach ($kv in $mine) {
+                $k, $v = $kv -split '=', 2
+                if (-not $savedEnv.ContainsKey($k)) {
+                    $prev = Get-Item "env:$k" -ErrorAction SilentlyContinue
+                    $savedEnv[$k] = if ($null -ne $prev) { $prev.Value } else { $null }
+                }
+                Set-Item "env:$k" $v
+            }
+            $p = if ($Direct) {
+                # The role starts peerparty (one session for every copy), so it needs the exe.
+                $env:PPTEST_PEERPARTY = $pp
+                Start-Process -FilePath $py -ArgumentList @("`"$runTest`"", $role) `
+                    -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory $stageDir
+            }
+            else {
+                Start-Process -FilePath $pp -ArgumentList @('--multi-instance', '--log-dir', "`"$dir\logs`"", "`"$py`"", "`"$runTest`"", $role) `
+                    -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory $stageDir
+            }
+            if ($job -ne [IntPtr]::Zero -and -not $p.HasExited) {
+                if (-not [PeerPartyTest.JobObject]::AssignProcessToJobObject($job, $p.Handle)) {
+                    $unassigned += $p
+                }
+            }
+            elseif ($job -eq [IntPtr]::Zero) {
                 $unassigned += $p
             }
+            $p
         }
-        elseif ($job -eq [IntPtr]::Zero) {
-            $unassigned += $p
+        finally {
+            foreach ($k in $savedEnv.Keys) {
+                if ($null -eq $savedEnv[$k]) {
+                    Remove-Item "env:$k" -ErrorAction SilentlyContinue
+                }
+                else {
+                    Set-Item "env:$k" $savedEnv[$k]
+                }
+            }
         }
-        $p
-        foreach ($kv in $mine) { $k, $v = $kv -split '=', 2; Remove-Item "env:$k" -ErrorAction SilentlyContinue }
     })
     $deadline = (Get-Date).AddSeconds(120)
     foreach ($p in $procs) {

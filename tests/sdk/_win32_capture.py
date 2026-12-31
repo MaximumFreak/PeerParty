@@ -238,7 +238,6 @@ def run_warp_capture_phase(
     init_h,
     resize_w,
     resize_h,
-    frames_per_phase,
     expected_ring_fmt,
     virtual_log_needle,
     check_reports,
@@ -279,43 +278,43 @@ def run_warp_capture_phase(
         "G",
     ]
     err_path = os.path.join(phase_dir, "peerparty.err")
-    err_fh = open(err_path, "w", encoding="utf-8")
-    session = subprocess.Popen(
-        args,
-        env=env,
-        stderr=err_fh,
-        stdout=subprocess.DEVNULL,
-        creationflags=NO_WINDOW,
-        cwd=phase_dir,
-    )
-    active_sessions.append(session)
-    log(f"{label}: session pid {session.pid}")
+    with open(err_path, "w", encoding="utf-8") as err_fh:
+        session = subprocess.Popen(
+            args,
+            env=env,
+            stderr=err_fh,
+            stdout=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
+            cwd=phase_dir,
+        )
+        active_sessions.append(session)
+        log(f"{label}: session pid {session.pid}")
 
-    done = wait_for(
-        lambda: all(
-            os.path.exists(os.path.join(phase_dir, f"{report_prefix}-{s}.json")) for s in (0, 1)
-        ),
-        time.time() + 45.0,
-    )
-    check(
-        f"{label}: both players completed {api_label} cycle",
-        done,
-        sorted(os.listdir(phase_dir)),
-    )
+        done = wait_for(
+            lambda: all(
+                os.path.exists(os.path.join(phase_dir, f"{report_prefix}-{s}.json")) for s in (0, 1)
+            ),
+            time.time() + 45.0,
+        )
+        check(
+            f"{label}: both players completed {api_label} cycle",
+            done,
+            sorted(os.listdir(phase_dir)),
+        )
 
-    reports = {}
-    for s in (0, 1):
-        p = os.path.join(phase_dir, f"{report_prefix}-{s}.json")
-        if os.path.exists(p):
-            try:
-                with open(p, encoding="utf-8") as fh:
-                    reports[s] = json.load(fh)
-            except (OSError, ValueError) as exc:
-                reports[s] = {"error": repr(exc)}
+        reports = {}
+        for s in (0, 1):
+            p = os.path.join(phase_dir, f"{report_prefix}-{s}.json")
+            if os.path.exists(p):
+                try:
+                    with open(p, encoding="utf-8") as fh:
+                        reports[s] = json.load(fh)
+                except (OSError, ValueError) as exc:
+                    reports[s] = {"error": repr(exc)}
 
-    check_reports(label, reports, virtual_swapchain)
+        check_reports(label, reports, virtual_swapchain)
 
-    listened, rc, took = close_and_wait_session(k32, session, err_fh)
+        listened, rc, took = close_and_wait_session(k32, session, err_fh)
     check(f"{label}: session listens for Close all", listened)
     check(
         f"{label}: session exited cleanly after Close all",

@@ -102,7 +102,8 @@ if ROLE == "A":
     )
     tick_until(plat, lambda: "lobby" in done, 5, "CreateLobby")
     check("lobby created", done.get("lobby") == (0, LOBBY), done.get("lobby"))
-    open(os.path.join(DIR, "lobby.ready"), "w").write("1")
+    with open(os.path.join(DIR, "lobby.ready"), "w") as fh:
+        fh.write("1")
 else:
     tick_until(plat, lambda: os.path.exists(os.path.join(DIR, "lobby.ready")), 20, "A's lobby")
     jo = JoinById(1, LOBBY, me)
@@ -162,7 +163,8 @@ check("IsRTCRoomConnected", r == 0 and conn.value == 1, (r, conn.value))
 oid = text_id(other_id(other, plat))
 tick_until(plat, lambda: (oid, 0, room) in ev["status"], 45, "the other copy in the lobby room")
 check("the other copy is in the lobby's room", (oid, 0, room) in ev["status"], ev["status"])
-open(os.path.join(DIR, f"{ROLE}.got"), "w").write("1")
+with open(os.path.join(DIR, f"{ROLE}.got"), "w") as fh:
+    fh.write("1")
 tick_until(
     plat, lambda: os.path.exists(os.path.join(DIR, f"{other}.got")), 45, "the other copy to finish"
 )

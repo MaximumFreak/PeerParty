@@ -392,68 +392,68 @@ args = [
     "G",
 ]
 err_path = os.path.join(phase_dir, "peerparty.err")
-err_fh = open(err_path, "w", encoding="utf-8")
-session = subprocess.Popen(
-    args,
-    env=env,
-    stderr=err_fh,
-    stdout=subprocess.DEVNULL,
-    creationflags=NO_WINDOW,
-    cwd=phase_dir,
-)
-ACTIVE_SESSIONS.append(session)
-log(f"session pid {session.pid}")
-
-done = wait_for(
-    lambda: all(os.path.exists(os.path.join(phase_dir, f"gl-{s}.json")) for s in (0, 1)),
-    time.time() + 45.0,
-)
-check("both players completed OpenGL capture cycle", done, sorted(os.listdir(phase_dir)))
-
-reports = {}
-for s in (0, 1):
-    p = os.path.join(phase_dir, f"gl-{s}.json")
-    if os.path.exists(p):
-        try:
-            with open(p, encoding="utf-8") as fh:
-                reports[s] = json.load(fh)
-        except (OSError, ValueError) as exc:
-            reports[s] = {"error": repr(exc)}
-
-for s in (0, 1):
-    r = reports.get(s, {})
-    init_sz = r.get("init_size") or [0, 0]
-    res_sz = r.get("resized_size") or [0, 0]
-    check(
-        f"player {s + 1} OpenGL hooks armed before context creation",
-        r.get("hooks_ready") is True,
-        r,
+with open(err_path, "w", encoding="utf-8") as err_fh:
+    session = subprocess.Popen(
+        args,
+        env=env,
+        stderr=err_fh,
+        stdout=subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
+        cwd=phase_dir,
     )
-    check(
-        f"player {s + 1} software GDI OpenGL context created and made current",
-        r.get("pixel_format", 0) > 0
-        and r.get("set_pixel_format") is True
-        and r.get("wgl_create_ctx") is True
-        and r.get("wgl_make_current") is True,
-        r,
-    )
-    check(
-        f"player {s + 1} rendered {FRAMES_PER_PHASE} OpenGL frames at initial size",
-        init_sz[0] > 0 and init_sz[1] > 0 and r.get("init_swaps_ok") == FRAMES_PER_PHASE,
-        r,
-    )
-    check(
-        f"player {s + 1} resized and rendered {FRAMES_PER_PHASE} OpenGL frames",
-        r.get("resize_ok") is True
-        and res_sz[0] > 0
-        and res_sz[1] > 0
-        and r.get("resized_swaps_ok") == FRAMES_PER_PHASE,
-        r,
-    )
-    check(f"player {s + 1} destroyed window cleanly", r.get("destroyed") is True, r)
+    ACTIVE_SESSIONS.append(session)
+    log(f"session pid {session.pid}")
 
-# Trigger Close all and verify clean session + child teardown.
-listened, rc, took = close_and_wait_session(k32, session, err_fh)
+    done = wait_for(
+        lambda: all(os.path.exists(os.path.join(phase_dir, f"gl-{s}.json")) for s in (0, 1)),
+        time.time() + 45.0,
+    )
+    check("both players completed OpenGL capture cycle", done, sorted(os.listdir(phase_dir)))
+
+    reports = {}
+    for s in (0, 1):
+        p = os.path.join(phase_dir, f"gl-{s}.json")
+        if os.path.exists(p):
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    reports[s] = json.load(fh)
+            except (OSError, ValueError) as exc:
+                reports[s] = {"error": repr(exc)}
+
+    for s in (0, 1):
+        r = reports.get(s, {})
+        init_sz = r.get("init_size") or [0, 0]
+        res_sz = r.get("resized_size") or [0, 0]
+        check(
+            f"player {s + 1} OpenGL hooks armed before context creation",
+            r.get("hooks_ready") is True,
+            r,
+        )
+        check(
+            f"player {s + 1} software GDI OpenGL context created and made current",
+            r.get("pixel_format", 0) > 0
+            and r.get("set_pixel_format") is True
+            and r.get("wgl_create_ctx") is True
+            and r.get("wgl_make_current") is True,
+            r,
+        )
+        check(
+            f"player {s + 1} rendered {FRAMES_PER_PHASE} OpenGL frames at initial size",
+            init_sz[0] > 0 and init_sz[1] > 0 and r.get("init_swaps_ok") == FRAMES_PER_PHASE,
+            r,
+        )
+        check(
+            f"player {s + 1} resized and rendered {FRAMES_PER_PHASE} OpenGL frames",
+            r.get("resize_ok") is True
+            and res_sz[0] > 0
+            and res_sz[1] > 0
+            and r.get("resized_swaps_ok") == FRAMES_PER_PHASE,
+            r,
+        )
+        check(f"player {s + 1} destroyed window cleanly", r.get("destroyed") is True, r)
+
+    # Trigger Close all and verify clean session + child teardown.
+    listened, rc, took = close_and_wait_session(k32, session, err_fh)
 check("session listens for Close all", listened)
 check(
     "session exited cleanly after Close all", rc is not None and took < 20, f"rc={rc} {took:.1f}s"
@@ -466,7 +466,8 @@ check(
     pids,
 )
 
-session_err = open(err_path, encoding="utf-8", errors="replace").read()
+with open(err_path, encoding="utf-8", errors="replace") as fh:
+    session_err = fh.read()
 check(
     "compositor accepted shared textures without fallback",
     "couldn't be shared with the window" not in session_err,
@@ -478,10 +479,11 @@ for s in (0, 1):
     pid = r.get("pid")
     init_w, init_h = r.get("init_size") or [0, 0]
     res_w, res_h = r.get("resized_size") or [0, 0]
-    own = "".join(
-        open(f, encoding="utf-8", errors="replace").read()
-        for f in glob.glob(os.path.join(logs, f"*-{pid}.log"))
-    )
+    parts = []
+    for f in glob.glob(os.path.join(logs, f"*-{pid}.log")):
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            parts.append(fh.read())
+    own = "".join(parts)
     check(
         f"player {s + 1} hooked OpenGL swaps",
         "present: OpenGL's swaps hooked" in own,
@@ -518,7 +520,8 @@ if any(not ok for ok in _H.results):
     log(session_err[-1200:])
     for f in sorted(glob.glob(os.path.join(logs, "*.log"))):
         log(f"--- {os.path.basename(f)} ---")
-        text = open(f, encoding="utf-8", errors="replace").read()
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
         video_lines = [
             ln for ln in text.splitlines() if "video:" in ln or "session:" in ln or "present:" in ln
         ]
