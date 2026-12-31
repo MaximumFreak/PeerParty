@@ -295,7 +295,9 @@ struct Owned {
     _strings: Vec<std::ffi::CString>,
 }
 
-// SAFETY: The values are plain C structs that only this mutex-guarded registry touches.
+// SAFETY: `hand_out` only stores plain C ABI structs whose pointers target co-owned
+// `_strings`, the struct itself, static/interned handles, or null. `Owned` lives behind
+// `STATE.owned`'s mutex and its erased value is never dereferenced until `release` drops it.
 unsafe impl Send for Owned {}
 
 /// Keeps `value` (and the strings it points into) alive until `release`. The game may
@@ -342,14 +344,7 @@ pub(crate) fn release(p: usize) {
 /// held to the SDK's documented limit before a game, which sized its buffers by that
 /// limit, gets it.
 pub(crate) fn clamp(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    crate::sys::ffi::truncate_utf8(s, max)
 }
 
 /// A C string for a struct we hand out, kept in `keep` until the struct is released.
