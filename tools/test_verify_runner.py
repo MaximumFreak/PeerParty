@@ -469,7 +469,7 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertEqual(txt_data["warnings"], [])
         self.assertEqual(
             [s["name"] for s in txt_data["steps"]],
-            ["hygiene", "tools-tests", "check-vendor-retour", "shaders-check"],
+            ["hygiene", "tools-tests", "check-vendor-retour", "shaders-check", "check-notices"],
         )
 
     def test_main_dry_run_json_emits_all_boolean_flags(self) -> None:
@@ -892,7 +892,33 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertFalse(data["steps"][0]["ok"])
         self.assertEqual(data["steps"][0]["rc"], 127)
         self.assertIn("failed to execute", data["steps"][0]["tail"])
+        self.assertEqual(
+            data["steps"][0]["diagnostics"][0]["code"],
+            "missing-executable",
+        )
+        self.assertEqual(data["steps"][0]["diagnostics"][0]["severity"], "error")
         self.assertTrue(data["steps"][1]["ok"])
+
+    def test_execute_step_permission_oserror_returns_exec_error_diagnostic(self) -> None:
+        from verify import runner as vr
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        step = verify.Step("perm-step", ("/non/executable/tool",))
+        with mock.patch.object(
+            vr.subprocess,
+            "run",
+            side_effect=PermissionError(13, "Permission denied"),
+        ):
+            entry, out = vr._execute_step(step, root=root, as_json=True, capture=True)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["rc"], 1)
+        self.assertIn("failed to execute", out)
+        diags = entry.get("diagnostics")
+        self.assertIsInstance(diags, list)
+        assert isinstance(diags, list)
+        self.assertEqual(len(diags), 1)
+        self.assertEqual(diags[0]["code"], "exec-error")
+        self.assertEqual(diags[0]["severity"], "error")
 
     def test_execute_step_timeout_returns_structured_diagnostic(self) -> None:
         from verify import runner as vr

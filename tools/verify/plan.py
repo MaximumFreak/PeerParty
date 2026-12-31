@@ -30,11 +30,13 @@ from .common import (
 _LINUX_LVP_ICD_PATH = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
 
 
-def resolve_target_dir(root: pathlib.Path | None = None) -> str:
+def resolve_target_dir(root: pathlib.Path | None = None, *, dry_run: bool = False) -> str:
     """Resolve Cargo's target directory: CARGO_TARGET_DIR, cargo metadata, or 'target'."""
     env_dir = os.environ.get("CARGO_TARGET_DIR", "").strip()
     if env_dir:
         return env_dir.rstrip("/\\") or env_dir
+    if dry_run:
+        return "target"
     cargo = shutil.which("cargo")
     if cargo:
         cmd = [cargo, "metadata", "--format-version", "1", "--no-deps", "--offline"]
@@ -430,6 +432,7 @@ def _append_linux_steps(
     as_json: bool,
     cargo_env: dict[str, str],
     python_exe: str = sys.executable,
+    dry_run: bool = False,
 ) -> None:
     pkgs = [*core_pkgs, *linux_pkgs]
     doc_crates_linux = linux_doc_crates(graph)
@@ -513,7 +516,9 @@ def _append_linux_steps(
                 )
             )
             probe_env = {"VK_ICD_FILENAMES": _LINUX_LVP_ICD_PATH} if has_lvp_icd else {}
-            vk_layer_path = f"{resolve_target_dir(graph.root)}/debug/libpeerparty_vk_layer.so"
+            vk_layer_path = (
+                f"{resolve_target_dir(graph.root, dry_run=dry_run)}/debug/libpeerparty_vk_layer.so"
+            )
             steps.append(
                 Step(
                     "vk-layer-probe",
@@ -555,6 +560,7 @@ def build_plan(
     shellcheck_files: tuple[str, ...] = (),
     check_linters: bool = True,
     mypy_exe: str = "mypy",
+    dry_run: bool = False,
 ) -> tuple[dict[str, object], list[Step], list[str]]:
     """Build the ordered CI-parity verification step list without executing anything.
 
@@ -628,6 +634,14 @@ def build_plan(
             strict=False,
             tool_steps=[Step("shaders-check", (python_exe, "tools/vk_shaders.py", "--check"))],
         )
+
+    if run_supply_chain and no_cargo:
+        notices_cmd = (
+            (python_exe, "tools/check_notices.py", "--json")
+            if as_json
+            else (python_exe, "tools/check_notices.py")
+        )
+        steps.append(Step("check-notices", notices_cmd))
 
     if no_cargo:
         if check_linters:
@@ -784,6 +798,7 @@ def build_plan(
             as_json=as_json,
             cargo_env=cargo_env,
             python_exe=python_exe,
+            dry_run=dry_run,
         )
     else:
         warnings.append(

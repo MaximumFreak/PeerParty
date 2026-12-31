@@ -648,6 +648,56 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         ):
             self.assertEqual(vp.resolve_target_dir(), "target")
 
+        with (
+            mock.patch.dict(vp.os.environ, {"CARGO_TARGET_DIR": ""}, clear=False),
+            mock.patch.object(vp.shutil, "which", return_value="/usr/bin/cargo"),
+            mock.patch.object(vp.subprocess, "run") as mock_run,
+        ):
+            self.assertEqual(vp.resolve_target_dir(dry_run=True), "target")
+            mock_run.assert_not_called()
+
+        with (
+            mock.patch.dict(vp.os.environ, {"CARGO_TARGET_DIR": "/env/target/"}, clear=False),
+            mock.patch.object(vp.subprocess, "run") as mock_run,
+        ):
+            self.assertEqual(vp.resolve_target_dir(dry_run=True), "/env/target")
+            mock_run.assert_not_called()
+
+    def test_no_cargo_runs_check_notices_when_supply_chain_triggered(self) -> None:
+        _, steps_sc, _ = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["Cargo.toml"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            no_cargo=True,
+            check_linters=False,
+            python_exe="python3",
+        )
+        sc_names = [s.name for s in steps_sc]
+        self.assertIn("check-notices", sc_names)
+        self.assertNotIn("cargo-deny", sc_names)
+        self.assertNotIn("cargo-deny-fuzz", sc_names)
+        self.assertNotIn("cargo-machete", sc_names)
+
+        _, steps_docs, _ = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["README.md"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            no_cargo=True,
+            check_linters=False,
+            python_exe="python3",
+        )
+        self.assertNotIn("check-notices", [s.name for s in steps_docs])
+
 
 if __name__ == "__main__":
     unittest.main()

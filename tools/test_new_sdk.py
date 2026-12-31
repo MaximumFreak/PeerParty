@@ -581,7 +581,8 @@ class NewSdkTests(unittest.TestCase):
                     )
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
-            self.assertIn("docs/architecture-map.md:", payload["checklist"])
+            self.assertIn("docs/architecture-map.md", payload["wired_files"])
+            self.assertNotIn("docs/architecture-map.md:", payload["checklist"])
 
     def test_wire_warns_to_stderr_when_anchor_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

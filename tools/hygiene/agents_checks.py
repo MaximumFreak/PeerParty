@@ -14,7 +14,7 @@ _NEXTEST_CMD_RE = re.compile(r"\bcargo nextest run\b[^\n`]*")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _FENCE_RE = re.compile(r"^\s*```")
 _REQUIRED_NEXTEST_FLAG = "--profile ci"
-_AGENTS_CRATE_COUNT_RE = re.compile(r"\b(\d+)\s+crates\b")
+_AGENTS_CRATE_COUNT_RE = re.compile(r"(?<!Tier\s)\b(\d+)\s+crates\b", re.IGNORECASE)
 
 
 def _iter_doc_commands(text: str) -> list[tuple[int, str]]:

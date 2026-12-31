@@ -610,6 +610,24 @@ class HygieneDocsTests(unittest.TestCase):
 
             self.assertEqual(check_agents_crate_count(root), [])
 
+    def test_check_agents_crate_count_ignores_tier_subset_prose(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/a"]\n', encoding="utf-8"
+            )
+            (root / "crates" / "a" / "src").mkdir(parents=True)
+            (root / "crates" / "a" / "Cargo.toml").write_text(
+                '[package]\nname = "a"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            (root / "AGENTS.md").write_text(
+                "The workspace has 1 crates.\nIncludes 3 Tier 3 crates and 2 Tier 2b crates.\n",
+                encoding="utf-8",
+            )
+            from hygiene.agents_checks import check_agents_crate_count
+
+            self.assertEqual(check_agents_crate_count(root), [])
+
 
 if __name__ == "__main__":
     unittest.main()

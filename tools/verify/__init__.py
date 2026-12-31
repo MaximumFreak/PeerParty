@@ -233,6 +233,7 @@ def main(argv: list[str] | None = None) -> int:
         shellcheck_files=shellcheck_files,
         check_linters=not args.no_linters,
         mypy_exe=mypy_exe,
+        dry_run=args.dry_run,
     )
     if detect_warnings:
         warnings = [*detect_warnings, *warnings]
