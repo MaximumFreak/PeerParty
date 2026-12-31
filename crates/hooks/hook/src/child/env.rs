@@ -54,18 +54,9 @@ const COMPANION_STRIP: &[&str] = &[
 
 /// Whether an environment entry ("NAME=value") has a name in `COMPANION_STRIP`.
 fn is_companion_strip<T: Copy + Into<u32>>(entry: &[T]) -> bool {
-    let eq = entry
+    COMPANION_STRIP
         .iter()
-        .position(|&c| c.into() == b'=' as u32)
-        .unwrap_or(entry.len());
-    let name = entry.get(..eq).unwrap_or(entry);
-    COMPANION_STRIP.iter().any(|&strip| {
-        name.len() == strip.len()
-            && name
-                .iter()
-                .zip(strip.bytes())
-                .all(|(&c, s)| c.into() < 128 && (c.into() as u8).to_ascii_uppercase() == s)
-    })
+        .any(|&strip| entry_matches_key(entry, strip))
 }
 
 /// Case-insensitive ASCII/Unicode key sort for Win32 environment blocks (`CreateProcessW`
@@ -90,13 +81,14 @@ fn env_key_upper<T: Copy + Into<u32>>(entry: &[T]) -> Vec<u32> {
         .collect()
 }
 
-/// Copies an environment block without `COMPANION_STRIP` entries and appends `extras`,
-/// encoding each `KEY=VALUE` pair via `push`.
+/// Copies an environment block, dropping entries for which `drop_entry` returns `true`,
+/// appending `extras` encoded via `push`, and sorting by uppercase key.
 ///
 /// # Safety
 /// `block` points at a whole environment block ending in an empty entry.
-pub(super) unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
+unsafe fn rewrite_env_block<T: Copy + Into<u32> + From<u8>>(
     block: *const T,
+    drop_entry: impl Fn(&[T]) -> bool,
     extras: &[(&str, String)],
     push: impl Fn(&str, &mut Vec<T>),
 ) -> Vec<T> {
@@ -112,7 +104,7 @@ pub(super) unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
         }
         // SAFETY: We scanned `len` initialized elements before the NUL terminator.
         let entry = unsafe { std::slice::from_raw_parts(at, len) };
-        if !is_companion_strip(entry) {
+        if !drop_entry(entry) {
             entries.push(entry.to_vec());
         }
         // SAFETY: Advances past the entry and its NUL terminator inside the double-NUL-terminated block.
@@ -136,6 +128,20 @@ pub(super) unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
     }
     out.push(T::from(0));
     out
+}
+
+/// Copies an environment block without `COMPANION_STRIP` entries and appends `extras`,
+/// encoding each `KEY=VALUE` pair via `push`.
+///
+/// # Safety
+/// `block` points at a whole environment block ending in an empty entry.
+pub(super) unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
+    block: *const T,
+    extras: &[(&str, String)],
+    push: impl Fn(&str, &mut Vec<T>),
+) -> Vec<T> {
+    // SAFETY: Caller guarantees `block` is a valid double-NUL-terminated environment block.
+    unsafe { rewrite_env_block(block, is_companion_strip, extras, push) }
 }
 
 fn map_env_block(
@@ -190,42 +196,15 @@ pub(super) unsafe fn override_block<T: Copy + Into<u32> + From<u8>>(
     overrides: &[(&str, String)],
     push: impl Fn(&str, &mut Vec<T>),
 ) -> Vec<T> {
-    let mut entries: Vec<Vec<T>> = Vec::new();
-    let mut at = block;
-    loop {
-        let len = (0..)
-            // SAFETY: Caller guarantees `block` is a valid double-NUL-terminated environment block.
-            .take_while(|&i| unsafe { *at.add(i) }.into() != 0)
-            .count();
-        if len == 0 {
-            break;
-        }
-        // SAFETY: We scanned `len` initialized elements before the NUL terminator.
-        let entry = unsafe { std::slice::from_raw_parts(at, len) };
-        if !overrides.iter().any(|(k, _)| entry_matches_key(entry, k)) {
-            entries.push(entry.to_vec());
-        }
-        // SAFETY: Advances past the entry and its NUL terminator inside the double-NUL-terminated block.
-        at = unsafe { at.add(len + 1) };
+    // SAFETY: Caller guarantees `block` is a valid double-NUL-terminated environment block.
+    unsafe {
+        rewrite_env_block(
+            block,
+            |entry| overrides.iter().any(|(k, _)| entry_matches_key(entry, k)),
+            overrides,
+            push,
+        )
     }
-    for (k, v) in overrides {
-        let mut line = Vec::new();
-        push(k, &mut line);
-        line.push(T::from(b'='));
-        push(v, &mut line);
-        entries.push(line);
-    }
-    entries.sort_by_key(|a| env_key_upper(a));
-    let mut out = Vec::new();
-    for entry in entries {
-        out.extend_from_slice(&entry);
-        out.push(T::from(0));
-    }
-    if out.is_empty() {
-        out.push(T::from(0));
-    }
-    out.push(T::from(0));
-    out
 }
 
 /// The environment a shared-overlay child gets: preserves all PeerParty variables

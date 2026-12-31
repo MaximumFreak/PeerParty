@@ -432,21 +432,19 @@ crate::sys::ffi::ffi_fn! {
     /// A noting stub's first call into slot `slot` of stand-in `this`: logged once, then the
     /// slot forwards straight to steam_api like any other (`vtable::forwarded`).
     unsafe extern "C" fn note_forwarded(this: usize, slot: usize) {
-        let _ = std::panic::catch_unwind(|| {
-            if !STATE.reals.read().contains_key(&this) {
-                return;
-            }
-            // SAFETY: `this` is a registered stand-in key in `STATE.reals`, which only stores leaked `Proxy` allocations.
-            let proxy = unsafe { &*(this as *const Proxy) };
-            let name = layout(proxy.version).and_then(|(_, n)| n.get(slot).copied()).unwrap_or("?");
-            log!(
-                "steam-lan {}{}: the game calls {name} (slot {slot}), which PeerParty leaves to steam_api (its first call; later ones aren't logged)",
-                proxy.version,
-                if proxy.server { " (game server)" } else { "" }
-            );
-            // SAFETY: `proxy.vtable` was built by `vtable::build_noted` and `slot` is the stub's own slot index.
-            unsafe { vtable::forwarded(proxy.vtable, slot) };
-        });
+        if !STATE.reals.read().contains_key(&this) {
+            return;
+        }
+        // SAFETY: `this` is a registered stand-in key in `STATE.reals`, which only stores leaked `Proxy` allocations.
+        let proxy = unsafe { &*(this as *const Proxy) };
+        let name = layout(proxy.version).and_then(|(_, n)| n.get(slot).copied()).unwrap_or("?");
+        log!(
+            "steam-lan {}{}: the game calls {name} (slot {slot}), which PeerParty leaves to steam_api (its first call; later ones aren't logged)",
+            proxy.version,
+            if proxy.server { " (game server)" } else { "" }
+        );
+        // SAFETY: `proxy.vtable` was built by `vtable::build_noted` and `slot` is the stub's own slot index.
+        unsafe { vtable::forwarded(proxy.vtable, slot) };
     }
 }
 
