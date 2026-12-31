@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use super::patterns::{
-    is_non_personal_user_dir, is_path_token_start, rewrite_matches, scrub_bearer_tokens,
+    is_non_personal_user_dir, is_path_or_file_uri_start, rewrite_matches, scrub_bearer_tokens,
     scrub_emails, scrub_github_tokens, scrub_ipc_tokens, scrub_room_codes, scrub_sids,
     scrub_user_paths,
 };
@@ -451,19 +451,6 @@ fn is_path_token_end(s: &str, end: usize) -> bool {
                 | b'>'
         )
     })
-}
-
-fn is_path_or_file_uri_start(s: &str, i: usize, check_file_uri: bool, drive_prefix: bool) -> bool {
-    let bytes = s.as_bytes();
-    let file_uri_start = check_file_uri
-        && i.checked_sub(7)
-            .and_then(|st| bytes.get(st..i))
-            .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"));
-    let file_uri_drive = drive_prefix
-        && i.checked_sub(8)
-            .and_then(|st| bytes.get(st..i))
-            .is_some_and(|p| p.eq_ignore_ascii_case(b"file:///"));
-    is_path_token_start(s, i, drive_prefix) || file_uri_start || file_uri_drive
 }
 
 pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {

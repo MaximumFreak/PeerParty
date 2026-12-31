@@ -116,9 +116,12 @@ fn is_per_swapchain_present_pnext(s_type: u32) -> bool {
 /// copies (preserving any trailing non-per-swapchain suffix after the last per-swapchain
 /// node, and dropping unsupported per-swapchain structs such as `VkPresentRegionsKHR`,
 /// `VkPresentTimesInfoGOOGLE`, or `VkDeviceGroupPresentInfoKHR` rather than forwarding
-/// mismatched `swapchainCount` arrays).
+/// mismatched `swapchainCount` arrays). When an unknown non-per-swapchain node precedes
+/// a per-swapchain node, it cannot be cloned without knowing its struct size and
+/// `dropped_non_per_swapchain()` returns `true`.
 pub struct PresentPNextSlice {
     head: *const c_void,
+    dropped_non_per_swapchain: bool,
     // Heap-allocated via `Box::into_raw` so moving vectors/structs never invalidates
     // raw `head` / `p_next` pointers under Stacked Borrows / `Box` `noalias` rules.
     fence_nodes: Vec<(*mut VkSwapchainPresentFenceInfoEXT, Vec<VkFence>)>,
@@ -153,6 +156,7 @@ impl PresentPNextSlice {
         if orig_p_next.is_null() {
             return Self {
                 head: std::ptr::null(),
+                dropped_non_per_swapchain: false,
                 fence_nodes: Vec::new(),
                 mode_nodes: Vec::new(),
                 id_nodes: Vec::new(),
@@ -165,8 +169,12 @@ impl PresentPNextSlice {
         // preserves the caller's original ordering instead of reversing it.
         // Note: arbitrary non-per-swapchain nodes before the last per-swapchain node
         // cannot be cloned without knowing their struct sizes and cannot be mutated through
-        // `*const c_void`, so only the trailing non-per-swapchain suffix is linked directly.
+        // `*const c_void`, so only the trailing non-per-swapchain suffix is linked directly;
+        // `dropped_non_per_swapchain` explicitly flags when any earlier non-per-swapchain
+        // node had to be omitted.
         let mut has_per_swapchain = false;
+        let mut saw_non_per_swapchain = false;
+        let mut dropped_non_per_swapchain = false;
         let mut trailing_suffix: *const c_void = std::ptr::null();
         let mut ordered: Vec<(u32, *const VkBaseInStructure)> = Vec::new();
         let mut cur = orig_p_next.cast::<VkBaseInStructure>();
@@ -179,6 +187,9 @@ impl PresentPNextSlice {
             // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
             let next = unsafe { (*cur).p_next };
             if is_per_swapchain_present_pnext(s_type) {
+                if saw_non_per_swapchain {
+                    dropped_non_per_swapchain = true;
+                }
                 has_per_swapchain = true;
                 trailing_suffix = next.cast::<c_void>();
                 if matches!(
@@ -190,12 +201,15 @@ impl PresentPNextSlice {
                 ) {
                     ordered.push((s_type, cur));
                 }
+            } else {
+                saw_non_per_swapchain = true;
             }
             cur = next;
         }
         if !has_per_swapchain {
             return Self {
                 head: orig_p_next,
+                dropped_non_per_swapchain: false,
                 fence_nodes: Vec::new(),
                 mode_nodes: Vec::new(),
                 id_nodes: Vec::new(),
@@ -296,6 +310,7 @@ impl PresentPNextSlice {
 
         Self {
             head,
+            dropped_non_per_swapchain,
             fence_nodes,
             mode_nodes,
             id_nodes,
@@ -305,6 +320,12 @@ impl PresentPNextSlice {
     /// Returns the sliced `pNext` head pointer valid for the lifetime of `self`.
     pub fn as_ptr(&self) -> *const c_void {
         self.head
+    }
+
+    /// Returns `true` if a non-per-swapchain `pNext` node preceded a per-swapchain
+    /// node and could not be linked into the sliced chain without knowing its struct size.
+    pub fn dropped_non_per_swapchain(&self) -> bool {
+        self.dropped_non_per_swapchain
     }
 }
 
@@ -406,6 +427,7 @@ mod tests {
             // SAFETY: Chain nodes live in `sliced` or stack `suffix`.
             cur = unsafe { (*cur).p_next };
         }
+        assert!(!sliced.dropped_non_per_swapchain());
         assert_eq!(
             s_types,
             vec![
@@ -414,6 +436,43 @@ mod tests {
                 VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
                 999_999,
             ]
+        );
+    }
+
+    #[test]
+    fn present_pnext_slice_flags_non_per_swapchain_before_per_swapchain() {
+        let fences = [10u64, 20];
+        let suffix = VkBaseInStructure {
+            s_type: 999_999,
+            p_next: std::ptr::null(),
+        };
+        let fence_info = VkSwapchainPresentFenceInfoEXT {
+            s_type: VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT,
+            p_next: (&suffix as *const VkBaseInStructure).cast(),
+            swapchain_count: 2,
+            p_fences: fences.as_ptr(),
+        };
+        let leading_unknown = VkBaseInStructure {
+            s_type: 888_888,
+            p_next: (&fence_info as *const VkSwapchainPresentFenceInfoEXT).cast(),
+        };
+
+        // SAFETY: All structs and slice pointers live on the stack for the duration of the call.
+        let sliced = unsafe {
+            PresentPNextSlice::new((&leading_unknown as *const VkBaseInStructure).cast(), &[1])
+        };
+        assert!(sliced.dropped_non_per_swapchain());
+        let mut s_types = Vec::new();
+        let mut cur = sliced.as_ptr().cast::<VkBaseInStructure>();
+        while !cur.is_null() {
+            // SAFETY: Chain nodes live in `sliced` or stack `suffix`.
+            s_types.push(unsafe { (*cur).s_type });
+            // SAFETY: Chain nodes live in `sliced` or stack `suffix`.
+            cur = unsafe { (*cur).p_next };
+        }
+        assert_eq!(
+            s_types,
+            vec![VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT, 999_999]
         );
     }
 }

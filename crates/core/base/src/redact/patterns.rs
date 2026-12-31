@@ -37,11 +37,22 @@ pub(super) fn is_path_token_start(s: &str, i: usize, allow_backslash: bool) -> b
     ) || (allow_backslash && prev == b'\\')
 }
 
-pub(super) fn is_path_or_file_uri_start(s: &str, i: usize) -> bool {
-    is_path_token_start(s, i, false)
-        || i.checked_sub(7)
-            .and_then(|start| s.as_bytes().get(start..i))
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file://"))
+pub(super) fn is_path_or_file_uri_start(
+    s: &str,
+    i: usize,
+    check_file_uri: bool,
+    drive_prefix: bool,
+) -> bool {
+    let bytes = s.as_bytes();
+    let file_uri_start = check_file_uri
+        && i.checked_sub(7)
+            .and_then(|st| bytes.get(st..i))
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"));
+    let file_uri_drive = drive_prefix
+        && i.checked_sub(8)
+            .and_then(|st| bytes.get(st..i))
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"file:///"));
+    is_path_token_start(s, i, drive_prefix) || file_uri_start || file_uri_drive
 }
 
 pub(super) fn rewrite_matches(
@@ -290,7 +301,7 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
         .checked_sub(7)
         .and_then(|st| b.get(st..i))
         .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"));
-    let at_token_start = is_path_or_file_uri_start(s, i);
+    let at_token_start = is_path_or_file_uri_start(s, i, true, false);
 
     let (marker_len, is_home_slash) = if sep == b'\\' {
         // Backslash paths never appear in HTTP URLs: accept drive, NT device
@@ -306,14 +317,13 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
             .and_then(|st| b.get(st..i).map(|p| (st, p)))
             .is_some_and(|(st, p)| {
                 matches!(p, [b'/', b'm', b'n', b't', b'/', c] if c.is_ascii_alphabetic())
-                    && is_path_or_file_uri_start(s, st)
+                    && is_path_or_file_uri_start(s, st, true, false)
             });
-        let preceded_by_var_or_host = i
-            .checked_sub(4)
-            .is_some_and(|st| b.get(st..i) == Some(b"/var") && is_path_or_file_uri_start(s, st))
-            || i.checked_sub(9).is_some_and(|st| {
-                b.get(st..i) == Some(b"/run/host") && is_path_or_file_uri_start(s, st)
-            });
+        let preceded_by_var_or_host = i.checked_sub(4).is_some_and(|st| {
+            b.get(st..i) == Some(b"/var") && is_path_or_file_uri_start(s, st, true, false)
+        }) || i.checked_sub(9).is_some_and(|st| {
+            b.get(st..i) == Some(b"/run/host") && is_path_or_file_uri_start(s, st, true, false)
+        });
         if preceded_by_drive || preceded_by_wsl_mnt {
             (match_user_marker_ci(b, after_lead)?, false)
         } else if preceded_by_var_or_host {
