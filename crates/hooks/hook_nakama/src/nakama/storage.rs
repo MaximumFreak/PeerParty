@@ -225,7 +225,7 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
     let mut acks = Vec::with_capacity(staged.len());
     let mut committed: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(staged.len());
     for (path, rec, ack) in staged {
-        let prev_bytes = match std::fs::read(&path) {
+        let prev_bytes = match local_store::read_bounded(&path, (MAX_VALUE_BYTES + 4096) as u64) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
@@ -323,7 +323,7 @@ fn delete_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String
     // Phase 2: delete validated paths, rolling back earlier deletions on error.
     let mut deleted: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(to_delete.len());
     for path in to_delete {
-        let prev_bytes = match std::fs::read(&path) {
+        let prev_bytes = match local_store::read_bounded(&path, (MAX_VALUE_BYTES + 4096) as u64) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
@@ -606,6 +606,37 @@ mod tests {
             objs.get("objects").as_arr()[0].get_str("value"),
             Some(r#"{"hp":77}"#)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_and_delete_reject_oversized_existing_backup_files() {
+        let dir =
+            std::env::temp_dir().join(format!("peerparty_nakama_oversize_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let root = storage_root(Some(&dir)).unwrap();
+        let big_path = object_path(&root, "saves", "huge").unwrap();
+        std::fs::create_dir_all(big_path.parent().unwrap()).unwrap();
+        let oversized = vec![b'a'; MAX_VALUE_BYTES + 4097];
+        std::fs::write(&big_path, &oversized).unwrap();
+
+        let write_req = req_json(
+            "PUT",
+            "/v2/storage",
+            r#"{"objects":[{"collection":"saves","key":"huge","value":"{\"ok\":true}"}]}"#,
+        );
+        assert_eq!(write_objects_in(&write_req, Some(&dir)).0, 500);
+
+        let del_req = req_json(
+            "PUT",
+            "/v2/storage/delete",
+            r#"{"object_ids":[{"collection":"saves","key":"huge"}]}"#,
+        );
+        assert_eq!(delete_objects_in(&del_req, Some(&dir)).0, 500);
+        assert!(big_path.exists());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

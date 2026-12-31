@@ -31,7 +31,10 @@ crate::sys::ffi::ffi_fn! {
         current_status: u32,
         previous_status: u32,
     ) {
-        // SAFETY: `relay_ptr` is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback`.
+        if relay_ptr == 0 {
+            return;
+        }
+        // SAFETY: `relay_ptr` is non-null and is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback`.
         let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
         let _guard = InFlight::enter(r);
         let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
@@ -105,7 +108,10 @@ crate::sys::ffi::ffi_fn! {
         device_event: u32,
         device: usize,
     ) {
-        // SAFETY: `relay_ptr` is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback` (v4).
+        if relay_ptr == 0 {
+            return;
+        }
+        // SAFETY: `relay_ptr` is non-null and is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback` (v4).
         let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
         let _guard = InFlight::enter(r);
         let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
@@ -253,6 +259,10 @@ fn probe_loop() {
                             seen.iter()
                                 .filter(|s| !is_own_device(s.id))
                                 .map(|s| {
+                                    // Keep `add_ref` inside `STATE.seen_devices`: moving it outside the
+                                    // lock risks a UAF if `note_seen_device` disconnects and releases
+                                    // the entry concurrently. COM `IUnknown::AddRef` is an atomic
+                                    // refcount increment that must not re-enter `STATE.seen_devices`.
                                     // SAFETY: `s.device` is live while held inside `STATE.seen_devices`.
                                     unsafe { add_ref(s.device) };
                                     (s.id, s.device)

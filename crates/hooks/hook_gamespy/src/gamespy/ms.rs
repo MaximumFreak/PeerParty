@@ -142,7 +142,9 @@ pub(crate) fn encode_v2_server_list(
             for f in fields.iter().take(usize::from(field_count)) {
                 out.push(0xFF); // inline string value
                 if let Some(val) = s.field_value(f) {
-                    out.extend_from_slice(val.as_bytes());
+                    let bytes = val.as_bytes();
+                    let clean = bytes.split(|&b| b == 0).next().unwrap_or(bytes);
+                    out.extend_from_slice(clean);
                 }
                 out.push(0);
             }
