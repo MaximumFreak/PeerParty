@@ -5,6 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 
+from .doc_checks import check_design_tier2c_count
 from .workspace_checks import check_agents_guide_sync as _base_check_agents_guide_sync
 
 _CLIPPY_CMD_RE = re.compile(r"\bcargo clippy\b")
@@ -13,6 +14,7 @@ _NEXTEST_CMD_RE = re.compile(r"\bcargo nextest run\b[^\n`]*")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _FENCE_RE = re.compile(r"^\s*```")
 _REQUIRED_NEXTEST_FLAG = "--profile ci"
+_AGENTS_CRATE_COUNT_RE = re.compile(r"\b(\d+)\s+crates\b")
 
 
 def _iter_doc_commands(text: str) -> list[tuple[int, str]]:
@@ -64,9 +66,32 @@ def check_agents_nextest_profile(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_agents_crate_count(root: pathlib.Path) -> list[str]:
+    """Verify workspace crate count prose in `AGENTS.md` matches the live workspace graph."""
+    agents_md = root / "AGENTS.md"
+    if not agents_md.is_file() or not (root / "Cargo.toml").is_file():
+        return []
+    import workspace_graph as wg
+
+    graph = wg.load_workspace(root)
+    expected = len(graph.members)
+    errors: list[str] = []
+    for ln, line in enumerate(agents_md.read_text(encoding="utf-8").splitlines(), 1):
+        for m in _AGENTS_CRATE_COUNT_RE.finditer(line):
+            found = int(m.group(1))
+            if found != expected:
+                errors.append(
+                    f"AGENTS.md:{ln}: prose claims `{m.group(0)}` "
+                    f"but workspace has {expected} crates"
+                )
+    return errors
+
+
 def check_agents_guide_sync(root: pathlib.Path) -> list[str]:
-    """Verify `docs/architecture-map.md` Local Guides and crate `AGENTS.md` clippy/nextest flags."""
+    """Verify `docs/architecture-map.md` Local Guides, crate counts, and crate `AGENTS.md` flags."""
     errors = _base_check_agents_guide_sync(root)
     errors.extend(check_agents_clippy_flags(root))
     errors.extend(check_agents_nextest_profile(root))
+    errors.extend(check_agents_crate_count(root))
+    errors.extend(check_design_tier2c_count(root))
     return errors

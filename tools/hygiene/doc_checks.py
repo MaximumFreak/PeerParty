@@ -766,6 +766,32 @@ def check_doc_index_completeness(root: pathlib.Path) -> list[str]:
     return errors
 
 
+_DESIGN_TIER2C_COUNT_RE = re.compile(r"\b(\d+)\s+Tier\s+2c\s+crates\b")
+
+
+def check_design_tier2c_count(root: pathlib.Path) -> list[str]:
+    """Verify Tier 2c crate count prose in `docs/design.md` matches the live workspace graph."""
+    design_md = root / "docs" / "design.md"
+    if not design_md.is_file() or not (root / "Cargo.toml").is_file():
+        return []
+    import workspace_graph as wg
+    from workspace_graph.arch_map import _classify_tiers
+
+    graph = wg.load_workspace(root)
+    _, _, _, _, t2c, _ = _classify_tiers(graph)
+    expected = len(t2c)
+    errors: list[str] = []
+    for ln, line in enumerate(read_cached_lines(design_md), 1):
+        for m in _DESIGN_TIER2C_COUNT_RE.finditer(line):
+            found = int(m.group(1))
+            if found != expected:
+                errors.append(
+                    f"docs/design.md:{ln}: prose claims `{m.group(0)}` "
+                    f"but workspace has {expected} Tier 2c crates"
+                )
+    return errors
+
+
 def check_stale_doc_launcher_paths(
     root: pathlib.Path, members: list[str] | None = None
 ) -> list[str]:

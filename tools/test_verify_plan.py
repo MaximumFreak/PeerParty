@@ -227,7 +227,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertIn("ruff-format", names)
         self.assertIn("mypy", names)
         mypy_step = next(s for s in steps if s.name == "mypy")
-        self.assertEqual(mypy_step.cmd, ("/opt/mypy-venv/bin/mypy", "tools"))
+        self.assertEqual(mypy_step.cmd, ("/opt/mypy-venv/bin/mypy", "tools", "tests"))
         self.assertEqual(warnings, [])
 
     def test_resolve_mypy_venv_fallback(self) -> None:
@@ -298,7 +298,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         ruff_fmt_step = next(s for s in steps_py if s.name == "ruff-format")
         self.assertEqual(ruff_fmt_step.cmd, ("ruff", "format", "--check", "tools", "tests"))
         mypy_step = next(s for s in steps_py if s.name == "mypy")
-        self.assertEqual(mypy_step.cmd, ("mypy", "tools"))
+        self.assertEqual(mypy_step.cmd, ("mypy", "tools", "tests"))
 
         _, steps_wf, warnings_wf = vp.build_plan(
             self.graph,
@@ -533,6 +533,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertEqual(jmap["typos"][:3], ("typos", "--format", "json"))
         self.assertEqual(jmap["cargo-deny"][:4], ("cargo", "deny", "--format", "json"))
         self.assertEqual(jmap["cargo-deny-fuzz"][:4], ("cargo", "deny", "--format", "json"))
+        self.assertEqual(jmap["check-notices"], ("python3", "tools/check_notices.py", "--json"))
         self.assertEqual(jmap["cargo-machete"], ("cargo", "machete"))
 
         _, text_steps, _ = vp.build_plan(

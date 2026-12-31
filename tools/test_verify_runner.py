@@ -810,6 +810,18 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertTrue(any(s["name"] == "hygiene" for s in data["steps"]))
         self.assertTrue(any(s["name"] == "clippy-linux" for s in data["steps"]))
 
+    def test_list_shellcheck_files_unions_tracked_and_untracked(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+
+        def fake_git_lines(_root: pathlib.Path, args: list[str]) -> tuple[int, list[str]]:
+            if "--others" in args:
+                return 0, ["tests/new.sh", "tests/unit.sh"]
+            return 0, [".githooks/pre-push", "tests/unit.sh"]
+
+        with mock.patch.object(verify, "_git_lines", side_effect=fake_git_lines):
+            files = verify._list_shellcheck_files(root)
+        self.assertEqual(files, (".githooks/pre-push", "tests/new.sh", "tests/unit.sh"))
+
     def test_ci_parity_triggers_and_test_turns_env(self) -> None:
         from verify import common as vc
         from verify import plan as vp

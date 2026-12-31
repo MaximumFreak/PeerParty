@@ -79,6 +79,15 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
         $hasTarget = $true
         $hasManifestPath = $true
         $restArgs.Add($a)
+        if ($i + 1 -lt $CargoArgs.Count) {
+            $restArgs.Add($CargoArgs[$i + 1])
+            $i++
+        }
+    }
+    elseif ($a -like '--manifest-path=*') {
+        $hasTarget = $true
+        $hasManifestPath = $true
+        $restArgs.Add($a)
     }
     else {
         $restArgs.Add($a)

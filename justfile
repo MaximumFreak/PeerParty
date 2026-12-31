@@ -61,4 +61,4 @@ unit *args:
 
 [windows]
 unit *args:
-    @if command -v pwsh >/dev/null 2>&1; then ps=pwsh; else ps=powershell.exe; fi; exec "$ps" -NoProfile -ExecutionPolicy Bypass -File tests/unit.ps1 {{args}}
+    {{python}} -c "import shutil, subprocess, sys; ps = shutil.which('pwsh') or 'powershell.exe'; raise SystemExit(subprocess.call([ps, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'tests/unit.ps1', *sys.argv[1:]]))" {{args}}

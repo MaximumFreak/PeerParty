@@ -112,6 +112,7 @@ from .ci_checks import (
 from .agents_checks import (
     check_agents_clippy_flags,
     check_agents_guide_sync,
+    check_agents_nextest_profile,
 )
 from .workspace_checks import (
     DEFAULT_MAX_PY_FILE_LINES,
@@ -178,6 +179,7 @@ __all__ = [
     "_scan_fn_delims",
     "check_agents_clippy_flags",
     "check_agents_guide_sync",
+    "check_agents_nextest_profile",
     "check_agents_symbols",
     "check_architecture_map",
     "check_bare_ffi",

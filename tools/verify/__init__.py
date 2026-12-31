@@ -69,6 +69,15 @@ from .runner import (  # noqa: E402, F401
 )
 
 
+def _list_shellcheck_files(root: pathlib.Path) -> tuple[str, ...]:
+    """Return sorted deduplicated tracked and untracked (non-ignored) shellcheck targets."""
+    tracked = _git_lines(root, ["ls-files", "--", ".githooks/*", "*.sh"])[1]
+    untracked = _git_lines(
+        root, ["ls-files", "--others", "--exclude-standard", "--", ".githooks/*", "*.sh"]
+    )[1]
+    return tuple(sorted(set(tracked) | set(untracked)))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run local CI-parity checks for PeerParty")
     parser.add_argument("--root", type=pathlib.Path, default=ROOT_DEFAULT, help="Workspace root")
@@ -193,9 +202,7 @@ def main(argv: list[str] | None = None) -> int:
     has_mypy = False if args.no_linters else detect_mypy()
     mypy_exe = (resolve_mypy() or "mypy") if has_mypy else "mypy"
     has_typos = False if args.no_linters else detect_typos()
-    shellcheck_files = (
-        tuple(_git_lines(root, ["ls-files", ".githooks/*", "*.sh"])[1]) if has_shellcheck else ()
-    )
+    shellcheck_files = _list_shellcheck_files(root) if has_shellcheck else ()
 
     plan, steps, warnings = build_plan(
         graph,
