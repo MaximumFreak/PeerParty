@@ -491,11 +491,14 @@ def wire_workspace(
     *,
     dry_run: bool = False,
     warnings: list[str] | None = None,
+    backups: dict[pathlib.Path, bytes | None] | None = None,
+    created_dirs: list[pathlib.Path] | None = None,
 ) -> list[str]:
     """Apply deterministic, idempotent mechanical wiring edits for `hook_<slug>`.
 
     Transactional: snapshots original contents of modified files and tracks newly
-    created files/directories, rolling back on any exception.
+    created files/directories, rolling back on any exception (unless the caller
+    passes a shared `backups`/`created_dirs` transaction context).
 
     Returns the list of repo-relative files updated (or that would be updated with `dry_run`).
     """
@@ -503,8 +506,9 @@ def wire_workspace(
     label = validate_display(display)
     member = f"crates/hooks/hook_{valid_slug}"
     token = _WARN_COLLECTOR.set(warnings) if warnings is not None else None
-    backups: dict[pathlib.Path, bytes | None] = {}
-    created_dirs: list[pathlib.Path] = []
+    owns_tx = backups is None and created_dirs is None
+    tx_backups: dict[pathlib.Path, bytes | None] = {} if backups is None else backups
+    tx_dirs: list[pathlib.Path] = [] if created_dirs is None else created_dirs
     try:
         cargo_path = root / "Cargo.toml"
         projected_cargo_text: str | None = None
@@ -559,7 +563,7 @@ def wire_workspace(
             updated = transform(orig)  # type: ignore[operator]
             if updated is not None and updated != orig:
                 if not dry_run:
-                    _record_backup(backups, path)
+                    _record_backup(tx_backups, path)
                     path.write_text(updated, encoding="utf-8", newline="\n")
                 wired.append(rel)
         design_path = root / "docs" / "design.md"
@@ -570,27 +574,28 @@ def wire_workspace(
                 updated = _sync_design_tier2c_count(orig, actual_count)
                 if updated is not None and updated != orig:
                     if not dry_run:
-                        _record_backup(backups, design_path)
+                        _record_backup(tx_backups, design_path)
                         design_path.write_text(updated, encoding="utf-8", newline="\n")
                     wired.append("docs/design.md")
         map_path = root / wg.ARCHITECTURE_MAP_REL
+        map_had_backup = map_path in tx_backups
         if not dry_run:
-            _record_backup(backups, map_path)
+            _record_backup(tx_backups, map_path)
             if not map_path.parent.exists():
-                _mkdir_tracked(map_path.parent, created_dirs)
+                _mkdir_tracked(map_path.parent, tx_dirs)
         if _update_architecture_map(
             root,
             dry_run=dry_run,
             cargo_would_change="Cargo.toml" in wired,
         ):
             wired.append("docs/architecture-map.md")
-        elif not dry_run:
+        elif not dry_run and not map_had_backup:
             # Drop unused backup entry if architecture map was untouched.
-            backups.pop(map_path, None)
+            tx_backups.pop(map_path, None)
         return wired
     except BaseException:
-        if not dry_run:
-            _rollback_changes(backups, created_dirs)
+        if not dry_run and owns_tx:
+            _rollback_changes(tx_backups, tx_dirs)
         raise
     finally:
         if token is not None:
@@ -604,11 +609,14 @@ def scaffold(
     *,
     dry_run: bool = False,
     force: bool = False,
+    backups: dict[pathlib.Path, bytes | None] | None = None,
+    created_dirs: list[pathlib.Path] | None = None,
 ) -> list[pathlib.Path]:
     """Generate the crate files under `root` (or preview them if `dry_run`).
 
     Transactional: snapshots original contents of overwritten files and tracks newly
-    created files/directories, rolling back on any exception.
+    created files/directories, rolling back on any exception (unless the caller
+    passes a shared `backups`/`created_dirs` transaction context).
     """
     valid_slug = validate_slug(slug)
     label = validate_display(display)
@@ -624,16 +632,18 @@ def scaffold(
             )
 
     if not dry_run:
-        backups: dict[pathlib.Path, bytes | None] = {}
-        created_dirs: list[pathlib.Path] = []
+        owns_tx = backups is None and created_dirs is None
+        tx_backups: dict[pathlib.Path, bytes | None] = {} if backups is None else backups
+        tx_dirs: list[pathlib.Path] = [] if created_dirs is None else created_dirs
         try:
             for rel, content in files.items():
                 path = root / rel
-                _record_backup(backups, path)
-                _mkdir_tracked(path.parent, created_dirs)
+                _record_backup(tx_backups, path)
+                _mkdir_tracked(path.parent, tx_dirs)
                 path.write_text(content, encoding="utf-8", newline="\n")
         except BaseException:
-            _rollback_changes(backups, created_dirs)
+            if owns_tx:
+                _rollback_changes(tx_backups, tx_dirs)
             raise
 
     return targets
@@ -743,6 +753,8 @@ def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> se
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     warnings: list[str] = []
+    backups: dict[pathlib.Path, bytes | None] = {}
+    created_dirs: list[pathlib.Path] = []
     try:
         slug = validate_slug(args.name)
         display = validate_display(args.display)
@@ -753,6 +765,8 @@ def main(argv: list[str] | None = None) -> int:
             display,
             dry_run=args.dry_run,
             force=args.force,
+            backups=backups,
+            created_dirs=created_dirs,
         )
         wired = (
             wire_workspace(
@@ -761,16 +775,24 @@ def main(argv: list[str] | None = None) -> int:
                 display,
                 dry_run=args.dry_run,
                 warnings=warnings if args.as_json else None,
+                backups=backups,
+                created_dirs=created_dirs,
             )
             if args.wire
             else []
         )
     except (ValueError, FileExistsError) as exc:
+        if not args.dry_run:
+            _rollback_changes(backups, created_dirs)
         if args.as_json:
             print(json.dumps({"error": str(exc)}))
         else:
             print(f"error: {exc}", file=sys.stderr)
         return 2
+    except BaseException:
+        if not args.dry_run:
+            _rollback_changes(backups, created_dirs)
+        raise
 
     in_sync = _docs_already_in_sync(root, slug, dry_run=args.dry_run) if args.wire else None
     checklist = (
@@ -785,6 +807,8 @@ def main(argv: list[str] | None = None) -> int:
         }
         if args.wire:
             payload["wired_files"] = wired
+        if warnings:
+            payload["warnings"] = warnings
         print(json.dumps(payload, indent=2))
         return 0
 

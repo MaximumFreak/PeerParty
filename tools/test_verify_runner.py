@@ -543,6 +543,7 @@ class VerifyRunnerTests(unittest.TestCase):
         def fake_crash(cmd, **kwargs):
             if "wslpath" in cmd:
                 return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            self.assertEqual(kwargs.get("encoding"), "utf-8")
             return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="python3: not found\n")
 
         out_crash = io.StringIO()
@@ -556,6 +557,24 @@ class VerifyRunnerTests(unittest.TestCase):
         crash_data = json.loads(out_crash.getvalue())
         self.assertFalse(crash_data["ok"])
         self.assertIn("python3: not found", crash_data["error"])
+
+        def fake_non_dict_json(cmd, **kwargs):
+            if "wslpath" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            self.assertEqual(kwargs.get("encoding"), "utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="[1, 2, 3]\n", stderr="")
+
+        out_non_dict = io.StringIO()
+        with (
+            mock.patch.object(verify.shutil, "which", return_value="wsl.exe"),
+            mock.patch.object(verify.subprocess, "run", side_effect=fake_non_dict_json),
+            contextlib.redirect_stdout(out_non_dict),
+        ):
+            rc = verify.dispatch_to_wsl(root, args, as_json=True)
+        self.assertEqual(rc, 1)
+        non_dict_data = json.loads(out_non_dict.getvalue())
+        self.assertFalse(non_dict_data["ok"])
+        self.assertIn("without valid JSON output", non_dict_data["error"])
 
     def test_detect_changed_files_reports_git_failures(self) -> None:
         root = pathlib.Path(__file__).resolve().parent.parent

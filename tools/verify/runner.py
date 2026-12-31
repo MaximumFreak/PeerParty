@@ -466,6 +466,7 @@ def dispatch_to_wsl(
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             errors="replace",
             timeout=timeout_s,
         )
@@ -485,12 +486,13 @@ def dispatch_to_wsl(
     stdout = (res_json.stdout or "").strip()
     if stdout:
         try:
-            json.loads(stdout)
+            parsed = json.loads(stdout)
         except json.JSONDecodeError:
             pass
         else:
-            print(stdout)
-            return res_json.returncode
+            if isinstance(parsed, dict):
+                print(stdout)
+                return res_json.returncode
 
     stderr = (res_json.stderr or "").strip()
     detail_parts = [p for p in (stdout, stderr) if p]

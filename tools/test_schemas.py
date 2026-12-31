@@ -676,11 +676,37 @@ class SchemaValidationTests(unittest.TestCase):
             err_payload = json.loads(err_out_buf.getvalue())
             self.assertEqual(validate_json_schema(err_payload, schema), [])
 
+        # Optional warnings array on SuccessResult
+        self.assertEqual(
+            validate_json_schema(
+                {
+                    "created_files": [],
+                    "wired_files": [],
+                    "warnings": ["WARN: skipped missing anchor"],
+                    "checklist": "ok",
+                },
+                schema,
+            ),
+            [],
+        )
+
         # Negative cases
         self.assertTrue(validate_json_schema({"created_files": []}, schema))
         self.assertTrue(
             validate_json_schema(
                 {"created_files": [], "checklist": "ok", "extra": 1},
+                schema,
+            )
+        )
+        self.assertTrue(
+            validate_json_schema(
+                {"created_files": [], "warnings": "not-a-list", "checklist": "ok"},
+                schema,
+            )
+        )
+        self.assertTrue(
+            validate_json_schema(
+                {"created_files": [], "warnings": [123], "checklist": "ok"},
                 schema,
             )
         )
