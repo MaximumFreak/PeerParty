@@ -355,33 +355,13 @@ fn signal_proc_descendants(root_pid: u32, sig: libc::c_int) {
         if pid <= 1 || pid == self_pid {
             continue;
         }
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        // comm is wrapped in parentheses and may contain spaces; ppid is the 2nd field after ')'.
-        let Some(after) = stat.rsplit_once(')').map(|(_, rest)| rest) else {
-            continue;
-        };
-        if let Some(ppid) = after
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse::<u32>().ok())
+        if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat"))
+            && let Some(ppid) = peerparty_rt::os::linux::parse_proc_ppid(&stat)
         {
             children.entry(ppid).or_default().push(pid);
         }
     }
-    let mut stack = vec![root_pid];
-    let mut found = std::collections::HashSet::new();
-    while let Some(cur) = stack.pop() {
-        if let Some(kids) = children.get(&cur) {
-            for &kid in kids {
-                if kid > 1 && kid != self_pid && found.insert(kid) {
-                    stack.push(kid);
-                }
-            }
-        }
-    }
-    for k in found {
+    for k in peerparty_rt::os::linux::collect_descendants(root_pid, self_pid, &children) {
         // SAFETY: `k` is a positive descendant PID (> 1, != `self_pid`) discovered under `/proc`.
         unsafe { libc::kill(k as libc::pid_t, sig) };
     }

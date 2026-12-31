@@ -247,6 +247,41 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 
+/// Parses the parent PID (`ppid`, field 4) from a Linux `/proc/<pid>/stat` line, handling
+/// process names that contain spaces or nested parentheses.
+pub fn parse_proc_ppid(stat: &str) -> Option<u32> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u32>()
+        .ok()
+        .filter(|&p| p > 0)
+}
+
+/// Collects all descendant PIDs of `root_pid` from a `ppid -> children` map, skipping
+/// PIDs `<= 1`, `self_pid`, and cycles.
+pub fn collect_descendants(
+    root_pid: u32,
+    self_pid: u32,
+    children: &std::collections::HashMap<u32, Vec<u32>>,
+) -> Vec<u32> {
+    let mut stack = vec![root_pid];
+    let mut seen = std::collections::HashSet::from([root_pid]);
+    let mut out = Vec::new();
+    while let Some(p) = stack.pop() {
+        if let Some(kids) = children.get(&p) {
+            for &k in kids {
+                if k > 1 && k != self_pid && seen.insert(k) {
+                    out.push(k);
+                    stack.push(k);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Every running process's id (`/proc`).
 pub fn processes() -> Vec<u32> {
     std::fs::read_dir("/proc")
