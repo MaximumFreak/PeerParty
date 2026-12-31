@@ -898,18 +898,13 @@ class HygieneCiTests(unittest.TestCase):
             dev_dir = root / ".devcontainer"
             dev_dir.mkdir(parents=True)
             img_sha = "1" * 64
-            al_sha = "2" * 64
+            al_sha, bad_sha = "2" * 64, "f" * 64
             (gh_dir / "tool-versions.toml").write_text(
-                "[tools.actionlint]\n"
-                'version = "1.7.12"\n'
-                f'sha256_linux_x86_64 = "{al_sha}"\n'
+                f'[tools.actionlint]\nversion = "1.7.12"\nsha256_linux_x86_64 = "{al_sha}"\n'
                 'locations = [".devcontainer/Dockerfile"]\n\n'
-                "[tools.ruff]\n"
-                'version = "0.17.8"\n'
+                '[tools.ruff]\nversion = "0.17.8"\n'
                 'locations = [".devcontainer/Dockerfile", ".github/requirements-ruff.txt"]\n\n'
-                "[tools.just]\n"
-                'version = "1.60.0"\n'
-                'locations = [".devcontainer/Dockerfile"]\n',
+                '[tools.just]\nversion = "1.60.0"\nlocations = [".devcontainer/Dockerfile"]\n',
                 encoding="utf-8",
             )
             (gh_dir / "requirements-ruff.txt").write_text(
@@ -917,50 +912,70 @@ class HygieneCiTests(unittest.TestCase):
             )
             (dev_dir / "Dockerfile").write_text(
                 f"FROM ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0@sha256:{img_sha}\n"
-                "ARG ACTIONLINT_VERSION=1.7.12\n"
-                f"ARG ACTIONLINT_SHA256={al_sha}\n"
-                "ARG RUFF_VERSION=0.17.8\n"
-                "ARG JUST_VERSION=1.60.0\n",
+                f"ARG ACTIONLINT_VERSION=1.7.12\nARG ACTIONLINT_SHA256={al_sha}\n"
+                "ARG RUFF_VERSION=0.17.8\nARG JUST_VERSION=1.60.0\n",
                 encoding="utf-8",
             )
             self.assertEqual(hc.check_ci_image_tags(root), [])
 
-            bad_sha = "f" * 64
             (gh_dir / "requirements-ruff.txt").write_text(
                 "ruff==0.17.7 \\\n    --hash=sha256:abc\n", encoding="utf-8"
             )
             (dev_dir / "Dockerfile").write_text(
                 "FROM ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0\n"
-                "ARG ACTIONLINT_VERSION=1.7.11\n"
-                f"ARG ACTIONLINT_SHA256={bad_sha}\n"
-                "ARG RUFF_VERSION=0.17.7\n"
-                "ARG JUST_VERSION=1.59.0\n",
+                f"ARG ACTIONLINT_VERSION=1.7.11\nARG ACTIONLINT_SHA256={bad_sha}\n"
+                "ARG RUFF_VERSION=0.17.7\nARG JUST_VERSION=1.59.0\n",
                 encoding="utf-8",
             )
             errs = hc.check_ci_image_tags(root)
-            self.assertTrue(
-                any(".devcontainer/Dockerfile:1" in e and "1.100.0" in e for e in errs), errs
+            for needle in (
+                (".devcontainer/Dockerfile:1", "1.100.0"),
+                (".devcontainer/Dockerfile:1", "without a sha256 digest"),
+                ("actionlint 1.7.11", "tool-versions.toml"),
+                (f"actionlint SHA-256 {bad_sha}", "tool-versions.toml"),
+                ("just 1.59.0", "1.60.0"),
+                ("requirements-ruff.txt:1", "ruff 0.17.7"),
+            ):
+                self.assertTrue(any(needle[0] in e and needle[1] in e for e in errs), errs)
+
+    def test_ci_image_tag_enforces_cosign_release_pin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
             )
-            self.assertTrue(
-                any(
-                    ".devcontainer/Dockerfile:1" in e and "without a sha256 digest" in e
-                    for e in errs
-                ),
-                errs,
+            act_file = root / ".github" / "actions" / "verify-ci-image" / "action.yml"
+            wf_file = root / ".github" / "workflows" / "ci-image.yml"
+            act_file.parent.mkdir(parents=True)
+            wf_file.parent.mkdir(parents=True)
+            (root / ".github" / "tool-versions.toml").write_text(
+                '[tools.cosign]\nversion = "3.1.5"\nlocations = '
+                '[".github/actions/verify-ci-image/action.yml", ".github/workflows/ci-image.yml"]\n',
+                encoding="utf-8",
             )
-            self.assertTrue(
-                any("actionlint 1.7.11" in e and "tool-versions.toml" in e for e in errs), errs
+            head = f"steps:\n  - name: Install\n    uses: sigstore/cosign-installer@{_SHA}\n"
+            act_file.write_text(
+                f"{head}    with:\n      cosign-release: v3.1.5\n", encoding="utf-8"
             )
-            self.assertTrue(
-                any(
-                    f"actionlint SHA-256 {bad_sha}" in e and "tool-versions.toml" in e for e in errs
-                ),
-                errs,
+            wf_file.write_text(
+                f"{head}    with:\n      cosign-release: 'v3.1.5'\n", encoding="utf-8"
             )
-            self.assertTrue(any("just 1.59.0" in e and "1.60.0" in e for e in errs), errs)
-            self.assertTrue(
-                any("requirements-ruff.txt:1" in e and "ruff 0.17.7" in e for e in errs), errs
-            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            act_file.write_text(f"{head}  - name: Verify\n    run: cosign\n", encoding="utf-8")
+            wf_file.write_text(f"{head}    with:\n      cosign-release: v3.1.4\n", encoding="utf-8")
+            errs = hc.check_ci_image_tags(root)
+            for a, b in (
+                ("verify-ci-image/action.yml:3", "without cosign-release: v3.1.5"),
+                ("ci-image.yml:5", "pins cosign-release v3.1.4, expected v3.1.5"),
+            ):
+                self.assertTrue(any(a in e and b in e for e in errs), errs)
+
+            act_file.write_text(f"{head}    with:\n      cosign-release: 3.1.5\n", encoding="utf-8")
+            wf_file.write_text(f"{head}    with:\n      cosign-release: v3.1.5\n", encoding="utf-8")
+            errs = hc.check_ci_image_tags(root)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("pins cosign-release 3.1.5, expected v3.1.5", errs[0])
 
 
 if __name__ == "__main__":

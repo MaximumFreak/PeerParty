@@ -7,6 +7,11 @@
     and required DllCharacteristics mitigation flags:
       - PE32+ (0x020B): HIGHENTROPYVA (0x0020), DYNAMICBASE (0x0040), NXCOMPAT (0x0100)
       - PE32  (0x010B): DYNAMICBASE (0x0040), NXCOMPAT (0x0100)
+    Optional switches:
+      - -RequireCfg: requires IMAGE_DLLCHARACTERISTICS_GUARD_CF (0x4000)
+      - -RequireNoSeh: requires IMAGE_DLLCHARACTERISTICS_NO_SEH (0x0400)
+      - -RequireCet: requires IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT (0x0001) in
+        IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS (debug directory type 20)
     When -ForbidDynamicCrt is specified, parses IMAGE_DIRECTORY_ENTRY_IMPORT and
     IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT via the PE section table and asserts none
     of vcruntime140.dll, vcruntime140_1.dll, or msvcp140.dll are imported.
@@ -25,6 +30,12 @@ param(
 
     [Parameter(Mandatory = $false)]
     [switch]$RequireCfg,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$RequireNoSeh,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$RequireCet,
 
     [Parameter(Mandatory = $false)]
     [switch]$ForbidDynamicCrt
@@ -69,6 +80,9 @@ if ($expectedMagic -eq 0x020B) {
 if ($RequireCfg) {
     $requiredFlags += ,@("GUARD_CF", 0x4000)
 }
+if ($RequireNoSeh) {
+    $requiredFlags += ,@("NO_SEH", 0x0400)
+}
 foreach ($item in $requiredFlags) {
     if (($dllChars -band $item[1]) -eq 0) {
         throw "PE hardening check failed: $label is missing /$($item[0]) (DllCharacteristics=0x$($dllChars.ToString('X4')))"
@@ -77,13 +91,13 @@ foreach ($item in $requiredFlags) {
 $flagNames = ($requiredFlags | ForEach-Object { $_[0] }) -join ", "
 Write-Host "Verified $Format DllCharacteristics on ${label}: 0x$($dllChars.ToString('X4')) ($flagNames)"
 
-if ($ForbidDynamicCrt) {
+if ($ForbidDynamicCrt -or $RequireCet) {
     $numSections = [BitConverter]::ToUInt16($bytes, $peOffset + 6)
     $sizeOfOptHdr = [BitConverter]::ToUInt16($bytes, $peOffset + 20)
     $sizeOfHeaders = [BitConverter]::ToUInt32($bytes, $optOffset + 60)
     $sectionTableOffset = $optOffset + $sizeOfOptHdr
     if ($sectionTableOffset + ($numSections * 40) -gt $bytes.Length) {
-        throw "PE import check failed: $label has truncated section table"
+        throw "PE hardening check failed: $label has truncated section table"
     }
 
     $sections = New-Object System.Collections.Generic.List[object]
@@ -115,6 +129,67 @@ if ($ForbidDynamicCrt) {
         return -1
     }
 
+    if ($expectedMagic -eq 0x020B) {
+        $numRvaAndSizesOffset = $optOffset + 108
+        $dataDirStart = $optOffset + 112
+        $imageBase = [BitConverter]::ToUInt64($bytes, $optOffset + 24)
+    } else {
+        $numRvaAndSizesOffset = $optOffset + 92
+        $dataDirStart = $optOffset + 96
+        $imageBase = [UInt64][BitConverter]::ToUInt32($bytes, $optOffset + 28)
+    }
+    if ($numRvaAndSizesOffset + 4 -gt $bytes.Length) {
+        throw "PE hardening check failed: $label has truncated OptionalHeader data directory count"
+    }
+    $numRvaAndSizes = [BitConverter]::ToUInt32($bytes, $numRvaAndSizesOffset)
+}
+
+if ($RequireCet) {
+    $cetVerified = $false
+    $exDllChars = [UInt32]0
+    # IMAGE_DIRECTORY_ENTRY_DEBUG (index 6)
+    if ($numRvaAndSizes -gt 6 -and ($dataDirStart + 7 * 8) -le $bytes.Length) {
+        $debugRva = [BitConverter]::ToUInt32($bytes, $dataDirStart + 6 * 8)
+        $debugSize = [BitConverter]::ToUInt32($bytes, $dataDirStart + 6 * 8 + 4)
+        if ($debugRva -ne 0 -and $debugSize -ge 28) {
+            $dbgOff = Convert-RvaToOffset $debugRva
+            if ($dbgOff -lt 0 -or ($dbgOff + [int64]$debugSize) -gt $bytes.Length) {
+                throw "PE CET check failed: $label has unmapped or truncated debug directory"
+            }
+            $entryCount = [int][Math]::Floor($debugSize / 28)
+            for ($i = 0; $i -lt $entryCount; $i++) {
+                $entryOff = [int]($dbgOff + ($i * 28))
+                $dbgType = [BitConverter]::ToUInt32($bytes, $entryOff + 12)
+                # IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS == 20
+                if ($dbgType -eq 20) {
+                    $sizeOfData = [BitConverter]::ToUInt32($bytes, $entryOff + 16)
+                    $addrOfRawData = [BitConverter]::ToUInt32($bytes, $entryOff + 20)
+                    $ptrToRawData = [BitConverter]::ToUInt32($bytes, $entryOff + 24)
+                    $dataOff = if ($ptrToRawData -ne 0) {
+                        [int64]$ptrToRawData
+                    } else {
+                        Convert-RvaToOffset $addrOfRawData
+                    }
+                    if ($sizeOfData -lt 4 -or $dataOff -lt 0 -or ($dataOff + 4) -gt $bytes.Length) {
+                        throw "PE CET check failed: $label has invalid EX_DLLCHARACTERISTICS debug data"
+                    }
+                    $exDllChars = [BitConverter]::ToUInt32($bytes, [int]$dataOff)
+                    # IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT == 0x0001
+                    if (($exDllChars -band 0x0001) -ne 0) {
+                        $cetVerified = $true
+                    }
+                    break
+                }
+            }
+        }
+    }
+    if (-not $cetVerified) {
+        throw "PE hardening check failed: $label is missing /CETCOMPAT (IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT=0x0001 in debug directory type 20; got 0x$($exDllChars.ToString('X8')))"
+    }
+    Write-Host "Verified $Format CET_COMPAT on ${label}: 0x$($exDllChars.ToString('X8'))"
+}
+
+if ($ForbidDynamicCrt) {
     function Read-CStringAscii {
         param([int64]$Offset)
         if ($Offset -lt 0 -or $Offset -ge $bytes.Length) {
@@ -130,20 +205,6 @@ if ($ForbidDynamicCrt) {
         }
         return [Text.Encoding]::ASCII.GetString($bytes, [int]$Offset, [int]($end - $Offset))
     }
-
-    if ($expectedMagic -eq 0x020B) {
-        $numRvaAndSizesOffset = $optOffset + 108
-        $dataDirStart = $optOffset + 112
-        $imageBase = [BitConverter]::ToUInt64($bytes, $optOffset + 24)
-    } else {
-        $numRvaAndSizesOffset = $optOffset + 92
-        $dataDirStart = $optOffset + 96
-        $imageBase = [UInt64][BitConverter]::ToUInt32($bytes, $optOffset + 28)
-    }
-    if ($numRvaAndSizesOffset + 4 -gt $bytes.Length) {
-        throw "PE import check failed: $label has truncated OptionalHeader data directory count"
-    }
-    $numRvaAndSizes = [BitConverter]::ToUInt32($bytes, $numRvaAndSizesOffset)
 
     $forbidden = @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
     $importedDlls = New-Object System.Collections.Generic.List[string]

@@ -58,6 +58,7 @@ jobs:
           push: false
           build-args: |
             RUST_CHANNEL=${{ steps.rust.outputs.channel }}
+          # `:latest` is informational only; all automation pins `@sha256:...` digests.
           tags: |
             ghcr.io/maximumfreak/peerparty-ci-linux:${{ steps.rust.outputs.channel }}
             ghcr.io/maximumfreak/peerparty-ci-linux:latest
@@ -114,6 +115,7 @@ jobs:
           push: true
           build-args: |
             RUST_CHANNEL=${{ steps.rust.outputs.channel }}
+          # `:latest` is informational only; all automation pins `@sha256:...` digests.
           tags: |
             ghcr.io/maximumfreak/peerparty-ci-linux:${{ steps.rust.outputs.channel }}
             ghcr.io/maximumfreak/peerparty-ci-linux:latest
@@ -127,6 +129,8 @@ jobs:
       - name: Install Cosign
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
 
       - name: Sign Linux CI image with Cosign (keyless)
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
