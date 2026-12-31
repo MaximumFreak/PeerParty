@@ -40,7 +40,7 @@ inefficient_to_string = "deny"
 [workspace.dependencies]
 chacha20poly1305 = "0.10"
 criterion = { version = "0.8", default-features = false }
-des = "0.8"
+des = "0.9"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 eframe = { version = "0.37", default-features = false, features = ["x11", "wayland"] }
 egui = { version = "0.37", default-features = false }
