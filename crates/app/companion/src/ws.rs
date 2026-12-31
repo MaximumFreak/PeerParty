@@ -92,7 +92,7 @@ fn write_all_vectored_3<W: Write>(
     let prefix_end = hdr_len.saturating_add(prefix.len());
     let mut off = 0usize;
     while off < prefix_end {
-        let res = if let Some(h_rest) = hdr.get(off..) {
+        let res = if let Some(h_rest) = hdr.get(off..).filter(|h| !h.is_empty()) {
             let bufs = [
                 IoSlice::new(h_rest),
                 IoSlice::new(prefix),
