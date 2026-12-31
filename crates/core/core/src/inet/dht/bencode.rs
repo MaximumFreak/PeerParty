@@ -100,6 +100,14 @@ fn parse(d: &[u8], depth: usize) -> Option<(B, &[u8])> {
         b'i' => {
             let end = d.iter().position(|&c| c == b'e')?;
             let s = std::str::from_utf8(d.get(1..end)?).ok()?;
+            if s.is_empty()
+                || s == "-0"
+                || s.starts_with('+')
+                || s.starts_with("-0")
+                || (s.starts_with('0') && s.len() > 1)
+            {
+                return None;
+            }
             Some((B::Int(s.parse().ok()?), d.get(end + 1..)?))
         }
         b'l' => {

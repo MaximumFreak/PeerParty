@@ -268,11 +268,14 @@ impl Inner {
             _ => {}
         }
         if p.phase.is_resuming() || (p.draining && !draining) {
-            if p.early.len() >= MOVE_HOLD_MAX || p.early_bytes > MOVE_HOLD_BYTES {
+            let next_bytes = p.early_bytes.saturating_add(weight(msg));
+            if p.early.len() >= MOVE_HOLD_MAX || next_bytes > MOVE_HOLD_BYTES {
                 // Never seen: its Session is the first thing it sends.
-                p.conn.close();
+                // Close only the overflowing connection; leaves `p.conn` open unless
+                // `conn` is `p.conn`.
+                conn.close();
             } else {
-                p.early_bytes = p.early_bytes.saturating_add(weight(msg));
+                p.early_bytes = next_bytes;
                 p.early.push_back((conn.clone(), msg.clone()));
             }
             return false;

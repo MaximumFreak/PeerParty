@@ -157,13 +157,13 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
     p.local_port = a.local_addr()?.port();
     let mut buf = vec![0u8; 65536];
     // STUN.
-    let mut tx = HashMap::new();
+    let mut tx: HashMap<[u8; 12], (String, SocketAddr)> = HashMap::new();
     for name in stun_servers {
         let addrs = resolve(std::slice::from_ref(name));
         match addrs.first() {
             Some(&s) => {
                 let txid = crypto::random_array::<12>();
-                tx.insert(txid, name.clone());
+                tx.insert(txid, (name.clone(), s));
                 let _ = a.send_to(&stun::request(&txid), s);
             }
             None => p.lines.push(format!("stun {name}: no address (DNS)")),
@@ -172,10 +172,11 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
     let mut got: HashMap<String, SocketAddr> = HashMap::new();
     let until = Instant::now() + Duration::from_secs(3);
     while Instant::now() < until && got.len() < tx.len() {
-        if let Ok((n, _)) = a.recv_from(&mut buf)
+        if let Ok((n, from)) = a.recv_from(&mut buf)
             && let Some(pkt) = buf.get(..n)
             && let Some((id, mapped)) = stun::parse_response(pkt)
-            && let Some(name) = tx.get(&id)
+            && let Some((name, expected_addr)) = tx.get(&id)
+            && from == *expected_addr
         {
             got.insert(name.clone(), mapped);
         }

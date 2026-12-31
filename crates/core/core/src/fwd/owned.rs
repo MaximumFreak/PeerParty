@@ -171,8 +171,8 @@ impl Row {
 #[derive(Default)]
 pub(super) struct Owned {
     pub(super) ports: HashMap<(Proto, u16), Port>,
-    /// The tables can't be read here: every port counts as open, on loopback, and none
-    /// as kept to this PC.
+    /// The tables can't be read here: every port counts as open on loopback for
+    /// Room/LAN peers, and as kept to this PC so public peers fail closed.
     pub(super) all: bool,
 }
 
@@ -181,8 +181,8 @@ impl Owned {
         if self.all {
             return Some(Port {
                 ip: Ipv4Addr::LOCALHOST,
-                loopback4: false,
-                loopback6: false,
+                loopback4: true,
+                loopback6: true,
                 v4: true,
                 v6: true,
             });

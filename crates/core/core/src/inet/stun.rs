@@ -48,6 +48,9 @@ pub fn parse_response(d: &[u8]) -> Option<([u8; 12], SocketAddr)> {
         return None;
     }
     let len = u16::from_be_bytes([h2, h3]) as usize;
+    if !len.is_multiple_of(4) || d.len() != 20 + len {
+        return None;
+    }
     let body = d.get(20..20 + len)?;
     let xor_key = d.get(4..20)?;
     let txid: [u8; 12] = d.get(8..20)?.try_into().ok()?;
@@ -141,7 +144,7 @@ impl Nat {
         let Some(first) = mapped.first() else {
             return Nat::Unknown;
         };
-        if local.is_some_and(|l| l == *first) {
+        if local.is_some_and(|l| mapped.iter().all(|m| *m == l)) {
             return Nat::Open;
         }
         if mapped.len() < 2 {
@@ -241,6 +244,13 @@ mod tests {
         assert_eq!(parse_response(&req), None, "a request isn't a response");
         let r = response(&txid, addr);
         assert_eq!(parse_response(&r[..r.len() - 2]), None, "truncated");
+        let mut with_trailing = r.clone();
+        with_trailing.push(0);
+        assert_eq!(parse_response(&with_trailing), None, "trailing bytes");
+        let mut bad_align = r;
+        bad_align[2..4].copy_from_slice(&13u16.to_be_bytes());
+        bad_align.push(0);
+        assert_eq!(parse_response(&bad_align), None, "len not multiple of 4");
         assert!(!is_stun(b"d1:rd2:id20:aaaaaaaaaaaaaaaaaaaaee"));
     }
 
@@ -252,6 +262,8 @@ mod tests {
         assert_eq!(Nat::classify(None, &[a, a]), Nat::Friendly);
         assert_eq!(Nat::classify(None, &[a, b]), Nat::Symmetric);
         assert_eq!(Nat::classify(Some(a), &[a]), Nat::Open);
+        assert_eq!(Nat::classify(Some(a), &[a, a]), Nat::Open);
+        assert_eq!(Nat::classify(Some(a), &[a, b]), Nat::Symmetric);
         assert_eq!(Nat::classify(None, &[a]), Nat::Unknown);
         assert_eq!(Nat::classify(None, &[]), Nat::Unknown);
         assert_eq!(Nat::stride(&[a, b]), Some(1));
