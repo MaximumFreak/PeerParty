@@ -129,16 +129,15 @@ fn publish_room_to_lan(room: &RoomRecord) -> Option<String> {
 
 /// Queries LAN peers for published Colyseus rooms.
 ///
-/// Must be called *without* holding `colyseus.rooms` so `ws::register_search_waiter`
-/// (which acquires `colyseus.ws` at `LockLevel::SdkState`) never nests locks at the
+/// Must be called *without* holding `colyseus.rooms` so `search::register_search_waiter`
+/// (which acquires `colyseus.ws.search` at `LockLevel::SdkState`) never nests locks at the
 /// same rank or holds `colyseus.rooms` across the search timeout.
 fn fetch_remote_rooms() -> Vec<Lobby> {
     let Some(lan) = crate::net::lan_if_started() else {
         return Vec::new();
     };
-    super::ws::ensure_pump();
     let sid = lan.search(Query::new(ROOM_NS));
-    let waiter = super::ws::register_search_waiter(sid);
+    let waiter = super::search::register_search_waiter(sid);
     waiter
         .recv_timeout(Duration::from_millis(250))
         .unwrap_or_default()

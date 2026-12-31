@@ -63,7 +63,7 @@ pub const TICKET_MAGIC: u32 = 0xEFBD_ADDE;
 pub const APP_TICKET_MAGIC: &[u8; 4] = b"PPDW";
 
 /// Marks a server ticket PeerParty made; the session key is the 24 bytes before it.
-pub const SERVER_TICKET_MARK: &[u8; 4] = b"PPST";
+pub use super::wire::SERVER_TICKET_MARK;
 
 /// The Steam encrypted app ticket PeerParty hands a game whose Demonware is answered
 /// here: its magic, the player's SteamID, then the data the game asked to include.
@@ -379,7 +379,7 @@ pub fn handle(req: &Request) -> (u16, String) {
     }
     let client = client_ticket(title_id, &player, &session_key, now);
     let server = server_ticket(&player, &session_key);
-    super::lobby::remember_session_key(session_key);
+    super::state().lobby.remember_session_key(session_key);
     log!(
         "demonware auth: task {task}, title {title_id}, player {} ({}), app ticket {} bytes{}: signed in",
         player.name,

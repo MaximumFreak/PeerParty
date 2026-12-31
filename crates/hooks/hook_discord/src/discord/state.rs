@@ -585,6 +585,23 @@ pub struct AchievementManagerObj {
     pub core: *mut CoreObject,
 }
 
+#[derive(Default)]
+pub(crate) struct StateOrder {
+    pub(crate) pending_invites: VecDeque<DiscordUserId>,
+    pub(crate) lobbies: VecDeque<DiscordLobbyId>,
+    pub(crate) lan_to_discord_lobby: VecDeque<String>,
+    pub(crate) pending_joins: VecDeque<String>,
+    pub(crate) pending_searches: VecDeque<u64>,
+    pub(crate) lobby_network_connected: VecDeque<DiscordLobbyId>,
+    pub(crate) lobby_channels: VecDeque<(DiscordLobbyId, u8)>,
+    pub(crate) net_peers: VecDeque<DiscordNetworkPeerId>,
+    pub(crate) net_channels: VecDeque<(DiscordNetworkPeerId, u8)>,
+    pub(crate) voice_local_mute: VecDeque<i64>,
+    pub(crate) voice_local_volume: VecDeque<i64>,
+    pub(crate) ids: VecDeque<DiscordUserId>,
+    pub(crate) achievements: VecDeque<i64>,
+}
+
 // ---- Core State & Object ----
 
 pub struct State {
@@ -627,7 +644,7 @@ pub struct State {
     pub voice_local_volume: HashMap<i64, u8>,
     pub achievements: BTreeMap<i64, (u8, String)>,
     pub storage_dir_override: Option<PathBuf>,
-    pub(crate) order: super::state_caps::StateOrder,
+    pub(crate) order: StateOrder,
 }
 
 impl State {
@@ -672,7 +689,7 @@ impl State {
             voice_local_volume: HashMap::new(),
             achievements: BTreeMap::new(),
             storage_dir_override: None,
-            order: super::state_caps::StateOrder::default(),
+            order: StateOrder::default(),
         }
     }
 

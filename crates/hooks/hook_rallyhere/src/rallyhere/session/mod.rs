@@ -98,6 +98,37 @@ pub(super) const K_INSTANCE: &str = "instance";
 /// the browser: the leader keeps it in step with `instance` (`Session::to_attrs`).
 const K_INSTANCE_STATE: &str = "instance_state";
 const K_PLATFORM_SESSION: &str = "platform_session";
+/// The longest `psid_b64` taken.
+const MAX_PSID: usize = 128;
+
+/// The platform session id a `psid_b64` names: text, without control characters, at most
+/// `MAX_PSID` characters encoded. None for anything else.
+pub(super) fn decode_psid(psid_b64: &str) -> Option<String> {
+    if psid_b64.is_empty() || psid_b64.len() > MAX_PSID {
+        return None;
+    }
+    let text = String::from_utf8(crate::util::encoding::base64_decode(psid_b64)?).ok()?;
+    if text.trim().is_empty() || text.chars().any(char::is_control) {
+        return None;
+    }
+    Some(text)
+}
+
+/// The link attribute of a session's `platform_session` list: its first entry's id.
+fn link_attr(list: &Json) -> Option<Attr> {
+    let psid = list
+        .as_arr()
+        .first()?
+        .get("platform_session_id_base64")
+        .as_str()?
+        .to_string();
+    Some(Attr {
+        key: LINK.into(),
+        value: Value::Str(decode_psid(&psid)?.trim().to_lowercase()),
+        public: true,
+    })
+}
+
 /// The public attribute a LAN search finds a platform-linked session by (`platform.rs`).
 pub(super) const LINK: &str = "platform_link";
 const K_SHORT_CODE: &str = "short_code";
@@ -313,7 +344,7 @@ impl Session {
         }
         if let Some(p) = &self.platform_session {
             out.push(attr(K_PLATFORM_SESSION, Value::Str(p.to_string())));
-            out.extend(super::platform::link_attr(p));
+            out.extend(link_attr(p));
         }
         if let Some(c) = &self.short_code {
             out.push(attr(K_SHORT_CODE, Value::Str(c.clone())));

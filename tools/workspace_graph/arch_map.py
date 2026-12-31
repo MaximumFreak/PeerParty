@@ -10,10 +10,12 @@ from .graph import WorkspaceGraph
 ARCHITECTURE_MAP_REL = "docs/architecture-map.md"
 TIER0_MEMBERS = ("base", "protocol", "vk_proto")
 TIER1_MEMBERS = ("core", "rt", "hook_rt", "vk_layer")
-TIER1_CORE_MEMBERS = ("core", "rt")
+TIER1_CORE_MEMBERS = ("core",)
+TIER1_RT_MEMBERS = ("rt",)
 TIER1_HOOK_RT_MEMBERS = ("hook_rt",)
 TIER1_ISOLATED_MEMBERS = ("vk_layer",)
-TIER2A_CORE_MEMBERS = ("input", "sys", "gfx", "ui_kit")
+TIER2A_CORE_MEMBERS = ("input", "sys", "gfx")
+TIER2A_UI_KIT_MEMBERS = ("ui_kit",)
 TIER2A_PLATFORM_MEMBERS = ("display", "scan", "steamos", "companion")
 TIER2A_FEATURE_MEMBERS = ("layout", "perf", "overlay")
 TIER2A_SHELL_MEMBERS = ("shell_ui",)
@@ -57,13 +59,14 @@ def _classify_tiers(
 
 
 def _tier1_subranks(graph: WorkspaceGraph, t1: list[str]) -> dict[str, tuple[int, str]]:
-    """Classify Tier 1 crates into ordered sub-ranks (`{core, rt} -> hook_rt`) with
+    """Classify Tier 1 crates into ordered sub-ranks (`core -> rt -> hook_rt`) with
     `vk_layer` isolated (rank -1)."""
     t1_set = set(t1)
     result: dict[str, tuple[int, str]] = {}
     for sub_rank, sub_label, names in (
         (0, "1-core", TIER1_CORE_MEMBERS),
-        (1, "1-hook-rt", TIER1_HOOK_RT_MEMBERS),
+        (1, "1-rt", TIER1_RT_MEMBERS),
+        (2, "1-hook-rt", TIER1_HOOK_RT_MEMBERS),
         (-1, "1-isolated", TIER1_ISOLATED_MEMBERS),
     ):
         for name in names:
@@ -74,14 +77,15 @@ def _tier1_subranks(graph: WorkspaceGraph, t1: list[str]) -> dict[str, tuple[int
 
 def _tier2a_subranks(graph: WorkspaceGraph, t2a: list[str]) -> dict[str, tuple[int, str]]:
     """Classify Tier 2a crates into ordered sub-ranks:
-    2a-core -> 2a-platform -> 2a-feature -> 2a-shell."""
+    2a-core -> 2a-ui-kit -> 2a-platform -> 2a-feature -> 2a-shell."""
     t2a_set = set(t2a)
     result: dict[str, tuple[int, str]] = {}
     for sub_rank, sub_label, names in (
         (0, "2a-core", TIER2A_CORE_MEMBERS),
-        (1, "2a-platform", TIER2A_PLATFORM_MEMBERS),
-        (2, "2a-feature", TIER2A_FEATURE_MEMBERS),
-        (3, "2a-shell", TIER2A_SHELL_MEMBERS),
+        (1, "2a-ui-kit", TIER2A_UI_KIT_MEMBERS),
+        (2, "2a-platform", TIER2A_PLATFORM_MEMBERS),
+        (3, "2a-feature", TIER2A_FEATURE_MEMBERS),
+        (4, "2a-shell", TIER2A_SHELL_MEMBERS),
     ):
         for name in names:
             if (m := graph.find_member(name)) and m in t2a_set:

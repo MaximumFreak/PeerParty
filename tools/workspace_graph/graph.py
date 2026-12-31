@@ -197,12 +197,20 @@ def _tokenize_cfg(expr: str) -> list[str]:
     return re.findall(r'\(|\)|,|!=|=|"[^"]*"|\'[^\']*\'|[A-Za-z0-9_.-]+', expr)
 
 
-def _eval_cfg_expr(expr: str, *, is_unix: bool) -> bool | None:
+def _eval_cfg_expr(
+    expr: str,
+    *,
+    is_unix: bool,
+    target_arch: str | None = None,
+    features: frozenset[str] | None = None,
+) -> bool | None:
     """Evaluate a Rust `cfg(...)` predicate using tri-state logic (True/False/None)."""
     tokens = _tokenize_cfg(expr.strip())
     if not tokens:
         return None
     pos = 0
+    arch_norm = target_arch.lower() if target_arch is not None else None
+    feat_norm = frozenset(f.lower() for f in features) if features is not None else None
 
     def peek() -> str | None:
         return tokens[pos] if pos < len(tokens) else None
@@ -254,6 +262,16 @@ def _eval_cfg_expr(expr: str, *, is_unix: bool) -> bool | None:
                     val = is_unix
                 else:
                     return None
+                return val if op == "=" else not val
+            if tok == "target_arch":
+                if arch_norm is None:
+                    return None
+                val = rhs == arch_norm
+                return val if op == "=" else not val
+            if tok == "feature":
+                if feat_norm is None:
+                    return None
+                val = rhs in feat_norm
                 return val if op == "=" else not val
             return None
         if tok == "windows":

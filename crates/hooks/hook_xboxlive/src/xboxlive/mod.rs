@@ -34,6 +34,7 @@
 //! `PEERPARTY_XBL=1`; `PEERPARTY_XBL=0` or `PEERPARTY_SKIP=xboxlive` turns it off.
 
 pub mod api;
+mod gdk_common;
 pub(crate) mod gdk_net;
 pub(crate) mod gdk_user;
 pub mod mpa;

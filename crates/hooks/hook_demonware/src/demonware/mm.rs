@@ -303,7 +303,7 @@ impl MmState {
 pub fn together(a: u64, b: u64) -> bool {
     super::state()
         .mm
-        .together(super::active(), super::auth::title(), a, b)
+        .together(super::active(), super::state().auth.title(), a, b)
 }
 
 /// A new session id.
@@ -319,7 +319,9 @@ fn new_id() -> [u8; 8] {
 
 /// Answers a bdMatchMaking task: Some(results) when it's handled here.
 pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
-    super::state().mm.answer(task, args, super::auth::title())
+    super::state()
+        .mm
+        .answer(task, args, super::state().auth.title())
 }
 
 #[cfg(test)]

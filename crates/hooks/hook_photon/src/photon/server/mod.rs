@@ -83,7 +83,7 @@ pub struct Config {
 }
 
 /// A PeerParty player's id (`PeerId`'s bytes).
-pub type Player = [u8; 16];
+pub use super::chat::Player;
 
 /// `PEERPARTY_PHOTON_TRACE=1`: game server operations, events and Fusion packets go to
 /// the log (for finding why a game leaves a room).

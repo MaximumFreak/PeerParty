@@ -11,7 +11,7 @@ use crate::log;
 use crate::sys::detour::DetourSlot;
 use crate::sys::win::LastErrorGuard;
 
-use super::ui::{AsyncWork, E_FAIL, SLOT_RUN, arm, done, method, threading};
+use super::gdk_common::{AsyncWork, E_FAIL, SLOT_RUN, arm, done, method, threading};
 
 /// `XNetworkingGetConnectivityHint(this, connectivityHint)`.
 type GetConnectivityHint = unsafe extern "system" fn(usize, *mut ConnectivityHint) -> i32;

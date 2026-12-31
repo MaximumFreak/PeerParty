@@ -123,6 +123,9 @@ struct User {
     message: Option<Value>,
 }
 
+/// A PeerParty player's id (`PeerId`'s bytes).
+pub type Player = [u8; 16];
+
 /// Events for connections, in order.
 pub type Events = Vec<(u64, EventMsg)>;
 
@@ -138,7 +141,7 @@ pub struct Chat {
     /// (app id, user id) -> the PeerParty player who first signed in as it: a user id
     /// names one player (another can't sign in as them and read their private
     /// messages or speak for them).
-    owners: HashMap<(String, String), super::server::Player>,
+    owners: HashMap<(String, String), Player>,
 }
 
 fn event(code: u8, params: Params) -> EventMsg {
@@ -148,13 +151,7 @@ fn event(code: u8, params: Params) -> EventMsg {
 impl Chat {
     /// A chat client signed in on connection `conn`, as PeerParty player `player` when
     /// known. False when that user id is another player's.
-    pub fn signed_in(
-        &mut self,
-        conn: u64,
-        app: &str,
-        user: &str,
-        player: Option<super::server::Player>,
-    ) -> bool {
+    pub fn signed_in(&mut self, conn: u64, app: &str, user: &str, player: Option<Player>) -> bool {
         if let Some(p) = player {
             let key = (app.to_string(), user.to_string());
             match self.owners.get(&key) {

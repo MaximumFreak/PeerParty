@@ -217,11 +217,7 @@ pub fn init_from_env() -> AttachOutcome {
 
 /// Opens and maps `name` (a `ShmBacking` string).
 pub fn attach(name: &str) -> AttachOutcome {
-    let outcome = SHM.attach_with(name, open);
-    if matches!(outcome, AttachOutcome::AttachedNew { .. }) {
-        super::cursor::on_shm_attached();
-    }
-    outcome
+    SHM.attach_with(name, open)
 }
 
 /// The bidirectional cursor & coalesced-move channel (offset 256 of the 4 KiB block),

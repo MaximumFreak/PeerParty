@@ -381,13 +381,7 @@ fn with_details<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
 /// starting with a control character no game sets): the presence flag, the voice room,
 /// and whether a kicked member needs an invite to come back.
 pub(super) const FLAG_PRESENCE: &str = "\u{1}eos:presence";
-pub(super) const FLAG_RTC: &str = "\u{1}eos:rtc";
 pub(super) const FLAG_REJOIN: &str = "\u{1}eos:rejoin";
-
-/// Whether a lobby has a voice room (its creator asked for one).
-pub(crate) fn has_rtc_room(l: &Lobby) -> bool {
-    l.attr(FLAG_RTC).is_some()
-}
 
 fn ours(a: &Attr) -> bool {
     a.key.starts_with('\u{1}')
@@ -424,7 +418,7 @@ eos_fn! {
             bAllowInvites: l.allow_invites as i32,
             BucketId: owned_str(&mut keep, &l.bucket),
             bAllowHostMigration: l.host_migration as i32,
-            bRTCRoomEnabled: flag(&l, FLAG_RTC),
+            bRTCRoomEnabled: flag(&l, super::super::rtc::FLAG_RTC),
             bAllowJoinById: l.join_by_id as i32,
             bRejoinAfterKickRequiresInvite: flag(&l, FLAG_REJOIN),
             bPresenceEnabled: flag(&l, FLAG_PRESENCE),
