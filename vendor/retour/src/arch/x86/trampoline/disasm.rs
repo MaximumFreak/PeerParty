@@ -49,24 +49,32 @@ impl Disassembler {
   }
 }
 
+/// Maximum length of an x86/x86-64 instruction in bytes.
+const MAX_INSN_LEN: usize = 15;
+
 /// Safe wrapper around an instruction.
 pub struct Instruction {
   address: usize,
   mnemonic: udis::ud_mnemonic_code,
   operands: Vec<udis::ud_operand>,
-  bytes: &'static [u8],
+  bytes: [u8; MAX_INSN_LEN],
+  len: u8,
 }
 
 impl Instruction {
   /// Disassembles a new instruction at the specified address.
   pub unsafe fn new(disasm: &mut Disassembler, address: *const ()) -> Option<Self> {
     let instruction_bytes = udis::ud_disassemble(&mut disasm.ud) as usize;
-    if instruction_bytes > 0 {
+    if (1..=MAX_INSN_LEN).contains(&instruction_bytes) {
+      let mut bytes = [0u8; MAX_INSN_LEN];
+      let src = slice::from_raw_parts(address as *const u8, instruction_bytes);
+      bytes[..instruction_bytes].copy_from_slice(src);
       Some(Instruction {
         address: address as usize,
         mnemonic: udis::ud_insn_mnemonic(&disasm.ud),
         operands: disasm.ud.operand.to_vec(),
-        bytes: slice::from_raw_parts(address as *const _, instruction_bytes),
+        bytes,
+        len: instruction_bytes as u8,
       })
     } else {
       None
@@ -120,10 +128,11 @@ impl Instruction {
   /// `None` if that place is ambiguous.
   pub fn rip_displacement_offset(&self, displacement: isize) -> Option<usize> {
     let needle = (displacement as i32).to_le_bytes();
-    let len = self.bytes.len();
+    let bytes = self.as_slice();
+    let len = bytes.len();
     let mut found = None;
     for index in len.saturating_sub(8)..=len.checked_sub(4)? {
-      if self.bytes[index..index + 4] == needle {
+      if bytes[index..index + 4] == needle {
         if found.is_some() {
           return None;
         }
@@ -131,6 +140,33 @@ impl Instruction {
       }
     }
     found
+  }
+
+  /// Returns the x86 condition code (`0x0..=0xF`) for a conditional jump (`Jcc`),
+  /// skipping legacy prefixes (and the `0x0F` escape byte for near `Jcc`).
+  /// Returns `None` if the instruction is not a recognized `Jcc` encoding.
+  pub fn jcc_condition(&self) -> Option<u8> {
+    let mut bytes = self.as_slice();
+    while let Some((&first, rest)) = bytes.split_first() {
+      match first {
+        // Legacy prefixes: LOCK, REPNE, REP, segment overrides, operand/address size.
+        0xF0 | 0xF2 | 0xF3 | 0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x66 | 0x67 => {
+          bytes = rest;
+        }
+        // REX prefix (x86-64 only).
+        #[cfg(target_arch = "x86_64")]
+        0x40..=0x4F => {
+          bytes = rest;
+        }
+        0x0F => match rest.first().copied() {
+          Some(op @ 0x80..=0x8F) => return Some(op & 0x0F),
+          _ => return None,
+        },
+        op @ 0x70..=0x7F => return Some(op & 0x0F),
+        _ => return None,
+      }
+    }
+    None
   }
 
   /// Returns true if this instruction any type of a loop.
@@ -160,14 +196,14 @@ impl Instruction {
     self.mnemonic == udis::ud_mnemonic_code::UD_Iret
   }
 
-  /// Returns the instruction's bytes.
-  pub unsafe fn as_slice(&self) -> &[u8] {
-    self.bytes
+  /// Returns the instruction's owned bytes.
+  pub fn as_slice(&self) -> &[u8] {
+    &self.bytes[..self.len as usize]
   }
 
   /// Returns the size of the instruction in bytes.
   pub fn len(&self) -> usize {
-    self.bytes.len()
+    self.len as usize
   }
 }
 
@@ -175,13 +211,67 @@ impl Instruction {
 mod tests {
   use super::*;
 
-  fn insn(bytes: &'static [u8]) -> Instruction {
+  fn insn(bytes: &[u8]) -> Instruction {
+    assert!(bytes.len() <= MAX_INSN_LEN);
+    let mut buf = [0u8; MAX_INSN_LEN];
+    buf[..bytes.len()].copy_from_slice(bytes);
     Instruction {
       address: 0,
       mnemonic: udis::ud_mnemonic_code::UD_Iinvalid,
       operands: Vec::new(),
-      bytes,
+      bytes: buf,
+      len: bytes.len() as u8,
     }
+  }
+
+  #[test]
+  fn owned_instruction_bytes_do_not_alias_source() {
+    let mut src = [0x66u8, 0x0F, 0x84, 0x10, 0x00, 0x00, 0x00];
+    let inst = insn(&src);
+    src.fill(0xCC);
+    assert_eq!(
+      inst.as_slice(),
+      &[0x66, 0x0F, 0x84, 0x10, 0x00, 0x00, 0x00]
+    );
+    assert_eq!(inst.len(), 7);
+  }
+
+  #[test]
+  fn jcc_condition_short_and_near_unprefixed() {
+    assert_eq!(insn(&[0x74, 0x10]).jcc_condition(), Some(0x4));
+    assert_eq!(
+      insn(&[0x0F, 0x85, 0x10, 0x00, 0x00, 0x00]).jcc_condition(),
+      Some(0x5)
+    );
+  }
+
+  #[test]
+  fn jcc_condition_with_legacy_prefixes() {
+    // 66 0F 84 rel32 (operand-size prefix + near JE)
+    assert_eq!(
+      insn(&[0x66, 0x0F, 0x84, 0x10, 0x00, 0x00, 0x00]).jcc_condition(),
+      Some(0x4)
+    );
+    // 3E 74 rel8 (branch-taken hint + short JE)
+    assert_eq!(insn(&[0x3E, 0x74, 0x10]).jcc_condition(), Some(0x4));
+    // 2E 0F 85 rel32 (branch-not-taken hint + near JNE)
+    assert_eq!(
+      insn(&[0x2E, 0x0F, 0x85, 0x10, 0x00, 0x00, 0x00]).jcc_condition(),
+      Some(0x5)
+    );
+    // 66 2E 0F 82 rel32 (multiple legacy prefixes + near JB)
+    assert_eq!(
+      insn(&[0x66, 0x2E, 0x0F, 0x82, 0x10, 0x00, 0x00, 0x00]).jcc_condition(),
+      Some(0x2)
+    );
+  }
+
+  #[test]
+  fn jcc_condition_rejects_non_jcc_and_truncated() {
+    assert_eq!(insn(&[]).jcc_condition(), None);
+    assert_eq!(insn(&[0x0F]).jcc_condition(), None);
+    assert_eq!(insn(&[0x66, 0x90]).jcc_condition(), None);
+    assert_eq!(insn(&[0x0F, 0x1F, 0x00]).jcc_condition(), None);
   }
 
   #[test]

@@ -451,8 +451,12 @@ fn frozen_enable_does_not_deadlock_with_allocating_threads() {
         with_lock(|| {
             let detour = RawDetour::new(code.cast(), ret_22 as *const ()).unwrap();
             for _ in 0..64 {
-                frozen(code as usize, || detour.enable()).unwrap();
-                frozen(code as usize, || detour.disable()).unwrap();
+                try_frozen(code as usize, || detour.enable())
+                    .expect("freeze succeeded")
+                    .unwrap();
+                try_frozen(code as usize, || detour.disable())
+                    .expect("freeze succeeded")
+                    .unwrap();
             }
         });
 
@@ -517,10 +521,11 @@ fn freeze_does_not_touch_the_heap_while_paused() {
         let tid = unsafe { GetCurrentThreadId() };
         SEAM_THREAD.store(tid, Ordering::Release);
 
-        let got = frozen(0, || {
+        let got = try_frozen(0, || {
             RELEASE.store(true, Ordering::Release);
             42u32
-        });
+        })
+        .expect("freeze succeeded");
 
         SEAM_THREAD.store(0, Ordering::Release);
         DONE.store(true, Ordering::Release);

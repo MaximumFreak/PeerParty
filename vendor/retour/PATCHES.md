@@ -3,7 +3,7 @@
 This directory vendors `retour` 0.3.1 (BSD-2-Clause, see [LICENSE](LICENSE)) via
 `[patch.crates-io]` in the workspace `Cargo.toml`.
 
-PeerParty carries five local fixes over upstream `retour` 0.3.1:
+PeerParty carries eight local fixes over upstream `retour` 0.3.1:
 
 1. **Locate the real RIP-relative displacement offset**
    - Files: `src/arch/x86/trampoline/disasm.rs`, `src/arch/x86/trampoline/mod.rs`
@@ -51,6 +51,32 @@ PeerParty carries five local fixes over upstream `retour` 0.3.1:
      (`VirtualQuery` and `GetSystemInfo` in `util::win_mem`) and `std::io::Error`
      for `Error::RegionFailure` on `#[cfg(windows)]`. Non-Windows targets keep
      `region` unchanged.
+
+6. **Skip legacy prefixes when decoding conditional jump (`Jcc`) opcodes**
+   - Files: `src/arch/x86/trampoline/disasm.rs`, `src/arch/x86/trampoline/mod.rs`
+   - Upstream picked the first byte `!= 0x0F` from the instruction bytes, which
+     misread legacy prefixes such as `0x66`, `0x2E`, or `0x3E` as the primary `Jcc`
+     opcode.
+   - Added `Instruction::jcc_condition(&self) -> Option<u8>` to skip legacy prefixes
+     (and REX prefixes on x86-64) plus the `0x0F` escape byte for near `Jcc`, and
+     return `Error::UnsupportedInstruction` in `Builder::handle_relative_branch` if
+     the encoding is unrecognized.
+
+7. **Propagate RIP-relative relocation range failures instead of panicking**
+   - Files: `src/pic/mod.rs`, `src/pic/thunk.rs`, `src/pic/emitter.rs`,
+     `src/arch/memory.rs`, `src/arch/x86/trampoline/mod.rs`
+   - Upstream called `assert!(crate::arch::is_within_range(adjusted_displacement))`
+     inside the thunk emission closure, which panicked if the trampoline ended up
+     out of +/-2 GiB range.
+   - Added `Thunkable::try_generate`, `UnsafeThunk::try_new`, and
+     `CodeEmitter::try_emit` (used by `allocate_pic`) so out-of-range RIP-relative
+     relocations return `Err(Error::UnsupportedInstruction)` cleanly.
+
+8. **Store owned inline instruction bytes instead of fabricating `'static`**
+   - File: `src/arch/x86/trampoline/disasm.rs`
+   - Upstream stored `bytes: &'static [u8]` via `slice::from_raw_parts`.
+   - Replaced with an owned inline `[u8; 15]` stack buffer and `len: u8` (guarding
+     `1..=15` bytes) with a safe `Instruction::as_slice(&self) -> &[u8]`.
 
 ## Toolchain Compatibility Note
 
