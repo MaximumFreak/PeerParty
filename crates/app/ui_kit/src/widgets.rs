@@ -506,7 +506,7 @@ fn paint_button(
         x += if galley.size().x > 0.0 { 24.0 } else { 16.0 };
     }
     p.galley(pos2(x, y - galley.size().y / 2.0), galley, text);
-    ring(ui, resp, r);
+    ring_only(ui, resp, r);
 }
 
 /// A square button with only an icon.

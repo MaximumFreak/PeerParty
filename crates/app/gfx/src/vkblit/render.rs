@@ -148,10 +148,11 @@ impl Blitter {
                     // SAFETY: `dst_ptr` maps a `w * h * p.bpp` staging buffer and `src.len() >= total`.
                     unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst_ptr, total) };
                 } else if h > 0 {
-                    if (h - 1)
-                        .checked_mul(stride)
-                        .and_then(|o| o.checked_add(row))
-                        .is_none()
+                    if stride < row
+                        || (h - 1)
+                            .checked_mul(stride)
+                            .and_then(|o| o.checked_add(row))
+                            .is_none()
                     {
                         return false;
                     }

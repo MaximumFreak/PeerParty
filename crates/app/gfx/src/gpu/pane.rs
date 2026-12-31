@@ -33,6 +33,7 @@ pub(super) struct PipelineStates {
     pub(super) cursor_blend: ComPtr<ID3D11BlendState>,
     pub(super) blend: ComPtr<ID3D11BlendState>,
     pub(super) sampler: ComPtr<ID3D11SamplerState>,
+    pub(super) sampler_nearest: ComPtr<ID3D11SamplerState>,
 }
 
 /// Creates the immutable D3D11 pipeline state objects shared across compositor passes.
@@ -71,6 +72,9 @@ pub(super) fn create_pipeline_states(dev: &ComPtr<ID3D11Device>) -> Option<Pipel
     sampler_desc[5] = 1;
     sampler_desc[6] = 1;
     sampler_desc[12] = f32::MAX.to_bits();
+    // D3D11_SAMPLER_DESC: nearest-neighbor (D3D11_FILTER_MIN_MAG_MIP_POINT), clamped.
+    let mut sampler_nearest_desc = sampler_desc;
+    sampler_nearest_desc[0] = 0x00;
 
     Some(PipelineStates {
         blend: dev.create_blend_state(&blend_desc).ok()?,
@@ -79,6 +83,7 @@ pub(super) fn create_pipeline_states(dev: &ComPtr<ID3D11Device>) -> Option<Pipel
         raster: dev.create_rasterizer_state(&raster_desc).ok()?,
         raster_scissor: dev.create_rasterizer_state(&raster_scissor_desc).ok()?,
         sampler: dev.create_sampler_state(&sampler_desc).ok()?,
+        sampler_nearest: dev.create_sampler_state(&sampler_nearest_desc).ok()?,
     })
 }
 

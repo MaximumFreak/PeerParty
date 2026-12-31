@@ -530,16 +530,6 @@ impl Blitter {
                 None => true,
             };
             if need_alloc {
-                if let Some(old) = egui.textures.remove(&tex_key)
-                    && let Some(retired) = egui.retired.get_mut(slot)
-                {
-                    retired.push(RetiredTex {
-                        image: old.image,
-                        mem: old.mem,
-                        view: old.view,
-                        set: old.set,
-                    });
-                }
                 let Some((image, mem)) =
                     self.image_fmt(c.width, c.height, R8G8B8A8_UNORM, 0x2 | 0x4)
                 else {
@@ -553,6 +543,16 @@ impl Blitter {
                     }
                     continue;
                 };
+                if let Some(old) = egui.textures.remove(&tex_key)
+                    && let Some(retired) = egui.retired.get_mut(slot)
+                {
+                    retired.push(RetiredTex {
+                        image: old.image,
+                        mem: old.mem,
+                        view: old.view,
+                        set: old.set,
+                    });
+                }
                 egui.textures.insert(
                     tex_key,
                     VkEguiTex {

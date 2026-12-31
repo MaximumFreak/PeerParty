@@ -13,11 +13,11 @@ peerparty_input = { path = "../input" }
 peerparty_rt = { path = "../rt" }
 peerparty_ui_kit = { path = "../ui_kit" }
 peerparty_protocol = { path = "../../core/protocol" }
-serde_json = { workspace = true }
 
 [dev-dependencies]
 image = { workspace = true, features = ["png"] }
 peerparty_gfx = { path = "../gfx" }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
