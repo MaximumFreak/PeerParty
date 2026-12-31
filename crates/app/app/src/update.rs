@@ -636,6 +636,8 @@ mod install;
 pub use install::{cancel, clean_up, install};
 #[cfg(test)]
 use install::{clean_up_staging_in, old_path, staging_pid};
+#[cfg(all(test, target_os = "linux"))]
+use install::{copy_target_no_follow, remove_old_file};
 
 #[cfg(test)]
 mod tests;

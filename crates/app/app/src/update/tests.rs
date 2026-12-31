@@ -284,3 +284,59 @@ fn clean_up_staging_preserves_live_and_recent_files() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_swap_in_remove_old_only_ignores_not_found() {
+    let dir = std::env::temp_dir().join(format!(
+        "peerparty-update-remove-old-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let missing = dir.join("missing.old");
+    assert!(remove_old_file(&missing).is_ok());
+
+    let existing = dir.join("existing.old");
+    std::fs::write(&existing, b"old").unwrap();
+    assert!(remove_old_file(&existing).is_ok());
+    assert!(!existing.exists());
+
+    // A directory cannot be removed via remove_file (returns EISDIR/EPERM, not NotFound).
+    let subdir = dir.join("dir.old");
+    std::fs::create_dir(&subdir).unwrap();
+    let err = remove_old_file(&subdir).unwrap_err();
+    assert_ne!(err.kind(), std::io::ErrorKind::NotFound);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_swap_in_backup_copy_rejects_preexisting_symlink() {
+    let dir = std::env::temp_dir().join(format!(
+        "peerparty-update-backup-symlink-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let target = dir.join("peerparty");
+    std::fs::write(&target, b"new-content").unwrap();
+
+    let old = dir.join("peerparty.old");
+    assert!(copy_target_no_follow(&target, &old).is_ok());
+    assert_eq!(std::fs::read(&old).unwrap(), b"new-content");
+    let _ = std::fs::remove_file(&old);
+
+    let victim = dir.join("victim");
+    std::fs::write(&victim, b"untouched").unwrap();
+    std::os::unix::fs::symlink(&victim, &old).unwrap();
+
+    let err = copy_target_no_follow(&target, &old).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
