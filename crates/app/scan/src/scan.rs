@@ -5,7 +5,7 @@
 //! program is picked by mainexe.rs. Nothing here is specific to one PC.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -305,7 +305,7 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
 /// Steam's cached library art for an app: (portrait capsule, landscape header).
 fn steam_art(
     cache: &Path,
-    cache_entries: &HashSet<OsString>,
+    cache_entries: &HashMap<OsString, Option<bool>>,
     id: &str,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
     if cache_entries.is_empty() {
@@ -313,17 +313,16 @@ fn steam_art(
     }
     const COVER_NAME: &str = "library_600x900.jpg";
     const HEADER_NAME: &str = "header.jpg";
-    let flat_cover = format!("{id}_{COVER_NAME}");
-    let mut cover = cache_entries
-        .contains(OsStr::new(&flat_cover))
-        .then(|| cache.join(&flat_cover))
-        .filter(|p| p.is_file());
-    let flat_header = format!("{id}_{HEADER_NAME}");
-    let mut header = cache_entries
-        .contains(OsStr::new(&flat_header))
-        .then(|| cache.join(&flat_header))
-        .filter(|p| p.is_file());
-    if (cover.is_some() && header.is_some()) || !cache_entries.contains(OsStr::new(id)) {
+    let flat_file = |name: &str| match cache_entries.get(OsStr::new(name))? {
+        Some(true) => Some(cache.join(name)),
+        Some(false) => None,
+        None => Some(cache.join(name)).filter(|p| p.is_file()),
+    };
+    let mut cover = flat_file(&format!("{id}_{COVER_NAME}"));
+    let mut header = flat_file(&format!("{id}_{HEADER_NAME}"));
+    if (cover.is_some() && header.is_some())
+        || !matches!(cache_entries.get(OsStr::new(id)), Some(Some(false) | None))
+    {
         return (cover, header);
     }
     let dir = cache.join(id);
@@ -388,7 +387,7 @@ pub(crate) fn is_appmanifest_acf(name: &OsStr) -> bool {
 
 fn scan_steam_manifest(
     cache: &Path,
-    cache_entries: &HashSet<OsString>,
+    cache_entries: &HashMap<OsString, Option<bool>>,
     lib: &Path,
     manifest: &Path,
 ) -> Option<Game> {
@@ -439,11 +438,17 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
         }
     }
     let cache = steam.join("appcache").join("librarycache");
-    let cache_entries: HashSet<OsString> = fs::read_dir(&cache)
+    let cache_entries: HashMap<OsString, Option<bool>> = fs::read_dir(&cache)
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.file_name())
+        .map(|e| {
+            let is_file = e
+                .file_type()
+                .ok()
+                .and_then(|ft| (!ft.is_symlink()).then(|| ft.is_file()));
+            (e.file_name(), is_file)
+        })
         .collect();
     for game in par_filter_map(&manifests, |(lib, path)| {
         scan_steam_manifest(&cache, &cache_entries, lib, path)
