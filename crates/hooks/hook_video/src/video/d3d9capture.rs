@@ -598,6 +598,8 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
         pixels: super::super::capture::pixels(),
         epoch: super::super::capture::epoch(),
     };
+    let mut fast_taken = None;
+    let mut fast_removed = None;
     let (stale, need_new) = {
         let mut slot = crate::sys::lock(&STATE.slot);
         if slot.in_use_by.is_some() {
@@ -610,14 +612,31 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
             drop(stale);
             return;
         }
+        if !need_new && stale.is_none() {
+            if slot
+                .active
+                .as_ref()
+                .is_some_and(D3d9Capture::is_device_removed)
+            {
+                fast_removed = slot.clear_active_gen();
+            } else {
+                let me = std::thread::current().id();
+                fast_taken = slot.active.take().map(|c| {
+                    slot.in_use_by = Some(me);
+                    (c, slot.seq)
+                });
+            }
+        }
         (stale, need_new)
     };
-    let prev_gen = stale.as_ref().and_then(D3d9Capture::generation);
-    drop(stale);
-    let created = need_new
-        .then(|| D3d9Capture::new(&dev_ref, d.width, d.height, prev_gen))
-        .flatten();
-    let (taken, removed, drop_after, log_fail) = {
+    let (taken, removed, drop_after, log_fail) = if !need_new && stale.is_none() {
+        (fast_taken, fast_removed, (None, None), false)
+    } else {
+        let prev_gen = stale.as_ref().and_then(D3d9Capture::generation);
+        drop(stale);
+        let created = need_new
+            .then(|| D3d9Capture::new(&dev_ref, d.width, d.height, prev_gen))
+            .flatten();
         let mut slot = crate::sys::lock(&STATE.slot);
         if slot.in_use_by.is_some() {
             (None, None, (None, created), false)
