@@ -7,11 +7,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::types::{
-    DGRAM_PING, MAX_DATAGRAM, PeerSeq, TransportHandle, WireFrame, caps_body, datagram,
-    encode_unreliable_chan, set_seq,
+    CAP_SEQ, DGRAM_PING, MAX_DATAGRAM, PeerSeq, TransportHandle, WireFrame, encode_unreliable_chan,
+    set_seq,
 };
 use crate::id::PeerId;
-use crate::wire::{MAX_FRAME, Msg};
+use crate::wire::{MAX_FRAME, Msg, VERSION};
 
 /// The biggest frame to or from a public stranger after the Hello. What games send runs
 /// far below it (the largest message an SDK documents is about 1 MB); MAX_FRAME is for
@@ -305,8 +305,23 @@ impl Conn {
     }
 
     pub(super) fn ping(&self) {
-        let body = caps_body(self.epoch, None);
-        let _ = self.send_dgram(&datagram(DGRAM_PING, self.local, &body));
+        let mut buf = [0u8; 64];
+        let mut pos = 0usize;
+        let mut put = |bytes: &[u8]| {
+            if let Some(dst) = buf.get_mut(pos..pos + bytes.len()) {
+                dst.copy_from_slice(bytes);
+            }
+            pos += bytes.len();
+        };
+        put(b"PP");
+        put(&VERSION.to_le_bytes());
+        put(&[DGRAM_PING]);
+        put(&self.local.0);
+        put(&[CAP_SEQ]);
+        put(&self.epoch.to_le_bytes());
+        if let Some(pkt) = buf.get(..pos) {
+            let _ = self.send_dgram(pkt);
+        }
     }
 
     pub fn close(&self) {
