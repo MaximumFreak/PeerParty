@@ -749,8 +749,8 @@ fn rfc1918_stand_in_mode_is_separate_from_vlan_mode_and_fallback_avoids_hijack()
     assert!(is_vlan_ip(vlan));
     {
         let mut cache = f.peer_cache.write();
-        cache.peers = vec![(stand, peer)];
-        cache.vlan_peers = vec![(vlan, peer)];
+        cache.peers = std::collections::HashMap::from([(stand, peer)]);
+        cache.vlan_peers = std::collections::HashMap::from([(vlan, peer)]);
         cache.peers_at = Some(Instant::now());
     }
 
