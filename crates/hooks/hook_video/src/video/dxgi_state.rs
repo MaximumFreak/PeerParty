@@ -121,6 +121,7 @@ pub(super) fn drain_pending_evicts() {
                 evicted_swaps.push(swap);
             }
         }
+        STATE.sync_has_states(&st);
         (removed, evicted_swaps, dead_devs)
     };
     if !removed.is_empty() {
@@ -153,6 +154,7 @@ pub(super) fn evict_swap_state(swap: usize) -> (bool, Option<usize>) {
     let (removed, dead_dev) = {
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
         let removed = st.remove(swap);
+        STATE.sync_has_states(&st);
         let dead_dev = removed.as_ref().and_then(|s| match s.kind {
             Kind::D3d12(dev) if !st.any(|other| other.kind == Kind::D3d12(dev)) => Some(dev),
             _ => None,
@@ -188,6 +190,7 @@ pub(super) fn evict_swap_nonblocking(swap: usize, epoch: u64) {
         } else {
             let max_cs_gen = STATE.current_cs_gen();
             let removed = st.remove(swap);
+            STATE.sync_has_states(&st);
             let dead_dev = removed.as_ref().and_then(|s| match s.kind {
                 Kind::D3d12(dev) if !st.any(|other| other.kind == Kind::D3d12(dev)) => Some(dev),
                 _ => None,
@@ -266,6 +269,7 @@ pub(in crate::video) fn window_destroyed(hwnd: usize) -> bool {
     let (removed, dead_d3d12_devs) = {
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
         let removed = st.remove_where(|s| s.window == hwnd);
+        STATE.sync_has_states(&st);
         if removed.is_empty() {
             return released_virtual;
         }
@@ -376,6 +380,7 @@ pub(super) fn state_for<'a>(
                 "video: the game presents more than one swap chain; each keeps its own drawing and copying"
             );
         }
+        STATE.sync_has_states(st);
         (s, None)
     } else {
         let mut held_opt = Some(held);
@@ -403,6 +408,7 @@ pub(super) fn state_for<'a>(
         if window != 0 {
             s.window = window;
         }
+        STATE.sync_has_states(st);
         (s, held_opt)
     }
 }

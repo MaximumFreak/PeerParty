@@ -242,9 +242,13 @@ fn on_present(swap: usize, lower: bool, cached_desc: Option<SwapChainDesc>) {
 
     // Drawn with Vulkan underneath: the Vulkan hooks draw into and copy these frames, and
     // what this side made for the swap chain goes (or the session would get two sets).
-    if lower {
-        let removed =
-            lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states").remove(swap);
+    if lower && STATE.has_states.load(Ordering::Acquire) {
+        let removed = {
+            let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
+            let removed = st.remove(swap);
+            STATE.sync_has_states(&st);
+            removed
+        };
         if let Some(removed) = removed {
             let generations = collect_generations(std::slice::from_ref(&removed));
             capture::clear_surface_for(&generations);
@@ -256,9 +260,13 @@ fn on_present(swap: usize, lower: bool, cached_desc: Option<SwapChainDesc>) {
     }
     let (f, cap) = if lower { (None, false) } else { (f, cap) };
     if f.is_none() && !cap {
-        let cached_kind = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states")
-            .peek_mut(swap)
-            .map(|s| s.kind);
+        let cached_kind = if STATE.has_states.load(Ordering::Acquire) {
+            lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states")
+                .peek_mut(swap)
+                .map(|s| s.kind)
+        } else {
+            None
+        };
         let api = match cached_kind {
             Some(Kind::D3d11(_)) => "d3d11",
             Some(Kind::D3d12(_)) => "d3d12",

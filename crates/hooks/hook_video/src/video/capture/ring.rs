@@ -3,12 +3,12 @@
 
 use std::sync::atomic::Ordering;
 
-use peerparty_protocol::frame_ring::{RingHeader, SLOTS};
+use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, RingHeader, SLOTS};
 use peerparty_protocol::ipc::{HookMsg, SurfaceMsg};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
-use super::link::with_ring;
-use super::state::{Kind, LinkState, STATE, mono_us, now_ms};
+use super::link::{with_link_and_ring, with_ring};
+use super::state::{Kind, LinkState, STATE, enabled, mono_us, now_ms, pixels};
 use crate::log;
 
 /// A free slot of `generation` (`RingHeader::pick`), given how far the release fence got.
@@ -62,6 +62,69 @@ pub fn has_free_slot(generation: u32, release_completed: u64, content_completed:
         )
     })
     .unwrap_or(false)
+}
+
+const _: () = assert!(SLOTS <= 8);
+
+/// Read-only snapshot of compositor liveness, per-slot busy state, and frame-pacing
+/// demand captured under a single `STATE.link` lock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::video) struct RingSlotSnapshot {
+    /// Whether the Windows GPU compositor is currently presenting this copy's shared textures.
+    pub(in crate::video) compositor_live: bool,
+    /// Bitmask of busy slots (`(busy_mask & (1u8 << slot)) != 0`) for the queried generation.
+    pub(in crate::video) busy_mask: u8,
+    /// Whether compositor-locked sync or any other frame pacing is currently active.
+    pub(in crate::video) pacing_wanted: bool,
+}
+
+impl RingSlotSnapshot {
+    /// Returns `true` when `slot` is marked busy in this snapshot (or out of range).
+    #[inline]
+    pub(in crate::video) fn is_slot_busy(self, slot: usize) -> bool {
+        slot >= SLOTS || (self.busy_mask & (1u8 << slot)) != 0
+    }
+}
+
+/// Captures `compositor_live`, per-slot busy bits for `(generation, release_completed)`,
+/// and `pacing_wanted` under a single `STATE.link` lock.
+pub(in crate::video) fn ring_slot_snapshot(
+    generation: u32,
+    release_completed: u64,
+) -> RingSlotSnapshot {
+    if !enabled() {
+        return RingSlotSnapshot::default();
+    }
+    let is_pixels = pixels();
+    with_link_and_ring(|link, r| {
+        let compositor_live =
+            !is_pixels && (r.flags.load(Ordering::Acquire) & FLAG_COMPOSITOR_LIVE) != 0;
+        let pacing_wanted = (!link.pace.is_null() && r.sync_active()) || r.pace_active();
+        let reading = r.reading.load(Ordering::SeqCst);
+        let reading_slot = (reading != peerparty_protocol::frame_ring::NONE
+            && (reading >> 32) as u32 == generation)
+            .then_some((reading & 0xff) as usize);
+        let mut busy_mask = 0u8;
+        for slot in 0..SLOTS.min(8) {
+            let sampled = reading_slot == Some(slot);
+            let unreleased = !sampled
+                && r.released_gen
+                    .get(slot)
+                    .is_some_and(|g| g.load(Ordering::SeqCst) == generation)
+                && r.released
+                    .get(slot)
+                    .is_some_and(|v| v.load(Ordering::SeqCst) > release_completed);
+            if sampled || unreleased {
+                busy_mask |= 1u8 << slot;
+            }
+        }
+        RingSlotSnapshot {
+            compositor_live,
+            busy_mask,
+            pacing_wanted,
+        }
+    })
+    .unwrap_or_default()
 }
 
 /// Returns `true` when `slot` of `generation` is currently sampled by the compositor or

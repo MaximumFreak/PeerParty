@@ -141,11 +141,9 @@ fn present_d3d11(
         exclude_slot = Some(*last_returned_slot);
         update_copy_slot = true;
         let pub_slot = if let Some(r) = ring.as_ref() {
-            let live = capture::compositor_live();
-            let ring_gen = r.generation;
-            let rel_done = r.release_completed();
-            pick_cached_copy_slot(*copy_slot, *last_returned_slot, live, |s| {
-                capture::is_slot_busy_for(ring_gen, s, rel_done)
+            let snap = capture::ring_slot_snapshot(r.generation, r.release_completed());
+            pick_cached_copy_slot(*copy_slot, *last_returned_slot, snap.compositor_live, |s| {
+                snap.is_slot_busy(s)
             })
         } else {
             pick_cached_copy_slot(*copy_slot, *last_returned_slot, false, |_| false)
@@ -349,13 +347,15 @@ pub(super) fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
             inner.current_slot = (cur + 1) % buf_count;
         }
         let mut pending_wait = None;
-        if let Some((generation, rel_done)) = res.ring_info {
-            let live = capture::compositor_live();
-            if let Some(next) =
-                pick_next_slot_excluding(res.pub_slot, res.slot_pool, res.exclude_slot, live, |s| {
-                    capture::is_slot_busy_for(generation, s, rel_done)
-                })
-            {
+        let should_pace = if let Some((generation, rel_done)) = res.ring_info {
+            let snap = capture::ring_slot_snapshot(generation, rel_done);
+            if let Some(next) = pick_next_slot_excluding(
+                res.pub_slot,
+                res.slot_pool,
+                res.exclude_slot,
+                snap.compositor_live,
+                |s| snap.is_slot_busy(s),
+            ) {
                 assign_slot(&mut inner, res.update_copy_slot, next);
             } else {
                 // Compositor is live and holding all other candidate slots (typically 2-buffer swapchain):
@@ -371,6 +371,7 @@ pub(super) fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                     inner.slot_event,
                 ));
             }
+            snap.pacing_wanted
         } else {
             let next = pick_next_slot_excluding(
                 res.pub_slot,
@@ -381,10 +382,10 @@ pub(super) fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
             )
             .unwrap_or((res.pub_slot + 1) % res.slot_pool);
             assign_slot(&mut inner, res.update_copy_slot, next);
-        }
+            capture::pacing_wanted()
+        };
 
         inner.viewport_dirty = false;
-        let should_pace = capture::pacing_wanted();
         let fallback_sleep = compute_vsync_sleep(&mut inner, should_pace, sync_interval);
         (
             w,

@@ -151,6 +151,7 @@ pub(super) struct DxgiState<S> {
     pub(super) cs_last_swap: AtomicUsize,
     cs_last_space: AtomicU32,
     pub(super) states: Mutex<SwapStateTable<S>>,
+    pub(super) has_states: AtomicBool,
     next_epoch: AtomicU64,
     pending_evicts: Mutex<Vec<(usize, u64)>>,
     has_pending_evicts: AtomicBool,
@@ -170,12 +171,18 @@ impl<S> DxgiState<S> {
             cs_last_swap: AtomicUsize::new(0),
             cs_last_space: AtomicU32::new(0),
             states: Mutex::new("video.dxgi.states", SwapStateTable::new(MAX_STATES)),
+            has_states: AtomicBool::new(false),
             next_epoch: AtomicU64::new(1),
             pending_evicts: Mutex::new("video.dxgi.pending_evicts", Vec::new()),
             has_pending_evicts: AtomicBool::new(false),
             pending_cs_evicts: Mutex::new("video.dxgi.pending_cs_evicts", Vec::new()),
             has_pending_cs_evicts: AtomicBool::new(false),
         }
+    }
+
+    #[inline]
+    pub(super) fn sync_has_states(&self, table: &SwapStateTable<S>) {
+        self.has_states.store(!table.is_empty(), Ordering::Release);
     }
 
     pub(super) fn next_swap_epoch(&self) -> u64 {

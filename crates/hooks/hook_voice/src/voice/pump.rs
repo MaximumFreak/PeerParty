@@ -144,7 +144,9 @@ pub fn pump(lan: &Lan) {
             let mut decode_pcm = false;
             {
                 let mut s = crate::sys::lock(&S);
-                flush_deferred_audio(&mut s, &mut deferred_audio);
+                if !deferred_audio.is_empty() {
+                    flush_deferred_audio(&mut s, &mut deferred_audio);
+                }
                 let Some(r) = s.rooms.get_mut(room) else {
                     continue;
                 };
@@ -236,7 +238,9 @@ pub fn pump(lan: &Lan) {
     }
     let now = Instant::now();
     let mut s = crate::sys::lock(&S);
-    flush_deferred_audio(&mut s, &mut deferred_audio);
+    if !deferred_audio.is_empty() {
+        flush_deferred_audio(&mut s, &mut deferred_audio);
+    }
     for r in s.rooms.values_mut() {
         let quiet: Vec<PeerId> = r
             .heard
