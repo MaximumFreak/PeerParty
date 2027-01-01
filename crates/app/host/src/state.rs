@@ -442,6 +442,7 @@ pub(crate) struct TickScratch {
     pub(crate) pane_hwnds: Vec<u64>,
     pub(crate) can_click: Vec<bool>,
     pub(crate) pending: Vec<u32>,
+    pub(crate) msgs: Vec<peerparty_protocol::ipc::HookMsg>,
 }
 
 /// Per-pane overlay instances, hotkey/navigation latches, system-overlay pause state

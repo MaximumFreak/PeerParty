@@ -185,9 +185,21 @@ pub(super) fn contain_window(
 /// game that refuses to shrink below its minimum size). Walks the Win32 Z-order via
 /// `is_above` only when `check_zorder` is true (foreground change, startup grace, or
 /// periodic safety check).
-pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds, check_zorder: bool) {
+pub(super) fn keep_behind(
+    compositor: HWND,
+    src: HWND,
+    bounds: MonitorBounds,
+    fg: HWND,
+    check_zorder: bool,
+) {
     // SAFETY: `src` is checked non-null before querying `IsWindow` and `IsHungAppWindow`.
     if src.is_null() || unsafe { IsWindow(src) } == 0 || unsafe { IsHungAppWindow(src) } != 0 {
+        return;
+    }
+    if fg == src {
+        restore_dialog_focus(compositor, src, true);
+    }
+    if !check_zorder {
         return;
     }
     // SAFETY: `src` is a live non-hung window handle.
@@ -204,10 +216,6 @@ pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds, ch
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
             )
         };
-    }
-    // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
-    if unsafe { GetForegroundWindow() } == src {
-        restore_dialog_focus(compositor, src, true);
     }
     // SAFETY: `RECT` is plain-old-data; `src` and `compositor` are valid window handles.
     unsafe {
@@ -228,18 +236,15 @@ pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds, ch
         let clamped_x = wr.left.clamp(bounds.x, max_x);
         let clamped_y = wr.top.clamp(bounds.y, max_y);
         let needs_move = have_rect && (clamped_x != wr.left || clamped_y != wr.top);
-        let above = check_zorder && is_above(src, compositor);
-        if above {
-            let fg = GetForegroundWindow();
-            if is_peer_compositor(fg as usize) || fg == src {
-                let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-                if GetWindowThreadProcessId(compositor, std::ptr::null_mut())
-                    != windows_sys::Win32::System::Threading::GetCurrentThreadId()
-                {
-                    flags |= SWP_ASYNCWINDOWPOS;
-                }
-                SetWindowPos(compositor, HWND_TOP, 0, 0, 0, 0, flags);
+        let above = is_above(src, compositor);
+        if above && (is_peer_compositor(fg as usize) || fg == src) {
+            let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            if GetWindowThreadProcessId(compositor, std::ptr::null_mut())
+                != windows_sys::Win32::System::Threading::GetCurrentThreadId()
+            {
+                flags |= SWP_ASYNCWINDOWPOS;
             }
+            SetWindowPos(compositor, HWND_TOP, 0, 0, 0, 0, flags);
         }
         if needs_move {
             SetWindowPos(

@@ -29,11 +29,22 @@ impl CompositorWindow {
         if events.is_empty() {
             return None;
         }
-        let mons: Vec<usize> = (0..self.panes.len())
-            .map(|i| self.pane_monitor(i))
-            .collect();
+        let mut mons_buf = [0usize; 8];
+        let mons_vec: Vec<usize>;
+        let mons: &[usize] = if self.panes.len() <= mons_buf.len() {
+            let n = self.panes.len();
+            for (i, slot) in mons_buf.iter_mut().take(n).enumerate() {
+                *slot = self.pane_monitor(i);
+            }
+            mons_buf.get(..n).unwrap_or(&[])
+        } else {
+            mons_vec = (0..self.panes.len())
+                .map(|i| self.pane_monitor(i))
+                .collect();
+            &mons_vec
+        };
         let ctx = WinForwardCtx {
-            mons: &mons,
+            mons,
             forward_kb,
             forward_mouse,
             can_click_focus,

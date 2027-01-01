@@ -515,6 +515,7 @@ impl HostWindow {
             .and_then(|i| self.shown.get(i)?.as_ref())
             .filter(|s| s.dest.width > 0 && s.dest.height > 0);
         let i = confine.filter(|_| confine_shown.is_some());
+        let confine_changed = i != self.confined;
         if let Some(s) = confine_shown {
             let d = s.dest;
             let mut tl = POINT { x: d.x, y: d.y };
@@ -546,14 +547,25 @@ impl HostWindow {
                     right: c[2],
                     bottom: c[3],
                 });
-            // Again every tick: Windows lets a clip go when another window takes the
-            // foreground for a moment.
-            // SAFETY: `&r` is a valid `RECT` on the stack for the duration of `ClipCursor`.
-            unsafe { ClipCursor(&r) };
+            let now = std::time::Instant::now();
+            let same_clip = self.last_clip.is_some_and(|(prev, at)| {
+                prev.left == r.left
+                    && prev.top == r.top
+                    && prev.right == r.right
+                    && prev.bottom == r.bottom
+                    && now.saturating_duration_since(at) < std::time::Duration::from_millis(500)
+            });
+            if confine_changed || dest_changed || !same_clip {
+                // Re-apply periodically (500 ms) or on change: Windows lets a clip go when
+                // another window takes the foreground for a moment.
+                // SAFETY: `&r` is a valid `RECT` on the stack for the duration of `ClipCursor`.
+                unsafe { ClipCursor(&r) };
+                self.last_clip = Some((r, now));
+            }
         }
-        let confine_changed = i != self.confined;
         if confine_changed {
             if confine_shown.is_none() {
+                self.last_clip = None;
                 // SAFETY: Passing null to `ClipCursor` releases any active cursor confinement.
                 unsafe { ClipCursor(std::ptr::null()) };
             }
