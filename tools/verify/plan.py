@@ -868,7 +868,9 @@ def build_plan(
         )
     else:
         warnings.append(
-            f"Unsupported platform `{platform_name}`: ran hygiene, tools-tests, and rustfmt only."
+            f"Unsupported platform `{platform_name}`: skipped platform-specific Cargo "
+            "clippy/doc/test steps; cross-platform hygiene, supply-chain, formatting, "
+            "and linter checks still ran."
         )
 
     return PlanResult(plan, steps, warnings, strict_errors)

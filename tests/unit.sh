@@ -40,8 +40,14 @@ while [ "$i" -lt "$argc" ]; do
     case "$a" in
         --)
             while [ "$i" -lt "$argc" ]; do
-                rest_args+=("${args[$i]}")
-                cargo_passthrough_args+=("${args[$i]}")
+                tok="${args[$i]}"
+                case "$tok" in
+                    --test-threads|--test-threads=*)
+                        has_test_threads=1
+                        ;;
+                esac
+                rest_args+=("$tok")
+                cargo_passthrough_args+=("$tok")
                 i=$((i + 1))
             done
             break

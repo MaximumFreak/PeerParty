@@ -33,6 +33,9 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
     $a = $CargoArgs[$i]
     if ($a -eq '--') {
         for ($j = $i; $j -lt $CargoArgs.Count; $j++) {
+            if ($CargoArgs[$j] -eq '--test-threads' -or $CargoArgs[$j] -like '--test-threads=*') {
+                $hasTestThreads = $true
+            }
             $restArgs.Add($CargoArgs[$j])
         }
         break
