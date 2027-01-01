@@ -27,28 +27,45 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
         crate::sys::recv_batch_nonblocking(&sh.sock, rest_bufs, 1, &mut batch);
         let now = Instant::now();
 
+        const TAG_OTHER: u8 = 0;
+        const TAG_TUNNEL: u8 = 1;
+        const TAG_RELAY_FWD: u8 = 2;
+        const TAG_RELAY_CTRL: u8 = 3;
+        const TAG_STUN: u8 = 4;
+        const TAG_DHT: u8 = 5;
+
+        let mut tags = [TAG_OTHER; RECV_BATCH];
         let mut has_relay = false;
         let mut has_session_pkt = false;
-        for &(idx, len, _) in &batch {
+        for (slot_idx, &(idx, len, _)) in batch.iter().enumerate() {
             let Some(d) = bufs.get(idx).and_then(|b| b.get(..len)) else {
                 continue;
             };
-            if is_tunnel_pkt(d) {
+            let tag = if is_tunnel_pkt(d) {
                 has_session_pkt = true;
+                TAG_TUNNEL
             } else if relay::is_relay(d) {
                 has_relay = true;
+                if d.get(3) == Some(&relay::OP_FORWARD) {
+                    TAG_RELAY_FWD
+                } else {
+                    TAG_RELAY_CTRL
+                }
+            } else if stun::is_stun(d) {
+                TAG_STUN
+            } else if dht::is_dht(d) {
+                TAG_DHT
+            } else {
+                TAG_OTHER
+            };
+            if let Some(t) = tags.get_mut(slot_idx) {
+                *t = tag;
             }
         }
         let relay_addr = if has_relay { sh.relay_addr() } else { None };
         if !has_session_pkt && relay_addr.is_some() {
-            for &(idx, len, from) in &batch {
-                let Some(d) = bufs.get(idx).and_then(|b| b.get(..len)) else {
-                    continue;
-                };
-                if relay_addr == Some(from)
-                    && relay::is_relay(d)
-                    && d.get(3) == Some(&relay::OP_FORWARD)
-                {
+            for (slot_idx, &(_, _, from)) in batch.iter().enumerate() {
+                if relay_addr == Some(from) && tags.get(slot_idx) == Some(&TAG_RELAY_FWD) {
                     has_session_pkt = true;
                     break;
                 }
@@ -56,13 +73,17 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
         }
 
         if has_session_pkt {
-            for &(idx, len, from) in &batch {
+            for (slot_idx, &(idx, len, from)) in batch.iter().enumerate() {
+                let tag = tags.get(slot_idx).copied().unwrap_or(TAG_OTHER);
+                if tag != TAG_TUNNEL && !(tag == TAG_RELAY_FWD && relay_addr == Some(from)) {
+                    continue;
+                }
                 let Some(d) = bufs.get_mut(idx).and_then(|b| b.get_mut(..len)) else {
                     continue;
                 };
-                if is_tunnel_pkt(d) {
+                if tag == TAG_TUNNEL {
                     on_packet_into(sh, from, d, now, &mut acts, &mut tx, &mut slots);
-                } else if relay_addr == Some(from) {
+                } else {
                     let fwd = relay::decode(d).and_then(|frame| match frame {
                         relay::Frame::Forward {
                             room_tag,
@@ -96,80 +117,85 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
             run(sh, &mut acts);
         }
 
-        for &(idx, len, from) in &batch {
+        for (slot_idx, &(idx, len, from)) in batch.iter().enumerate() {
+            let tag = tags.get(slot_idx).copied().unwrap_or(TAG_OTHER);
             let Some(d) = bufs.get(idx).and_then(|b| b.get(..len)) else {
                 continue;
             };
-            if d.first() == Some(&MAGIC) {
-                continue;
-            } else if relay::is_relay(d) {
-                if relay_addr == Some(from)
-                    && d.get(3) != Some(&relay::OP_FORWARD)
-                    && let Some(frame) = relay::decode(d)
-                {
-                    match frame {
-                        relay::Frame::ChallengeAck { nonce, cookie } => {
-                            let ok = sh.disc.lock().relay.matches_nonce(nonce);
-                            if ok {
-                                let pkt = relay::encode_register(
-                                    &sh.relay_room_tag,
-                                    &sh.relay_token,
-                                    &nonce,
-                                    &cookie,
-                                );
-                                let _ = sh.sock.send_to(&pkt, from);
-                            }
-                        }
-                        relay::Frame::Registered { nonce } => {
-                            let (send_list, first_log) =
-                                sh.disc.lock().relay.on_registered(nonce, now);
-                            if first_log {
-                                sh.log("relay: registered");
-                            }
-                            if send_list {
-                                let pkt = relay::encode_list(&sh.relay_room_tag, &sh.relay_token);
-                                let _ = sh.sock.send_to(&pkt, from);
-                            }
-                        }
-                        relay::Frame::Peers { tokens } => {
-                            sh.disc
-                                .lock()
-                                .update_relay_peers(sh.relay_token, &tokens, now);
-                        }
-                        relay::Frame::Forward { .. }
-                        | relay::Frame::ChallengeReq { .. }
-                        | relay::Frame::Register { .. }
-                        | relay::Frame::List { .. } => {}
-                    }
-                }
-            } else if stun::is_stun(d) {
-                if let Some((txid, mapped)) = stun::parse_response(d) {
-                    let mut disc = sh.disc.lock();
-                    if let Some(server) = disc.stun_tx.remove(&txid) {
-                        if disc.stun_mapped.insert(server, mapped) != Some(mapped) {
-                            sh.log(&format!(
-                                "stun: {} sees us as {}",
-                                redact::RedactedAddr::new(server),
-                                redact::RedactedOwnAddr::new(mapped)
-                            ));
-                            let all: Vec<SocketAddr> = disc.stun_mapped.values().copied().collect();
-                            sh.nat_stride
-                                .store(Nat::stride(&all).unwrap_or(0), Ordering::Relaxed);
-                        }
-                        disc.selves.insert(mapped);
-                    }
-                }
-            } else if dht::is_dht(d) {
-                let mut disc = sh.disc.lock();
-                if let Some(x) = &mut disc.dht {
-                    let before = x.external;
-                    x.handle(from, d);
-                    if let Some(e) = x.external
-                        && before != Some(e)
+            match tag {
+                TAG_RELAY_CTRL => {
+                    if relay_addr == Some(from)
+                        && let Some(frame) = relay::decode(d)
                     {
-                        record_self(&mut disc.selves, e);
+                        match frame {
+                            relay::Frame::ChallengeAck { nonce, cookie } => {
+                                let ok = sh.disc.lock().relay.matches_nonce(nonce);
+                                if ok {
+                                    let pkt = relay::encode_register(
+                                        &sh.relay_room_tag,
+                                        &sh.relay_token,
+                                        &nonce,
+                                        &cookie,
+                                    );
+                                    let _ = sh.sock.send_to(&pkt, from);
+                                }
+                            }
+                            relay::Frame::Registered { nonce } => {
+                                let (send_list, first_log) =
+                                    sh.disc.lock().relay.on_registered(nonce, now);
+                                if first_log {
+                                    sh.log("relay: registered");
+                                }
+                                if send_list {
+                                    let pkt =
+                                        relay::encode_list(&sh.relay_room_tag, &sh.relay_token);
+                                    let _ = sh.sock.send_to(&pkt, from);
+                                }
+                            }
+                            relay::Frame::Peers { tokens } => {
+                                sh.disc
+                                    .lock()
+                                    .update_relay_peers(sh.relay_token, &tokens, now);
+                            }
+                            relay::Frame::Forward { .. }
+                            | relay::Frame::ChallengeReq { .. }
+                            | relay::Frame::Register { .. }
+                            | relay::Frame::List { .. } => {}
+                        }
                     }
                 }
+                TAG_STUN => {
+                    if let Some((txid, mapped)) = stun::parse_response(d) {
+                        let mut disc = sh.disc.lock();
+                        if let Some(server) = disc.stun_tx.remove(&txid) {
+                            if disc.stun_mapped.insert(server, mapped) != Some(mapped) {
+                                sh.log(&format!(
+                                    "stun: {} sees us as {}",
+                                    redact::RedactedAddr::new(server),
+                                    redact::RedactedOwnAddr::new(mapped)
+                                ));
+                                sh.nat_stride.store(
+                                    Nat::stride(disc.stun_mapped.values().copied()).unwrap_or(0),
+                                    Ordering::Relaxed,
+                                );
+                            }
+                            disc.selves.insert(mapped);
+                        }
+                    }
+                }
+                TAG_DHT => {
+                    let mut disc = sh.disc.lock();
+                    if let Some(x) = &mut disc.dht {
+                        let before = x.external;
+                        x.handle(from, d);
+                        if let Some(e) = x.external
+                            && before != Some(e)
+                        {
+                            record_self(&mut disc.selves, e);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }

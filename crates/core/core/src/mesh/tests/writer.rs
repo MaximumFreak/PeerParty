@@ -155,7 +155,7 @@ fn test_conn(
         data,
         dgram_tx: None,
         udp: Mutex::new(None),
-        udp_v4: AtomicU64::new(0),
+        udp_cache: super::super::conn::UdpAddrCache::default(),
         udp_said: None,
         udp_ok: AtomicBool::new(false),
         pings: AtomicU32::new(0),

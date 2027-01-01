@@ -1,6 +1,6 @@
 use crate::sync::{Condvar, Mutex};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -43,6 +43,113 @@ pub(super) fn unpack_udp_v4(raw: u64) -> Option<SocketAddr> {
     Some(SocketAddr::V4(SocketAddrV4::new(ip, port)))
 }
 
+const UDP_KIND_NONE: u8 = 0;
+const UDP_KIND_V4: u8 = 1;
+const UDP_KIND_V6: u8 = 2;
+const UDP_KIND_FALLBACK: u8 = 3;
+
+/// Lock-free cache for `Conn::udp` covering unset, IPv4, and unscoped IPv6 addresses.
+/// Scoped/flow-labeled IPv6 addresses set `UDP_KIND_FALLBACK` and read through `Conn::udp`.
+/// IPv6 writes use a `SeqCst` SeqLock begin barrier matching `protocol::shm::SeqLock`.
+#[derive(Default)]
+pub(super) struct UdpAddrCache {
+    kind: AtomicU8,
+    v4: AtomicU64,
+    v6_seq: AtomicU32,
+    v6_lo: AtomicU64,
+    v6_hi: AtomicU64,
+    v6_port: AtomicU32,
+}
+
+impl UdpAddrCache {
+    pub(super) fn new(addr: Option<SocketAddr>) -> Self {
+        let cache = Self::default();
+        cache.store(addr);
+        cache
+    }
+
+    pub(super) fn store(&self, addr: Option<SocketAddr>) {
+        match addr {
+            None => {
+                self.v4.store(0, Ordering::Release);
+                self.kind.store(UDP_KIND_NONE, Ordering::Release);
+            }
+            Some(SocketAddr::V4(v4)) => {
+                self.v4
+                    .store(pack_udp_v4(Some(SocketAddr::V4(v4))), Ordering::Release);
+                self.kind.store(UDP_KIND_V4, Ordering::Release);
+            }
+            Some(SocketAddr::V6(v6)) if v6.flowinfo() == 0 && v6.scope_id() == 0 => {
+                let mut seq = self.v6_seq.load(Ordering::Relaxed);
+                if seq & 1 != 0 {
+                    seq = seq.wrapping_add(1);
+                }
+                let odd = seq.wrapping_add(1);
+                let even = odd.wrapping_add(1);
+                let octets = v6.ip().octets();
+                let lo = u64::from_ne_bytes(
+                    octets
+                        .get(..8)
+                        .and_then(|s| s.try_into().ok())
+                        .unwrap_or([0; 8]),
+                );
+                let hi = u64::from_ne_bytes(
+                    octets
+                        .get(8..16)
+                        .and_then(|s| s.try_into().ok())
+                        .unwrap_or([0; 8]),
+                );
+                self.v6_seq.store(odd, Ordering::SeqCst);
+                fence(Ordering::SeqCst);
+                self.v6_lo.store(lo, Ordering::Relaxed);
+                self.v6_hi.store(hi, Ordering::Relaxed);
+                self.v6_port.store(u32::from(v6.port()), Ordering::Relaxed);
+                self.v6_seq.store(even, Ordering::Release);
+                self.kind.store(UDP_KIND_V6, Ordering::Release);
+            }
+            Some(SocketAddr::V6(_)) => {
+                self.kind.store(UDP_KIND_FALLBACK, Ordering::Release);
+            }
+        }
+    }
+
+    /// Returns `Some(addr)` when resolved lock-free, or `None` to fall back to `Conn::udp`.
+    pub(super) fn load(&self) -> Option<Option<SocketAddr>> {
+        match self.kind.load(Ordering::Acquire) {
+            UDP_KIND_NONE => Some(None),
+            UDP_KIND_V4 => Some(unpack_udp_v4(self.v4.load(Ordering::Acquire))),
+            UDP_KIND_V6 => {
+                let s1 = self.v6_seq.load(Ordering::Acquire);
+                if s1 & 1 != 0 {
+                    return None;
+                }
+                let lo = self.v6_lo.load(Ordering::Relaxed);
+                let hi = self.v6_hi.load(Ordering::Relaxed);
+                let port = self.v6_port.load(Ordering::Relaxed) as u16;
+                fence(Ordering::Acquire);
+                let s2 = self.v6_seq.load(Ordering::Relaxed);
+                if s1 != s2 {
+                    return None;
+                }
+                let mut octets = [0u8; 16];
+                if let Some(dst) = octets.get_mut(..8) {
+                    dst.copy_from_slice(&lo.to_ne_bytes());
+                }
+                if let Some(dst) = octets.get_mut(8..16) {
+                    dst.copy_from_slice(&hi.to_ne_bytes());
+                }
+                Some(Some(SocketAddr::V6(SocketAddrV6::new(
+                    Ipv6Addr::from(octets),
+                    port,
+                    0,
+                    0,
+                ))))
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(super) type DgramTx = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
 pub struct Conn {
@@ -65,8 +172,8 @@ pub struct Conn {
     pub(super) dgram_tx: Option<DgramTx>,
     /// Where the peer's data socket is: from its Hello, then from its pings.
     pub(super) udp: Mutex<Option<SocketAddr>>,
-    /// Lock-free IPv4 fast-path cache for `udp` (`0` = none or IPv6 fallback).
-    pub(super) udp_v4: AtomicU64,
+    /// Lock-free cache for `udp` (unset, IPv4, and unscoped IPv6; scoped IPv6 falls back).
+    pub(super) udp_cache: UdpAddrCache,
     /// Where its Hello said, for peers on this PC (see `elsewhere`).
     pub(super) udp_said: Option<SocketAddr>,
     /// The peer answered a ping: datagrams reach it.
@@ -239,12 +346,12 @@ impl Conn {
     pub(super) fn set_udp(&self, addr: Option<SocketAddr>) {
         let mut guard = self.udp.lock();
         *guard = addr;
-        self.udp_v4.store(pack_udp_v4(addr), Ordering::Release);
+        self.udp_cache.store(addr);
     }
 
     pub(super) fn udp_addr(&self) -> Option<SocketAddr> {
-        if let Some(addr) = unpack_udp_v4(self.udp_v4.load(Ordering::Acquire)) {
-            return Some(addr);
+        if let Some(cached) = self.udp_cache.load() {
+            return cached;
         }
         *self.udp.lock()
     }
@@ -397,7 +504,7 @@ impl Conn {
             data: Arc::new(UdpSocket::bind("127.0.0.1:0").expect("bind udp")),
             dgram_tx: None,
             udp: Mutex::new(None),
-            udp_v4: AtomicU64::new(0),
+            udp_cache: UdpAddrCache::default(),
             udp_said: None,
             udp_ok: AtomicBool::new(false),
             pings: AtomicU32::new(0),
@@ -515,5 +622,36 @@ mod tests {
         let cut = take_due(&mut mixed, now);
         assert_eq!(cut, vec![(past, 2), (now, 3)]);
         assert_eq!(mixed, vec![(future_1, 1), (future_2, 4)]);
+    }
+
+    #[test]
+    fn udp_addr_cache_covers_none_v4_v6_and_scoped_fallback() {
+        let cache = UdpAddrCache::default();
+        assert_eq!(cache.load(), Some(None));
+
+        let v4 = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), 1234));
+        cache.store(Some(v4));
+        assert_eq!(cache.load(), Some(Some(v4)));
+
+        let v6 = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
+            5678,
+            0,
+            0,
+        ));
+        cache.store(Some(v6));
+        assert_eq!(cache.load(), Some(Some(v6)));
+
+        let scoped_v6 = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+            9012,
+            0,
+            3,
+        ));
+        cache.store(Some(scoped_v6));
+        assert_eq!(cache.load(), None);
+
+        cache.store(None);
+        assert_eq!(cache.load(), Some(None));
     }
 }

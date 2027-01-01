@@ -465,6 +465,8 @@ pub(super) struct State {
     /// read after CLOSED_KEEP goes, unless the channel opened again.
     pub(super) closed_unread: Vec<((PeerId, String), Instant)>,
     pub(super) events: VecDeque<Event>,
+    /// `(lobby, member)` pairs with an `Event::MemberUpdated` already queued in `events`.
+    pub(super) queued_member_updates: HashSet<(String, PeerId)>,
     pub(super) my_presence: Vec<(String, String)>,
     pub(super) presence: HashMap<PeerId, Vec<(String, String)>>,
     /// Strangers' requests to join lobbies that aren't public, and when each is

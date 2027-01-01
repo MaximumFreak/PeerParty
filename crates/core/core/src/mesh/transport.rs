@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::conn::{Conn, pack_udp_v4};
+use super::conn::{Conn, UdpAddrCache};
 use super::framing::{read_frame_into, read_frame_max, run_writer, write_frame};
 use super::sink::Sink;
 use super::types::{Config, PeerSeq, TransportHandle, WireFrame};
@@ -242,7 +242,7 @@ pub(super) fn handshake(
         data: data.clone(),
         dgram_tx,
         udp: Mutex::new(os_udp),
-        udp_v4: AtomicU64::new(pack_udp_v4(os_udp)),
+        udp_cache: UdpAddrCache::new(os_udp),
         udp_said: os_udp,
         udp_ok: AtomicBool::new(false),
         pings: AtomicU32::new(0),

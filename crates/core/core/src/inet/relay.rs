@@ -669,57 +669,59 @@ impl RelayServer {
                 dst,
                 payload,
             } => {
-                if !self.fwd_limit.allow(from.ip(), now) {
-                    return None;
-                }
-                let src_key = (room_tag, src);
-                let dst_addr = if src == dst {
-                    let src_entry = self.regs.get_mut(&src_key)?;
-                    if now.duration_since(src_entry.last_seen) >= REG_TTL {
-                        self.remove_reg(src_key);
-                        return None;
-                    }
-                    if src_entry.addr != from {
-                        return None;
-                    }
-                    src_entry.last_seen = now;
-                    from
-                } else {
-                    let src_entry = self.regs.get_mut(&src_key)?;
-                    if now.duration_since(src_entry.last_seen) >= REG_TTL {
-                        self.remove_reg(src_key);
-                        return None;
-                    }
-                    if src_entry.addr != from {
-                        return None;
-                    }
-                    let prev_seen = src_entry.last_seen;
-                    src_entry.last_seen = now;
-                    let dst_key = (room_tag, dst);
-                    match self.regs.get(&dst_key) {
-                        Some(dst_entry) if now.duration_since(dst_entry.last_seen) < REG_TTL => {
-                            dst_entry.addr
-                        }
-                        Some(_) => {
-                            self.remove_reg(dst_key);
-                            if let Some(s) = self.regs.get_mut(&src_key) {
-                                s.last_seen = prev_seen;
-                            }
-                            return None;
-                        }
-                        None => {
-                            if let Some(s) = self.regs.get_mut(&src_key) {
-                                s.last_seen = prev_seen;
-                            }
-                            return None;
-                        }
-                    }
-                };
+                let dst_addr = self.resolve_forward_dst(from, room_tag, src, dst, now)?;
                 let len = encode_forward_into(&room_tag, &src, &dst, payload, out_buf)?;
                 Some((dst_addr, len))
             }
             _ => None,
         }
+    }
+
+    /// Rate-limits and validates a `Frame::Forward` sender/destination pair without
+    /// mutating `src_entry.last_seen` when `dst` is missing or expired.
+    fn resolve_forward_dst(
+        &mut self,
+        from: SocketAddr,
+        room_tag: [u8; 16],
+        src: [u8; 16],
+        dst: [u8; 16],
+        now: Instant,
+    ) -> Option<SocketAddr> {
+        if !self.fwd_limit.allow(from.ip(), now) {
+            return None;
+        }
+        let src_key = (room_tag, src);
+        if src == dst {
+            let src_entry = self.regs.get_mut(&src_key)?;
+            if now.duration_since(src_entry.last_seen) >= REG_TTL {
+                self.remove_reg(src_key);
+                return None;
+            }
+            if src_entry.addr != from {
+                return None;
+            }
+            src_entry.last_seen = now;
+            return Some(from);
+        }
+        let dst_key = (room_tag, dst);
+        let dst_addr = match self.regs.get(&dst_key) {
+            Some(dst_entry) if now.duration_since(dst_entry.last_seen) < REG_TTL => dst_entry.addr,
+            Some(_) => {
+                self.remove_reg(dst_key);
+                return None;
+            }
+            None => return None,
+        };
+        let src_entry = self.regs.get_mut(&src_key)?;
+        if now.duration_since(src_entry.last_seen) >= REG_TTL {
+            self.remove_reg(src_key);
+            return None;
+        }
+        if src_entry.addr != from {
+            return None;
+        }
+        src_entry.last_seen = now;
+        Some(dst_addr)
     }
 
     /// Processes a single incoming datagram and returns any reply packets to send.
@@ -753,25 +755,57 @@ impl RelayServer {
         reply_pkts.clear();
         crate::sys::recv_batch_nonblocking(&self.sock, &mut batch_bufs, 0, &mut batch);
         let now = Instant::now();
+        let dummy = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+        let mut fwd_items: [(&[u8], SocketAddr); RECV_BATCH + 1] = [(&[], dummy); RECV_BATCH + 1];
+        let mut fwd_count = 0usize;
         let mut off = 0usize;
-        if let Some(pkt) = buf.get(..n)
-            && let Some(out) = reply_bytes.get_mut(off..off + MAX_RELAY_PACKET)
-            && let Some((to, len)) = self.handle_packet_into(from, pkt, now, out)
-        {
-            reply_pkts.push((off..off + len, to));
-            off += len;
-        }
-        for &(idx, pkt_len, pkt_from) in &batch {
-            if let Some(pkt) = batch_bufs.get(idx).and_then(|b| b.get(..pkt_len))
-                && let Some(out) = reply_bytes.get_mut(off..off + MAX_RELAY_PACKET)
-                && let Some((to, len)) = self.handle_packet_into(pkt_from, pkt, now, out)
+        if let Some(pkt) = buf.get(..n) {
+            if pkt.get(3) == Some(&OP_FORWARD)
+                && let Some(Frame::Forward {
+                    room_tag, src, dst, ..
+                }) = decode(pkt)
+            {
+                if let Some(dst_addr) = self.resolve_forward_dst(from, room_tag, src, dst, now)
+                    && let Some(slot) = fwd_items.get_mut(fwd_count)
+                {
+                    *slot = (pkt, dst_addr);
+                    fwd_count += 1;
+                }
+            } else if let Some(out) = reply_bytes.get_mut(off..off + MAX_RELAY_PACKET)
+                && let Some((to, len)) = self.handle_packet_into(from, pkt, now, out)
             {
                 reply_pkts.push((off..off + len, to));
                 off += len;
             }
         }
+        for &(idx, pkt_len, pkt_from) in &batch {
+            if let Some(pkt) = batch_bufs.get(idx).and_then(|b| b.get(..pkt_len)) {
+                if pkt.get(3) == Some(&OP_FORWARD)
+                    && let Some(Frame::Forward {
+                        room_tag, src, dst, ..
+                    }) = decode(pkt)
+                {
+                    if let Some(dst_addr) =
+                        self.resolve_forward_dst(pkt_from, room_tag, src, dst, now)
+                        && let Some(slot) = fwd_items.get_mut(fwd_count)
+                    {
+                        *slot = (pkt, dst_addr);
+                        fwd_count += 1;
+                    }
+                } else if let Some(out) = reply_bytes.get_mut(off..off + MAX_RELAY_PACKET)
+                    && let Some((to, len)) = self.handle_packet_into(pkt_from, pkt, now, out)
+                {
+                    reply_pkts.push((off..off + len, to));
+                    off += len;
+                }
+            }
+        }
+        if let Some(slice) = fwd_items.get(..fwd_count)
+            && !slice.is_empty()
+        {
+            crate::sys::send_batch(&self.sock, slice);
+        }
         if !reply_pkts.is_empty() {
-            let dummy = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
             let mut send_items: [(&[u8], SocketAddr); RECV_BATCH] = [(&[], dummy); RECV_BATCH];
             for chunk in reply_pkts.chunks(RECV_BATCH) {
                 let mut count = 0usize;
