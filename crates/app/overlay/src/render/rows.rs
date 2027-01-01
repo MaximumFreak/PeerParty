@@ -670,50 +670,61 @@ mod tests {
     fn row_galley_cache_hits_in_place_and_invalidates_on_width_and_ppp() {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
-        let painter = ctx.layer_painter(egui::LayerId::background());
+        let mut h_narrow = None;
+        let mut p1 = None;
+        let mut b1 = None;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let h1 = cached_header_galley(painter, "Section", 240.0);
+            let h2 = cached_header_galley(painter, "Section", 240.0);
+            assert!(Arc::ptr_eq(&h1, &h2));
 
-        let h1 = cached_header_galley(&painter, "Section", 240.0);
-        let h2 = cached_header_galley(&painter, "Section", 240.0);
-        assert!(Arc::ptr_eq(&h1, &h2));
+            let hn = cached_header_galley(painter, "Section", 120.0);
+            assert!(!Arc::ptr_eq(&h1, &hn));
+            h_narrow = Some(hn);
 
-        let h_narrow = cached_header_galley(&painter, "Section", 120.0);
-        assert!(!Arc::ptr_eq(&h1, &h_narrow));
+            let pa = cached_pill_galley(painter, "Muted");
+            let pb = cached_pill_galley(painter, "Muted");
+            assert!(Arc::ptr_eq(&pa, &pb));
+            p1 = Some(pa);
 
-        let p1 = cached_pill_galley(&painter, "Muted");
-        let p2 = cached_pill_galley(&painter, "Muted");
-        assert!(Arc::ptr_eq(&p1, &p2));
-
-        let b1 = cached_btn_galley(&painter, "Kick");
-        let b2 = cached_btn_galley(&painter, "Kick");
-        assert!(Arc::ptr_eq(&b1, &b2));
-
+            let ba = cached_btn_galley(painter, "Kick");
+            let bb = cached_btn_galley(painter, "Kick");
+            assert!(Arc::ptr_eq(&ba, &bb));
+            b1 = Some(ba);
+        });
         ctx.set_pixels_per_point(1.5);
-        let h_dpi = cached_header_galley(&painter, "Section", 120.0);
-        assert!(!Arc::ptr_eq(&h_narrow, &h_dpi));
-        let p_dpi = cached_pill_galley(&painter, "Muted");
-        assert!(!Arc::ptr_eq(&p1, &p_dpi));
-        let b_dpi = cached_btn_galley(&painter, "Kick");
-        assert!(!Arc::ptr_eq(&b1, &b_dpi));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let h_dpi = cached_header_galley(painter, "Section", 120.0);
+            let p_dpi = cached_pill_galley(painter, "Muted");
+            let b_dpi = cached_btn_galley(painter, "Kick");
+            assert!(h_narrow.as_ref().is_some_and(|h| !Arc::ptr_eq(h, &h_dpi)));
+            assert!(p1.as_ref().is_some_and(|p| !Arc::ptr_eq(p, &p_dpi)));
+            assert!(b1.as_ref().is_some_and(|b| !Arc::ptr_eq(b, &b_dpi)));
+        });
     }
 
     #[test]
     fn reset_if_stale_clears_all_maps_on_lang_or_ppp_change() {
         let ctx = egui::Context::default();
-        let painter = ctx.layer_painter(egui::LayerId::background());
-        let mut cache = OverlayGalleyCache::new(1.0f32.to_bits(), "en");
-        let g = painter.layout_no_wrap("x".to_owned(), theme::strong(12.0), Color32::WHITE);
-        cache.headers.insert("H".to_owned(), (100, Arc::clone(&g)));
-        cache.pills.insert("P".to_owned(), Arc::clone(&g));
-        cache.btns.insert("B".to_owned(), g);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let mut cache = OverlayGalleyCache::new(1.0f32.to_bits(), "en");
+            let g = painter.layout_no_wrap("x".to_owned(), theme::strong(12.0), Color32::WHITE);
+            cache.headers.insert("H".to_owned(), (100, Arc::clone(&g)));
+            cache.pills.insert("P".to_owned(), Arc::clone(&g));
+            cache.btns.insert("B".to_owned(), g);
 
-        cache.reset_if_stale(1.0f32.to_bits(), "en");
-        assert_eq!(cache.headers.len(), 1);
-        assert_eq!(cache.pills.len(), 1);
-        assert_eq!(cache.btns.len(), 1);
+            cache.reset_if_stale(1.0f32.to_bits(), "en");
+            assert_eq!(cache.headers.len(), 1);
+            assert_eq!(cache.pills.len(), 1);
+            assert_eq!(cache.btns.len(), 1);
 
-        cache.reset_if_stale(1.0f32.to_bits(), "es");
-        assert!(cache.headers.is_empty());
-        assert!(cache.pills.is_empty());
-        assert!(cache.btns.is_empty());
+            cache.reset_if_stale(1.0f32.to_bits(), "es");
+            assert!(cache.headers.is_empty());
+            assert!(cache.pills.is_empty());
+            assert!(cache.btns.is_empty());
+        });
     }
 }

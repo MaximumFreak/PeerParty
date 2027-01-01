@@ -782,27 +782,70 @@ mod tests {
     fn header_pill_galley_cache_hits_and_invalidates_on_text_and_ppp() {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
-        let painter = ctx.layer_painter(egui::LayerId::background());
-        let g1 =
-            cached_header_pill_galley(&painter, HeaderPillField::Slot, "P1", theme::strong(11.5));
-        let g2 =
-            cached_header_pill_galley(&painter, HeaderPillField::Slot, "P1", theme::strong(11.5));
-        assert!(std::sync::Arc::ptr_eq(&g1, &g2));
+        let mut g_mon = None;
+        let mut g_tel = None;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let g1 = cached_header_pill_galley(
+                painter,
+                HeaderPillField::Slot,
+                "P1",
+                theme::strong(11.5),
+            );
+            let g2 = cached_header_pill_galley(
+                painter,
+                HeaderPillField::Slot,
+                "P1",
+                theme::strong(11.5),
+            );
+            assert!(std::sync::Arc::ptr_eq(&g1, &g2));
 
-        let g_changed =
-            cached_header_pill_galley(&painter, HeaderPillField::Slot, "P2", theme::strong(11.5));
-        assert!(!std::sync::Arc::ptr_eq(&g1, &g_changed));
+            let g_changed = cached_header_pill_galley(
+                painter,
+                HeaderPillField::Slot,
+                "P2",
+                theme::strong(11.5),
+            );
+            assert!(!std::sync::Arc::ptr_eq(&g1, &g_changed));
 
-        let g_mon =
-            cached_header_pill_galley(&painter, HeaderPillField::Mon, "1080p", theme::strong(11.0));
-        let g_tel =
-            cached_header_pill_galley(&painter, HeaderPillField::Tel, "60 FPS", theme::font(11.5));
+            g_mon = Some(cached_header_pill_galley(
+                painter,
+                HeaderPillField::Mon,
+                "1080p",
+                theme::strong(11.0),
+            ));
+            g_tel = Some(cached_header_pill_galley(
+                painter,
+                HeaderPillField::Tel,
+                "60 FPS",
+                theme::font(11.5),
+            ));
+        });
         ctx.set_pixels_per_point(2.0);
-        let g_mon_2x =
-            cached_header_pill_galley(&painter, HeaderPillField::Mon, "1080p", theme::strong(11.0));
-        assert!(!std::sync::Arc::ptr_eq(&g_mon, &g_mon_2x));
-        let g_tel_2x =
-            cached_header_pill_galley(&painter, HeaderPillField::Tel, "60 FPS", theme::font(11.5));
-        assert!(!std::sync::Arc::ptr_eq(&g_tel, &g_tel_2x));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let g_mon_2x = cached_header_pill_galley(
+                painter,
+                HeaderPillField::Mon,
+                "1080p",
+                theme::strong(11.0),
+            );
+            let g_tel_2x = cached_header_pill_galley(
+                painter,
+                HeaderPillField::Tel,
+                "60 FPS",
+                theme::font(11.5),
+            );
+            assert!(
+                g_mon
+                    .as_ref()
+                    .is_some_and(|m| !std::sync::Arc::ptr_eq(m, &g_mon_2x))
+            );
+            assert!(
+                g_tel
+                    .as_ref()
+                    .is_some_and(|t| !std::sync::Arc::ptr_eq(t, &g_tel_2x))
+            );
+        });
     }
 }
