@@ -667,6 +667,11 @@ fn poll_wait(x11_fd: c_int, shared: &Shared, timeout_ms: c_int) -> bool {
     true
 }
 
+/// Returns `true` only when cursor visibility depends on mouse idle elapsed time.
+fn needs_idle_elapsed(hide_cursor: bool, idle_hide_cursor: bool) -> bool {
+    !hide_cursor && idle_hide_cursor
+}
+
 /// The window's thread: creates the X11 window at `target_bounds`, sets up Vulkan
 /// presentation, pumps X11 input/configure/close events, and blits panes + overlay.
 pub(super) fn run(
@@ -758,11 +763,15 @@ pub(super) fn run(
             xwin.apply_pending_bounds(shared, nb);
             pl.dirty = true;
         }
-        let want_cursor_hidden = should_hide_x11_cursor(
-            shared.hide_cursor.load(Ordering::Acquire),
-            shared.idle_hide_cursor.load(Ordering::Acquire),
-            track.last_mouse_at.elapsed(),
-        );
+        let hide_cursor = shared.hide_cursor.load(Ordering::Acquire);
+        let idle_hide_cursor = shared.idle_hide_cursor.load(Ordering::Acquire);
+        let idle_elapsed = if needs_idle_elapsed(hide_cursor, idle_hide_cursor) {
+            track.last_mouse_at.elapsed()
+        } else {
+            std::time::Duration::ZERO
+        };
+        let want_cursor_hidden =
+            should_hide_x11_cursor(hide_cursor, idle_hide_cursor, idle_elapsed);
         xwin.update_cursor(
             &mut blank_cursor,
             &mut cur_cursor_hidden,

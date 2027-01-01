@@ -458,13 +458,7 @@ impl Blitter {
         );
 
         let ov_upload = ov_staged.is_some_and(|(_, u)| u);
-        self.record_gpu_uploads(partial_plan, ov_upload);
-        if egui_ready {
-            let slot = self.slot;
-            if let Some(&cmd) = self.cmds.get(slot) {
-                self.record_egui_uploads(cmd, slot);
-            }
-        }
+        self.record_gpu_uploads(partial_plan, ov_upload, egui_ready);
         if partial_plan != PartialPlan::SkipPass {
             let pass_target = GpuPassTarget {
                 target,
@@ -630,13 +624,14 @@ impl Blitter {
         ))
     }
 
-    fn record_gpu_uploads(&mut self, partial_plan: PartialPlan, ov_upload: bool) {
+    fn record_gpu_uploads(&mut self, partial_plan: PartialPlan, ov_upload: bool, egui_ready: bool) {
         let slot = self.slot;
         let Some(&cmd) = self.cmds.get(slot) else {
             return;
         };
 
-        // 1. Batch pre-upload barriers (UNDEFINED / SHADER_READ -> TRANSFER_DST).
+        // 1. Batch pre-upload barriers (UNDEFINED / SHADER_READ -> TRANSFER_DST) for panes,
+        // overlay, and queued egui textures into a single pipeline barrier.
         self.barriers_scratch.clear();
         for &(i, is_dmabuf) in &self.drawn_scratch {
             if !is_dmabuf
@@ -663,6 +658,11 @@ impl Blitter {
                 0x1000,
             ));
         }
+        let egui_stage_buf = if egui_ready {
+            self.push_egui_pre_barriers(slot)
+        } else {
+            None
+        };
 
         // SAFETY: Command buffer `cmd` belongs to the current waited slot; all barriers, copies, and image/buffer handles are valid for this recording.
         unsafe {
@@ -685,8 +685,11 @@ impl Blitter {
                 );
             }
 
-            // 2. Copy newly staged panes (zero copy for DMA-BUF panes) and (only when dirty) the overlay texture.
+            // 2. Copy newly staged panes (zero copy for DMA-BUF panes), overlay (when dirty),
+            // and egui textures, then emit a single post-copy barrier before `begin_pass`.
             self.barriers_scratch.clear();
+            #[cfg(unix)]
+            let mut has_dmabuf_acquire = false;
             for (k, &(i, is_dmabuf)) in self.drawn_scratch.iter().enumerate() {
                 if is_dmabuf {
                     let pane_will_draw =
@@ -702,6 +705,7 @@ impl Blitter {
                             self.barriers_scratch
                                 .push(dmabuf_acquire_barrier(slot_img.image, self.family));
                             dp.needs_barrier = false;
+                            has_dmabuf_acquire = true;
                         }
                     }
                     #[cfg(not(unix))]
@@ -741,10 +745,21 @@ impl Blitter {
                     0x20,
                 ));
             }
+            if let Some(stage_buf) = egui_stage_buf {
+                self.record_egui_copies_and_post_barriers(cmd, stage_buf);
+            }
             if !self.barriers_scratch.is_empty() {
+                #[cfg(unix)]
+                let post_src_stage = if has_dmabuf_acquire {
+                    0x1000 | 0x80 | 0x1
+                } else {
+                    0x1000
+                };
+                #[cfg(not(unix))]
+                let post_src_stage = 0x1000;
                 (self.fx.barrier)(
                     cmd,
-                    0x1000 | 0x80 | 0x1,
+                    post_src_stage,
                     0x80,
                     0,
                     0,
