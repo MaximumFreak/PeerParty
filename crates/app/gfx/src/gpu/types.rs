@@ -292,6 +292,8 @@ impl Drop for UiLayers {
 pub(super) struct Shared {
     /// The panes wanted, and a count of changes.
     pub(super) want: Mutex<(u64, Vec<PaneDraw>)>,
+    /// Atomic mirror of `want.0` so the render loop skips locking `want` when unchanged.
+    pub(super) want_rev: AtomicU64,
     /// Which panes the thread draws.
     pub(super) live: Mutex<Vec<bool>>,
     /// Which panes failed to open their shared surface on this GPU device.
@@ -300,8 +302,12 @@ pub(super) struct Shared {
     pub(super) device_failed: AtomicBool,
     /// GPU `egui` UI layers: Layer 0 (underlay / shell) and Layer 2 (overlay / Layout Studio).
     pub(super) ui: Mutex<UiLayers>,
+    /// Atomic mirror of `ui.rev` so the render loop skips locking `ui` when unchanged.
+    pub(super) ui_rev: AtomicU64,
     /// Optional GPU stage zoom transform (zoom-out shell frame without resizing games).
     pub(super) stage: Mutex<(u64, Option<StageTransform>)>,
+    /// Atomic mirror of `stage.0` so the render loop skips locking `stage` when unchanged.
+    pub(super) stage_rev: AtomicU64,
     /// DXGI `Present` sync interval (`0` = unsynced / tearing when supported, `1` = full
     /// refresh, `2` = 1/2, `3` = 1/3).
     pub(super) sync_interval: AtomicU32,

@@ -259,7 +259,7 @@ impl LoopState {
             dirty: &mut self.dirty,
         });
         // Optional GPU stage zoom transform (zoom-out shell frame).
-        {
+        if shared.stage_rev.load(Ordering::Acquire) != self.stage_seen {
             let s = shared.stage.lock();
             if s.0 != self.stage_seen {
                 self.stage_seen = s.0;

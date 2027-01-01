@@ -352,11 +352,14 @@ fn swap_chain_switches_between_dcomp_and_hwnd_flip_cleanly() {
 fn set_failed_tracks_per_pane_and_device_failure_states() {
     let shared = Shared {
         want: Mutex::new((0, Vec::new())),
+        want_rev: std::sync::atomic::AtomicU64::new(0),
         live: Mutex::new(Vec::new()),
         failed: Mutex::new(Vec::new()),
         device_failed: AtomicBool::new(false),
         ui: Mutex::new(UiLayers::default()),
+        ui_rev: std::sync::atomic::AtomicU64::new(0),
         stage: Mutex::new((0, None)),
+        stage_rev: std::sync::atomic::AtomicU64::new(0),
         sync_interval: AtomicU32::new(1),
         need_transparency: AtomicBool::new(true),
         session_any_visible: AtomicBool::new(false),
@@ -432,11 +435,14 @@ fn atomic_underlay_with_size_override_clears_hold_and_updates_size() {
     assert!(!wake_evt.is_null() && !frames_evt.is_null());
     let shared = Arc::new(Shared {
         want: Mutex::new((0, Vec::new())),
+        want_rev: std::sync::atomic::AtomicU64::new(0),
         live: Mutex::new(Vec::new()),
         failed: Mutex::new(Vec::new()),
         device_failed: AtomicBool::new(false),
         ui: Mutex::new(UiLayers::default()),
+        ui_rev: std::sync::atomic::AtomicU64::new(0),
         stage: Mutex::new((0, None)),
+        stage_rev: std::sync::atomic::AtomicU64::new(0),
         sync_interval: AtomicU32::new(1),
         need_transparency: AtomicBool::new(true),
         session_any_visible: AtomicBool::new(false),
