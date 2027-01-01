@@ -319,7 +319,7 @@ pub fn tick() {
             let h = s
                 .conns
                 .iter()
-                .find(|(_, c)| c.peer == Some(p.peer) && c.socket.as_str() == p.socket.as_ref())
+                .find(|(_, c)| c.peer == Some(p.peer) && &*c.socket == &*p.socket)
                 .map(|(h, _)| *h);
             if let Some(h) = h
                 && let Some((hdr, rest)) = p.data.split_first_chunk::<4>()
@@ -399,7 +399,7 @@ pub fn on_event(ev: &Event) {
 pub(super) fn find(s: &State, peer: PeerId, socket: &str) -> Option<u32> {
     s.conns
         .iter()
-        .find(|(_, c)| c.peer == Some(peer) && c.socket == socket)
+        .find(|(_, c)| c.peer == Some(peer) && c.socket.as_ref() == socket)
         .map(|(h, _)| *h)
 }
 
@@ -448,7 +448,13 @@ pub(super) fn incoming(peer: PeerId, socket: &str) {
         lan.close(peer, Some(socket));
         return;
     }
-    let mut c = new_conn(Some(peer), socket.into(), listen, cb, addr);
+    let mut c = new_conn(
+        Some(peer),
+        std::sync::Arc::<str>::from(socket),
+        listen,
+        cb,
+        addr,
+    );
     c.user_data = listen_user_data.or(s.default_user_data).unwrap_or(-1);
     c.server = server;
     s.conns.insert(h, c);

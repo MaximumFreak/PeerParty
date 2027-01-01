@@ -114,6 +114,10 @@ struct P2pState {
     >,
     /// Buffered inbox for extended (non-direct) P2P channels.
     ext_inbox: std::sync::LazyLock<peerparty_core::sync::traced::Mutex<ExtInbox>>,
+    /// Generation counters bumped whenever `used` or `contacted` entries are removed so
+    /// thread-local fast paths never skip recording a closed/reopened channel or peer.
+    used_epoch: std::sync::atomic::AtomicU64,
+    contacted_epoch: std::sync::atomic::AtomicU64,
 }
 
 impl P2pState {
@@ -124,12 +128,44 @@ impl P2pState {
             game_conns: std::sync::LazyLock::new(init_game_conns),
             last_failure: std::sync::LazyLock::new(init_last_failure),
             ext_inbox: std::sync::LazyLock::new(init_ext_inbox),
+            used_epoch: std::sync::atomic::AtomicU64::new(1),
+            contacted_epoch: std::sync::atomic::AtomicU64::new(1),
         }
     }
 }
 
 static STATE: P2pState = P2pState::new();
 const MAX_GAME_CONNS: usize = 64;
+
+std::thread_local! {
+    static LAST_USED: std::cell::Cell<(u64, bool, u64, i32)> =
+        const { std::cell::Cell::new((0, false, 0, 0)) };
+    static LAST_CONTACTED: std::cell::Cell<(u64, peerparty_core::PeerId)> =
+        const { std::cell::Cell::new((0, peerparty_core::PeerId([0; 16]))) };
+}
+
+fn bump_used_epoch() {
+    STATE
+        .used_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+fn bump_contacted_epoch() {
+    STATE
+        .contacted_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+fn mark_contacted(peer: peerparty_core::PeerId) {
+    let epoch = STATE
+        .contacted_epoch
+        .load(std::sync::atomic::Ordering::Acquire);
+    if LAST_CONTACTED.with(|c| c.get() == (epoch, peer)) {
+        return;
+    }
+    crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").insert(peer);
+    LAST_CONTACTED.with(|c| c.set((epoch, peer)));
+}
 
 fn record_used(
     m: &mut std::collections::HashMap<(bool, u64), std::collections::HashSet<i32>>,
@@ -155,8 +191,17 @@ fn record_used(
 }
 
 fn used(server: bool, remote: u64, chan: i32) {
+    let epoch = STATE.used_epoch.load(std::sync::atomic::Ordering::Acquire);
+    if LAST_USED.with(|c| c.get() == (epoch, server, remote, chan)) {
+        return;
+    }
     let mut m = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
     record_used(&mut m, server, remote, chan);
+    let recorded = m.get(&(server, remote)).is_some_and(|s| s.contains(&chan));
+    drop(m);
+    if recorded {
+        LAST_USED.with(|c| c.set((epoch, server, remote, chan)));
+    }
 }
 
 /// Closes one channel; true when it was the last one with that remote.
@@ -165,12 +210,16 @@ fn close_used(server: bool, remote: u64, chan: i32) -> bool {
     let Some(set) = m.get_mut(&(server, remote)) else {
         return false;
     };
-    set.remove(&chan);
-    if set.is_empty() {
+    let removed = set.remove(&chan);
+    let empty = set.is_empty();
+    if empty {
         m.remove(&(server, remote));
-        return true;
     }
-    false
+    drop(m);
+    if removed {
+        bump_used_epoch();
+    }
+    empty
 }
 
 /// The sockets a session with `remote` rides, as this side sees it.
@@ -373,7 +422,7 @@ fn p2p_send<const SERVER: bool>(
     // EP2PSend: 0 unreliable, 1 unreliable no delay, 2 reliable, 3 reliable buffered.
     let reliable = kind >= 2;
     if !SERVER && socket == TO_SERVER {
-        crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").insert(peer);
+        mark_contacted(peer);
     }
     used(SERVER, remote, chan);
     let body = crate::steam::lan::ids_out(peer, body);
@@ -465,6 +514,7 @@ fn p2p_accept<const SERVER: bool>(remote: u64) -> bool {
 
 fn p2p_close_session<const SERVER: bool>(remote: u64) -> bool {
     crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").remove(&(SERVER, remote));
+    bump_used_epoch();
     if SERVER {
         match (lan(), peer_of(remote)) {
             (Some(lan), Some(p)) => {
@@ -495,6 +545,7 @@ fn p2p_close_session<const SERVER: bool>(remote: u64) -> bool {
                 lan.close(p, Some(socket));
                 if socket == TO_SERVER {
                     crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").remove(&p);
+                    bump_contacted_epoch();
                     lan.close(p, Some(TO_CLIENT));
                 }
                 true
