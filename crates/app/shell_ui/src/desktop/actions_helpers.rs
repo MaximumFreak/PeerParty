@@ -247,12 +247,14 @@ pub(crate) fn icon_worker(
     std::thread::spawn(move || {
         for job in req_rx {
             let icon = backend.load_icon_rgba(&job.exe, job.png.as_deref(), 128);
-            let glow = job
+            let glow = match job
                 .picture
                 .as_deref()
                 .and_then(|p| backend.load_image_thumbnail(p, 24))
-                .or_else(|| icon.clone())
-                .and_then(|img| theme::glow_of(&img.rgba));
+            {
+                Some(img) => theme::glow_of(&img.rgba),
+                None => icon.as_ref().and_then(|img| theme::glow_of(&img.rgba)),
+            };
             if res_tx
                 .send(IconDone {
                     key: job.key,

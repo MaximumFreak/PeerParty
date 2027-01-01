@@ -55,7 +55,7 @@ impl DesktopState {
         let physical_monitors = monitors(ui.ctx(), &self.backend);
         let preview_monitors: std::borrow::Cow<'_, [peerparty_rt::display::MonitorInfo]> =
             if o.split_companion {
-                let mut m = physical_monitors.clone();
+                let mut m = physical_monitors.to_vec();
                 m.push(peerparty_rt::display::MonitorInfo {
                     bounds: peerparty_rt::display::MonitorBounds {
                         x: 16_384,
@@ -70,7 +70,7 @@ impl DesktopState {
                 });
                 std::borrow::Cow::Owned(m)
             } else {
-                std::borrow::Cow::Borrowed(&physical_monitors)
+                std::borrow::Cow::Borrowed(&*physical_monitors)
             };
         let monitors_layout = split_layout_selector(ui, o, &preview_monitors);
         split_layout_preview(ui, o, &preview_monitors, monitors_layout);
@@ -600,25 +600,30 @@ impl<T> TtlCache<T> {
 pub(super) fn monitors(
     ctx: &egui::Context,
     backend: &Arc<dyn AppBackend>,
-) -> Vec<peerparty_rt::display::MonitorInfo> {
-    static CACHE: TtlCache<Vec<peerparty_rt::display::MonitorInfo>> = TtlCache::new(Vec::new());
+) -> Arc<[peerparty_rt::display::MonitorInfo]> {
+    static EMPTY: std::sync::OnceLock<Arc<[peerparty_rt::display::MonitorInfo]>> =
+        std::sync::OnceLock::new();
+    static CACHE: TtlCache<Option<Arc<[peerparty_rt::display::MonitorInfo]>>> = TtlCache::new(None);
     #[cfg_attr(
         not(unix),
         expect(unused_variables, reason = "used only on Unix targets")
     )]
     let backend = Arc::clone(backend);
-    CACHE.get_or_refresh(ctx, "peerparty-monitors", move || {
-        #[cfg_attr(not(unix), expect(unused_mut, reason = "mutated only on Unix targets"))]
-        let mut v = peerparty_rt::display::MonitorBounds::all_info();
-        #[cfg(unix)]
-        if v.len() < 2 && backend.linux_in_gamescope() && backend.linux_can_handoff_to_plasma() {
-            let drm = backend.linux_connected_drm_displays();
-            if drm.len() >= 2 {
-                v = drm;
+    CACHE
+        .get_or_refresh(ctx, "peerparty-monitors", move || {
+            #[cfg_attr(not(unix), expect(unused_mut, reason = "mutated only on Unix targets"))]
+            let mut v = peerparty_rt::display::MonitorBounds::all_info();
+            #[cfg(unix)]
+            if v.len() < 2 && backend.linux_in_gamescope() && backend.linux_can_handoff_to_plasma()
+            {
+                let drm = backend.linux_connected_drm_displays();
+                if drm.len() >= 2 {
+                    v = drm;
+                }
             }
-        }
-        v
-    })
+            Some(Arc::from(v))
+        })
+        .unwrap_or_else(|| Arc::clone(EMPTY.get_or_init(|| Arc::from(Vec::new()))))
 }
 
 /// Caches a compact live PipeWire display-to-sink preview line off the UI thread.
@@ -708,6 +713,17 @@ pub(super) fn is_one_player_per_monitor(o: &GameOptions, mon_count: usize) -> bo
     let slots = preset.to_slots_for(player_count, mon_count);
     if slots.len() < player_count {
         return false;
+    }
+    if mon_count <= 32 {
+        let mut seen_mask = 0u32;
+        return slots.iter().take(player_count).all(|s| {
+            let Some(bit) = 1u32.checked_shl(u32::from(s.monitor)) else {
+                return false;
+            };
+            let fresh = (seen_mask & bit) == 0;
+            seen_mask |= bit;
+            fresh
+        });
     }
     let mut seen_monitors = std::collections::HashSet::with_capacity(player_count);
     slots

@@ -413,6 +413,31 @@ impl DesktopState {
                     }
             )
         });
+        let snack_animating = self.modals.snack.as_ref().is_some_and(|s| {
+            let age = s.at.elapsed();
+            let Some(lasts) = s.lasts() else {
+                // Persistent error snack: animate only the 180 ms fade-in.
+                return theme::effects() && age < Duration::from_millis(180);
+            };
+            if age >= lasts {
+                return true;
+            }
+            let left = lasts.saturating_sub(age);
+            let fade_in = theme::effects() && age < Duration::from_millis(180);
+            let fade_out = theme::effects() && left < Duration::from_millis(300);
+            if fade_in || fade_out {
+                true
+            } else {
+                // Static middle of toast: wake right when fade-out (or expiry) begins.
+                let wake_in = if theme::effects() {
+                    left.saturating_sub(Duration::from_millis(300))
+                } else {
+                    left
+                };
+                ctx.request_repaint_after(wake_in);
+                false
+            }
+        });
         let after_snack = self.modals.snack.as_ref().map(|s| s.at);
         done || icons_arrived
             || async_done
@@ -427,7 +452,7 @@ impl DesktopState {
             || self.lib.scanning != before_scanning
             || self.lib.scanning
             || after_snack != before_snack
-            || self.modals.snack.is_some()
+            || snack_animating
             || self.modals.input_stage.is_some()
             || self.checks.fixing.is_some()
             || self.checks.inviting.is_some()
