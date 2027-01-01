@@ -442,6 +442,27 @@ pub fn fit_idle_top_bar_pills(
     (show_version, show_gamepad, show_room)
 }
 
+#[derive(Clone, PartialEq)]
+struct SessionStatusCache {
+    key: (u64, usize, usize, u32, u32, u32, &'static str),
+    result: Option<String>,
+}
+
+fn snap_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn hash_str(s: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Formats the in-session top-bar status pill (`"{game} · 2P · 60 FPS"` or compact
 /// `"2P · 60 FPS"`) using actual measured `egui` galley widths so CJK titles, verbose
 /// locales, and `PEERPARTY_UI_SCALE` never overflow or crowd the 6 session tabs.
@@ -449,6 +470,50 @@ pub fn fit_idle_top_bar_pills(
 pub fn fit_session_status(
     ui: &egui::Ui,
     game_name: &str,
+    player_count: usize,
+    avg_fps: f32,
+    max_pill_w: f32,
+) -> Option<String> {
+    let trimmed = game_name.trim();
+    let fps_key = if avg_fps >= 1.0 {
+        avg_fps.round().clamp(1.0, u32::MAX as f32) as u32
+    } else {
+        0
+    };
+    let key = (
+        hash_str(trimmed),
+        trimmed.len(),
+        player_count,
+        fps_key,
+        max_pill_w.to_bits(),
+        ui.ctx().pixels_per_point().to_bits(),
+        peerparty_rt::i18n::code(),
+    );
+    let cache_id = egui::Id::unique("ui-kit-session-status-cache");
+    if let Some(cached) = ui
+        .ctx()
+        .data(|d| d.get_temp::<SessionStatusCache>(cache_id))
+        && cached.key == key
+    {
+        return cached.result;
+    }
+
+    let result = compute_session_status(ui, trimmed, player_count, avg_fps, max_pill_w);
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            SessionStatusCache {
+                key,
+                result: result.clone(),
+            },
+        );
+    });
+    result
+}
+
+fn compute_session_status(
+    ui: &egui::Ui,
+    trimmed: &str,
     player_count: usize,
     avg_fps: f32,
     max_pill_w: f32,
@@ -461,7 +526,6 @@ pub fn fit_session_status(
     if status_pill_width(ui, &core, true) > max_pill_w {
         return None;
     }
-    let trimmed = game_name.trim();
     if trimmed.is_empty() {
         return Some(core);
     }
@@ -470,30 +534,48 @@ pub fn fit_session_status(
         return Some(full);
     }
     // Binary-search the longest Unicode prefix + "…" that fits within `max_pill_w`.
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() < 4 {
+    if trimmed.chars().count() < 4 {
         return Some(core);
     }
-    let mut lo = 4usize;
-    let mut hi = chars.len().saturating_sub(1);
-    let mut best: Option<String> = None;
+    let mut lo = 1usize;
+    let mut hi = trimmed.len().saturating_sub(1);
+    let mut best_prefix_end: Option<usize> = None;
+    let mut cand = String::with_capacity(trimmed.len() + core.len() + 8);
     while lo <= hi {
         let mid = lo + (hi - lo) / 2;
-        let prefix: String = chars.get(..mid).unwrap_or(&chars).iter().collect();
-        let prefix = prefix.trim_end();
-        if prefix.is_empty() {
-            lo = mid + 1;
+        let boundary = snap_char_boundary(trimmed, mid);
+        let Some(raw_prefix) = trimmed.get(..boundary) else {
+            break;
+        };
+        let prefix = raw_prefix.trim_end();
+        if prefix.is_empty() || prefix.chars().count() < 4 {
+            lo = mid.saturating_add(1);
             continue;
         }
-        let cand = format!("{prefix}… · {core}");
+        cand.clear();
+        cand.push_str(prefix);
+        cand.push_str("… · ");
+        cand.push_str(&core);
         if status_pill_width(ui, &cand, true) <= max_pill_w {
-            best = Some(cand);
-            lo = mid + 1;
+            best_prefix_end = Some(prefix.len());
+            lo = mid.saturating_add(1);
+        } else if boundary == 0 {
+            lo = mid.saturating_add(1);
         } else {
-            hi = mid - 1;
+            hi = boundary - 1;
         }
     }
-    Some(best.unwrap_or(core))
+    if let Some(end) = best_prefix_end
+        && let Some(prefix) = trimmed.get(..end)
+    {
+        cand.clear();
+        cand.push_str(prefix);
+        cand.push_str("… · ");
+        cand.push_str(&core);
+        Some(cand)
+    } else {
+        Some(core)
+    }
 }
 
 /// Renders a compact capsule showing the number of connected controllers in the top bar.

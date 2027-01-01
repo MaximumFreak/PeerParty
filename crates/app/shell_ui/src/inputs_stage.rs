@@ -542,14 +542,16 @@ impl ShellUi {
         }
 
         // Left side of header: P{n} pill + player name + status pill.
-        let pname = stage
-            .view
-            .session
-            .players
-            .get(i)
-            .map_or_else(|| t!("game.input_player", n = i + 1), |pl| pl.name.clone());
-        let p_tag = format!("P{}", i + 1);
-        let p_gal = clip.layout_no_wrap(p_tag, theme::strong(11.5), Color32::WHITE);
+        const PLAYER_TAGS: [&str; 8] = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"];
+        let pname: std::borrow::Cow<'_, str> = stage.view.session.players.get(i).map_or_else(
+            || std::borrow::Cow::Owned(t!("game.input_player", n = i + 1)),
+            |pl| std::borrow::Cow::Borrowed(pl.name.as_str()),
+        );
+        let p_tag: std::borrow::Cow<'static, str> = PLAYER_TAGS.get(i).copied().map_or_else(
+            || std::borrow::Cow::Owned(format!("P{}", i + 1)),
+            std::borrow::Cow::Borrowed,
+        );
+        let p_gal = clip.layout_no_wrap(p_tag.into_owned(), theme::strong(11.5), Color32::WHITE);
         let p_rect = Rect::from_min_size(
             pos2(card.left() + pane.pad_in, header_y),
             vec2(p_gal.size().x + 12.0, 20.0),
@@ -568,8 +570,11 @@ impl ShellUi {
             let st_w = st_gal.size().x + 10.0;
             if right_x - hx > st_w + 46.0 {
                 let name_max = (right_x - hx - st_w - 8.0).max(20.0);
-                let mut nj =
-                    egui::text::LayoutJob::simple_singleline(pname, theme::strong(12.5), TEXT);
+                let mut nj = egui::text::LayoutJob::simple_singleline(
+                    pname.into_owned(),
+                    theme::strong(12.5),
+                    TEXT,
+                );
                 nj.wrap = egui::text::TextWrapping::truncate_at_width(name_max);
                 let ng = clip.layout_job(nj);
                 let nw = ng.size().x.min(name_max);
@@ -580,7 +585,11 @@ impl ShellUi {
                 clip.galley(st_r.center() - st_gal.size() * 0.5, st_gal, st_col);
             }
         } else if right_x > hx + 20.0 {
-            let mut nj = egui::text::LayoutJob::simple_singleline(pname, theme::strong(12.5), TEXT);
+            let mut nj = egui::text::LayoutJob::simple_singleline(
+                pname.into_owned(),
+                theme::strong(12.5),
+                TEXT,
+            );
             nj.wrap = egui::text::TextWrapping::truncate_at_width(right_x - hx);
             let ng = clip.layout_job(nj);
             clip.galley(pos2(hx, header_y + (20.0 - ng.size().y) * 0.5), ng, TEXT);

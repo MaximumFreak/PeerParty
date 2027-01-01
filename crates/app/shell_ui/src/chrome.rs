@@ -428,11 +428,15 @@ impl ShellUi {
             .studio
             .active_monitor
             .min(ctx.view.chrome.monitor_count - 1);
+        const MONITOR_LABELS: [&str; 8] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8"];
         for m in 0..ctx.view.chrome.monitor_count {
             let active_m = active_mon == m;
-            let lbl = format!("M{}", m + 1);
+            let lbl: std::borrow::Cow<'static, str> = MONITOR_LABELS.get(m).copied().map_or_else(
+                || std::borrow::Cow::Owned(format!("M{}", m + 1)),
+                std::borrow::Cow::Borrowed,
+            );
             let gal = mon_painter.layout_no_wrap(
-                lbl,
+                lbl.into_owned(),
                 theme::strong(11.0),
                 if active_m { Color32::WHITE } else { TEXT2 },
             );
