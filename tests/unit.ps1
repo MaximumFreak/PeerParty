@@ -253,14 +253,16 @@ try {
             & cargo test --locked --workspace --exclude peerparty_core @otherExcludeArgs @restArgs
         }
         elseif ($targetsCore -and -not $hasTestThreads -and -not $hasManifestPath -and $explicitPkgs.Count -gt 1) {
-            $coreArgs = Add-CargoTestThreads (@('--locked', '-p', 'peerparty_core') + $restArgs) $coreCap
-            & cargo test @coreArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $nonCoreArgs = @()
             foreach ($pkg in $explicitPkgs) {
                 if ($pkg -ne 'peerparty_core') { $nonCoreArgs += @('-p', $pkg) }
             }
-            & cargo test --locked @nonCoreArgs @restArgs
+            $coreArgs = Add-CargoTestThreads (@('--locked', '-p', 'peerparty_core') + $restArgs) $coreCap
+            & cargo test @coreArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($nonCoreArgs.Count -gt 0) {
+                & cargo test --locked @nonCoreArgs @restArgs
+            }
         }
         else {
             $effectiveThreadArgs = $testThreadsArgs
