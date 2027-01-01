@@ -95,12 +95,12 @@ pub fn handle_presence(method: &str, clean_path: &str, body: &Json) -> Option<(u
             if matches!(method, "POST" | "PUT" | "PATCH")
                 && let Some(status) = body.get_str("status").filter(|s| !s.trim().is_empty())
             {
-                st.status = status
-                    .trim()
-                    .to_ascii_lowercase()
-                    .chars()
-                    .take(MAX_STATUS_LEN)
-                    .collect();
+                let trimmed = status.trim();
+                let end = trimmed
+                    .char_indices()
+                    .nth(MAX_STATUS_LEN)
+                    .map_or(trimmed.len(), |(i, _)| i);
+                st.status = trimmed.get(..end).unwrap_or(trimmed).to_ascii_lowercase();
             }
             Some((200, presence_snapshot_json(&st)))
         }
