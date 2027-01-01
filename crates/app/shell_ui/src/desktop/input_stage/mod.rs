@@ -551,10 +551,14 @@ fn cached_button_label_width(ctx: &egui::Context, painter: &egui::Painter, label
     let ppp_bits = ctx.pixels_per_point().to_bits();
     let lang = peerparty_rt::i18n::code();
     let id = egui::Id::unique("input-stage-btn-widths");
-    if let Some(w) = ctx.data(|d| {
-        d.get_temp::<ButtonWidthCache>(id)
-            .filter(|c| c.ppp_bits == ppp_bits && c.lang == lang)
-            .and_then(|c| c.entries.get(label).copied())
+    if let Some(w) = ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_insert_with(id, ButtonWidthCache::default);
+        if cache.ppp_bits != ppp_bits || cache.lang != lang {
+            cache.ppp_bits = ppp_bits;
+            cache.lang = lang;
+            cache.entries.clear();
+        }
+        cache.entries.get(label).copied()
     }) {
         return w;
     }

@@ -1,6 +1,75 @@
 //! Handoff ticket/exec state, persistence, sentinel parsing, and multi-monitor checks.
 
-use super::*;
+use std::borrow::Cow;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use peerparty_rt::linux_display::DrmDisplayInfo;
+
+use super::error::HandoffError;
+
+/// Formats an executable path for a Freedesktop `.desktop` `Exec=` field (`%` escaped as
+/// `%%`, quoted and escaped when containing whitespace or reserved characters).
+pub(crate) fn desktop_exec_arg(exe: &Path) -> String {
+    let raw = exe.to_string_lossy();
+    let escaped_pct = if raw.contains('%') {
+        Cow::Owned(raw.replace('%', "%%"))
+    } else {
+        Cow::Borrowed(raw.as_ref())
+    };
+    let needs_quote = escaped_pct.is_empty()
+        || escaped_pct.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\''
+                        | '\\'
+                        | '>'
+                        | '<'
+                        | '~'
+                        | '|'
+                        | '&'
+                        | ';'
+                        | '$'
+                        | '*'
+                        | '?'
+                        | '#'
+                        | '('
+                        | ')'
+                        | '`'
+                )
+        });
+    if needs_quote {
+        let mut out = String::with_capacity(escaped_pct.len() + 2);
+        out.push('"');
+        for c in escaped_pct.chars() {
+            if matches!(c, '"' | '`' | '$' | '\\') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out.push('"');
+        out
+    } else {
+        escaped_pct.into_owned()
+    }
+}
+
+/// Builds the hidden XDG autostart `.desktop` entry that invokes `exe --resume-handoff`.
+pub fn autostart_desktop_content(exe: &Path) -> String {
+    let exec_bin = desktop_exec_arg(exe);
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=PeerParty Multi-Display Handoff\n\
+         Exec={exec_bin} --resume-handoff\n\
+         Terminal=false\n\
+         NoDisplay=true\n\
+         X-KDE-autostart-phase=0\n"
+    )
+}
 
 /// Current on-disk handoff ticket schema version.
 pub const TICKET_VERSION: u32 = 1;

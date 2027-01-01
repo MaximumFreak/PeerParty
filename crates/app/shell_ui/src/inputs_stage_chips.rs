@@ -15,7 +15,7 @@ use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::input_stage::{
     draw_drag_ghost_card, kbm_info_for, layout_pane_chips, owner_of_device,
 };
-use peerparty_ui_kit::theme::{self, GOOD, TEXT, TEXT2, WARN};
+use peerparty_ui_kit::theme::{self, GOOD, TEXT2, WARN};
 
 pub(super) struct StagePointer {
     pub(super) cursor: Pos2,
@@ -51,6 +51,7 @@ pub(super) struct ChipLayout {
 
 pub(super) fn compute_chip_layout(
     clip: &egui::Painter,
+    pane_idx: usize,
     chips: &[PaneChip],
     avail_w: f32,
     avail_h: f32,
@@ -70,12 +71,18 @@ pub(super) fn compute_chip_layout(
      -> Vec<(f32, f32, Option<std::sync::Arc<egui::Galley>>)> {
         chips
             .iter()
-            .map(|chip| {
+            .enumerate()
+            .map(|(chip_idx, chip)| {
                 let removable = chip.pinned_dev.is_some();
                 let dot_w = if chip.active { icon_sz * 0.65 } else { 0.0 };
                 let x_w = if removable { icon_sz * 1.15 + 4.0 } else { 0.0 };
                 let extra_w = pad_x * 2.0 + icon_sz + 8.0 + dot_w + x_w;
-                let gal = clip.layout_no_wrap(chip.label.clone(), theme::strong(font_sz), TEXT);
+                let gal = cached_no_wrap_galley(
+                    clip,
+                    egui::Id::unique(("stage-chip-lbl", pane_idx, chip_idx)),
+                    &chip.label,
+                    theme::strong(font_sz),
+                );
                 let total_w = gal.size().x + extra_w;
                 let fits = total_w <= avail_w;
                 (total_w.min(avail_w), extra_w, fits.then_some(gal))
@@ -84,7 +91,8 @@ pub(super) fn compute_chip_layout(
     };
 
     let mut measured = measure_widths(chip_font, chip_icon, chip_pad_x);
-    let ideal_ws: Vec<f32> = measured.iter().map(|(w, _, _)| *w).collect();
+    let mut ideal_ws: Vec<f32> = Vec::with_capacity(measured.len());
+    ideal_ws.extend(measured.iter().map(|(w, _, _)| *w));
     let mut rows = layout_pane_chips(&ideal_ws, avail_w, chip_gap);
     let auto_hint_h = if is_auto { 20.0 } else { 0.0 };
     let rows_h =
@@ -100,8 +108,9 @@ pub(super) fn compute_chip_layout(
         chip_pad_x = (chip_pad_x * shrink).max(9.0);
         chip_gap = (chip_gap * shrink).max(5.0);
         measured = measure_widths(chip_font, chip_icon, chip_pad_x);
-        let ws2: Vec<f32> = measured.iter().map(|(w, _, _)| *w).collect();
-        rows = layout_pane_chips(&ws2, avail_w, chip_gap);
+        ideal_ws.clear();
+        ideal_ws.extend(measured.iter().map(|(w, _, _)| *w));
+        rows = layout_pane_chips(&ideal_ws, avail_w, chip_gap);
     }
 
     ChipLayout {
@@ -347,4 +356,89 @@ pub(crate) fn assign_toast_msg(label: &str, target: usize, moved: bool) -> Strin
     } else {
         t!("shell.inputs_toast_assigned", dev = label, n = target + 1)
     }
+}
+
+struct CachedTextGalley {
+    ppp_bits: u32,
+    lang: &'static str,
+    text: String,
+    font_size_bits: u32,
+    max_width_bits: u32,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+pub(super) fn cached_no_wrap_galley(
+    p: &egui::Painter,
+    id: egui::Id,
+    text: &str,
+    font: egui::FontId,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp_bits = p.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let font_size_bits = font.size.to_bits();
+    let max_width_bits = f32::INFINITY.to_bits();
+    if let Some(hit) = p.ctx().data(|d| {
+        d.get_temp::<std::sync::Arc<CachedTextGalley>>(id)
+            .filter(|c| {
+                c.ppp_bits == ppp_bits
+                    && c.lang == lang
+                    && c.font_size_bits == font_size_bits
+                    && c.max_width_bits == max_width_bits
+                    && c.text == text
+            })
+            .map(|c| std::sync::Arc::clone(&c.galley))
+    }) {
+        return hit;
+    }
+    let galley = p.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    let entry = std::sync::Arc::new(CachedTextGalley {
+        ppp_bits,
+        lang,
+        text: text.to_owned(),
+        font_size_bits,
+        max_width_bits,
+        galley: std::sync::Arc::clone(&galley),
+    });
+    p.ctx().data_mut(|d| d.insert_temp(id, entry));
+    galley
+}
+
+pub(super) fn cached_truncated_galley(
+    p: &egui::Painter,
+    id: egui::Id,
+    text: &str,
+    font: egui::FontId,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp_bits = p.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let font_size_bits = font.size.to_bits();
+    let max_width_bits = max_width.to_bits();
+    if let Some(hit) = p.ctx().data(|d| {
+        d.get_temp::<std::sync::Arc<CachedTextGalley>>(id)
+            .filter(|c| {
+                c.ppp_bits == ppp_bits
+                    && c.lang == lang
+                    && c.font_size_bits == font_size_bits
+                    && c.max_width_bits == max_width_bits
+                    && c.text == text
+            })
+            .map(|c| std::sync::Arc::clone(&c.galley))
+    }) {
+        return hit;
+    }
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+    let galley = p.layout_job(job);
+    let entry = std::sync::Arc::new(CachedTextGalley {
+        ppp_bits,
+        lang,
+        text: text.to_owned(),
+        font_size_bits,
+        max_width_bits,
+        galley: std::sync::Arc::clone(&galley),
+    });
+    p.ctx().data_mut(|d| d.insert_temp(id, entry));
+    galley
 }

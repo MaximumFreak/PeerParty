@@ -16,7 +16,17 @@ mod route;
 use real_cache::RealXInputCache;
 pub(super) use route::{Route, pad_of_xinput, route_with};
 
-pub(super) use exports::*;
+use exports::{
+    audio_ids, battery, capabilities, capabilities_ex, dsound_guids, keystroke_detours, set_state,
+    xinput_enable,
+};
+#[cfg(test)]
+pub(super) use exports::{
+    caps_log_tag, owned_xinput_mask, unowned_rumble_mask, virtual_capabilities,
+};
+pub(super) use exports::{
+    real_xinput_vibrate, stop_all_rumble, stop_rumble_slot, stop_unowned_rumble,
+};
 
 use super::seat::*;
 use super::xinput_prime::prime_xinput14;

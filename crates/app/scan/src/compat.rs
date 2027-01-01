@@ -86,23 +86,28 @@ pub fn inspect(exe: &Path, dir: &Path) -> CompatInfo {
             if visited > MAX_ENTRIES {
                 break 'walk;
             }
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() {
-                if depth < MAX_DEPTH
-                    && !name_str.starts_with('.')
-                    && !SKIP_DIRS.iter().any(|s| name_str.eq_ignore_ascii_case(s))
-                {
-                    let child = entry.path();
-                    if skip_dir != Some(child.as_path()) {
-                        queue.push_back((child, depth + 1));
+                if depth < MAX_DEPTH {
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    if !name_str.starts_with('.')
+                        && !SKIP_DIRS.iter().any(|s| name_str.eq_ignore_ascii_case(s))
+                    {
+                        let child = entry.path();
+                        if skip_dir != Some(child.as_path()) {
+                            queue.push_back((child, depth + 1));
+                        }
                     }
                 }
-            } else if (ft.is_file() || (ft.is_symlink() && entry.path().is_file()))
-                && let Some(sdk) = classify_filename(&name_str)
-            {
-                found.insert(sdk);
+            } else if ft.is_file() || ft.is_symlink() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if let Some(sdk) = classify_filename(&name_str)
+                    && (ft.is_file() || entry.path().is_file())
+                {
+                    found.insert(sdk);
+                }
             }
         }
     }

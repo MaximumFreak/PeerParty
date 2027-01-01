@@ -188,9 +188,13 @@ fn cached_tab_galley(ui: &egui::Ui, text: &str, size: f32) -> std::sync::Arc<egu
         font_gen: theme::font_gen(),
     };
     let cache_id = egui::Id::unique("ui-kit-tab-pill-galleys");
-    if let Some(gal) = ui.ctx().data(|d| {
-        d.get_temp::<HashMap<TabGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
-            .and_then(|m| m.get(&key).cloned())
+    if let Some(gal) = ui.ctx().data_mut(|d| {
+        let map = d
+            .get_temp_mut_or_insert_with::<HashMap<TabGalleyKey, std::sync::Arc<egui::Galley>>>(
+                cache_id,
+                HashMap::new,
+            );
+        map.get(&key).cloned()
     }) {
         return gal;
     }
@@ -199,14 +203,15 @@ fn cached_tab_galley(ui: &egui::Ui, text: &str, size: f32) -> std::sync::Arc<egu
             .layout_no_wrap(text.to_string(), theme::strong(size), Color32::PLACEHOLDER);
     let cached = std::sync::Arc::clone(&gal);
     ui.ctx().data_mut(|d| {
-        let mut map = d
-            .get_temp::<HashMap<TabGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
-            .unwrap_or_default();
+        let map = d
+            .get_temp_mut_or_insert_with::<HashMap<TabGalleyKey, std::sync::Arc<egui::Galley>>>(
+                cache_id,
+                HashMap::new,
+            );
         if map.len() >= MAX_TAB_GALLEY_CACHE {
             map.clear();
         }
         map.insert(key, cached);
-        d.insert_temp(cache_id, map);
     });
     gal
 }

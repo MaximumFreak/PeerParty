@@ -35,7 +35,22 @@ mod media;
 mod room;
 mod types;
 
-pub use types::*;
+#[cfg(test)]
+use types::RoomState;
+use types::{
+    CallbackSlot, DEFAULT_CHANNELS, DEFAULT_RATE, ERR_ALREADY_ADDED, ERR_BUFFER_TOO_SMALL,
+    ERR_INVALID_ARGUMENT, ERR_INVALID_HANDLE, ERR_NOT_INITIALIZED, ERR_UNSUPPORTED,
+    MAX_PEERS_PER_ROOM, MAX_STREAMS, MediaStream, OK, OwnedEvent, RemotePeer, V1State,
+};
+pub use types::{
+    OdinAudioStreamConfig, OdinAudioStreamStats, OdinEvent, OdinEventJoinedData,
+    OdinEventMediaActiveStateChangedData, OdinEventMediaAddedData, OdinEventMediaRemovedData,
+    OdinEventMessageReceivedData, OdinEventPeerJoinedData, OdinEventPeerLeftData,
+    OdinEventPeerUserDataChangedData, OdinEventRoomConnectionStateChangedData,
+    OdinEventRoomUserDataChangedData, OdinEventTag, OdinEventUnion, OdinReturnCode, OdinRoomHandle,
+};
+#[cfg(test)]
+pub use types::{OdinConnectionStats, OdinRoomConnectionState, OdinUserDataTarget};
 
 static STATE: LazyLock<Mutex<V1State>> =
     LazyLock::new(|| Mutex::new("voice.odin.v1.state", V1State::default()));

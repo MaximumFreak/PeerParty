@@ -817,7 +817,10 @@ pub fn merge_present_result(acc: VkResult, item: VkResult) -> VkResult {
 }
 
 mod pnext;
-pub use pnext::*;
+pub use pnext::{
+    PresentPNextSlice, calibrated_timestamp_swapchain, copy_swapchain_images,
+    extract_image_format_list, extract_present_fence, pick_round_robin_slot,
+};
 
 #[cfg(test)]
 mod tests;

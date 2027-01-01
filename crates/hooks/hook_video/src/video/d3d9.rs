@@ -42,8 +42,8 @@ use crate::sys::detour::DetourSlot;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use d3d9_com::{
     Direct3DDevice9Ext, Direct3DStateBlock9Ext, Direct3DSurface9Ext, Direct3DSwapChain9Ext,
-    Direct3DTexture9Ext, IDirect3DDevice9, IDirect3DStateBlock9, IDirect3DSwapChain9,
-    IDirect3DTexture9, Viewport9, back_buffer,
+    Direct3DTexture9Ext, IDirect3DDevice9, IDirect3DStateBlock9, IDirect3DSurface9,
+    IDirect3DSwapChain9, IDirect3DTexture9, SurfaceDesc, Viewport9, back_buffer,
 };
 #[cfg(test)]
 use d3d9_types::THROWAWAY_BEHAVIOR;
@@ -378,29 +378,20 @@ fn device_hwnd(device: &ComPtr<IDirect3DDevice9>, wnd: usize) -> usize {
 }
 
 /// The first back buffer's size, as the game's viewport (`super::report_viewport`).
-fn report_size(
-    device: &ComPtr<IDirect3DDevice9>,
-    wnd: usize,
-    secondary: Option<&ComPtr<IDirect3DSwapChain9>>,
-) {
-    let Some(back) = back_buffer(device, secondary) else {
-        return;
-    };
-    let desc = back.get_desc().unwrap_or_default();
-    drop(back);
-    let hwnd = device_hwnd(device, wnd);
-    if super::fullscreen::has_pending_resize() {
-        super::fullscreen::note_swapchain_present(device.as_raw(), desc.width, desc.height, hwnd);
+fn report_size(device_raw: usize, desc: SurfaceDesc, hwnd: usize, pending_resize: bool) {
+    if pending_resize {
+        super::fullscreen::note_swapchain_present(device_raw, desc.width, desc.height, hwnd);
     }
     super::report_viewport(desc.width, desc.height, hwnd, "d3d9");
 }
 
 fn draw(
     device: &ComPtr<IDirect3DDevice9>,
-    wnd: usize,
-    secondary: Option<&ComPtr<IDirect3DSwapChain9>>,
+    hwnd: usize,
+    f: Option<super::Frame>,
+    back: Option<(&ComPtr<IDirect3DSurface9>, SurfaceDesc)>,
 ) {
-    let Some(f) = frame() else {
+    let Some(f) = f else {
         // Don't keep a D3DPOOL_DEFAULT texture + state block + device ref alive when
         // no overlay/toast is showing: exclusive-fullscreen D3D9 devices lose their
         // device on Alt+Tab, and holding default-pool resources across Reset fails it.
@@ -417,11 +408,10 @@ fn draw(
         return;
     }
     let old_rt = device.get_render_target(0);
-    if let Some(back) = back_buffer(device, secondary) {
-        let desc = back.get_desc().unwrap_or_default();
-        super::report_viewport(desc.width, desc.height, device_hwnd(device, wnd), "d3d9");
+    if let Some((back, desc)) = back {
+        super::report_viewport(desc.width, desc.height, hwnd, "d3d9");
         let (w, h) = (desc.width as f32, desc.height as f32);
-        device.set_render_target(0, &back);
+        device.set_render_target(0, back);
         // The whole back buffer (SetRenderTarget resets the viewport, but a game's own may
         // be restored by drivers that don't): IDirect3DDevice9::SetViewport is slot 47.
         let vp = Viewport9 {
@@ -518,21 +508,39 @@ fn presenting_swap(
     let outer = guard.is_outer();
     let lost = STATE.device_lost.load(Ordering::Acquire);
     let split = wants_split_hooks();
+    let pending_resize = outer && !lost && super::fullscreen::has_pending_resize();
+    let f = if outer && !lost { frame() } else { None };
+    let cap = outer && !lost && super::capture::enabled();
     // SAFETY: `dev` is the `IDirect3DDevice9` `this` pointer passed by the caller into `Present*`.
     let dev_ref = unsafe { ComRef::<IDirect3DDevice9>::from_raw(dev) };
-    if outer
+    let mut cached_hwnd = None;
+    let back_info = if outer
         && !lost
-        && (split || super::fullscreen::has_pending_resize())
+        && (split || pending_resize || f.is_some() || cap)
         && let Some(dev_ref) = dev_ref.as_ref()
     {
+        back_buffer(dev_ref, secondary).map(|back| {
+            let desc = back.get_desc();
+            (back, desc)
+        })
+    } else {
+        None
+    };
+    if outer
+        && !lost
+        && (split || pending_resize)
+        && let Some(dev_ref) = dev_ref.as_ref()
+        && let Some((_, desc)) = back_info.as_ref()
+    {
+        let hwnd = *cached_hwnd.get_or_insert_with(|| device_hwnd(dev_ref, wnd));
+        let d = desc.unwrap_or_default();
         // The size it presents at, to the session (only sent when it changes), as the
         // other APIs do: the pane is fitted to it. In single-instance play with no
         // overlay showing, avoid touching the device's back buffer every frame (`draw`
         // still reports the viewport whenever an overlay frame is active).
-        let _ = std::panic::catch_unwind(|| report_size(dev_ref, wnd, secondary));
+        let _ = std::panic::catch_unwind(|| report_size(dev_ref.as_raw(), d, hwnd, pending_resize));
     }
     // Drawn with Vulkan underneath (DXVK): drawn into and copied there.
-    let mut cached_hwnd = None;
     let lower = outer
         && !lost
         && super::lower_layer_presents(|| {
@@ -548,13 +556,20 @@ fn presenting_swap(
         super::note_higher_layer_present(hwnd, "d3d9");
         super::presented();
         if let Some(dev_ref) = dev_ref.as_ref() {
-            let _ = std::panic::catch_unwind(|| draw(dev_ref, wnd, secondary));
+            let back = back_info
+                .as_ref()
+                .map(|(b, desc)| (b, desc.unwrap_or_default()));
+            let _ = std::panic::catch_unwind(|| draw(dev_ref, hwnd, f, back));
         }
         // After the overlay: the session shows the frame as the window would.
-        if super::capture::enabled() {
-            let _ = std::panic::catch_unwind(|| d3d9capture::capture_swap(dev, secondary));
+        if cap
+            && let Some(dev_ref) = dev_ref.as_ref()
+            && let Some((back, Some(d))) = back_info.as_ref()
+        {
+            let _ = std::panic::catch_unwind(|| d3d9capture::capture_swap(dev_ref, back, *d));
         }
     }
+    drop(back_info);
     let hr = real();
     drop(guard);
     if outer {

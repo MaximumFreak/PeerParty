@@ -382,12 +382,7 @@ pub fn stepper(
     let label = labels.get(*index).map(AsRef::as_ref).unwrap_or("");
     let text_col = if enabled { TEXT } else { TEXT3 };
     let text_rect = rect.shrink2(vec2(32.0, 0.0));
-    let galley = p.layout(
-        label.to_string(),
-        theme::font(13.5),
-        text_col,
-        text_rect.width(),
-    );
+    let galley = cached_selector_galley(ui.ctx(), p, label, false, false, 13.5, text_rect.width());
     let at = pos2(
         text_rect.center().x - galley.size().x / 2.0,
         rect.center().y - galley.size().y / 2.0
@@ -504,14 +499,7 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -
         }
         let right_pad = if selected { 26.0 } else { 10.0 };
         let text_w = (rect.right() - right_pad - x).max(12.0);
-        let font = if selected {
-            theme::strong(13.5)
-        } else {
-            theme::font(13.5)
-        };
-        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), font, fg);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-        let g = p.layout_job(job);
+        let g = cached_selector_galley(ui.ctx(), p, label, selected, true, 13.5, text_w);
         elided = g.elided;
         let text_clip = Rect::from_min_max(
             pos2(x, rect.top()),
@@ -593,4 +581,145 @@ pub fn text_field(
     );
     scroll_focused_into_view(ui, &r);
     r
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SelectorGalleyKey {
+    text: String,
+    strong: bool,
+    truncate: bool,
+    font_size_bits: u32,
+    max_w_bits: u32,
+    ppp_bits: u32,
+    font_gen: u64,
+}
+
+#[derive(Default)]
+struct SelectorGalleyCache {
+    entries: Vec<(SelectorGalleyKey, std::sync::Arc<egui::Galley>)>,
+}
+
+fn cached_selector_galley(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    text: &str,
+    strong: bool,
+    truncate: bool,
+    font_size: f32,
+    max_w: f32,
+) -> std::sync::Arc<egui::Galley> {
+    const MAX_ENTRIES: usize = 128;
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let font_gen = theme::font_gen();
+    let font_size_bits = font_size.to_bits();
+    let max_w_bits = max_w.to_bits();
+    let cache_id = egui::Id::unique("ui-kit-selectors-galley-cache");
+    let hit = ctx.data(|d| {
+        let cache =
+            d.get_temp::<std::sync::Arc<std::sync::Mutex<SelectorGalleyCache>>>(cache_id)?;
+        let guard = cache.lock().ok()?;
+        guard
+            .entries
+            .iter()
+            .find(|(k, _)| {
+                k.strong == strong
+                    && k.truncate == truncate
+                    && k.font_size_bits == font_size_bits
+                    && k.max_w_bits == max_w_bits
+                    && k.ppp_bits == ppp_bits
+                    && k.font_gen == font_gen
+                    && k.text == text
+            })
+            .map(|(_, g)| std::sync::Arc::clone(g))
+    });
+    if let Some(g) = hit {
+        return g;
+    }
+    let font = if strong {
+        theme::strong(font_size)
+    } else {
+        theme::font(font_size)
+    };
+    let g = if truncate {
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+        p.layout_job(job)
+    } else {
+        p.layout(text.to_owned(), font, Color32::PLACEHOLDER, max_w)
+    };
+    let key = SelectorGalleyKey {
+        text: text.to_owned(),
+        strong,
+        truncate,
+        font_size_bits,
+        max_w_bits,
+        ppp_bits,
+        font_gen,
+    };
+    let cache = ctx
+        .data(|d| d.get_temp::<std::sync::Arc<std::sync::Mutex<SelectorGalleyCache>>>(cache_id))
+        .unwrap_or_else(|| {
+            let c = std::sync::Arc::new(std::sync::Mutex::new(SelectorGalleyCache::default()));
+            ctx.data_mut(|d| d.insert_temp(cache_id, std::sync::Arc::clone(&c)));
+            c
+        });
+    if let Ok(mut guard) = cache.lock() {
+        if guard.entries.len() >= MAX_ENTRIES {
+            let _ = guard.entries.remove(0);
+        }
+        guard.entries.push((key, std::sync::Arc::clone(&g)));
+    }
+    g
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selector_galley_cache_hits_and_preserves_elided() {
+        let ctx = egui::Context::default();
+        let mut g1 = None;
+        let mut g2 = None;
+        let mut g_trunc = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            g1 = Some(cached_selector_galley(
+                ui.ctx(),
+                p,
+                "Option",
+                false,
+                false,
+                13.5,
+                120.0,
+            ));
+            g2 = Some(cached_selector_galley(
+                ui.ctx(),
+                p,
+                "Option",
+                false,
+                false,
+                13.5,
+                120.0,
+            ));
+            g_trunc = Some(cached_selector_galley(
+                ui.ctx(),
+                p,
+                "A very long menu item label that must truncate",
+                true,
+                true,
+                13.5,
+                40.0,
+            ));
+        })
+        .textures_delta
+        .clear();
+        if let (Some(a), Some(b), Some(t)) = (g1.as_ref(), g2.as_ref(), g_trunc.as_ref()) {
+            assert!(std::sync::Arc::ptr_eq(a, b));
+            assert!(t.elided);
+        } else {
+            panic!("expected cached selector galleys");
+        }
+    }
 }

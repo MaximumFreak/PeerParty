@@ -607,4 +607,12 @@ vmethod! {
 #[path = "matchmaking_data.rs"]
 mod data;
 
-pub(super) use data::*;
+#[cfg(test)]
+pub(super) use data::read_lobby_message;
+pub(super) use data::{MESSAGE_MAX, matchmaking_old_shape, received_message};
+use data::{
+    delete_lobby_data, delete_member_data, get_lobby_data, get_lobby_data_by_index,
+    get_lobby_data_copy, get_lobby_data_count, get_lobby_message, get_lobby_owner, get_member_data,
+    get_member_data_by_index, get_member_data_copy, get_member_data_count, send_lobby_message,
+    set_lobby_data, set_member_data,
+};

@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn bounded_slice_handles_null_zero_unaligned_oversized_and_valid() {
         let data = [10u32, 20, 30, 40];
-        let raw = [0u8; 16];
+        let raw = [0u32; 4];
         // SAFETY: Null, zero-length, oversized, and misaligned inputs are rejected before
         // dereferencing; valid call points to the 4-element `data` array.
         unsafe {
@@ -425,7 +425,7 @@ mod tests {
             );
             assert_eq!(bounded_slice(data.as_ptr(), 4, 4), Some(&data[..]));
 
-            let unaligned = raw.as_ptr().add(1).cast::<u32>();
+            let unaligned = raw.as_ptr().cast::<u8>().add(1).cast::<u32>();
             assert_eq!(bounded_slice(unaligned, 1, 4), None);
             assert_eq!(bounded_slice(unaligned, 0, 4), Some(&[][..]));
         }

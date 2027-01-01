@@ -364,20 +364,42 @@ fn on_present(swap: usize, lower: bool, cached_desc: Option<SwapChainDesc>) {
         Kind::D3d12(dev) => {
             super::note_higher_layer_present(desc.window, "d3d12");
             super::report_viewport(desc.width, desc.height, desc.window, "d3d12");
-            if let Some(f) = f
-                && let Some(Drawer::D3d12(r)) =
-                    drawer(kind, swap, &mut restore.drawer, &mut need_d3d12_install)
-                && r.draw(swap, desc.width, desc.height, &f, hdr10)
-            {
-                super::drew("Direct3D 12");
-            }
-            if cap && capture::pixels() {
+            let cap_d3d12 = if cap && capture::pixels() {
                 crate::log_throttled!(1, |_| log!(
                     "video: this Direct3D 12 game's frames can't be read back as pixels; the session doesn't show them"
                 ));
-            } else if cap {
+                false
+            } else {
+                cap
+            };
+            let swap3_index = if f.is_some() || cap_d3d12 {
+                let swap3 = swap_ref.query::<d3d12::d3d12_com::IDXGISwapChain3>();
+                if swap3.is_none() && cap_d3d12 {
+                    crate::log_throttled!(1, |_| log!(
+                        "video: this Direct3D 12 swap chain has no IDXGISwapChain3; its frames can't be copied"
+                    ));
+                }
+                swap3.map(|s| {
+                    use d3d12::d3d12_com::DxgiSwapChain3Ext as _;
+                    let idx = s.current_back_buffer_index();
+                    (s, idx)
+                })
+            } else {
+                None
+            };
+            if let Some(f) = f
+                && let Some((swap3, index)) = swap3_index.as_ref()
+                && let Some(Drawer::D3d12(r)) =
+                    drawer(kind, swap, &mut restore.drawer, &mut need_d3d12_install)
+                && r.draw(swap3, *index, desc.width, desc.height, &f, hdr10)
+            {
+                super::drew("Direct3D 12");
+            }
+            if cap_d3d12 && let Some((swap3, index)) = swap3_index.as_ref() {
                 match d3d12::swap_queue(swap).or_else(|| d3d12::queue_of(dev)) {
-                    Some(queue) => restore.cap12.capture(dev, queue.raw(), swap, space),
+                    Some(queue) => restore
+                        .cap12
+                        .capture(dev, queue.raw(), swap3, *index, space),
                     None => {
                         need_d3d12_install = true;
                         crate::log_throttled!(1, |_| log!(

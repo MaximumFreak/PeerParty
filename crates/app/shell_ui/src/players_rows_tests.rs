@@ -67,3 +67,34 @@ fn ping_and_ip_filter_by_transport_and_hide_non_room_ips() {
     );
     assert_eq!(ip_to_type(&game, &public_peer).as_deref(), Some("10.0.0.2"));
 }
+
+#[test]
+fn ip_copy_pill_caches_cap_and_ip_galleys() {
+    let ctx = egui::Context::default();
+    let cap_id = egui::Id::unique("ip-copy-cap-w");
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ip_copy_pill(ui, Icon::Link, "127.0.0.1:7777", "tip", None);
+    })
+    .textures_delta
+    .clear();
+    type CapCache = (
+        u32,
+        &'static str,
+        f32,
+        std::sync::Arc<egui::Galley>,
+        std::sync::Arc<egui::Galley>,
+    );
+    let first_cap = ctx.data(|d| d.get_temp::<CapCache>(cap_id));
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ip_copy_pill(ui, Icon::Link, "127.0.0.1:7777", "tip", None);
+    })
+    .textures_delta
+    .clear();
+    let second_cap = ctx.data(|d| d.get_temp::<CapCache>(cap_id));
+    if let (Some(a), Some(b)) = (first_cap.as_ref(), second_cap.as_ref()) {
+        assert!(std::sync::Arc::ptr_eq(&a.3, &b.3));
+        assert!(std::sync::Arc::ptr_eq(&a.4, &b.4));
+    } else {
+        panic!("expected cached copy/copied cap galleys");
+    }
+}

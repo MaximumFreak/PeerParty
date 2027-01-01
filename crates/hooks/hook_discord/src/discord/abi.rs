@@ -9,7 +9,14 @@
 use std::ffi::{c_char, c_void};
 
 mod managers;
-pub use managers::*;
+pub use managers::{
+    DiscordCreateParams, IDiscordAchievementManager, IDiscordActivityManager,
+    IDiscordApplicationManager, IDiscordCore, IDiscordImageManager, IDiscordLobbyManager,
+    IDiscordNetworkManager, IDiscordOverlayManager, IDiscordRelationshipManager,
+    IDiscordStorageManager, IDiscordStoreManager, IDiscordUserManager, IDiscordVoiceManager,
+    ImageCallback, LobbyCallback, LogHookFn, OAuth2Callback, ReadAsyncCallback,
+    RelationshipFilterFn, ResultCallback, TicketCallback, UserCallback,
+};
 
 pub const DISCORD_VERSION_2: i32 = 2;
 pub const DISCORD_VERSION_3: i32 = 3;

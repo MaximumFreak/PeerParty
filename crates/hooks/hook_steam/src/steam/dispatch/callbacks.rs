@@ -106,13 +106,18 @@ crate::sys::ffi::ffi_fn! {
 /// overloads in reverse declaration order, so the one-argument `Run` is vtable slot 1
 /// on Windows and the call-result one slot 0.
 pub(super) fn deliver_registered(server: bool) {
+    if STATE.atomics.inject_n.load(Ordering::Acquire) == 0 {
+        return;
+    }
     let batch: Vec<Pending> = {
         let mut q = crate::sys::lock(&STATE.inject);
         // Run every frame; usually nothing waits.
         if !q.iter().any(|p| p.server == server) {
             return;
         }
-        take_matching_pending(&mut q, server)
+        let batch = take_matching_pending(&mut q, server);
+        STATE.atomics.inject_n.store(q.len(), Ordering::Release);
+        batch
     };
     let mut later = Vec::new();
     for mut p in batch {
@@ -141,12 +146,13 @@ pub(super) fn deliver_registered(server: bool) {
                     .collect()
             })
             .unwrap_or_default();
-        for obj in &objs {
+        for (i, obj) in objs.iter().enumerate() {
             // One listener's callback can unregister (and delete) another: only one
-            // still registered is called.
-            let still = lock_sdk(&STATE.registered, "steam.registered")
-                .get(&p.id)
-                .is_some_and(|v| v.iter().any(|(o, gs)| o == obj && *gs == server));
+            // still registered is called. The first entry was just observed under lock.
+            let still = i == 0
+                || lock_sdk(&STATE.registered, "steam.registered")
+                    .get(&p.id)
+                    .is_some_and(|v| v.iter().any(|(o, gs)| o == obj && *gs == server));
             if still {
                 // SAFETY: `obj` is still registered via `RegisterCallback` for callback `p.id`.
                 unsafe { run_callback(*obj, &mut p.data) };
@@ -161,9 +167,12 @@ pub(super) fn deliver_registered(server: bool) {
             );
         });
     }
-    let mut q = crate::sys::lock(&STATE.inject);
-    for p in later.into_iter().rev() {
-        q.push_front(p);
+    if !later.is_empty() {
+        let mut q = crate::sys::lock(&STATE.inject);
+        for p in later.into_iter().rev() {
+            q.push_front(p);
+        }
+        STATE.atomics.inject_n.store(q.len(), Ordering::Release);
     }
 }
 
@@ -304,59 +313,68 @@ crate::sys::ffi::ffi_fn! {
         // classic delivery follows it.
         if !msg.is_null() && !in_run_callbacks() {
             STATE.dispatched();
-            // Resolve before locking `STATE.outstanding` so `server_dispatch`'s pipe query
-            // never calls into `steam_api` while holding a `LockLevel::SdkState` lock.
-            let server = crate::steam::gs::server_dispatch(pipe);
-            let mut out = lock_sdk(&STATE.outstanding, "steam.outstanding");
-            let e = match out.entry(pipe) {
-                std::collections::hash_map::Entry::Vacant(e) => e,
-                std::collections::hash_map::Entry::Occupied(_) => {
-                    // Real Steam returns false when the caller did not free the previous
-                    // callback with FreeLastCallback before fetching the next one.
-                    return false;
-                }
-            };
-            let next = {
-                let mut q = crate::sys::lock(&STATE.inject);
-                q.iter()
-                    .position(|p| p.server == server)
-                    .and_then(|i| q.remove(i))
-            };
-            if let Some(p) = next {
-                let (id, mut data) = if p.call == 0 {
-                    (p.id, p.data)
-                } else {
-                    let done = CallCompleted {
-                        call: p.call,
-                        id: p.id,
-                        size: p.data.len() as u32,
-                    };
-                    store_completed(p.call, p.id, p.data);
-                    // SAFETY: `CallCompleted` is `#[repr(C)]` plain data alive for the duration of `to_vec`.
-                    let bytes = unsafe {
-                        std::slice::from_raw_parts(
-                            &done as *const CallCompleted as *const u8,
-                            size_of::<CallCompleted>(),
-                        )
-                    };
-                    (STEAM_API_CALL_COMPLETED, bytes.to_vec())
+            if STATE.atomics.inject_n.load(Ordering::Acquire) != 0
+                || STATE.atomics.outstanding_n.load(Ordering::Acquire) != 0
+            {
+                // Resolve before locking `STATE.outstanding` so `server_dispatch`'s pipe query
+                // never calls into `steam_api` while holding a `LockLevel::SdkState` lock.
+                let server = crate::steam::gs::server_dispatch(pipe);
+                let mut out = lock_sdk(&STATE.outstanding, "steam.outstanding");
+                let e = match out.entry(pipe) {
+                    std::collections::hash_map::Entry::Vacant(e) => e,
+                    std::collections::hash_map::Entry::Occupied(_) => {
+                        // Real Steam returns false when the caller did not free the previous
+                        // callback with FreeLastCallback before fetching the next one.
+                        return false;
+                    }
                 };
-                // SAFETY: `msg` was checked non-null and Steamworks provides a writable `CallbackMsg`.
-                unsafe {
-                    (*msg).steam_user = 1;
-                    (*msg).callback = id;
-                    (*msg).param = data.as_mut_ptr();
-                    (*msg).param_size = data.len() as i32;
+                let next = {
+                    let mut q = crate::sys::lock(&STATE.inject);
+                    let item = q
+                        .iter()
+                        .position(|p| p.server == server)
+                        .and_then(|i| q.remove(i));
+                    if item.is_some() {
+                        STATE.atomics.inject_n.store(q.len(), Ordering::Release);
+                    }
+                    item
+                };
+                if let Some(p) = next {
+                    let (id, mut data) = if p.call == 0 {
+                        (p.id, p.data)
+                    } else {
+                        let done = CallCompleted {
+                            call: p.call,
+                            id: p.id,
+                            size: p.data.len() as u32,
+                        };
+                        store_completed(p.call, p.id, p.data);
+                        // SAFETY: `CallCompleted` is `#[repr(C)]` plain data alive for the duration of `to_vec`.
+                        let bytes = unsafe {
+                            std::slice::from_raw_parts(
+                                &done as *const CallCompleted as *const u8,
+                                size_of::<CallCompleted>(),
+                            )
+                        };
+                        (STEAM_API_CALL_COMPLETED, bytes.to_vec())
+                    };
+                    // SAFETY: `msg` was checked non-null and Steamworks provides a writable `CallbackMsg`.
+                    unsafe {
+                        (*msg).steam_user = 1;
+                        (*msg).callback = id;
+                        (*msg).param = data.as_mut_ptr();
+                        (*msg).param_size = data.len() as i32;
+                    }
+                    log::throttled_key(("steam-lan manual", id), 8, |n| {
+                        log!(
+                            "steam-lan delivered callback {id} ({} bytes, n={n})",
+                            data.len()
+                        );
+                    });
+                    e.insert(data);
+                    STATE.atomics.outstanding_n.fetch_add(1, Ordering::AcqRel);
+                    return true;
                 }
-                log::throttled_key(("steam-lan manual", id), 8, |n| {
-                    log!(
-                        "steam-lan delivered callback {id} ({} bytes, n={n})",
-                        data.len()
-                    );
-                });
-                e.insert(data);
-                STATE.atomics.outstanding_n.fetch_add(1, Ordering::AcqRel);
-                return true;
             }
         }
         // SAFETY: forwarding original arguments to the detoured `GetNextCallback`.

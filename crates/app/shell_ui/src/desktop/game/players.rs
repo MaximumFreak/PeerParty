@@ -412,21 +412,70 @@ fn split_layout_preview(
                 egui::Stroke::new(1.0, theme::line()),
                 egui::StrokeKind::Inside,
             );
-            let cap = if let Some(mi) = monitors.get(phys_idx) {
-                format!(
-                    "M{} · {}×{}",
-                    phys_idx + 1,
-                    mi.bounds.width,
-                    mi.bounds.height
-                )
-            } else {
-                format!("M{}", phys_idx + 1)
+            let cap_gal = {
+                let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+                let font_gen = theme::font_gen();
+                let cap_key = (
+                    phys_idx,
+                    monitors
+                        .get(phys_idx)
+                        .map(|mi| (mi.bounds.width, mi.bounds.height)),
+                );
+                let cache_id = egui::Id::unique("layout-preview-cap-galleys");
+                type CapCache = (
+                    u32,
+                    u64,
+                    std::collections::HashMap<
+                        (usize, Option<(u32, u32)>),
+                        std::sync::Arc<egui::Galley>,
+                    >,
+                );
+                let hit = ui.ctx().data_mut(|d| {
+                    let c = d.get_temp_mut_or_insert_with::<CapCache>(cache_id, || {
+                        (ppp_bits, font_gen, std::collections::HashMap::new())
+                    });
+                    if c.0 != ppp_bits || c.1 != font_gen {
+                        c.0 = ppp_bits;
+                        c.1 = font_gen;
+                        c.2.clear();
+                    }
+                    c.2.get(&cap_key).cloned()
+                });
+                match hit {
+                    Some(g) => g,
+                    None => {
+                        let cap = if let Some(mi) = monitors.get(phys_idx) {
+                            format!(
+                                "M{} · {}×{}",
+                                phys_idx + 1,
+                                mi.bounds.width,
+                                mi.bounds.height
+                            )
+                        } else {
+                            format!("M{}", phys_idx + 1)
+                        };
+                        let g =
+                            p.layout_no_wrap(cap, theme::font(10.5), egui::Color32::PLACEHOLDER);
+                        let saved = std::sync::Arc::clone(&g);
+                        ui.ctx().data_mut(|d| {
+                            let c = d.get_temp_mut_or_insert_with::<CapCache>(cache_id, || {
+                                (ppp_bits, font_gen, std::collections::HashMap::new())
+                            });
+                            if c.2.len() >= 32 {
+                                c.2.clear();
+                            }
+                            c.2.insert(cap_key, saved);
+                        });
+                        g
+                    }
+                }
             };
-            p.text(
-                pos2(screen_r.center().x, screen_r.bottom() + 9.0),
-                egui::Align2::CENTER_CENTER,
-                cap,
-                theme::font(10.5),
+            p.galley(
+                pos2(
+                    screen_r.center().x - cap_gal.size().x * 0.5,
+                    screen_r.bottom() + 9.0 - cap_gal.size().y * 0.5,
+                ),
+                cap_gal,
                 TEXT3,
             );
             let norm = f32::from(peerparty_protocol::session::NORM_SCALE);
@@ -472,13 +521,57 @@ fn split_layout_preview(
                     egui::Stroke::new(1.2 + 0.4 * hot, col),
                     egui::StrokeKind::Inside,
                 );
-                p.text(
-                    pr.center(),
-                    egui::Align2::CENTER_CENTER,
-                    format!("P{}", idx + 1),
-                    theme::strong(11.5),
-                    TEXT,
-                );
+                const PLAYER_TAGS: [&str; 16] = [
+                    "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12",
+                    "P13", "P14", "P15", "P16",
+                ];
+                let tag_gal = {
+                    let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+                    let font_gen = theme::font_gen();
+                    let cache_id = egui::Id::unique("layout-preview-player-tag-galleys");
+                    type TagCache = (
+                        u32,
+                        u64,
+                        std::collections::HashMap<usize, std::sync::Arc<egui::Galley>>,
+                    );
+                    let hit = ui.ctx().data_mut(|d| {
+                        let c = d.get_temp_mut_or_insert_with::<TagCache>(cache_id, || {
+                            (ppp_bits, font_gen, std::collections::HashMap::new())
+                        });
+                        if c.0 != ppp_bits || c.1 != font_gen {
+                            c.0 = ppp_bits;
+                            c.1 = font_gen;
+                            c.2.clear();
+                        }
+                        c.2.get(&idx).cloned()
+                    });
+                    match hit {
+                        Some(g) => g,
+                        None => {
+                            let label = PLAYER_TAGS
+                                .get(idx)
+                                .map(|s| (*s).to_owned())
+                                .unwrap_or_else(|| format!("P{}", idx + 1));
+                            let g = p.layout_no_wrap(
+                                label,
+                                theme::strong(11.5),
+                                egui::Color32::PLACEHOLDER,
+                            );
+                            let saved = std::sync::Arc::clone(&g);
+                            ui.ctx().data_mut(|d| {
+                                let c = d.get_temp_mut_or_insert_with::<TagCache>(cache_id, || {
+                                    (ppp_bits, font_gen, std::collections::HashMap::new())
+                                });
+                                if c.2.len() >= 32 {
+                                    c.2.clear();
+                                }
+                                c.2.insert(idx, saved);
+                            });
+                            g
+                        }
+                    }
+                };
+                p.galley(pr.center() - tag_gal.size() * 0.5, tag_gal, TEXT);
                 widgets::ring(ui, &resp, 4.0);
                 if mon_count > 1 {
                     let next_slot_m = (m + 1) % mon_count;

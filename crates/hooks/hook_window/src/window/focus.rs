@@ -564,12 +564,10 @@ crate::sys::ffi::ffi_fn! {
         // Where the window really is, also in the `WM_MOVE` `tell_true_place` posted (its
         // place may have changed since).
         if m == WM_MOVE {
-            lock_ordered(
-                &PLACEMENT.move_tell,
-                LockLevel::Window,
-                "window.move_tell",
-            )
-            .owed = None;
+            if PLACEMENT.has_move_owed.swap(false, Ordering::AcqRel) {
+                lock_ordered(&PLACEMENT.move_tell, LockLevel::Window, "window.move_tell").owed =
+                    None;
+            }
             if contained(h as isize).is_some()
                 && let Some(o) = client_origin(h as isize)
             {

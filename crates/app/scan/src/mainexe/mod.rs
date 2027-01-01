@@ -622,8 +622,7 @@ pub fn executables(folder: &Path) -> Vec<PathBuf> {
             let Ok(ft) = e.file_type() else { continue };
             let path = e.path();
             if ft.is_dir() {
-                let name = e.file_name().to_string_lossy().to_string();
-                if depth < MAX_DEPTH && !is_not_game_dir(&name) {
+                if depth < MAX_DEPTH && !is_not_game_dir(&e.file_name().to_string_lossy()) {
                     stack.push((path, depth + 1));
                 }
             } else if ft.is_file()

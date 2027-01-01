@@ -213,8 +213,7 @@ pub fn sparkline(
             dot_col,
         });
     } else if min_sample.is_finite() {
-        let stat = format!("{min_sample:.0}–{max_sample:.0}");
-        let gal = p.layout_no_wrap(stat, theme::font(9.5), TEXT2);
+        let gal = cached_sparkline_stat_galley(ui.ctx(), p, resp.id, min_sample, max_sample);
         let pill = Rect::from_min_size(
             pos2(inner.right() - gal.size().x - 8.0, inner.top()),
             vec2(gal.size().x + 6.0, gal.size().y + 2.0),
@@ -318,22 +317,11 @@ fn paint_sparkline_tooltip(tip: SparklineTooltip<'_>) {
     // Floating tooltip on the Tooltip layer so it never clips outside the 30px sparkline.
     // Gate on `ui.opacity()` so the tooltip doesn't pop in at 100% alpha during panel fades.
     if ui.opacity() > 0.85 {
-        let step = sample_secs.max(0.05);
-        let ago = if idx + 1 >= n {
-            t!("shell.now").to_string()
-        } else {
-            format!("-{:.1}s", (n - 1 - idx) as f32 * step)
-        };
-        let label = if fps >= 0.5 {
-            format!("{fps:.0} FPS · {:.1} ms · {ago}", 1000.0 / fps)
-        } else {
-            format!("0 FPS · {ago}")
-        };
         let tp = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
             resp.id.with("spark-tip"),
         ));
-        let gal = tp.layout_no_wrap(label, theme::strong(10.5), TEXT);
+        let gal = cached_sparkline_tip_galley(ui.ctx(), &tp, resp.id, idx, n, fps, sample_secs);
         let screen = ui.ctx().content_rect();
         let tip_w = gal.size().x + 14.0;
         let tip_h = gal.size().y + 8.0;
@@ -365,6 +353,130 @@ fn paint_sparkline_tooltip(tip: SparklineTooltip<'_>) {
         );
         tp.galley(tr.center() - gal.size() * 0.5, gal, TEXT);
     }
+}
+
+struct CachedSparkStat {
+    min_round: i32,
+    max_round: i32,
+    ppp_bits: u32,
+    font_gen: u64,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+fn cached_sparkline_stat_galley(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    id: egui::Id,
+    min_sample: f32,
+    max_sample: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let min_round = min_sample.round_ties_even() as i32;
+    let max_round = max_sample.round_ties_even() as i32;
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let font_gen = theme::font_gen();
+    let cache_id = id.with("spark-stat-gal");
+    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedSparkStat>>(cache_id))
+        && hit.min_round == min_round
+        && hit.max_round == max_round
+        && hit.ppp_bits == ppp_bits
+        && hit.font_gen == font_gen
+    {
+        return std::sync::Arc::clone(&hit.galley);
+    }
+    let stat = format!("{min_sample:.0}–{max_sample:.0}");
+    let galley = p.layout_no_wrap(stat, theme::font(9.5), Color32::PLACEHOLDER);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            std::sync::Arc::new(CachedSparkStat {
+                min_round,
+                max_round,
+                ppp_bits,
+                font_gen,
+                galley: std::sync::Arc::clone(&galley),
+            }),
+        );
+    });
+    galley
+}
+
+struct CachedSparkTip {
+    idx: usize,
+    fps_round: i32,
+    ms_tenth: i32,
+    n: usize,
+    sample_secs_bits: u32,
+    ppp_bits: u32,
+    lang: &'static str,
+    font_gen: u64,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+fn cached_sparkline_tip_galley(
+    ctx: &egui::Context,
+    tp: &egui::Painter,
+    id: egui::Id,
+    idx: usize,
+    n: usize,
+    fps: f32,
+    sample_secs: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let fps_round = if fps >= 0.5 {
+        fps.round_ties_even() as i32
+    } else {
+        0
+    };
+    let ms_tenth = if fps >= 0.5 {
+        (1000.0 / fps * 10.0).round_ties_even() as i32
+    } else {
+        0
+    };
+    let sample_secs_bits = sample_secs.to_bits();
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let font_gen = theme::font_gen();
+    let cache_id = id.with("spark-tip-gal");
+    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedSparkTip>>(cache_id))
+        && hit.idx == idx
+        && hit.fps_round == fps_round
+        && hit.ms_tenth == ms_tenth
+        && hit.n == n
+        && hit.sample_secs_bits == sample_secs_bits
+        && hit.ppp_bits == ppp_bits
+        && hit.lang == lang
+        && hit.font_gen == font_gen
+    {
+        return std::sync::Arc::clone(&hit.galley);
+    }
+    let step = sample_secs.max(0.05);
+    let ago = if idx + 1 >= n {
+        t!("shell.now").to_string()
+    } else {
+        format!("-{:.1}s", (n - 1 - idx) as f32 * step)
+    };
+    let label = if fps >= 0.5 {
+        format!("{fps:.0} FPS · {:.1} ms · {ago}", 1000.0 / fps)
+    } else {
+        format!("0 FPS · {ago}")
+    };
+    let galley = tp.layout_no_wrap(label, theme::strong(10.5), Color32::PLACEHOLDER);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            std::sync::Arc::new(CachedSparkTip {
+                idx,
+                fps_round,
+                ms_tenth,
+                n,
+                sample_secs_bits,
+                ppp_bits,
+                lang,
+                font_gen,
+                galley: std::sync::Arc::clone(&galley),
+            }),
+        );
+    });
+    galley
 }
 
 #[cfg(test)]
@@ -447,5 +559,95 @@ mod tests {
             assert_eq!(fit_session_status(ui, long, 2, 60.0, core_w - 10.0), None);
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn sparkline_stat_and_tip_galley_caches_hit_and_invalidate() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("test-spark-gal");
+        let mut s1 = None;
+        let mut s2 = None;
+        let mut s3 = None;
+        let mut t1 = None;
+        let mut t2 = None;
+        let mut t3 = None;
+        let mut t4 = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            s1 = Some(super::cached_sparkline_stat_galley(
+                ui.ctx(),
+                p,
+                id,
+                55.2,
+                60.1,
+            ));
+            s2 = Some(super::cached_sparkline_stat_galley(
+                ui.ctx(),
+                p,
+                id,
+                55.4,
+                60.4,
+            ));
+            s3 = Some(super::cached_sparkline_stat_galley(
+                ui.ctx(),
+                p,
+                id,
+                54.0,
+                60.0,
+            ));
+            t1 = Some(super::cached_sparkline_tip_galley(
+                ui.ctx(),
+                p,
+                id,
+                5,
+                10,
+                60.0,
+                0.5,
+            ));
+            t2 = Some(super::cached_sparkline_tip_galley(
+                ui.ctx(),
+                p,
+                id,
+                5,
+                10,
+                60.01,
+                0.5,
+            ));
+            t3 = Some(super::cached_sparkline_tip_galley(
+                ui.ctx(),
+                p,
+                id,
+                5,
+                10,
+                60.2,
+                0.5,
+            ));
+            t4 = Some(super::cached_sparkline_tip_galley(
+                ui.ctx(),
+                p,
+                id,
+                4,
+                10,
+                60.2,
+                0.5,
+            ));
+        })
+        .textures_delta
+        .clear();
+        if let (Some(a), Some(b), Some(c)) = (s1.as_ref(), s2.as_ref(), s3.as_ref()) {
+            assert!(std::sync::Arc::ptr_eq(a, b));
+            assert!(!std::sync::Arc::ptr_eq(a, c));
+        } else {
+            panic!("expected cached sparkline stat galleys");
+        }
+        if let (Some(a), Some(b), Some(c), Some(d)) =
+            (t1.as_ref(), t2.as_ref(), t3.as_ref(), t4.as_ref())
+        {
+            assert!(std::sync::Arc::ptr_eq(a, b));
+            assert!(!std::sync::Arc::ptr_eq(b, c));
+            assert!(!std::sync::Arc::ptr_eq(c, d));
+        } else {
+            panic!("expected cached sparkline tip galleys");
+        }
     }
 }

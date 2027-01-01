@@ -54,22 +54,35 @@ fn sides(rect: Rect, step: f32) -> [usize; 2] {
     ]
 }
 
-/// Joins two outlines of the same length into a closed band.
-fn band(mesh: &mut Mesh, inner: &[Pos2], ci: &[Color32], outer: &[Pos2], co: &[Color32]) {
-    let base = mesh.vertices.len() as u32;
-    let n = inner.len() as u32;
-    for (p, c) in inner.iter().zip(ci) {
-        mesh.colored_vertex(*p, *c);
-    }
-    for (p, c) in outer.iter().zip(co) {
-        mesh.colored_vertex(*p, *c);
-    }
-    for i in 0..n {
-        let j = (i + 1) % n;
-        mesh.add_triangle(base + i, base + j, base + n + i);
-        mesh.add_triangle(base + j, base + n + j, base + n + i);
-    }
-}
+static ROUNDED_RING_ARC: std::sync::LazyLock<[[(f32, f32); 9]; 4]> =
+    std::sync::LazyLock::new(|| {
+        let starts = [-90.0f32, 0.0, 90.0, 180.0];
+        std::array::from_fn(|ci| {
+            let start = starts.get(ci).copied().unwrap_or(0.0);
+            std::array::from_fn(|idx| {
+                let a = (start + 90.0 * idx as f32 / 8.0).to_radians();
+                (a.cos(), a.sin())
+            })
+        })
+    });
+
+const LIGHT_SEGS: usize = 48;
+const LIGHT_TS: [f32; 5] = [0.18, 0.36, 0.55, 0.75, 1.0];
+
+static LIGHT_UNIT: std::sync::LazyLock<[(f32, f32); LIGHT_SEGS]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|s| {
+        let a = std::f32::consts::TAU * s as f32 / LIGHT_SEGS as f32;
+        (a.cos(), a.sin())
+    })
+});
+
+static LIGHT_FALLOFF: std::sync::LazyLock<[f32; 5]> = std::sync::LazyLock::new(|| {
+    let end = (-4.0f32).exp();
+    std::array::from_fn(|i| {
+        let t = LIGHT_TS.get(i).copied().unwrap_or(1.0);
+        (((-4.0 * t * t).exp() - end) / (1.0 - end)).max(0.0)
+    })
+});
 
 fn gauss(d: f32, sigma: f32) -> f32 {
     (-(d * d) / (2.0 * sigma * sigma)).exp()
@@ -84,15 +97,14 @@ pub fn glow(p: &Painter, rect: Rect, r: f32, color: Color32, reach: f32) {
 fn push_rounded_ring(mesh: &mut Mesh, rect: Rect, r: f32, color: Color32) {
     let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
     let corners = [
-        (pos2(rect.right() - r, rect.top() + r), -90.0f32),
-        (pos2(rect.right() - r, rect.bottom() - r), 0.0f32),
-        (pos2(rect.left() + r, rect.bottom() - r), 90.0f32),
-        (pos2(rect.left() + r, rect.top() + r), 180.0f32),
+        pos2(rect.right() - r, rect.top() + r),
+        pos2(rect.right() - r, rect.bottom() - r),
+        pos2(rect.left() + r, rect.bottom() - r),
+        pos2(rect.left() + r, rect.top() + r),
     ];
-    for (center, start) in corners {
-        for idx in 0..=8usize {
-            let a = (start + 90.0 * idx as f32 / 8.0).to_radians();
-            mesh.colored_vertex(center + vec2(a.cos(), a.sin()) * r, color);
+    for (center, arc) in corners.iter().zip(ROUNDED_RING_ARC.iter()) {
+        for &(ca, sa) in arc {
+            mesh.colored_vertex(*center + vec2(ca, sa) * r, color);
         }
     }
 }
@@ -136,25 +148,21 @@ pub fn light_shape(center: Pos2, radius: Vec2, color: Color32) -> Shape {
     if !theme::effects() || color.a() == 0 {
         return Shape::Noop;
     }
-    let segs = 48;
-    let ts = [0.0, 0.18, 0.36, 0.55, 0.75, 1.0];
-    let end = (-4.0f32).exp();
-    let f = |t: f32| (((-4.0 * t * t).exp() - end) / (1.0 - end)).max(0.0);
+    let segs = LIGHT_SEGS as u32;
     let mut mesh = Mesh::default();
+    mesh.vertices.reserve(1 + LIGHT_TS.len() * LIGHT_SEGS);
+    mesh.indices
+        .reserve(LIGHT_SEGS * 3 + (LIGHT_TS.len() - 1) * LIGHT_SEGS * 6);
     mesh.colored_vertex(center, color);
-    for (ri, t) in ts.iter().enumerate().skip(1) {
-        let c = color.gamma_multiply(f(*t));
-        for s in 0..segs {
-            let a = std::f32::consts::TAU * s as f32 / segs as f32;
-            mesh.colored_vertex(
-                center + vec2(a.cos() * radius.x, a.sin() * radius.y) * *t,
-                c,
-            );
+    for (ri, (&t, &falloff)) in LIGHT_TS.iter().zip(LIGHT_FALLOFF.iter()).enumerate() {
+        let c = color.gamma_multiply(falloff);
+        for &(ca, sa) in LIGHT_UNIT.iter() {
+            mesh.colored_vertex(center + vec2(ca * radius.x, sa * radius.y) * t, c);
         }
-        let ring = 1 + (ri as u32 - 1) * segs;
+        let ring = 1 + (ri as u32) * segs;
         for s in 0..segs {
             let (a, b) = (ring + s, ring + (s + 1) % segs);
-            if ri == 1 {
+            if ri == 0 {
                 mesh.add_triangle(0, a, b);
             } else {
                 let (pa, pb) = (a - segs, b - segs);
@@ -194,10 +202,14 @@ pub fn spotlight_shape(rect: Rect, r: f32, at: Pos2, reach: f32, color: Color32)
         let t = ((q - at).length() / reach).min(1.0);
         (1.0 - t * t).powi(2)
     };
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(at, color);
     let fracs = [0.1, 0.25, 0.45, 0.7, 1.0];
-    let n = edge.len() as u32;
+    let n_usize = edge.len();
+    let mut mesh = Mesh::default();
+    mesh.vertices.reserve(1 + fracs.len() * n_usize);
+    mesh.indices
+        .reserve(n_usize * 3 + (fracs.len() - 1) * n_usize * 6);
+    mesh.colored_vertex(at, color);
+    let n = n_usize as u32;
     for (ri, s) in fracs.iter().enumerate() {
         for q in &edge {
             let v = at + (*q - at) * *s;
@@ -246,19 +258,30 @@ pub fn rim(p: &Painter, rect: Rect, style: RimStyle) {
         s,
     );
     let lit = theme::effects() && style.reach.is_finite() && style.reach > 0.0;
-    let cols: Vec<Color32> = outer
-        .iter()
-        .map(|q| {
-            let t = if lit {
-                (1.0 - ((*q - style.at).length() / style.reach).min(1.0)).powf(1.5)
-            } else {
-                0.0
-            };
-            theme::mix(style.base, style.color, t)
-        })
-        .collect();
+    let color_at = |q: Pos2| {
+        let t = if lit {
+            (1.0 - ((q - style.at).length() / style.reach).min(1.0)).powf(1.5)
+        } else {
+            0.0
+        };
+        theme::mix(style.base, style.color, t)
+    };
+    let n = inner.len().min(outer.len());
     let mut mesh = Mesh::default();
-    band(&mut mesh, &inner, &cols, &outer, &cols);
+    mesh.vertices.reserve(n * 2);
+    mesh.indices.reserve(n * 6);
+    let n_u32 = n as u32;
+    for (ip, op) in inner.iter().zip(outer.iter()) {
+        mesh.colored_vertex(*ip, color_at(*op));
+    }
+    for op in outer.iter().take(n) {
+        mesh.colored_vertex(*op, color_at(*op));
+    }
+    for i in 0..n_u32 {
+        let j = (i + 1) % n_u32;
+        mesh.add_triangle(i, j, n_u32 + i);
+        mesh.add_triangle(j, n_u32 + j, n_u32 + i);
+    }
     p.add(Shape::mesh(mesh));
 }
 

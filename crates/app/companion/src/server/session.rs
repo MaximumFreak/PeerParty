@@ -449,8 +449,7 @@ pub(super) fn run_ws_session(
         } else {
             status_rem
         };
-        session_wake.wait_since(wake_seq, wait_dur);
-        if st.tap_misses > 0 && session_wake.snapshot() != wake_seq {
+        if session_wake.wait_since(wake_seq, wait_dur) && st.tap_misses > 0 {
             st.tap_misses = 0;
         }
     }

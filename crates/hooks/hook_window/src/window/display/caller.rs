@@ -37,7 +37,7 @@ pub(super) type ModeListEntry = ((bool, u32, String), Vec<u32>);
 /// either across Win32 display-enumeration detours.
 pub(super) struct DisplayState {
     /// Modules looked at by `from_graphics_driver`, by base.
-    pub(super) callers: traced::Mutex<Vec<(usize, Caller)>>,
+    pub(super) callers: peerparty_core::sync::RwLock<Vec<(usize, Caller)>>,
     /// The real numbered modes kept for `pane_mode`, per display (and A or W): the
     /// monitor's modes at its current resolution and colour depth, by their real numbers.
     pub(super) mode_lists: traced::Mutex<std::collections::VecDeque<ModeListEntry>>,
@@ -49,7 +49,7 @@ pub(super) struct DisplayState {
 impl DisplayState {
     const fn new() -> Self {
         Self {
-            callers: traced::Mutex::new("window.display.callers", Vec::new()),
+            callers: peerparty_core::sync::RwLock::new(Vec::new()),
             mode_lists: traced::Mutex::new(
                 "window.display.mode_lists",
                 std::collections::VecDeque::new(),
@@ -90,14 +90,29 @@ pub(super) fn from_graphics_driver() -> bool {
         (unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } != 0)
             .then_some(m as usize)
     };
-    static OUR_MODULE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    let ours = *OUR_MODULE.get_or_init(|| owner(from_graphics_driver as *const () as usize));
+    static OUR_MODULE: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    let (our_base, our_end) = *OUR_MODULE.get_or_init(|| {
+        let Some(base) = owner(from_graphics_driver as *const () as usize) else {
+            return (0, 0);
+        };
+        // Read SizeOfImage from the PE optional header (offset 0x50 from PE signature).
+        // SAFETY: `base` is the mapped base address of this loaded DLL with valid PE headers.
+        let size = unsafe {
+            let e_lfanew = std::ptr::read_unaligned((base + 0x3c) as *const u32) as usize;
+            std::ptr::read_unaligned((base + e_lfanew + 0x50) as *const u32) as usize
+        };
+        (base, base.saturating_add(size))
+    });
     for &f in frames.get(..n).unwrap_or(&frames) {
+        let addr = f as usize;
+        if our_base != 0 && addr >= our_base && addr < our_end {
+            continue;
+        }
         // Code outside any module (a game's generated code, another program's patch).
-        let Some(m) = owner(f as usize) else {
+        let Some(m) = owner(addr) else {
             return false;
         };
-        let kind = if Some(m) == ours {
+        let kind = if our_base != 0 && m == our_base {
             Caller::Passed
         } else {
             caller_kind(m)
@@ -122,14 +137,7 @@ pub(in crate::window) fn classify_caller_path(path: &str, sys32: &str, syswow64:
 }
 
 pub(in crate::window) fn caller_kind(m: usize) -> Caller {
-    if let Some(&(_, k)) = lock_ordered(
-        &DISPLAY.callers,
-        LockLevel::Window,
-        "window.display.callers",
-    )
-    .iter()
-    .find(|(b, _)| *b == m)
-    {
+    if let Some(&(_, k)) = DISPLAY.callers.read().iter().find(|(b, _)| *b == m) {
         return k;
     }
     let mut buf = [0u16; 520];
@@ -162,12 +170,8 @@ pub(in crate::window) fn caller_kind(m: usize) -> Caller {
             "window: {name} (a graphics driver) asks for the screen's size: it's told the real one, not the pane's (told the pane's, it takes the display for the game's window as fullscreen)"
         );
     }
-    let mut c = lock_ordered(
-        &DISPLAY.callers,
-        LockLevel::Window,
-        "window.display.callers",
-    );
-    if c.len() < 256 {
+    let mut c = DISPLAY.callers.write();
+    if c.len() < 256 && !c.iter().any(|(b, _)| *b == m) {
         c.push((m, kind));
     }
     kind

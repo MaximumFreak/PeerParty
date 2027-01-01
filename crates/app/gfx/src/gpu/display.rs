@@ -344,14 +344,25 @@ impl DisplayProbe {
                             Ok(g) => g,
                             Err(e) => e.into_inner(),
                         };
-                        let _ = p.wake_cv.wait_timeout_while(
-                            guard,
-                            std::time::Duration::from_secs(1),
-                            |_| {
+                        if p.paused.load(std::sync::atomic::Ordering::Acquire)
+                            && !p.stop.load(std::sync::atomic::Ordering::Acquire)
+                            && !p.probe_now.load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            let _guard = p.wake_cv.wait_while(guard, |_| {
                                 !p.stop.load(std::sync::atomic::Ordering::Acquire)
                                     && !p.probe_now.load(std::sync::atomic::Ordering::Acquire)
-                            },
-                        );
+                                    && p.paused.load(std::sync::atomic::Ordering::Acquire)
+                            });
+                        } else {
+                            let _guard = p.wake_cv.wait_timeout_while(
+                                guard,
+                                std::time::Duration::from_secs(5),
+                                |_| {
+                                    !p.stop.load(std::sync::atomic::Ordering::Acquire)
+                                        && !p.probe_now.load(std::sync::atomic::Ordering::Acquire)
+                                },
+                            );
+                        }
                     }
                     if p.stop.load(std::sync::atomic::Ordering::Acquire) {
                         break;
@@ -381,19 +392,17 @@ impl DisplayProbe {
             .paused
             .swap(paused, std::sync::atomic::Ordering::AcqRel);
         if was && !paused {
-            self.probe_now
-                .store(true, std::sync::atomic::Ordering::Release);
-            let _guard = match self.wake_lock.lock() {
-                Ok(g) => g,
-                Err(e) => e.into_inner(),
-            };
-            self.wake_cv.notify_all();
+            self.notify_change();
         }
     }
 
     pub(super) fn set_monitor(&self, monitor: usize) {
         self.monitor
             .store(monitor, std::sync::atomic::Ordering::Release);
+        self.notify_change();
+    }
+
+    pub fn notify_change(&self) {
         self.probe_now
             .store(true, std::sync::atomic::Ordering::Release);
         let _guard = match self.wake_lock.lock() {
