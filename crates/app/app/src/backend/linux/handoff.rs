@@ -46,7 +46,7 @@ fn write_handoff_pid_file(
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&target)?;
     if !f.metadata()?.file_type().is_file() {
         return Err(std::io::Error::new(

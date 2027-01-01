@@ -218,8 +218,13 @@ impl SlotSpawnContext {
                 has_compat,
             )
         {
-            let _ = std::fs::create_dir_all(&slot_compat);
-            extra_mounts.push(slot_compat.clone());
+            match std::fs::create_dir_all(&slot_compat) {
+                Ok(()) => extra_mounts.push(slot_compat.clone()),
+                Err(e) => launch::shell_note(&format!(
+                    "proton: failed to create slot compat dir {}: {e}",
+                    slot_compat.display()
+                )),
+            }
             env.set(
                 "STEAM_COMPAT_DATA_PATH",
                 slot_compat.to_string_lossy().into_owned(),
@@ -602,20 +607,33 @@ fn collect_session_exits(
     // Share a single bounded deadline across all waiters so a wedged child never
     // delays teardown linearly with player count.
     const WAITER_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
+    const SIGKILL_GRACE_TIMEOUT: Duration = Duration::from_millis(500);
     let until = Instant::now() + WAITER_JOIN_TIMEOUT;
+    let mut killed_remaining = false;
+    let mut kill_until = until;
     let mut exits = Vec::with_capacity(waiters.len());
     for (i, (pid, waiter)) in waiters.into_iter().enumerate() {
         while !waiter.is_finished() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
         if !waiter.is_finished() {
-            if let Some(group) = groups.iter().find(|g| g.pid == pid) {
-                group.signal(libc::SIGKILL);
+            if !killed_remaining {
+                killed_remaining = true;
+                for group in groups {
+                    group.signal(libc::SIGKILL);
+                }
+                kill_until = Instant::now() + SIGKILL_GRACE_TIMEOUT;
             }
+            while !waiter.is_finished() && Instant::now() < kill_until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        if !waiter.is_finished() {
             launch::shell_note(&format!(
-                "session: player {} (pid {pid}) waiter did not exit within {}s; detaching",
+                "session: player {} (pid {pid}) waiter did not exit within {}s + {}ms SIGKILL grace; detaching (unreaped)",
                 i + 1,
-                WAITER_JOIN_TIMEOUT.as_secs()
+                WAITER_JOIN_TIMEOUT.as_secs(),
+                SIGKILL_GRACE_TIMEOUT.as_millis()
             ));
             exits.push(launch::report_exit(log_dir, exe, pid, Some(137), None));
             continue;
