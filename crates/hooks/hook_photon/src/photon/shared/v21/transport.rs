@@ -247,9 +247,10 @@ impl Server {
         b.extend_from_slice(&tick.to_le_bytes());
         b.extend_from_slice(&0i32.to_le_bytes());
         let mut messages = Vec::new();
+        let mut one = Vec::new();
         let mut count = 0;
         while let Some(m) = c.out.front() {
-            let mut one = Vec::new();
+            one.clear();
             m.write(&mut one);
             if count > 0 && b.len() - 8 + one.len() > MESSAGE_BYTES {
                 break;

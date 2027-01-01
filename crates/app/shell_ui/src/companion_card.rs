@@ -122,20 +122,25 @@ fn draw_connected_banner(
         "{}×{} @{}Hz · {:.1} ms RTT · {:.0} fps · {:.1} Mbps",
         c.viewport.0, c.viewport.1, c.refresh_hz, c.rtt_ms, c.fps, mbps
     );
-    let pipeline = format!(
-        "{} · {}{}",
-        if c.renderer.is_empty() {
-            "Browser GPU"
-        } else {
-            &c.renderer
-        },
-        c.codec,
-        if c.encoder.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", c.encoder)
-        }
-    );
+    let renderer = if c.renderer.is_empty() {
+        "Browser GPU"
+    } else {
+        c.renderer.as_str()
+    };
+    let enc_cap = if c.encoder.is_empty() {
+        0
+    } else {
+        c.encoder.len() + 3
+    };
+    let mut pipeline = String::with_capacity(renderer.len() + 4 + c.codec.len() + enc_cap);
+    pipeline.push_str(renderer);
+    pipeline.push_str(" · ");
+    pipeline.push_str(&c.codec);
+    if !c.encoder.is_empty() {
+        pipeline.push_str(" (");
+        pipeline.push_str(&c.encoder);
+        pipeline.push(')');
+    }
     egui::Frame::new()
         .fill(Color32::from_rgba_unmultiplied(
             GOOD.r(),

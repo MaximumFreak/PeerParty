@@ -94,14 +94,15 @@ pub(super) fn tokens(s: &str) -> Result<Vec<Tok>, SqlError> {
                 i += 1;
             }
         } else {
-            let two: String = b
-                .get(i..(i + 2).min(b.len()))
-                .unwrap_or_default()
-                .iter()
-                .collect();
-            let op = ["<=", ">=", "<>", "!=", "==", "||"]
-                .into_iter()
-                .find(|o| *o == two);
+            let op = match (c, b.get(i + 1)) {
+                ('<', Some('=')) => Some("<="),
+                ('>', Some('=')) => Some(">="),
+                ('<', Some('>')) => Some("<>"),
+                ('!', Some('=')) => Some("!="),
+                ('=', Some('=')) => Some("=="),
+                ('|', Some('|')) => Some("||"),
+                _ => None,
+            };
             if let Some(op) = op {
                 out.push(Tok::Op(op));
                 i += 2;
@@ -141,7 +142,10 @@ pub(super) enum Expr {
 /// call themselves: past these it is refused, well short of what the stack holds. Real
 /// filters are a handful of comparisons.
 pub(super) const MAX_TOKENS: usize = 512;
+#[cfg(test)]
 pub(super) const MAX_NESTING: usize = 24;
+#[cfg(not(test))]
+const MAX_NESTING: usize = 24;
 
 pub(super) struct P {
     pub(super) t: Vec<Tok>,
