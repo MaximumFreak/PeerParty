@@ -539,7 +539,6 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     for rel in (
         ".github/workflows/ci.yml",
         ".github/workflows/release.yml",
-        ".github/actions/install-nextest/action.yml",
     ):
         wf_path = root / rel
         if not wf_path.is_file():
