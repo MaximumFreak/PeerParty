@@ -248,31 +248,35 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: Invalid buffer arguments are delegated to the real `GetRawInputDeviceList`.
             return unsafe { real.call(list, count, size) };
         }
-        // Every device there is, then the ones this copy may see.
-        let mut all: Vec<RawDevice> = Vec::new();
-        let mut fetched = false;
+        let mut stack_buf = [RawDevice { handle: 0, kind: 0 }; 32];
+        let mut heap_buf: Vec<RawDevice> = Vec::new();
+        let mut fetched: Option<usize> = None;
+        let mut on_heap = false;
         for _ in 0..4 {
+            let mut room = 32u32;
+            // SAFETY: `stack_buf` holds 32 `RawDevice` entries.
+            let got = unsafe { real.call(stack_buf.as_mut_ptr(), &mut room, size) };
+            if got != u32::MAX { fetched = Some(got as usize); break; }
             let mut n = 0u32;
             // SAFETY: Queries required device count with null output list.
             if unsafe { real.call(std::ptr::null_mut(), &mut n, size) } == u32::MAX {
                 // SAFETY: Forwards caller arguments when querying device count fails.
                 return unsafe { real.call(list, count, size) };
             }
-            all.resize(n as usize + 4, RawDevice { handle: 0, kind: 0 });
-            let mut room = all.len() as u32;
-            // SAFETY: `all` has capacity `room` `RawDevice` entries.
-            let got = unsafe { real.call(all.as_mut_ptr(), &mut room, size) };
-            if got != u32::MAX {
-                all.truncate(got as usize);
-                fetched = true;
-                break;
+            if n as usize > 32 {
+                heap_buf.resize(n as usize + 4, RawDevice { handle: 0, kind: 0 });
+                let mut hroom = heap_buf.len() as u32;
+                // SAFETY: `heap_buf` holds `hroom` `RawDevice` entries.
+                let hgot = unsafe { real.call(heap_buf.as_mut_ptr(), &mut hroom, size) };
+                if hgot != u32::MAX { heap_buf.truncate(hgot as usize); fetched = Some(heap_buf.len()); on_heap = true; break; }
+                heap_buf.clear();
             }
-            all.clear();
         }
-        if !fetched {
+        let Some(before) = fetched else {
             // SAFETY: Retry loop exhausted; forwards caller arguments to the real export.
             return unsafe { real.call(list, count, size) };
-        }
+        };
+        let all: &mut [RawDevice] = if on_heap { &mut heap_buf } else { stack_buf.get_mut(..before).unwrap_or(&mut stack_buf) };
         let standby_anchor = if device::needs_carrier_anchor(&snap) {
             let is_wine = crate::sys::wine::is_wine();
             let latched = device::standby_anchor();
@@ -334,37 +338,35 @@ crate::sys::ffi::ffi_fn! {
             device::set_standby_anchor(None);
             0
         };
-        let log_dropped = !STATE.dropped_list_told.load(Ordering::Relaxed);
-        let before = all.len();
-        let mut dropped: Option<Vec<String>> = log_dropped.then(Vec::new);
-        all.retain(|d| match d.kind {
-            RIM_TYPEHID => {
-                if standby_anchor != 0 && d.handle == standby_anchor {
-                    return true;
-                }
-                if let Some(h) = device::of_raw(d.handle)
-                    && device::is_others(&h, &snap)
-                {
-                    if let Some(list) = &mut dropped {
-                        list.push(format!("{:04x}:{:04x}", h.vid, h.pid));
+        let mut dropped: Option<Vec<String>> = (!STATE.dropped_list_told.load(Ordering::Relaxed)).then(Vec::new);
+        let mut kept_len = 0usize;
+        for read_i in 0..before {
+            let Some(&d) = all.get(read_i) else { break };
+            let keep = match d.kind {
+                RIM_TYPEHID if standby_anchor != 0 && d.handle == standby_anchor => true,
+                RIM_TYPEHID => match device::of_raw(d.handle).filter(|h| device::is_others(h, &snap)) {
+                    Some(h) => {
+                        if let Some(list) = &mut dropped {
+                            list.push(format!("{:04x}:{:04x}", h.vid, h.pid));
+                        }
+                        false
                     }
-                    return false;
-                }
-                true
+                    None => true,
+                },
+                RIM_TYPEKEYBOARD if snap.keyboard.device_key != 0 => device::kbm_key_of_raw(d.handle) == snap.keyboard.device_key,
+                RIM_TYPEMOUSE if snap.mouse.device_key != 0 => device::kbm_key_of_raw(d.handle) == snap.mouse.device_key,
+                _ => true,
+            };
+            if keep {
+                if let Some(dst) = all.get_mut(kept_len) { *dst = d; }
+                kept_len += 1;
             }
-            RIM_TYPEKEYBOARD if snap.keyboard.device_key != 0 => {
-                device::kbm_key_of_raw(d.handle) == snap.keyboard.device_key
-            }
-            RIM_TYPEMOUSE if snap.mouse.device_key != 0 => {
-                device::kbm_key_of_raw(d.handle) == snap.mouse.device_key
-            }
-            _ => true,
-        });
-        if before != all.len() && !STATE.dropped_list_told.swap(true, Ordering::Relaxed) {
-            let summary = dropped.map(|v| v.join(", ")).unwrap_or_default();
-            log!("input: Raw Input's device list leaves out {} other players' controllers ({})", before - all.len(), summary);
         }
-        let n = all.len() as u32;
+        if before != kept_len && !STATE.dropped_list_told.swap(true, Ordering::Relaxed) {
+            let summary = dropped.map(|v| v.join(", ")).unwrap_or_default();
+            log!("input: Raw Input's device list leaves out {} other players' controllers ({})", before - kept_len, summary);
+        }
+        let n = kept_len as u32;
         if list.is_null() {
             // SAFETY: Checked `count` is non-null.
             unsafe { *count = n };
@@ -378,8 +380,8 @@ crate::sys::ffi::ffi_fn! {
             unsafe { windows_sys::Win32::Foundation::SetLastError(ERROR_INSUFFICIENT_BUFFER) };
             return u32::MAX;
         }
-        // SAFETY: Caller buffer `list` has room for at least `n == all.len()` `RawDevice` entries.
-        unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), list, all.len()) };
+        // SAFETY: Caller buffer `list` has room for at least `n == kept_len` `RawDevice` entries.
+        unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), list, kept_len) };
         n
     }
 }
@@ -425,11 +427,18 @@ crate::sys::ffi::ffi_fn! {
         if cmd != RID_INPUT || data.is_null() || rc == u32::MAX || (rc as usize) < 4 {
             return rc;
         }
-        let err = crate::sys::win::LastErrorGuard::new();
         // `rc`: the bytes written to `data` (the process's own layout, whatever Windows'
         // is: `GetRawInputData` converts it).
         // SAFETY: `data` is non-null and the real `GetRawInputData` wrote `rc` bytes into it.
         let report = unsafe { std::slice::from_raw_parts_mut(data, rc as usize) };
+        if let Some(kind_bytes) = report.first_chunk::<4>().copied() {
+            match u32::from_le_bytes(kind_bytes) {
+                RIM_TYPEKEYBOARD | RIM_TYPEMOUSE if matches!(kbm::kbm_policy(), kbm::KbmPolicy::PassThrough) && !has_overlay_hotkeys() => return rc,
+                RIM_TYPEHID if policy() == Policy::PassThrough => return rc,
+                _ => {}
+            }
+        }
+        let err = crate::sys::win::LastErrorGuard::new();
         let kept = keep_raw(report, RAW_HEADER);
         let res = finalize_raw_input_data(report, RAW_HEADER, rc, kept);
         if res == u32::MAX {
@@ -922,10 +931,7 @@ pub(super) fn releases_only_at(kind: u32, report: &mut [u8], header: usize) -> b
             if let Some(dst) = report.get_mut(m + 4..m + 6) {
                 dst.copy_from_slice(&ups.to_le_bytes());
             }
-            if let Some(dst) = report.get_mut(m + 6..m + 8) {
-                dst.fill(0);
-            }
-            if let Some(dst) = report.get_mut(m + 8..m + 20) {
+            if let Some(dst) = report.get_mut(m + 6..m + 20) {
                 dst.fill(0);
             }
             true

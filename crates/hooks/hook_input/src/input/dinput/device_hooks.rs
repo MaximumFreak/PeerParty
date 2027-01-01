@@ -209,6 +209,19 @@ fn tick_count() -> u32 {
     unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() }
 }
 
+fn store_kb_last(this: usize, given: &[u8; 256]) {
+    update_dev(this, |k| {
+        if let Some(arc) = k.last.as_mut()
+            && let Some(dst) = Arc::get_mut(arc)
+            && dst.len() == given.len()
+        {
+            dst.copy_from_slice(given);
+        } else {
+            k.last = Some(given.as_slice().into());
+        }
+    });
+}
+
 /// Handles buffered `GetDeviceData` filtering for keyboard devices.
 ///
 /// # Safety
@@ -257,7 +270,7 @@ unsafe fn dev_data_keyboard(
                 )
             };
             if flags & DIGDD_PEEK == 0 && (w > 0 || !has_prev) {
-                update_dev(this, |k| k.last = Some(given.as_slice().into()));
+                store_kb_last(this, &given);
             }
             // SAFETY: Caller guarantees `count` is non-null and writable.
             unsafe { *count = w };
@@ -294,7 +307,7 @@ unsafe fn dev_data_keyboard(
             )
         };
         if flags & DIGDD_PEEK == 0 && (w > 0 || !has_prev) {
-            update_dev(this, |k| k.last = Some(given.as_slice().into()));
+            store_kb_last(this, &given);
         }
         // SAFETY: Caller guarantees `count` is non-null and writable.
         unsafe { *count = w };
