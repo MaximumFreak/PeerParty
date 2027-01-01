@@ -130,23 +130,22 @@ pub fn lock_loaded<'a, T, L>(
     load: impl FnOnce() -> L,
     apply: impl FnOnce(&mut T, L),
 ) -> crate::sys::lock_order::OrderedGuard<peerparty_core::sync::traced::MutexGuard<'a, T>> {
-    let needs_load = {
-        let st = crate::sys::lock_order::lock_ordered(
-            mutex,
-            crate::sys::lock_order::LockLevel::SdkState,
-            lock_name,
-        );
-        !is_loaded(&st)
-    };
-    let loaded = needs_load.then(load);
+    let st = crate::sys::lock_order::lock_ordered(
+        mutex,
+        crate::sys::lock_order::LockLevel::SdkState,
+        lock_name,
+    );
+    if is_loaded(&st) {
+        return st;
+    }
+    drop(st);
+    let data = load();
     let mut st = crate::sys::lock_order::lock_ordered(
         mutex,
         crate::sys::lock_order::LockLevel::SdkState,
         lock_name,
     );
-    if let Some(data) = loaded
-        && !is_loaded(&st)
-    {
+    if !is_loaded(&st) {
         apply(&mut st, data);
     }
     st
