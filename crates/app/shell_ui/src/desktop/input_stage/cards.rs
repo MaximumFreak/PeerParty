@@ -243,10 +243,18 @@ fn draw_card_header(
         let (pr, _) = ui.allocate_exact_size(vec2(28.0, 22.0), Sense::hover());
         ui.painter()
             .rect_filled(pr, 6.0, accent.gamma_multiply(0.22));
+        const PLAYER_LABELS: [&str; 16] = [
+            "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13",
+            "P14", "P15", "P16",
+        ];
+        let p_lbl: std::borrow::Cow<'static, str> = PLAYER_LABELS.get(idx).copied().map_or_else(
+            || std::borrow::Cow::Owned(format!("P{}", idx + 1)),
+            std::borrow::Cow::Borrowed,
+        );
         ui.painter().text(
             pr.center(),
             Align2::CENTER_CENTER,
-            format!("P{}", idx + 1),
+            p_lbl.as_ref(),
             theme::strong(11.5),
             accent,
         );

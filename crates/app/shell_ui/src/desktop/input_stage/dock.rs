@@ -407,10 +407,10 @@ fn draw_dock_device(ui: &mut egui::Ui, args: DockDeviceArgs<'_>) -> Option<Optio
     // Quick-assign P1..PN mini-buttons at bottom-right.
     let pills = layout_quick_assign_pills(rect, player_count, true);
 
-    let sub = if active {
-        format!("● {} · {badge}", t!("input_stage.active"))
+    let sub: std::borrow::Cow<'_, str> = if active {
+        std::borrow::Cow::Owned(format!("● {} · {badge}", t!("input_stage.active")))
     } else {
-        badge.to_string()
+        std::borrow::Cow::Borrowed(badge)
     };
     paint_device_card_body(
         ui,

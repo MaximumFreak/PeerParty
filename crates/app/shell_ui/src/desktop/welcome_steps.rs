@@ -10,6 +10,87 @@ use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, GOOD, TEXT, TEXT2, TEXT3, VIOLET, WARN};
 use peerparty_ui_kit::widgets::{self, Kind};
 
+struct CachedChoiceGalleys {
+    ppp_bits: u32,
+    lang: &'static str,
+    width_bits: u32,
+    title: String,
+    sub: String,
+    fixed: Option<String>,
+    badge_text_w: Option<f32>,
+    title_galley: std::sync::Arc<egui::Galley>,
+    sub_galley: std::sync::Arc<egui::Galley>,
+}
+
+fn cached_choice_galleys(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    width: f32,
+    title: &str,
+    sub: &str,
+    fixed: Option<&str>,
+) -> (
+    Option<f32>,
+    std::sync::Arc<egui::Galley>,
+    std::sync::Arc<egui::Galley>,
+) {
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let width_bits = width.to_bits();
+    let id = egui::Id::unique(("welcome-choice-galleys", title));
+    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedChoiceGalleys>>(id))
+        && hit.ppp_bits == ppp_bits
+        && hit.lang == lang
+        && hit.width_bits == width_bits
+        && hit.title == title
+        && hit.sub == sub
+        && hit.fixed.as_deref() == fixed
+    {
+        return (
+            hit.badge_text_w,
+            std::sync::Arc::clone(&hit.title_galley),
+            std::sync::Arc::clone(&hit.sub_galley),
+        );
+    }
+    let badge_text_w = fixed.map(|badge| {
+        painter
+            .layout_no_wrap(badge.to_owned(), theme::strong(11.0), Color32::PLACEHOLDER)
+            .size()
+            .x
+    });
+    let right_pad = badge_text_w.map_or(56.0, |bw| bw + 42.0);
+    let text_w = (width - 72.0 - right_pad).max(80.0);
+    let title_galley = painter.layout(
+        title.to_owned(),
+        theme::strong(15.5),
+        Color32::PLACEHOLDER,
+        text_w,
+    );
+    let sub_galley = painter.layout(
+        sub.to_owned(),
+        theme::font(12.5),
+        Color32::PLACEHOLDER,
+        text_w,
+    );
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            std::sync::Arc::new(CachedChoiceGalleys {
+                ppp_bits,
+                lang,
+                width_bits,
+                title: title.to_owned(),
+                sub: sub.to_owned(),
+                fixed: fixed.map(str::to_owned),
+                badge_text_w,
+                title_galley: std::sync::Arc::clone(&title_galley),
+                sub_galley: std::sync::Arc::clone(&sub_galley),
+            }),
+        );
+    });
+    (badge_text_w, title_galley, sub_galley)
+}
+
 /// A big choice the setup offers: an icon, what it is, and whether it's picked. One
 /// that's always on (`fixed`) says so in a badge rather than a tick that can't be
 /// unticked.
@@ -23,20 +104,8 @@ fn choice(
     fixed: Option<&str>,
 ) -> egui::Response {
     let w = ui.available_width();
-    let badge_text_w = fixed.map(|badge| {
-        ui.painter()
-            .layout_no_wrap(badge.to_string(), theme::strong(11.0), TEXT)
-            .size()
-            .x
-    });
-    let right_pad = badge_text_w.map_or(56.0, |bw| bw + 42.0);
-    let text_w = (w - 72.0 - right_pad).max(80.0);
-    let title_galley = ui
-        .painter()
-        .layout(title.to_string(), theme::strong(15.5), TEXT, text_w);
-    let galley = ui
-        .painter()
-        .layout(sub.to_string(), theme::font(12.5), TEXT2, text_w);
+    let (badge_text_w, title_galley, galley) =
+        cached_choice_galleys(ui.ctx(), ui.painter(), w, title, sub, fixed);
     let h = (title_galley.size().y + galley.size().y + 32.0).max(70.0);
     let (rect, resp) = ui.allocate_exact_size(
         vec2(w, h),
@@ -706,5 +775,63 @@ pub(super) mod tests {
         };
         Welcome::new(&p, &backend).apply(&mut p, &backend);
         assert!(p.auto_accept && p.internet);
+    }
+
+    #[test]
+    fn choice_galley_cache_hits_and_invalidates_on_ppp_and_text() {
+        let ctx = egui::Context::default();
+        let mut t1 = None;
+        let mut t2 = None;
+        let mut t_diff = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            t1 = Some(
+                cached_choice_galleys(ui.ctx(), ui.painter(), 420.0, "Online", "Play", None).1,
+            );
+            t2 = Some(
+                cached_choice_galleys(ui.ctx(), ui.painter(), 420.0, "Online", "Play", None).1,
+            );
+            t_diff = Some(
+                cached_choice_galleys(
+                    ui.ctx(),
+                    ui.painter(),
+                    420.0,
+                    "Online",
+                    "Play",
+                    Some("Always on"),
+                )
+                .1,
+            );
+        })
+        .textures_delta
+        .clear();
+        if let (Some(a), Some(b), Some(c)) = (t1.as_ref(), t2.as_ref(), t_diff.as_ref()) {
+            assert!(std::sync::Arc::ptr_eq(a, b));
+            assert!(!std::sync::Arc::ptr_eq(a, c));
+        } else {
+            panic!("expected cached choice galleys");
+        }
+
+        ctx.set_pixels_per_point(2.0);
+        let mut t_scaled = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            t_scaled = Some(
+                cached_choice_galleys(
+                    ui.ctx(),
+                    ui.painter(),
+                    420.0,
+                    "Online",
+                    "Play",
+                    Some("Always on"),
+                )
+                .1,
+            );
+        })
+        .textures_delta
+        .clear();
+        if let (Some(c), Some(s)) = (t_diff.as_ref(), t_scaled.as_ref()) {
+            assert!(!std::sync::Arc::ptr_eq(c, s));
+        } else {
+            panic!("expected scaled choice galley");
+        }
     }
 }

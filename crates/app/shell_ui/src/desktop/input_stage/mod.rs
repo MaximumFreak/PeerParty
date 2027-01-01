@@ -538,16 +538,53 @@ fn draw_wizard_or_selection_banner(
     wizard_banner_hovered
 }
 
+#[derive(Clone, Default)]
+struct ButtonWidthCache {
+    ppp_bits: u32,
+    lang: &'static str,
+    entries: std::collections::HashMap<String, f32>,
+}
+
+const BTN_WIDTH_CACHE_CAP: usize = 64;
+
+fn cached_button_label_width(ctx: &egui::Context, painter: &egui::Painter, label: &str) -> f32 {
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let id = egui::Id::unique("input-stage-btn-widths");
+    if let Some(w) = ctx.data(|d| {
+        d.get_temp::<ButtonWidthCache>(id)
+            .filter(|c| c.ppp_bits == ppp_bits && c.lang == lang)
+            .and_then(|c| c.entries.get(label).copied())
+    }) {
+        return w;
+    }
+    let w = painter
+        .layout_no_wrap(label.to_owned(), theme::strong(14.0), Color32::PLACEHOLDER)
+        .size()
+        .x;
+    ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_insert_with(id, ButtonWidthCache::default);
+        if cache.ppp_bits != ppp_bits || cache.lang != lang {
+            cache.ppp_bits = ppp_bits;
+            cache.lang = lang;
+            cache.entries.clear();
+        }
+        if cache.entries.len() >= BTN_WIDTH_CACHE_CAP {
+            cache.entries.clear();
+        }
+        cache.entries.insert(label.to_owned(), w);
+    });
+    w
+}
+
 fn button_width(ui: &egui::Ui, has_icon: bool, label: &str) -> f32 {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), theme::strong(14.0), TEXT);
     let icon_w = if has_icon {
         if label.is_empty() { 16.0 } else { 24.0 }
     } else {
         0.0
     };
-    galley.size().x + icon_w + if label.is_empty() { 18.0 } else { 30.0 }
+    let text_w = cached_button_label_width(ui.ctx(), ui.painter(), label);
+    text_w + icon_w + if label.is_empty() { 18.0 } else { 30.0 }
 }
 
 #[cfg(test)]
