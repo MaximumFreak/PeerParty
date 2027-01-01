@@ -422,8 +422,18 @@ impl Session {
                 }
             } else if self.probe_until.is_some_and(|t| now < t) && now >= self.next_probe {
                 let ping = ping_frame(self, now);
-                for a in self.alt.clone() {
-                    self.send_plain_to(cx, a, &ping, now);
+                let mut alts = [self.addr; MAX_ALT];
+                let mut n_alts = 0usize;
+                for &a in &self.alt {
+                    if let Some(slot) = alts.get_mut(n_alts) {
+                        *slot = a;
+                        n_alts += 1;
+                    }
+                }
+                if let Some(slice) = alts.get(..n_alts) {
+                    for &a in slice {
+                        self.send_plain_to(cx, a, &ping, now);
+                    }
                 }
                 self.next_probe = now + PROBE_EVERY;
             }

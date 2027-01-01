@@ -372,10 +372,10 @@ fn packet_cache_skips_closed_tcp_stream() {
         local_addr: None,
         out: Mutex::new(Some(tx)),
         queued: AtomicUsize::new(0),
+        sent: AtomicU64::new(0),
         acked: AtomicU64::new(0),
         closed: AtomicBool::new(false),
         flow: Mutex::new(Flow {
-            sent: 0,
             acked: 0,
             state: FlowState::Open,
             reading: true,

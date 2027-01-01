@@ -349,6 +349,66 @@ impl Lan {
         )
     }
 
+    fn finish_relay_snaps(
+        &self,
+        snaps: Vec<(PeerId, Option<IpAddr>, Option<Arc<Conn>>)>,
+    ) -> Vec<(PeerId, bool, Option<IpAddr>)> {
+        snaps
+            .into_iter()
+            .map(|(id, shown, conn)| {
+                let is_internet = conn.as_ref().is_some_and(|c| self.inner.internet(c));
+                let game_ip = if is_internet {
+                    None
+                } else {
+                    conn.as_ref()
+                        .filter(|c| self.inner.tunnel(c).is_none())
+                        .map(|c| c.addr.ip())
+                        .or(shown)
+                };
+                (id, is_internet, game_ip)
+            })
+            .collect()
+    }
+
+    /// Snapshots `(peer, is_internet, game_address)` for `ids` under a single
+    /// `state` lock pass (outside any caller lock).
+    pub fn relay_peer_info(&self, ids: &[PeerId]) -> Vec<(PeerId, bool, Option<IpAddr>)> {
+        let snaps = {
+            let s = self.inner.state.lock();
+            ids.iter()
+                .map(|id| {
+                    let p = s.peers.get(id);
+                    let shown = p.map(|p| p.shown);
+                    let conn = p.filter(|p| p.connected()).map(|p| p.conn.clone());
+                    (*id, shown, conn)
+                })
+                .collect()
+        };
+        self.finish_relay_snaps(snaps)
+    }
+
+    /// Snapshots `(peer, is_internet, game_address)` ordered by standing under a
+    /// single `state` lock pass.
+    pub fn standing_relay_peers(&self) -> Vec<(PeerId, bool, Option<IpAddr>)> {
+        let snaps = {
+            let s = self.inner.state.lock();
+            let ids = by_standing(
+                s.peers
+                    .iter()
+                    .map(|(id, p)| (p.trust, p.relayed, p.joined, *id)),
+            );
+            ids.into_iter()
+                .map(|id| {
+                    let p = s.peers.get(&id);
+                    let shown = p.map(|p| p.shown);
+                    let conn = p.filter(|p| p.connected()).map(|p| p.conn.clone());
+                    (id, shown, conn)
+                })
+                .collect()
+        };
+        self.finish_relay_snaps(snaps)
+    }
+
     /// Returns the display name of `id`, or `None` if not connected.
     pub fn peer_name(&self, id: PeerId) -> Option<String> {
         if id == self.inner.me {
