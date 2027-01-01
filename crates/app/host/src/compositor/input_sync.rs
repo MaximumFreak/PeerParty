@@ -83,13 +83,17 @@ impl CompositorWindow {
     /// minimize/restore across monitors, and refreshes aspect-fitted DWM thumbnails.
     pub fn maintain(&mut self, instances: &[InstanceConn], pending: &[u32]) {
         let shown = self.display_panes();
-        let pane_mons: Vec<usize> = (0..shown.len()).map(|i| self.pane_monitor(i)).collect();
+        let mut mons_buf = [0usize; 8];
+        let mut mons_vec = Vec::new();
+        let pane_mons = fill_pane_monitors(shown.len(), &mut mons_buf, &mut mons_vec, |i| {
+            self.pane_monitor(i)
+        });
         surface::maintain_outputs(
             &mut self.platform,
             &mut self.outputs,
             &self.monitors,
             &shown,
-            &pane_mons,
+            pane_mons,
             instances,
             pending,
         );
@@ -149,5 +153,48 @@ impl CompositorWindow {
             rotation: self.slots.get(i).map_or(0, |s| s.rotation),
             screen_pane: self.screen_pane(i),
         }
+    }
+}
+
+fn fill_pane_monitors<'a>(
+    count: usize,
+    stack: &'a mut [usize; 8],
+    heap: &'a mut Vec<usize>,
+    mut pane_monitor: impl FnMut(usize) -> usize,
+) -> &'a [usize] {
+    if count <= stack.len() {
+        for (i, slot) in stack.iter_mut().take(count).enumerate() {
+            *slot = pane_monitor(i);
+        }
+        stack.get(..count).unwrap_or(&[])
+    } else {
+        heap.clear();
+        heap.reserve(count);
+        for i in 0..count {
+            heap.push(pane_monitor(i));
+        }
+        heap.as_slice()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_pane_monitors_uses_stack_then_heap_fallback() {
+        let mut stack = [0usize; 8];
+        let mut heap = Vec::new();
+        let small = fill_pane_monitors(4, &mut stack, &mut heap, |i| i + 10);
+        assert_eq!(small, &[10, 11, 12, 13]);
+        assert!(heap.is_empty());
+
+        let exact = fill_pane_monitors(8, &mut stack, &mut heap, |i| i * 2);
+        assert_eq!(exact, &[0, 2, 4, 6, 8, 10, 12, 14]);
+        assert!(heap.is_empty());
+
+        let large = fill_pane_monitors(10, &mut stack, &mut heap, |i| i + 1);
+        assert_eq!(large, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(heap.len(), 10);
     }
 }
