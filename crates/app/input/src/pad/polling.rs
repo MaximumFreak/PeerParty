@@ -81,40 +81,42 @@ impl Pads {
         self.correlate_xinput_hid();
         {
             let mut hid = self.hid.lock();
+            let before_len = hid.len();
             hid.retain(|h| h.alive.load(Ordering::Acquire));
+            if hid.len() != before_len {
+                self.hid_gen.fetch_add(1, Ordering::Release);
+            }
             #[cfg(target_os = "linux")]
             if let Some(ref last_path) = self.hid_last_active
                 && !hid.iter().any(|h| h.path == *last_path)
             {
                 self.hid_last_active = None;
             }
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            std::hash::Hash::hash(&hid.len(), &mut hasher);
-            for h in hid.iter() {
-                std::hash::Hash::hash(
-                    &(
-                        Arc::as_ptr(&h.alive) as usize,
-                        h.vid,
-                        h.pid,
-                        h.path.as_str(),
-                        h.serial_key,
-                        h.inst_key,
-                    ),
-                    &mut hasher,
-                );
-            }
-            let sig = std::hash::Hasher::finish(&hasher);
-            if self.hid_meta_sig != sig || self.hid_meta.len() != hid.len() {
+            let mut gen_now = self.hid_gen.load(Ordering::Acquire);
+            if self.hid_meta_gen != gen_now || self.hid_meta.len() != hid.len() {
+                if self.hid_meta.len() != hid.len() {
+                    gen_now = self.hid_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+                }
                 self.hid_meta.clear();
                 for h in hid.iter() {
                     let hk = if cfg!(windows) { h.key(&hid) } else { 0 };
                     self.hid_meta
                         .push((device_seat(h, &hid), hid_pin_key(h, &hid), hk));
                 }
-                self.hid_meta_sig = sig;
+                self.hid_meta_gen = gen_now;
+                self.hid_meta_sig = gen_now;
             }
+            let mut hid_active_sig = 0u64;
             for (h, (id, pin_key, _)) in hid.iter_mut().zip(self.hid_meta.iter()) {
                 let s = *h.state.lock();
+                if s.in_use() {
+                    hid_active_sig = hid_active_sig.wrapping_add(
+                        pin_key
+                            .wrapping_add(1)
+                            .rotate_left(13)
+                            .wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                    );
+                }
                 #[cfg(target_os = "linux")]
                 if h.ff.is_some()
                     && s.in_use()
@@ -137,6 +139,7 @@ impl Pads {
                     home: pressed,
                 });
             }
+            self.hid_active_sig = hid_active_sig;
         }
         self.poll_wgi_overflow(&mut live);
         self.place(&live);
@@ -652,7 +655,7 @@ impl Pads {
 
     /// Lightweight zero-allocation fingerprint of the fields that determine `device_list()`,
     /// or `None` if a connected XInput slot has not yet lazily resolved its product name.
-    fn device_list_signature(&self) -> Option<u64> {
+    pub(super) fn device_list_signature(&self) -> Option<u64> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let mut x_count = 0usize;
@@ -707,27 +710,6 @@ impl Pads {
             }
         }
         Some(h.finish())
-    }
-
-    /// Updates `cached` with the latest `device_list()` only when connected devices or their
-    /// active state changed, avoiding per-tick `Vec`/`String` allocations when idle.
-    pub fn sync_device_list(
-        &mut self,
-        last_sig: &mut Option<u64>,
-        cached: &mut Vec<DeviceInfo>,
-    ) -> bool {
-        if let Some(sig) = self.device_list_signature()
-            && *last_sig == Some(sig)
-        {
-            return false;
-        }
-        let now_devs = self.device_list();
-        *last_sig = self.device_list_signature();
-        if now_devs == *cached {
-            return false;
-        }
-        *cached = now_devs;
-        true
     }
 
     /// Live connected controllers, wheels, and sticks for UI device pickers. When

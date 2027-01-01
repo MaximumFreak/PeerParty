@@ -332,6 +332,23 @@ pub(super) fn probe_dev(this: usize) -> Dev {
     }
 }
 
+/// Copyable subset of [`Dev`] without `Arc` fields so `Keyboard`/`Mouse` hot-path polls
+/// avoid refcount traffic on `format`, `ranges`, and `last`.
+#[derive(Clone, Copy)]
+pub(super) struct DevSummary {
+    pub(super) kind: Kind,
+    pub(super) last_mouse: Option<MouseLast>,
+}
+
+impl Dev {
+    pub(super) fn summary(&self) -> DevSummary {
+        DevSummary {
+            kind: self.kind,
+            last_mouse: self.last_mouse,
+        }
+    }
+}
+
 /// Device `this`, queried once via `probe_dev` and cached in `STATE.devs` until `remove_dev`.
 pub(super) fn dev(this: usize) -> Dev {
     if let Some(d) = super::super::lock_state(&STATE.devs, "dinput::devs")
@@ -350,6 +367,35 @@ pub(super) fn dev(this: usize) -> Dev {
     }
     devs.push(d.clone());
     d
+}
+
+/// Calls `f` with a borrowed reference to cached device `this` (probing on first miss),
+/// avoiding `Dev::clone` `Arc` refcount bumps on high-frequency polls.
+pub(super) fn with_dev<R>(this: usize, f: impl FnOnce(&Dev) -> R) -> R {
+    {
+        let devs = super::super::lock_state(&STATE.devs, "dinput::devs");
+        if let Some(d) = devs.iter().find(|d| d.this == this) {
+            return f(d);
+        }
+    }
+    let d = probe_dev(this);
+    let mut devs = super::super::lock_state(&STATE.devs, "dinput::devs");
+    if let Some(known) = devs.iter().find(|k| k.this == this) {
+        return f(known);
+    }
+    if devs.len() >= 32 {
+        devs.remove(0);
+    }
+    devs.push(d);
+    match devs.last() {
+        Some(inserted) => f(inserted),
+        None => f(&probe_dev(this)),
+    }
+}
+
+/// Returns the `Copy` [`DevSummary`] for device `this` without cloning any `Arc` fields.
+pub(super) fn dev_summary(this: usize) -> DevSummary {
+    with_dev(this, Dev::summary)
 }
 
 pub(super) fn update_dev(this: usize, f: impl FnOnce(&mut Dev)) {

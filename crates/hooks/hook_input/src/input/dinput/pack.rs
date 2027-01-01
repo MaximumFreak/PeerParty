@@ -289,14 +289,14 @@ pub(super) struct EventBuffer {
 ///
 /// # Safety
 /// `buf.data` must be valid for writes of `buf.room as usize * buf.sz` bytes, and `buf.sz` must be at least 16 bytes.
-pub(super) unsafe fn emit_joystick_events(
+pub(super) unsafe fn emit_joystick_events_cached(
     buf: EventBuffer,
     f: &Format,
     ranges: &[Option<(i32, i32)>],
     pad: Option<&VirtualPad>,
     prev: Option<&[u8]>,
     mut next_seq: impl FnMut() -> u32,
-) -> (u32, Vec<u8>) {
+) -> (u32, Option<std::sync::Arc<[u8]>>) {
     let EventBuffer { data, sz, room, at } = buf;
     let size = f.size as usize;
     let mut stack_now = [0u8; 272];
@@ -308,14 +308,18 @@ pub(super) unsafe fn emit_joystick_events(
         &mut heap_now
     };
     pack(f, ranges, now, pad);
-    let mut given = match prev {
-        Some(l) if l.len() == now.len() => l.to_vec(),
-        _ => {
-            let mut rest = vec![0u8; f.size as usize];
-            pack(f, ranges, &mut rest, None);
-            rest
-        }
+    let mut stack_given = [0u8; 272];
+    let mut heap_given = Vec::new();
+    let given: &mut [u8] = if let Some(prefix) = stack_given.get_mut(..size) {
+        prefix
+    } else {
+        heap_given.resize(size, 0);
+        &mut heap_given
     };
+    match prev {
+        Some(l) if l.len() == now.len() => given.copy_from_slice(l),
+        _ => pack(f, ranges, given, None),
+    }
     let mut w = 0u32;
     for o in &f.objs {
         if w >= room {
@@ -357,6 +361,28 @@ pub(super) unsafe fn emit_joystick_events(
         given_slice.copy_from_slice(now_slice);
         w += 1;
     }
+    let next_last = (w > 0 || prev.is_none()).then(|| std::sync::Arc::<[u8]>::from(&*given));
+    (w, next_last)
+}
+
+#[cfg(test)]
+/// # Safety
+/// `buf.data` must be valid for writes of `buf.room as usize * buf.sz` bytes, and `buf.sz` must be at least 16 bytes.
+pub(super) unsafe fn emit_joystick_events(
+    buf: EventBuffer,
+    f: &Format,
+    ranges: &[Option<(i32, i32)>],
+    pad: Option<&VirtualPad>,
+    prev: Option<&[u8]>,
+    next_seq: impl FnMut() -> u32,
+) -> (u32, Vec<u8>) {
+    // SAFETY: Caller guarantees `buf` satisfies `emit_joystick_events_cached` preconditions.
+    let (w, next_last) =
+        unsafe { emit_joystick_events_cached(buf, f, ranges, pad, prev, next_seq) };
+    let given = match next_last {
+        Some(arc) => arc.to_vec(),
+        None => prev.map(<[u8]>::to_vec).unwrap_or_default(),
+    };
     (w, given)
 }
 

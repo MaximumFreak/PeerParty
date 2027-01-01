@@ -66,11 +66,8 @@ pub use worker::{home_seq, input_seq, set_input_wake};
 use peerparty_base::sync::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-
-#[cfg(windows)]
-use std::sync::atomic::AtomicU64;
 
 use crate::wgi_pads::{WgiPad, WgiPads};
 
@@ -257,6 +254,17 @@ pub struct SeatInfo {
     pub here: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DeviceListGate {
+    input_seq: u64,
+    hid_gen: u64,
+    hid_active_sig: u64,
+    wgi_gen: u64,
+    wgi_twin_sig: u64,
+    connected: [bool; 4],
+    x_active: [bool; 4],
+}
+
 /// Polls and tracks seats for all connected XInput, HID/evdev, and WGI controllers.
 pub struct Pads {
     xinput: Option<GetStateFn>,
@@ -369,9 +377,14 @@ pub struct Pads {
     live_buf: Vec<Live>,
     /// Preformatted XInput slot names (`"XInput slot 0"`..`"XInput slot 3"`).
     x_names: [Arc<str>; 4],
-    /// Cached `(Seat, pin_key, hid_key)` per alive `Hid`, refreshed only when the `Hid` list changes.
+    /// Cached `(Seat, pin_key, hid_key)` per alive `Hid`, refreshed only when `hid_gen` or list len changes.
+    hid_gen: Arc<AtomicU64>,
+    hid_meta_gen: u64,
     hid_meta_sig: u64,
     hid_meta: Vec<(Seat, u64, u64)>,
+    hid_active_sig: u64,
+    /// Generation gate skipping idle `device_list_signature` scans.
+    device_list_gate: Option<DeviceListGate>,
     /// Reusable snapshot buffer for `correlate_xinput_hid()` on Windows.
     #[cfg(windows)]
     ig_snap: Vec<(u16, u16, Option<u8>, u64, State)>,
@@ -486,8 +499,12 @@ impl Pads {
                 Arc::from("XInput slot 2"),
                 Arc::from("XInput slot 3"),
             ],
+            hid_gen: Arc::new(AtomicU64::new(0)),
+            hid_meta_gen: u64::MAX,
             hid_meta_sig: 0,
             hid_meta: Vec::new(),
+            hid_active_sig: 0,
+            device_list_gate: None,
             #[cfg(windows)]
             ig_snap: Vec::new(),
         }
@@ -610,12 +627,69 @@ impl Pads {
         }
     }
 
+    /// Updates `cached` with the latest `device_list()` only when connected devices or their
+    /// active state changed, avoiding per-tick `Vec`/`String` allocations and idle HID locks.
+    pub fn sync_device_list(
+        &mut self,
+        last_sig: &mut Option<u64>,
+        cached: &mut Vec<DeviceInfo>,
+    ) -> bool {
+        let x_active = self.x_state.map(State::in_use);
+        let mut wgi_twin_sig = 0u64;
+        for k in &self.known {
+            if let (Seat::Wgi(id), Some(Seat::XInput(slot))) = (&k.id, &k.twin_of) {
+                wgi_twin_sig = wgi_twin_sig.wrapping_add(
+                    id.wrapping_add(u64::from(*slot).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                        .rotate_left(17)
+                        .wrapping_mul(0xBF58_476D_1CE4_E5B9),
+                );
+            }
+        }
+        let gate = DeviceListGate {
+            input_seq: input_seq(),
+            hid_gen: self.hid_gen.load(Ordering::Acquire),
+            hid_active_sig: self.hid_active_sig,
+            wgi_gen: self.wgi_gen,
+            wgi_twin_sig,
+            connected: self.connected,
+            x_active,
+        };
+        if last_sig.is_some() && self.device_list_gate == Some(gate) && self.x_products_ready() {
+            return false;
+        }
+        if let Some(sig) = self.device_list_signature() {
+            self.device_list_gate = Some(gate);
+            if *last_sig == Some(sig) {
+                return false;
+            }
+        }
+        let now_devs = self.device_list();
+        *last_sig = self.device_list_signature();
+        if last_sig.is_some() {
+            self.device_list_gate = Some(gate);
+        }
+        if now_devs == *cached {
+            return false;
+        }
+        *cached = now_devs;
+        true
+    }
+
+    fn x_products_ready(&self) -> bool {
+        self.xinput.is_none()
+            || (0..4usize).all(|i| {
+                !self.connected.get(i).copied().unwrap_or(false)
+                    || self.x_products.get(i).is_some_and(Option::is_some)
+            })
+    }
+
     pub(super) fn trigger_scan(&mut self) {
         self.scanner.trigger(
             &self.hid,
             #[cfg(windows)]
             &self.x_ig,
             &self.scanned,
+            &self.hid_gen,
             &self.threads,
         );
     }
