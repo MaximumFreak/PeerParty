@@ -128,7 +128,12 @@ pub fn status() -> Option<Status> {
 
 fn set_if_check_active(gen_id: u64, s: Status) -> bool {
     let mut guard = state().lock();
-    if CHECK_GEN.load(AtomicOrdering::SeqCst) != gen_id {
+    if CHECK_GEN.load(AtomicOrdering::SeqCst) != gen_id
+        || matches!(
+            *guard,
+            Some(Status::Downloading(..) | Status::Ready(..) | Status::Restarting)
+        )
+    {
         return false;
     }
     *guard = Some(s);
@@ -147,10 +152,14 @@ fn set_if_download_active(gen_id: u64, cancel_flag: &AtomicBool, s: Status) -> b
 }
 
 /// Clears any cached check result and invalidates any in-flight check or download (used when switching channels).
+/// Leaves [`Status::Restarting`] untouched while an install swap is in progress.
 pub fn reset() {
     cancel_active_download();
     let prev = {
         let mut guard = state().lock();
+        if matches!(*guard, Some(Status::Restarting)) {
+            return;
+        }
         CHECK_GEN.fetch_add(1, AtomicOrdering::SeqCst);
         DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst);
         guard.take()
@@ -536,6 +545,7 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
         ) {
             return;
         }
+        CHECK_GEN.fetch_add(1, AtomicOrdering::SeqCst);
         let gen_id = DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst) + 1;
         *guard = Some(Status::Downloading(r.clone(), 0, expected_size));
         gen_id

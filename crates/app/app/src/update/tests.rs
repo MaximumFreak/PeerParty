@@ -340,3 +340,73 @@ fn linux_swap_in_backup_copy_rejects_preexisting_symlink() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+static TEST_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct StateGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev: Option<Status>,
+}
+
+impl StateGuard {
+    fn lock() -> Self {
+        let lock = TEST_STATE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = state().lock().clone();
+        Self { _lock: lock, prev }
+    }
+}
+
+impl Drop for StateGuard {
+    fn drop(&mut self) {
+        *state().lock() = self.prev.take();
+    }
+}
+
+#[test]
+fn reset_preserves_restarting_and_install_requires_ready() {
+    let _guard = StateGuard::lock();
+    *state().lock() = Some(Status::Restarting);
+    reset();
+    assert!(
+        matches!(status(), Some(Status::Restarting)),
+        "reset() must not clear Status::Restarting"
+    );
+
+    let Some((r, _)) = parse(&answer(), false) else {
+        panic!("sample release must parse");
+    };
+    assert!(
+        !install(r.clone(), std::path::PathBuf::from("unused")),
+        "install() must refuse when status is Restarting"
+    );
+    *state().lock() = Some(Status::Available(r.clone()));
+    assert!(
+        !install(r, std::path::PathBuf::from("unused")),
+        "install() must refuse when status is Available"
+    );
+}
+
+#[test]
+fn stale_check_cannot_overwrite_download_ready_or_restarting() {
+    let _guard = StateGuard::lock();
+    let Some((r, _)) = parse(&answer(), false) else {
+        panic!("sample release must parse");
+    };
+    let active_gen = CHECK_GEN.load(AtomicOrdering::SeqCst);
+
+    let cases = [
+        Status::Downloading(r.clone(), 1, Some(5)),
+        Status::Ready(r, std::path::PathBuf::from("peerparty-update-test.tmp")),
+        Status::Restarting,
+    ];
+    for expected in cases {
+        *state().lock() = Some(expected.clone());
+        assert!(
+            !set_if_check_active(active_gen, Status::UpToDate),
+            "stale check must not overwrite {expected:?}"
+        );
+        assert_eq!(status(), Some(expected));
+    }
+}
