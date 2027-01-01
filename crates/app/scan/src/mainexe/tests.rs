@@ -541,3 +541,12 @@ fn adversarial_pe_headers_do_not_panic_or_spoof() {
     }
     let _ = fs::remove_dir_all(root.parent().unwrap());
 }
+
+#[test]
+fn pe_build_gating_respects_stub_and_copy_windows() {
+    assert!(within_copy_window(1_000, 900));
+    assert!(!within_copy_window(1_000, 875));
+    assert!(needs_pe_build(250, 1_000, false));
+    assert!(!needs_pe_build(249, 1_000, false));
+    assert!(needs_pe_build(249, 1_000, true));
+}
