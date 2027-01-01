@@ -30,11 +30,6 @@ use crate::lnk::norm_path;
 pub const MAX_DEPTH: usize = 6;
 const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
 
-/// Words of a program's name that say how it was built, not what it is.
-const BUILD_WORDS: &[&str] = &[
-    "win64", "win32", "x64", "x86", "64", "32", "shipping", "release", "final",
-];
-
 /// A stub (a launcher that starts the real program) is smaller than this share of the
 /// biggest program, so naming the folder doesn't make it the game.
 const STUB_SHARE: u64 = 4;
@@ -490,19 +485,22 @@ fn without_tags(name: &str) -> String {
 
 /// The game's main program, or None if the folder has none.
 pub fn find(folder: &Path) -> Option<PathBuf> {
-    choose(folder, &executables(folder))
+    let (exes, data_dirs) = executables_with_data(folder);
+    choose_ranked(folder, &exes, None, Some(&data_dirs))
 }
 
 /// Like `find`, preferring a non-excluded program targeted by a Desktop or Start Menu
 /// shortcut when `shortcuts` contains normalized `.exe` paths.
 pub fn find_with_shortcuts(folder: &Path, shortcuts: Option<&HashSet<String>>) -> Option<PathBuf> {
-    choose_with_shortcuts(folder, &executables(folder), shortcuts)
+    let (exes, data_dirs) = executables_with_data(folder);
+    choose_ranked(folder, &exes, shortcuts, Some(&data_dirs))
 }
 
 /// Every program in `folder` that could be the game, the likeliest first (the one
 /// `find` picks), for picking another by hand.
 pub fn programs(folder: &Path) -> Vec<PathBuf> {
-    rank(folder, &executables(folder), None)
+    let (exes, data_dirs) = executables_with_data(folder);
+    rank(folder, &exes, None, Some(&data_dirs))
         .into_iter()
         .map(|c| c.path)
         .collect()
@@ -513,34 +511,30 @@ pub fn root_programs(folder: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(folder) else {
         return Vec::new();
     };
-    let root_exes: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
-        .collect();
-    rank(folder, &root_exes, None)
+    let mut root_exes = Vec::new();
+    let mut data_dirs = HashSet::new();
+    for e in entries.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let path = e.path();
+        if ft.is_dir() {
+            record_data_dir(&mut data_dirs, folder, &e.file_name());
+        } else if ft.is_file()
+            && path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+        {
+            root_exes.push(path);
+        }
+    }
+    rank(folder, &root_exes, None, Some(&data_dirs))
         .into_iter()
         .filter(|c| !c.tool)
         .map(|c| c.path)
         .collect()
 }
 
-/// A name's words for matching: lower case, letters and digits only, a roman numeral
-/// as its number ("Some Game II" is some, game, 2).
-fn words(name: &str) -> Vec<String> {
-    name.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let w = w.to_lowercase();
-            const ROMAN: &[&str] = &["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
-            match ROMAN.iter().position(|r| *r == w) {
-                Some(i) => (i + 2).to_string(),
-                None => w,
-            }
-        })
-        .collect()
-}
+mod name;
+use name::{names_folder_key, push_words_into, record_data_dir};
 
 /// Strips `(v1.2)` and `[GOG]` style tags from a folder name.
 pub fn clean_name(folder: &str) -> String {
@@ -580,26 +574,10 @@ pub fn clean_name(folder: &str) -> String {
 /// ("-Win64-Shipping") don't count.
 #[cfg(test)]
 fn names_folder(stem: &str, folder: &str) -> bool {
-    let folder_key: String = words(&clean_name(folder)).concat();
-    names_folder_key(stem, &folder_key)
-}
-
-fn names_folder_key(stem: &str, folder: &str) -> bool {
-    let stem: String = words(stem)
-        .into_iter()
-        .filter(|w| !BUILD_WORDS.contains(&w.as_str()))
-        .collect();
-    if stem.chars().count() < 2 || folder.is_empty() {
-        return false;
-    }
-    if stem.starts_with(folder) {
-        return true;
-    }
-    if stem.chars().next() != folder.chars().next() {
-        return false;
-    }
-    let mut rest = folder.chars();
-    stem.chars().all(|c| rest.any(|f| f == c))
+    let (mut folder_key, mut stem_buf, mut word_buf) =
+        (String::new(), String::new(), String::new());
+    push_words_into(&clean_name(folder), false, &mut folder_key, &mut word_buf);
+    names_folder_key(stem, &folder_key, &mut stem_buf, &mut word_buf)
 }
 
 /// Maximum directory entries inspected when scanning a game root for executables.
@@ -607,7 +585,12 @@ const MAX_ENTRIES: usize = 20_000;
 
 /// Every .exe up to MAX_DEPTH folders down, skipping folders that can't hold the game.
 pub fn executables(folder: &Path) -> Vec<PathBuf> {
+    executables_with_data(folder).0
+}
+
+fn executables_with_data(folder: &Path) -> (Vec<PathBuf>, HashSet<(PathBuf, String)>) {
     let mut out = Vec::new();
+    let mut data_dirs = HashSet::new();
     let mut stack = vec![(folder.to_path_buf(), 0usize)];
     let mut seen = 0usize;
     while let Some((dir, depth)) = stack.pop() {
@@ -617,12 +600,14 @@ pub fn executables(folder: &Path) -> Vec<PathBuf> {
         for e in entries.flatten() {
             seen += 1;
             if seen > MAX_ENTRIES {
-                return out;
+                return (out, data_dirs);
             }
             let Ok(ft) = e.file_type() else { continue };
             let path = e.path();
             if ft.is_dir() {
-                if depth < MAX_DEPTH && !is_not_game_dir(&e.file_name().to_string_lossy()) {
+                let name = e.file_name();
+                record_data_dir(&mut data_dirs, &dir, &name);
+                if depth < MAX_DEPTH && !is_not_game_dir(&name.to_string_lossy()) {
                     stack.push((path, depth + 1));
                 }
             } else if ft.is_file()
@@ -634,7 +619,7 @@ pub fn executables(folder: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    out
+    (out, data_dirs)
 }
 
 /// Which link a program came from, and whether its certificate table is whole.
@@ -732,7 +717,7 @@ struct Candidate {
 
 /// The rules over these programs of `folder`.
 pub fn choose(folder: &Path, exes: &[PathBuf]) -> Option<PathBuf> {
-    choose_with_shortcuts(folder, exes, None)
+    choose_ranked(folder, exes, None, None)
 }
 
 /// Like `choose`, preferring a non-excluded program targeted by `shortcuts`.
@@ -741,7 +726,16 @@ pub fn choose_with_shortcuts(
     exes: &[PathBuf],
     shortcuts: Option<&HashSet<String>>,
 ) -> Option<PathBuf> {
-    let ranked = rank(folder, exes, shortcuts);
+    choose_ranked(folder, exes, shortcuts, None)
+}
+
+fn choose_ranked(
+    folder: &Path,
+    exes: &[PathBuf],
+    shortcuts: Option<&HashSet<String>>,
+    data_dirs: Option<&HashSet<(PathBuf, String)>>,
+) -> Option<PathBuf> {
+    let ranked = rank(folder, exes, shortcuts, data_dirs);
     let first = ranked.first()?;
     // Said only where these rules beat the importer's (largest wins), so a game's log
     // shows why its program isn't the biggest one in its folder.
@@ -788,13 +782,25 @@ fn needs_pe_build(size: u64, biggest: u64, has_copy_sibling: bool) -> bool {
 }
 
 /// `choose`'s candidates, best first.
-fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) -> Vec<Candidate> {
+fn rank(
+    folder: &Path,
+    exes: &[PathBuf],
+    shortcuts: Option<&HashSet<String>>,
+    data_dirs: Option<&HashSet<(PathBuf, String)>>,
+) -> Vec<Candidate> {
     let folder_name = folder
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
-    let folder_key: String = words(&clean_name(&folder_name)).concat();
+    let (mut folder_key, mut stem_buf, mut word_buf) =
+        (String::new(), String::new(), String::new());
+    push_words_into(
+        &clean_name(&folder_name),
+        false,
+        &mut folder_key,
+        &mut word_buf,
+    );
     let mut surviving = Vec::new();
     for exe in exes {
         let Ok(rel) = exe.strip_prefix(folder) else {
@@ -849,6 +855,10 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
             .to_string_lossy()
             .to_string();
         let shortcut = shortcuts.is_some_and(|s| !s.is_empty() && s.contains(&norm_path(exe)));
+        let unity = match data_dirs {
+            Some(dirs) => dirs.contains(&(dir.clone(), stem.to_ascii_lowercase())),
+            None => dir.join(format!("{stem}_Data")).is_dir(),
+        };
         candidates.push(Candidate {
             path: exe.clone(),
             size: meta.len(),
@@ -863,9 +873,9 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
             tool: is_tool(&stem),
             bin: BinaryFlags {
                 x64: false,
-                unity: dir.join(format!("{stem}_Data")).is_dir(),
+                unity,
                 old_renderer: has_old_renderer_tag(&stem),
-                named: names_folder_key(&stem, &folder_key),
+                named: names_folder_key(&stem, &folder_key, &mut stem_buf, &mut word_buf),
             },
             dir,
         });
