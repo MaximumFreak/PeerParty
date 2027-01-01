@@ -2,13 +2,13 @@
 
 use peerparty_base::sync::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::linux_audio_map::{self as audio_map, LiveAudioSnapshot, SinkInput, short_sink_label};
 
 use super::super::SlotAudioTarget;
-use super::{SharedState, SlotState, process_tree_and_pgid};
+use super::{PACTL_TIMEOUT, SharedState, SlotState, process_tree_and_pgid, run_cmd_with_timeout};
 
 pub(super) fn needs_mute_sync(
     slots: &[SlotState],
@@ -155,13 +155,11 @@ pub(super) fn resolve_desired_sinks(
 }
 
 pub(super) fn set_default_sink(sink: &str) -> bool {
-    Command::new("pactl")
-        .args(["set-default-sink", sink])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    run_cmd_with_timeout(
+        Command::new("pactl").args(["set-default-sink", sink]),
+        PACTL_TIMEOUT,
+    )
+    .is_some_and(|s| s.success())
 }
 
 /// Points the system default sink at Player 1's sink during split-audio sessions so
@@ -258,13 +256,11 @@ fn apply_slot_stream(
     } = route;
     if si.muted != want_mute {
         let flag = if want_mute { "1" } else { "0" };
-        let ok = Command::new("pactl")
-            .args(["set-sink-input-mute", &si.index.to_string(), flag])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+        let ok = run_cmd_with_timeout(
+            Command::new("pactl").args(["set-sink-input-mute", &si.index.to_string(), flag]),
+            PACTL_TIMEOUT,
+        )
+        .is_some_and(|s| s.success());
         if !ok {
             slot_mute_failed.insert(sl);
         }
@@ -278,16 +274,13 @@ fn apply_slot_stream(
     if let Some((target_idx, target_name)) = target
         && si.sink_index != *target_idx
     {
-        let out = Command::new("pactl")
-            .args(["move-sink-input", &si.index.to_string(), target_name])
-            .stdin(Stdio::null())
-            .output();
-        let (ok, err) = match out {
-            Ok(o) => (
-                o.status.success(),
-                String::from_utf8_lossy(&o.stderr).trim().to_string(),
-            ),
-            Err(e) => (false, e.to_string()),
+        let status = run_cmd_with_timeout(
+            Command::new("pactl").args(["move-sink-input", &si.index.to_string(), target_name]),
+            PACTL_TIMEOUT,
+        );
+        let (ok, err) = match status {
+            Some(s) => (s.success(), ""),
+            None => (false, "timed out or spawn failed"),
         };
         peerparty_rt::logging::shell_note(&format!(
             "[audio-route] move P{} stream=#{} app={:?} pid={:?} match={how} sink {} -> {} ({target_name}) ok={ok}{}",
@@ -336,25 +329,21 @@ fn apply_legacy_stream_mute(
         && si.process_id.is_some_and(|p| legacy_pid_set.contains(&p))
         && !si.muted
     {
-        let _ = Command::new("pactl")
-            .args(["set-sink-input-mute", &si.index.to_string(), "1"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = run_cmd_with_timeout(
+            Command::new("pactl").args(["set-sink-input-mute", &si.index.to_string(), "1"]),
+            PACTL_TIMEOUT,
+        );
     } else if !legacy_unmute_set.is_empty()
         && si
             .process_id
             .is_some_and(|p| legacy_unmute_set.contains(&p))
         && si.muted
     {
-        let ok = Command::new("pactl")
-            .args(["set-sink-input-mute", &si.index.to_string(), "0"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+        let ok = run_cmd_with_timeout(
+            Command::new("pactl").args(["set-sink-input-mute", &si.index.to_string(), "0"]),
+            PACTL_TIMEOUT,
+        )
+        .is_some_and(|s| s.success());
         if !ok && let Some(p) = si.process_id {
             for (root_pid, tree) in legacy_unmute_trees {
                 if tree.contains(&p) {

@@ -39,8 +39,17 @@ pub fn stage_windows_exe_for_container(found: &Path, data_dir: &Path) -> PathBuf
         return staged;
     }
     let _ = fs::create_dir_all(data_dir);
-    let tmp = data_dir.join(format!(".peerparty.exe.tmp.{}", std::process::id()));
-    match fs::copy(found, &tmp).and_then(|_| fs::rename(&tmp, &staged)) {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = data_dir.join(format!(".peerparty.exe.tmp.{}.{seq}", std::process::id()));
+    let copy_res = fs::File::open(found).and_then(|mut src| {
+        let mut dst = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        std::io::copy(&mut src, &mut dst)
+    });
+    match copy_res.and_then(|_| fs::rename(&tmp, &staged)) {
         Ok(()) => {
             eprintln!(
                 "peerparty: staged Windows helper for Proton container: {}",

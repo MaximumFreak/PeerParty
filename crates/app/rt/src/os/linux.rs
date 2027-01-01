@@ -17,16 +17,27 @@ pub fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
         .or_else(|| home().map(|h| h.join(fallback)))
 }
 
+#[cfg(unix)]
+fn is_owned_private_dir(path: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    path.is_absolute()
+        && std::fs::symlink_metadata(path)
+            .is_ok_and(|m| m.file_type().is_dir() && m.uid() == uid && (m.mode() & 0o077) == 0)
+}
+
 /// Resolves the user's existing tmpfs runtime directory (`$XDG_RUNTIME_DIR`, or
-/// `/run/user/<euid>` if it exists as a directory).
+/// `/run/user/<euid>` if it exists as a private directory owned by the effective user).
 #[cfg(unix)]
 pub fn existing_runtime_dir() -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(v));
-    }
     let uid = effective_user_id();
+    if let Some(v) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(v);
+        if is_owned_private_dir(&p, uid) {
+            return Some(p);
+        }
+    }
     let p = PathBuf::from(format!("/run/user/{uid}"));
-    p.is_dir().then_some(p)
+    is_owned_private_dir(&p, uid).then_some(p)
 }
 
 /// Where this run's private files go (control sockets, launcher lock):
@@ -176,6 +187,7 @@ fn make_private_dir(dir: &Path) -> PathBuf {
                                 .insert(dir.to_path_buf(), candidate.clone());
                             return candidate;
                         }
+                        let _ = std::fs::remove_dir(&candidate);
                     }
                     Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                     Err(_) => break,

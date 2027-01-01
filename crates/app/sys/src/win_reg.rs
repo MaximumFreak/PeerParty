@@ -135,7 +135,7 @@ impl RegKey {
             name_len = name.len() as u32;
             // SAFETY: `self.0` is an open registry key, `name` holds `name_len` UTF-16 units,
             // and `data` holds `len` bytes.
-            let rc = unsafe {
+            let mut rc = unsafe {
                 RegEnumValueW(
                     self.0,
                     i,
@@ -147,6 +147,25 @@ impl RegKey {
                     &mut len,
                 )
             };
+            const ERROR_MORE_DATA: u32 = 234;
+            if rc == ERROR_MORE_DATA && len <= MAX_VALUE_BYTES {
+                data.resize(len as usize, 0);
+                name_len = name.len() as u32;
+                // SAFETY: `self.0` is an open registry key, `name` holds `name_len` UTF-16
+                // units, and `data` was resized to `len` bytes.
+                rc = unsafe {
+                    RegEnumValueW(
+                        self.0,
+                        i,
+                        name.as_mut_ptr(),
+                        &mut name_len,
+                        ptr::null(),
+                        &mut kind,
+                        data.as_mut_ptr(),
+                        &mut len,
+                    )
+                };
+            }
             if rc == 0 {
                 data.truncate(len as usize);
                 out.push((
@@ -191,21 +210,17 @@ impl RegKey {
 
     /// Sets a named value on this key using the given Windows registry type code and raw bytes.
     pub fn set_value(&self, name: &str, kind: u32, data: &[u8]) -> bool {
-        let n = wide(name);
-        // SAFETY: `self.0` is open, `n` is NUL-terminated UTF-16, and `data` spans `data.len()` bytes.
-        let rc = unsafe {
-            RegSetValueExW(
-                self.0,
-                n.as_ptr(),
-                0,
-                kind,
-                data.as_ptr(),
-                data.len() as u32,
-            )
+        let Ok(data_len) = u32::try_from(data.len()) else {
+            return false;
         };
+        let n = wide(name);
+        // SAFETY: `self.0` is open, `n` is NUL-terminated UTF-16, and `data` spans `data_len` bytes.
+        let rc = unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, kind, data.as_ptr(), data_len) };
         rc == 0
     }
 }
+
+const RRF_SUBKEY_WOW6432KEY: u32 = 0x0002_0000;
 
 /// Reads a `REG_SZ` string value. Machine keys are read from the 32-bit view (where launchers write).
 pub fn reg_string(hive: Hive, key: &str, value: &str) -> Option<String> {
@@ -215,7 +230,7 @@ pub fn reg_string(hive: Hive, key: &str, value: &str) -> Option<String> {
     let mut len = (buf.len() * 2) as u32;
     let flags = RRF_RT_REG_SZ
         | if matches!(hive, Hive::Machine) {
-            0x0002_0000
+            RRF_SUBKEY_WOW6432KEY
         } else {
             0
         };
