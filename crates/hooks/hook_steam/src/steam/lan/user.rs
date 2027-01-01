@@ -316,6 +316,10 @@ pub unsafe fn encrypted_ticket(ticket: *mut u8, max: i32, len: *mut u32) -> Opti
         &crate::steam::lock_sdk(&TICKET_DATA, "steam.lan.user.ticket_data"),
     );
     if ticket.is_null() || max < 0 || t.len() > max as usize {
+        if max >= 0 && t.len() > max as usize && !len.is_null() {
+            // SAFETY: caller guarantees `len` is null or writable.
+            unsafe { *len = t.len() as u32 };
+        }
         log!(
             "steam-lan encrypted app ticket: {} bytes don't fit the game's {max}",
             t.len()
