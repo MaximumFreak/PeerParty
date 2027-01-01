@@ -504,10 +504,10 @@ fn command(cmd: HostMsg) {
             let valid = crate::invite::typing::clean_code(&text).or_else(|| {
                 let t = text.trim();
                 if let Ok(ip) = t.parse::<std::net::IpAddr>() {
-                    return peerparty_core::inet::redact::is_local(ip).then(|| ip.to_string());
+                    return peerparty_core::redact::is_local(ip).then(|| ip.to_string());
                 }
                 let addr: std::net::SocketAddr = t.parse().ok()?;
-                (addr.port() != 0 && peerparty_core::inet::redact::is_local(addr.ip()))
+                (addr.port() != 0 && peerparty_core::redact::is_local(addr.ip()))
                     .then(|| addr.to_string())
             });
             if let Some(text) = valid {

@@ -332,7 +332,7 @@ pub(super) fn check_pending_join() {
     if let Some(p) = expired {
         let target =
             p.ip.map(|ip| {
-                peerparty_core::inet::redact::RedactedLanAddr::new(std::net::SocketAddr::from((
+                peerparty_core::redact::RedactedLanAddr::new(std::net::SocketAddr::from((
                     ip, p.port,
                 )))
                 .to_string()
@@ -350,17 +350,17 @@ pub(super) fn check_pending_join() {
 pub(super) fn hand_server(peer: PeerId, address: &str) {
     let display_addr = address
         .parse::<std::net::SocketAddr>()
-        .map(|a| peerparty_core::inet::redact::RedactedLanAddr::new(a).to_string())
+        .map(|a| peerparty_core::redact::RedactedLanAddr::new(a).to_string())
         .or_else(|_| {
             address.parse::<std::net::IpAddr>().map(|ip| {
-                peerparty_core::inet::redact::RedactedLanAddr::new(std::net::SocketAddr::new(ip, 0))
+                peerparty_core::redact::RedactedLanAddr::new(std::net::SocketAddr::new(ip, 0))
                     .to_string()
             })
         })
         .unwrap_or_else(|_| {
-            peerparty_core::inet::redact::scrub("address", address, std::net::Ipv4Addr::UNSPECIFIED)
+            peerparty_core::redact::scrub("address", address, std::net::Ipv4Addr::UNSPECIFIED)
                 .unwrap_or_else(|| {
-                    if peerparty_core::inet::redact::has_address(address) {
+                    if peerparty_core::redact::has_address(address) {
                         "<redacted>".to_owned()
                     } else {
                         address.to_owned()

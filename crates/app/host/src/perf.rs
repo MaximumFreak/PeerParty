@@ -1,7 +1,16 @@
 //! Thin host adapter over [`peerparty_perf`], projecting `InstanceConn`
 //! and `CompositorWindow` state into the crate's decoupled telemetry inputs.
 
-pub use peerparty_perf::*;
+#[cfg(windows)]
+pub use peerparty_perf::disable_background_throttling;
+pub use peerparty_perf::{
+    AutoFairPacer, AutoPaceChange, BackgroundPerfMonitor, CaptureKind, CopyPerf, DiagContext,
+    IssueKind, IssueSeverity, PerfFix, PerfHudMode, PerfInstanceInput, PerfIssue, PerfMonitor,
+    PerfPreset, PerfSampleRequest, PerfSnapshot, SAMPLE_INTERVAL, SAMPLE_SECS, SampleMode,
+    SystemPerf, apply_cpu_balance_live_pids, apply_priority_boost_live_pids, diagnose_issues, hud,
+};
+#[cfg(unix)]
+pub use peerparty_perf::{apply_cpu_affinity_pid, format_proton_cpu_topology, slot_cpu_partition};
 
 use std::sync::Arc;
 
