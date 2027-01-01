@@ -32,7 +32,9 @@ pub struct Renderer {
     shapes: Option<Vec<ClippedShape>>,
     /// The pointer, drawn once per (scale, icon), and what's under it on the canvas.
     sprite: Option<((u32, egui::CursorIcon), Canvas)>,
-    under: Option<([usize; 4], Vec<u32>)>,
+    under_rect: Option<[usize; 4]>,
+    under_px: Vec<u32>,
+    damage_buf: Vec<[i32; 4]>,
     /// True for full-screen shell/studio overlays that paint their own backdrop around a
     /// transparent Live Stage cutout (avoiding a 60% dark scrim over zoomed-out game panes).
     transparent_base: bool,
@@ -47,7 +49,9 @@ impl Default for Renderer {
             base_key: None,
             shapes: None,
             sprite: None,
-            under: None,
+            under_rect: None,
+            under_px: Vec::new(),
+            damage_buf: Vec::new(),
             transparent_base: false,
         }
     }
@@ -66,7 +70,7 @@ impl Renderer {
     /// of it.
     pub fn invalidate(&mut self) {
         self.shapes = None;
-        self.under = None;
+        self.under_rect = None;
     }
 
     /// Resizes the output canvas and invalidates the cached frame when dimensions change.
@@ -79,14 +83,14 @@ impl Renderer {
 
     /// Whether the pointer is on the canvas.
     pub fn pointer_shown(&self) -> bool {
-        self.under.is_some()
+        self.under_rect.is_some()
     }
 
     /// Takes the pointer off the canvas; adds where it was to `rects`.
     pub fn pointer_off(&mut self, rects: &mut Vec<[i32; 4]>) {
-        if let Some(under) = self.under.take() {
-            self.canvas.put(&under);
-            let [x0, y0, x1, y1] = under.0;
+        if let Some(rect) = self.under_rect.take() {
+            self.canvas.put_from(rect, &self.under_px);
+            let [x0, y0, x1, y1] = rect;
             rects.push([x0 as i32, y0 as i32, x1 as i32, y1 as i32]);
         }
     }
@@ -133,27 +137,30 @@ impl Renderer {
             self.base_key = Some(key);
             self.shapes = None;
         }
-        let damage = match &self.shapes {
-            Some(old) if !atlas => raster::damage(old, &shapes, ppp),
-            _ => vec![[0, 0, w as i32, h as i32]],
-        };
-        if !damage.is_empty() {
+        match &self.shapes {
+            Some(old) if !atlas => raster::damage_into(old, &shapes, ppp, &mut self.damage_buf),
+            _ => {
+                self.damage_buf.clear();
+                self.damage_buf.push([0, 0, w as i32, h as i32]);
+            }
+        }
+        if !self.damage_buf.is_empty() {
             // Only the shapes that touch a changed part are drawn, and only there.
             let touching: Vec<ClippedShape> = shapes
                 .iter()
                 .filter(|s| {
                     let b = raster::shape_px(s, ppp);
-                    damage.iter().any(|d| raster::overlaps(*d, b))
+                    self.damage_buf.iter().any(|d| raster::overlaps(*d, b))
                 })
                 .cloned()
                 .collect();
             let prims = ctx.tessellate(touching, ppp);
-            for d in &damage {
+            for d in &self.damage_buf {
                 self.canvas.copy_rect(&self.base, *d);
                 self.textures
                     .draw_in(&mut self.canvas, &prims, ppp, (0.0, 0.0), *d);
             }
-            rects.extend(damage);
+            rects.extend_from_slice(&self.damage_buf);
         }
         self.shapes = Some(shapes);
     }
@@ -182,9 +189,9 @@ impl Renderer {
         let x = (at.x * ppp).round() as i32 - pad;
         let y = (at.y * ppp).round() as i32 - pad;
         let r = [x, y, x + sprite.w as i32, y + sprite.h as i32];
-        let under = self.canvas.save(r);
+        let rect = self.canvas.save_into(r, &mut self.under_px);
         self.canvas.blend_in(sprite, x, y);
-        self.under = Some(under);
+        self.under_rect = Some(rect);
         rects.push(r);
     }
 }

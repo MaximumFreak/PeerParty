@@ -49,6 +49,32 @@ unsafe extern "system" {
     fn waveOutGetNumDevs() -> u32;
 }
 
+fn eq_utf16_ignore_ascii_case(units: &[u16], target: &str) -> bool {
+    let mut a = units.iter().copied();
+    let mut b = target.encode_utf16();
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) => {
+                let lx = if x <= 0x7f {
+                    u16::from((x as u8).to_ascii_lowercase())
+                } else {
+                    x
+                };
+                let ly = if y <= 0x7f {
+                    u16::from((y as u8).to_ascii_lowercase())
+                } else {
+                    y
+                };
+                if lx != ly {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
 /// The waveIn / waveOut number of endpoint `id` (DRV_QUERYFUNCTIONINSTANCEID gives
 /// each wave device's endpoint id).
 pub(in super::super) fn wave_index(output: bool, id: &str) -> Option<u32> {
@@ -69,6 +95,8 @@ pub(in super::super) fn wave_index(output: bool, id: &str) -> Option<u32> {
     } else {
         input_count()
     };
+    let mut stack = [0u16; 256];
+    let mut heap: Vec<u16> = Vec::new();
     (0..count).find(|&dev| {
         let mut size = 0u32;
         if message(dev, QUERY_ID_SIZE, &mut size as *mut u32 as usize, 0) != 0
@@ -77,13 +105,21 @@ pub(in super::super) fn wave_index(output: bool, id: &str) -> Option<u32> {
             return false;
         }
         // Rounded up: an odd byte count mustn't let the driver write past the end.
-        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        let needed = (size as usize).div_ceil(2);
+        let buf: &mut [u16] = if let Some(s) = stack.get_mut(..needed) {
+            s.fill(0);
+            s
+        } else {
+            heap.clear();
+            heap.resize(needed, 0);
+            heap.as_mut_slice()
+        };
         if message(dev, QUERY_ID, buf.as_mut_ptr() as usize, size as usize) != 0 {
             return false;
         }
         let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-        let slice = buf.get(..n).unwrap_or(&buf);
-        String::from_utf16_lossy(slice).eq_ignore_ascii_case(id)
+        let slice = buf.get(..n).unwrap_or(buf);
+        eq_utf16_ignore_ascii_case(slice, id)
     })
 }
 
