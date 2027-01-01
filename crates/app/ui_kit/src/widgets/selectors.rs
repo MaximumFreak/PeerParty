@@ -14,13 +14,9 @@ use super::{mark_value_changed, nav_mode, pad_mode, ring, scroll_focused_into_vi
 pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let mut changed = false;
     let enabled = ui.is_enabled();
-    let font = theme::strong(13.0);
     let galleys: Vec<std::sync::Arc<egui::Galley>> = options
         .iter()
-        .map(|(_, l)| {
-            ui.painter()
-                .layout_no_wrap(l.to_string(), font.clone(), Color32::PLACEHOLDER)
-        })
+        .map(|(_, l)| super::fit_label_galley(ui, l, f32::INFINITY, 13.0))
         .collect();
     let total: f32 = galleys.iter().map(|g| g.size().x + 26.0).sum::<f32>() + 6.0;
     let (track, track_resp) = ui.allocate_exact_size(vec2(total, 32.0), Sense::hover());
