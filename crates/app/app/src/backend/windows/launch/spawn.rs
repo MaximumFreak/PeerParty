@@ -7,6 +7,8 @@ use std::time::Instant;
 
 use peerparty_host::{self as host, SessionLaunch};
 use peerparty_protocol::env as penv;
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::System::Threading::PROCESS_INFORMATION;
 
 use super::env_spec::{
     Target, copy_spec, follow_all_env, is_fake_epic_launcher_stub, pane_env_defaults,
@@ -156,48 +158,17 @@ pub fn start_session(
     let copies = std::rc::Rc::new(std::cell::RefCell::new(
         Vec::<(u32, SessionCopy)>::with_capacity(count as usize),
     ));
-    let mut launches: Vec<SessionLaunch> = Vec::with_capacity(initial_count as usize);
-
-    for slot in 0..initial_count {
-        if is_unified_launch_canceled() {
-            abort_started_copies(&launches, &copies, log_dir, &exe);
-            return Ok(Exited(Some(0)));
-        }
-        let b = slot_bounds(slot as usize);
-        let pane = panes
-            .get(slot as usize)
-            .map(|p| peerparty_protocol::session::PaneRect {
-                x: b.x.saturating_add(p.x),
-                y: b.y.saturating_add(p.y),
-                width: p.width,
-                height: p.height,
-            });
-        let virt = pane.and_then(|p| {
-            let sl = slots.get(slot as usize)?;
-            let (w, h) = sl.aspect.size_for(p, sl.fit, b.width, b.height);
-            Some(peerparty_protocol::session::scale_dimensions_for(
-                w,
-                h,
-                split.render_scale,
-                count as usize,
-            ))
-        });
-        let initial_snap = prewarmed_input
-            .as_mut()
-            .map(|p| p.initial_snapshot(slot as usize));
-        match ctx.spawn_slot(slot, pane, virt, initial_snap) {
-            Ok((launch, copy)) => {
-                copies.borrow_mut().push((launch.spec.slot, copy));
-                launches.push(launch);
-            }
-            Err(e) => {
-                // The copies started already go: every program of each (a starter may
-                // have started its game by now).
-                abort_started_copies(&launches, &copies, log_dir, &exe);
-                return Err(e);
-            }
-        }
-    }
+    let Some(launches) = ctx.spawn_initial_copies(InitialSpawnArgs {
+        initial_count,
+        simultaneous,
+        panes: &panes,
+        fallback_bounds: bounds,
+        prewarmed_input: &mut prewarmed_input,
+        copies: &copies,
+    })?
+    else {
+        return Ok(Exited(Some(0)));
+    };
 
     let spawner: Option<host::PendingSpawner> = (!simultaneous).then(|| {
         let copies = copies.clone();
@@ -334,14 +305,187 @@ struct SpawnCtx {
     cpu_cores: Option<u32>,
 }
 
+struct SlotMeta {
+    slot: u32,
+    pipe: host::pipe::Pipe,
+    spec: peerparty_protocol::session::InstanceSpec,
+    input_block: Option<host::InputBlock>,
+}
+
+struct PreparedInject<'a> {
+    player: u32,
+    env: ChildEnv,
+    line: OsString,
+    tree: Option<tree::Tree>,
+    preferred_cpus: Option<&'a [u32]>,
+}
+
+struct SpawnedRaw {
+    h_process: usize,
+    h_thread: usize,
+    process_id: u32,
+    thread_id: u32,
+    loaded: Option<usize>,
+}
+
+struct InitialSpawnArgs<'a> {
+    initial_count: u32,
+    simultaneous: bool,
+    panes: &'a [peerparty_protocol::session::PaneRect],
+    fallback_bounds: host::MonitorBounds,
+    prewarmed_input: &'a mut Option<host::PrewarmedInput>,
+    copies: &'a std::rc::Rc<std::cell::RefCell<Vec<(u32, SessionCopy)>>>,
+}
+
 impl SpawnCtx {
-    fn spawn_slot(
+    fn slot_geometry(
+        &self,
+        slot: u32,
+        panes: &[peerparty_protocol::session::PaneRect],
+        fallback_bounds: host::MonitorBounds,
+    ) -> (
+        Option<peerparty_protocol::session::PaneRect>,
+        Option<(u32, u32)>,
+    ) {
+        let mon = self
+            .slots
+            .get(slot as usize)
+            .map_or(0, |sl| usize::from(sl.monitor))
+            .min(self.monitors.len().saturating_sub(1));
+        let b = self.monitors.get(mon).copied().unwrap_or(fallback_bounds);
+        let pane = panes
+            .get(slot as usize)
+            .map(|p| peerparty_protocol::session::PaneRect {
+                x: b.x.saturating_add(p.x),
+                y: b.y.saturating_add(p.y),
+                width: p.width,
+                height: p.height,
+            });
+        let virt = pane.and_then(|p| {
+            let sl = self.slots.get(slot as usize)?;
+            let (w, h) = sl.aspect.size_for(p, sl.fit, b.width, b.height);
+            Some(peerparty_protocol::session::scale_dimensions_for(
+                w,
+                h,
+                self.split.render_scale,
+                self.count as usize,
+            ))
+        });
+        (pane, virt)
+    }
+
+    fn spawn_initial_copies(
+        &self,
+        args: InitialSpawnArgs<'_>,
+    ) -> Result<Option<Vec<SessionLaunch>>, LaunchError> {
+        let InitialSpawnArgs {
+            initial_count,
+            simultaneous,
+            panes,
+            fallback_bounds,
+            prewarmed_input,
+            copies,
+        } = args;
+        let mut launches: Vec<SessionLaunch> = Vec::with_capacity(initial_count as usize);
+
+        if simultaneous && initial_count > 1 {
+            let mut metas = Vec::with_capacity(initial_count as usize);
+            let mut injects = Vec::with_capacity(initial_count as usize);
+            for slot in 0..initial_count {
+                if is_unified_launch_canceled() {
+                    return Ok(None);
+                }
+                let (pane, virt) = self.slot_geometry(slot, panes, fallback_bounds);
+                let initial_snap = prewarmed_input
+                    .as_mut()
+                    .map(|p| p.initial_snapshot(slot as usize));
+                let (meta, inject) = self.prepare_slot(slot, pane, virt, initial_snap)?;
+                metas.push(meta);
+                injects.push(inject);
+            }
+
+            // Run `start_injected` concurrently across all zero-stagger slots so one
+            // slot's loader wait (especially WOW64 `park()`) never blocks the next slot
+            // from spawning. Handles cross back as plain integers (`SpawnedRaw`) so no
+            // new `unsafe impl Send` is needed; deterministic slot order and full error
+            // cleanup are preserved on the main thread below.
+            let results: Vec<(Option<tree::Tree>, Result<SpawnedRaw, LaunchError>)> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = injects
+                        .into_iter()
+                        .map(|inject| scope.spawn(move || self.inject_prepared(inject)))
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| {
+                            h.join().unwrap_or_else(|_| {
+                                (
+                                    None,
+                                    Err(LaunchError::Other("spawn thread panicked".into())),
+                                )
+                            })
+                        })
+                        .collect()
+                });
+
+            let mut first_err: Option<LaunchError> = None;
+            for (meta, (tree, res)) in metas.into_iter().zip(results) {
+                match res {
+                    Ok(raw) => {
+                        let (launch, copy) = self.finish_slot(meta, tree, raw);
+                        copies.borrow_mut().push((launch.spec.slot, copy));
+                        launches.push(launch);
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+            }
+            if let Some(e) = first_err {
+                abort_started_copies(&launches, copies, &self.log_dir, &self.exe);
+                return Err(e);
+            }
+            if is_unified_launch_canceled() {
+                abort_started_copies(&launches, copies, &self.log_dir, &self.exe);
+                return Ok(None);
+            }
+            return Ok(Some(launches));
+        }
+
+        for slot in 0..initial_count {
+            if is_unified_launch_canceled() {
+                abort_started_copies(&launches, copies, &self.log_dir, &self.exe);
+                return Ok(None);
+            }
+            let (pane, virt) = self.slot_geometry(slot, panes, fallback_bounds);
+            let initial_snap = prewarmed_input
+                .as_mut()
+                .map(|p| p.initial_snapshot(slot as usize));
+            match self.spawn_slot(slot, pane, virt, initial_snap) {
+                Ok((launch, copy)) => {
+                    copies.borrow_mut().push((launch.spec.slot, copy));
+                    launches.push(launch);
+                }
+                Err(e) => {
+                    // The copies started already go: every program of each (a starter may
+                    // have started its game by now).
+                    abort_started_copies(&launches, copies, &self.log_dir, &self.exe);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(Some(launches))
+    }
+
+    fn prepare_slot(
         &self,
         slot: u32,
         pane: Option<peerparty_protocol::session::PaneRect>,
         virt: Option<(u32, u32)>,
         initial_snap: Option<peerparty_protocol::input_shm::InputSnapshot>,
-    ) -> Result<(SessionLaunch, SessionCopy), LaunchError> {
+    ) -> Result<(SlotMeta, PreparedInject<'_>), LaunchError> {
         let mut env = self.base_env.clone();
         let mut spec = copy_spec(&env, &self.split, slot, self.count, self.dwm);
         let player = spec.slot;
@@ -424,6 +568,34 @@ impl SpawnCtx {
         }
         let tree = tree::Tree::new(self.root.as_deref(), follow_all_env(&env));
         let preferred_cpus = self.cpu_sets.get(slot as usize).map(Vec::as_slice);
+        Ok((
+            SlotMeta {
+                slot,
+                pipe,
+                spec,
+                input_block,
+            },
+            PreparedInject {
+                player,
+                env,
+                line,
+                tree,
+                preferred_cpus,
+            },
+        ))
+    }
+
+    fn inject_prepared(
+        &self,
+        inject: PreparedInject<'_>,
+    ) -> (Option<tree::Tree>, Result<SpawnedRaw, LaunchError>) {
+        let PreparedInject {
+            player,
+            env,
+            line,
+            tree,
+            preferred_cpus,
+        } = inject;
         // A console program started from a program without a console gets a new console
         // window (in Windows Terminal, on Windows 11) over the session's window, where it
         // only hides the panes, and closing it ends that player's game. Its console stays;
@@ -431,7 +603,7 @@ impl SpawnCtx {
         // SAFETY: `self.exe`, `line`, `self.cwd`, and `self.dll` are valid paths for the
         // target whose machine type matches `self.x86`; `tree` (if any) owns an open job
         // handle. Returned handles are transferred to `SessionCopy` and closed in `wait_until`.
-        let (pi, loaded) = unsafe {
+        let res = unsafe {
             start_injected(StartInjectedArgs {
                 exe: &self.exe,
                 cmdline: &line,
@@ -443,23 +615,48 @@ impl SpawnCtx {
                 tree: tree.as_ref(),
                 cpu_sets: preferred_cpus,
                 opt_out_bg_throttling: true,
-            })?
+            })
         };
-        launch::shell_note(&format!(
-            "started player {} ({}, pid {}, {})",
-            player + 1,
-            self.exe.display(),
-            pi.dwProcessId,
-            if self.x86 { "x86" } else { "x64" }
-        ));
-        // The copy's own log says so too (hook child.rs `note_own_console`): it isn't
-        // there yet for a `launch::note`.
-        if self.console {
+        let spawned = res.map(|(pi, loaded)| {
             launch::shell_note(&format!(
-                "player {}'s game is a console program: its console has no window",
-                player + 1
+                "started player {} ({}, pid {}, {})",
+                player + 1,
+                self.exe.display(),
+                pi.dwProcessId,
+                if self.x86 { "x86" } else { "x64" }
             ));
-        }
+            // The copy's own log says so too (hook child.rs `note_own_console`): it isn't
+            // there yet for a `launch::note`.
+            if self.console {
+                launch::shell_note(&format!(
+                    "player {}'s game is a console program: its console has no window",
+                    player + 1
+                ));
+            }
+            SpawnedRaw {
+                h_process: pi.hProcess as usize,
+                h_thread: pi.hThread as usize,
+                process_id: pi.dwProcessId,
+                thread_id: pi.dwThreadId,
+                loaded: loaded.map(|h| h as usize),
+            }
+        });
+        (tree, spawned)
+    }
+
+    fn finish_slot(
+        &self,
+        meta: SlotMeta,
+        tree: Option<tree::Tree>,
+        raw: SpawnedRaw,
+    ) -> (SessionLaunch, SessionCopy) {
+        let pi = PROCESS_INFORMATION {
+            hProcess: raw.h_process as HANDLE,
+            hThread: raw.h_thread as HANDLE,
+            dwProcessId: raw.process_id,
+            dwThreadId: raw.thread_id,
+        };
+        let loaded = raw.loaded.map(|h| h as HANDLE);
         let closer = tree.as_ref().map_or_else(
             || tree::Closer::process(pi.hProcess),
             |tr| tr.closer(pi.hProcess),
@@ -475,10 +672,10 @@ impl SpawnCtx {
         let launch = SessionLaunch {
             process: done,
             pid: pi.dwProcessId,
-            pipe,
-            spec,
-            input: self.split.input(slot),
-            input_block,
+            pipe: meta.pipe,
+            spec: meta.spec,
+            input: self.split.input(meta.slot),
+            input_block: meta.input_block,
             stop: Some(Box::new(closer)),
         };
         let copy = SessionCopy {
@@ -486,6 +683,19 @@ impl SpawnCtx {
             watch,
             job_closer,
         };
-        Ok((launch, copy))
+        (launch, copy)
+    }
+
+    fn spawn_slot(
+        &self,
+        slot: u32,
+        pane: Option<peerparty_protocol::session::PaneRect>,
+        virt: Option<(u32, u32)>,
+        initial_snap: Option<peerparty_protocol::input_shm::InputSnapshot>,
+    ) -> Result<(SessionLaunch, SessionCopy), LaunchError> {
+        let (meta, inject) = self.prepare_slot(slot, pane, virt, initial_snap)?;
+        let (tree, res) = self.inject_prepared(inject);
+        let raw = res?;
+        Ok(self.finish_slot(meta, tree, raw))
     }
 }
