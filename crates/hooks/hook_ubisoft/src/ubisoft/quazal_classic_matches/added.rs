@@ -81,9 +81,11 @@ pub(in super::super) fn next_request(call_id: u32) -> Option<Vec<u8>> {
     let me = local_pid();
     // Looked up without the lock: it asks the LAN.
     let there: Option<BTreeMap<u32, u32>> = look.then(|| {
-        let mut all = others();
-        all.retain(|m| m.players.contains(&me));
-        all.iter().map(|m| (m.id, m.host)).collect()
+        others()
+            .into_iter()
+            .filter(|m| m.players.contains(&me))
+            .map(|m| (m.id, m.host))
+            .collect()
     });
     let (id, host) = {
         let mut t = TELLING.lock();

@@ -57,7 +57,9 @@ fn electron_package_has_colyseus(dir: &Path) -> bool {
     let Ok(text) = local_store::read_to_string_bounded(&pkg, MAX_CONFIG_BYTES as u64) else {
         return false;
     };
-    text.to_ascii_lowercase().contains("colyseus")
+    text.as_bytes()
+        .windows(b"colyseus".len())
+        .any(|w| w.eq_ignore_ascii_case(b"colyseus"))
 }
 
 /// Scans the game folder (Unity `*_Data/{Managed,Plugins}`, Godot `data_*`, or Electron

@@ -56,10 +56,10 @@ impl RuntimeSettings {
 static SETTINGS: RuntimeSettings = RuntimeSettings::new();
 
 fn parse_auto_accept(v: &str) -> bool {
-    matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "auto" | "accept" | "on" | "1" | "lan"
-    )
+    let t = v.trim();
+    ["auto", "accept", "on", "1", "lan"]
+        .iter()
+        .any(|&kw| t.eq_ignore_ascii_case(kw))
 }
 
 /// Returns whether incoming invites are accepted automatically without prompting.
