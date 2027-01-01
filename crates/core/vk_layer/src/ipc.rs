@@ -121,7 +121,7 @@ enum ClientState {
     /// Connected to the host socket, awaiting `DmabufMsg::HostCaps`.
     Connecting,
     /// Received `DmabufMsg::HostCaps`; ready for tiled modifier negotiation.
-    Ready(DmabufHostCaps),
+    Ready(Arc<DmabufHostCaps>),
     /// Socket hit EOF or a fatal I/O error.
     Dead,
 }
@@ -181,7 +181,14 @@ impl DmabufClient {
 
     pub(crate) fn host_caps(&self) -> Option<&DmabufHostCaps> {
         match &self.state {
-            ClientState::Ready(caps) => Some(caps),
+            ClientState::Ready(caps) => Some(caps.as_ref()),
+            ClientState::Connecting | ClientState::Dead => None,
+        }
+    }
+
+    pub(crate) fn host_caps_arc(&self) -> Option<Arc<DmabufHostCaps>> {
+        match &self.state {
+            ClientState::Ready(caps) => Some(Arc::clone(caps)),
             ClientState::Connecting | ClientState::Dead => None,
         }
     }
@@ -411,7 +418,7 @@ impl DmabufClient {
             return Err(e);
         }
 
-        let mut tmp = [0u8; 512];
+        let mut tmp = [0u8; 2048];
         let mut cmsg_buf = [0u64; 16];
         let fd = self.stream.as_raw_fd();
         loop {
@@ -522,7 +529,9 @@ impl DmabufClient {
                 };
                 match DmabufMsg::decode(payload) {
                     Some(DmabufMsg::Release(rel)) => on_event(DmabufEvent::Release(rel)),
-                    Some(DmabufMsg::HostCaps(caps)) => self.state = ClientState::Ready(caps),
+                    Some(DmabufMsg::HostCaps(caps)) => {
+                        self.state = ClientState::Ready(Arc::new(caps));
+                    }
                     Some(DmabufMsg::SurfaceReject(rej)) => {
                         on_event(DmabufEvent::SurfaceReject(rej));
                     }

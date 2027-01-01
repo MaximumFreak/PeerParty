@@ -31,6 +31,9 @@ pub(super) struct SessionEncoder {
     #[cfg(windows)]
     fmp4: Option<Fmp4Muxer>,
     #[cfg(windows)]
+    fmp4_spare_bufs: Vec<Vec<u8>>,
+    tile_spare_buf: Option<Vec<u8>>,
+    #[cfg(windows)]
     fps: u32,
     #[cfg(windows)]
     last_bitrate_kbps: Option<u32>,
@@ -81,6 +84,8 @@ impl SessionEncoder {
                 client_mse_h264: hello.mse_h264,
                 want_hw,
                 fmp4,
+                fmp4_spare_bufs: Vec::new(),
+                tile_spare_buf: None,
                 fps,
                 last_bitrate_kbps: None,
                 codec_changed: false,
@@ -111,6 +116,7 @@ impl SessionEncoder {
             Self {
                 codec: ActiveCodec::DeltaTiles,
                 tiles,
+                tile_spare_buf: None,
                 codec_changed: false,
             }
         }
@@ -192,15 +198,23 @@ impl SessionEncoder {
         out: &mut Vec<(u8, u8, Vec<u8>)>,
     ) {
         #[cfg(windows)]
-        if let Some(mf) = self.mf.as_mut() {
-            for (_, _, buf) in out.drain(..) {
+        for (msg_type, flags, buf) in out.drain(..) {
+            if msg_type == MSG_VIDEO_TILES {
+                self.tile_spare_buf = Some(buf);
+            } else if msg_type == MSG_VIDEO_FMP4 {
+                if (flags & VIDEO_FLAG_FMP4_INIT) == 0 && self.fmp4_spare_bufs.len() < 4 {
+                    self.fmp4_spare_bufs.push(buf);
+                }
+            } else if let Some(mf) = self.mf.as_mut() {
                 mf.recycle_frame_buf(buf);
             }
-        } else {
-            out.clear();
         }
         #[cfg(not(windows))]
-        out.clear();
+        for (msg_type, _, buf) in out.drain(..) {
+            if msg_type == MSG_VIDEO_TILES {
+                self.tile_spare_buf = Some(buf);
+            }
+        }
         let (pixels, stride, w, h, is_bgra) = (
             frame.pixels,
             frame.stride,
@@ -259,7 +273,9 @@ impl SessionEncoder {
                         for (annex_b, is_key) in units.drain(..) {
                             let flags = if is_key { VIDEO_FLAG_KEYFRAME } else { 0 };
                             if let Some(mux) = self.fmp4.as_mut() {
-                                let (init, frag) = mux.mux_access_unit(&annex_b);
+                                let mut frag_buf = self.fmp4_spare_bufs.pop().unwrap_or_default();
+                                let (init, has_frag) =
+                                    mux.mux_access_unit_into(&annex_b, &mut frag_buf);
                                 mf.recycle_frame_buf(annex_b);
                                 if let Some(init_bytes) = init {
                                     out.push((
@@ -268,8 +284,10 @@ impl SessionEncoder {
                                         init_bytes,
                                     ));
                                 }
-                                if let Some(frag_bytes) = frag {
-                                    out.push((MSG_VIDEO_FMP4, flags, frag_bytes));
+                                if has_frag {
+                                    out.push((MSG_VIDEO_FMP4, flags, frag_buf));
+                                } else if self.fmp4_spare_bufs.len() < 4 {
+                                    self.fmp4_spare_bufs.push(frag_buf);
                                 }
                             } else {
                                 let tag = match self.mf_codec {
@@ -302,17 +320,23 @@ impl SessionEncoder {
 
         let _ = bitrate_kbps;
         self.tiles.set_quality(tile_quality);
-        if let Some((payload, full, _count)) = self.tiles.encode_frame(
-            pixels,
-            stride,
-            w as usize,
-            h as usize,
-            is_bgra,
-            force_keyframe,
+        let mut payload = self.tile_spare_buf.take().unwrap_or_default();
+        if let Some((full, _count)) = self.tiles.encode_frame_into(
+            crate::encoder::jpeg_tiles::TileFrame {
+                pixels,
+                stride,
+                width: w as usize,
+                height: h as usize,
+                is_bgra,
+                force_full: force_keyframe,
+            },
+            &mut payload,
         ) && !payload.is_empty()
         {
             let flags = if full { VIDEO_FLAG_KEYFRAME } else { 0 };
             out.push((MSG_VIDEO_TILES, flags, payload));
+        } else {
+            self.tile_spare_buf = Some(payload);
         }
     }
 }

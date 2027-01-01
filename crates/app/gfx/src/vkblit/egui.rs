@@ -87,6 +87,7 @@ pub(super) struct VulkanEgui {
     slot_key: [(u64, u64, u32, u32); FRAMES],
     verts_scratch: Vec<EguiVertex>,
     idxs_scratch: Vec<u32>,
+    dirty_ids_scratch: Vec<(egui::TextureId, u32, u32, usize)>,
 }
 
 impl VulkanEgui {
@@ -109,6 +110,7 @@ impl VulkanEgui {
             slot_key: [(0, 0, 0, 0); FRAMES],
             verts_scratch: Vec::new(),
             idxs_scratch: Vec::new(),
+            dirty_ids_scratch: Vec::new(),
         };
         let make_sampler = |filter: u32| -> Option<u64> {
             let si = SamplerInfo {
@@ -512,7 +514,7 @@ impl Blitter {
 
         // 2. Identify new or updated textures and allocate/recreate VkImages as needed.
         egui.pending_uploads.clear();
-        let mut dirty_ids: Vec<(egui::TextureId, u32, u32, usize)> = Vec::new();
+        egui.dirty_ids_scratch.clear();
         let mut total_bytes: usize = 0;
         for (&id, c) in cache.iter() {
             let Some(bytes) = c.byte_len() else {
@@ -575,9 +577,10 @@ impl Blitter {
             }
             let Some(next_total) = total_bytes.checked_add(bytes) else {
                 egui.pending_uploads.clear();
+                egui.dirty_ids_scratch.clear();
                 return false;
             };
-            dirty_ids.push((id, c.width, c.height, bytes));
+            egui.dirty_ids_scratch.push((id, c.width, c.height, bytes));
             total_bytes = next_total;
         }
 
@@ -588,7 +591,7 @@ impl Blitter {
         {
             let dst_base = stage.mapped;
             let mut off: usize = 0;
-            for (id, w, h, bytes) in dirty_ids {
+            for (id, w, h, bytes) in egui.dirty_ids_scratch.drain(..) {
                 if let (Some(c), Some(t)) = (cache.get(&id), egui.textures.get_mut(&(cache_id, id)))
                 {
                     // SAFETY: `upload_stage[slot]` is sized for `total_bytes`, `off + bytes <= total_bytes`, and `c.rgba` has at least `bytes`.
@@ -795,12 +798,21 @@ impl Blitter {
             (g.f.bind_index_buffer)(cmd, ib_buf, 0, VK_INDEX_TYPE_UINT32);
             let mut last_scissor: Option<[u32; 4]> = None;
             let mut last_tex: Option<egui::TextureId> = None;
+            let mut last_lookup: Option<(egui::TextureId, Option<u64>)> = None;
             for batch in slot_batches {
-                let Some(tex) = egui
-                    .textures
-                    .get(&(cache_id, batch.tex_id))
-                    .filter(|t| t.layout == SHADER_READ)
-                else {
+                let tex_set = match last_lookup {
+                    Some((id, set)) if id == batch.tex_id => set,
+                    _ => {
+                        let set = egui
+                            .textures
+                            .get(&(cache_id, batch.tex_id))
+                            .filter(|t| t.layout == SHADER_READ)
+                            .map(|t| t.set);
+                        last_lookup = Some((batch.tex_id, set));
+                        set
+                    }
+                };
+                let Some(set) = tex_set else {
                     continue;
                 };
                 let scissor = batch.scissor.to_vk();
@@ -809,7 +821,7 @@ impl Blitter {
                     last_scissor = Some(scissor);
                 }
                 if last_tex != Some(batch.tex_id) {
-                    (g.f.bind_sets)(cmd, 0, egui.pipeline_layout, 0, 1, &tex.set, 0, 0);
+                    (g.f.bind_sets)(cmd, 0, egui.pipeline_layout, 0, 1, &set, 0, 0);
                     last_tex = Some(batch.tex_id);
                 }
                 (g.f.draw_indexed)(cmd, batch.index_count, 1, batch.index_start, 0, 0);

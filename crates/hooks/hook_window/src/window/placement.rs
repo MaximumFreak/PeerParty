@@ -91,8 +91,7 @@ pub(super) fn find_own_window() -> usize {
         }
     }
     let mut f = Find {
-        // SAFETY: `GetCurrentProcessId` takes no arguments and cannot fail.
-        pid: unsafe { GetCurrentProcessId() },
+        pid: current_pid(),
         best: std::ptr::null_mut(),
         area: 0,
     };

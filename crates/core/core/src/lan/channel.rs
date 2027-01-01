@@ -262,6 +262,9 @@ pub(super) struct Inbox {
     /// push; with none, a push signals nothing.
     pub(super) waiting: usize,
     pub(super) arrived: Arc<Condvar>,
+    /// Reusable scratch buffers for `take_batch_where` (always cleared on return).
+    scratch_keys: Vec<(u8, Arc<str>)>,
+    scratch_heap: BinaryHeap<Reverse<(u64, usize)>>,
 }
 
 impl Inbox {
@@ -406,10 +409,34 @@ impl Inbox {
             return 0;
         }
         let start = out.len();
+        if self.queues.len() == 1 {
+            if let Some(((ch, socket), q)) = self.queues.iter_mut().next() {
+                if q.is_empty() || !want(*ch, socket) {
+                    return 0;
+                }
+                let take_n = limit.min(q.len());
+                out.reserve(take_n);
+                for _ in 0..take_n {
+                    let Some((_, p)) = q.pop_front() else {
+                        break;
+                    };
+                    out.push(p);
+                }
+            }
+            let drained = out.len() - start;
+            if let Some(slice) = out.get(start..) {
+                for p in slice {
+                    self.forget(p);
+                }
+            }
+            return drained;
+        }
         let mut sole: Option<(u8, Arc<str>)> = None;
         let mut sole_seq = 0u64;
-        let mut keys: Vec<(u8, Arc<str>)> = Vec::new();
-        let mut heap: BinaryHeap<Reverse<(u64, usize)>> = BinaryHeap::new();
+        let mut keys = std::mem::take(&mut self.scratch_keys);
+        let mut heap = std::mem::take(&mut self.scratch_heap);
+        keys.clear();
+        heap.clear();
         let mut total_avail = 0usize;
         for ((ch, socket), q) in &self.queues {
             let Some((n, _)) = q.front() else {
@@ -452,43 +479,38 @@ impl Inbox {
             if emptied && many {
                 self.queues.remove(&key);
             }
-            let drained = out.len() - start;
-            if let Some(slice) = out.get(start..) {
-                for p in slice {
-                    self.forget(p);
+        } else if !heap.is_empty() {
+            out.reserve(limit.min(total_avail));
+            while out.len() - start < limit {
+                let Some(Reverse((_, idx))) = heap.pop() else {
+                    break;
+                };
+                let Some(key) = keys.get(idx) else {
+                    continue;
+                };
+                let mut next_seq = None;
+                let mut emptied = false;
+                if let Some(q) = self.queues.get_mut(key) {
+                    if let Some((_, p)) = q.pop_front() {
+                        out.push(p);
+                    }
+                    if let Some((n, _)) = q.front() {
+                        next_seq = Some(*n);
+                    } else {
+                        emptied = true;
+                    }
+                }
+                if let Some(n) = next_seq {
+                    heap.push(Reverse((n, idx)));
+                } else if emptied && self.queues.len() > KEPT_EMPTY_QUEUES {
+                    self.queues.remove(key);
                 }
             }
-            return drained;
         }
-        if heap.is_empty() {
-            return 0;
-        }
-        out.reserve(limit.min(total_avail));
-        while out.len() - start < limit {
-            let Some(Reverse((_, idx))) = heap.pop() else {
-                break;
-            };
-            let Some(key) = keys.get(idx) else {
-                continue;
-            };
-            let mut next_seq = None;
-            let mut emptied = false;
-            if let Some(q) = self.queues.get_mut(key) {
-                if let Some((_, p)) = q.pop_front() {
-                    out.push(p);
-                }
-                if let Some((n, _)) = q.front() {
-                    next_seq = Some(*n);
-                } else {
-                    emptied = true;
-                }
-            }
-            if let Some(n) = next_seq {
-                heap.push(Reverse((n, idx)));
-            } else if emptied && self.queues.len() > KEPT_EMPTY_QUEUES {
-                self.queues.remove(key);
-            }
-        }
+        keys.clear();
+        heap.clear();
+        self.scratch_keys = keys;
+        self.scratch_heap = heap;
         let drained = out.len() - start;
         if let Some(slice) = out.get(start..) {
             for p in slice {

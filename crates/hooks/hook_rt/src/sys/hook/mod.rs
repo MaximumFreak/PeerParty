@@ -402,27 +402,87 @@ pub fn evict_swapped(base: usize) {
 /// Whether `name` is left without call logging by `PEERPARTY_CALLS_SKIP` (name prefixes,
 /// comma-separated; `*` for every export): for finding which hooked export a game
 /// objects to, a few at a time.
-fn calls_skipped(name: &str, skip_all: bool, skip_prefixes: &[&str]) -> bool {
-    skip_all || skip_prefixes.iter().any(|p| name.starts_with(p))
+#[cfg(test)]
+fn calls_skipped(name: &str, prefixes: &str) -> bool {
+    let (skip_all, list) = parse_calls_skip(prefixes);
+    calls_skipped_by(name, skip_all, &list)
+}
+
+fn parse_calls_skip(prefixes: &str) -> (bool, Vec<&str>) {
+    let mut skip_all = false;
+    let mut list = Vec::new();
+    for p in prefixes.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        if p == "*" {
+            skip_all = true;
+        } else {
+            list.push(p);
+        }
+    }
+    (skip_all, list)
+}
+
+fn calls_skipped_by(name: &str, skip_all: bool, prefixes: &[&str]) -> bool {
+    skip_all || prefixes.iter().any(|p| name.starts_with(p))
+}
+
+#[cfg(windows)]
+struct FlushRanges(Vec<(usize, usize)>);
+
+#[cfg(windows)]
+impl FlushRanges {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn record(&mut self, start: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let end = start.saturating_add(len);
+        if let Some((_, last_end)) = self.0.last_mut()
+            && start == *last_end
+        {
+            *last_end = end;
+            return;
+        }
+        self.0.push((start, end));
+    }
+
+    fn flush_all(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
+        // SAFETY: `GetCurrentProcess` returns the pseudo-handle for the current process.
+        let proc_handle = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+        for (start, end) in self.0.drain(..) {
+            let len = end.saturating_sub(start);
+            if len > 0 {
+                // SAFETY: Each recorded `[start, end)` range consists of committed RX bytes
+                // returned by `place_stub` in `STATE.arena` (retained for the process lifetime).
+                unsafe {
+                    let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
+                        proc_handle,
+                        start as *const std::ffi::c_void,
+                        len,
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usize>) -> Summary {
     let mut groups: HashMap<usize, Vec<&str>> = HashMap::new();
     let mut order = Vec::new();
     let skip_names = std::env::var(peerparty_protocol::env::CALLS_SKIP).unwrap_or_default();
-    let skip_prefixes: Vec<&str> = skip_names
-        .split(',')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect();
-    let skip_all = skip_prefixes.contains(&"*");
+    let (skip_all_calls, skip_prefixes) = parse_calls_skip(&skip_names);
     let mut left = 0usize;
     for export in exports {
         let addr = export.addr as usize;
         if addr == 0 || skip.contains(&addr) {
             continue;
         }
-        if calls_skipped(&export.name, skip_all, &skip_prefixes) {
+        if calls_skipped_by(&export.name, skip_all_calls, &skip_prefixes) {
             left += 1;
             continue;
         }
@@ -441,8 +501,9 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         samples: Vec::new(),
     };
     #[cfg(windows)]
-    let mut swapped_flush: Vec<(usize, usize)> = Vec::new();
-    let mut pending_swapped: Vec<(usize, &str, usize)> = Vec::new();
+    let mut flush = FlushRanges::new();
+    let mut pending_swapped: Vec<((usize, String), usize)> = Vec::new();
+    let mut pending_detours: Vec<(&str, *const u8, *mut u8, usize, RawDetour)> = Vec::new();
     for addr in order {
         let Some(names) = groups.get(&addr) else {
             continue;
@@ -458,21 +519,11 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
             // SAFETY: `stub_w + tramp_off` holds a pointer-sized slot reserved by `stub_bytes`.
             unsafe { stub_w.add(tramp_off).cast::<usize>().write_unaligned(addr) };
             #[cfg(windows)]
-            {
-                let start = stub as usize;
-                let end = start + stub_len;
-                if let Some(last) = swapped_flush.last_mut()
-                    && start <= last.1
-                    && end >= last.0
-                {
-                    last.0 = last.0.min(start);
-                    last.1 = last.1.max(end);
-                } else {
-                    swapped_flush.push((start, end));
-                }
-            }
+            flush.record(stub as usize, stub_len);
+            #[cfg(not(windows))]
+            let _ = stub_len;
             for &n in names {
-                pending_swapped.push((base, n, stub as usize));
+                pending_swapped.push(((base, n.to_string()), stub as usize));
             }
             summary.hooked += 1;
             continue;
@@ -506,15 +557,17 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         // SAFETY: `stub_w + tramp_off` holds a pointer-sized slot reserved by `stub_bytes`.
         unsafe { stub_w.add(tramp_off).cast::<usize>().write_unaligned(tramp) };
         #[cfg(windows)]
-        // SAFETY: `stub` points to `stub_len` committed RX bytes backed by the same section as `stub_w`.
-        unsafe {
-            let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
-                windows_sys::Win32::System::Threading::GetCurrentProcess(),
-                stub.cast(),
-                stub_len,
-            );
-        }
-        // SAFETY: `detour` was built for `addr` and `hook_lock` is held.
+        flush.record(stub as usize, stub_len);
+        pending_detours.push((label, name_ptr, stub_w, stub_len, detour));
+    }
+    #[cfg(windows)]
+    flush.flush_all();
+    if !pending_swapped.is_empty() {
+        let mut map = lock_ordered(&STATE.swapped, LockLevel::SwappedTable, "hook.swapped");
+        map.extend(pending_swapped);
+    }
+    for (label, name_ptr, stub_w, stub_len, detour) in pending_detours {
+        // SAFETY: `detour` was built for `addr`, its stub was flushed above, and `hook_lock` is held.
         let enabled = unsafe { detour.enable() };
         if let Err(e) = enabled {
             unplace_stub(stub_w, stub_len);
@@ -529,27 +582,6 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         // process lifetime and are reclaimed by the OS on process exit.
         Box::leak(Box::new(detour));
         summary.hooked += 1;
-    }
-    #[cfg(windows)]
-    if !swapped_flush.is_empty() {
-        // SAFETY: Calling `GetCurrentProcess` has no preconditions.
-        let proc = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
-        for (start, end) in swapped_flush {
-            // SAFETY: `[start, end)` covers committed RX stub bytes written above in this loop.
-            unsafe {
-                let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
-                    proc,
-                    start as *const _,
-                    end.saturating_sub(start),
-                );
-            }
-        }
-    }
-    if !pending_swapped.is_empty() {
-        let mut map = lock_ordered(&STATE.swapped, LockLevel::SwappedTable, "hook.swapped");
-        for (base, n, stub) in pending_swapped {
-            map.insert((base, n.to_string()), stub);
-        }
     }
     if left > 0 {
         log!(

@@ -299,28 +299,45 @@ impl Pads {
     /// Xbox controller and isolate other players' controllers.
     #[cfg(windows)]
     pub(super) fn correlate_xinput_hid(&mut self) {
+        let mut any_disconnected = false;
+        for i in 0..4 {
+            if !self.connected.get(i).copied().unwrap_or(false) {
+                let had_key = self.x_hid_keys.get(i).copied().unwrap_or(0) != 0;
+                if had_key {
+                    clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
+                }
+                any_disconnected |= had_key || self.x_hid_locked.get(i).copied().unwrap_or(false);
+                if let (Some(k), Some(l)) =
+                    (self.x_hid_keys.get_mut(i), self.x_hid_locked.get_mut(i))
+                {
+                    (*k, *l) = (0, false);
+                }
+            }
+        }
+        let sync_gen = (
+            WIN_HOTPLUG_GEN.load(Ordering::Acquire),
+            self.hid_gen.load(Ordering::Acquire),
+        );
+        let all_locked = (0..4).all(|i| {
+            !self.connected.get(i).copied().unwrap_or(false)
+                || (self.x_hid_locked.get(i).copied().unwrap_or(false)
+                    && self.x_hid_keys.get(i).copied().unwrap_or(0) != 0)
+        });
+        if all_locked && !any_disconnected && sync_gen == self.x_ig_sync_gen {
+            return;
+        }
+        self.x_ig_sync_gen = sync_gen;
         let mut ig = self.x_ig.lock();
         ig.retain(|h| h.alive.load(Ordering::Relaxed));
         for i in 0..4 {
-            let connected = self.connected.get(i).copied().unwrap_or(false);
+            let conn = self.connected.get(i).copied().unwrap_or(false);
             let key = self.x_hid_keys.get(i).copied().unwrap_or(0);
-            if !connected {
-                if key != 0 {
-                    clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
-                }
-                if let Some(slot) = self.x_hid_keys.get_mut(i) {
-                    *slot = 0;
-                }
-                if let Some(slot) = self.x_hid_locked.get_mut(i) {
-                    *slot = false;
-                }
-            } else if key != 0 && !ig.iter().any(|h| h.inst_key == key) {
+            if conn && key != 0 && !ig.iter().any(|h| h.inst_key == key) {
                 clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
-                if let Some(slot) = self.x_hid_keys.get_mut(i) {
-                    *slot = 0;
-                }
-                if let Some(slot) = self.x_hid_locked.get_mut(i) {
-                    *slot = false;
+                if let (Some(k), Some(l)) =
+                    (self.x_hid_keys.get_mut(i), self.x_hid_locked.get_mut(i))
+                {
+                    (*k, *l) = (0, false);
                 }
             }
         }

@@ -15,7 +15,7 @@ def _write_result(dir_path, role, res):
 
 def put_file(dir_path, name, text):
     p = os.path.join(dir_path, name)
-    with open(p + ".tmp", "w") as fh:
+    with open(p + ".tmp", "w", encoding="utf-8") as fh:
         fh.write(text)
     os.replace(p + ".tmp", p)
 
@@ -24,7 +24,7 @@ def read_file(dir_path, name):
     p = os.path.join(dir_path, name)
     if not os.path.exists(p):
         return None
-    with open(p) as fh:
+    with open(p, encoding="utf-8") as fh:
         return fh.read()
 
 

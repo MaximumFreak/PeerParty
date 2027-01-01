@@ -77,8 +77,7 @@ pub(super) fn is_sinkable_helper_window(h: isize) -> bool {
     let mut pid = 0u32;
     // SAFETY: pid is a valid local output pointer; Win32 validates hw.
     unsafe { GetWindowThreadProcessId(hw, &mut pid) };
-    // SAFETY: GetCurrentProcessId takes no arguments and always succeeds.
-    if pid != unsafe { GetCurrentProcessId() } {
+    if pid != current_pid() {
         return false;
     }
     // SAFETY: GetWindow validates hw and returns null on failure.
@@ -339,8 +338,7 @@ pub(super) fn hand_foreground_on_leaving(h: isize, destroying: bool) {
     let mut pid = 0u32;
     // SAFETY: pid is a valid local output pointer; comp was verified live by IsWindow.
     unsafe { GetWindowThreadProcessId(comp as HWND, &mut pid) };
-    // SAFETY: GetCurrentProcessId takes no arguments and always succeeds.
-    if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
+    if pid == 0 || pid == current_pid() {
         return;
     }
     let ok = match SET_FOREGROUND.get() {
@@ -448,8 +446,7 @@ pub(super) fn other_top_window(h: isize) -> Option<OtherWindow> {
     let mut pid = 0u32;
     // SAFETY: pid is a valid local output pointer; Win32 validates hw.
     unsafe { GetWindowThreadProcessId(hw, &mut pid) };
-    // SAFETY: GetCurrentProcessId takes no arguments and always succeeds.
-    if pid != unsafe { GetCurrentProcessId() } {
+    if pid != current_pid() {
         return None;
     }
     // SAFETY: GetWindowLongW validates hw and reads GWL_STYLE.

@@ -113,20 +113,29 @@ pub(super) const MAX_CONNECTED_EXT_ALIASES_PER_SOCK: usize = 32;
 pub(super) const EXT_ALIAS_REUSE_IDLE: Duration = Duration::from_secs(1);
 pub(super) const EXT_UDP_RCVBUF_BYTES: i32 = 512 * 1024;
 pub(super) const SNAPSHOT_TTL: Duration = Duration::from_millis(50);
+pub(super) const SNAPSHOT_PRUNE_TTL: Duration = Duration::from_millis(2000);
 pub(super) const MAX_UDP_ROUTE_LOGS: usize = 64;
 
 // --- Shared-memory virtual LAN board (identical layout on x86 and x64) ----------------
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct McastEntry {
     pub(super) group: [u8; 4],
     pub(super) port: u16,
     pub(super) _pad: u16,
 }
 
+impl McastEntry {
+    pub(super) const EMPTY: Self = Self {
+        group: [0; 4],
+        port: 0,
+        _pad: 0,
+    };
+}
+
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct SlotEntry {
     pub(super) pids: [u32; MAX_SLOT_PIDS],
     pub(super) peer_id: [u8; 16],
@@ -137,6 +146,20 @@ pub(super) struct SlotEntry {
     pub(super) loopback_udp_ports: [u16; MAX_PORTS],
     pub(super) loopback_tcp_ports: [u16; MAX_PORTS],
     pub(super) mcast: [McastEntry; MAX_MCAST],
+}
+
+impl SlotEntry {
+    pub(super) const EMPTY: Self = Self {
+        pids: [0; MAX_SLOT_PIDS],
+        peer_id: [0; 16],
+        virtual_ip: [0; 4],
+        backing_ip: [0; 4],
+        udp_ports: [0; MAX_PORTS],
+        tcp_ports: [0; MAX_PORTS],
+        loopback_udp_ports: [0; MAX_PORTS],
+        loopback_tcp_ports: [0; MAX_PORTS],
+        mcast: [McastEntry::EMPTY; MAX_MCAST],
+    };
 }
 
 #[repr(C)]
@@ -191,6 +214,26 @@ pub(super) struct SlotSnap {
     pub(super) mcast: Vec<(Ipv4Addr, u16)>,
 }
 
+pub(super) struct SnapCache {
+    pub(super) updated_at: Option<Instant>,
+    pub(super) pruned_at: Option<Instant>,
+    pub(super) raw_slots: [SlotEntry; MAX_SLOTS],
+    pub(super) has_raw: bool,
+    pub(super) slots: Vec<SlotSnap>,
+}
+
+impl SnapCache {
+    pub(super) const fn new() -> Self {
+        Self {
+            updated_at: None,
+            pruned_at: None,
+            raw_slots: [SlotEntry::EMPTY; MAX_SLOTS],
+            has_raw: false,
+            slots: Vec::new(),
+        }
+    }
+}
+
 pub(super) struct State {
     pub(super) slot: u32,
     pub(super) peer_id: PeerId,
@@ -203,7 +246,7 @@ pub(super) struct State {
     pub(super) synthetic_hostname: Option<String>,
     pub(super) real_ifaces: OnceLock<(Vec<Ipv4Addr>, Vec<Ipv4Addr>)>,
     pub(super) board: Option<BoardMapping>,
-    pub(super) snap: traced::Mutex<(Option<Instant>, Vec<SlotSnap>)>,
+    pub(super) snap: traced::Mutex<SnapCache>,
 }
 
 // --- Per-socket tracking & companion external UDP state -------------------------------

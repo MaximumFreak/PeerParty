@@ -7,7 +7,7 @@
 //! a single atomic flag check.
 
 use peerparty_core::sync::traced;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -78,6 +78,19 @@ fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
     let m =
         unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(wide(name).as_ptr()) };
     (!m.is_null()).then_some(m)
+}
+
+/// Cached current process ID so hot per-message/window checks skip `GetCurrentProcessId()`.
+pub(super) fn current_pid() -> u32 {
+    static PID: AtomicU32 = AtomicU32::new(0);
+    let cached = PID.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    // SAFETY: `GetCurrentProcessId` takes no arguments and cannot fail.
+    let pid = unsafe { GetCurrentProcessId() };
+    PID.store(pid, Ordering::Relaxed);
+    pid
 }
 
 type GetSystemMetricsFn = unsafe extern "system" fn(i32) -> i32;

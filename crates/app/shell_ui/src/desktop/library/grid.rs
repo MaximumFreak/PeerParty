@@ -276,10 +276,7 @@ impl App {
                 (1.0, Color32::from_black_alpha(220)),
             ],
         );
-        let mut job =
-            egui::text::LayoutJob::simple(g.name.clone(), theme::strong(14.0), TEXT, CARD_W - 24.0);
-        job.wrap.max_rows = 2;
-        let galley = p.layout_job(job);
+        let galley = cached_card_title_galley(&p, &key, &g.name);
         let cut = galley.elided;
         p.galley(
             pos2(rect.left() + 12.0, rect.bottom() - 12.0 - galley.size().y),
@@ -378,36 +375,24 @@ impl App {
             .get(key)
             .is_some_and(|c| c.anticheat.is_some());
         if running {
-            let lbl = t!("library.live");
-            let gal = p.layout_no_wrap(lbl.into(), theme::strong(10.5), theme::GOOD);
-            let w = gal.size().x + 22.0;
+            let (gal, w) = cached_status_badge(p, max_w, CachedStatusKind::Live);
             StatusBadge::Live(gal, w)
         } else if anticheat {
-            let lbl = t!("library.anticheat");
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                lbl.into(),
-                theme::strong(11.0),
-                Color32::PLACEHOLDER,
-            );
-            job.wrap = egui::text::TextWrapping::truncate_at_width((max_w - 14.0).max(20.0));
-            let gal = p.layout_job(job);
-            let w = (gal.size().x + 14.0).min(max_w);
+            let (gal, w) = cached_status_badge(p, max_w, CachedStatusKind::Anticheat);
             StatusBadge::Anticheat(gal, w)
         } else if players > 1 {
-            const LABELS: [&str; 16] = [
-                "1P", "2P", "3P", "4P", "5P", "6P", "7P", "8P", "9P", "10P", "11P", "12P", "13P",
-                "14P", "15P", "16P",
-            ];
-            let lbl = (players as usize)
-                .checked_sub(1)
-                .and_then(|idx| LABELS.get(idx).copied())
-                .map_or_else(
-                    || std::borrow::Cow::Owned(format!("{players}P")),
-                    std::borrow::Cow::Borrowed,
+            if (1..=16).contains(&players) {
+                let (gal, w) = cached_status_badge(p, max_w, CachedStatusKind::Players(players));
+                StatusBadge::Players(gal, w)
+            } else {
+                let gal = p.layout_no_wrap(
+                    format!("{players}P"),
+                    theme::strong(11.0),
+                    Color32::PLACEHOLDER,
                 );
-            let gal = p.layout_no_wrap(lbl.into_owned(), theme::strong(11.0), Color32::PLACEHOLDER);
-            let w = gal.size().x + 14.0;
-            StatusBadge::Players(gal, w)
+                let w = gal.size().x + 14.0;
+                StatusBadge::Players(gal, w)
+            }
         } else {
             StatusBadge::None
         }
@@ -509,26 +494,15 @@ impl App {
         let slide_y = (1.0 - sel) * 4.0;
         let max_row_w = (rect.width() - 12.0).max(40.0);
 
+        let (opt_gal, play_gal) = cached_pad_pill_galleys(p);
         let opt_glyph = peerparty_ui_kit::icons::Glyph::West;
         let opt_gw = peerparty_ui_kit::icons::glyph_width(opt_glyph);
-        let opt_lbl = t!("hint.options");
-        let opt_gal = p.layout_no_wrap(
-            opt_lbl.into(),
-            theme::strong(10.5),
-            TEXT.gamma_multiply(sel),
-        );
         let opt_w = (opt_gw + opt_gal.size().x + 15.0).min(max_row_w);
 
         let play_info = can_play.then(|| {
-            let play_lbl = t!("hint.play");
             let gw = peerparty_ui_kit::icons::glyph_width(peerparty_ui_kit::icons::Glyph::South);
-            let lg = p.layout_no_wrap(
-                play_lbl.into(),
-                theme::strong(11.0),
-                Color32::WHITE.gamma_multiply(sel),
-            );
-            let pw = (gw + lg.size().x + 16.0).min(max_row_w);
-            (gw, lg, pw)
+            let pw = (gw + play_gal.size().x + 16.0).min(max_row_w);
+            (gw, play_gal, pw)
         });
 
         let (play_rect, opt_rect) = pad_pill_layout(
@@ -565,7 +539,7 @@ impl App {
                     pill.center().y - lg.size().y * 0.5,
                 ),
                 lg,
-                Color32::WHITE,
+                Color32::WHITE.gamma_multiply(sel),
             );
         }
 
@@ -596,7 +570,7 @@ impl App {
                 pill.center().y - opt_gal.size().y * 0.5,
             ),
             opt_gal,
-            TEXT,
+            TEXT.gamma_multiply(sel),
         );
     }
 
@@ -641,4 +615,178 @@ impl App {
             ui.close();
         }
     }
+}
+
+#[derive(Clone)]
+struct TitleGalleyCache {
+    ppp: u32,
+    entries: std::collections::HashMap<String, (String, std::sync::Arc<egui::Galley>)>,
+}
+
+fn cached_card_title_galley(
+    p: &egui::Painter,
+    key: &str,
+    name: &str,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp = p.ctx().pixels_per_point().to_bits();
+    let id = egui::Id::unique("grid-title-galley-cache");
+    if let Some(hit) = p.ctx().data(|d| {
+        d.get_temp::<TitleGalleyCache>(id)
+            .filter(|c| c.ppp == ppp)
+            .and_then(|c| {
+                c.entries
+                    .get(key)
+                    .filter(|(cached_name, _)| cached_name == name)
+                    .map(|(_, gal)| std::sync::Arc::clone(gal))
+            })
+    }) {
+        return hit;
+    }
+    let mut job =
+        egui::text::LayoutJob::simple(name.to_owned(), theme::strong(14.0), TEXT, CARD_W - 24.0);
+    job.wrap.max_rows = 2;
+    let gal = p.layout_job(job);
+    p.ctx().data_mut(|d| {
+        let mut cache = d
+            .get_temp::<TitleGalleyCache>(id)
+            .filter(|c| c.ppp == ppp)
+            .unwrap_or_else(|| TitleGalleyCache {
+                ppp,
+                entries: std::collections::HashMap::new(),
+            });
+        if cache.entries.len() >= 512 {
+            cache.entries.clear();
+        }
+        cache.entries.insert(
+            key.to_owned(),
+            (name.to_owned(), std::sync::Arc::clone(&gal)),
+        );
+        d.insert_temp(id, cache);
+    });
+    gal
+}
+
+enum CachedStatusKind {
+    Live,
+    Anticheat,
+    Players(u8),
+}
+
+#[derive(Clone)]
+struct BadgeGalleyCache {
+    ppp: u32,
+    lang: &'static str,
+    max_w_bits: u32,
+    live: (std::sync::Arc<egui::Galley>, f32),
+    anticheat: (std::sync::Arc<egui::Galley>, f32),
+    players: Vec<(std::sync::Arc<egui::Galley>, f32)>,
+}
+
+fn cached_status_badge(
+    p: &egui::Painter,
+    max_w: f32,
+    kind: CachedStatusKind,
+) -> (std::sync::Arc<egui::Galley>, f32) {
+    let ppp = p.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let max_w_bits = max_w.to_bits();
+    let id = egui::Id::unique("grid-status-badge-cache");
+    let cache = if let Some(c) = p.ctx().data(|d| {
+        d.get_temp::<BadgeGalleyCache>(id)
+            .filter(|c| c.ppp == ppp && c.lang == lang && c.max_w_bits == max_w_bits)
+    }) {
+        c
+    } else {
+        let live_gal =
+            p.layout_no_wrap(t!("library.live").into(), theme::strong(10.5), theme::GOOD);
+        let live_w = live_gal.size().x + 22.0;
+
+        let mut ac_job = egui::text::LayoutJob::simple_singleline(
+            t!("library.anticheat").into(),
+            theme::strong(11.0),
+            Color32::PLACEHOLDER,
+        );
+        ac_job.wrap = egui::text::TextWrapping::truncate_at_width((max_w - 14.0).max(20.0));
+        let ac_gal = p.layout_job(ac_job);
+        let ac_w = (ac_gal.size().x + 14.0).min(max_w);
+
+        const LABELS: [&str; 16] = [
+            "1P", "2P", "3P", "4P", "5P", "6P", "7P", "8P", "9P", "10P", "11P", "12P", "13P",
+            "14P", "15P", "16P",
+        ];
+        let players = LABELS
+            .iter()
+            .map(|lbl| {
+                let gal =
+                    p.layout_no_wrap((*lbl).to_owned(), theme::strong(11.0), Color32::PLACEHOLDER);
+                let w = gal.size().x + 14.0;
+                (gal, w)
+            })
+            .collect();
+
+        let built = BadgeGalleyCache {
+            ppp,
+            lang,
+            max_w_bits,
+            live: (live_gal, live_w),
+            anticheat: (ac_gal, ac_w),
+            players,
+        };
+        p.ctx().data_mut(|d| {
+            d.insert_temp(id, built.clone());
+        });
+        built
+    };
+    match kind {
+        CachedStatusKind::Live => cache.live,
+        CachedStatusKind::Anticheat => cache.anticheat,
+        CachedStatusKind::Players(n) => (n as usize)
+            .checked_sub(1)
+            .and_then(|idx| cache.players.get(idx).cloned())
+            .unwrap_or(cache.live),
+    }
+}
+
+#[derive(Clone)]
+struct PadPillGalleyCache {
+    ppp: u32,
+    lang: &'static str,
+    opt: std::sync::Arc<egui::Galley>,
+    play: std::sync::Arc<egui::Galley>,
+}
+
+fn cached_pad_pill_galleys(
+    p: &egui::Painter,
+) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>) {
+    let ppp = p.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let id = egui::Id::unique("grid-pad-pill-galley-cache");
+    if let Some(c) = p.ctx().data(|d| {
+        d.get_temp::<PadPillGalleyCache>(id)
+            .filter(|c| c.ppp == ppp && c.lang == lang)
+    }) {
+        return (c.opt, c.play);
+    }
+    let opt = p.layout_no_wrap(
+        t!("hint.options").into(),
+        theme::strong(10.5),
+        Color32::PLACEHOLDER,
+    );
+    let play = p.layout_no_wrap(
+        t!("hint.play").into(),
+        theme::strong(11.0),
+        Color32::PLACEHOLDER,
+    );
+    p.ctx().data_mut(|d| {
+        d.insert_temp(
+            id,
+            PadPillGalleyCache {
+                ppp,
+                lang,
+                opt: std::sync::Arc::clone(&opt),
+                play: std::sync::Arc::clone(&play),
+            },
+        );
+    });
+    (opt, play)
 }

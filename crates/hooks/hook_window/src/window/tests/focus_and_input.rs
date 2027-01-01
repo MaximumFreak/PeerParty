@@ -486,3 +486,46 @@ fn finish_wrap_old_preserves_concurrent_wndproc_update() {
     assert!(!focus::finish_wrap_old(&mut wrapped, 0x42, p2, 0, wrap));
     assert!(wrapped.is_empty());
 }
+
+#[test]
+fn synth_setcursor_skips_unchanged_mousemove_and_suppressed_cursor() {
+    let hwnd = 0x1234usize;
+    let lp1 = 0x0010_0020isize;
+    let lp2 = 0x0011_0020isize;
+    assert!(focus::should_synth_setcursor(
+        WM_MOUSEMOVE,
+        hwnd,
+        lp1,
+        false,
+        None
+    ));
+    assert!(!focus::should_synth_setcursor(
+        WM_MOUSEMOVE,
+        hwnd,
+        lp1,
+        false,
+        Some((hwnd, lp1))
+    ));
+    assert!(focus::should_synth_setcursor(
+        WM_MOUSEMOVE,
+        hwnd,
+        lp2,
+        false,
+        Some((hwnd, lp1))
+    ));
+    assert!(!focus::should_synth_setcursor(
+        WM_MOUSEMOVE,
+        hwnd,
+        lp2,
+        true,
+        None
+    ));
+    // Mouse button messages still synthesize even if position matches the prior move.
+    assert!(focus::should_synth_setcursor(
+        0x0201,
+        hwnd,
+        lp1,
+        true,
+        Some((hwnd, lp1))
+    ));
+}

@@ -206,6 +206,43 @@ class UnitRunnersTests(unittest.TestCase):
                     return text[brace_start : idx + 1]
         raise AssertionError(f"Unclosed brace for branch: {header_pattern!r}")
 
+    def test_unit_sh_help_prints_usage_and_exits_zero(self) -> None:
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("bash not available")
+        for flag in ("-h", "--help"):
+            with tempfile.TemporaryDirectory() as tmp:
+                bin_dir = pathlib.Path(tmp) / "bin"
+                bin_dir.mkdir()
+                log_file = pathlib.Path(tmp) / "cargo.log"
+                cargo_path = bin_dir / "cargo"
+                cargo_path.write_text(
+                    f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{log_file}"\nexit 0\n',
+                    encoding="utf-8",
+                )
+                cargo_path.chmod(cargo_path.stat().st_mode | stat.S_IXUSR)
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+                proc = subprocess.run(
+                    [bash, str(UNIT_SH), flag],
+                    cwd=REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("Usage:", proc.stdout)
+                self.assertIn("--no-nextest", proc.stdout)
+                self.assertFalse(log_file.is_file(), f"cargo should not run for {flag}")
+
+    def test_unit_sh_help_after_double_dash_is_passthrough(self) -> None:
+        rc, calls = self._run_unit_sh(["-p", "peerparty_base", "--", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            calls,
+            ["nextest run --profile ci --locked -p peerparty_base -- --help"],
+        )
+
     def test_unit_ps1_contract_parity(self) -> None:
         text = UNIT_PS1.read_text(encoding="utf-8")
         self.assertIn("$env:PEERPARTY_HOOKS = 'none'", text)
@@ -213,6 +250,9 @@ class UnitRunnersTests(unittest.TestCase):
         self.assertIn("$env:PEERPARTY_TEST_TURNS = '10'", text)
         self.assertIn("$env:PEERPARTY_NO_BUILD_SHA = '1'", text)
         self.assertIn("Env:\\PEERPARTY_NO_BUILD_SHA", text)
+        self.assertIn("[switch]$Help", text)
+        self.assertIn("Show-Usage", text)
+        self.assertIn("elseif ($a -eq '-h' -or $a -eq '--help')", text)
         self.assertIn("if ($a -eq '--')", text)
         self.assertIn("elseif ($a -eq '-p' -or $a -eq '--package')", text)
         self.assertLess(

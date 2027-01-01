@@ -83,8 +83,7 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
                             if plain_len == 0 {
                                 true
                             } else {
-                                data.copy_within(1..1 + plain_len, 0);
-                                data.truncate(plain_len);
+                                data.truncate(1 + plain_len);
                                 enqueue_end(tx, queued, data)
                             }
                         }
