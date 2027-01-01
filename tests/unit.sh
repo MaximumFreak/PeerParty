@@ -132,7 +132,8 @@ while [ "$i" -lt "$argc" ]; do
                 i=$((i + 1))
                 test_threads_args=(--test-threads "${args[$i]}")
             else
-                test_threads_args=(--test-threads)
+                echo "error: option '--test-threads' requires a thread count" >&2
+                exit 2
             fi
             ;;
         --test-threads=*)
@@ -225,7 +226,60 @@ else
     target_pkgs=("${explicit_pkgs[@]}")
 fi
 
+append_cargo_test_threads() {
+    local -n _out_ref="$1"
+    shift
+    local -a _tt_args=()
+    while [ "$#" -gt 0 ] && [ "$1" != ":::" ]; do
+        _tt_args+=("$1")
+        shift
+    done
+    if [ "$#" -gt 0 ] && [ "$1" = ":::" ]; then
+        shift
+    fi
+    if [ "${#_tt_args[@]}" -gt 0 ]; then
+        local _inserted=0
+        local _tok
+        for _tok in "$@"; do
+            _out_ref+=("$_tok")
+            if [ "$_inserted" -eq 0 ] && [ "$_tok" = "--" ]; then
+                _out_ref+=("${_tt_args[@]}")
+                _inserted=1
+            fi
+        done
+        if [ "$_inserted" -eq 0 ]; then
+            _out_ref+=(-- "${_tt_args[@]}")
+        fi
+    else
+        _out_ref+=("$@")
+    fi
+}
+
 if [ "$no_nextest" -eq 1 ] || ! command -v cargo-nextest >/dev/null 2>&1; then
+    if [ "$targets_core" -eq 1 ] && [ "$has_test_threads" -eq 0 ] && [ "$has_manifest_path" -eq 0 ] && [ "$has_workspace" -eq 1 ] && [ "${#explicit_pkgs[@]}" -eq 0 ]; then
+        core_cargo_args=(test --locked -p peerparty_core)
+        append_cargo_test_threads core_cargo_args --test-threads 6 ":::" "${rest_args[@]}"
+        cargo "${core_cargo_args[@]}"
+        other_cargo_args=(test --locked --workspace --exclude peerparty_core)
+        for ex in "${excluded_pkgs[@]}"; do
+            other_cargo_args+=(--exclude "$ex")
+        done
+        other_cargo_args+=("${rest_args[@]}")
+        exec cargo "${other_cargo_args[@]}"
+    fi
+    if [ "$targets_core" -eq 1 ] && [ "$has_test_threads" -eq 0 ] && [ "$has_manifest_path" -eq 0 ] && [ "${#target_pkgs[@]}" -gt 1 ]; then
+        core_cargo_args=(test --locked -p peerparty_core)
+        append_cargo_test_threads core_cargo_args --test-threads 6 ":::" "${rest_args[@]}"
+        cargo "${core_cargo_args[@]}"
+        other_cargo_args=(test --locked)
+        for pkg in "${target_pkgs[@]}"; do
+            if [ "$pkg" != "peerparty_core" ]; then
+                other_cargo_args+=(-p "$pkg")
+            fi
+        done
+        other_cargo_args+=("${rest_args[@]}")
+        exec cargo "${other_cargo_args[@]}"
+    fi
     cargo_args=(test --locked)
     if [ "$has_target" -eq 0 ]; then
         for pkg in "${target_pkgs[@]}"; do
@@ -235,21 +289,11 @@ if [ "$no_nextest" -eq 1 ] || ! command -v cargo-nextest >/dev/null 2>&1; then
     else
         base_args=("${cargo_passthrough_args[@]}")
     fi
-    if [ "${#test_threads_args[@]}" -gt 0 ]; then
-        inserted=0
-        for tok in "${base_args[@]}"; do
-            cargo_args+=("$tok")
-            if [ "$inserted" -eq 0 ] && [ "$tok" = "--" ]; then
-                cargo_args+=("${test_threads_args[@]}")
-                inserted=1
-            fi
-        done
-        if [ "$inserted" -eq 0 ]; then
-            cargo_args+=(-- "${test_threads_args[@]}")
-        fi
-    else
-        cargo_args+=("${base_args[@]}")
+    effective_tt_args=("${test_threads_args[@]}")
+    if [ "$targets_core" -eq 1 ] && [ "$has_test_threads" -eq 0 ] && [ "$has_manifest_path" -eq 0 ]; then
+        effective_tt_args=(--test-threads 6)
     fi
+    append_cargo_test_threads cargo_args "${effective_tt_args[@]}" ":::" "${base_args[@]}"
     exec cargo "${cargo_args[@]}"
 fi
 

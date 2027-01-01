@@ -445,7 +445,16 @@ python3 tests/linux_runtime_probe.py \
 To run Linux-testable workspace crates without building Windows hooks:
 
 ```sh
-PEERPARTY_HOOKS=none cargo test --locked $(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args)
+tests/unit.sh
+```
+
+`tests/unit.sh` runs `peerparty_core` separately with `--test-threads 6` to avoid loopback
+and socket contention (with both `cargo nextest` and the `cargo test -- --test-threads 6`
+fallback). To invoke Cargo directly instead:
+
+```sh
+PEERPARTY_HOOKS=none cargo test --locked -p peerparty_core -- --test-threads 6
+PEERPARTY_HOOKS=none cargo test --locked $(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args) --exclude peerparty_core
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for contributor

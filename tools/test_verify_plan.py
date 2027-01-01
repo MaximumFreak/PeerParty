@@ -823,6 +823,24 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
     def test_map_regen_trigger_includes_workspace_graph(self) -> None:
         self.assertTrue(vp._needs_map_regen(["tools/workspace_graph.py"]))
 
+    def test_append_test_steps_caps_core_threads_without_nextest(self) -> None:
+        steps: list[vp.Step] = []
+        vp._append_test_steps(
+            steps,
+            ["peerparty_base", "peerparty_core"],
+            has_nextest=False,
+            env={"PEERPARTY_HOOKS": "none"},
+        )
+        self.assertEqual([s.name for s in steps], ["tests-core", "tests"])
+        self.assertEqual(
+            steps[0].cmd,
+            ("cargo", "test", "--locked", "-p", "peerparty_core", "--", "--test-threads", "6"),
+        )
+        self.assertEqual(
+            steps[1].cmd,
+            ("cargo", "test", "--locked", "-p", "peerparty_base"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

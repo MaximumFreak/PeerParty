@@ -520,6 +520,7 @@ class LinterDiagnosticsTests(unittest.TestCase):
             "    TIMEOUT [  60.000s] (2/2) peerparty_core baz::qux\n"
         )
         ndiags = vd.parse_test_diagnostics(nextest_out)
+        prefix = "$env:PEERPARTY_HOOKS='none';" if vd.os.name == "nt" else "PEERPARTY_HOOKS=none"
         self.assertEqual(len(ndiags), 2)
         self.assertEqual(ndiags[0]["code"], "fail")
         self.assertEqual(ndiags[0]["file"], "crates/core/base/src/foo.rs")
@@ -527,16 +528,16 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertIn("assertion failed: x == y", str(ndiags[0]["message"]))
         self.assertEqual(
             ndiags[0]["suggestion"],
-            "Re-run: PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked "
-            "-p peerparty_base foo::bar",
+            f"Re-run: {prefix} cargo nextest run --profile ci --locked "
+            "-p peerparty_base -E 'test(=foo::bar)'",
         )
         self.assertEqual(ndiags[1]["code"], "timeout")
         self.assertEqual(ndiags[1]["file"], "")
         self.assertIsNone(ndiags[1]["line"])
         self.assertEqual(
             ndiags[1]["suggestion"],
-            "Re-run: PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked "
-            "-p peerparty_core --test-threads 6 baz::qux",
+            f"Re-run: {prefix} cargo nextest run --profile ci --locked "
+            "-p peerparty_core --test-threads 6 -E 'test(=baz::qux)'",
         )
 
         cargo_test_out = (
@@ -561,7 +562,7 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertIn("boom detail", str(cdiags[0]["message"]))
         self.assertEqual(
             cdiags[0]["suggestion"],
-            "Re-run: PEERPARTY_HOOKS=none cargo test --locked -- beta::boom",
+            f"Re-run: {prefix} cargo test --locked -- --exact beta::boom",
         )
 
         assert_eq_out = (
@@ -617,17 +618,18 @@ class LinterDiagnosticsTests(unittest.TestCase):
             "base failure\n"
         )
         diags = vd.parse_test_diagnostics(cargo_out)
+        prefix = "$env:PEERPARTY_HOOKS='none';" if vd.os.name == "nt" else "PEERPARTY_HOOKS=none"
         self.assertEqual(len(diags), 2)
         self.assertEqual(
             diags[0]["suggestion"],
-            "Re-run: PEERPARTY_HOOKS=none cargo test --locked -p peerparty_core "
-            "-- --test-threads 6 core::boom",
+            f"Re-run: {prefix} cargo test --locked -p peerparty_core "
+            "-- --test-threads 6 --exact core::boom",
         )
         self.assertEqual(diags[0]["file"], "crates/core/core/src/core.rs")
         self.assertEqual(diags[0]["line"], 11)
         self.assertEqual(
             diags[1]["suggestion"],
-            "Re-run: PEERPARTY_HOOKS=none cargo test --locked -p peerparty_base -- base::fail",
+            f"Re-run: {prefix} cargo test --locked -p peerparty_base -- --exact base::fail",
         )
         self.assertEqual(diags[1]["file"], "crates/core/base/src/base.rs")
         self.assertEqual(diags[1]["line"], 22)
@@ -642,10 +644,41 @@ class LinterDiagnosticsTests(unittest.TestCase):
             "test integ::crash ... FAILED\n"
         )
         diags = vd.parse_test_diagnostics(cargo_out)
+        prefix = "$env:PEERPARTY_HOOKS='none';" if vd.os.name == "nt" else "PEERPARTY_HOOKS=none"
         self.assertEqual(len(diags), 1)
         self.assertEqual(
             diags[0]["suggestion"],
-            "Re-run: PEERPARTY_HOOKS=none cargo test --locked -- integ::crash",
+            f"Re-run: {prefix} cargo test --locked -- --exact integ::crash",
+        )
+
+    def test_format_test_rerun_suggestion_windows_and_posix(self) -> None:
+        self.assertEqual(
+            vd._format_test_rerun_suggestion(
+                "nextest", "foo::bar", "peerparty_core::bin", is_windows=True
+            ),
+            "Re-run: $env:PEERPARTY_HOOKS='none'; cargo nextest run --profile ci --locked "
+            "-p peerparty_core --test-threads 6 -E 'test(=foo::bar)'",
+        )
+        self.assertEqual(
+            vd._format_test_rerun_suggestion(
+                "nextest", "foo::bar", "peerparty_core::bin", is_windows=False
+            ),
+            "Re-run: PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked "
+            "-p peerparty_core --test-threads 6 -E 'test(=foo::bar)'",
+        )
+        self.assertEqual(
+            vd._format_test_rerun_suggestion(
+                "cargo-test", "alpha::beta", "peerparty_base", is_windows=True
+            ),
+            "Re-run: $env:PEERPARTY_HOOKS='none'; cargo test --locked "
+            "-p peerparty_base -- --exact alpha::beta",
+        )
+        self.assertEqual(
+            vd._format_test_rerun_suggestion(
+                "cargo-test", "alpha::beta", "peerparty_base", is_windows=False
+            ),
+            "Re-run: PEERPARTY_HOOKS=none cargo test --locked "
+            "-p peerparty_base -- --exact alpha::beta",
         )
 
     def test_run_steps_dispatches_test_diagnostics(self) -> None:

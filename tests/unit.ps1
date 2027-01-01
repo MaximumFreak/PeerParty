@@ -120,7 +120,8 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
             $i++
         }
         else {
-            $testThreadsArgs = @('--test-threads')
+            [Console]::Error.WriteLine("error: option '--test-threads' requires a thread count")
+            exit 2
         }
     }
     elseif ($a -like '--test-threads=*') {
@@ -220,24 +221,59 @@ try {
         }
     }
     else {
-        if ($testThreadsArgs.Count -gt 0) {
-            $cargoTestArgs = [System.Collections.Generic.List[string]]::new()
+        function Add-CargoTestThreads([string[]]$BaseArgs, [string[]]$ThreadArgs) {
+            $out = [System.Collections.Generic.List[string]]::new()
+            if ($ThreadArgs.Count -eq 0) {
+                foreach ($tok in $BaseArgs) { $out.Add($tok) }
+                return ,$out.ToArray()
+            }
             $inserted = $false
-            foreach ($tok in $argsList) {
-                $cargoTestArgs.Add($tok)
+            foreach ($tok in $BaseArgs) {
+                $out.Add($tok)
                 if (-not $inserted -and $tok -eq '--') {
-                    foreach ($tt in $testThreadsArgs) { $cargoTestArgs.Add($tt) }
+                    foreach ($tt in $ThreadArgs) { $out.Add($tt) }
                     $inserted = $true
                 }
             }
             if (-not $inserted) {
-                $cargoTestArgs.Add('--')
-                foreach ($tt in $testThreadsArgs) { $cargoTestArgs.Add($tt) }
+                $out.Add('--')
+                foreach ($tt in $ThreadArgs) { $out.Add($tt) }
             }
-            & cargo test @cargoTestArgs
+            return ,$out.ToArray()
+        }
+        $coreCap = @('--test-threads', '6')
+        if ($targetsCore -and -not $hasTestThreads -and -not $hasManifestPath -and $hasWorkspace -and $explicitPkgs.Count -eq 0) {
+            $coreArgs = Add-CargoTestThreads (@('--locked', '-p', 'peerparty_core') + $restArgs) $coreCap
+            & cargo test @coreArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $otherExcludeArgs = @()
+            foreach ($ex in $excludedPkgs) {
+                $otherExcludeArgs += @('--exclude', $ex)
+            }
+            & cargo test --locked --workspace --exclude peerparty_core @otherExcludeArgs @restArgs
+        }
+        elseif ($targetsCore -and -not $hasTestThreads -and -not $hasManifestPath -and $explicitPkgs.Count -gt 1) {
+            $coreArgs = Add-CargoTestThreads (@('--locked', '-p', 'peerparty_core') + $restArgs) $coreCap
+            & cargo test @coreArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $nonCoreArgs = @()
+            foreach ($pkg in $explicitPkgs) {
+                if ($pkg -ne 'peerparty_core') { $nonCoreArgs += @('-p', $pkg) }
+            }
+            & cargo test --locked @nonCoreArgs @restArgs
         }
         else {
-            & cargo test @argsList
+            $effectiveThreadArgs = $testThreadsArgs
+            if ($targetsCore -and -not $hasTestThreads -and -not $hasManifestPath) {
+                $effectiveThreadArgs = $coreCap
+            }
+            if ($effectiveThreadArgs.Count -gt 0) {
+                $cargoTestArgs = Add-CargoTestThreads $argsList $effectiveThreadArgs
+                & cargo test @cargoTestArgs
+            }
+            else {
+                & cargo test @argsList
+            }
         }
     }
     exit $LASTEXITCODE

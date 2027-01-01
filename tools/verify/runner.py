@@ -378,6 +378,8 @@ def run_steps(
                                 f"<== [{s.name}] {status} in {float(str(entry['duration_s'])):.1f}s",
                                 flush=True,
                             )
+                            if not ok:
+                                print(f"Rerun: {_format_cmd(s.cmd)}", flush=True)
                 failed_in_batch = False
                 for batch_outcome in batch_outcomes:
                     assert batch_outcome is not None
@@ -409,6 +411,8 @@ def run_steps(
         if not as_json:
             status = "PASS" if ok else f"FAIL (rc={entry['rc']})"
             print(f"<== [{s.name}] {status} in {float(str(entry['duration_s'])):.1f}s", flush=True)
+            if not ok:
+                print(f"Rerun: {_format_cmd(s.cmd)}", flush=True)
         if not ok:
             if exit_code == 0:
                 exit_code = int(str(entry["rc"])) or 1

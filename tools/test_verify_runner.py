@@ -144,6 +144,7 @@ class VerifyRunnerTests(unittest.TestCase):
                     "feature-check-all-peerparty_vk_proto",
                     "feature-check-no-default-peerparty_core",
                     "feature-check-all-peerparty_core",
+                    "tests-core",
                     "tests",
                     "doctests",
                     "vk-layer-build",
@@ -789,6 +790,49 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertNotIn("line 000:", tail)
         self.assertLessEqual(len(tail), 2200)
         self.assertIn("final_bad=\ufffd\ufffd", combined)
+
+    def test_run_steps_human_text_mode_prints_rerun_hints(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        # Sequential failure
+        seq_steps = [
+            verify.Step(
+                "clippy-linux",
+                (sys.executable, "-c", "import sys; sys.exit(2)"),
+            )
+        ]
+        seq_buf = io.StringIO()
+        with contextlib.redirect_stdout(seq_buf):
+            rc_seq = verify.run_steps(
+                seq_steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=False,
+            )
+        self.assertEqual(rc_seq, 2)
+        seq_out = seq_buf.getvalue()
+        self.assertIn("Rerun: ", seq_out)
+        self.assertIn("sys.exit(2)", seq_out)
+
+        # Parallel pre-Cargo batch failure
+        par_steps = [
+            verify.Step("ruff", (sys.executable, "-c", "import sys; sys.exit(1)")),
+            verify.Step("mypy", (sys.executable, "-c", "print('ok')")),
+        ]
+        par_buf = io.StringIO()
+        with contextlib.redirect_stdout(par_buf):
+            rc_par = verify.run_steps(
+                par_steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=False,
+            )
+        self.assertEqual(rc_par, 1)
+        par_out = par_buf.getvalue()
+        self.assertIn("Rerun: ", par_out)
+        self.assertIn("sys.exit(1)", par_out)
+        self.assertEqual(par_out.count("Rerun: "), 1)
 
 
 if __name__ == "__main__":

@@ -134,6 +134,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "doc-check",
                 "clippy-app",
                 "bin-check",
+                "tests-core",
                 "tests",
                 "doctests",
             ],
