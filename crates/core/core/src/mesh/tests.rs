@@ -836,3 +836,94 @@ fn public_conn_send_queue_max_scales_with_frame_max() {
     assert_eq!(conn.frame_max(), PUBLIC_FRAME_MAX);
     assert_eq!(conn.send_queue_max(), 4 * PUBLIC_FRAME_MAX);
 }
+
+#[cfg(not(miri))]
+#[test]
+fn deliver_direct_dgrams_handles_single_stack_and_heap_batches() {
+    struct CaptureSink {
+        conn: Arc<Conn>,
+        batches: std::sync::Mutex<Vec<usize>>,
+        received: std::sync::Mutex<Vec<u8>>,
+    }
+    impl Sink for CaptureSink {
+        fn connected(&self, _: &Arc<Conn>, _: String) -> bool {
+            true
+        }
+        fn message(&self, _: &Arc<Conn>, _: Msg, _: bool) {}
+        fn chan_data(&self, _: &Arc<Conn>, _: &str, _: u8, _: bool, data: &[u8]) {
+            if let (Ok(mut batches), Ok(mut rx)) = (self.batches.lock(), self.received.lock()) {
+                batches.push(1);
+                rx.extend_from_slice(data);
+            }
+        }
+        fn chan_data_batch(&self, items: &[super::sink::ChanDataItem<'_>]) {
+            if let (Ok(mut batches), Ok(mut rx)) = (self.batches.lock(), self.received.lock()) {
+                batches.push(items.len());
+                for item in items {
+                    rx.extend_from_slice(item.data);
+                }
+            }
+        }
+        fn disconnected(&self, _: &Arc<Conn>) {}
+        fn knows(&self, _: PeerId) -> bool {
+            true
+        }
+        fn upgradable(&self, _: PeerId) -> bool {
+            false
+        }
+        fn conn(&self, peer: PeerId) -> Option<Arc<Conn>> {
+            (peer == self.conn.peer).then(|| Arc::clone(&self.conn))
+        }
+        fn other_version(&self, _: PeerId, _: u16) {}
+        fn log(&self, _: &str) {}
+    }
+
+    let (conn, _rx, _queued) = Conn::test_with_channel(PeerId([5; 16]), PeerId([6; 16]));
+    let mesh_addr = conn.addr;
+    let Ok(sock) = UdpSocket::bind("127.0.0.1:0") else {
+        return;
+    };
+    let capture = Arc::new(CaptureSink {
+        conn: Arc::clone(&conn),
+        batches: std::sync::Mutex::new(Vec::new()),
+        received: std::sync::Mutex::new(Vec::new()),
+    });
+    let sink: Arc<dyn Sink> = capture.clone();
+
+    let make_pkt = |tag: u8| -> Vec<u8> {
+        let mut buf = [0u8; 64];
+        let n =
+            super::types::encode_unreliable_chan(conn.peer, None, "s", 0, false, &[tag], &mut buf)
+                .unwrap_or(0);
+        buf.get(..n).unwrap_or(&[]).to_vec()
+    };
+
+    // Single datagram (stack 1-element slice).
+    let p1 = make_pkt(1);
+    super::datagram::deliver_direct_dgrams(&[(mesh_addr, &p1)], &sock, &sink);
+
+    // Multi-datagram within UDP_RECV_BATCH (16 -> stack array).
+    let pkts_small: Vec<Vec<u8>> = (10u8..26).map(make_pkt).collect();
+    let refs_small: Vec<(SocketAddr, &[u8])> = pkts_small
+        .iter()
+        .map(|p| (mesh_addr, p.as_slice()))
+        .collect();
+    super::datagram::deliver_direct_dgrams(&refs_small, &sock, &sink);
+
+    // Batch > UDP_RECV_BATCH (18 -> heap fallback).
+    let pkts_large: Vec<Vec<u8>> = (30u8..48).map(make_pkt).collect();
+    let refs_large: Vec<(SocketAddr, &[u8])> = pkts_large
+        .iter()
+        .map(|p| (mesh_addr, p.as_slice()))
+        .collect();
+    super::datagram::deliver_direct_dgrams(&refs_large, &sock, &sink);
+
+    let batches = capture
+        .batches
+        .lock()
+        .map(|b| b.clone())
+        .unwrap_or_default();
+    let got_len = capture.received.lock().map(|r| r.len()).unwrap_or(0);
+    assert_eq!(batches, vec![1, 16, 18]);
+    assert_eq!(got_len, 1 + 16 + 18);
+}
