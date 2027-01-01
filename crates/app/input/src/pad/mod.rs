@@ -232,6 +232,16 @@ struct IgHid {
     readable: bool,
 }
 
+/// Cached last-poll snapshot of an alive `Hid` device, parallel to `hid_meta`.
+#[derive(Clone, Copy)]
+struct HidSnap {
+    vid: u16,
+    pid: u16,
+    style: Style,
+    kind: DeviceKind,
+    state: State,
+}
+
 /// One controller as this poll read it.
 struct Live {
     id: Seat,
@@ -388,6 +398,11 @@ pub struct Pads {
     hid_meta_gen: u64,
     hid_meta_sig: u64,
     hid_meta: Vec<(Seat, u64, u64)>,
+    /// Last-poll HID state snapshot parallel to `hid_meta`.
+    hid_states: Vec<HidSnap>,
+    /// O(1) lookup from device path / non-zero serial to first index in `hid_meta`.
+    hid_path_idx: HashMap<Arc<str>, usize>,
+    hid_serial_idx: HashMap<u64, usize>,
     hid_active_sig: u64,
     /// Generation gate skipping idle `device_list_signature` scans.
     device_list_gate: Option<DeviceListGate>,
@@ -511,6 +526,9 @@ impl Pads {
             hid_meta_gen: u64::MAX,
             hid_meta_sig: 0,
             hid_meta: Vec::new(),
+            hid_states: Vec::new(),
+            hid_path_idx: HashMap::new(),
+            hid_serial_idx: HashMap::new(),
             hid_active_sig: 0,
             device_list_gate: None,
             #[cfg(windows)]
@@ -808,6 +826,96 @@ impl Pads {
             }
         }
     }
+
+    /// Rebuilds O(1) path and non-zero serial indices parallel to `self.hid_meta`.
+    fn rebuild_hid_indices(&mut self) {
+        self.hid_path_idx.clear();
+        self.hid_serial_idx.clear();
+        for (idx, (seat, _, _)) in self.hid_meta.iter().enumerate() {
+            if let Seat::Device { path, serial } = seat {
+                self.hid_path_idx.entry(Arc::clone(path)).or_insert(idx);
+                if *serial != 0 {
+                    self.hid_serial_idx.entry(*serial).or_insert(idx);
+                }
+            }
+        }
+    }
+
+    /// Reads a `Seat::Device` from the last-poll snapshot without locking `self.hid`.
+    fn hid_snapshot_reading(
+        &self,
+        s: &Seat,
+        with_names: bool,
+        claim_press: bool,
+    ) -> Option<Reading> {
+        let Seat::Device { path, serial } = s else {
+            return None;
+        };
+        let by_path = self.hid_path_idx.get(path).copied();
+        let by_serial = (*serial != 0)
+            .then(|| self.hid_serial_idx.get(serial).copied())
+            .flatten();
+        let idx = match (by_path, by_serial) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => return None,
+        };
+        let snap = self.hid_states.get(idx)?;
+        let hid_key = if !cfg!(windows) {
+            0
+        } else {
+            self.hid_meta.get(idx).map_or(0, |&(_, _, k)| k)
+        };
+        Some(Reading {
+            name: if with_names {
+                format!("HID {:04x}:{:04x}", snap.vid, snap.pid)
+            } else {
+                String::new()
+            },
+            style: snap.style,
+            kind: snap.kind,
+            state: snap.state,
+            xinput: None,
+            hid_key,
+            wgi_id: 0,
+            claim_press,
+        })
+    }
+}
+
+/// Locked fallback used by `fill_readings` when `hid_meta_gen != hid_gen`.
+fn hid_reading_locked(
+    hid: &[Hid],
+    hid_meta: &[(Seat, u64, u64)],
+    s: &Seat,
+    with_names: bool,
+    claim_press: bool,
+) -> Option<Reading> {
+    hid.iter()
+        .enumerate()
+        .find(|(_, h)| h.alive.load(Ordering::Relaxed) && same_device_seat(h, hid, s))
+        .map(|(idx, h)| Reading {
+            name: if with_names {
+                format!("HID {:04x}:{:04x}", h.vid, h.pid)
+            } else {
+                String::new()
+            },
+            style: h.style,
+            kind: h.kind,
+            state: *h.state.lock(),
+            xinput: None,
+            // Linux evdev hashes never match Wine HID paths inside Proton.
+            hid_key: if !cfg!(windows) {
+                0
+            } else {
+                hid_meta
+                    .get(idx)
+                    .filter(|(st, _, _)| st == s)
+                    .map_or_else(|| h.key(hid), |&(_, _, k)| k)
+            },
+            wgi_id: 0,
+            claim_press,
+        })
 }
 
 impl Drop for Pads {

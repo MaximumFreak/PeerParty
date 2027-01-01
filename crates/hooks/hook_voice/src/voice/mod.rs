@@ -344,6 +344,7 @@ pub(super) fn socket(room: &str) -> String {
 /// microphone off (nothing they say goes out), and players they don't want to hear.
 pub(super) static MIC_OFF: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+pub(super) static HAS_MUTED: AtomicBool = AtomicBool::new(false);
 pub(super) static PLAYER_MUTED: LazyLock<Mutex<HashSet<PeerId>>> =
     LazyLock::new(|| Mutex::new("voice.player_muted", Default::default()));
 
@@ -368,6 +369,7 @@ pub fn set_player_muted(peer: PeerId, muted: bool) {
         } else {
             m.remove(&peer);
         }
+        HAS_MUTED.store(!m.is_empty(), Ordering::Release);
     }
     if muted {
         devices::drop_peer(peer);
@@ -376,6 +378,9 @@ pub fn set_player_muted(peer: PeerId, muted: bool) {
 
 /// Returns whether `peer` is muted via the overlay.
 pub fn player_muted(peer: PeerId) -> bool {
+    if !HAS_MUTED.load(Ordering::Acquire) {
+        return false;
+    }
     crate::sys::lock(&PLAYER_MUTED).contains(&peer)
 }
 
