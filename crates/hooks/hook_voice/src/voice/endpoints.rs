@@ -352,7 +352,7 @@ pub fn version() -> u64 {
 
 /// Returns `(snapshot_version, choice_version)` without locking so audio loops can
 /// skip calling `targets()` whenever neither endpoints nor device choices changed.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub fn routing_version() -> (u64, u64) {
     (
         SNAP_VERSION.load(Ordering::Acquire),
