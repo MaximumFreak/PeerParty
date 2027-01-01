@@ -121,6 +121,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--skip-tests", action="store_true", help="Skip Rust test execution")
     parser.add_argument(
+        "--allow-network",
+        action="store_true",
+        help="Pass --allow-network to check_notices.py so cargo metadata may fetch sparse-index metadata",
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help=(
@@ -232,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
         skip_deny=args.skip_deny,
         skip_machete=args.skip_machete,
         strict=args.strict,
+        allow_network=args.allow_network,
         as_json=args.as_json,
         has_actionlint=has_actionlint,
         has_shellcheck=has_shellcheck,

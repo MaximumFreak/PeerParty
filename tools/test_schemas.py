@@ -652,6 +652,7 @@ class SchemaValidationTests(unittest.TestCase):
             payload_wire = json.loads(buf_wire.getvalue())
             self.assertEqual(validate_json_schema(payload_wire, schema), [])
             self.assertIn("wired_files", payload_wire)
+            self.assertIs(payload_wire["requires_manual_steps"], True)
 
             # Error payload on stdout (matching verify.py), stderr silent
             err_out_buf = io.StringIO()

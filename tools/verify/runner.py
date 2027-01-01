@@ -119,7 +119,7 @@ _STEP_TIMEOUTS_S: dict[str, float] = {
     "tools-tests": 180.0,
     "rustfmt": 120.0,
     "rustfmt-fuzz": 120.0,
-    "check-notices": 60.0,
+    "check-notices": 180.0,
     "check-vendor-retour": 60.0,
     "shaders-check": 60.0,
     "cargo-machete": 180.0,
@@ -184,6 +184,7 @@ def _execute_step(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                encoding="utf-8",
                 errors="replace",
                 timeout=effective_timeout,
             )
@@ -249,13 +250,16 @@ def _execute_step(
             if parsed:
                 diagnostics = parsed
                 has_error_diag = _has_error_diagnostic(captured_stdout)
-        elif res.returncode != 0 and (spec := _DIAG_PARSERS.get(s.name)) is not None:
+        elif (spec := _DIAG_PARSERS.get(s.name)) is not None:
             parser_fn, err_check = spec
             diag_out = captured_stdout if s.name in _STDOUT_ONLY_DIAG_STEPS else captured_out
             parsed = parser_fn(diag_out, root)
+            if res.returncode == 0:
+                parsed = [d for d in parsed if d.get("severity") == "warning"]
             if parsed:
                 diagnostics = parsed
-                has_error_diag = err_check(diag_out) if err_check is not None else True
+                if res.returncode != 0:
+                    has_error_diag = err_check(diag_out) if err_check is not None else True
         stderr_note = ""
         if s.name in _STDOUT_ONLY_DIAG_STEPS and captured_stderr.strip():
             stderr_lines = captured_stderr.strip().splitlines()[-10:]
@@ -451,6 +455,8 @@ def build_wsl_command(
         cmd.append("--skip-tests")
     if getattr(args, "strict", False):
         cmd.append("--strict")
+    if getattr(args, "allow_network", False):
+        cmd.append("--allow-network")
     if args.fix:
         cmd.append("--fix")
     if args.keep_going:

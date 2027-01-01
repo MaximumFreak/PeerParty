@@ -371,6 +371,7 @@ class NewSdkTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
+            self.assertIs(payload["requires_manual_steps"], True)
             self.assertEqual(
                 payload["wired_files"],
                 [
@@ -802,21 +803,52 @@ class NewSdkTests(unittest.TestCase):
                 cargo.write_text("MODIFIED\n", encoding="utf-8")
                 raise OSError("wire boom")
 
-            with mock.patch.object(new_sdk, "wire_workspace", side_effect=failing_wire):
-                with self.assertRaises(OSError):
-                    new_sdk.main(
-                        [
-                            "--name",
-                            "joint",
-                            "--display",
-                            "Joint SDK",
-                            "--root",
-                            str(root),
-                            "--wire",
-                            "--force",
-                        ]
-                    )
+            err_buf = io.StringIO()
+            with (
+                mock.patch.object(new_sdk, "wire_workspace", side_effect=failing_wire),
+                contextlib.redirect_stderr(err_buf),
+            ):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "joint",
+                        "--display",
+                        "Joint SDK",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--force",
+                    ]
+                )
+            self.assertEqual(rc, 2)
+            self.assertIn("wire boom", err_buf.getvalue())
+            self.assertEqual(existing_agents.read_text(encoding="utf-8"), "ORIGINAL\n")
+            self.assertFalse((root / "crates" / "hooks" / "hook_joint" / "Cargo.toml").exists())
+            self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
 
+            out_json = io.StringIO()
+            err_json = io.StringIO()
+            with (
+                mock.patch.object(new_sdk, "wire_workspace", side_effect=failing_wire),
+                contextlib.redirect_stdout(out_json),
+                contextlib.redirect_stderr(err_json),
+            ):
+                rc_json = new_sdk.main(
+                    [
+                        "--name",
+                        "joint",
+                        "--display",
+                        "Joint SDK",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--force",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc_json, 2)
+            self.assertEqual(err_json.getvalue(), "")
+            self.assertEqual(json.loads(out_json.getvalue()), {"error": "wire boom"})
             self.assertEqual(existing_agents.read_text(encoding="utf-8"), "ORIGINAL\n")
             self.assertFalse((root / "crates" / "hooks" / "hook_joint" / "Cargo.toml").exists())
             self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)

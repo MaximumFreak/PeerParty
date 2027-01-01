@@ -652,6 +652,84 @@ class VerifyRunnerDiagnosticsTests(unittest.TestCase):
         self.assertEqual(len(deny_diags), 1)
         self.assertEqual(deny_diags[0]["code"], "B001")
 
+    def test_execute_step_capture_uses_utf8_encoding(self) -> None:
+        from verify import runner as vr
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        step = verify.Step("hygiene", ("python3", "tools/hygiene_check.py"))
+        fake_res = subprocess.CompletedProcess(step.cmd, 0, stdout="ok\n", stderr="")
+        with mock.patch.object(vr.subprocess, "run", return_value=fake_res) as mock_run:
+            entry, out = vr._execute_step(step, root=root, as_json=False, capture=True)
+        self.assertTrue(entry["ok"])
+        self.assertEqual(out, "ok\n")
+        self.assertEqual(mock_run.call_args.kwargs.get("encoding"), "utf-8")
+
+    def test_execute_step_json_surfaces_zero_exit_warnings_and_timeout_budget(self) -> None:
+        from verify import runner as vr
+
+        self.assertEqual(vr.step_timeout_s("check-notices"), 180.0)
+        root = pathlib.Path(__file__).resolve().parent.parent
+        sc_payload = json.dumps(
+            [
+                {
+                    "file": "tests/unit.sh",
+                    "line": 5,
+                    "level": "warning",
+                    "code": 2086,
+                    "message": "Double quote to prevent globbing",
+                }
+            ]
+        )
+        sc_step = verify.Step(
+            "shellcheck",
+            (
+                sys.executable,
+                "-c",
+                f"import sys; sys.stdout.write({sc_payload!r} + '\\n'); sys.exit(0)",
+            ),
+        )
+        sc_entry, _ = vr._execute_step(sc_step, root=root, as_json=True, capture=True)
+        self.assertTrue(sc_entry["ok"])
+        self.assertEqual(sc_entry["rc"], 0)
+        self.assertEqual(sc_entry["tail"], "")
+        sc_diags = sc_entry.get("diagnostics")
+        self.assertIsInstance(sc_diags, list)
+        assert isinstance(sc_diags, list)
+        self.assertEqual(len(sc_diags), 1)
+        self.assertEqual(sc_diags[0]["code"], "SC2086")
+        self.assertEqual(sc_diags[0]["severity"], "warning")
+
+        mypy_out = "tools/demo.py:10: warning: Unused ignore comment  [unused-ignore]\n"
+        mypy_step = verify.Step(
+            "mypy",
+            (
+                sys.executable,
+                "-c",
+                f"import sys; sys.stdout.write({mypy_out!r}); sys.exit(0)",
+            ),
+        )
+        mypy_entry, _ = vr._execute_step(mypy_step, root=root, as_json=True, capture=True)
+        self.assertTrue(mypy_entry["ok"])
+        mypy_diags = mypy_entry.get("diagnostics")
+        self.assertIsInstance(mypy_diags, list)
+        assert isinstance(mypy_diags, list)
+        self.assertEqual(len(mypy_diags), 1)
+        self.assertEqual(mypy_diags[0]["code"], "unused-ignore")
+        self.assertEqual(mypy_diags[0]["severity"], "warning")
+
+        # Non-warning error-level entries on rc == 0 must not leak as diagnostics.
+        err_on_zero_step = verify.Step(
+            "shellcheck",
+            (
+                sys.executable,
+                "-c",
+                "import json; print(json.dumps([{'file':'a.sh','line':1,'level':'error','code':1000,'message':'nope'}]))",
+            ),
+        )
+        err_entry, _ = vr._execute_step(err_on_zero_step, root=root, as_json=True, capture=True)
+        self.assertTrue(err_entry["ok"])
+        self.assertNotIn("diagnostics", err_entry)
+
 
 if __name__ == "__main__":
     unittest.main()

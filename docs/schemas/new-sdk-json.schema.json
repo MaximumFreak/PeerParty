@@ -20,6 +20,7 @@
           "type": "array",
           "items": { "type": "string" }
         },
+        "requires_manual_steps": { "type": "boolean" },
         "warnings": {
           "type": "array",
           "items": { "type": "string" }
