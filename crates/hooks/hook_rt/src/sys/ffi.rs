@@ -280,30 +280,41 @@ pub unsafe fn bounded_cstr<'a>(ptr: *const c_char, max_bytes: usize) -> Option<&
     None
 }
 
+/// Hard internal upper bound on code units read by [`read_unaligned_utf16`] (64 Ki units =
+/// 128 KiB), preventing hostile or corrupt guest-process lengths from triggering an OOM abort.
+pub const MAX_UTF16_UNITS: usize = 65_536;
+
 /// Reads a NUL-terminated UTF-16 string from a potentially unaligned `*const u16`, scanning at
-/// most `max_units` code units (excluding the terminating NUL). Returns `None` if `ptr` is
-/// null or no NUL terminator is found within `max_units` code units.
+/// most `max_units` code units (capped at [`MAX_UTF16_UNITS`], excluding the terminating NUL).
+/// Returns `None` if `ptr` is null, no NUL terminator is found within the bound, or allocation
+/// fails.
 ///
 /// # Safety
 /// `ptr`, when non-null, must be readable up to and including the terminating NUL `u16` or
-/// `max_units + 1` code units (whichever comes first).
+/// `max_units.min(MAX_UTF16_UNITS) + 1` code units (whichever comes first).
 pub unsafe fn read_unaligned_utf16(ptr: *const u16, max_units: usize) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
-    let max_span = max_units.min((isize::MAX as usize) / size_of::<u16>());
+    let max_span = max_units
+        .min(MAX_UTF16_UNITS)
+        .min((isize::MAX as usize) / size_of::<u16>());
     let mut units = Vec::new();
     for i in 0..=max_span {
         let byte_off = i.checked_mul(size_of::<u16>())?;
         ptr.addr()
             .checked_add(byte_off.checked_add(size_of::<u16>())?)?;
-        // SAFETY: Caller guarantees `ptr` is readable up to the terminating NUL or `max_units + 1`.
+        // SAFETY: Caller guarantees `ptr` is readable up to the terminating NUL or `max_span + 1`.
         let u = unsafe { ptr.add(i).read_unaligned() };
         if u == 0 {
             return Some(String::from_utf16_lossy(&units));
         }
         if i == max_span {
             return None;
+        }
+        if units.len() == units.capacity() {
+            let grow = units.capacity().max(64).min(max_span - units.len());
+            units.try_reserve(grow).ok()?;
         }
         units.push(u);
     }
@@ -530,6 +541,23 @@ mod tests {
                 Some("xlive.dll")
             );
             assert_eq!(read_unaligned_utf16(empty.as_ptr(), 0).as_deref(), Some(""));
+        }
+
+        // Unterminated buffer exceeding MAX_UTF16_UNITS stops at the internal cap and returns None
+        // even when the caller supplies usize::MAX.
+        let oversized = vec![b'A' as u16; MAX_UTF16_UNITS + 1];
+        // SAFETY: `oversized` has `MAX_UTF16_UNITS + 1` initialized `u16` elements.
+        unsafe {
+            assert_eq!(read_unaligned_utf16(oversized.as_ptr(), usize::MAX), None);
+        }
+
+        // Exactly MAX_UTF16_UNITS code units followed by NUL succeeds.
+        let mut exact = vec![b'B' as u16; MAX_UTF16_UNITS + 1];
+        exact[MAX_UTF16_UNITS] = 0;
+        // SAFETY: `exact` has `MAX_UTF16_UNITS` non-NUL units followed by a terminating NUL.
+        unsafe {
+            let s = read_unaligned_utf16(exact.as_ptr(), usize::MAX);
+            assert_eq!(s.as_deref().map(str::len), Some(MAX_UTF16_UNITS));
         }
     }
 

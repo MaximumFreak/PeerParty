@@ -453,3 +453,241 @@ fn validates_instances_bounds_and_wording() {
     }
     assert!(USAGE.contains("1..=16") && USAGE.contains("solo/testing"));
 }
+
+#[test]
+fn parses_equals_syntax_for_value_flags() {
+    let Command::Launch { launch, .. } = parse(args(&[
+        "--room=PP1-XYZ",
+        "--relay=127.0.0.1:3479",
+        "--set=voice=off",
+        "--log-dir=logs",
+        "--split-screen",
+        "--instances=3",
+        "--layout=bottom2",
+        "--monitor=2",
+        "--inputs=kbm,auto",
+        "--stagger=5",
+        "--render-scale=75%",
+        "--fps=60",
+        "--audio-outputs=auto,sink2",
+        "--names=Alex,Sam",
+        "game.exe",
+    ]))
+    .unwrap() else {
+        panic!("expected Launch");
+    };
+    assert_eq!(launch.log_dir, Some(PathBuf::from("logs")));
+    assert_eq!(
+        launch.sets,
+        vec![
+            ("room".into(), "PP1-XYZ".into()),
+            ("relay".into(), "127.0.0.1:3479".into()),
+            ("voice".into(), "off".into()),
+        ]
+    );
+    let split = launch.split.unwrap();
+    assert_eq!(split.instances, 3);
+    assert_eq!(split.layout, LayoutPreset::BottomTwo);
+    assert_eq!(split.monitor, Some(2));
+    assert_eq!(split.stagger, launch::StaggerMode::Fixed(5));
+    assert_eq!(split.render_scale, 75);
+    assert_eq!(split.fps, launch::FpsCap::Fixed(60));
+    assert_eq!(split.audio_outputs, vec!["auto", "sink2"]);
+    assert_eq!(split.names, vec!["Alex", "Sam"]);
+
+    let Command::Launch { launch: solo, .. } = parse(args(&["--player=2", "game.exe"])).unwrap()
+    else {
+        panic!("expected Launch for --player=2");
+    };
+    assert_eq!(solo.player, Some(1));
+
+    assert!(matches!(
+        parse(args(&["--relay-server=127.0.0.1:4001"])),
+        Ok(Command::RelayServer(ref b)) if b == "127.0.0.1:4001"
+    ));
+    let Command::BlockList { what, arg } = parse(args(&["--block=fp42"])).unwrap() else {
+        panic!("expected BlockList for --block=fp42");
+    };
+    assert_eq!(what, "--block");
+    assert_eq!(arg.as_deref(), Some("fp42"));
+
+    let Command::FixFirewall { report, .. } =
+        parse(args(&["--fix-firewall", "game.exe", "--report=pipe2"])).unwrap()
+    else {
+        panic!("expected FixFirewall for --report=pipe2");
+    };
+    assert_eq!(report.as_deref(), Some("pipe2"));
+}
+
+#[test]
+fn rejects_empty_inline_values_and_values_on_bool_flags() {
+    for empty in [
+        "--room=",
+        "--relay=",
+        "--set=",
+        "--log-dir=",
+        "--player=",
+        "--instances=",
+        "--layout=",
+        "--monitor=",
+        "--inputs=",
+        "--stagger=",
+        "--render-scale=",
+        "--fps=",
+        "--audio-outputs=",
+        "--names=",
+    ] {
+        let err = match parse(args(&[empty, "game.exe"])) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("expected error for {empty}"),
+        };
+        let flag = empty.trim_end_matches('=');
+        assert!(err.contains(flag), "expected {flag} in error: {err}");
+    }
+    for bool_with_val in [
+        "--public=1",
+        "--why=yes",
+        "--no-kbm=true",
+        "--split-screen=on",
+    ] {
+        let err = match parse(args(&[bool_with_val, "game.exe"])) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("expected error for {bool_with_val}"),
+        };
+        assert!(
+            err.contains("does not take a value"),
+            "unexpected error for {bool_with_val}: {err}"
+        );
+    }
+}
+
+#[test]
+fn returns_targeted_errors_for_missing_and_extra_args() {
+    for (argv, expected) in [
+        (&["--set"][..], "--set"),
+        (&["--set", "broken", "game.exe"][..], "--set"),
+        (&["--log-dir"][..], "--log-dir"),
+        (&["--room"][..], "--room"),
+        (&["--relay"][..], "--relay"),
+        (&["--saves"][..], "--saves"),
+        (&["--copy-save", "1"][..], "--copy-save"),
+        (&["--restore-save", "1"][..], "--restore-save"),
+        (&["--firewall"][..], "--firewall"),
+        (&["--fix-firewall"][..], "--fix-firewall"),
+        (&["--new-room", "extra"][..], "--new-room"),
+        (&["--pads", "extra"][..], "--pads"),
+        (&["--block"][..], "--block"),
+        (&["--saves", "game.exe", "extra"][..], "--saves"),
+        (&["--firewall", "game.exe", "extra"][..], "--firewall"),
+        (
+            &["--fix-firewall", "game.exe", "--unknown"][..],
+            "--fix-firewall",
+        ),
+    ] {
+        let err = match parse(args(argv)) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("expected error for {argv:?}"),
+        };
+        assert!(
+            err.contains(expected),
+            "expected {expected:?} in error for {argv:?}, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn supports_help_and_double_dash_on_utility_commands() {
+    for flag in [
+        "--saves",
+        "--copy-save",
+        "--swap-saves",
+        "--reset-save",
+        "--restore-save",
+        "--firewall",
+        "--fix-firewall",
+        "--new-room",
+        "--net-test",
+        "--invite",
+        "--remove-firewall",
+        "--upload-logs",
+        "--pads",
+        "--blocked",
+        "--block",
+        "--unblock",
+        "--friends",
+        "--friend",
+        "--unfriend",
+    ] {
+        for help in ["-h", "--help", "/?"] {
+            assert!(
+                matches!(parse(args(&[flag, help])), Ok(Command::Help)),
+                "expected Help for {flag} {help}"
+            );
+        }
+    }
+
+    for flag in ["--saves", "--firewall", "--fix-firewall"] {
+        let err = match parse(args(&[flag, "-weird.exe"])) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("expected error for {flag} -weird.exe"),
+        };
+        assert!(
+            err.contains("use --"),
+            "expected -- hint for {flag} -weird.exe, got: {err}"
+        );
+    }
+
+    let Command::Saves {
+        op: SaveOp::List,
+        game,
+    } = parse(args(&["--saves", "--", "-weird.exe"])).unwrap()
+    else {
+        panic!("expected Saves after --");
+    };
+    assert_eq!(game, PathBuf::from("-weird.exe"));
+
+    let Command::Firewall(game) = parse(args(&["--firewall", "--", "-weird.exe"])).unwrap() else {
+        panic!("expected Firewall after --");
+    };
+    assert_eq!(game, PathBuf::from("-weird.exe"));
+
+    let Command::FixFirewall {
+        exe,
+        public,
+        report,
+    } = parse(args(&["--fix-firewall", "--", "-weird.exe", "--public"])).unwrap()
+    else {
+        panic!("expected FixFirewall after --");
+    };
+    assert_eq!(exe, PathBuf::from("-weird.exe"));
+    assert!(public);
+    assert_eq!(report, None);
+}
+
+#[test]
+fn monitor_error_and_usage_state_range() {
+    for bad in ["0", "17", "left"] {
+        let err = match parse(args(&["--monitor", bad, "game.exe"])) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("expected error for --monitor {bad}"),
+        };
+        assert!(
+            err.contains("1..=16"),
+            "expected 1..=16 in --monitor error for {bad}: {err}"
+        );
+    }
+    assert!(USAGE.contains("--monitor 1..=16"));
+}
+
+#[test]
+fn allows_instances_one_with_explicit_layout() {
+    let Command::Launch { launch, .. } =
+        parse(args(&["--instances", "1", "--layout", "grid", "game.exe"])).unwrap()
+    else {
+        panic!("expected Launch");
+    };
+    let split = launch.split.unwrap();
+    assert_eq!(split.instances, 1);
+    assert_eq!(split.layout, LayoutPreset::Grid2x2);
+    assert!(USAGE.contains("--layout has no effect with --instances 1"));
+}
