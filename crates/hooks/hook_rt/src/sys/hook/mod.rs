@@ -650,6 +650,15 @@ fn place_stub(name: *const u8) -> Option<(*mut u8, *mut u8, usize, usize)> {
     Some((r, w, stub.tramp_off, need))
 }
 
+/// Rewinds the active arena chunk when `stub_w` is still at its exact tail, filling the
+/// reclaimed slot with `0xCC` (`int3`) and flushing the instruction cache.
+///
+/// Intentional bounded leak for non-tail slots: when a batch install places multiple stubs
+/// before an earlier detour fails `RawDetour::new` or `detour.enable()`, the earlier slot
+/// cannot be rewound safely because later stubs follow it in the same RX slab. Those
+/// abandoned slots stay mapped as inert memory (bounded by the number of failed export
+/// hooks over the process lifetime) and are reclaimed by the OS on process exit, matching
+/// the `Box::leak` retention invariant in `install_locked`.
 fn unplace_stub(stub_w: *mut u8, need: usize) {
     let mut arena = lock_ordered(&STATE.arena, LockLevel::HookArena, "hook.arena");
     if let Some((write, run, _, used)) = arena.chunks.last_mut()

@@ -31,7 +31,7 @@ usage: peerparty [-h|--help] [--room CODE] [--public] [--relay HOST:PORT]
            [--render-scale auto|33..100] [--no-upscale]
            [--no-vram-budget] [--no-cpu-balance]
            [--audio-per-display] [--audio-outputs AUTO|SINK,...]
-           [--companion] [--names A,B,...] [--monitor N]]
+           [--companion] [--names A,B,...] [--monitor 1..=16]]
          [--] <game.exe> [args...]
          plays the game through peerparty: the local network, plus the internet with
            --room or --public
@@ -42,10 +42,11 @@ usage: peerparty [-h|--help] [--room CODE] [--public] [--relay HOST:PORT]
          --player N plays alone as player N (1-16): that player's saves, name and
            identity
          --instances N sets the instance count (1..=16; 1 is allowed for solo/testing,
-           split-screen uses 2-16)
+           split-screen uses 2-16; --layout has no effect with --instances 1)
          --why prints structured exit reason lines to stderr
          --hosted marks the split-screen launch as hosted inside the unified shell
          -- ends option parsing before a <game.exe> path starting with '-'
+         long options that take a value also accept --flag=value
        peerparty --saves <game.exe>
          (each player's saves for the game, and their backups)
        peerparty --copy-save FROM TO <game.exe> | --swap-saves A B <game.exe>
@@ -185,45 +186,209 @@ pub enum Command {
     },
 }
 
+/// Splits a long `--flag=value` argument on the first `=`.
+/// Returns `(arg, None)` for flags without `=` or non-`--` tokens.
+fn split_flag(arg: &str) -> (&str, Option<&str>) {
+    if arg.starts_with("--")
+        && let Some((name, val)) = arg.split_once('=')
+    {
+        (name, Some(val))
+    } else {
+        (arg, None)
+    }
+}
+
+/// Rejects an unexpected `=value` suffix on a flag that takes no value.
+fn reject_inline_value(flag: &str, inline: Option<&str>) -> Result<(), CliError> {
+    if inline.is_some() {
+        return Err(CliError(format!("{flag} does not take a value")));
+    }
+    Ok(())
+}
+
+/// Returns `true` when the next unconsumed CLI argument is a help flag (`-h`, `--help`, `/?`).
+fn is_help_next(args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>) -> bool {
+    matches!(
+        args.peek().and_then(|a| a.to_str()),
+        Some("-h" | "--help" | "/?")
+    )
+}
+
+/// Returns an error if any unexpected trailing argument remains after a standalone command.
+fn reject_extra_arg(
+    flag: &str,
+    args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
+) -> Result<(), CliError> {
+    if let Some(extra) = args.next() {
+        let s = extra.to_string_lossy();
+        return Err(CliError(format!(
+            "unexpected extra argument {s:?} after {flag}"
+        )));
+    }
+    Ok(())
+}
+
+/// Consumes a required `<game.exe>` path after a standalone utility flag, supporting `--` before
+/// paths starting with `-` and rejecting bare flag-like values.
+fn take_game_path(
+    flag: &str,
+    args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
+) -> Result<PathBuf, CliError> {
+    let next = args
+        .next()
+        .ok_or_else(|| CliError(format!("missing <game.exe> for {flag}")))?;
+    if next == "--" {
+        return args
+            .next()
+            .map(PathBuf::from)
+            .ok_or_else(|| CliError(format!("missing <game.exe> for {flag}")));
+    }
+    let s = next.to_string_lossy();
+    if s.starts_with('-') {
+        return Err(CliError(format!(
+            "unexpected option {s:?} for {flag} (use -- before a game path starting with '-')"
+        )));
+    }
+    Ok(PathBuf::from(next))
+}
+
 /// A player number on the command line (1 to 16), from 0.
-fn player_arg(a: Option<OsString>) -> Result<u32, CliError> {
+fn player_arg(flag: &str, a: Option<OsString>) -> Result<u32, CliError> {
+    let max = peerparty_protocol::saves::MAX_PLAYERS;
     let raw = a
-        .ok_or_else(|| CliError(USAGE.into()))?
+        .ok_or_else(|| {
+            CliError(format!(
+                "missing player number for {flag} (expected 1..={max})"
+            ))
+        })?
         .to_string_lossy()
         .into_owned();
+    parse_player_str(flag, &raw)
+}
+
+/// Parses `--saves`, `--copy-save`, `--swap-saves`, `--reset-save`, and `--restore-save`.
+fn parse_saves_command(
+    w: &str,
+    inline: Option<&str>,
+    args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
+) -> Result<Command, CliError> {
+    reject_inline_value(w, inline)?;
+    args.next();
+    if is_help_next(args) {
+        return Ok(Command::Help);
+    }
+    let op = match w {
+        "--saves" => SaveOp::List,
+        "--copy-save" => SaveOp::Copy(player_arg(w, args.next())?, player_arg(w, args.next())?),
+        "--swap-saves" => SaveOp::Swap(player_arg(w, args.next())?, player_arg(w, args.next())?),
+        "--reset-save" => SaveOp::Reset(player_arg(w, args.next())?),
+        _ => SaveOp::Restore(
+            player_arg(w, args.next())?,
+            args.next()
+                .ok_or_else(|| {
+                    CliError(
+                        "missing backup name for --restore-save (expected --restore-save N BACKUP <game.exe>)"
+                            .into(),
+                    )
+                })?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    };
+    let game = take_game_path(w, args)?;
+    reject_extra_arg(w, args)?;
+    Ok(Command::Saves { op, game })
+}
+
+/// Parses `--fix-firewall <game.exe> [--public] [--report PIPE]`.
+fn parse_fix_firewall(
+    inline: Option<&str>,
+    args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
+) -> Result<Command, CliError> {
+    reject_inline_value("--fix-firewall", inline)?;
+    args.next();
+    if is_help_next(args) {
+        return Ok(Command::Help);
+    }
+    let exe = take_game_path("--fix-firewall", args)?;
+    let mut public = false;
+    let mut report = None;
+    while let Some(arg) = args.next() {
+        let s = arg.to_string_lossy();
+        let (opt, opt_val) = split_flag(&s);
+        match opt {
+            "--public" => {
+                reject_inline_value("--public", opt_val)?;
+                public = true;
+            }
+            "--report" => {
+                let val = take_value("--report", opt_val, args)?;
+                report = Some(val);
+            }
+            other => {
+                return Err(CliError(format!(
+                    "unexpected argument {other:?} after --fix-firewall (expected --public or --report PIPE)"
+                )));
+            }
+        }
+    }
+    Ok(Command::FixFirewall {
+        exe,
+        public,
+        report,
+    })
+}
+
+fn parse_player_str(flag: &str, raw: &str) -> Result<u32, CliError> {
+    let max = peerparty_protocol::saves::MAX_PLAYERS;
     raw.trim()
         .parse::<u32>()
         .ok()
-        .filter(|n| (1..=peerparty_protocol::saves::MAX_PLAYERS).contains(n))
+        .filter(|n| (1..=max).contains(n))
         .map(|n| n - 1)
         .ok_or_else(|| {
             CliError(format!(
-                "invalid player {raw:?} (expected 1 to {})",
-                peerparty_protocol::saves::MAX_PLAYERS
+                "invalid player {raw:?} for {flag} (expected 1 to {max})"
             ))
         })
 }
 
-/// Consumes the next CLI argument and converts it lossily to `String`.
-fn next_arg(
+/// Consumes a required flag value from an inline `--flag=value` suffix or the next CLI arg.
+/// Returns a flag-specific error when missing or empty.
+fn take_value(
+    flag: &str,
+    inline: Option<&str>,
     args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
 ) -> Result<String, CliError> {
-    args.next()
-        .ok_or_else(|| CliError(USAGE.into()))
-        .map(|a| a.to_string_lossy().into_owned())
+    if let Some(val) = inline {
+        if val.is_empty() {
+            return Err(CliError(format!("missing value for {flag}")));
+        }
+        return Ok(val.to_string());
+    }
+    let raw = args
+        .next()
+        .ok_or_else(|| CliError(format!("missing value for {flag}")))?
+        .to_string_lossy()
+        .into_owned();
+    if raw.is_empty() {
+        return Err(CliError(format!("missing value for {flag}")));
+    }
+    Ok(raw)
 }
 
 /// Parses split-screen timing, rendering, audio, and naming flags.
 /// Returns `Ok(true)` if handled, `Ok(false)` otherwise.
 fn parse_split_tuning_flag(
     flag: &str,
+    inline: Option<&str>,
     args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
     launch: &mut Launch,
 ) -> Result<bool, CliError> {
     match flag {
         "--stagger" => {
             args.next();
-            let raw = next_arg(args)?;
+            let raw = take_value(flag, inline, args)?;
             let mode = launch::StaggerMode::parse(&raw).ok_or_else(|| {
                 CliError(format!(
                     "bad --stagger {raw:?} (expected smart, or 0..=60 seconds)"
@@ -235,6 +400,7 @@ fn parse_split_tuning_flag(
                 .stagger = mode;
         }
         "--no-sync" => {
+            reject_inline_value(flag, inline)?;
             args.next();
             launch
                 .split
@@ -243,7 +409,7 @@ fn parse_split_tuning_flag(
         }
         "--render-scale" => {
             args.next();
-            let raw = next_arg(args)?;
+            let raw = take_value(flag, inline, args)?;
             let trimmed = raw.trim();
             let pct: u8 = if trimmed.eq_ignore_ascii_case("auto") {
                 peerparty_protocol::session::RENDER_SCALE_AUTO
@@ -265,6 +431,7 @@ fn parse_split_tuning_flag(
                 .render_scale = pct;
         }
         "--no-upscale" => {
+            reject_inline_value(flag, inline)?;
             args.next();
             launch
                 .split
@@ -273,7 +440,7 @@ fn parse_split_tuning_flag(
         }
         "--fps" => {
             args.next();
-            let raw = next_arg(args)?;
+            let raw = take_value(flag, inline, args)?;
             let fps = launch::FpsCap::parse(&raw).ok_or_else(|| {
                 CliError(format!(
                     "bad --fps {raw:?} (expected 0, display, 1/2, half, 1/3, third, or 15..=240)"
@@ -282,6 +449,7 @@ fn parse_split_tuning_flag(
             launch.split.get_or_insert_with(SplitScreen::default).fps = fps;
         }
         "--no-vram-budget" => {
+            reject_inline_value(flag, inline)?;
             args.next();
             launch
                 .split
@@ -289,6 +457,7 @@ fn parse_split_tuning_flag(
                 .no_vram_budget = true;
         }
         "--no-cpu-balance" => {
+            reject_inline_value(flag, inline)?;
             args.next();
             launch
                 .split
@@ -296,6 +465,7 @@ fn parse_split_tuning_flag(
                 .no_cpu_balance = true;
         }
         "--audio-per-display" => {
+            reject_inline_value(flag, inline)?;
             args.next();
             launch
                 .split
@@ -303,6 +473,7 @@ fn parse_split_tuning_flag(
                 .audio_per_display = true;
         }
         "--companion" => {
+            reject_inline_value(flag, inline)?;
             args.next();
             launch
                 .split
@@ -311,7 +482,7 @@ fn parse_split_tuning_flag(
         }
         "--audio-outputs" => {
             args.next();
-            let list = next_arg(args)?;
+            let list = take_value(flag, inline, args)?;
             let outputs: Vec<String> = list.split(',').map(|s| s.trim().to_string()).collect();
             if outputs.len() > SplitScreen::MAX_INSTANCES as usize
                 || outputs.iter().any(String::is_empty)
@@ -328,7 +499,7 @@ fn parse_split_tuning_flag(
         }
         "--names" => {
             args.next();
-            let list = next_arg(args)?;
+            let list = take_value(flag, inline, args)?;
             let names = SplitScreen::names_listed(&list).ok_or_else(|| {
                 CliError(format!(
                     "bad --names {list:?} (expected up to {} names, comma-separated)",
@@ -346,22 +517,25 @@ fn parse_split_tuning_flag(
 /// Returns `Ok(true)` if handled, `Ok(false)` if `flag` is not a split-screen flag.
 fn parse_split_flag(
     flag: &str,
+    inline: Option<&str>,
     args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
     launch: &mut Launch,
-    layout_given: &mut bool,
+    layout_name: &mut Option<String>,
 ) -> Result<bool, CliError> {
     match flag {
         "--hosted" => {
+            reject_inline_value(flag, inline)?;
             args.next();
             launch.hosted = true;
         }
         "--split-screen" => {
+            reject_inline_value(flag, inline)?;
             args.next();
             launch.split.get_or_insert_with(SplitScreen::default);
         }
         "--instances" => {
             args.next();
-            let raw_n = next_arg(args)?;
+            let raw_n = take_value(flag, inline, args)?;
             let n: u32 = raw_n.parse().map_err(|_| {
                 CliError(format!(
                     "invalid --instances count {raw_n:?} (expected 1..={}; 1 for solo/testing, 2-{} for split-screen)",
@@ -383,7 +557,7 @@ fn parse_split_flag(
         }
         "--layout" => {
             args.next();
-            let name = next_arg(args)?;
+            let name = take_value(flag, inline, args)?;
             let layout = SplitScreen::layout_named(&name).ok_or_else(|| {
                 CliError(format!(
                     "unknown layout {name:?} (expected {})",
@@ -391,18 +565,18 @@ fn parse_split_flag(
                 ))
             })?;
             launch.split.get_or_insert_with(SplitScreen::default).layout = layout;
-            *layout_given = true;
+            *layout_name = Some(name);
         }
         "--monitor" => {
             args.next();
-            let raw_n = next_arg(args)?;
+            let raw_n = take_value(flag, inline, args)?;
             let n: u32 = raw_n
                 .parse()
                 .ok()
                 .filter(|n| (1..=16).contains(n))
                 .ok_or_else(|| {
                     CliError(format!(
-                        "invalid --monitor {raw_n:?} (expected 1 for the main monitor, or 2.. for the others, left to right)"
+                        "invalid --monitor {raw_n:?} (expected 1..=16: 1 for the main monitor, 2..=16 for the others, left to right)"
                     ))
                 })?;
             launch
@@ -412,7 +586,7 @@ fn parse_split_flag(
         }
         "--inputs" => {
             args.next();
-            let list = next_arg(args)?;
+            let list = take_value(flag, inline, args)?;
             let inputs = SplitScreen::inputs_named(&list).ok_or_else(|| {
                 CliError(format!(
                     "bad --inputs {list:?} (expected up to {} of auto, kbm, pad, or device pin like xinput:0, comma-separated)",
@@ -422,10 +596,11 @@ fn parse_split_flag(
             launch.split.get_or_insert_with(SplitScreen::default).inputs = inputs;
         }
         "--no-kbm" => {
+            reject_inline_value(flag, inline)?;
             args.next();
             launch.split.get_or_insert_with(SplitScreen::default).no_kbm = true;
         }
-        _ => return parse_split_tuning_flag(flag, args, launch),
+        _ => return parse_split_tuning_flag(flag, inline, args, launch),
     }
     Ok(true)
 }
@@ -436,105 +611,101 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
     let mut args = raw.into_iter().peekable();
     let mut launch = Launch::default();
     let mut why_lines = false;
-    let mut layout_given = false;
+    let mut layout_name: Option<String> = None;
     while let Some(a) = args.peek() {
-        let flag = a.to_str().map(str::to_owned);
-        if let Some(flag) = flag.as_deref()
-            && parse_split_flag(flag, &mut args, &mut launch, &mut layout_given)?
+        let raw_flag = a.to_str().map(str::to_owned);
+        let (flag, inline) = match raw_flag.as_deref() {
+            Some(s) => {
+                let (name, val) = split_flag(s);
+                (Some(name), val)
+            }
+            None => (None, None),
+        };
+        if let Some(flag) = flag
+            && parse_split_flag(flag, inline, &mut args, &mut launch, &mut layout_name)?
         {
             continue;
         }
-        match flag.as_deref() {
+        match flag {
             Some("--set") => {
                 args.next();
-                let kv = args
-                    .next()
-                    .ok_or_else(usage)?
-                    .to_string_lossy()
-                    .into_owned();
-                let (k, v) = kv.split_once('=').ok_or_else(usage)?;
+                let kv = take_value("--set", inline, &mut args)
+                    .map_err(|_| CliError("missing value for --set (expected key=value)".into()))?;
+                let (k, v) = kv
+                    .split_once('=')
+                    .ok_or_else(|| CliError(format!("bad --set {kv:?} (expected key=value)")))?;
                 let k = k.trim();
                 if k.is_empty() {
-                    return Err(usage());
+                    return Err(CliError(format!("bad --set {kv:?} (expected key=value)")));
                 }
                 launch.sets.push((k.to_string(), v.trim().to_string()));
             }
             Some("--log-dir") => {
                 args.next();
-                launch.log_dir = Some(PathBuf::from(args.next().ok_or_else(usage)?));
+                let dir = take_value("--log-dir", inline, &mut args).map_err(|_| {
+                    CliError("missing value for --log-dir (expected a directory path)".into())
+                })?;
+                launch.log_dir = Some(PathBuf::from(dir));
             }
             Some("--multi-instance") => {
+                reject_inline_value("--multi-instance", inline)?;
                 args.next();
                 launch.multi_instance = true;
             }
             Some("--copy-saves") => {
+                reject_inline_value("--copy-saves", inline)?;
                 args.next();
                 launch.copy_saves = true;
             }
             Some("--player") => {
                 args.next();
-                launch.player = Some(player_arg(args.next())?);
+                let player = if let Some(val) = inline {
+                    if val.is_empty() {
+                        return Err(CliError(format!(
+                            "missing player number for --player (expected 1..={})",
+                            peerparty_protocol::saves::MAX_PLAYERS
+                        )));
+                    }
+                    parse_player_str("--player", val)?
+                } else {
+                    player_arg("--player", args.next())?
+                };
+                launch.player = Some(player);
             }
             Some(
                 w
                 @ ("--saves" | "--copy-save" | "--swap-saves" | "--reset-save" | "--restore-save"),
-            ) => {
-                let w = w.to_string();
-                args.next();
-                let op = match w.as_str() {
-                    "--saves" => SaveOp::List,
-                    "--copy-save" => {
-                        SaveOp::Copy(player_arg(args.next())?, player_arg(args.next())?)
-                    }
-                    "--swap-saves" => {
-                        SaveOp::Swap(player_arg(args.next())?, player_arg(args.next())?)
-                    }
-                    "--reset-save" => SaveOp::Reset(player_arg(args.next())?),
-                    _ => SaveOp::Restore(
-                        player_arg(args.next())?,
-                        args.next()
-                            .ok_or_else(usage)?
-                            .to_string_lossy()
-                            .into_owned(),
-                    ),
-                };
-                let game = PathBuf::from(args.next().ok_or_else(usage)?);
-                if args.peek().is_some() {
-                    return Err(usage());
-                }
-                return Ok(Command::Saves { op, game });
-            }
+            ) => return parse_saves_command(w, inline, &mut args),
             Some("--why") => {
+                reject_inline_value("--why", inline)?;
                 args.next();
                 why_lines = true;
             }
             Some("--room") => {
                 args.next();
-                let code = args
-                    .next()
-                    .ok_or_else(usage)?
-                    .to_string_lossy()
-                    .into_owned();
+                let code = take_value("--room", inline, &mut args).map_err(|_| {
+                    CliError("missing value for --room (expected a room code)".into())
+                })?;
                 launch.sets.push(("room".into(), code));
             }
             Some("--relay") => {
                 args.next();
-                let addr = args
-                    .next()
-                    .ok_or_else(usage)?
-                    .to_string_lossy()
-                    .into_owned();
+                let addr = take_value("--relay", inline, &mut args).map_err(|_| {
+                    CliError("missing value for --relay (expected HOST:PORT)".into())
+                })?;
                 launch.sets.push(("relay".into(), addr));
             }
             Some(
                 w @ ("--new-room" | "--net-test" | "--invite" | "--remove-firewall"
                 | "--upload-logs" | "--pads"),
             ) => {
+                reject_inline_value(w, inline)?;
                 let w = w.to_string();
                 args.next();
-                if args.peek().is_some() {
-                    return Err(usage());
+                if is_help_next(&mut args) {
+                    return Ok(Command::Help);
                 }
+                reject_extra_arg(&w, &mut args)?;
                 return Ok(match w.as_str() {
                     "--new-room" => Command::NewRoom,
                     "--net-test" => Command::NetTest,
@@ -546,24 +717,28 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
             }
             Some("--relay-server") => {
                 args.next();
-                if matches!(
-                    args.peek().and_then(|a| a.to_str()),
-                    Some("-h" | "--help" | "/?")
-                ) {
-                    return Ok(Command::Help);
-                }
-                let bind = args
-                    .next_if(|a| !a.to_string_lossy().starts_with('-'))
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| {
-                        format!("0.0.0.0:{}", peerparty_core::inet::relay::DEFAULT_PORT)
-                    });
-                if args.peek().is_some() {
-                    return Err(usage());
-                }
+                let bind = if let Some(val) = inline {
+                    if val.is_empty() {
+                        return Err(CliError(
+                            "missing value for --relay-server (expected HOST:PORT)".into(),
+                        ));
+                    }
+                    val.to_string()
+                } else {
+                    if is_help_next(&mut args) {
+                        return Ok(Command::Help);
+                    }
+                    args.next_if(|a| !a.to_string_lossy().starts_with('-'))
+                        .map(|a| a.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| {
+                            format!("0.0.0.0:{}", peerparty_core::inet::relay::DEFAULT_PORT)
+                        })
+                };
+                reject_extra_arg("--relay-server", &mut args)?;
                 return Ok(Command::RelayServer(bind));
             }
             Some("--public") => {
+                reject_inline_value("--public", inline)?;
                 args.next();
                 launch.sets.push(("public".into(), "on".into()));
             }
@@ -573,54 +748,32 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
             ) => {
                 let what = w.to_string();
                 args.next();
+                if is_help_next(&mut args) {
+                    return Ok(Command::Help);
+                }
                 let arg = if what == "--blocked" || what == "--friends" {
+                    reject_inline_value(&what, inline)?;
                     None
                 } else {
                     Some(
-                        args.next()
-                            .ok_or_else(usage)?
-                            .to_string_lossy()
-                            .into_owned(),
+                        take_value(&what, inline, &mut args)
+                            .map_err(|_| CliError(format!("missing fingerprint for {what}")))?,
                     )
                 };
-                if args.peek().is_some() {
-                    return Err(usage());
-                }
+                reject_extra_arg(&what, &mut args)?;
                 return Ok(Command::BlockList { what, arg });
             }
             Some("--firewall") => {
+                reject_inline_value("--firewall", inline)?;
                 args.next();
-                let exe = PathBuf::from(args.next().ok_or_else(usage)?);
-                if args.peek().is_some() {
-                    return Err(usage());
+                if is_help_next(&mut args) {
+                    return Ok(Command::Help);
                 }
+                let exe = take_game_path("--firewall", &mut args)?;
+                reject_extra_arg("--firewall", &mut args)?;
                 return Ok(Command::Firewall(exe));
             }
-            Some("--fix-firewall") => {
-                args.next();
-                let exe = PathBuf::from(args.next().ok_or_else(usage)?);
-                let mut public = false;
-                let mut report = None;
-                while let Some(arg) = args.next() {
-                    match arg.to_str() {
-                        Some("--public") => public = true,
-                        Some("--report") => {
-                            let val = args
-                                .next()
-                                .ok_or_else(usage)?
-                                .to_string_lossy()
-                                .into_owned();
-                            report = Some(val);
-                        }
-                        _ => return Err(usage()),
-                    }
-                }
-                return Ok(Command::FixFirewall {
-                    exe,
-                    public,
-                    report,
-                });
-            }
+            Some("--fix-firewall") => return parse_fix_firewall(inline, &mut args),
             Some("--attach") => {
                 let rest: Vec<String> = args
                     .skip(1)
@@ -648,13 +801,19 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
     if let Some(split) = launch
         .split
         .as_mut()
-        .filter(|s| !layout_given && s.instances >= 3)
+        .filter(|s| layout_name.is_none() && s.instances >= 3)
     {
         split.layout = if split.instances == 3 {
             LayoutPreset::TopTwo
         } else {
             LayoutPreset::Grid2x2
         };
+    }
+    if let Some(split) = launch.split.as_ref()
+        && let Some(name) = layout_name.as_deref()
+        && split.instances == 1
+    {
+        eprintln!("peerparty: note: --layout {name} has no effect with --instances 1");
     }
     if launch.player.is_some() && launch.split.is_some() {
         return Err(CliError(
