@@ -14,6 +14,8 @@ use crate::util::ws::{WsSocketReg, WsSocketRegistry};
 use super::{AUDIO_SOCK, DATA_SOCK, ROOM_NS, SIG_SOCK};
 
 const PUMP_POLL: Duration = Duration::from_millis(20);
+/// Maximum packets drained per `receive_batch_where_channel` call.
+const PACKET_BATCH_LIMIT: usize = 256;
 pub(crate) const MESSAGE_MAX: usize = 1 << 20;
 pub(crate) const MAX_SOCKETS: usize = 32;
 pub(crate) const OUT_QUEUE_CAP: usize = 256;
@@ -71,8 +73,30 @@ pub fn ensure_pump() {
     });
 }
 
+fn is_normcore_socket(socket: &str) -> bool {
+    socket == SIG_SOCK || socket == DATA_SOCK || socket == AUDIO_SOCK
+}
+
+fn drain_batches<T>(
+    batch: &mut Vec<T>,
+    mut recv: impl FnMut(&mut Vec<T>) -> usize,
+    mut on_batch: impl FnMut(&mut Vec<T>),
+) -> bool {
+    let mut had_work = false;
+    loop {
+        batch.clear();
+        if recv(batch) == 0 {
+            break;
+        }
+        had_work = true;
+        on_batch(batch);
+    }
+    had_work
+}
+
 fn pump_loop() {
     crate::net::subscribe(Front::Normcore);
+    let mut batch = Vec::new();
     loop {
         let mut had_work = false;
         if let Some(lan) = crate::net::lan() {
@@ -80,12 +104,24 @@ fn pump_loop() {
                 had_work = true;
                 handle_lan_event(lan, ev);
             }
-            while let Some(pkt) =
-                lan.receive_where(None, |s| s == SIG_SOCK || s == DATA_SOCK || s == AUDIO_SOCK)
-            {
+            if drain_batches(
+                &mut batch,
+                |out| {
+                    lan.receive_batch_where_channel(
+                        PACKET_BATCH_LIMIT,
+                        |_, s| is_normcore_socket(s),
+                        out,
+                    )
+                },
+                |pkts| {
+                    let peer_ids = lan.peer_ids();
+                    for pkt in pkts.drain(..) {
+                        let known_peer = peer_ids.contains(&pkt.peer);
+                        handle_lan_packet(pkt.peer, known_peer, &pkt.socket, &pkt.data);
+                    }
+                },
+            ) {
                 had_work = true;
-                let known_peer = lan.peers().iter().any(|(p, _)| *p == pkt.peer);
-                handle_lan_packet(pkt.peer, known_peer, &pkt.socket, &pkt.data);
             }
         }
         if !had_work {
@@ -133,5 +169,62 @@ fn handle_lan_packet(from: PeerId, known_peer: bool, socket: &str, data: &[u8]) 
         && Json::parse(text).is_some()
     {
         broadcast(text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_batches_invokes_callback_once_per_nonempty_batch() {
+        let mut chunks = vec![vec![1u8, 2], vec![3u8]];
+        let mut batch = Vec::new();
+        let mut calls = 0usize;
+        let mut seen = Vec::new();
+        let had_work = drain_batches(
+            &mut batch,
+            |out| {
+                if chunks.is_empty() {
+                    0
+                } else {
+                    let next = chunks.remove(0);
+                    let len = next.len();
+                    out.extend(next);
+                    len
+                }
+            },
+            |pkts| {
+                calls += 1;
+                seen.append(pkts);
+            },
+        );
+        assert!(had_work);
+        assert_eq!(calls, 2);
+        assert_eq!(seen, vec![1, 2, 3]);
+        assert!(batch.is_empty());
+
+        let idle = drain_batches(&mut batch, |_| 0, |_| calls += 1);
+        assert!(!idle);
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn normcore_socket_filter_accepts_only_declared_channels() {
+        assert!(is_normcore_socket(SIG_SOCK));
+        assert!(is_normcore_socket(DATA_SOCK));
+        assert!(is_normcore_socket(AUDIO_SOCK));
+        assert!(!is_normcore_socket("normcore:other"));
+    }
+
+    #[test]
+    fn peer_ids_contains_distinguishes_known_and_unknown_peers() {
+        let p1 = PeerId([1u8; 16]);
+        let p2 = PeerId([2u8; 16]);
+        let p3 = PeerId([3u8; 16]);
+        let peer_ids = [p1, p2];
+        assert!(peer_ids.contains(&p1));
+        assert!(peer_ids.contains(&p2));
+        assert!(!peer_ids.contains(&p3));
     }
 }

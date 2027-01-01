@@ -34,6 +34,8 @@ pub use super::ws_hub::push_notification;
 
 const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(25);
+/// Maximum packets drained per `receive_batch_where_channel` call.
+const PACKET_BATCH_LIMIT: usize = 256;
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
 const MAX_SILENCE: Duration = Duration::from_secs(64);
 const OUT_QUEUE_CAP: usize = 256;
@@ -75,8 +77,32 @@ pub fn ensure_pump_started() {
     });
 }
 
+fn is_invite_socket(socket: &str) -> bool {
+    socket == super::INVITE_SOCK
+}
+
+fn drain_batches<T>(
+    batch: &mut Vec<T>,
+    mut recv: impl FnMut(&mut Vec<T>) -> usize,
+    mut on_item: impl FnMut(T),
+) -> bool {
+    let mut had_work = false;
+    loop {
+        batch.clear();
+        if recv(batch) == 0 {
+            break;
+        }
+        had_work = true;
+        for item in batch.drain(..) {
+            on_item(item);
+        }
+    }
+    had_work
+}
+
 fn pump_loop() {
     crate::net::subscribe(Front::Hydra);
+    let mut batch = Vec::new();
     loop {
         let mut had_work = false;
         if let Some(lan) = crate::net::lan_if_started() {
@@ -84,9 +110,18 @@ fn pump_loop() {
                 had_work = true;
                 handle_lan_event(lan, ev);
             }
-            while let Some(pkt) = lan.receive_where(None, |s| s == super::INVITE_SOCK) {
+            if drain_batches(
+                &mut batch,
+                |out| {
+                    lan.receive_batch_where_channel(
+                        PACKET_BATCH_LIMIT,
+                        |_, s| is_invite_socket(s),
+                        out,
+                    )
+                },
+                |pkt| ws_hub::dispatch_invite_packet(pkt.peer, &pkt.data),
+            ) {
                 had_work = true;
-                ws_hub::dispatch_invite_packet(pkt.peer, &pkt.data);
             }
         }
         if !had_work {
@@ -300,5 +335,33 @@ mod tests {
         assert!(fin);
         assert_eq!(op, OP_CLOSE);
         assert_eq!(payload, 1002u16.to_be_bytes());
+    }
+
+    #[test]
+    fn drain_batches_clears_and_drains_multiple_batches() {
+        let mut pending = vec![10u8, 20, 30];
+        let mut batch = Vec::new();
+        let mut seen = Vec::new();
+        let had_work = drain_batches(
+            &mut batch,
+            |out| {
+                if let Some(first) = pending.first().copied() {
+                    out.push(first);
+                    pending.remove(0);
+                    1
+                } else {
+                    0
+                }
+            },
+            |item| seen.push(item),
+        );
+        assert!(had_work);
+        assert_eq!(seen, vec![10, 20, 30]);
+        assert!(batch.is_empty());
+
+        let had_more = drain_batches(&mut batch, |_| 0, |item| seen.push(item));
+        assert!(!had_more);
+        assert!(is_invite_socket(super::super::INVITE_SOCK));
+        assert!(!is_invite_socket("hydra:other"));
     }
 }
