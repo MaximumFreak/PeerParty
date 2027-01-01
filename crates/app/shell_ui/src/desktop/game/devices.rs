@@ -124,24 +124,10 @@ impl App {
     /// Header row 1: title + info tooltip on left, Configure… button on right.
     fn player_devices_header(&mut self, ui: &mut egui::Ui) -> bool {
         let mut open_stage = false;
-        let cgal = ui.painter().layout_no_wrap(
-            t!("game.input_configure").to_string(),
-            theme::strong(11.5),
-            ACCENT_HI,
-        );
+        let (cgal, title_nat_w) = cache::header_galleys(ui.ctx(), ui.painter());
         let cfg_w = cgal.size().x + 28.0;
         let title_max_w =
             (ui.available_width() - cfg_w - 18.0 - ui.spacing().item_spacing.x * 3.0).max(80.0);
-        let title_nat_w = ui
-            .painter()
-            .layout_no_wrap(
-                t!("game.player_inputs").to_string(),
-                theme::font(13.5),
-                TEXT,
-            )
-            .size()
-            .x
-            + 2.0;
         let title_w = title_nat_w.min(title_max_w);
         ui.horizontal(|ui| {
             ui.allocate_ui_with_layout(
@@ -272,11 +258,7 @@ impl App {
                         .color(TEXT),
                 ),
             );
-            let cancel_gal = ui.painter().layout_no_wrap(
-                t!("game.input_cancel").to_string(),
-                theme::font(12.0),
-                TEXT2,
-            );
+            let cancel_gal = cache::cancel_galley(ui.ctx(), ui.painter());
             let cancel_w = (cancel_gal.size().x + 20.0).max(56.0);
             let pill_w = (ui.available_width() - cancel_w - ui.spacing().item_spacing.x).max(80.0);
             let (rect, presp) = ui.allocate_exact_size(vec2(pill_w, 32.0), Sense::hover());
@@ -301,13 +283,7 @@ impl App {
                 pos2(rect.left() + 26.0, rect.top()),
                 pos2((rect.right() - 8.0).max(rect.left() + 46.0), rect.bottom()),
             );
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                t!("game.input_listening").to_string(),
-                theme::strong(12.5),
-                TEXT,
-            );
-            job.wrap = egui::text::TextWrapping::truncate_at_width(text_rect.width().max(20.0));
-            let g = p.layout_job(job);
+            let g = cache::listening_galley(ui.ctx(), p, text_rect.width().max(20.0));
             p.with_clip_rect(text_rect).galley(
                 pos2(text_rect.left(), rect.center().y - g.size().y / 2.0),
                 g,
@@ -329,11 +305,9 @@ impl App {
                 egui::Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), chot)),
                 egui::StrokeKind::Inside,
             );
-            cp.text(
-                cr.center(),
-                egui::Align2::CENTER_CENTER,
-                t!("game.input_cancel"),
-                theme::font(12.0),
+            cp.galley(
+                cr.center() - cancel_gal.size() * 0.5,
+                cancel_gal,
                 theme::mix(TEXT2, TEXT, chot),
             );
             widgets::ring(ui, &cresp, 9.0);
@@ -884,8 +858,8 @@ fn device_menu_row(
         Icon::Check.paint(p, pos2(right_x - 6.0, cy), 13.0, ACCENT_HI);
         right_x -= 18.0;
     }
-    if let Some(own) = owner {
-        let g = p.layout_no_wrap(own.to_string(), theme::strong(10.5), ACCENT_HI);
+    let (owner_gal, badge_gal) = cache::menu_row_pill_galleys(ui.ctx(), p, resp.id, owner, badge);
+    if let Some(g) = owner_gal {
         let bw = g.size().x + 10.0;
         let br = Rect::from_min_size(pos2(right_x - bw, cy - 8.5), vec2(bw, 17.0));
         p.rect_filled(br, 5.0, ACCENT.gamma_multiply(0.18));
@@ -896,8 +870,7 @@ fn device_menu_row(
         );
         right_x -= bw + 5.0;
     }
-    if !badge.is_empty() {
-        let g = p.layout_no_wrap(badge.to_string(), theme::font(11.0), TEXT3);
+    if let Some(g) = badge_gal {
         let bw = g.size().x + 10.0;
         if right_x - bw > left_x + 48.0 {
             let br = Rect::from_min_size(pos2(right_x - bw, cy - 8.5), vec2(bw, 17.0));
@@ -915,14 +888,7 @@ fn device_menu_row(
         pos2(left_x, rect.top()),
         pos2(right_x.max(left_x + 16.0), rect.bottom()),
     );
-    let font = if selected {
-        theme::strong(13.0)
-    } else {
-        theme::font(13.0)
-    };
-    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), font, fg);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(text_rect.width());
-    let g = p.layout_job(job);
+    let g = cache::menu_row_label_galley(ui.ctx(), p, resp.id, label, selected, text_rect.width());
     let elided = g.elided;
     p.with_clip_rect(text_rect)
         .galley(pos2(text_rect.left(), cy - g.size().y / 2.0), g, fg);

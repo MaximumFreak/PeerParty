@@ -82,18 +82,56 @@ pub(super) fn label_tip(ui: &mut egui::Ui, text: &str, tip: &str) {
     });
 }
 
+#[derive(Clone, Default)]
+struct SegmentedWidthCache {
+    ppp_bits: u32,
+    lang: &'static str,
+    entries: std::collections::HashMap<String, f32>,
+}
+
+const WIDGET_WIDTH_CACHE_CAP: usize = 64;
+
+fn cached_segmented_label_width(ctx: &egui::Context, painter: &egui::Painter, label: &str) -> f32 {
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let id = egui::Id::unique("desktop-segmented-label-widths");
+    if let Some(w) = ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_insert_with(id, SegmentedWidthCache::default);
+        if cache.ppp_bits != ppp_bits || cache.lang != lang {
+            cache.ppp_bits = ppp_bits;
+            cache.lang = lang;
+            cache.entries.clear();
+        }
+        cache.entries.get(label).copied()
+    }) {
+        return w;
+    }
+    let w = painter
+        .layout_no_wrap(label.to_owned(), theme::strong(13.0), Color32::PLACEHOLDER)
+        .size()
+        .x;
+    ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_insert_with(id, SegmentedWidthCache::default);
+        if cache.ppp_bits != ppp_bits || cache.lang != lang {
+            cache.ppp_bits = ppp_bits;
+            cache.lang = lang;
+            cache.entries.clear();
+        }
+        if cache.entries.len() >= WIDGET_WIDTH_CACHE_CAP {
+            cache.entries.clear();
+        }
+        cache.entries.insert(label.to_owned(), w);
+    });
+    w
+}
+
 /// How wide `widgets::segmented` draws these options.
 fn segmented_width<T>(ui: &egui::Ui, options: &[(T, &str)]) -> f32 {
-    let font = theme::strong(13.0);
+    let ctx = ui.ctx();
+    let painter = ui.painter();
     options
         .iter()
-        .map(|(_, l)| {
-            ui.painter()
-                .layout_no_wrap(l.to_string(), font.clone(), TEXT)
-                .size()
-                .x
-                + 26.0
-        })
+        .map(|(_, l)| cached_segmented_label_width(ctx, painter, l) + 26.0)
         .sum::<f32>()
         + 6.0
 }
@@ -185,11 +223,11 @@ pub(in crate::desktop) fn fold_styled(
     let id = ui.make_persistent_id(id_salt);
     let mut state =
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-    let (h, radius, base_fill, icon_x, icon_sz, title_sz, title_x, chev_x, body_pad_x, body_pad_b) =
+    let (h, radius, base_fill, icon_x, icon_sz, title_x, chev_x, body_pad_x, body_pad_b) =
         if compact {
-            (34.0, 9.0, theme::FIELD, 16.0, 13.5, 13.0, 32.0, 15.0, 4, 4)
+            (34.0, 9.0, theme::FIELD, 16.0, 13.5, 32.0, 15.0, 4, 4)
         } else {
-            (50.0, 12.0, theme::CARD, 22.0, 16.0, 14.0, 44.0, 20.0, 6, 8)
+            (50.0, 12.0, theme::CARD, 22.0, 16.0, 44.0, 20.0, 6, 8)
         };
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -244,24 +282,22 @@ pub(in crate::desktop) fn fold_styled(
     } else {
         TEXT
     };
-    let mut tjob = egui::text::LayoutJob::simple_singleline(
-        title.to_string(),
-        theme::strong(title_sz),
-        title_color,
+    let (tg, sg) = cached_fold_galleys(
+        ui.ctx(),
+        p,
+        id,
+        compact,
+        room,
+        title,
+        sub.map(|(txt, _)| txt),
     );
-    tjob.wrap = egui::text::TextWrapping::truncate_at_width(room);
-    let tg = p.layout_job(tjob);
     let title_y = if sub.is_some() {
         rect.center().y - 8.0 - tg.size().y / 2.0 + dy
     } else {
         rect.center().y - tg.size().y * 0.5 + dy
     };
-    p.galley(pos2(rect.left() + title_x, title_y), tg, TEXT);
-    if let Some((sub_txt, has_dot)) = sub {
-        let mut job =
-            egui::text::LayoutJob::simple_singleline(sub_txt.to_string(), theme::font(12.0), TEXT3);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
-        let g = p.layout_job(job);
+    p.galley(pos2(rect.left() + title_x, title_y), tg, title_color);
+    if let (Some((_, has_dot)), Some(g)) = (sub, sg) {
         p.galley(
             pos2(rect.left() + title_x, rect.center().y + 2.0 + dy),
             g,
@@ -310,4 +346,164 @@ pub(super) fn fold(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     fold_styled(ui, id, icon, title, Some((sub, changed)), false, add);
+}
+
+struct CachedFoldGalleys {
+    ppp_bits: u32,
+    lang: &'static str,
+    compact: bool,
+    room_bits: u32,
+    title: String,
+    sub: Option<String>,
+    title_gal: std::sync::Arc<egui::Galley>,
+    sub_gal: Option<std::sync::Arc<egui::Galley>>,
+}
+
+fn cached_fold_galleys(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    fold_id: egui::Id,
+    compact: bool,
+    room: f32,
+    title: &str,
+    sub: Option<&str>,
+) -> (
+    std::sync::Arc<egui::Galley>,
+    Option<std::sync::Arc<egui::Galley>>,
+) {
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let room_bits = room.to_bits();
+    let cache_id = fold_id.with("fold-galleys");
+    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedFoldGalleys>>(cache_id))
+        && hit.ppp_bits == ppp_bits
+        && hit.lang == lang
+        && hit.compact == compact
+        && hit.room_bits == room_bits
+        && hit.title == title
+        && hit.sub.as_deref() == sub
+    {
+        return (
+            std::sync::Arc::clone(&hit.title_gal),
+            hit.sub_gal.as_ref().map(std::sync::Arc::clone),
+        );
+    }
+    let title_sz = if compact { 13.0 } else { 14.0 };
+    let mut tjob = egui::text::LayoutJob::simple_singleline(
+        title.to_owned(),
+        theme::strong(title_sz),
+        Color32::PLACEHOLDER,
+    );
+    tjob.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let title_gal = painter.layout_job(tjob);
+    let sub_gal = sub.map(|sub_txt| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            sub_txt.to_owned(),
+            theme::font(12.0),
+            Color32::PLACEHOLDER,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        painter.layout_job(job)
+    });
+    let entry = std::sync::Arc::new(CachedFoldGalleys {
+        ppp_bits,
+        lang,
+        compact,
+        room_bits,
+        title: title.to_owned(),
+        sub: sub.map(str::to_owned),
+        title_gal: std::sync::Arc::clone(&title_gal),
+        sub_gal: sub_gal.as_ref().map(std::sync::Arc::clone),
+    });
+    ctx.data_mut(|d| d.insert_temp(cache_id, entry));
+    (title_gal, sub_gal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fold_and_segmented_caches_hit_and_invalidate() {
+        let ctx = egui::Context::default();
+        let fold_id = egui::Id::unique("test-fold-galley");
+        let mut t1 = None;
+        let mut t2 = None;
+        let mut t_diff = None;
+        let mut w1 = 0.0;
+        let mut w2 = 0.0;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            w1 = cached_segmented_label_width(ui.ctx(), ui.painter(), "Split");
+            w2 = cached_segmented_label_width(ui.ctx(), ui.painter(), "Split");
+            t1 = Some(
+                cached_fold_galleys(
+                    ui.ctx(),
+                    ui.painter(),
+                    fold_id,
+                    false,
+                    200.0,
+                    "Audio",
+                    Some("Stereo"),
+                )
+                .0,
+            );
+            t2 = Some(
+                cached_fold_galleys(
+                    ui.ctx(),
+                    ui.painter(),
+                    fold_id,
+                    false,
+                    200.0,
+                    "Audio",
+                    Some("Stereo"),
+                )
+                .0,
+            );
+            t_diff = Some(
+                cached_fold_galleys(
+                    ui.ctx(),
+                    ui.painter(),
+                    fold_id,
+                    true,
+                    200.0,
+                    "Audio",
+                    Some("Stereo"),
+                )
+                .0,
+            );
+        })
+        .textures_delta
+        .clear();
+        assert!((w1 - w2).abs() < f32::EPSILON);
+        if let (Some(a), Some(b), Some(c)) = (t1.as_ref(), t2.as_ref(), t_diff.as_ref()) {
+            assert!(std::sync::Arc::ptr_eq(a, b));
+            assert!(!std::sync::Arc::ptr_eq(a, c));
+        } else {
+            panic!("expected cached fold galleys");
+        }
+
+        ctx.set_pixels_per_point(2.0);
+        let mut t_scaled = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            t_scaled = Some(
+                cached_fold_galleys(
+                    ui.ctx(),
+                    ui.painter(),
+                    fold_id,
+                    true,
+                    200.0,
+                    "Audio",
+                    Some("Stereo"),
+                )
+                .0,
+            );
+        })
+        .textures_delta
+        .clear();
+        if let (Some(c), Some(s)) = (t_diff.as_ref(), t_scaled.as_ref()) {
+            assert!(!std::sync::Arc::ptr_eq(c, s));
+        } else {
+            panic!("expected scaled fold galley");
+        }
+    }
 }
