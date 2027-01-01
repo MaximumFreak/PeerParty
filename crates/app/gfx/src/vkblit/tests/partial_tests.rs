@@ -790,3 +790,84 @@ fn clipped_blit_src_rect_clips_proportionally_and_avoids_degenerate_bounds() {
         None
     );
 }
+
+#[test]
+fn target_history_inline_lookup_update_cap_and_clear() {
+    let rect = PaneRect {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+    };
+    let mut history: Vec<(TargetHistoryKey, render::TargetHistory)> = Vec::new();
+    let k1 = (1u64, 1280, 720, B8G8R8A8_UNORM);
+    let snap1 = test_pane_snap(0, rect, 0, 10, 1);
+    let snap2 = test_pane_snap(0, rect, 0, 10, 2);
+
+    assert_eq!(find_target_history(&history, k1), None);
+    store_target_history(
+        &mut history,
+        None,
+        k1,
+        std::slice::from_ref(&snap1),
+        false,
+        PRESENT_SRC,
+    );
+    let idx = find_target_history(&history, k1);
+    assert_eq!(idx, Some(0));
+    assert_eq!(
+        history
+            .first()
+            .and_then(|(_, h)| h.panes.first())
+            .map(|p| p.content_seq),
+        Some(1)
+    );
+
+    // Update in place reusing the discovered index without adding a duplicate entry.
+    store_target_history(
+        &mut history,
+        idx,
+        k1,
+        std::slice::from_ref(&snap2),
+        true,
+        TRANSFER_SRC,
+    );
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.first().map(|(_, h)| h.had_overlay), Some(true));
+    assert_eq!(
+        history.first().map(|(_, h)| h.final_layout),
+        Some(TRANSFER_SRC)
+    );
+    assert_eq!(
+        history
+            .first()
+            .and_then(|(_, h)| h.panes.first())
+            .map(|p| p.content_seq),
+        Some(2)
+    );
+
+    // Cap evicts the oldest entry when inserting beyond MAX_TARGET_HISTORY.
+    for i in 2..=(MAX_TARGET_HISTORY as u64 + 2) {
+        let key = (i, 1280, 720, B8G8R8A8_UNORM);
+        store_target_history(
+            &mut history,
+            None,
+            key,
+            std::slice::from_ref(&snap1),
+            false,
+            PRESENT_SRC,
+        );
+    }
+    assert_eq!(history.len(), MAX_TARGET_HISTORY);
+    assert_eq!(find_target_history(&history, k1), None);
+    assert!(
+        find_target_history(
+            &history,
+            (MAX_TARGET_HISTORY as u64 + 2, 1280, 720, B8G8R8A8_UNORM)
+        )
+        .is_some()
+    );
+
+    history.clear();
+    assert!(history.is_empty());
+}
