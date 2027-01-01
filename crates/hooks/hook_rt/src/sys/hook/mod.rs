@@ -402,25 +402,27 @@ pub fn evict_swapped(base: usize) {
 /// Whether `name` is left without call logging by `PEERPARTY_CALLS_SKIP` (name prefixes,
 /// comma-separated; `*` for every export): for finding which hooked export a game
 /// objects to, a few at a time.
-fn calls_skipped(name: &str, prefixes: &str) -> bool {
-    prefixes
-        .split(',')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .any(|p| p == "*" || name.starts_with(p))
+fn calls_skipped(name: &str, skip_all: bool, skip_prefixes: &[&str]) -> bool {
+    skip_all || skip_prefixes.iter().any(|p| name.starts_with(p))
 }
 
 fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usize>) -> Summary {
     let mut groups: HashMap<usize, Vec<&str>> = HashMap::new();
     let mut order = Vec::new();
     let skip_names = std::env::var(peerparty_protocol::env::CALLS_SKIP).unwrap_or_default();
+    let skip_prefixes: Vec<&str> = skip_names
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let skip_all = skip_prefixes.contains(&"*");
     let mut left = 0usize;
     for export in exports {
         let addr = export.addr as usize;
         if addr == 0 || skip.contains(&addr) {
             continue;
         }
-        if calls_skipped(&export.name, &skip_names) {
+        if calls_skipped(&export.name, skip_all, &skip_prefixes) {
             left += 1;
             continue;
         }
@@ -438,6 +440,9 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         failed: 0,
         samples: Vec::new(),
     };
+    #[cfg(windows)]
+    let mut swapped_flush: Vec<(usize, usize)> = Vec::new();
+    let mut pending_swapped: Vec<(usize, &str, usize)> = Vec::new();
     for addr in order {
         let Some(names) = groups.get(&addr) else {
             continue;
@@ -453,17 +458,21 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
             // SAFETY: `stub_w + tramp_off` holds a pointer-sized slot reserved by `stub_bytes`.
             unsafe { stub_w.add(tramp_off).cast::<usize>().write_unaligned(addr) };
             #[cfg(windows)]
-            // SAFETY: `stub` points to `stub_len` committed RX bytes backed by the same section as `stub_w`.
-            unsafe {
-                let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
-                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
-                    stub.cast(),
-                    stub_len,
-                );
+            {
+                let start = stub as usize;
+                let end = start + stub_len;
+                if let Some(last) = swapped_flush.last_mut()
+                    && start <= last.1
+                    && end >= last.0
+                {
+                    last.0 = last.0.min(start);
+                    last.1 = last.1.max(end);
+                } else {
+                    swapped_flush.push((start, end));
+                }
             }
-            let mut map = lock_ordered(&STATE.swapped, LockLevel::SwappedTable, "hook.swapped");
             for &n in names {
-                map.insert((base, n.to_string()), stub as usize);
+                pending_swapped.push((base, n, stub as usize));
             }
             summary.hooked += 1;
             continue;
@@ -520,6 +529,27 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         // process lifetime and are reclaimed by the OS on process exit.
         Box::leak(Box::new(detour));
         summary.hooked += 1;
+    }
+    #[cfg(windows)]
+    if !swapped_flush.is_empty() {
+        // SAFETY: Calling `GetCurrentProcess` has no preconditions.
+        let proc = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+        for (start, end) in swapped_flush {
+            // SAFETY: `[start, end)` covers committed RX stub bytes written above in this loop.
+            unsafe {
+                let _ = windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
+                    proc,
+                    start as *const _,
+                    end.saturating_sub(start),
+                );
+            }
+        }
+    }
+    if !pending_swapped.is_empty() {
+        let mut map = lock_ordered(&STATE.swapped, LockLevel::SwappedTable, "hook.swapped");
+        for (base, n, stub) in pending_swapped {
+            map.insert((base, n.to_string()), stub);
+        }
     }
     if left > 0 {
         log!(

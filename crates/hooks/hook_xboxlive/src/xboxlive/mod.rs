@@ -349,15 +349,19 @@ pub fn peer_of(xuid: u64) -> Option<PeerId> {
         .filter(|(p, _)| *p != me)
         .map(|(p, _)| (p, published_xuid(lan, p)))
         .collect();
+    let mut seen: std::collections::HashMap<u64, u8> =
+        std::collections::HashMap::with_capacity(entries.len());
+    for &(_, published) in &entries {
+        if let Some(x) = published {
+            let c = seen.entry(x).or_insert(0);
+            *c = c.saturating_add(1);
+        }
+    }
     for &(peer, published) in &entries {
         if published != Some(xuid) && stand_in(peer) != xuid {
             continue;
         }
-        let shared = published.is_some_and(|x| {
-            entries
-                .iter()
-                .any(|&(q, q_pub)| q != peer && q_pub == Some(x))
-        });
+        let shared = published.is_some_and(|x| seen.get(&x).copied().unwrap_or(0) > 1);
         if published.is_some_and(|x| shared || Some(x) == mine) {
             log_xuid_clash(peer, published, shared);
         }

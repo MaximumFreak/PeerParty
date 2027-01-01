@@ -61,6 +61,17 @@ fn find_byte_swar(haystack: &[u8], needle: u8) -> Option<usize> {
         .map(|i| chunks.len() * 8 + i)
 }
 
+/// Static rarity heuristic for choosing a scan anchor byte (higher = rarer, preferred).
+const fn anchor_score(b: u8) -> u8 {
+    match b {
+        0x00 => 0,
+        0xCC | 0x90 => 1,
+        0x48 | 0x8B | 0x89 | 0xFF => 2,
+        0x40 | 0x83 | 0x55 | 0x53 | 0x57 | 0x56 => 3,
+        _ => 4,
+    }
+}
+
 impl Pattern {
     /// Parses a whitespace-separated hex pattern with `?` / `??` wildcards.
     pub fn parse(text: &str) -> Result<Pattern, PatternParseError> {
@@ -82,7 +93,12 @@ impl Pattern {
         if fixed < MIN_FIXED {
             return Err(PatternParseError::TooFewFixedBytes(fixed));
         }
-        let anchor = bytes.iter().position(Option::is_some).unwrap_or(0);
+        let anchor = bytes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| (*b).map(|v| (anchor_score(v), i)))
+            .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)))
+            .map_or(0, |(_, i)| i);
         Ok(Pattern { bytes, anchor })
     }
 
@@ -223,6 +239,8 @@ mod tests {
         assert_eq!(p.bytes[4], Some(0xEC));
         let p = Pattern::parse("?? ?? 01 02 03 04 05 06").unwrap();
         assert_eq!(p.anchor, 2);
+        let p = Pattern::parse("48 8B 00 CC 90 A7 55 83").unwrap();
+        assert_eq!(p.bytes.get(p.anchor), Some(&Some(0xA7)));
         assert!(Pattern::parse("").is_err());
         assert!(
             Pattern::parse("01 02 03 04 05").is_err(),

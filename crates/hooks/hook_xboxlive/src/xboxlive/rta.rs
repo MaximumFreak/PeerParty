@@ -158,17 +158,13 @@ impl RtaState {
                 ("changeNumber", Json::u64(change_number)),
             ])]),
         )]);
+        let tap_json = tap.to_string();
         let mut subs = super::lock_sdk(&self.subs, "xboxlive.rta.subs");
         let mut sent = 0usize;
         let mut dropped = 0usize;
         for entry in subs.values_mut() {
             if entry.connection_id.is_some() {
-                let msg = Json::Arr(vec![
-                    Json::u64(MSG_EVENT),
-                    Json::u64(entry.sub_id),
-                    tap.clone(),
-                ])
-                .to_string();
+                let msg = format!("[{MSG_EVENT},{},{tap_json}]", entry.sub_id);
                 match entry.tx.try_send(Out::Text(msg)) {
                     Ok(()) => sent += 1,
                     Err(mpsc::TrySendError::Full(_)) => {
