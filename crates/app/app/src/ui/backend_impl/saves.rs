@@ -100,9 +100,8 @@ pub(super) fn inspect_saves(
     game_dir: Option<&Path>,
 ) -> (Vec<SavePlayerInfo>, bool) {
     let saves = game_saves_for(key, exe, game_dir);
-    let known = !saves.discovered().is_empty();
-    let list = saves
-        .inspect()
+    let (players, known) = saves.inspect_with_known();
+    let list = players
         .into_iter()
         .map(|p| SavePlayerInfo {
             slot: p.slot,
