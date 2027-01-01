@@ -86,9 +86,9 @@ fn dispatch_device_event(ev: DeviceEvent, forward: impl FnOnce(usize, usize)) {
     let Some(dev_id) = identity(device) else {
         return;
     };
-    note_seen_device(dev_id, device, timestamp, status_for_record);
     match event_kind {
         RelayEventKind::Connected => {
+            note_seen_device(dev_id, device, timestamp, status_for_record);
             if is_own_device(dev_id) {
                 r.record_announced(dev_id, device, status_for_record);
                 forward(r.callback, r.context);
@@ -108,6 +108,7 @@ fn dispatch_device_event(ev: DeviceEvent, forward: impl FnOnce(usize, usize)) {
             }
         }
         RelayEventKind::Disconnected => {
+            note_seen_device(dev_id, device, timestamp, status_for_record);
             if is_own_device(dev_id) {
                 let removed = r.take_announced(dev_id);
                 forward(r.callback, r.context);
