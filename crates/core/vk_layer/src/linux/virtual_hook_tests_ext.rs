@@ -241,6 +241,8 @@ fn dxvk_swapchain_extension_hooks_short_circuit_virtual_and_forward_real() {
         client_connect_lock: Mutex::new(()),
         inner: Mutex::new(inner),
         pacer: Mutex::new(FramePacer::default()),
+        pace_ring: OnceLock::new(),
+        pace_active: AtomicBool::new(false),
     });
     env.register_device(dispatch_key_val, Arc::clone(&state));
 
@@ -734,6 +736,8 @@ fn intercepted_device_proc_gates_optional_swapchain_hooks() {
             next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
         }),
         pacer: Mutex::new(FramePacer::default()),
+        pace_ring: OnceLock::new(),
+        pace_active: AtomicBool::new(false),
     };
     for name in hooks {
         assert!(

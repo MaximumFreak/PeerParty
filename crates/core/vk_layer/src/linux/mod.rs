@@ -193,12 +193,28 @@ struct DeviceState {
     client_connect_lock: Mutex<()>,
     inner: Mutex<DeviceInner>,
     pacer: Mutex<FramePacer>,
+    pace_ring: OnceLock<Arc<crate::pace::PaceRing>>,
+    pace_active: AtomicBool,
 }
 
 impl DeviceState {
     #[inline]
     fn device(&self) -> vk::VkDevice {
         self.device_handle as vk::VkDevice
+    }
+
+    #[inline]
+    fn cache_pace_ring(&self, client: Option<&DmabufClient>) {
+        if let Some(client) = client {
+            if self.pace_ring.get().is_none()
+                && let Some(ring) = client.pace_ring()
+            {
+                let _ = self.pace_ring.set(ring);
+                self.pace_active.store(true, Ordering::Release);
+            }
+        } else {
+            self.pace_active.store(false, Ordering::Release);
+        }
     }
 
     fn fast_queue_fns(&self) -> FastQueueFns {

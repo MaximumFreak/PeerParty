@@ -2,8 +2,8 @@
 
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 use peerparty_vk_proto::dmabuf::{vk_color_space_to_dxgi, vk_format_to_dxgi};
@@ -18,7 +18,6 @@ use peerparty_vk_proto::vk_swapchain::{
 use crate::capture::{CaptureFuncs, LocalModifierSupport, SwapchainMeta};
 use crate::ffi::ffi_fn;
 use crate::ipc::{DmabufClient, DmabufEvent};
-use crate::pace::PaceRing;
 use crate::virtual_swapchain::{
     DrainOutcome, VirtualSwapchain, VirtualSwapchainCreate, is_virtual_swapchain_eligible,
 };
@@ -217,9 +216,12 @@ fn with_optional_queue_lock<R>(
 }
 
 #[inline]
-fn pace_if_present(state: &DeviceState, pace_ring: Option<Arc<PaceRing>>) {
-    if let Some(ring) = pace_ring {
-        state.pacer.lock().pace(&ring);
+fn pace_if_present(state: &DeviceState) {
+    if !state.pace_active.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(ring) = state.pace_ring.get() {
+        state.pacer.lock().pace(ring);
     }
 }
 
@@ -304,6 +306,7 @@ ffi_fn! {
                 };
                 if socket_dead {
                     inner.client = None;
+                    state.pace_active.store(false, Ordering::Release);
                 }
                 if let Some(vsc) = created {
                     if old_is_virtual
@@ -610,7 +613,7 @@ impl AcquireDriver for LinuxAcquireDriver<'_> {
 
     fn wait_for_slot(&mut self, wait_ctx: Self::WaitCtx, deadline: Option<Instant>) -> bool {
         let (mut poll_fds, poll_fd_len) = wait_ctx;
-        let Some(wait_ms) = capped_poll_timeout_ms(deadline, Instant::now(), 5) else {
+        let Some(wait_ms) = acquire_poll_timeout_ms(deadline, Instant::now(), poll_fd_len) else {
             return false;
         };
         if poll_fd_len > 0 {
@@ -865,6 +868,25 @@ ffi_fn! {
             )
         }
     }
+}
+
+const ACQUIRE_POLL_CAP_WITH_FDS_MS: u32 = 50;
+const ACQUIRE_POLL_CAP_NO_FDS_MS: u32 = 5;
+
+/// Computes the `poll(2)` timeout cap for `vkAcquireNextImageKHR`: when wait fds
+/// (socket and/or sync fds) are registered they wake `poll` immediately on release
+/// or rejection, so use a longer cap to avoid redundant lock/`recvmsg` wakeups.
+pub(in crate::linux) fn acquire_poll_timeout_ms(
+    deadline: Option<Instant>,
+    now: Instant,
+    poll_fd_len: usize,
+) -> Option<i32> {
+    let cap_ms = if poll_fd_len > 0 {
+        ACQUIRE_POLL_CAP_WITH_FDS_MS
+    } else {
+        ACQUIRE_POLL_CAP_NO_FDS_MS
+    };
+    capped_poll_timeout_ms(deadline, now, cap_ms)
 }
 
 /// Preserves `fence_res` when the empty `vkQueueSubmit` used to signal

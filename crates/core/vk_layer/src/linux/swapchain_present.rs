@@ -19,7 +19,6 @@ use crate::capture::{
 };
 use crate::ffi::ffi_fn;
 use crate::ipc::DmabufClient;
-use crate::pace::PaceRing;
 use crate::virtual_swapchain::{
     DrainOutcome, destroy_retired_cmd_pools, record_and_submit_present,
 };
@@ -38,7 +37,6 @@ pub(in crate::linux) struct RealCaptureResult {
     done_semaphore: Option<vk::VkSemaphore>,
     dead_captures: Vec<SwapchainCapture>,
     retired_pools: Vec<vk::VkCommandPool>,
-    pace_ring: Option<Arc<PaceRing>>,
 }
 
 impl RealCaptureResult {
@@ -47,7 +45,6 @@ impl RealCaptureResult {
             done_semaphore: None,
             dead_captures: Vec::new(),
             retired_pools: Vec::new(),
-            pace_ring: None,
         }
     }
 }
@@ -57,7 +54,7 @@ unsafe fn finish_virtual_present(
     sc: vk::VkSwapchainKHR,
     img_idx: usize,
     submit_res: Option<(libc::c_int, bool)>,
-) -> (vk::VkResult, Option<Arc<PaceRing>>) {
+) -> vk::VkResult {
     let mut item_res = if submit_res.is_some() {
         vk::VK_SUCCESS
     } else {
@@ -102,8 +99,8 @@ unsafe fn finish_virtual_present(
             }
         }
     }
-    let pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
-    (item_res, pace_ring)
+    state.cache_pace_ring(inner.client.as_ref());
+    item_res
 }
 
 pub(in crate::linux) enum RealCheckout {
@@ -181,13 +178,11 @@ pub(in crate::linux) fn checkout_real_swapchain_locked(
         return RealCheckout::Done(result);
     };
     let Some(SwapchainEntry::Real(entry)) = swapchains.get_mut(&sc) else {
-        result.pace_ring = client_ref.pace_ring();
         return RealCheckout::Done(result);
     };
     if let Some(cap) = entry.capture.take() {
         let Some(&swap_img) = entry.meta.images.get(img_idx) else {
             entry.capture = Some(cap);
-            result.pace_ring = client_ref.pace_ring();
             return RealCheckout::Done(result);
         };
         entry.in_flight_generation = Some(cap.generation());
@@ -203,7 +198,6 @@ pub(in crate::linux) fn checkout_real_swapchain_locked(
         };
     }
     if entry.capture_failed || entry.capture_in_flight {
-        result.pace_ring = client_ref.pace_ring();
         return RealCheckout::Done(result);
     }
     let generation = next_swapchain_generation(next_generation);
@@ -295,7 +289,7 @@ unsafe fn execute_real_checkout(
                             } else {
                                 entry.clear_checkout();
                                 entry.capture = Some(prep.capture);
-                                result.pace_ring = client.pace_ring();
+                                state.cache_pace_ring(Some(client));
                                 return result;
                             }
                         } else {
@@ -323,10 +317,11 @@ unsafe fn execute_real_checkout(
                     }
                     if socket_dead {
                         disconnect_client_and_drain_real(&mut inner, &mut result.dead_captures);
+                        state.pace_active.store(false, Ordering::Release);
                         return result;
                     }
                     let Some((cap, img, caps)) = next_present else {
-                        result.pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
+                        state.cache_pace_ring(inner.client.as_ref());
                         return result;
                     };
                     (cap, img, caps)
@@ -345,7 +340,7 @@ unsafe fn execute_real_checkout(
                             }
                         }
                     }
-                    result.pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
+                    state.cache_pace_ring(inner.client.as_ref());
                     return result;
                 }
             }
@@ -403,8 +398,9 @@ unsafe fn execute_real_checkout(
     }
     if socket_dead {
         disconnect_client_and_drain_real(&mut inner, &mut result.dead_captures);
+        state.pace_active.store(false, Ordering::Release);
     } else {
-        result.pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
+        state.cache_pace_ring(inner.client.as_ref());
     }
     result
 }
@@ -455,7 +451,7 @@ unsafe fn finish_real_present(
             }
         });
     }
-    pace_if_present(state, capture.pace_ring);
+    pace_if_present(state);
     res
 }
 
@@ -562,10 +558,16 @@ unsafe fn queue_present_single(
                         retired_pools,
                     }
                 }
-                Some(SwapchainEntry::Real(_)) => SingleOutcome::Real {
-                    checkout: checkout_real_swapchain_locked(&mut inner, (sc, img_idx)),
-                    queue_family,
-                },
+                Some(SwapchainEntry::Real(_)) => {
+                    let checkout = checkout_real_swapchain_locked(&mut inner, (sc, img_idx));
+                    if matches!(checkout, RealCheckout::Done(_)) {
+                        state.cache_pace_ring(inner.client.as_ref());
+                    }
+                    SingleOutcome::Real {
+                        checkout,
+                        queue_family,
+                    }
+                }
                 None => SingleOutcome::Real {
                     checkout: RealCheckout::Done(RealCaptureResult::empty()),
                     queue_family,
@@ -620,16 +622,16 @@ unsafe fn queue_present_single(
                     }
                     (res, fence_res, prep.is_some())
                 };
-                let (raw_res, pace_ring) = if had_prep {
+                let raw_res = if had_prep {
                     finish_virtual_present(state, sc, img_idx, submit_res)
                 } else {
-                    (vk::VK_ERROR_OUT_OF_DATE_KHR, None)
+                    vk::VK_ERROR_OUT_OF_DATE_KHR
                 };
                 let item_res = merge_present_fence_result(raw_res, fence_res);
                 if !present_info.p_results.is_null() {
                     *present_info.p_results = item_res;
                 }
-                pace_if_present(state, pace_ring);
+                pace_if_present(state);
                 item_res
             }
             SingleOutcome::Real {
@@ -666,7 +668,6 @@ struct LinuxPresentBatchBackend<'a> {
     qlock: &'a QueueLock<'a>,
     present_info: vk::VkPresentInfoKHR,
     real_indices: &'a [usize],
-    pace_ring: Option<Arc<PaceRing>>,
 }
 
 impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
@@ -748,12 +749,9 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
             };
             let submitted = submit_res.is_some();
             // SAFETY: Completing the virtual present just submitted above.
-            let (res, ring) = unsafe {
+            let res = unsafe {
                 finish_virtual_present(self.state, item.swapchain, item.image_index, submit_res)
             };
-            if self.pace_ring.is_none() {
-                self.pace_ring = ring;
-            }
             PresentVirtualOutcome {
                 result: merge_present_fence_result(res, fence_res),
                 consumed_waits,
@@ -876,7 +874,11 @@ unsafe fn queue_present_batch(
                     inner.swapchains.get(&target.0),
                     Some(SwapchainEntry::Real(_))
                 ) {
-                    Some((target.0, checkout_real_swapchain_locked(&mut inner, target)))
+                    let checkout = checkout_real_swapchain_locked(&mut inner, target);
+                    if matches!(checkout, RealCheckout::Done(_)) {
+                        state.cache_pace_ring(inner.client.as_ref());
+                    }
+                    Some((target.0, checkout))
                 } else {
                     Some((target.0, RealCheckout::Done(RealCaptureResult::empty())))
                 }
@@ -924,7 +926,6 @@ unsafe fn queue_present_batch(
         qlock: &qlock,
         present_info,
         real_indices: real_indices.as_slice(),
-        pace_ring: None,
     };
     // SAFETY: `present_info` pointers were validated non-null and remain valid for `swapchain_count` entries.
     let overall_res = unsafe {
@@ -939,7 +940,7 @@ unsafe fn queue_present_batch(
             &mut backend,
         )
     };
-    pace_if_present(state, backend.pace_ring);
+    pace_if_present(state);
     overall_res
 }
 

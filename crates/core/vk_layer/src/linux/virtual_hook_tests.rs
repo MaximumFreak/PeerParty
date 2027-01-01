@@ -480,6 +480,8 @@ fn make_full_mock_device(
         client_connect_lock: Mutex::new(()),
         inner: Mutex::new(inner),
         pacer: Mutex::new(FramePacer::default()),
+        pace_ring: OnceLock::new(),
+        pace_active: AtomicBool::new(false),
     })
 }
 
@@ -536,6 +538,8 @@ fn make_submit_test_device(device_handle: usize, dispatch_key: usize) -> Arc<Dev
             next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
         }),
         pacer: Mutex::new(FramePacer::default()),
+        pace_ring: OnceLock::new(),
+        pace_active: AtomicBool::new(false),
     })
 }
 
@@ -963,4 +967,25 @@ fn merge_present_fence_result_propagates_fence_submit_error() {
         ),
         vk::VK_ERROR_INITIALIZATION_FAILED
     );
+}
+
+#[test]
+fn acquire_poll_timeout_ms_raises_cap_only_when_wait_fds_present() {
+    use super::swapchain::acquire_poll_timeout_ms;
+    use std::time::{Duration, Instant};
+
+    let now = Instant::now();
+    let far = Some(now + Duration::from_millis(200));
+    let short = Some(now + Duration::from_millis(12));
+    let expired = Some(now);
+
+    assert_eq!(acquire_poll_timeout_ms(far, now, 1), Some(50));
+    assert_eq!(acquire_poll_timeout_ms(None, now, 2), Some(50));
+    assert_eq!(acquire_poll_timeout_ms(short, now, 1), Some(12));
+    assert_eq!(acquire_poll_timeout_ms(expired, now, 1), None);
+
+    assert_eq!(acquire_poll_timeout_ms(far, now, 0), Some(5));
+    assert_eq!(acquire_poll_timeout_ms(None, now, 0), Some(5));
+    assert_eq!(acquire_poll_timeout_ms(short, now, 0), Some(5));
+    assert_eq!(acquire_poll_timeout_ms(expired, now, 0), None);
 }
