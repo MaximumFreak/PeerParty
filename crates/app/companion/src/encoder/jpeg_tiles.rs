@@ -214,7 +214,8 @@ impl DirtyTileEncoder {
 
         self.dirty_tiles.clear();
         let total_tiles = cols * rows;
-        if self.dirty_tiles.capacity() < total_tiles {
+        let skip_dirty = full && total_tiles > 1;
+        if !skip_dirty && self.dirty_tiles.capacity() < total_tiles {
             self.dirty_tiles
                 .reserve(total_tiles - self.dirty_tiles.len());
         }
@@ -230,20 +231,19 @@ impl DirtyTileEncoder {
                     && (full || intra_row == Some(ty) || *prev != h)
                 {
                     *prev = h;
-                    self.dirty_tiles.push((tx, ty));
+                    if !skip_dirty {
+                        self.dirty_tiles.push((tx, ty));
+                    }
                 }
             }
         }
-
-        if self.dirty_tiles.is_empty() {
+        if !skip_dirty && self.dirty_tiles.is_empty() {
             return Some((false, 0));
         }
-
-        let is_full_frame = should_send_full_frame(full, self.dirty_tiles.len(), total_tiles);
-
-        // Coalesce into a single full-frame JPEG when most tiles changed (avoids repeating
-        // ~600 B of DQT/DHT headers and hundreds of `createImageBitmap` calls per frame).
-        if is_full_frame && self.dirty_tiles.len() > 1 {
+        let is_full_frame =
+            skip_dirty || should_send_full_frame(full, self.dirty_tiles.len(), total_tiles);
+        // Coalesce into a single full-frame JPEG when most tiles changed.
+        if is_full_frame && (skip_dirty || self.dirty_tiles.len() > 1) {
             out.reserve(tile_output_reserve(1, self.last_tile_bytes, out.capacity()));
             out.extend_from_slice(&1u16.to_le_bytes());
             let tile = TileRegion {
