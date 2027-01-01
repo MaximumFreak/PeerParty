@@ -52,6 +52,18 @@ pub(super) struct StartInjectedArgs<'a> {
 pub(super) unsafe fn start_injected(
     args: StartInjectedArgs<'_>,
 ) -> Result<(PROCESS_INFORMATION, Option<HANDLE>), LaunchError> {
+    // SAFETY: Caller upholds all invariants of `start_injected_with`.
+    unsafe { start_injected_with(args, None) }
+}
+
+/// Same as [`start_injected`], reusing a session-cached `hide_xlive` probe when provided.
+///
+/// # Safety
+/// - Same invariants as [`start_injected`].
+pub(super) unsafe fn start_injected_with(
+    args: StartInjectedArgs<'_>,
+    hide_xlive_override: Option<bool>,
+) -> Result<(PROCESS_INFORMATION, Option<HANDLE>), LaunchError> {
     let StartInjectedArgs {
         exe,
         cmdline,
@@ -106,7 +118,8 @@ pub(super) unsafe fn start_injected(
         };
 
         let injected = if x86 {
-            wow64::inject(&pi, dll, should_hide_xlive(exe, cwd, env)).map_err(|e| e.to_string())
+            let hide = hide_xlive_override.unwrap_or_else(|| should_hide_xlive(exe, cwd, env));
+            wow64::inject(&pi, dll, hide).map_err(|e| e.to_string())
         } else {
             inject_x64(&pi, dll).map_err(|e| e.to_string())
         };
@@ -374,6 +387,26 @@ pub unsafe fn write_remote(pi: &PROCESS_INFORMATION, bytes: &[u8]) -> Result<usi
     unsafe { write_remote_process(pi.hProcess, bytes) }
 }
 
+fn load_library_w_addr() -> Result<usize, InjectError> {
+    static LOAD_LIBRARY_W: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    if let Some(addr) = LOAD_LIBRARY_W.get().copied() {
+        return Ok(addr);
+    }
+    // SAFETY: `kernel32.dll` sits at the same address in every x64 process for this boot,
+    // and its `LoadLibraryW` address is invariant for the process lifetime.
+    let addr = unsafe {
+        let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
+        if k32.is_null() {
+            return Err(InjectError(os_error("GetModuleHandleW(kernel32.dll)")));
+        }
+        let proc = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
+            .ok_or_else(|| InjectError(os_error("GetProcAddress(LoadLibraryW)")))?;
+        proc as usize
+    };
+    let _ = LOAD_LIBRARY_W.set(addr);
+    Ok(addr)
+}
+
 /// Early bird: the APC runs on the main thread after the loader maps static imports.
 /// kernel32 sits at the same address in every x64 process for this boot, so our own
 /// `LoadLibraryW` is valid in the game.
@@ -387,12 +420,7 @@ pub unsafe fn inject_x64(pi: &PROCESS_INFORMATION, dll: &Path) -> Result<(), Inj
     // boot, so `LoadLibraryW` has the matching `extern "system" fn(usize)` ABI for
     // `QueueUserAPC` with the remote UTF-16 DLL path as argument.
     unsafe {
-        let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
-        if k32.is_null() {
-            return Err(InjectError(os_error("GetModuleHandleW(kernel32.dll)")));
-        }
-        let load_library = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
-            .ok_or_else(|| InjectError(os_error("GetProcAddress(LoadLibraryW)")))?;
+        let load_library = load_library_w_addr()?;
         let remote = write_remote(pi, &wide_bytes(dll.as_os_str()))?;
         let apc: unsafe extern "system" fn(usize) = mem::transmute(load_library);
         if QueueUserAPC(Some(apc), pi.hThread, remote) == 0 {
@@ -453,12 +481,7 @@ pub unsafe fn inject_running_x64(pid: u32, dll: &Path) -> Result<bool, InjectErr
                     "child process is 32-bit (machine {machine:#x})"
                 )));
             }
-            let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
-            if k32.is_null() {
-                return Err(InjectError(os_error("GetModuleHandleW(kernel32.dll)")));
-            }
-            let load_library = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
-                .ok_or_else(|| InjectError(os_error("GetProcAddress(LoadLibraryW)")))?;
+            let load_library = load_library_w_addr()?;
             let remote = write_remote_process(h, &wide_bytes(dll.as_os_str()))?;
             let start: unsafe extern "system" fn(*mut c_void) -> u32 = mem::transmute(load_library);
             let thread = CreateRemoteThread(

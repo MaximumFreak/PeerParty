@@ -148,6 +148,11 @@ pub(super) unsafe fn ensure_bound_vlan(
     let existing = RUNTIME.sockets.read().get(&s).copied();
     match existing {
         Some(SockKind::VlanBound { port, .. }) => return Some(port),
+        Some(SockKind::NativeLoopback { port, .. } | SockKind::LoopbackBound { port, .. })
+            if port != 0 =>
+        {
+            return Some(port);
+        }
         Some(SockKind::DeferredTcp { v6: dv6 }) => {
             // SAFETY: Caller guarantees `s` is a valid socket handle.
             if unsafe { real_bind_addr(s, SocketAddrV4::new(st.backing_ip, 0), dv6) } == 0 {
@@ -225,13 +230,6 @@ pub(super) unsafe fn flush_deferred_tcp_external(s: usize) {
         // SAFETY: Caller guarantees `s` is a valid socket handle.
         let _ = unsafe { real_bind_addr(s, SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0), v6) };
     }
-}
-
-pub fn is_broadcast_or_multicast(ip: Ipv4Addr) -> bool {
-    if ip.is_broadcast() || ip.is_multicast() || ip == VLAN_BROADCAST {
-        return true;
-    }
-    state().is_some_and(|st| real_interfaces(st).1.contains(&ip))
 }
 
 pub(super) fn is_real_private_lan(ip: Ipv4Addr) -> bool {
@@ -518,7 +516,7 @@ pub enum UdpSendAction {
     /// is now guaranteed bound to our backing IP). Also returns `local_port` so `ipfwd`
     /// can relay a copy to remote PeerParty peers!
     FanOut {
-        targets: Vec<SocketAddrV4>,
+        targets: FanOutTargets,
         v6: bool,
         local_port: u16,
         dest: SocketAddrV4,
@@ -563,6 +561,49 @@ pub(super) unsafe fn plan_udp_send_in(
 }
 
 /// # Safety
+/// `s` must be a valid socket handle.
+unsafe fn fanout_udp_send(st: &State, s: usize, dest: SocketAddrV4, v6: bool) -> UdpSendAction {
+    let ip = *dest.ip();
+    let port = dest.port();
+    mark_lan_wanted();
+    // SAFETY: Caller guarantees `s` is a valid socket handle.
+    let local_port = unsafe { ensure_bound_vlan(s, st, true, v6) }.unwrap_or(0);
+    let is_mcast = ip.is_multicast();
+    let mcast_loop = is_mcast
+        && matches!(
+            RUNTIME.sockets.read().get(&s),
+            Some(SockKind::VlanBound {
+                mcast_loop: true,
+                ..
+            })
+        );
+    let targets = with_snapshot(st, false, |snap| {
+        let mut targets = FanOutTargets::new();
+        for entry in snap {
+            if entry.slot == st.slot as usize && !(is_mcast && mcast_loop) {
+                continue;
+            }
+            let wants = if is_mcast {
+                entry.mcast.iter().any(|&(g, p)| g == ip && p == port)
+                    || entry.udp_ports.contains(&port)
+            } else {
+                entry.udp_ports.contains(&port)
+            };
+            if wants {
+                targets.push(SocketAddrV4::new(entry.backing_ip, port));
+            }
+        }
+        targets
+    });
+    UdpSendAction::FanOut {
+        targets,
+        v6,
+        local_port,
+        dest,
+    }
+}
+
+/// # Safety
 /// `s` must be a valid socket handle; if `to` is non-null, it must be readable for `len.min(28)` bytes.
 unsafe fn plan_udp_send_body(st: &State, s: usize, to: *const u8, len: i32) -> UdpSendAction {
     // SAFETY: Caller guarantees `to` (if non-null) is readable for `len.min(28)` bytes.
@@ -572,43 +613,13 @@ unsafe fn plan_udp_send_body(st: &State, s: usize, to: *const u8, len: i32) -> U
     let ip = *dest.ip();
     let port = dest.port();
 
-    // 1. Broadcast or multicast: fan out directly to live local slots on `VlanBoard`!
-    if is_broadcast_or_multicast(ip) && !fwd::is_excluded_broadcast(dest) {
-        mark_lan_wanted();
+    // 1. Global broadcast/multicast (including VLAN_BROADCAST `10.255.255.255`, which sits
+    //    inside `10.240.0.0/12` so this must run before `fwd::is_vlan_ip`).
+    if (ip.is_broadcast() || ip.is_multicast() || ip == VLAN_BROADCAST)
+        && !fwd::is_excluded_broadcast(dest)
+    {
         // SAFETY: Caller guarantees `s` is a valid socket handle.
-        let local_port = unsafe { ensure_bound_vlan(s, st, true, v6) }.unwrap_or(0);
-        let mcast_loop = matches!(
-            RUNTIME.sockets.read().get(&s),
-            Some(SockKind::VlanBound {
-                mcast_loop: true,
-                ..
-            })
-        );
-        let is_mcast = ip.is_multicast();
-        let targets = with_snapshot(st, false, |snap| {
-            let mut targets = Vec::new();
-            for entry in snap {
-                if entry.slot == st.slot as usize && !(is_mcast && mcast_loop) {
-                    continue;
-                }
-                let wants = if is_mcast {
-                    entry.mcast.iter().any(|&(g, p)| g == ip && p == port)
-                        || entry.udp_ports.contains(&port)
-                } else {
-                    entry.udp_ports.contains(&port)
-                };
-                if wants {
-                    targets.push(SocketAddrV4::new(entry.backing_ip, port));
-                }
-            }
-            targets
-        });
-        return UdpSendAction::FanOut {
-            targets,
-            v6,
-            local_port,
-            dest,
-        };
+        return unsafe { fanout_udp_send(st, s, dest, v6) };
     }
 
     // 2. Virtual LAN address (`10.240.0.0/12`): check local slots first; if remote (or
@@ -713,8 +724,13 @@ unsafe fn plan_udp_send_body(st: &State, s: usize, to: *const u8, len: i32) -> U
         return UdpSendAction::Pass;
     }
 
-    // 5. PC's real LAN IP: route to owning local slot if any.
-    if real_interfaces(st).0.contains(&ip) && !peerparty_core::own::is_held(false, port) {
+    // 5. Real interface subnet broadcast or PC's real LAN IP (single `real_interfaces` lookup).
+    let (lan_ips, lan_bcasts) = real_interfaces(st);
+    if lan_bcasts.contains(&ip) && !fwd::is_excluded_broadcast(dest) {
+        // SAFETY: Caller guarantees `s` is a valid socket handle.
+        return unsafe { fanout_udp_send(st, s, dest, v6) };
+    }
+    if lan_ips.contains(&ip) && !peerparty_core::own::is_held(false, port) {
         let host = host_backing_for_port(st, true, port);
         if let Some((host_slot, backing_ip)) = host {
             // SAFETY: Caller guarantees `s` is a valid socket handle.
@@ -778,6 +794,7 @@ pub unsafe fn rewrite_inbound_addr(s: usize, sa: *mut u8, salen: *mut i32) {
 
     // 1. Reply from our companion external UDP alias -> restore real external sender.
     if ip == Ipv4Addr::LOCALHOST
+        && RUNTIME.ext_by_local_count.load(Ordering::Acquire) > 0
         && let Some(ext_from) = crate::sys::lock(&RUNTIME.ext_by_local).get(&src).copied()
     {
         // SAFETY: `sa` was validated for `len` bytes by `parse_sa`.
@@ -797,13 +814,6 @@ pub unsafe fn rewrite_inbound_addr(s: usize, sa: *mut u8, salen: *mut i32) {
                 snap.iter()
                     .find(|e| e.slot == peer_slot)
                     .map(|e| e.virtual_ip)
-            })
-            .or_else(|| {
-                with_snapshot(st, true, |snap| {
-                    snap.iter()
-                        .find(|e| e.slot == peer_slot)
-                        .map(|e| e.virtual_ip)
-                })
             })
         };
         if let Some(shown_ip) = shown {

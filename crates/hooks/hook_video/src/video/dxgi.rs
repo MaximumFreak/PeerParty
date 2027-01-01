@@ -349,11 +349,11 @@ fn on_present(swap: usize, lower: bool, cached_desc: Option<SwapChainDesc>) {
                 if let Some(f) = f
                     && let Some(Drawer::D3d11(r)) =
                         drawer(kind, swap, &mut restore.drawer, &mut need_d3d12_install)
-                    && let Some(rtv) = r.rtv_for_tex(&tex)
                 {
                     r.hdr10 = hdr10;
-                    r.draw_rtv(&rtv, desc.width, desc.height, &f);
-                    super::drew("Direct3D 11");
+                    if r.draw_tex(&tex, desc.format, desc.width, desc.height, &f) {
+                        super::drew("Direct3D 11");
+                    }
                 }
                 // After the overlay: the session shows the frame as the window would.
                 if cap {

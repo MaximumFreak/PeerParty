@@ -402,14 +402,14 @@ fn split_screen_has_its_own_tab() {
     o.state = invites_state(&[], 0);
     assert_eq!(
         (o.landing(), o.tabs()),
-        (Page::Players, vec![Page::Players, Page::Network])
+        (Page::Players, [Page::Players, Page::Network].as_slice())
     );
     o.seats = Some(two_seats());
     assert_eq!(
         (o.landing(), o.tabs()),
         (
             Page::SplitScreen,
-            vec![Page::SplitScreen, Page::Players, Page::Network]
+            [Page::SplitScreen, Page::Players, Page::Network].as_slice()
         )
     );
     o.state = invites_state(&[(3, "Alex")], 0);

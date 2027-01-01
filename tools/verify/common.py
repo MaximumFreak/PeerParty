@@ -9,6 +9,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import threading
 
 import workspace_graph as wg
 
@@ -86,6 +87,19 @@ DEFAULT_GIT_TIMEOUT_S = 15.0
 DEFAULT_RUSTUP_TIMEOUT_S = 15.0
 
 
+_GIT_STATE = threading.local()
+
+
+def _format_stderr_tail(stderr: str | None, *, max_chars: int = 300) -> str:
+    lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    tail = " | ".join(lines[-3:])
+    if len(tail) > max_chars:
+        return tail[: max_chars - 3] + "..."
+    return tail
+
+
 def _git_lines(
     root: pathlib.Path,
     args: list[str],
@@ -100,10 +114,21 @@ def _git_lines(
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
+        _GIT_STATE.last_stderr = f"timed out after {timeout:g}s"
         return 124, []
     if res.returncode != 0:
+        _GIT_STATE.last_stderr = _format_stderr_tail(res.stderr)
         return res.returncode, []
+    _GIT_STATE.last_stderr = ""
     return 0, [line.strip() for line in res.stdout.splitlines() if line.strip()]
+
+
+def _last_git_stderr() -> str:
+    return str(getattr(_GIT_STATE, "last_stderr", "") or "")
+
+
+def _fmt_git_err(rc: int, detail: str) -> str:
+    return f"rc={rc}: {detail}" if detail else f"rc={rc}"
 
 
 def detect_changed_files(
@@ -116,25 +141,29 @@ def detect_changed_files(
 ) -> list[str]:
     """Collect committed, staged, unstaged, and untracked paths relative to `base`."""
     changed: set[str] = set()
+    _GIT_STATE.last_stderr = ""
     rc, lines = _git_lines(root, ["diff", "--name-only", f"{base}...HEAD"])
+    diff_err = _last_git_stderr()
     if rc != 0 and base != "HEAD":
         msg = (
-            f"git diff {base}...HEAD failed (rc={rc}; shallow clone or missing ref), "
+            f"git diff {base}...HEAD failed ({_fmt_git_err(rc, diff_err)}; shallow clone or missing ref), "
             "fell back to HEAD — committed branch changes may be skipped"
         )
         if warnings is not None:
             warnings.append(f"{msg} (--strict)" if strict else msg)
         if strict and strict_errors is not None:
             strict_errors.append(msg)
+        _GIT_STATE.last_stderr = ""
         rc_head, lines = _git_lines(root, ["diff", "--name-only", "HEAD"])
+        head_err = _last_git_stderr()
         if rc_head != 0:
-            head_msg = f"git diff --name-only HEAD failed (rc={rc_head})"
+            head_msg = f"git diff --name-only HEAD failed ({_fmt_git_err(rc_head, head_err)})"
             if warnings is not None:
                 warnings.append(f"{head_msg} (--strict)" if strict else head_msg)
             if strict and strict_errors is not None:
                 strict_errors.append(head_msg)
     elif rc != 0:
-        head_msg = f"git diff --name-only {base}...HEAD failed (rc={rc})"
+        head_msg = f"git diff --name-only {base}...HEAD failed ({_fmt_git_err(rc, diff_err)})"
         if warnings is not None:
             warnings.append(f"{head_msg} (--strict)" if strict else head_msg)
         if strict and strict_errors is not None:
@@ -145,9 +174,11 @@ def detect_changed_files(
         ["diff", "--cached", "--name-only"],
         ["ls-files", "--others", "--exclude-standard"],
     ):
+        _GIT_STATE.last_stderr = ""
         rc_extra, lines = _git_lines(root, extra)
+        extra_err = _last_git_stderr()
         if rc_extra != 0:
-            extra_msg = f"git {' '.join(extra)} failed (rc={rc_extra})"
+            extra_msg = f"git {' '.join(extra)} failed ({_fmt_git_err(rc_extra, extra_err)})"
             if warnings is not None:
                 warnings.append(f"{extra_msg} (--strict)" if strict else extra_msg)
             if strict and strict_errors is not None:

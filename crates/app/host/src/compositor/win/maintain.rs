@@ -195,45 +195,57 @@ impl HostWindow {
         if periodic_z {
             self.zorder_checked_at = Some(Instant::now());
         }
+        let peer_front = is_peer_compositor(fg);
         for i in 0..self.shown.len() {
             let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) else {
                 continue;
             };
             let src = s.source as HWND;
             let mut force_thumb = false;
+            let mut checked_hidden: Option<bool> = None;
             // Win+D can minimize background game windows without firing WM_SIZE on
             // us. Put back only while any session compositor window is in front:
             // secondary outputs are WS_EX_TOOLWINDOW created with SWP_NOACTIVATE, so
             // foreground normally stays on Monitor 0.
-            // SAFETY: `IsIconic` and `IsWindowVisible` safely accept any HWND.
-            if unsafe { IsIconic(src) != 0 || IsWindowVisible(src) == 0 } {
-                if is_peer_compositor(fg) {
+            if peer_front {
+                // SAFETY: `IsIconic` and `IsWindowVisible` safely accept any HWND.
+                let hidden = unsafe { IsIconic(src) != 0 || IsWindowVisible(src) == 0 };
+                checked_hidden = Some(hidden);
+                if hidden {
                     contain_window(self.hwnd, src, s.layout_pane, bounds, false);
                     force_thumb = true;
                 }
-            } else if !s.grace_retried && s.adopted_at.elapsed() >= Duration::from_secs(1) {
-                s.grace_retried = true;
-                let (cw, ch) = client_size(src);
-                // SAFETY: `src` is a tracked game window handle; `GetWindowLongW` returns 0 on failure.
-                let ex = unsafe { GetWindowLongW(src, GWL_EXSTYLE) } as u32;
-                let needs_style = (ex & WS_EX_TOOLWINDOW) == 0 || (ex & WS_EX_APPWINDOW) != 0;
-                // Don't stretch a game window away from its own GPU backbuffer (for
-                // example an exclusive-fullscreen game running at a lower resolution
-                // inside the pane): keeping client == backbuffer keeps mouse
-                // coordinates 1:1 with the game's UI.
-                let matches_vp = instances
-                    .get(i)
-                    .and_then(|inst| inst.viewport.as_ref())
-                    .is_some_and(|v| {
-                        v.width > 0 && v.height > 0 && cw == v.width && ch == v.height
-                    });
-                let wrong_size = s.layout_pane.width > 0
-                    && s.layout_pane.height > 0
-                    && (cw != s.layout_pane.width || ch != s.layout_pane.height)
-                    && !matches_vp;
-                if needs_style || wrong_size {
-                    contain_window(self.hwnd, src, s.layout_pane, bounds, false);
-                    force_thumb = true;
+            }
+            if !force_thumb && !s.grace_retried && s.adopted_at.elapsed() >= Duration::from_secs(1)
+            {
+                let hidden = checked_hidden.unwrap_or_else(|| {
+                    // SAFETY: `IsIconic` and `IsWindowVisible` safely accept any HWND.
+                    unsafe { IsIconic(src) != 0 || IsWindowVisible(src) == 0 }
+                });
+                if !hidden {
+                    s.grace_retried = true;
+                    let (cw, ch) = client_size(src);
+                    // SAFETY: `src` is a tracked game window handle; `GetWindowLongW` returns 0 on failure.
+                    let ex = unsafe { GetWindowLongW(src, GWL_EXSTYLE) } as u32;
+                    let needs_style = (ex & WS_EX_TOOLWINDOW) == 0 || (ex & WS_EX_APPWINDOW) != 0;
+                    // Don't stretch a game window away from its own GPU backbuffer (for
+                    // example an exclusive-fullscreen game running at a lower resolution
+                    // inside the pane): keeping client == backbuffer keeps mouse
+                    // coordinates 1:1 with the game's UI.
+                    let matches_vp = instances
+                        .get(i)
+                        .and_then(|inst| inst.viewport.as_ref())
+                        .is_some_and(|v| {
+                            v.width > 0 && v.height > 0 && cw == v.width && ch == v.height
+                        });
+                    let wrong_size = s.layout_pane.width > 0
+                        && s.layout_pane.height > 0
+                        && (cw != s.layout_pane.width || ch != s.layout_pane.height)
+                        && !matches_vp;
+                    if needs_style || wrong_size {
+                        contain_window(self.hwnd, src, s.layout_pane, bounds, false);
+                        force_thumb = true;
+                    }
                 }
             }
             let check_zorder =

@@ -12,12 +12,13 @@ use super::format::{
     format_of, is_keyboard_format, is_mouse_format, parse_format, ranges_for, standard_joystick,
 };
 use super::pack::{
-    EventBuffer, apply_keyboard_state, buttons_down, emit_joystick_events,
+    EventBuffer, apply_keyboard_state, buttons_down, emit_joystick_events_cached,
     emit_pinned_keyboard_events, emit_pinned_mouse_events, keep_events, pack, pack_keyboard,
     pack_mouse_state,
 };
 use super::state::{
-    COUNTERS, DETOURS, Dev, Kind, MouseLast, STATE, dev, remove_dev, unbind_dev, update_dev,
+    COUNTERS, DETOURS, Dev, DevSummary, Kind, MouseLast, STATE, dev, dev_summary, remove_dev,
+    unbind_dev, update_dev, with_dev,
 };
 use crate::input::{GLOBALS, Policy, device, first_use, policy, shm, topology};
 use crate::log;
@@ -30,7 +31,7 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     let rc = unsafe { h.call(this, size, out) };
     if rc < 0 {
         if matches!(policy(), Policy::Virtual(_)) {
-            let d = dev(this);
+            let d = dev_summary(this);
             crate::log_throttled!(3, |n| {
                 log!(
                     "input: DirectInput {:?} GetDeviceState failed n={n} (rc={rc:#x}, size={size})",
@@ -47,15 +48,37 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     if p == Policy::PassThrough {
         return rc;
     }
-    let d = dev(this);
+    let (kind, last_mouse, joy_dev) = with_dev(this, |d| {
+        let kind = match d.kind {
+            Kind::Other if size == 256 => Kind::Keyboard,
+            Kind::Other if matches!(size, 16 | 20) => Kind::Mouse,
+            Kind::Other if matches!(size, 80 | 272) => Kind::Joystick,
+            k => k,
+        };
+        let joy = (kind == Kind::Joystick).then(|| {
+            let f = format_of(d, size);
+            let r = f.as_ref().and_then(|fmt| {
+                d.ranges
+                    .as_ref()
+                    .filter(|r| r.len() == fmt.objs.len())
+                    .cloned()
+            });
+            Dev {
+                this: d.this,
+                kind: d.kind,
+                dev_type: d.dev_type,
+                hid: d.hid,
+                xinput_side: d.xinput_side,
+                format: f,
+                ranges: r,
+                last: None,
+                last_mouse: None,
+            }
+        });
+        (kind, d.last_mouse, joy)
+    });
     // SAFETY: `out` is non-null, `size` is in `1..=65536`, and the real `GetDeviceState` succeeded.
     let buf = unsafe { std::slice::from_raw_parts_mut(out, size as usize) };
-    let kind = match d.kind {
-        Kind::Other if size == 256 => Kind::Keyboard,
-        Kind::Other if matches!(size, 16 | 20) => Kind::Mouse,
-        Kind::Other if matches!(size, 80 | 272) => Kind::Joystick,
-        k => k,
-    };
     match (kind, p) {
         (Kind::Keyboard, Policy::Virtual(snap)) => {
             if !STATE.log_once.state_kb.swap(true, Ordering::Relaxed) {
@@ -114,7 +137,7 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
                     });
                 }
             } else if snap.mouse.device_key != 0 {
-                let next = pack_mouse_state(buf, &snap.mouse, d.last_mouse);
+                let next = pack_mouse_state(buf, &snap.mouse, last_mouse);
                 update_dev(this, |k| k.last_mouse = Some(next));
             }
         }
@@ -132,6 +155,7 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
             }
         }
         (Kind::Joystick, p) => {
+            let Some(d) = joy_dev else { return rc };
             let Some(f) = format_of(&d, size) else {
                 // A format the hook can't place (set before it, not a standard one): a
                 // controller that isn't the copy's reads nothing at all.
@@ -178,13 +202,22 @@ fn tick_count() -> u32 {
 /// and `count` must be non-null and writable.
 unsafe fn dev_data_keyboard(
     this: usize,
-    d: &Dev,
     p: Policy,
     buf: EventBuffer,
     n: u32,
     count: *mut u32,
     flags: u32,
 ) {
+    let mut prev_kb = [0u8; 256];
+    let has_prev = with_dev(this, |d| match d.last.as_deref() {
+        Some(l) if l.len() == 256 => {
+            prev_kb.copy_from_slice(l);
+            true
+        }
+        Some(_) => true,
+        None => false,
+    });
+    let prev_slice = has_prev.then_some(prev_kb.as_slice());
     if let Policy::Virtual(snap) = &p
         && snap.keyboard.active
     {
@@ -204,12 +237,12 @@ unsafe fn dev_data_keyboard(
                     buf.sz,
                     buf.room,
                     &now,
-                    d.last.as_deref(),
+                    prev_slice,
                     buf.at,
                     || COUNTERS.next_sequence(),
                 )
             };
-            if flags & DIGDD_PEEK == 0 {
+            if flags & DIGDD_PEEK == 0 && (w > 0 || !has_prev) {
                 update_dev(this, |k| k.last = Some(given.as_slice().into()));
             }
             // SAFETY: Caller guarantees `count` is non-null and writable.
@@ -241,12 +274,12 @@ unsafe fn dev_data_keyboard(
                 buf.sz,
                 buf.room,
                 &[0u8; 256],
-                d.last.as_deref(),
+                prev_slice,
                 buf.at,
                 || COUNTERS.next_sequence(),
             )
         };
-        if flags & DIGDD_PEEK == 0 {
+        if flags & DIGDD_PEEK == 0 && (w > 0 || !has_prev) {
             update_dev(this, |k| k.last = Some(given.as_slice().into()));
         }
         // SAFETY: Caller guarantees `count` is non-null and writable.
@@ -264,7 +297,7 @@ unsafe fn dev_data_keyboard(
 /// and `count` must be non-null and writable.
 unsafe fn dev_data_mouse(
     this: usize,
-    d: &Dev,
+    d: DevSummary,
     p: Policy,
     buf: EventBuffer,
     n: u32,
@@ -355,15 +388,17 @@ unsafe fn dev_data_joystick(
                 pad: Option<&peerparty_protocol::input_shm::VirtualPad>| {
         let r = ranges_for(d, f);
         // SAFETY: Caller guarantees `buf.data` has space for `buf.room` records of `buf.sz` bytes.
-        let (w, given) = unsafe {
-            emit_joystick_events(buf, f, &r, pad, d.last.as_deref(), || {
+        let (w, next_last) = unsafe {
+            emit_joystick_events_cached(buf, f, &r, pad, d.last.as_deref(), || {
                 COUNTERS.next_sequence()
             })
         };
         // SAFETY: Caller guarantees `count` is non-null and writable.
         unsafe { *count = w };
-        if flags & DIGDD_PEEK == 0 {
-            update_dev(this, |k| k.last = Some(given.into()));
+        if flags & DIGDD_PEEK == 0
+            && let Some(given) = next_last
+        {
+            update_dev(this, |k| k.last = Some(given));
         }
     };
     if let Policy::Virtual(snap) = p {
@@ -416,7 +451,7 @@ pub(super) fn dev_data(
     let p = policy();
     if rc < 0 {
         if matches!(p, Policy::Virtual(_)) {
-            let d = dev(this);
+            let d = dev_summary(this);
             crate::log_throttled!(3, |n| {
                 log!(
                     "input: DirectInput {:?} GetDeviceData failed n={n} (rc={rc:#x}, size={size})",
@@ -430,7 +465,10 @@ pub(super) fn dev_data(
     {
         return rc;
     }
-    let d = dev(this);
+    let (kind, last_mouse, joy_dev) = with_dev(this, |d| {
+        let joy = (d.kind == Kind::Joystick).then(|| d.clone());
+        (d.kind, d.last_mouse, joy)
+    });
     // SAFETY: Checked `count` is non-null and the real `GetDeviceData` call succeeded.
     let n = unsafe { *count };
     let buf = EventBuffer {
@@ -439,18 +477,32 @@ pub(super) fn dev_data(
         room,
         at: tick_count(),
     };
-    match d.kind {
+    match kind {
         // A key let go, or a mouse button (DIMOFS_BUTTON0..7), still reaches a copy that
         // doesn't have them now: it was pressed while it did. For pinned KBM
         // (`device_key != 0`), never pass through DirectInput's global system buffer (which
         // contains other players' devices); instead emit synthetic releases for any keys or
         // buttons still held in `d.last` / `d.last_mouse`.
         // SAFETY: Checked `data` and `count` are non-null and `buf.sz >= EVENT_MIN`.
-        Kind::Keyboard => unsafe { dev_data_keyboard(this, &d, p, buf, n, count, flags) },
+        Kind::Keyboard => unsafe { dev_data_keyboard(this, p, buf, n, count, flags) },
         // SAFETY: Checked `data` and `count` are non-null and `buf.sz >= EVENT_MIN`.
-        Kind::Mouse => unsafe { dev_data_mouse(this, &d, p, buf, n, count, flags) },
-        // SAFETY: Checked `data` and `count` are non-null and `buf.sz >= EVENT_MIN`.
-        Kind::Joystick => unsafe { dev_data_joystick(this, &d, &p, buf, count, flags) },
+        Kind::Mouse => unsafe {
+            dev_data_mouse(
+                this,
+                DevSummary { kind, last_mouse },
+                p,
+                buf,
+                n,
+                count,
+                flags,
+            );
+        },
+        Kind::Joystick => {
+            if let Some(full) = joy_dev {
+                // SAFETY: Checked `data` and `count` are non-null and `buf.sz >= EVENT_MIN`.
+                unsafe { dev_data_joystick(this, &full, &p, buf, count, flags) }
+            }
+        }
         Kind::Other => {}
     }
     rc

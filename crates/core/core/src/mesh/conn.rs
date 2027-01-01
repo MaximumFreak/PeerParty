@@ -85,6 +85,8 @@ pub struct Conn {
     pub(super) peer_seq: AtomicBool,
     /// Datagrams dropped as duplicates, too old, or with the wrong epoch.
     pub(crate) dgram_drops: AtomicU64,
+    /// Milliseconds since `since` + 1 of the last epoch-mismatch reprobe ping (0 = never).
+    pub(super) last_reprobe_ms: AtomicU64,
     /// Bytes queued and not yet written (see SEND_QUEUE_MAX).
     pub(super) queued: Arc<AtomicUsize>,
     /// Cut because the peer stopped reading.
@@ -312,6 +314,26 @@ impl Conn {
         }
     }
 
+    /// Sends a rate-limited UDP ping (at most once per 500 ms) so the peer re-echoes
+    /// its current epoch when an established connection sees a mismatched epoch.
+    pub(super) fn maybe_reprobe_udp(&self) {
+        const REPROBE_EVERY_MS: u64 = 500;
+        let now_ms = u64::try_from(self.since.elapsed().as_millis())
+            .unwrap_or(u64::MAX - 1)
+            .saturating_add(1);
+        let prev = self.last_reprobe_ms.load(Ordering::Relaxed);
+        if prev != 0 && now_ms.saturating_sub(prev) < REPROBE_EVERY_MS {
+            return;
+        }
+        if self
+            .last_reprobe_ms
+            .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            self.ping();
+        }
+    }
+
     pub fn close(&self) {
         self.tx.lock().take();
         self.stream.shutdown();
@@ -381,6 +403,7 @@ impl Conn {
             seq_in: Mutex::new(PeerSeq::default()),
             peer_seq: AtomicBool::new(false),
             dgram_drops: AtomicU64::new(0),
+            last_reprobe_ms: AtomicU64::new(0),
             queued: Arc::clone(&queued),
             overflowed: AtomicBool::new(false),
             ending: Arc::new(AtomicBool::new(false)),

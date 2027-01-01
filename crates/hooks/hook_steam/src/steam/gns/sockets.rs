@@ -65,7 +65,7 @@ pub(super) fn listen(
 /// `STATE.inner` before acquiring `Lan.state`.
 pub(super) struct CloseLanAction {
     peer: PeerId,
-    socket: String,
+    socket: std::sync::Arc<str>,
     reason_payload: Option<Vec<u8>>,
 }
 

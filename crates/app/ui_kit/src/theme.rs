@@ -8,7 +8,7 @@ use peerparty_base::sync::Mutex;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, vec2};
 
@@ -133,6 +133,12 @@ pub fn strong(size: f32) -> FontId {
 }
 
 static ICON_FONT: AtomicBool = AtomicBool::new(false);
+static FONT_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic generation bumped whenever [`install_fonts`] replaces the font atlas.
+pub fn font_gen() -> u64 {
+    FONT_GEN.load(Ordering::Acquire)
+}
 
 /// Whether the icon font was found (`icons` draws simple shapes without it).
 pub fn have_icon_font() -> bool {
@@ -192,6 +198,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     defs.families.insert(semibold(), bold);
     defs.families.insert(icons(), icon_family);
     ctx.set_fonts(defs);
+    FONT_GEN.fetch_add(1, Ordering::Release);
     let once = egui::Id::unique("peerparty-font-provider");
     if ctx.data(|d| d.get_temp::<bool>(once)).is_some() {
         return;

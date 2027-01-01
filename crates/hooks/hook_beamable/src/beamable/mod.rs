@@ -39,28 +39,17 @@ const MAX_BLOB_BODY: usize = 16 * 1024 * 1024;
 /// Wildcard SANs covering Beamable Cloud (`*.beamable.com`, `beamable.com`) plus any
 /// custom hosts configured via `PEERPARTY_BEAMABLE_HOSTS` or `config.json`.
 pub fn cert_names() -> Vec<&'static str> {
-    let mut names = vec!["beamable.com", "*.beamable.com"];
-    for host in config::custom_hosts() {
-        if !names.contains(&host.as_str()) {
-            names.push(host.as_str());
-        }
-    }
-    names
+    crate::util::baas::cert_names_with_custom(
+        &["beamable.com", "*.beamable.com"],
+        config::custom_hosts(),
+    )
 }
 
 /// Whether the Beamable stand-in should activate early for this game.
 pub fn wanted() -> bool {
-    if !crate::net::enabled()
-        || crate::net::skip("beamable")
-        || crate::config::modes::official("beamable")
-    {
-        return false;
-    }
-    match HookConfig::global().sdk.beamable {
-        Some(false) => false,
-        Some(true) => true,
-        None => !config::custom_hosts().is_empty() || config::sdk_detected(),
-    }
+    crate::util::baas::sdk_wanted("beamable", HookConfig::global().sdk.beamable, || {
+        !config::custom_hosts().is_empty() || config::sdk_detected()
+    })
 }
 
 /// Redirects Beamable hosts to PeerParty's local loopback HTTPS/WSS server.

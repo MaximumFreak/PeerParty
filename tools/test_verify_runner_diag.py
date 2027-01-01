@@ -246,7 +246,14 @@ class VerifyRunnerDiagnosticsTests(unittest.TestCase):
         )
 
         fail_steps = [
-            verify.Step("hygiene", (sys.executable, "-c", "import sys; print('bad'); sys.exit(2)")),
+            verify.Step(
+                "hygiene",
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys, time; time.sleep(0.2); print('bad'); sys.exit(2)",
+                ),
+            ),
             verify.Step("rustfmt", (sys.executable, "-c", "print('ok')")),
             verify.Step("clippy-linux", (sys.executable, "-c", "print('should-not-run')")),
         ]
@@ -263,7 +270,8 @@ class VerifyRunnerDiagnosticsTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         out = human_buf.getvalue()
         self.assertIn("[parallel] hygiene, rustfmt", out)
-        self.assertLess(out.index("==> [hygiene]"), out.index("==> [rustfmt]"))
+        # In human mode, completed steps stream as they finish (fast rustfmt before slow hygiene).
+        self.assertLess(out.index("==> [rustfmt]"), out.index("==> [hygiene]"))
         self.assertNotIn("should-not-run", out)
 
     def test_parallel_pre_cargo_steps_includes_cargo_deny_fuzz_and_all_pre_cargo_steps(

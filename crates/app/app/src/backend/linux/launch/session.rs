@@ -597,6 +597,85 @@ fn initial_slot_geometry(
     (pane, virt)
 }
 
+fn spawn_initial_slots(
+    ctx: &Arc<SlotSpawnContext>,
+    panes: &[(host::MonitorBounds, peerparty_protocol::session::PaneRect)],
+    slots: &[peerparty_protocol::session::PaneSlot],
+    prewarmed_input: &mut Option<host::PrewarmedInput>,
+    initial_count: u32,
+) -> Result<Option<Vec<SessionLaunch>>, LaunchError> {
+    if ctx.simultaneous && initial_count > 1 {
+        if is_unified_launch_canceled() {
+            return Ok(None);
+        }
+        let specs: Vec<_> = (0..initial_count)
+            .map(|slot| {
+                let (pane, virt) =
+                    initial_slot_geometry(panes, slots, slot, ctx.split.render_scale, ctx.count);
+                let snap = prewarmed_input
+                    .as_mut()
+                    .map(|p| p.initial_snapshot(slot as usize));
+                (slot, pane, virt, snap)
+            })
+            .collect();
+        let results: Vec<Result<Option<SessionLaunch>, LaunchError>> = std::thread::scope(|s| {
+            let handles: Vec<_> = specs
+                .into_iter()
+                .map(|(slot, pane, virt, snap)| {
+                    let ctx = ctx.as_ref();
+                    s.spawn(move || {
+                        if is_unified_launch_canceled() {
+                            return Ok(None);
+                        }
+                        ctx.spawn_slot(slot, pane, virt, snap).map(Some)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(LaunchError::Other("slot spawn panicked".into())))
+                })
+                .collect()
+        });
+        let mut launches = Vec::with_capacity(results.len());
+        let mut first_err: Option<LaunchError> = None;
+        let mut canceled = false;
+        for res in results {
+            match res {
+                Ok(Some(l)) => launches.push(l),
+                Ok(None) => canceled = true,
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+        if canceled {
+            return Ok(None);
+        }
+        return Ok(Some(launches));
+    }
+    let mut launches = Vec::with_capacity(initial_count as usize);
+    for slot in 0..initial_count {
+        if is_unified_launch_canceled() {
+            return Ok(None);
+        }
+        let (pane, virt) =
+            initial_slot_geometry(panes, slots, slot, ctx.split.render_scale, ctx.count);
+        let initial_snap = prewarmed_input
+            .as_mut()
+            .map(|p| p.initial_snapshot(slot as usize));
+        launches.push(ctx.spawn_slot(slot, pane, virt, initial_snap)?);
+    }
+    Ok(Some(launches))
+}
+
 fn collect_session_exits(
     groups: &[ProcessGroup],
     waiters: Vec<(u32, Waiter)>,
@@ -800,27 +879,21 @@ pub fn start_session(
         shared_pids: shared_pids.clone(),
     });
 
-    let mut launches = Vec::with_capacity(initial_count as usize);
-    for slot in 0..initial_count {
-        if is_unified_launch_canceled() {
-            let pids = std::mem::take(&mut *shared_pids.lock());
-            let waiters = std::mem::take(&mut *shared_waiters.lock());
-            stop_and_wait_copies(&pids, waiters);
-            return Ok(Exited(Some(0)));
-        }
-        let (pane, virt) = initial_slot_geometry(&panes, &slots, slot, split.render_scale, count);
-        let initial_snap = prewarmed_input
-            .as_mut()
-            .map(|p| p.initial_snapshot(slot as usize));
-        match ctx.spawn_slot(slot, pane, virt, initial_snap) {
-            Ok(l) => launches.push(l),
+    let launches =
+        match spawn_initial_slots(&ctx, &panes, &slots, &mut prewarmed_input, initial_count) {
+            Ok(Some(l)) => l,
+            Ok(None) => {
+                let pids = std::mem::take(&mut *shared_pids.lock());
+                let waiters = std::mem::take(&mut *shared_waiters.lock());
+                stop_and_wait_copies(&pids, waiters);
+                return Ok(Exited(Some(0)));
+            }
             Err(e) => {
                 let pids = std::mem::take(&mut *shared_pids.lock());
                 let waiters = std::mem::take(&mut *shared_waiters.lock());
                 return Err(abandon(&pids, waiters, e));
             }
-        }
-    }
+        };
 
     let spawner: Option<host::PendingSpawner> = (!simultaneous).then(|| {
         let ctx = ctx.clone();

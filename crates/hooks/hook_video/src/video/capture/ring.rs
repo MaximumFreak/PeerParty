@@ -321,6 +321,7 @@ pub fn publish(generation: u32, slot: usize, ready: u64) {
     if !take_over(generation) {
         return;
     }
+    let now = mono_us();
     let mut state = crate::sys::lock(&STATE.link);
     let LinkState { link, frame_window } = &mut *state;
     let Some(link) = link.as_ref() else { return };
@@ -331,7 +332,7 @@ pub fn publish(generation: u32, slot: usize, ready: u64) {
         }
     {
         h.publish(generation, slot, ready);
-        if let Some((avg, p99, max, jit)) = frame_window.record(mono_us()) {
+        if let Some((avg, p99, max, jit)) = frame_window.record(now) {
             h.set_perf_summary(avg, p99, max, jit);
         }
     }

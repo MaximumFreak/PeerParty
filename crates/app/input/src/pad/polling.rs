@@ -81,40 +81,42 @@ impl Pads {
         self.correlate_xinput_hid();
         {
             let mut hid = self.hid.lock();
+            let before_len = hid.len();
             hid.retain(|h| h.alive.load(Ordering::Acquire));
+            if hid.len() != before_len {
+                self.hid_gen.fetch_add(1, Ordering::Release);
+            }
             #[cfg(target_os = "linux")]
             if let Some(ref last_path) = self.hid_last_active
                 && !hid.iter().any(|h| h.path == *last_path)
             {
                 self.hid_last_active = None;
             }
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            std::hash::Hash::hash(&hid.len(), &mut hasher);
-            for h in hid.iter() {
-                std::hash::Hash::hash(
-                    &(
-                        Arc::as_ptr(&h.alive) as usize,
-                        h.vid,
-                        h.pid,
-                        h.path.as_str(),
-                        h.serial_key,
-                        h.inst_key,
-                    ),
-                    &mut hasher,
-                );
-            }
-            let sig = std::hash::Hasher::finish(&hasher);
-            if self.hid_meta_sig != sig || self.hid_meta.len() != hid.len() {
+            let mut gen_now = self.hid_gen.load(Ordering::Acquire);
+            if self.hid_meta_gen != gen_now || self.hid_meta.len() != hid.len() {
+                if self.hid_meta.len() != hid.len() {
+                    gen_now = self.hid_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+                }
                 self.hid_meta.clear();
                 for h in hid.iter() {
                     let hk = if cfg!(windows) { h.key(&hid) } else { 0 };
                     self.hid_meta
                         .push((device_seat(h, &hid), hid_pin_key(h, &hid), hk));
                 }
-                self.hid_meta_sig = sig;
+                self.hid_meta_gen = gen_now;
+                self.hid_meta_sig = gen_now;
             }
+            let mut hid_active_sig = 0u64;
             for (h, (id, pin_key, _)) in hid.iter_mut().zip(self.hid_meta.iter()) {
                 let s = *h.state.lock();
+                if s.in_use() {
+                    hid_active_sig = hid_active_sig.wrapping_add(
+                        pin_key
+                            .wrapping_add(1)
+                            .rotate_left(13)
+                            .wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                    );
+                }
                 #[cfg(target_os = "linux")]
                 if h.ff.is_some()
                     && s.in_use()
@@ -137,6 +139,7 @@ impl Pads {
                     home: pressed,
                 });
             }
+            self.hid_active_sig = hid_active_sig;
         }
         self.poll_wgi_overflow(&mut live);
         self.place(&live);
@@ -296,28 +299,45 @@ impl Pads {
     /// Xbox controller and isolate other players' controllers.
     #[cfg(windows)]
     pub(super) fn correlate_xinput_hid(&mut self) {
+        let mut any_disconnected = false;
+        for i in 0..4 {
+            if !self.connected.get(i).copied().unwrap_or(false) {
+                let had_key = self.x_hid_keys.get(i).copied().unwrap_or(0) != 0;
+                if had_key {
+                    clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
+                }
+                any_disconnected |= had_key || self.x_hid_locked.get(i).copied().unwrap_or(false);
+                if let (Some(k), Some(l)) =
+                    (self.x_hid_keys.get_mut(i), self.x_hid_locked.get_mut(i))
+                {
+                    (*k, *l) = (0, false);
+                }
+            }
+        }
+        let sync_gen = (
+            WIN_HOTPLUG_GEN.load(Ordering::Acquire),
+            self.hid_gen.load(Ordering::Acquire),
+        );
+        let all_locked = (0..4).all(|i| {
+            !self.connected.get(i).copied().unwrap_or(false)
+                || (self.x_hid_locked.get(i).copied().unwrap_or(false)
+                    && self.x_hid_keys.get(i).copied().unwrap_or(0) != 0)
+        });
+        if all_locked && !any_disconnected && sync_gen == self.x_ig_sync_gen {
+            return;
+        }
+        self.x_ig_sync_gen = sync_gen;
         let mut ig = self.x_ig.lock();
         ig.retain(|h| h.alive.load(Ordering::Relaxed));
         for i in 0..4 {
-            let connected = self.connected.get(i).copied().unwrap_or(false);
+            let conn = self.connected.get(i).copied().unwrap_or(false);
             let key = self.x_hid_keys.get(i).copied().unwrap_or(0);
-            if !connected {
-                if key != 0 {
-                    clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
-                }
-                if let Some(slot) = self.x_hid_keys.get_mut(i) {
-                    *slot = 0;
-                }
-                if let Some(slot) = self.x_hid_locked.get_mut(i) {
-                    *slot = false;
-                }
-            } else if key != 0 && !ig.iter().any(|h| h.inst_key == key) {
+            if conn && key != 0 && !ig.iter().any(|h| h.inst_key == key) {
                 clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
-                if let Some(slot) = self.x_hid_keys.get_mut(i) {
-                    *slot = 0;
-                }
-                if let Some(slot) = self.x_hid_locked.get_mut(i) {
-                    *slot = false;
+                if let (Some(k), Some(l)) =
+                    (self.x_hid_keys.get_mut(i), self.x_hid_locked.get_mut(i))
+                {
+                    (*k, *l) = (0, false);
                 }
             }
         }
@@ -652,7 +672,7 @@ impl Pads {
 
     /// Lightweight zero-allocation fingerprint of the fields that determine `device_list()`,
     /// or `None` if a connected XInput slot has not yet lazily resolved its product name.
-    fn device_list_signature(&self) -> Option<u64> {
+    pub(super) fn device_list_signature(&self) -> Option<u64> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let mut x_count = 0usize;
@@ -707,27 +727,6 @@ impl Pads {
             }
         }
         Some(h.finish())
-    }
-
-    /// Updates `cached` with the latest `device_list()` only when connected devices or their
-    /// active state changed, avoiding per-tick `Vec`/`String` allocations when idle.
-    pub fn sync_device_list(
-        &mut self,
-        last_sig: &mut Option<u64>,
-        cached: &mut Vec<DeviceInfo>,
-    ) -> bool {
-        if let Some(sig) = self.device_list_signature()
-            && *last_sig == Some(sig)
-        {
-            return false;
-        }
-        let now_devs = self.device_list();
-        *last_sig = self.device_list_signature();
-        if now_devs == *cached {
-            return false;
-        }
-        *cached = now_devs;
-        true
     }
 
     /// Live connected controllers, wheels, and sticks for UI device pickers. When

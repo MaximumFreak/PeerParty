@@ -593,8 +593,9 @@ fn pump(
             let mut first = HelloRewriter::default();
             while let Ok(data) = rx.recv() {
                 queued.fetch_sub(end_queue_charge(data.len()), Ordering::Relaxed);
-                let Ok(out) = first.no_udp(&data) else { break };
-                if writer.write_all(out.as_deref().unwrap_or(&data)).is_err() {
+                let plain = data.get(1..).unwrap_or(&[]);
+                let Ok(out) = first.no_udp(plain) else { break };
+                if writer.write_all(out.as_deref().unwrap_or(plain)).is_err() {
                     break;
                 }
             }
@@ -656,9 +657,7 @@ fn out(inner: &Inner, s: &mut State, key: EndKey, data: &[u8]) -> Out {
     if !p.phase.is_live() || p.conn.queued_bytes() > BACKLOG {
         return Out::Wait;
     }
-    let mut sealed = Vec::with_capacity(1 + data.len() + 16);
-    sealed.push(DATA);
-    sealed.extend_from_slice(&keys.seal(*sent, &stream.to_le_bytes(), data));
+    let sealed = keys.seal_with_prefix(DATA, *sent, &stream.to_le_bytes(), data);
     *sent += 1;
     p.post(&Msg::Relay {
         stream,

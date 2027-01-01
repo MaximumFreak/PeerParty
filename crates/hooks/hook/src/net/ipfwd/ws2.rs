@@ -218,7 +218,7 @@ pub(super) unsafe fn dispatch_udp_send<'a>(
                         return fanout_sync_result(
                             targets.len(),
                             sync_len,
-                            targets.into_iter().map(|t| {
+                            targets.as_slice().iter().copied().map(|t| {
                                 // SAFETY: `plan_udp_send` parsed `to` for `len.min(28)` bytes matching `v6`.
                                 let buf = unsafe { rewritten(to, len, t, v6) };
                                 send_to(
@@ -375,20 +375,36 @@ pub(super) unsafe fn dispatch_udp_send<'a>(
             }
             r
         }
-        UdpSendKind::Wsa { .. } => {
-            // SAFETY: Caller guarantees `s`, `to`, and `len` are valid.
-            let bcast = unsafe { broadcast_target(s, to, len) }.and_then(|(f, local, dest)| {
-                // Copy before `send_orig` so an overlapped completion cannot reuse the buffer early.
-                gather(fwd::MAX_BROADCAST_PAYLOAD, false).map(|p| (f, local, dest, p.into_owned()))
-            });
-            let r = send_orig();
-            if let Some((f, local, dest, payload)) = bcast {
-                let err = LastErrorGuard::new();
-                if r == 0 || err.saved() == WSA_IO_PENDING as u32 {
-                    f.relay_broadcast(local, dest, &payload);
+        UdpSendKind::Wsa { ov, done, .. } => {
+            let overlapped = !ov.is_null() || !done.is_null();
+            if overlapped {
+                // SAFETY: Caller guarantees `s`, `to`, and `len` are valid.
+                let bcast = unsafe { broadcast_target(s, to, len) }.and_then(|(f, local, dest)| {
+                    // Copy before `send_orig` so an overlapped completion cannot reuse the buffer early.
+                    gather(fwd::MAX_BROADCAST_PAYLOAD, false)
+                        .map(|p| (f, local, dest, p.into_owned()))
+                });
+                let r = send_orig();
+                if let Some((f, local, dest, payload)) = bcast {
+                    let err = LastErrorGuard::new();
+                    if r == 0 || err.saved() == WSA_IO_PENDING as u32 {
+                        f.relay_broadcast(local, dest, &payload);
+                    }
                 }
+                r
+            } else {
+                let r = send_orig();
+                if r == 0 {
+                    let _err = LastErrorGuard::new();
+                    // SAFETY: `s`/`to`/`len` are valid; sync buffers stay live until return.
+                    if let Some((f, local, dest)) = unsafe { broadcast_target(s, to, len) }
+                        && let Some(payload) = gather(fwd::MAX_BROADCAST_PAYLOAD, false)
+                    {
+                        f.relay_broadcast(local, dest, &payload);
+                    }
+                }
+                r
             }
-            r
         }
     }
 }

@@ -141,13 +141,22 @@ fn handle_datagram_with<'a>(
             {
                 conn.set_udp(Some(from));
             }
+            let mut mismatch = false;
             let echo = parse_caps(body).map(|(_, epoch, _)| {
                 let mut seq_in = conn.seq_in.lock();
                 if !conn.udp_ok.load(Ordering::Acquire) || seq_in.epoch().is_none() {
                     seq_in.set_epoch(epoch);
+                } else if seq_in.epoch() != Some(epoch) {
+                    mismatch = true;
                 }
                 epoch
             });
+            // Never overwrite an established epoch from an unauthenticated ping;
+            // instead send a rate-limited reprobe ping so a pong carrying the peer's
+            // live epoch heals any epoch poisoned by a tie-break's retiring connection.
+            if mismatch && !elsewhere && !conn.retired() {
+                conn.maybe_reprobe_udp();
+            }
             // An older copy pings with an empty body and gets an empty pong
             // back, as it always did.
             let caps = echo.map(|e| (conn.epoch, Some(e)));
@@ -200,8 +209,14 @@ fn handle_datagram_with<'a>(
             let Some((epoch, seq, body)) = parse_seq(body) else {
                 return;
             };
-            let fresh = conn.seq_in.lock().accept(epoch, seq);
+            let (fresh, wrong_epoch) = {
+                let mut seq_in = conn.seq_in.lock();
+                (seq_in.accept(epoch, seq), seq_in.epoch() != Some(epoch))
+            };
             if !fresh {
+                if wrong_epoch && !elsewhere && !conn.retired() {
+                    conn.maybe_reprobe_udp();
+                }
                 let n = conn.dgram_drops.fetch_add(1, Ordering::Relaxed) + 1;
                 if n <= 3 || n.is_power_of_two() {
                     sink.log(&format!(

@@ -55,7 +55,11 @@ fn book_inner(
         && let Some(lan) = net::lan()
     {
         b.mine = LAN.me.load(Ordering::Relaxed);
-        if b.refresh(lan).clashed_now {
+        let clashed_now = b.refresh(lan).clashed_now;
+        LAN.needs_swap
+            .store(b.needs_payload_swap(), Ordering::Release);
+        LAN.book_dirty.store(false, Ordering::Release);
+        if clashed_now {
             if allow_publish {
                 drop(b);
                 publish_presence();
@@ -74,7 +78,9 @@ pub(super) fn book() -> peerparty_core::sync::traced::MutexGuard<'static, crate:
 
 /// Presence or players changed: work the SteamIDs out again on the next look.
 pub fn ids_changed() {
-    crate::sys::lock(&LAN.book).dirty = true;
+    let mut b = crate::sys::lock(&LAN.book);
+    b.dirty = true;
+    LAN.book_dirty.store(true, Ordering::Release);
 }
 
 /// A peer's SteamID as this game knows it: the one it goes by on the network, or its
@@ -233,7 +239,17 @@ pub fn dump_answer(what: &str, answer: impl FnOnce() -> String) {
     map.insert(what.to_string(), (answer, 1));
 }
 
+#[inline]
+fn fast_no_swap() -> bool {
+    dump_max() == 0
+        && !LAN.needs_swap.load(Ordering::Acquire)
+        && !LAN.book_dirty.load(Ordering::Acquire)
+}
+
 pub(super) fn ids_in_with(from: PeerId, data: &mut [u8], accounts: bool) {
+    if fast_no_swap() {
+        return;
+    }
     dump(if accounts { "in" } else { "text-in" }, Some(from), data);
     let n = crate::steam::ids::swapped_in(&book(), from, data, accounts);
     if n.any() {
@@ -249,12 +265,18 @@ pub(super) fn ids_in_with(from: PeerId, data: &mut [u8], accounts: bool) {
 /// What `from` sent (a packet), with SteamIDs and account IDs as this game knows them
 /// (only while a clash is on).
 pub fn ids_in(from: PeerId, data: &mut [u8]) {
+    if fast_no_swap() {
+        return;
+    }
     ids_in_with(from, data, accounts_on());
 }
 
 /// `data` for `to`, with SteamIDs and account IDs as it knows them (only for copies
 /// that don't handle clashes themselves).
 pub fn ids_out(to: PeerId, data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if fast_no_swap() {
+        return std::borrow::Cow::Borrowed(data);
+    }
     dump("out", Some(to), data);
     crate::steam::ids::swapped_out(&book(), to, data, accounts_on())
 }
@@ -392,6 +414,7 @@ pub fn my_steam_id() -> u64 {
             let mut b = crate::sys::lock(&LAN.book);
             b.mine = id;
             b.dirty = true;
+            LAN.book_dirty.store(true, Ordering::Release);
         }
         if !first && !lan.server() {
             // Migrate this copy's own saves from its legacy 0x8000_0000+ LAN SteamID once

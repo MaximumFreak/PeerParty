@@ -4,8 +4,8 @@ mod dividers;
 pub(super) use dividers::find_shared_dividers;
 pub(super) use dividers::{
     ResizeDragArgs, apply_divider_drag, apply_move_drag, apply_resize_drag, bring_to_front,
-    find_shared_dividers_on, find_swap_target, hit_pane_edges_on, peer_edges, rects_overlap,
-    snap_value,
+    find_shared_dividers_on, find_shared_dividers_on_into, find_swap_target, hit_pane_edges_on,
+    peer_edges, rects_overlap, snap_value,
 };
 
 use egui::{self, Color32, Pos2, Rect, Stroke, Vec2, pos2};

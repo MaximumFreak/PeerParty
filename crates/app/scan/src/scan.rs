@@ -305,20 +305,17 @@ fn steam_art(steam: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
     const COVER_NAME: &str = "library_600x900.jpg";
     const HEADER_NAME: &str = "header.jpg";
     let cache = steam.join("appcache").join("librarycache");
+    let mut cover = Some(cache.join(format!("{id}_{COVER_NAME}"))).filter(|p| p.is_file());
+    let mut header = Some(cache.join(format!("{id}_{HEADER_NAME}"))).filter(|p| p.is_file());
+    if cover.is_some() && header.is_some() {
+        return (cover, header);
+    }
     let dir = cache.join(id);
-    let mut cover = None;
-    let mut header = None;
-    for (name, slot) in [(COVER_NAME, &mut cover), (HEADER_NAME, &mut header)] {
-        let flat = cache.join(format!("{id}_{name}"));
-        if flat.is_file() {
-            *slot = Some(flat);
-            continue;
-        }
-        // Newer Steam: librarycache\<id>\<name>, or one folder further down.
-        let direct = dir.join(name);
-        if direct.is_file() {
-            *slot = Some(direct);
-        }
+    if cover.is_none() {
+        cover = Some(dir.join(COVER_NAME)).filter(|p| p.is_file());
+    }
+    if header.is_none() {
+        header = Some(dir.join(HEADER_NAME)).filter(|p| p.is_file());
     }
     if (cover.is_none() || header.is_none())
         && let Ok(entries) = fs::read_dir(&dir)
@@ -465,16 +462,21 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
 
 fn record_path(set: &mut HashSet<String>, path: &Path) {
     set.insert(peerparty_rt::store::key_of(path));
-    if let Ok(real) = fs::canonicalize(path) {
+    if let Ok(real) = fs::canonicalize(path)
+        && real != path
+    {
         set.insert(peerparty_rt::store::key_of(&real));
     }
 }
 
 pub(crate) fn has_path(set: &HashSet<String>, path: &Path) -> bool {
+    if set.is_empty() {
+        return false;
+    }
     set.contains(&peerparty_rt::store::key_of(path))
         || fs::canonicalize(path)
             .ok()
-            .is_some_and(|real| set.contains(&peerparty_rt::store::key_of(&real)))
+            .is_some_and(|real| real != path && set.contains(&peerparty_rt::store::key_of(&real)))
 }
 
 fn scan_folder_entry(

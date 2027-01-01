@@ -171,8 +171,12 @@ fn gog(send: &dyn Fn(Game)) {
 /// is listed: packaged::main_program). They start through packaged.rs.
 fn xbox(send: &dyn Fn(Game)) {
     use crate::xml_config::{attr, main_program, read_config, tag};
+    let mask = peerparty_sys::win_shell::logical_drives();
     let mut root = String::with_capacity(16);
     for drive in b'C'..=b'Z' {
+        if mask != 0 && mask & (1u32 << (drive - b'A')) == 0 {
+            continue;
+        }
         root.clear();
         root.push(drive as char);
         root.push_str(r":\XboxGames");

@@ -80,6 +80,17 @@ enum Target {
     Pq,
 }
 
+fn typed_rtv_format(format: u32) -> u32 {
+    match format {
+        27 => 28, // R8G8B8A8_TYPELESS -> UNORM
+        90 => 87, // B8G8R8A8_TYPELESS -> UNORM
+        92 => 88, // B8G8R8X8_TYPELESS -> UNORM
+        23 => 24, // R10G10B10A2_TYPELESS -> UNORM
+        9 => 10,  // R16G16B16A16_TYPELESS -> FLOAT
+        f => f,
+    }
+}
+
 fn target_of(format: u32, hdr10: bool) -> Target {
     match format {
         29 | 91 | 93 => Target::Srgb, // R8G8B8A8 / B8G8R8A8 / B8G8R8X8 _UNORM_SRGB
@@ -207,9 +218,15 @@ impl Drop for StateGuard<'_> {
         self.ctx.ia_set_primitive_topology(self.topology);
         self.ctx.vs_set_shader_opt(self.vs.as_ref());
         self.ctx.ps_set_shader_opt(self.ps.as_ref());
-        self.ctx.gs_set_shader(self.gs.as_ref());
-        self.ctx.hs_set_shader(self.hs.as_ref());
-        self.ctx.ds_set_shader(self.ds.as_ref());
+        if self.gs.is_some() {
+            self.ctx.gs_set_shader(self.gs.as_ref());
+        }
+        if self.hs.is_some() {
+            self.ctx.hs_set_shader(self.hs.as_ref());
+        }
+        if self.ds.is_some() {
+            self.ctx.ds_set_shader(self.ds.as_ref());
+        }
         self.ctx.ps_set_shader_resource(0, self.srv0.as_ref());
         self.ctx.ps_set_sampler(0, self.samp0.as_ref());
     }
@@ -220,6 +237,8 @@ impl Drop for StateGuard<'_> {
 /// Field declaration order ensures child resources and the immediate context are released
 /// before `device`.
 pub struct Renderer {
+    rtv_cache: [Option<(usize, u32, ComPtr<ID3D11RenderTargetView>)>; 4],
+    rtv_cache_next: usize,
     srv: Option<ComPtr<ID3D11ShaderResourceView>>,
     tex: Option<ComPtr<ID3D11Texture2D>>,
     sampler: ComPtr<ID3D11SamplerState>,
@@ -288,6 +307,8 @@ impl Renderer {
         let depth = device.create_depth_stencil_state(&depth_desc).ok()?;
         let sampler = device.create_sampler_state(&sampler_desc).ok()?;
         Some(Renderer {
+            rtv_cache: [const { None }; 4],
+            rtv_cache_next: 0,
             srv: None,
             tex: None,
             sampler,
@@ -372,15 +393,12 @@ impl Renderer {
         &self,
         texture: &ComPtr<ID3D11Texture2D>,
     ) -> Option<ComPtr<ID3D11RenderTargetView>> {
-        let format = match texture.desc().format {
-            27 => 28, // R8G8B8A8_TYPELESS -> UNORM
-            90 => 87, // B8G8R8A8_TYPELESS -> UNORM
-            92 => 88, // B8G8R8X8_TYPELESS -> UNORM
-            23 => 24, // R10G10B10A2_TYPELESS -> UNORM
-            9 => 10,  // R16G16B16A16_TYPELESS -> FLOAT
-            f => f,
-        };
-        self.rtv_for_tex_format(texture, format)
+        let desc = texture.desc();
+        self.rtv_for_tex_desc(
+            texture,
+            typed_rtv_format(desc.format),
+            desc.sample_count > 1,
+        )
     }
 
     /// A render target view for `texture` using an explicit typed `format`.
@@ -390,6 +408,15 @@ impl Renderer {
         format: u32,
     ) -> Option<ComPtr<ID3D11RenderTargetView>> {
         let multisampled = texture.desc().sample_count > 1;
+        self.rtv_for_tex_desc(texture, format, multisampled)
+    }
+
+    fn rtv_for_tex_desc(
+        &self,
+        texture: &ComPtr<ID3D11Texture2D>,
+        format: u32,
+        multisampled: bool,
+    ) -> Option<ComPtr<ID3D11RenderTargetView>> {
         let desc = RtvDesc {
             format,
             dimension: if multisampled { 6 } else { 4 },
@@ -399,6 +426,63 @@ impl Renderer {
         self.device
             .create_render_target_view_with_desc(texture, &desc)
             .ok()
+    }
+
+    /// Draws `f` over back-buffer `texture` (`w` x `h` pixels), reusing cached RTVs keyed
+    /// by `(tex.as_raw(), typed_format)` so steady-state overlay frames skip `GetDesc()`
+    /// and `CreateRenderTargetView`/`Release`. Returns `false` if RTV creation failed.
+    pub(super) fn draw_tex(
+        &mut self,
+        texture: &ComPtr<ID3D11Texture2D>,
+        format: u32,
+        w: u32,
+        h: u32,
+        f: &Frame,
+    ) -> bool {
+        let tex_raw = texture.as_raw();
+        let typed_format = typed_rtv_format(format);
+        let slot_idx = match self.rtv_cache.iter().position(
+            |entry| matches!(entry, Some((raw, fmt, _)) if *raw == tex_raw && *fmt == typed_format),
+        ) {
+            Some(idx) => idx,
+            None => {
+                let desc = texture.desc();
+                let actual_format = typed_rtv_format(desc.format);
+                let Some(rtv) =
+                    self.rtv_for_tex_desc(texture, actual_format, desc.sample_count > 1)
+                else {
+                    return false;
+                };
+                let idx = self.rtv_cache_next % self.rtv_cache.len();
+                self.rtv_cache_next = idx.wrapping_add(1);
+                let Some(slot) = self.rtv_cache.get_mut(idx) else {
+                    return false;
+                };
+                *slot = Some((tex_raw, typed_format, rtv));
+                idx
+            }
+        };
+        if !self.ensure_texture(f.w, f.h) {
+            return true;
+        }
+        self.upload(f);
+        if self.seq.is_none() {
+            return true;
+        }
+        let target = target_of(typed_format, self.hdr10);
+        if !self.ensure_pixel_shader(target) {
+            return true;
+        }
+        let Some(rtv) = self
+            .rtv_cache
+            .get(slot_idx)
+            .and_then(Option::as_ref)
+            .map(|(_, _, rtv)| rtv)
+        else {
+            return false;
+        };
+        self.draw_rtv_with_target(rtv, target, w, h);
+        true
     }
 
     /// Raw-handle adapter for [`Self::rtv_for_tex`] (transfers an owned COM reference).
@@ -431,6 +515,16 @@ impl Renderer {
         if !self.ensure_pixel_shader(target) {
             return;
         }
+        self.draw_rtv_with_target(rtv, target, w, h);
+    }
+
+    fn draw_rtv_with_target(
+        &self,
+        rtv: &ComPtr<ID3D11RenderTargetView>,
+        target: Target,
+        w: u32,
+        h: u32,
+    ) {
         let Some(shader) = (match target {
             Target::Plain => Some(&self.ps),
             Target::Srgb => self.ps_srgb.as_ref(),
@@ -439,7 +533,7 @@ impl Renderer {
         }) else {
             return;
         };
-        let _guard = StateGuard::save(&self.ctx, self.uav_slots);
+        let guard = StateGuard::save(&self.ctx, self.uav_slots);
 
         // Draw.
         let vp = [0.0, 0.0, w as f32, h as f32, 0.0, 1.0];
@@ -453,9 +547,15 @@ impl Renderer {
         self.ctx.ia_set_primitive_topology(4); // TRIANGLELIST
         self.ctx.vs_set_shader(&self.vs);
         self.ctx.ps_set_shader(shader);
-        self.ctx.gs_set_shader(None);
-        self.ctx.hs_set_shader(None);
-        self.ctx.ds_set_shader(None);
+        if guard.gs.is_some() {
+            self.ctx.gs_set_shader(None);
+        }
+        if guard.hs.is_some() {
+            self.ctx.hs_set_shader(None);
+        }
+        if guard.ds.is_some() {
+            self.ctx.ds_set_shader(None);
+        }
         self.ctx.ps_set_shader_resource(0, self.srv.as_ref());
         self.ctx.ps_set_sampler(0, Some(&self.sampler));
         self.ctx.draw(3, 0);

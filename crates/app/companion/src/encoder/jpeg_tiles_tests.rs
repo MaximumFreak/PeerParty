@@ -249,3 +249,95 @@ fn should_send_full_frame_guards_u16_count_and_ratio() {
     assert!(!should_send_full_frame(false, 74, 100));
     assert!(should_send_full_frame(false, 75, 100));
 }
+
+#[test]
+fn encode_frame_into_matches_encode_frame_and_reuses_capacity() {
+    let (w, h) = (192usize, 128usize);
+    let stride = w * 4;
+    let mut frame = vec![0u8; stride * h];
+    for y in 0..h {
+        for x in 0..w {
+            let o = y * stride + x * 4;
+            if let Some(px) = frame.get_mut(o..o + 4) {
+                px.copy_from_slice(&[(x * 3) as u8, (y * 2) as u8, 128, 255]);
+            }
+        }
+    }
+
+    let mut enc_ref = DirtyTileEncoder::new(76);
+    let mut enc_reuse = DirtyTileEncoder::new(76);
+    let mut out = Vec::with_capacity(64 * 1024);
+    let initial_cap = out.capacity();
+    let initial_ptr = out.as_ptr();
+
+    let Some((ref1, full1, count1)) = enc_ref.encode_frame(&frame, stride, w, h, false, false)
+    else {
+        panic!("expected first ref frame");
+    };
+    let Some((got_full1, got_count1)) = enc_reuse.encode_frame_into(
+        TileFrame {
+            pixels: &frame,
+            stride,
+            width: w,
+            height: h,
+            is_bgra: false,
+            force_full: false,
+        },
+        &mut out,
+    ) else {
+        panic!("expected first reuse frame");
+    };
+    assert_eq!((got_full1, got_count1), (full1, count1));
+    assert_eq!(out, ref1);
+    assert_eq!(out.capacity(), initial_cap);
+    assert_eq!(out.as_ptr(), initial_ptr);
+
+    // Unchanged frame clears `out` while retaining capacity.
+    let Some((got_full2, got_count2)) = enc_reuse.encode_frame_into(
+        TileFrame {
+            pixels: &frame,
+            stride,
+            width: w,
+            height: h,
+            is_bgra: false,
+            force_full: false,
+        },
+        &mut out,
+    ) else {
+        panic!("expected unchanged reuse frame");
+    };
+    let Some((ref2, full2, count2)) = enc_ref.encode_frame(&frame, stride, w, h, false, false)
+    else {
+        panic!("expected unchanged ref frame");
+    };
+    assert_eq!((got_full2, got_count2), (full2, count2));
+    assert_eq!(out, ref2);
+    assert!(out.is_empty());
+    assert_eq!(out.capacity(), initial_cap);
+
+    // Single-tile delta reuses the same buffer allocation and matches byte-for-byte.
+    if let Some(px0) = frame.get_mut(0) {
+        *px0 = 255;
+    }
+    let Some((ref3, full3, count3)) = enc_ref.encode_frame(&frame, stride, w, h, false, false)
+    else {
+        panic!("expected delta ref frame");
+    };
+    let Some((got_full3, got_count3)) = enc_reuse.encode_frame_into(
+        TileFrame {
+            pixels: &frame,
+            stride,
+            width: w,
+            height: h,
+            is_bgra: false,
+            force_full: false,
+        },
+        &mut out,
+    ) else {
+        panic!("expected delta reuse frame");
+    };
+    assert_eq!((got_full3, got_count3), (full3, count3));
+    assert_eq!(out, ref3);
+    assert_eq!(out.capacity(), initial_cap);
+    assert_eq!(out.as_ptr(), initial_ptr);
+}

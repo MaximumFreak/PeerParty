@@ -247,6 +247,8 @@ pub(in crate::inet) struct Ctx<'a> {
     /// Optional TX batch queue; when `Some`, outgoing packets accumulate here and are
     /// flushed after releasing `Shared::sessions`.
     pub(in crate::inet) tx: Option<&'a mut TxBatch>,
+    /// Reusable relay framing buffer allocated once per `Ctx` when relay traffic is sent.
+    pub(in crate::inet) relay_scratch: Vec<u8>,
 }
 
 impl Ctx<'_> {
@@ -279,12 +281,16 @@ impl Ctx<'_> {
         d: &[u8],
     ) {
         if let (Some(dst), Some((r_addr, r_tag, src))) = (relay_token, self.relay) {
-            let mut pkt = [0u8; relay::MAX_RELAY_PACKET];
-            if let Some(out) = relay::encode_forward_into(&r_tag, &src, &dst, d, &mut pkt)
-                .and_then(|n| pkt.get(..n))
+            let mut scratch = std::mem::take(&mut self.relay_scratch);
+            if scratch.len() < relay::MAX_RELAY_PACKET {
+                scratch.resize(relay::MAX_RELAY_PACKET, 0);
+            }
+            if let Some(out) = relay::encode_forward_into(&r_tag, &src, &dst, d, &mut scratch)
+                .and_then(|n| scratch.get(..n))
             {
                 self.send(r_addr, out);
             }
+            self.relay_scratch = scratch;
             return;
         }
         self.send(to, d);

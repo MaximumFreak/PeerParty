@@ -253,6 +253,7 @@ pub(super) fn handshake(
         seq_in: Mutex::new(PeerSeq::default()),
         peer_seq: AtomicBool::new(false),
         dgram_drops: AtomicU64::new(0),
+        last_reprobe_ms: AtomicU64::new(0),
         queued: Arc::new(AtomicUsize::new(0)),
         overflowed: AtomicBool::new(false),
         ending: Arc::new(AtomicBool::new(false)),
@@ -290,16 +291,24 @@ fn spawn_conn_threads(
         if let Err(e) = thread::Builder::new()
             .name("peerparty-ping".into())
             .spawn(move || {
-                let mut slept = Duration::ZERO;
+                let mut wait = Duration::from_millis(500);
                 while !conn_ping.udp_ok.load(Ordering::Relaxed) && conn_ping.tx.lock().is_some() {
                     let early = conn_ping.pings.load(Ordering::Relaxed) < PINGS;
-                    if early || slept >= PING_LATER {
-                        conn_ping.pings.fetch_add(1, Ordering::Relaxed);
-                        conn_ping.ping();
-                        slept = Duration::ZERO;
-                    }
-                    thread::sleep(Duration::from_millis(500));
-                    slept += Duration::from_millis(500);
+                    conn_ping.pings.fetch_add(1, Ordering::Relaxed);
+                    conn_ping.ping();
+                    let sleep_for = if early {
+                        Duration::from_millis(500)
+                    } else {
+                        let cur = wait;
+                        wait = match wait.as_secs() {
+                            0 => Duration::from_secs(1),
+                            1 => Duration::from_secs(2),
+                            2 => Duration::from_secs(5),
+                            _ => PING_LATER,
+                        };
+                        cur
+                    };
+                    thread::sleep(sleep_for);
                 }
             })
         {

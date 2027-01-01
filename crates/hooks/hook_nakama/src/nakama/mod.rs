@@ -39,13 +39,10 @@ const NAKAMA_PORT: u16 = 7350;
 
 /// Wildcard SANs covering Nakama Cloud hosts plus any configured custom hosts.
 pub fn cert_names() -> Vec<&'static str> {
-    let mut names = vec!["*.heroiclabs.com", "*.nakamacloud.io"];
-    for host in config::custom_hosts() {
-        if !names.contains(&host.as_str()) {
-            names.push(host.as_str());
-        }
-    }
-    names
+    crate::util::baas::cert_names_with_custom(
+        &["*.heroiclabs.com", "*.nakamacloud.io"],
+        config::custom_hosts(),
+    )
 }
 
 /// Deterministic UUID representation of a PeerParty `PeerId` (bijective 16-byte mapping).
@@ -60,17 +57,9 @@ pub fn peer_from_uuid(uuid: &str) -> Option<PeerId> {
 
 /// Whether the Nakama stand-in should activate for this game.
 pub fn wanted() -> bool {
-    if !crate::net::enabled()
-        || crate::net::skip("nakama")
-        || crate::config::modes::official("nakama")
-    {
-        return false;
-    }
-    match HookConfig::global().sdk.nakama {
-        Some(false) => false,
-        Some(true) => true,
-        None => !config::custom_hosts().is_empty() || config::sdk_detected(),
-    }
+    crate::util::baas::sdk_wanted("nakama", HookConfig::global().sdk.nakama, || {
+        !config::custom_hosts().is_empty() || config::sdk_detected()
+    })
 }
 
 /// Ensures a listener on `<ip>:7350` (Nakama's default port) is bound once, auto-detecting

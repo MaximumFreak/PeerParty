@@ -91,7 +91,9 @@ pub fn pump(lan: &Lan) {
     // Whether each sender is someone a room takes anything from, asked once a pass.
     let mut known: Vec<(PeerId, bool)> = Vec::new();
     while let Some(p) = lan.receive_where(None, |s| s.starts_with(SOCKET_PREFIX)) {
-        let room = &p.socket[SOCKET_PREFIX.len()..];
+        let Some(room) = p.socket.strip_prefix(SOCKET_PREFIX) else {
+            continue;
+        };
         let Some(&kind) = p.data.first() else {
             continue;
         };
@@ -112,7 +114,6 @@ pub fn pump(lan: &Lan) {
         }
         let mut reply = false;
         let mut left = false;
-        let mut play: Option<(Frame, [f32; 2])> = None;
         let mut pending_dec: Option<std::sync::Arc<Mutex<Opus>>> = None;
         let mut decode_pcm = false;
         {
@@ -170,6 +171,8 @@ pub fn pump(lan: &Lan) {
         } else {
             None
         };
+        let mut play_gains: Option<[f32; 2]> = None;
+        let mut play_frame: Option<Frame> = None;
         if let Some(f) = decoded {
             let mut s = crate::sys::lock(&S);
             if let Some(r) = s.rooms.get_mut(room)
@@ -183,13 +186,23 @@ pub fn pump(lan: &Lan) {
                 if r.device_out && !r.no_play.contains(&p.peer) {
                     let gain = r.volume_out * r.peer_volume.get(&p.peer).copied().unwrap_or(1.0);
                     let [l, ri] = pan_gains(r.peer_pan.get(&p.peer).copied().unwrap_or(0.0));
-                    play = Some((f.clone(), [gain * l, gain * ri]));
+                    play_gains = Some([gain * l, gain * ri]);
+                    play_frame = Some(f);
+                } else {
+                    r.push_event(RoomEvent::Audio(p.peer, f));
                 }
-                r.push_event(RoomEvent::Audio(p.peer, f));
             }
         }
-        if let Some((f, gains)) = play {
+        if let (Some(f), Some(gains)) = (play_frame, play_gains) {
             devices::play(room, p.peer, &f, gains);
+            let mut s = crate::sys::lock(&S);
+            if let Some(r) = s.rooms.get_mut(room)
+                && r.members.contains(&p.peer)
+                && r.hears(p.peer)
+                && !player_muted(p.peer)
+            {
+                r.push_event(RoomEvent::Audio(p.peer, f));
+            }
         }
         if left {
             devices::drop_room_peer(room, p.peer);

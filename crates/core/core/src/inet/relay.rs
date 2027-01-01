@@ -233,10 +233,11 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
 }
 
 /// Encodes a padded `ChallengeReq` packet carrying `nonce`.
-pub fn encode_challenge_req(nonce: &[u8; 8]) -> Vec<u8> {
-    let mut b = vec![0u8; CHALLENGE_REQ_LEN];
+pub fn encode_challenge_req(nonce: &[u8; 8]) -> [u8; CHALLENGE_REQ_LEN] {
+    let mut b = [0u8; CHALLENGE_REQ_LEN];
+    let [m0, m1] = RELAY_MAGIC;
     if let Some(hdr) = b.get_mut(..HEAD_LEN) {
-        hdr.copy_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_CHALLENGE_REQ]);
+        hdr.copy_from_slice(&[m0, m1, RELAY_VER, OP_CHALLENGE_REQ]);
     }
     if let Some(dst) = b.get_mut(HEAD_LEN..HEAD_LEN + 8) {
         dst.copy_from_slice(nonce);
@@ -276,13 +277,24 @@ pub fn encode_register(
     token: &[u8; 16],
     nonce: &[u8; 8],
     cookie: &[u8; 16],
-) -> Vec<u8> {
-    let mut b = Vec::with_capacity(REGISTER_LEN);
-    b.extend_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_REGISTER]);
-    b.extend_from_slice(room_tag);
-    b.extend_from_slice(token);
-    b.extend_from_slice(nonce);
-    b.extend_from_slice(cookie);
+) -> [u8; REGISTER_LEN] {
+    let mut b = [0u8; REGISTER_LEN];
+    let [m0, m1] = RELAY_MAGIC;
+    if let Some(hdr) = b.get_mut(..HEAD_LEN) {
+        hdr.copy_from_slice(&[m0, m1, RELAY_VER, OP_REGISTER]);
+    }
+    if let Some(dst) = b.get_mut(HEAD_LEN..HEAD_LEN + 16) {
+        dst.copy_from_slice(room_tag);
+    }
+    if let Some(dst) = b.get_mut(HEAD_LEN + 16..HEAD_LEN + 32) {
+        dst.copy_from_slice(token);
+    }
+    if let Some(dst) = b.get_mut(HEAD_LEN + 32..HEAD_LEN + 40) {
+        dst.copy_from_slice(nonce);
+    }
+    if let Some(dst) = b.get_mut(HEAD_LEN + 40..REGISTER_LEN) {
+        dst.copy_from_slice(cookie);
+    }
     b
 }
 
@@ -353,11 +365,18 @@ pub fn encode_forward(
 }
 
 /// Encodes a `List` request for peer tokens sharing `room_tag`.
-pub fn encode_list(room_tag: &[u8; 16], token: &[u8; 16]) -> Vec<u8> {
-    let mut b = Vec::with_capacity(LIST_LEN);
-    b.extend_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_LIST]);
-    b.extend_from_slice(room_tag);
-    b.extend_from_slice(token);
+pub fn encode_list(room_tag: &[u8; 16], token: &[u8; 16]) -> [u8; LIST_LEN] {
+    let mut b = [0u8; LIST_LEN];
+    let [m0, m1] = RELAY_MAGIC;
+    if let Some(hdr) = b.get_mut(..HEAD_LEN) {
+        hdr.copy_from_slice(&[m0, m1, RELAY_VER, OP_LIST]);
+    }
+    if let Some(dst) = b.get_mut(HEAD_LEN..HEAD_LEN + 16) {
+        dst.copy_from_slice(room_tag);
+    }
+    if let Some(dst) = b.get_mut(HEAD_LEN + 16..LIST_LEN) {
+        dst.copy_from_slice(token);
+    }
     b
 }
 

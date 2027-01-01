@@ -13,6 +13,7 @@
 mod cert;
 mod handshake;
 mod p256;
+mod record_batch;
 #[cfg(test)]
 mod tests;
 
@@ -157,9 +158,22 @@ impl TrafficCipher {
 
     /// Encrypts plaintext already staged in `out[5..]` in place as a single TLS 1.3 record.
     fn encrypt_record_in_place(&mut self, inner_type: u8, out: &mut Vec<u8>) -> io::Result<()> {
+        self.encrypt_record_at(inner_type, out, 0)
+    }
+
+    /// Encrypts plaintext already staged in `out[start + 5..]` in place as a single TLS 1.3 record.
+    fn encrypt_record_at(
+        &mut self,
+        inner_type: u8,
+        out: &mut Vec<u8>,
+        start: usize,
+    ) -> io::Result<()> {
+        let hdr_end = start
+            .checked_add(5)
+            .ok_or_else(|| io::Error::other("tls13 encrypt buffer error"))?;
         let plain_len = out
             .len()
-            .checked_sub(5)
+            .checked_sub(hdr_end)
             .ok_or_else(|| io::Error::other("tls13 encrypt buffer error"))?;
         let nonce = self.next_nonce()?;
         let cipher_len = plain_len + 1 + 16;
@@ -170,14 +184,13 @@ impl TrafficCipher {
             (cipher_len >> 8) as u8,
             (cipher_len & 0xFF) as u8,
         ];
-        if let Some(dst_hdr) = out.get_mut(..5) {
-            dst_hdr.copy_from_slice(&hdr);
-        } else {
-            return Err(io::Error::other("tls13 encrypt buffer error"));
-        }
+        let dst_hdr = out
+            .get_mut(start..hdr_end)
+            .ok_or_else(|| io::Error::other("tls13 encrypt buffer error"))?;
+        dst_hdr.copy_from_slice(&hdr);
         out.push(inner_type);
         let body = out
-            .get_mut(5..)
+            .get_mut(hdr_end..)
             .ok_or_else(|| io::Error::other("tls13 encrypt buffer error"))?;
         let tag = self
             .cipher
@@ -483,44 +496,24 @@ impl<W: Write> Write for TlsWriter<W> {
         )
     }
 
-    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
-        let mut total_avail = 0usize;
-        for buf in bufs {
-            total_avail = total_avail.saturating_add(buf.len());
-            if total_avail >= MAX_RECORD_PLAINTEXT {
-                break;
-            }
-        }
-        if total_avail == 0 {
-            return Ok(0);
-        }
-        maybe_send_reciprocal_key_update(
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        record_batch::write_all_batched(
             &mut self.inner,
             &mut self.cipher,
             &mut self.write_scratch,
             &self.key_update_requested,
-        )?;
-        let cap = total_avail.min(MAX_RECORD_PLAINTEXT);
-        self.write_scratch.clear();
-        self.write_scratch.reserve(5 + cap + 1 + 16);
-        self.write_scratch.extend_from_slice(&[0u8; 5]);
-        let mut remaining = cap;
-        let mut written = 0usize;
-        for buf in bufs {
-            if remaining == 0 {
-                break;
-            }
-            let take = buf.len().min(remaining);
-            if let Some(src) = buf.get(..take) {
-                self.write_scratch.extend_from_slice(src);
-                written += take;
-                remaining -= take;
-            }
-        }
-        self.cipher
-            .encrypt_record_in_place(REC_APP_DATA, &mut self.write_scratch)?;
-        self.inner.write_all(&self.write_scratch)?;
-        Ok(written)
+            buf,
+        )
+    }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        record_batch::write_vectored_batched(
+            &mut self.inner,
+            &mut self.cipher,
+            &mut self.write_scratch,
+            &self.key_update_requested,
+            bufs,
+        )
     }
 
     fn flush(&mut self) -> io::Result<()> {

@@ -64,13 +64,17 @@ fn has_hw_mft(procs: &MfProcs, subtype: Guid) -> bool {
 
 /// Outcome of feeding one frame to [`MfHardwareEncoder::encode_rgba`].
 pub enum MfEncodeOutcome {
-    /// Hardware encoder emitted one or more Annex-B access units `(bytes, is_keyframe)`.
-    Frames(Vec<(Vec<u8>, bool)>),
+    /// Hardware encoder emitted one or more Annex-B access units in `out_frames`.
+    /// Call [`MfHardwareEncoder::take_out_frames`] to consume them.
+    Frames,
     /// Encoder accepted the frame (or is warming up) and needs more input before output.
     NeedMoreInput,
     /// Hardware MFT faulted; caller should fail open to another encoder.
     Fault,
 }
+
+const MAX_SPARE_BUFS: usize = 4;
+const MAX_SPARE_BUF_CAP: usize = 512 * 1024;
 
 /// Active Media Foundation hardware low-latency H.264 / HEVC video encoder.
 pub struct MfHardwareEncoder {
@@ -79,9 +83,11 @@ pub struct MfHardwareEncoder {
     codec_api: Option<RawCom>,
     event_gen: Option<RawCom>,
     output_sample: Option<(RawCom, RawCom, u32)>,
+    sync_input: Option<(RawCom, RawCom)>,
     mft: RawCom,
     _mf_guard: MfSessionGuard,
     is_async: bool,
+    input_does_not_addref: bool,
     pending_need_input: u32,
     pending_have_output: u32,
     pending_force_idr: bool,
@@ -90,7 +96,10 @@ pub struct MfHardwareEncoder {
     height: u32,
     fps: u32,
     frame_index: u64,
-    nv12_scratch: Vec<u8>,
+    nv12_len: usize,
+    output_stream_info: Option<OutputStreamInfo>,
+    out_frames: Vec<(Vec<u8>, bool)>,
+    spare_bufs: Vec<Vec<u8>>,
 }
 
 // SAFETY: `MfHardwareEncoder` is exclusively owned and driven on the single Companion encoder thread.
@@ -227,20 +236,25 @@ impl MfHardwareEncoder {
 
         let _ = mft_process_message(mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
         let _ = mft_process_message(mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+        let input_does_not_addref = !is_async && mft_input_does_not_addref(mft);
+        let output_stream_info = mft_get_output_stream_info(mft);
 
         let mft = mft_guard.into_inner()?;
         let nv12_len = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(3))
             .map(|n| n / 2)?;
+        let _ = u32::try_from(nv12_len).ok()?;
         Some(Self {
             procs,
             codec_api,
             event_gen,
             output_sample: None,
+            sync_input: None,
             mft,
             _mf_guard: mf_guard,
             is_async,
+            input_does_not_addref,
             pending_need_input: 0,
             pending_have_output: 0,
             pending_force_idr: false,
@@ -249,8 +263,38 @@ impl MfHardwareEncoder {
             height,
             fps,
             frame_index: 0,
-            nv12_scratch: vec![0u8; nv12_len],
+            nv12_len,
+            output_stream_info,
+            out_frames: Vec::new(),
+            spare_bufs: Vec::new(),
         })
+    }
+
+    /// Takes the Annex-B access units emitted by the most recent [`Self::encode_rgba`] call.
+    pub fn take_out_frames(&mut self) -> Vec<(Vec<u8>, bool)> {
+        std::mem::take(&mut self.out_frames)
+    }
+
+    /// Restores the outer frame list container (clearing any leftover items and recycling their
+    /// backing buffers) so subsequent frames avoid reallocating the outer `Vec`.
+    pub fn restore_out_frames(&mut self, mut frames: Vec<(Vec<u8>, bool)>) {
+        for (buf, _) in frames.drain(..) {
+            self.recycle_frame_buf(buf);
+        }
+        self.out_frames = frames;
+    }
+
+    /// Returns a frame payload buffer to the small reusable pool to avoid 50-300 KB per-frame
+    /// heap allocations at 60-144 Hz. Oversized buffers (e.g. huge IDR keyframes) are dropped
+    /// back to the allocator rather than pinned indefinitely.
+    pub fn recycle_frame_buf(&mut self, mut buf: Vec<u8>) {
+        if buf.capacity() > 0
+            && buf.capacity() <= MAX_SPARE_BUF_CAP
+            && self.spare_bufs.len() < MAX_SPARE_BUFS
+        {
+            buf.clear();
+            self.spare_bufs.push(buf);
+        }
     }
 
     /// Returns the human-readable backend name.
@@ -371,28 +415,37 @@ impl MfHardwareEncoder {
             self.pending_force_idr = true;
         }
 
-        let mut out_frames: Vec<(Vec<u8>, bool)> = Vec::new();
+        let mut out_frames = std::mem::take(&mut self.out_frames);
+        for (buf, _) in out_frames.drain(..) {
+            self.recycle_frame_buf(buf);
+        }
         if self.is_async {
             if !self.pump_async_events(0) {
+                self.out_frames = out_frames;
                 return MfEncodeOutcome::Fault;
             }
             if !self.drain_async_outputs(&mut out_frames) {
+                self.out_frames = out_frames;
                 return MfEncodeOutcome::Fault;
             }
             if self.pending_need_input == 0 && out_frames.is_empty() {
                 if !self.pump_async_events(25) {
+                    self.out_frames = out_frames;
                     return MfEncodeOutcome::Fault;
                 }
                 if !self.drain_async_outputs(&mut out_frames) {
+                    self.out_frames = out_frames;
                     return MfEncodeOutcome::Fault;
                 }
             }
             if self.pending_need_input == 0 {
-                return if out_frames.is_empty() {
+                let outcome = if out_frames.is_empty() {
                     MfEncodeOutcome::NeedMoreInput
                 } else {
-                    MfEncodeOutcome::Frames(out_frames)
+                    MfEncodeOutcome::Frames
                 };
+                self.out_frames = out_frames;
+                return outcome;
             }
             self.pending_need_input -= 1;
         }
@@ -401,17 +454,49 @@ impl MfHardwareEncoder {
             self.pending_force_idr = false;
             self.force_keyframe();
         }
-        rgba_to_nv12_bt709(pixels, stride, w, h, is_bgra, &mut self.nv12_scratch);
-
-        let Some(sample) = create_nv12_sample(&self.procs, &self.nv12_scratch) else {
+        let Ok(nv12_len_u32) = u32::try_from(self.nv12_len) else {
+            self.out_frames = out_frames;
             return MfEncodeOutcome::Fault;
         };
+        let transient = if !self.is_async && self.input_does_not_addref {
+            if self.sync_input.is_none() {
+                let Some(pair) = alloc_sample_and_buffer(&self.procs, nv12_len_u32) else {
+                    self.out_frames = out_frames;
+                    return MfEncodeOutcome::Fault;
+                };
+                self.sync_input = Some(pair);
+            }
+            None
+        } else {
+            let Some(pair) = alloc_sample_and_buffer(&self.procs, nv12_len_u32) else {
+                self.out_frames = out_frames;
+                return MfEncodeOutcome::Fault;
+            };
+            Some(pair)
+        };
+        let pair_ref = if transient.is_some() {
+            transient.as_ref()
+        } else {
+            self.sync_input.as_ref()
+        };
+        let Some((sample, buf)) = pair_ref else {
+            self.out_frames = out_frames;
+            return MfEncodeOutcome::Fault;
+        };
+        let filled = fill_nv12_buffer(buf, self.nv12_len, |dst| {
+            rgba_to_nv12_bt709(pixels, stride, w, h, is_bgra, dst);
+        });
+        if !filled {
+            self.out_frames = out_frames;
+            return MfEncodeOutcome::Fault;
+        }
         let dur = 10_000_000i64 / i64::from(self.fps.max(1));
         let pts = (self.frame_index as i64).saturating_mul(dur);
         self.frame_index = self.frame_index.wrapping_add(1);
-        sample_set_time(&sample, pts, dur);
+        sample_set_time(sample, pts, dur);
 
-        if !mft_process_input(&self.mft, 0, &sample) {
+        if !mft_process_input(&self.mft, 0, sample) {
+            self.out_frames = out_frames;
             return MfEncodeOutcome::Fault;
         }
 
@@ -422,58 +507,90 @@ impl MfHardwareEncoder {
                 0
             };
             if !self.pump_async_events(wait_ms) {
+                self.out_frames = out_frames;
                 return MfEncodeOutcome::Fault;
             }
             if !self.drain_async_outputs(&mut out_frames) {
+                self.out_frames = out_frames;
                 return MfEncodeOutcome::Fault;
             }
         } else if !self.drain_sync_output(&mut out_frames) {
+            self.out_frames = out_frames;
             return MfEncodeOutcome::Fault;
         }
 
-        if out_frames.is_empty() {
+        let outcome = if out_frames.is_empty() {
             MfEncodeOutcome::NeedMoreInput
         } else {
-            MfEncodeOutcome::Frames(out_frames)
+            MfEncodeOutcome::Frames
+        };
+        self.out_frames = out_frames;
+        outcome
+    }
+
+    fn ensure_output_stream_info(&mut self) -> Option<OutputStreamInfo> {
+        if let Some(info) = self.output_stream_info {
+            return Some(info);
         }
+        let info = mft_get_output_stream_info(&self.mft)?;
+        self.output_stream_info = Some(info);
+        Some(info)
     }
 
     fn drain_async_outputs(&mut self, out: &mut Vec<(Vec<u8>, bool)>) -> bool {
-        let mut frame_buf = Vec::new();
+        let mut frame_buf = self.spare_bufs.pop().unwrap_or_default();
         while self.pending_have_output > 0 {
+            let Some(stream_info) = self.ensure_output_stream_info() else {
+                self.recycle_frame_buf(frame_buf);
+                return false;
+            };
             self.pending_have_output -= 1;
+            frame_buf.clear();
             match mft_process_output(
                 &self.procs,
                 &self.mft,
                 self.codec,
+                stream_info,
                 &mut self.output_sample,
                 &mut frame_buf,
             ) {
                 ProcessOutResult::Frame(is_key) => {
                     out.push((std::mem::take(&mut frame_buf), is_key));
+                    frame_buf = self.spare_bufs.pop().unwrap_or_default();
                 }
                 ProcessOutResult::NeedMoreInput => break,
                 ProcessOutResult::StreamChange => {
                     // On Async MFTs, renegotiate the output type and wait for the next
                     // `METransformHaveOutput` event rather than calling `ProcessOutput` again.
                     if !self.renegotiate_output_type() {
+                        self.recycle_frame_buf(frame_buf);
                         return false;
                     }
                     break;
                 }
-                ProcessOutResult::Fault => return false,
+                ProcessOutResult::Fault => {
+                    self.recycle_frame_buf(frame_buf);
+                    return false;
+                }
             }
         }
+        self.recycle_frame_buf(frame_buf);
         true
     }
 
     fn drain_sync_output(&mut self, out: &mut Vec<(Vec<u8>, bool)>) -> bool {
-        let mut frame_buf = Vec::new();
+        let mut frame_buf = self.spare_bufs.pop().unwrap_or_default();
         for _ in 0..2 {
+            let Some(stream_info) = self.ensure_output_stream_info() else {
+                self.recycle_frame_buf(frame_buf);
+                return false;
+            };
+            frame_buf.clear();
             match mft_process_output(
                 &self.procs,
                 &self.mft,
                 self.codec,
+                stream_info,
                 &mut self.output_sample,
                 &mut frame_buf,
             ) {
@@ -481,24 +598,36 @@ impl MfHardwareEncoder {
                     out.push((frame_buf, is_key));
                     return true;
                 }
-                ProcessOutResult::NeedMoreInput => return true,
+                ProcessOutResult::NeedMoreInput => {
+                    self.recycle_frame_buf(frame_buf);
+                    return true;
+                }
                 ProcessOutResult::StreamChange => {
                     if !self.renegotiate_output_type() {
+                        self.recycle_frame_buf(frame_buf);
                         return false;
                     }
                 }
-                ProcessOutResult::Fault => return false,
+                ProcessOutResult::Fault => {
+                    self.recycle_frame_buf(frame_buf);
+                    return false;
+                }
             }
         }
+        self.recycle_frame_buf(frame_buf);
         true
     }
 
-    fn renegotiate_output_type(&self) -> bool {
+    fn renegotiate_output_type(&mut self) -> bool {
         let Some(new_mt) = mft_get_output_available_type(&self.mft, 0, 0) else {
             return false;
         };
         set_bt709_colorimetry(&new_mt);
-        mft_set_output_type(&self.mft, 0, &new_mt)
+        if !mft_set_output_type(&self.mft, 0, &new_mt) {
+            return false;
+        }
+        self.output_stream_info = mft_get_output_stream_info(&self.mft);
+        true
     }
 }
 

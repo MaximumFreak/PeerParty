@@ -55,7 +55,11 @@ impl DesktopState {
             } else {
                 self.nav.pad_gate.filter(false, 0, now);
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+            ctx.request_repaint_after(std::time::Duration::from_millis(if front {
+                40
+            } else {
+                400
+            }));
             return;
         }
         if self
@@ -82,7 +86,11 @@ impl DesktopState {
                     ctx.request_repaint();
                 }
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+            ctx.request_repaint_after(std::time::Duration::from_millis(if front {
+                100
+            } else {
+                400
+            }));
             return;
         }
         let (b, pressed) = self.nav.pad_gate.filter(front, held, now);

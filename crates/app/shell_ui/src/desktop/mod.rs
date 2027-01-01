@@ -392,6 +392,10 @@ impl DesktopState {
         let before_entries = self.lib.entries.len();
         let before_scanning = self.lib.scanning;
         let before_snack = self.modals.snack.as_ref().map(|s| s.at);
+        let before_saves_loading = self.saves_view.is_loading();
+        let before_root_exes_loading = matches!(self.lib.root_exes, RootExesState::Loading(..));
+        let before_programs_loading = matches!(self.lib.programs, ProgramsState::Loading(..));
+        let before_input_stage = self.modals.input_stage.is_some();
         let done = self.lib.poll_scan(&self.settings);
         if done {
             self.rekey_moved_games();
@@ -443,17 +447,21 @@ impl DesktopState {
             || async_done
             || update_changed
             || steam_id_pending
-            || self.saves_view.is_loading()
-            || matches!(self.lib.root_exes, RootExesState::Loading(..))
-            || matches!(self.lib.programs, ProgramsState::Loading(..))
+            || self.saves_view.is_loading() != before_saves_loading
+            || matches!(self.lib.root_exes, RootExesState::Loading(..)) != before_root_exes_loading
+            || matches!(self.lib.programs, ProgramsState::Loading(..)) != before_programs_loading
             || self.views.settings_tab_anim_at.is_some()
             || self.views.details_anim_at.is_some()
             || self.lib.entries.len() != before_entries
             || self.lib.scanning != before_scanning
-            || self.lib.scanning
             || after_snack != before_snack
             || snack_animating
-            || self.modals.input_stage.is_some()
+            || self.modals.input_stage.is_some() != before_input_stage
+            || self
+                .modals
+                .input_stage
+                .as_ref()
+                .is_some_and(|s| s.is_closing())
             || self.checks.fixing.is_some()
             || self.checks.inviting.is_some()
             || !self.diag.pending.is_empty()

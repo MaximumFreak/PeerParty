@@ -232,45 +232,6 @@ impl InputHub {
         if any_kbm {
             self.want_kbm();
         }
-        self.scratch_pinned_bounds.clear();
-        let pinned_bounds = &mut self.scratch_pinned_bounds;
-        let unpinned = &mut self.scratch_unpinned_mice;
-        let mut apply_bounds = |k: &mut Kbm| {
-            for (idx, inst) in instances.iter().enumerate() {
-                if !inst.has_input_block() {
-                    continue;
-                }
-                if let Some(prof) = profiles.get(idx)
-                    && let KbmDeviceBinding::Pinned(ms_key) = prof.mouse
-                    && let Some((w, h)) = inst.screen_size()
-                {
-                    pinned_bounds.push(ms_key);
-                    k.set_bounds(ms_key, w, h);
-                }
-            }
-            if multi_mouse
-                && let Some(f) = focus
-                && profiles
-                    .get(f)
-                    .is_some_and(|p| p.mouse == KbmDeviceBinding::Shared)
-                && let Some((w, h)) = instances.get(f).and_then(|inst| inst.screen_size())
-            {
-                unpinned.clear();
-                unpinned.extend(
-                    k.mice
-                        .keys()
-                        .copied()
-                        .filter(|id| !pinned_bounds.contains(id)),
-                );
-                for &id in unpinned.iter() {
-                    k.set_bounds(id, w, h);
-                }
-            }
-        };
-        #[cfg(any(windows, unix))]
-        apply_bounds(&mut raw_kbm().lock());
-        #[cfg(not(any(windows, unix)))]
-        apply_bounds(&mut self.kbm);
         self.refresh_pad_scratch();
         let has_any_physical_pad = self.pads.has_any_physical_pad();
         if self.standby_latched.len() < instances.len() {
@@ -283,11 +244,46 @@ impl InputHub {
         let mut pad_notes_needed: Vec<(usize, InputSnapshot)> = Vec::new();
         {
             #[cfg(any(windows, unix))]
-            let kbm_guard = raw_kbm().lock();
+            let mut kbm_guard = raw_kbm().lock();
             #[cfg(any(windows, unix))]
-            let kbm: &Kbm = &kbm_guard;
+            let kbm_mut: &mut Kbm = &mut kbm_guard;
             #[cfg(not(any(windows, unix)))]
-            let kbm: &Kbm = &self.kbm;
+            let kbm_mut: &mut Kbm = &mut self.kbm;
+            self.scratch_pinned_bounds.clear();
+            let pinned_bounds = &mut self.scratch_pinned_bounds;
+            let unpinned = &mut self.scratch_unpinned_mice;
+            for (idx, inst) in instances.iter().enumerate() {
+                if !inst.has_input_block() {
+                    continue;
+                }
+                if let Some(prof) = profiles.get(idx)
+                    && let KbmDeviceBinding::Pinned(ms_key) = prof.mouse
+                    && let Some((w, h)) = inst.screen_size()
+                {
+                    pinned_bounds.push(ms_key);
+                    kbm_mut.set_bounds(ms_key, w, h);
+                }
+            }
+            if multi_mouse
+                && let Some(f) = focus
+                && profiles
+                    .get(f)
+                    .is_some_and(|p| p.mouse == KbmDeviceBinding::Shared)
+                && let Some((w, h)) = instances.get(f).and_then(|inst| inst.screen_size())
+            {
+                unpinned.clear();
+                unpinned.extend(
+                    kbm_mut
+                        .mice
+                        .keys()
+                        .copied()
+                        .filter(|id| !pinned_bounds.contains(id)),
+                );
+                for &id in unpinned.iter() {
+                    kbm_mut.set_bounds(id, w, h);
+                }
+            }
+            let kbm: &Kbm = &*kbm_mut;
             let default_prof = InstanceInputs::default();
             for (idx, inst) in instances.iter_mut().enumerate() {
                 let prof = profiles.get(idx).unwrap_or(&default_prof);

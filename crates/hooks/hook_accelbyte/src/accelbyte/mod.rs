@@ -33,34 +33,23 @@ pub const NOTIF_SOCK: &str = "accelbyte:notif";
 /// Wildcard SANs covering AGS Public Cloud (`*.prod.gamingservices.accelbyte.io`),
 /// dev/stage/private-cloud subdomains, plus any custom hosts from config/env.
 pub fn cert_names() -> Vec<&'static str> {
-    let mut names = vec![
-        "*.accelbyte.io",
-        "*.gamingservices.accelbyte.io",
-        "*.prod.gamingservices.accelbyte.io",
-        "*.dev.gamingservices.accelbyte.io",
-        "*.stage.gamingservices.accelbyte.io",
-    ];
-    for host in config::custom_hosts() {
-        if !names.contains(&host.as_str()) {
-            names.push(host.as_str());
-        }
-    }
-    names
+    crate::util::baas::cert_names_with_custom(
+        &[
+            "*.accelbyte.io",
+            "*.gamingservices.accelbyte.io",
+            "*.prod.gamingservices.accelbyte.io",
+            "*.dev.gamingservices.accelbyte.io",
+            "*.stage.gamingservices.accelbyte.io",
+        ],
+        config::custom_hosts(),
+    )
 }
 
 /// Whether the AccelByte stand-in should activate early for this game.
 pub fn wanted() -> bool {
-    if !crate::net::enabled()
-        || crate::net::skip("accelbyte")
-        || crate::config::modes::official("accelbyte")
-    {
-        return false;
-    }
-    match HookConfig::global().sdk.accelbyte {
-        Some(false) => false,
-        Some(true) => true,
-        None => !config::custom_hosts().is_empty() || config::sdk_detected(),
-    }
+    crate::util::baas::sdk_wanted("accelbyte", HookConfig::global().sdk.accelbyte, || {
+        !config::custom_hosts().is_empty() || config::sdk_detected()
+    })
 }
 
 /// Redirects AccelByte hosts to PeerParty's local loopback HTTPS/WSS server.

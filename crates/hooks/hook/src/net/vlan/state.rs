@@ -30,6 +30,63 @@ pub(super) use crate::log;
 use crate::sys::detour::DetourSlot;
 pub(super) use crate::sys::pe::Export;
 
+pub const FANOUT_INLINE_CAP: usize = 8;
+
+/// Stack-buffered target list for broadcast/multicast fan-out so typical <=8-player LAN
+/// sessions allocate zero heap memory per packet.
+pub enum FanOutTargets {
+    Stack([SocketAddrV4; FANOUT_INLINE_CAP], usize),
+    Heap(Vec<SocketAddrV4>),
+}
+
+impl FanOutTargets {
+    pub(super) fn new() -> Self {
+        Self::Stack(
+            [SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0); FANOUT_INLINE_CAP],
+            0,
+        )
+    }
+
+    pub(super) fn push(&mut self, addr: SocketAddrV4) {
+        match self {
+            Self::Stack(arr, len) => {
+                if let Some(slot) = arr.get_mut(*len) {
+                    *slot = addr;
+                    *len += 1;
+                } else {
+                    let mut v = Vec::with_capacity(FANOUT_INLINE_CAP + 1);
+                    v.extend_from_slice(arr.get(..*len).unwrap_or(arr));
+                    v.push(addr);
+                    *self = Self::Heap(v);
+                }
+            }
+            Self::Heap(v) => v.push(addr),
+        }
+    }
+
+    pub fn as_slice(&self) -> &[SocketAddrV4] {
+        match self {
+            Self::Stack(arr, len) => arr.get(..*len).unwrap_or_default(),
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Stack(_, len) => *len,
+            Self::Heap(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn iter(&self) -> core::slice::Iter<'_, SocketAddrV4> {
+        self.as_slice().iter()
+    }
+}
+
 pub const MAX_SLOTS: usize = 16;
 pub(super) const MAX_SLOT_PIDS: usize = 4;
 pub(super) const MAX_PORTS: usize = 64;
@@ -56,20 +113,29 @@ pub(super) const MAX_CONNECTED_EXT_ALIASES_PER_SOCK: usize = 32;
 pub(super) const EXT_ALIAS_REUSE_IDLE: Duration = Duration::from_secs(1);
 pub(super) const EXT_UDP_RCVBUF_BYTES: i32 = 512 * 1024;
 pub(super) const SNAPSHOT_TTL: Duration = Duration::from_millis(50);
+pub(super) const SNAPSHOT_PRUNE_TTL: Duration = Duration::from_millis(2000);
 pub(super) const MAX_UDP_ROUTE_LOGS: usize = 64;
 
 // --- Shared-memory virtual LAN board (identical layout on x86 and x64) ----------------
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct McastEntry {
     pub(super) group: [u8; 4],
     pub(super) port: u16,
     pub(super) _pad: u16,
 }
 
+impl McastEntry {
+    pub(super) const EMPTY: Self = Self {
+        group: [0; 4],
+        port: 0,
+        _pad: 0,
+    };
+}
+
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct SlotEntry {
     pub(super) pids: [u32; MAX_SLOT_PIDS],
     pub(super) peer_id: [u8; 16],
@@ -80,6 +146,20 @@ pub(super) struct SlotEntry {
     pub(super) loopback_udp_ports: [u16; MAX_PORTS],
     pub(super) loopback_tcp_ports: [u16; MAX_PORTS],
     pub(super) mcast: [McastEntry; MAX_MCAST],
+}
+
+impl SlotEntry {
+    pub(super) const EMPTY: Self = Self {
+        pids: [0; MAX_SLOT_PIDS],
+        peer_id: [0; 16],
+        virtual_ip: [0; 4],
+        backing_ip: [0; 4],
+        udp_ports: [0; MAX_PORTS],
+        tcp_ports: [0; MAX_PORTS],
+        loopback_udp_ports: [0; MAX_PORTS],
+        loopback_tcp_ports: [0; MAX_PORTS],
+        mcast: [McastEntry::EMPTY; MAX_MCAST],
+    };
 }
 
 #[repr(C)]
@@ -134,6 +214,26 @@ pub(super) struct SlotSnap {
     pub(super) mcast: Vec<(Ipv4Addr, u16)>,
 }
 
+pub(super) struct SnapCache {
+    pub(super) updated_at: Option<Instant>,
+    pub(super) pruned_at: Option<Instant>,
+    pub(super) raw_slots: [SlotEntry; MAX_SLOTS],
+    pub(super) has_raw: bool,
+    pub(super) slots: Vec<SlotSnap>,
+}
+
+impl SnapCache {
+    pub(super) const fn new() -> Self {
+        Self {
+            updated_at: None,
+            pruned_at: None,
+            raw_slots: [SlotEntry::EMPTY; MAX_SLOTS],
+            has_raw: false,
+            slots: Vec::new(),
+        }
+    }
+}
+
 pub(super) struct State {
     pub(super) slot: u32,
     pub(super) peer_id: PeerId,
@@ -146,7 +246,7 @@ pub(super) struct State {
     pub(super) synthetic_hostname: Option<String>,
     pub(super) real_ifaces: OnceLock<(Vec<Ipv4Addr>, Vec<Ipv4Addr>)>,
     pub(super) board: Option<BoardMapping>,
-    pub(super) snap: traced::Mutex<(Option<Instant>, Vec<SlotSnap>)>,
+    pub(super) snap: traced::Mutex<SnapCache>,
 }
 
 // --- Per-socket tracking & companion external UDP state -------------------------------
@@ -264,8 +364,8 @@ pub(super) static HOOKS: VlanHooks = VlanHooks::new();
 ///   `UdpSocket` via `closesocket`).
 /// - `ext_by_local` is a leaf mutex; it may be acquired inside `ExtUdp::aliases` cleanup
 ///   or allocation, never in the reverse order.
-/// - `lan_wanted`, `last_fwd_sync_ms`, `aliased_any`, `udp_route_logged_count`, and
-///   `inbound_logged` are lock-free atomics;
+/// - `lan_wanted`, `last_fwd_sync_ms`, `aliased_any`, `ext_by_local_count`,
+///   `udp_route_logged_count`, and `inbound_logged` are lock-free atomics;
 ///   `state`, `overlapped_sink`, `hook_range`, and `start_time` are write-once `OnceLock`s.
 pub(super) struct VlanRuntime {
     pub(super) state: OnceLock<Option<State>>,
@@ -288,6 +388,8 @@ pub(super) struct VlanRuntime {
     pub(super) own_sockets: LazyLock<RwLock<HashMap<usize, bool>>>,
     pub(super) ext_udp: LazyLock<traced::Mutex<HashMap<usize, Arc<ExtUdp>>>>,
     pub(super) ext_by_local: LazyLock<traced::Mutex<HashMap<SocketAddrV4, SocketAddrV4>>>,
+    /// Lock-free count of `ext_by_local` entries so inbound packets skip locking when empty.
+    pub(super) ext_by_local_count: AtomicUsize,
     pub(super) overlapped_sink: OnceLock<Option<SocketAddrV4>>,
     pub(super) dns_ips: LazyLock<traced::Mutex<(HashSet<Ipv4Addr>, VecDeque<Ipv4Addr>)>>,
     pub(super) hook_range: OnceLock<(usize, usize)>,
@@ -314,6 +416,7 @@ impl VlanRuntime {
             own_sockets: LazyLock::new(RwLock::default),
             ext_udp: LazyLock::new(|| traced::Mutex::new("vlan.ext_udp", HashMap::new())),
             ext_by_local: LazyLock::new(|| traced::Mutex::new("vlan.ext_by_local", HashMap::new())),
+            ext_by_local_count: AtomicUsize::new(0),
             overlapped_sink: OnceLock::new(),
             dns_ips: LazyLock::new(|| traced::Mutex::new("vlan.dns_ips", Default::default())),
             hook_range: OnceLock::new(),

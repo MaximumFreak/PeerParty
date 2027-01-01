@@ -116,10 +116,10 @@ pub(super) fn sync_wants(
         }
     }
     *wants = w.1.clone();
-    let host_caps = blitter.host_dmabuf_caps();
+    let host_caps = blitter.host_dmabuf_caps_ref();
     for want in wants.iter() {
         if let Some(dmabuf) = &want.dmabuf {
-            dmabuf.set_host_caps(host_caps.clone());
+            dmabuf.set_host_caps_ref(host_caps);
         }
     }
     takes.resize(wants.len(), None);
@@ -141,7 +141,7 @@ pub(super) fn poll_sources(
         || wants.iter().any(|w| w.dest.width > 0 && w.dest.height > 0);
     for (i, want) in wants.iter().enumerate() {
         let visible = want.dest.width > 0 && want.dest.height > 0;
-        let has_dmabuf_surface = want.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
+        let has_dmabuf_surface = want.dmabuf.as_ref().is_some_and(|d| d.has_surface());
         if !want.preview
             && let Some(ring) = &want.ring
         {
@@ -189,11 +189,8 @@ pub(super) fn poll_sources(
     }
     live_buf.clear();
     for (i, (w, t)) in wants.iter().zip(takes.iter()).enumerate() {
-        let has_dmabuf = w.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
-        let has_imported_dmabuf = w
-            .dmabuf
-            .as_ref()
-            .is_some_and(|d| d.surface().is_some() && d.is_imported());
+        let has_dmabuf = w.dmabuf.as_ref().is_some_and(|d| d.has_surface());
+        let has_imported_dmabuf = has_dmabuf && w.dmabuf.as_ref().is_some_and(|d| d.is_imported());
         let is_live = (w.frames.is_some() && t.is_some())
             || (has_dmabuf && dmabuf_seqs.get(i).copied().unwrap_or(0) > 0);
         live_buf.push(is_live);
@@ -678,7 +675,7 @@ impl PresentLoop {
         } else {
             self.toast_seen << 1
         };
-        let drawn = b.record_with_egui_fmt(
+        b.record_with_egui_fmt_scratch(
             BlitTarget {
                 target,
                 size: swap_size,
@@ -735,7 +732,7 @@ impl PresentLoop {
             ));
         }
         finish_drawn_panes(
-            drawn,
+            b.last_drawn_indices().iter().copied(),
             FinishDrawnArgs {
                 backend,
                 monitor,

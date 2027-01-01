@@ -46,9 +46,25 @@ impl HttpRequest {
     /// True if the client accepts gzip response encoding.
     pub fn accepts_gzip(&self) -> bool {
         self.header("accept-encoding").is_some_and(|v| {
-            v.as_bytes()
-                .windows(4)
-                .any(|w| w.eq_ignore_ascii_case(b"gzip"))
+            v.split(',').any(|entry| {
+                let mut parts = entry.split(';');
+                let Some(coding) = parts.next().map(str::trim) else {
+                    return false;
+                };
+                if !coding.eq_ignore_ascii_case("gzip") && !coding.eq_ignore_ascii_case("x-gzip") {
+                    return false;
+                }
+                for param in parts {
+                    let param = param.trim();
+                    if let Some((k, val)) = param.split_once('=')
+                        && k.trim().eq_ignore_ascii_case("q")
+                        && val.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+                    {
+                        return false;
+                    }
+                }
+                true
+            })
         })
     }
 }
@@ -561,5 +577,31 @@ mod tests {
 
         req.headers.remove("accept-encoding");
         assert!(!req.accepts_gzip());
+    }
+
+    #[test]
+    fn accepts_gzip_parses_rfc9110_codings_and_qvalues() {
+        let accepts = |val: &str| {
+            let mut headers = HashMap::new();
+            headers.insert("accept-encoding".to_string(), val.to_string());
+            HttpRequest {
+                method: "GET".to_string(),
+                path: "/".to_string(),
+                query: String::new(),
+                headers,
+            }
+            .accepts_gzip()
+        };
+
+        assert!(!accepts("gzip;q=0"));
+        assert!(!accepts("gzip; q=0.0"));
+        assert!(!accepts("gzip; q=0.000"));
+        assert!(!accepts("X-GZIP;Q=0"));
+        assert!(!accepts("x-gzip-disabled"));
+        assert!(!accepts("not-gzip"));
+        assert!(accepts("gzip, br"));
+        assert!(accepts("x-gzip"));
+        assert!(accepts("gzip;q=0, x-gzip;q=0.5"));
+        assert!(accepts("br, x-gzip; q=0.001"));
     }
 }

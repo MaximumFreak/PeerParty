@@ -188,7 +188,7 @@ pub(super) fn toggle_on_press(down: bool, seen: &AtomicBool, toggled: &AtomicBoo
     i16::from(toggled.load(Ordering::Relaxed))
 }
 
-enum KbmPolicy {
+pub(super) enum KbmPolicy {
     PassThrough,
     BlockAll,
     Virtual(
@@ -197,9 +197,9 @@ enum KbmPolicy {
     ),
 }
 
-/// Fast KB/M policy for `GetAsyncKeyState` / `GetKeyState`: avoids copying the full
-/// ~560-byte `InputSnapshot` + `MultiPadsBlock` + seat hashing on 256-VK polling loops.
-fn kbm_policy() -> KbmPolicy {
+/// Fast KB/M policy for `GetAsyncKeyState` / `GetKeyState` / Raw Input KB/M: avoids copying
+/// the full ~560-byte `InputSnapshot` + `MultiPadsBlock` + seat hashing on hot polling paths.
+pub(super) fn kbm_policy() -> KbmPolicy {
     #[cfg(test)]
     if let Some(p) = *test_policy().lock() {
         return match p {
@@ -404,6 +404,50 @@ fn mask_keyboard_state_hotkeys(buf: &mut [u8], shift_down: impl FnOnce() -> bool
     }
 }
 
+/// Fills a 256-byte Win32 `GetKeyboardState` buffer directly from `kb.keys` (`8 x u32`
+/// bitmask words), clears `VK_LWIN`/`VK_RWIN` (`0x5B`/`0x5C`), and writes the 5 mouse
+/// button slots (`0x01`, `0x02`, `0x04`, `0x05`, `0x06`).
+pub(super) fn fill_virtual_keyboard_state(
+    buf: &mut [u8],
+    kb: &peerparty_protocol::input_shm::VirtualKeyboard,
+    mouse: &peerparty_protocol::input_shm::VirtualMouse,
+) {
+    buf.fill(0);
+    if kb.active {
+        for (word_idx, word) in kb.keys.iter().copied().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if let Some(slot) = buf.get_mut(word_idx * 32 + bit) {
+                    *slot = 0x80;
+                }
+            }
+        }
+    }
+    if let Some(slot) = buf.get_mut(0x5B) {
+        *slot = 0;
+    }
+    if let Some(slot) = buf.get_mut(0x5C) {
+        *slot = 0;
+    }
+    for (vk, bit) in [
+        (0x01usize, MOUSE_LEFT),
+        (0x02, MOUSE_RIGHT),
+        (0x04, MOUSE_MIDDLE),
+        (0x05, MOUSE_X1),
+        (0x06, MOUSE_X2),
+    ] {
+        if let Some(slot) = buf.get_mut(vk) {
+            *slot = if mouse.active && mouse.is_down(bit) {
+                0x80
+            } else {
+                0
+            };
+        }
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn keyboard_state(out: *mut u8) -> i32 {
         if out.is_null() {
@@ -455,9 +499,7 @@ crate::sys::ffi::ffi_fn! {
                 }
                 // SAFETY: `out` is non-null and writable for 256 bytes per `GetKeyboardState` contract.
                 let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
-                for (vk, slot) in buf.iter_mut().enumerate() {
-                    *slot = if virtual_kbm_key_state(vk as i32, &kb, &mouse) < 0 { 0x80 } else { 0 };
-                }
+                fill_virtual_keyboard_state(buf, &kb, &mouse);
                 for vk in [0x14usize, 0x90, 0x91] {
                     if let Some(slot) = buf.get_mut(vk) {
                         *slot |= toggle_of(vk as i32) as u8;

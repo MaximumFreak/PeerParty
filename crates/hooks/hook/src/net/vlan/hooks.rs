@@ -257,7 +257,19 @@ crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_listen(s: usize, backlog: i32) -> i32 {
         let Some(real) = HOOKS.listen.get() else { return -1; };
-        if !caller_is_peerparty()
+        if bypassed() {
+            // SAFETY: Forwarding original `listen` arguments to the hooked real function.
+            return unsafe { real.call(s, backlog) };
+        }
+        let own = match own_socket_cached(s) {
+            Some(own) => own,
+            None => {
+                let is_own = !is_tracked_socket(s) && caller_is_peerparty();
+                note_socket_owner(s, is_own);
+                is_own
+            }
+        };
+        if !own
             && let Some(st) = state()
         {
             // SAFETY: `s` is a valid Winsock socket handle from `listen`.
@@ -289,7 +301,19 @@ crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_getsockname(s: usize, name: *mut u8, namelen: *mut i32) -> i32 {
         let Some(real) = HOOKS.getsockname.get() else { return -1; };
-        if caller_is_peerparty() {
+        if bypassed() {
+            // SAFETY: Forwarding original `getsockname` arguments to the hooked real function.
+            return unsafe { real.call(s, name, namelen) };
+        }
+        let own = match own_socket_cached(s) {
+            Some(own) => own,
+            None => {
+                let is_own = !is_tracked_socket(s) && caller_is_peerparty();
+                note_socket_owner(s, is_own);
+                is_own
+            }
+        };
+        if own {
             // SAFETY: Forwarding original `getsockname` arguments to the hooked real function.
             return unsafe { real.call(s, name, namelen) };
         }
@@ -351,7 +375,19 @@ crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32 {
         let Some(real) = HOOKS.setsockopt.get() else { return -1; };
-        if caller_is_peerparty() {
+        if bypassed() {
+            // SAFETY: Forwarding original `setsockopt` arguments to the hooked real function.
+            return unsafe { real.call(s, level, optname, optval, optlen) };
+        }
+        let own = match own_socket_cached(s) {
+            Some(own) => own,
+            None => {
+                let is_own = !is_tracked_socket(s) && caller_is_peerparty();
+                note_socket_owner(s, is_own);
+                is_own
+            }
+        };
+        if own {
             // SAFETY: Forwarding original `setsockopt` arguments to the hooked real function.
             return unsafe { real.call(s, level, optname, optval, optlen) };
         }

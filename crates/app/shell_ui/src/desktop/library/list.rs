@@ -1,5 +1,8 @@
 //! Library compact list view and row painting.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use super::chrome::{PadPillStyle, QuickPlayStyle, paint_pad_pill_chrome, paint_quick_play_button};
@@ -21,12 +24,81 @@ const LIST_QUICK_PLAY: QuickPlayStyle = QuickPlayStyle {
     glow_radius: 8.0,
 };
 
-struct ListRowCtx<'a> {
+struct ListRowCtx {
     width: f32,
     list_focused: bool,
-    pad_play_lbl: &'a str,
+    pad_play_galley: Option<Arc<egui::Galley>>,
     pad_glyph_w: f32,
     uniform_pad_pill_w: f32,
+}
+
+#[derive(Clone)]
+struct CachedRowGalleys {
+    name_hash: u64,
+    path_hash: u64,
+    name_len: usize,
+    path_len: usize,
+    text_w_bits: u32,
+    ppp_bits: u32,
+    lang: &'static str,
+    name: Arc<egui::Galley>,
+    path: Arc<egui::Galley>,
+}
+
+fn hash_str(s: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+fn cached_row_galleys(
+    ui: &egui::Ui,
+    p: &egui::Painter,
+    row_id: egui::Id,
+    name: &str,
+    exe_display: &str,
+    text_w: f32,
+) -> (Arc<egui::Galley>, Arc<egui::Galley>) {
+    let name_hash = hash_str(name);
+    let path_hash = hash_str(exe_display);
+    let name_len = name.len();
+    let path_len = exe_display.len();
+    let text_w_bits = text_w.to_bits();
+    let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let cache_id = row_id.with("row-galleys");
+    if let Some(c) = ui.ctx().data(|d| d.get_temp::<CachedRowGalleys>(cache_id))
+        && c.name_hash == name_hash
+        && c.path_hash == path_hash
+        && c.name_len == name_len
+        && c.path_len == path_len
+        && c.text_w_bits == text_w_bits
+        && c.ppp_bits == ppp_bits
+        && c.lang == lang
+    {
+        return (c.name, c.path);
+    }
+    let mut name_job =
+        egui::text::LayoutJob::simple_singleline(name.to_owned(), theme::strong(14.5), TEXT);
+    name_job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+    let name_gal = p.layout_job(name_job);
+    let mut path_job =
+        egui::text::LayoutJob::simple_singleline(exe_display.to_owned(), theme::font(11.5), TEXT3);
+    path_job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+    let path_gal = p.layout_job(path_job);
+    let entry = CachedRowGalleys {
+        name_hash,
+        path_hash,
+        name_len,
+        path_len,
+        text_w_bits,
+        ppp_bits,
+        lang,
+        name: Arc::clone(&name_gal),
+        path: Arc::clone(&path_gal),
+    };
+    ui.ctx().data_mut(|d| d.insert_temp(cache_id, entry));
+    (name_gal, path_gal)
 }
 
 struct RowVisuals<'a> {
@@ -57,21 +129,23 @@ impl App {
         let pad_play_lbl = t!("hint.play");
         let pad_glyph_w =
             peerparty_ui_kit::icons::glyph_width(peerparty_ui_kit::icons::Glyph::South);
-        let uniform_pad_pill_w =
-            if self.nav.pad_mode && list_focused && self.modals.welcome.is_none() {
-                let w = ui
-                    .painter()
-                    .layout_no_wrap(pad_play_lbl.into(), theme::strong(11.5), Color32::WHITE)
-                    .size()
-                    .x;
-                pad_glyph_w + w + 20.0
-            } else {
-                0.0
-            };
+        let pad_play_galley = if self.nav.pad_mode && list_focused && self.modals.welcome.is_none()
+        {
+            Some(ui.painter().layout_no_wrap(
+                pad_play_lbl.into(),
+                theme::strong(11.5),
+                Color32::PLACEHOLDER,
+            ))
+        } else {
+            None
+        };
+        let uniform_pad_pill_w = pad_play_galley
+            .as_ref()
+            .map_or(0.0, |g| pad_glyph_w + g.size().x + 20.0);
         let row_ctx = ListRowCtx {
             width,
             list_focused,
-            pad_play_lbl,
+            pad_play_galley,
             pad_glyph_w,
             uniform_pad_pill_w,
         };
@@ -107,7 +181,7 @@ impl App {
         &self,
         ui: &mut egui::Ui,
         i: usize,
-        row_ctx: &ListRowCtx<'_>,
+        row_ctx: &ListRowCtx,
         actions: &mut Vec<Action>,
         need: &mut Vec<String>,
     ) {
@@ -166,13 +240,6 @@ impl App {
             && can_play
             && self.modals.welcome.is_none();
         let show_qp = !self.nav.pad_mode && hot > 0.05 && can_play && self.modals.welcome.is_none();
-        let pad_lg = show_pad_play.then(|| {
-            p.layout_no_wrap(
-                row_ctx.pad_play_lbl.into(),
-                theme::strong(11.5),
-                Color32::WHITE.gamma_multiply(sel),
-            )
-        });
         let qp_reserve = if row_ctx.uniform_pad_pill_w > 0.0 {
             row_ctx.uniform_pad_pill_w + 10.0
         } else if !self.nav.pad_mode && can_play && self.modals.welcome.is_none() {
@@ -189,27 +256,24 @@ impl App {
             pos2(tx, rect.top()),
             pos2((badge_left - 8.0).max(tx), rect.bottom()),
         );
-        let mut name_job =
-            egui::text::LayoutJob::simple_singleline(g.name.clone(), theme::strong(14.5), TEXT);
-        name_job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-        let name_gal = p.layout_job(name_job);
-        p.with_clip_rect(clip).galley(
+        let (name_gal, path_gal) = cached_row_galleys(
+            ui,
+            &p,
+            resp.id,
+            &g.name,
+            &self.lib.entry_exe_display(i),
+            text_w,
+        );
+        let clipped = p.with_clip_rect(clip);
+        clipped.galley(
             pos2(tx, rect.center().y - 8.0 - name_gal.size().y * 0.5),
             name_gal,
             TEXT,
         );
-        let mut path_job = egui::text::LayoutJob::simple_singleline(
-            self.lib.entry_exe_display(i).to_string(),
-            theme::font(11.5),
-            TEXT3,
-        );
-        path_job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-        let path_gal = p.layout_job(path_job);
-        p.with_clip_rect(clip)
-            .galley(pos2(tx, rect.center().y + 3.0), path_gal, TEXT3);
+        clipped.galley(pos2(tx, rect.center().y + 3.0), path_gal, TEXT3);
 
-        if let Some(lg) = pad_lg {
-            self.list_row_pad_play_pill(&p, rect, sel, row_ctx, lg);
+        if show_pad_play && let Some(lg) = &row_ctx.pad_play_galley {
+            self.list_row_pad_play_pill(&p, rect, sel, row_ctx, Arc::clone(lg));
         }
         let mut quick_played = false;
         if show_qp && paint_quick_play_button(ui, &p, qp_rect, resp.id, hot, LIST_QUICK_PLAY) {
@@ -403,8 +467,8 @@ impl App {
         p: &egui::Painter,
         rect: Rect,
         sel: f32,
-        row_ctx: &ListRowCtx<'_>,
-        lg: std::sync::Arc<egui::Galley>,
+        row_ctx: &ListRowCtx,
+        lg: Arc<egui::Galley>,
     ) {
         let slide_x = (1.0 - sel) * 4.0;
         let pill = Rect::from_min_size(
@@ -437,13 +501,13 @@ impl App {
             self.glyph_style(),
             sel,
         );
-        p.galley(
+        p.galley_with_override_text_color(
             pos2(
                 pill.left() + 8.0 + row_ctx.pad_glyph_w + 5.0,
                 pill.center().y - lg.size().y * 0.5,
             ),
             lg,
-            Color32::WHITE,
+            Color32::WHITE.gamma_multiply(sel),
         );
     }
 }

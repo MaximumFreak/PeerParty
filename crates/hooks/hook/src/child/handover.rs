@@ -220,13 +220,13 @@ pub(super) fn hand_over_when_claimed(
                         crate::ipc::share_with_child();
                     } else {
                         crate::ipc::hand_over();
-                        if should_signal_parent_on_child_handover(
-                            false,
-                            is_shared_follow(std::process::id()),
-                            crate::config::HookConfig::global().process.share_overlay,
-                        ) {
-                            signal_parent_handover();
-                        }
+                    }
+                    if should_signal_parent_on_child_handover(
+                        false,
+                        is_shared_follow(std::process::id()),
+                        crate::config::HookConfig::global().process.share_overlay,
+                    ) {
+                        signal_parent_handover();
                     }
                     if let Some(g) = grant {
                         // SAFETY: `g` is a valid event handle removed from `STATE`.
@@ -393,64 +393,86 @@ fn game_window() -> bool {
     look.found
 }
 
+/// Runs `op` at most once (when it returns `true`), using an `AtomicU8` state
+/// (`0 = idle`, `1 = in progress`, `2 = done`) so concurrent callers wait until the
+/// first caller finishes its grant wait before returning, without holding a mutex
+/// across Win32 waits.
+pub(super) fn run_once_after_wait(state: &std::sync::atomic::AtomicU8, op: impl FnOnce() -> bool) {
+    use std::sync::atomic::Ordering;
+    const IDLE: u8 = 0;
+    const IN_PROGRESS: u8 = 1;
+    const DONE: u8 = 2;
+
+    loop {
+        match state.compare_exchange(IDLE, IN_PROGRESS, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {
+                let next = if op() { DONE } else { IDLE };
+                state.store(next, Ordering::Release);
+                return;
+            }
+            Err(DONE) => return,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+        }
+    }
+}
+
 /// In a pure starter/bridge helper (`is_helper()`) that never calls `claim_later()`
 /// itself: when it launches the real game (`Follow::HandOver`), signal its own parent's
 /// follow event (if any) and wait for its grant event (or exit) before resuming the
 /// grandchild, so the parent finishes releasing the host IPC pipe, split-screen capture,
 /// and LAN slot before the grandchild connects.
 pub(super) fn signal_parent_handover() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicU8;
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForMultipleObjects,
     };
     const SYNCHRONIZE: u32 = 0x0010_0000;
-    static SIGNALED: AtomicBool = AtomicBool::new(false);
-    if SIGNALED.load(Ordering::Acquire) {
-        return;
-    }
-    let pid = std::process::id();
-    // SAFETY: `follow_event(pid)` is a NUL-terminated UTF-16 string live for the call.
-    let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, follow_event(pid).as_ptr()) };
-    if event.is_null() {
-        return;
-    }
-    // SAFETY: `grant_event(pid)` is a NUL-terminated UTF-16 string live for the call.
-    let grant = unsafe { OpenEventW(SYNCHRONIZE, 0, grant_event(pid).as_ptr()) };
-    let parent = parent_process();
-    // SAFETY: `event` is a valid open handle owned by this function and closed once.
-    let signaled = unsafe { SetEvent(event) != 0 };
-    // SAFETY: `event` is a valid open handle owned by this function and closed once.
-    unsafe { CloseHandle(event) };
-    if !signaled {
+    static SIGNALED: AtomicU8 = AtomicU8::new(0);
+    run_once_after_wait(&SIGNALED, || {
+        let pid = std::process::id();
+        // SAFETY: `follow_event(pid)` is a NUL-terminated UTF-16 string live for the call.
+        let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, follow_event(pid).as_ptr()) };
+        if event.is_null() {
+            return false;
+        }
+        // SAFETY: `grant_event(pid)` is a NUL-terminated UTF-16 string live for the call.
+        let grant = unsafe { OpenEventW(SYNCHRONIZE, 0, grant_event(pid).as_ptr()) };
+        let parent = parent_process();
+        // SAFETY: `event` is a valid open handle owned by this function and closed once.
+        let signaled = unsafe { SetEvent(event) != 0 };
+        // SAFETY: `event` is a valid open handle owned by this function and closed once.
+        unsafe { CloseHandle(event) };
+        if !signaled {
+            if !grant.is_null() {
+                // SAFETY: `grant` is a valid open handle owned by this function and closed once.
+                unsafe { CloseHandle(grant) };
+            }
+            if let Some(p) = parent {
+                // SAFETY: `p` is a valid open process handle owned by this function and closed once.
+                unsafe { CloseHandle(p as _) };
+            }
+            return false;
+        }
         if !grant.is_null() {
-            // SAFETY: `grant` is a valid open handle owned by this function and closed once.
-            unsafe { CloseHandle(grant) };
+            let mut handles = [grant, std::ptr::null_mut()];
+            let mut count = 1u32;
+            if let Some(p) = parent {
+                handles[1] = p as _;
+                count = 2;
+            }
+            // SAFETY: `handles[..count]` contains valid open handles live for the wait; `grant` is closed once.
+            unsafe {
+                WaitForMultipleObjects(count, handles.as_ptr(), 0, 5_000);
+                CloseHandle(grant);
+            }
         }
         if let Some(p) = parent {
             // SAFETY: `p` is a valid open process handle owned by this function and closed once.
             unsafe { CloseHandle(p as _) };
         }
-        return;
-    }
-    SIGNALED.store(true, Ordering::Release);
-    if !grant.is_null() {
-        let mut handles = [grant, std::ptr::null_mut()];
-        let mut count = 1u32;
-        if let Some(p) = parent {
-            handles[1] = p as _;
-            count = 2;
-        }
-        // SAFETY: `handles[..count]` contains valid open handles live for the wait; `grant` is closed once.
-        unsafe {
-            WaitForMultipleObjects(count, handles.as_ptr(), 0, 5_000);
-            CloseHandle(grant);
-        }
-    }
-    if let Some(p) = parent {
-        // SAFETY: `p` is a valid open process handle owned by this function and closed once.
-        unsafe { CloseHandle(p as _) };
-    }
+        true
+    });
 }
 
 /// In a child a parent followed (it made our event): true, and the pipe to the launcher
