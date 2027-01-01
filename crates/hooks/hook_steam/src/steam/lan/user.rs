@@ -157,10 +157,7 @@ pub fn auth_verdict(ticket: *const u8, len: i32, user: u64, peer: PeerId) -> i32
         .and_then(|n| unsafe { crate::sys::ffi::bounded_bytes(ticket, n, 65536) })
         .unwrap_or(&[]);
     let proves = lan.check_auth_ticket(bytes, peer);
-    let wants_proof = lan
-        .presence(peer)
-        .iter()
-        .any(|(k, v)| k == KEY_TICKETS && v == "1");
+    let wants_proof = lan.presence_value(peer, KEY_TICKETS).as_deref() == Some("1");
     match proves {
         Some(true) => 0,
         Some(false) => {
