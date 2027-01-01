@@ -609,7 +609,7 @@ pub(super) fn pump_udp_once(
             self.0.clear();
         }
     }
-    let mut conn_cache = ClearConnCacheGuard(&mut bufs.conn_cache);
+    let conn_cache = ClearConnCacheGuard(&mut bufs.conn_cache);
     if let Some(first) = bufs.first.get(..n) {
         process_udp_datagram(
             InboundUdp {
