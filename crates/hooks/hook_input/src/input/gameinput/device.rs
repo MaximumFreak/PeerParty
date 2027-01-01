@@ -223,19 +223,21 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
 
 /// Cached wrapper around `device_pnp_key` keyed by `identity(device)` so high-rate
 /// keyboard/mouse readings avoid redundant `QueryInterface`/`GetPnpPath` calls.
+/// Checks a small lock-free seqlock slot cache before locking `STATE.pnp_keys`.
 /// Entries are evicted FIFO at `MAX_PNP_KEYS` and cleared on disconnect/`devices_changed`.
 pub(super) fn cached_device_pnp_key(device: usize) -> Option<u64> {
     let Some(id) = identity(device) else {
         return device_pnp_key(device);
     };
-    if let Some((_, key)) = STATE
-        .pnp_keys
-        .lock()
-        .iter()
-        .find(|(d, _)| *d == id)
-        .copied()
-    {
+    if let Some(key) = STATE.pnp_keys_fast.get(id) {
         return key;
+    }
+    {
+        let cache = STATE.pnp_keys.lock();
+        if let Some((_, key)) = cache.iter().find(|(d, _)| *d == id).copied() {
+            STATE.pnp_keys_fast.store(id, key);
+            return key;
+        }
     }
     let key = device_pnp_key(device);
     let mut cache = STATE.pnp_keys.lock();
@@ -243,10 +245,12 @@ pub(super) fn cached_device_pnp_key(device: usize) -> Option<u64> {
         entry.1 = key;
     } else {
         if cache.len() >= MAX_PNP_KEYS {
-            cache.remove(0);
+            let (evicted_id, _) = cache.remove(0);
+            STATE.pnp_keys_fast.invalidate(evicted_id);
         }
         cache.push((id, key));
     }
+    STATE.pnp_keys_fast.store(id, key);
     key
 }
 
@@ -639,10 +643,7 @@ pub(super) fn note_seen_device(dev_id: usize, device: usize, timestamp: u64, sta
         }
     }
     if disconnected {
-        let mut cache = STATE.pnp_keys.lock();
-        if let Some(k) = cache.iter().position(|(d, _)| *d == dev_id) {
-            cache.swap_remove(k);
-        }
+        STATE.invalidate_pnp_key(dev_id);
     }
     if old_ref != 0 {
         // SAFETY: `old_ref` is a live AddRef'd `IGameInputDevice` removed from `STATE.seen_devices`.

@@ -111,19 +111,29 @@ pub(super) fn bound_port(
     None
 }
 
+#[cfg(test)]
 pub(super) fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
-    if let Some(h) = d.hid
+    joystick_fields(d.this, d.hid, d.xinput_side, snap, real_down)
+}
+
+pub(super) fn joystick_fields(
+    this: usize,
+    hid: Option<device::Hid>,
+    xinput_side: bool,
+    snap: &InputSnapshot,
+    real_down: u32,
+) -> Joy {
+    if let Some(h) = hid
         && let Some((port, own_key)) = device::own_pad_port(&h, snap)
     {
-        if d.xinput_side {
+        if xinput_side {
             // Windows 10/11 suppresses HID/DirectInput reports to background windows for
             // modern Xbox GIP controllers (`xinputhid.sys`), while XInput/SHM still carries
             // live state. Serve this copy's `&IG_` joystick from the matching port's live
             // XInput/virtual pad instead of passing through a potentially silent HID buffer.
             if !STATE.log_once.xinput_side_pad.swap(true, Ordering::Relaxed) {
                 log!(
-                    "input: DirectInput XInput-side joystick {:#x} (port {port}, HID {:04x}:{:04x}) served from live XInput/virtual pad",
-                    d.this,
+                    "input: DirectInput XInput-side joystick {this:#x} (port {port}, HID {:04x}:{:04x}) served from live XInput/virtual pad",
                     h.vid,
                     h.pid
                 );
@@ -133,29 +143,24 @@ pub(super) fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
         note_own_hid_read(own_key);
         return Joy::Own;
     }
-    let is_standby_carrier = d.this != 0 && d.this == STATE.standby_dev.load(Ordering::Relaxed);
+    let is_standby_carrier = this != 0 && this == STATE.standby_dev.load(Ordering::Relaxed);
     if is_standby_carrier && snap.any_pad_connected() {
         // Yield if the game already opened this copy's real own joystick on another handle.
-        if has_other_own_joystick(d.this, snap) {
+        if has_other_own_joystick(this, snap) {
             return Joy::Rest;
         }
     }
     let others = !is_standby_carrier
-        && d.hid
-            .is_some_and(|h| device::is_others(&h, snap) && h.placed())
-        && (!d.xinput_side || xinput_isolated(snap));
+        && hid.is_some_and(|h| device::is_others(&h, snap) && h.placed())
+        && (!xinput_side || xinput_isolated(snap));
     if !snap.any_pad_connected() || others {
         return Joy::Rest;
     }
     let (eligible, eligible_len) = collect_eligible(snap, |raw_vp| {
         (raw_vp.xinput_slot.is_none() && own_hid_read(raw_vp.hid_key))
-            || (raw_vp.hid_key != 0 && has_other_own_joystick_for_key(d.this, raw_vp.hid_key))
+            || (raw_vp.hid_key != 0 && has_other_own_joystick_for_key(this, raw_vp.hid_key))
     });
-    match bound_port(
-        d.this,
-        eligible.get(..eligible_len).unwrap_or(&[]),
-        real_down,
-    ) {
+    match bound_port(this, eligible.get(..eligible_len).unwrap_or(&[]), real_down) {
         Some(pad) => Joy::Pad(pad),
         None => Joy::Rest,
     }
