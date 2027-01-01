@@ -781,7 +781,7 @@ unsafe fn plan_udp_send_body(st: &State, s: usize, to: *const u8, len: i32) -> U
 /// If non-null, `salen` must be readable and `sa` must be writable for `*salen.min(28)` bytes.
 pub unsafe fn rewrite_inbound_addr(s: usize, sa: *mut u8, salen: *mut i32) {
     let Some(st) = state() else { return };
-    if sa.is_null() || salen.is_null() || bypassed() || is_own_socket(s) {
+    if sa.is_null() || salen.is_null() || bypassed() {
         return;
     }
     // SAFETY: Caller guarantees `salen` is non-null and readable.
@@ -791,6 +791,9 @@ pub unsafe fn rewrite_inbound_addr(s: usize, sa: *mut u8, salen: *mut i32) {
         return;
     };
     let ip = *src.ip();
+    if !ip.is_loopback() || is_own_socket(s) {
+        return;
+    }
 
     // 1. Reply from our companion external UDP alias -> restore real external sender.
     if ip == Ipv4Addr::LOCALHOST

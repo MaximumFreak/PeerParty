@@ -256,12 +256,16 @@ fn on_present(swap: usize, lower: bool, cached_desc: Option<SwapChainDesc>) {
     }
     let (f, cap) = if lower { (None, false) } else { (f, cap) };
     if f.is_none() && !cap {
-        let api = if swap_ref.device_d3d11().is_some() {
-            "d3d11"
-        } else if swap_ref.device_d3d12().is_some() {
-            "d3d12"
-        } else {
-            "dxgi"
+        let cached_kind = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states")
+            .peek_mut(swap)
+            .map(|s| s.kind);
+        let api = match cached_kind {
+            Some(Kind::D3d11(_)) => "d3d11",
+            Some(Kind::D3d12(_)) => "d3d12",
+            Some(Kind::Other) => "dxgi",
+            None if swap_ref.device_d3d11().is_some() => "d3d11",
+            None if swap_ref.device_d3d12().is_some() => "d3d12",
+            None => "dxgi",
         };
         if !lower && api != "dxgi" {
             super::note_higher_layer_present(desc.window, api);
