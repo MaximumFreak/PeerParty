@@ -79,7 +79,7 @@ pub fn pace() {
         else {
             return;
         };
-        if !((!link.pace.is_null() && h.sync_active()) || h.pace_active()) {
+        if h.dmabuf_active() || !((!link.pace.is_null() && h.sync_active()) || h.pace_active()) {
             return;
         }
         std::sync::Arc::clone(link)
