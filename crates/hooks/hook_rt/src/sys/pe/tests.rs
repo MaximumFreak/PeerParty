@@ -262,7 +262,18 @@ fn write_slot_rejects_null_and_unaligned_pointers() {
     unsafe {
         assert!(!write_slot(std::ptr::null_mut(), 0x1234));
         assert!(!write_slot(unaligned, 0x1234));
+        assert_eq!(
+            write_slot_status(std::ptr::null_mut(), 0x1234),
+            WriteSlotStatus::Failed
+        );
+        assert_eq!(
+            write_slot_status(unaligned, 0x1234),
+            WriteSlotStatus::Failed
+        );
     }
+    assert!(WriteSlotStatus::Ok.written());
+    assert!(WriteSlotStatus::WrittenRestoreFailed.written());
+    assert!(!WriteSlotStatus::Failed.written());
     assert_eq!(buf, [0, 0]);
 }
 

@@ -1,12 +1,14 @@
 //! The underlying disassembler should be opaque to the outside.
-use std::slice;
 
 /// Upper bound on bytes read from a single target prologue during disassembly.
 const MAX_READ_BYTES: usize = 128;
 
 struct ReadCursor {
+  target: usize,
   ptr: *const u8,
   remaining: usize,
+  buf: [u8; MAX_READ_BYTES],
+  read: usize,
 }
 
 /// A x86/x64 disassembler.
@@ -19,8 +21,11 @@ impl Disassembler {
   /// Creates a default x86 disassembler.
   pub fn new(target: *const ()) -> Disassembler {
     let mut cursor = Box::new(ReadCursor {
+      target: target as usize,
       ptr: target as *const u8,
       remaining: MAX_READ_BYTES,
+      buf: [0u8; MAX_READ_BYTES],
+      read: 0,
     });
     unsafe {
       let mut ud = ::std::mem::zeroed();
@@ -36,13 +41,20 @@ impl Disassembler {
   }
 
   /// Reads one byte from a pointer and advances it, returning `-1` (EOF) once
-  /// the bounded prologue window is exhausted.
+  /// the bounded prologue window is exhausted. Records every read byte into
+  /// `cursor.buf` so `Instruction::new` never re-reads live executable memory.
   unsafe extern "C" fn udis_read_address(ud: *mut udis::ud) -> libc::c_int {
     let cursor = udis::ud_get_user_opaque_data(ud) as *mut ReadCursor;
-    if cursor.is_null() || (*cursor).ptr.is_null() || (*cursor).remaining == 0 {
+    if cursor.is_null()
+      || (*cursor).ptr.is_null()
+      || (*cursor).remaining == 0
+      || (*cursor).read >= MAX_READ_BYTES
+    {
       return -1;
     }
     let result = *(*cursor).ptr;
+    (*cursor).buf[(*cursor).read] = result;
+    (*cursor).read += 1;
     (*cursor).ptr = (*cursor).ptr.add(1);
     (*cursor).remaining -= 1;
     libc::c_int::from(result)
@@ -66,9 +78,13 @@ impl Instruction {
   pub unsafe fn new(disasm: &mut Disassembler, address: *const ()) -> Option<Self> {
     let instruction_bytes = udis::ud_disassemble(&mut disasm.ud) as usize;
     if (1..=MAX_INSN_LEN).contains(&instruction_bytes) {
+      let offset = (address as usize).checked_sub(disasm._cursor.target)?;
+      let end = offset.checked_add(instruction_bytes)?;
+      if end > disasm._cursor.read {
+        return None;
+      }
       let mut bytes = [0u8; MAX_INSN_LEN];
-      let src = slice::from_raw_parts(address as *const u8, instruction_bytes);
-      bytes[..instruction_bytes].copy_from_slice(src);
+      bytes[..instruction_bytes].copy_from_slice(&disasm._cursor.buf[offset..end]);
       Some(Instruction {
         address: address as usize,
         mnemonic: udis::ud_insn_mnemonic(&disasm.ud),
@@ -310,5 +326,27 @@ mod tests {
     assert_eq!(insn(&[0x90, 0x90]).rip_displacement_offset(0), None);
     let inst = insn(&[0x83, 0x3D, 0x10, 0x20, 0x30, 0x40, 0x01]);
     assert_eq!(inst.rip_displacement_offset(0x1111_2222), None);
+  }
+
+  #[test]
+  fn disassemble_copies_decoded_bytes_from_cursor_buffer() {
+    // Sequence of distinct x86/x86-64 instructions followed by NOP padding.
+    let mut code = [0x90u8; MAX_READ_BYTES];
+    // nop; push rbp/ebp; ret;
+    code[0] = 0x90;
+    code[1] = 0x55;
+    code[2] = 0xC3;
+    let base = code.as_ptr() as *const ();
+    let mut disasm = Disassembler::new(base);
+    unsafe {
+      let i0 = Instruction::new(&mut disasm, base).expect("first instruction");
+      assert_eq!(i0.as_slice(), &[0x90]);
+      let a1 = (base as usize + i0.len()) as *const ();
+      let i1 = Instruction::new(&mut disasm, a1).expect("second instruction");
+      assert_eq!(i1.as_slice(), &[0x55]);
+      let a2 = (a1 as usize + i1.len()) as *const ();
+      let i2 = Instruction::new(&mut disasm, a2).expect("third instruction");
+      assert_eq!(i2.as_slice(), &[0xC3]);
+    }
   }
 }
