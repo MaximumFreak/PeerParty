@@ -42,17 +42,17 @@ impl Devices {
     /// Combined state of every connected keyboard and mouse, for the focused pane of a
     /// split-screen session when it isn't bound to one specific device.
     pub fn combined_kbm(&self, cursor: Option<(i32, i32)>) -> (VirtualKeyboard, VirtualMouse) {
-        combined_excluding(&self.keyboards, &self.mice, cursor, &[], &[])
+        (
+            combined_keyboards_excluding(&self.keyboards, &[]),
+            combined_mice_excluding(&self.mice, cursor, &[]),
+        )
     }
 }
 
-pub(super) fn combined_excluding(
+pub(super) fn combined_keyboards_excluding(
     keyboards: &HashMap<u64, VirtualKeyboard>,
-    mice: &HashMap<u64, VirtualMouse>,
-    cursor: Option<(i32, i32)>,
     exclude_kbs: &[u64],
-    exclude_mice: &[u64],
-) -> (VirtualKeyboard, VirtualMouse) {
+) -> VirtualKeyboard {
     let mut kb = VirtualKeyboard {
         active: true,
         ..Default::default()
@@ -65,6 +65,14 @@ pub(super) fn combined_excluding(
             *dst |= *src;
         }
     }
+    kb
+}
+
+pub(super) fn combined_mice_excluding(
+    mice: &HashMap<u64, VirtualMouse>,
+    cursor: Option<(i32, i32)>,
+    exclude_mice: &[u64],
+) -> VirtualMouse {
     let mut ms = VirtualMouse {
         active: true,
         ..Default::default()
@@ -88,7 +96,7 @@ pub(super) fn combined_excluding(
         ms.cursor_x = cx;
         ms.cursor_y = cy;
     }
-    (kb, ms)
+    ms
 }
 
 /// Whether a Raw Input KBM device is a keyboard or a mouse.
@@ -359,26 +367,15 @@ pub(super) fn apply_kbm_profile(
         PaneProjection,
     ),
 ) {
-    let shared_kbm = if is_focus
-        && (profile.keyboard == KbmDeviceBinding::Shared
-            || profile.mouse == KbmDeviceBinding::Shared)
-    {
-        Some(combined_excluding(
-            keyboards,
-            mice,
-            focus_cursor,
-            pinned_kbs,
-            pinned_mice,
-        ))
-    } else {
-        None
-    };
-
     // Keyboard (independent of mouse).
     match profile.keyboard {
         KbmDeviceBinding::None => s.keyboard = VirtualKeyboard::default(),
         KbmDeviceBinding::Shared => {
-            s.keyboard = shared_kbm.map_or_else(VirtualKeyboard::default, |(kb, _)| kb);
+            s.keyboard = if is_focus {
+                combined_keyboards_excluding(keyboards, pinned_kbs)
+            } else {
+                VirtualKeyboard::default()
+            };
         }
         KbmDeviceBinding::Pinned(kb_key) => {
             let mut kb = keyboards.get(&kb_key).copied().unwrap_or_default();
@@ -392,7 +389,8 @@ pub(super) fn apply_kbm_profile(
     match profile.mouse {
         KbmDeviceBinding::None => s.mouse = VirtualMouse::default(),
         KbmDeviceBinding::Shared => {
-            if let Some((_, mut ms)) = shared_kbm {
+            if is_focus {
+                let mut ms = combined_mice_excluding(mice, focus_cursor, pinned_mice);
                 ms.virtual_cursor = multi_mouse;
                 s.mouse = ms;
                 if !multi_mouse {
@@ -800,5 +798,100 @@ impl Kbm {
                 .cursor_y
                 .clamp(0, i32::try_from(h.saturating_sub(1)).unwrap_or(i32::MAX));
         }
+    }
+}
+
+#[cfg(test)]
+mod split_kbm_tests {
+    use super::*;
+
+    #[test]
+    fn combined_keyboards_and_mice_respect_exclusions_independently() {
+        let mut kb1 = VirtualKeyboard::default();
+        kb1.set(0x41, true);
+        let mut kb2 = VirtualKeyboard::default();
+        kb2.set(0x42, true);
+        let mut keyboards = HashMap::new();
+        keyboards.insert(1, kb1);
+        keyboards.insert(2, kb2);
+
+        let kb = combined_keyboards_excluding(&keyboards, &[1]);
+        assert!(kb.active);
+        assert!(!kb.is_down(0x41));
+        assert!(kb.is_down(0x42));
+
+        let mut mice = HashMap::new();
+        mice.insert(
+            10,
+            VirtualMouse {
+                buttons: 1,
+                delta_x: 5,
+                cursor_x: 10,
+                cursor_y: 20,
+                ..Default::default()
+            },
+        );
+        mice.insert(
+            20,
+            VirtualMouse {
+                buttons: 2,
+                delta_x: 7,
+                cursor_x: 30,
+                cursor_y: 40,
+                ..Default::default()
+            },
+        );
+
+        let ms = combined_mice_excluding(&mice, Some((100, 200)), &[10]);
+        assert!(ms.active);
+        assert_eq!(ms.buttons, 2);
+        assert_eq!(ms.delta_x, 7);
+        assert_eq!((ms.cursor_x, ms.cursor_y), (100, 200));
+    }
+
+    #[test]
+    fn apply_kbm_profile_handles_mixed_shared_and_pinned_bindings() {
+        let mut kb_shared = VirtualKeyboard::default();
+        kb_shared.set(0x57, true);
+        let mut kb_pinned = VirtualKeyboard::default();
+        kb_pinned.set(0x41, true);
+        let mut keyboards = HashMap::new();
+        keyboards.insert(1, kb_shared);
+        keyboards.insert(2, kb_pinned);
+
+        let mut mice = HashMap::new();
+        mice.insert(
+            10,
+            VirtualMouse {
+                buttons: 1,
+                ..Default::default()
+            },
+        );
+        mice.insert(
+            20,
+            VirtualMouse {
+                buttons: 4,
+                ..Default::default()
+            },
+        );
+
+        let profile = InstanceInputs {
+            keyboard: KbmDeviceBinding::Shared,
+            mouse: KbmDeviceBinding::Pinned(20),
+            ..Default::default()
+        };
+        let mut snap = InputSnapshot::default();
+        apply_kbm_profile(
+            &mut snap,
+            &profile,
+            &keyboards,
+            &mice,
+            (&[2], &[20]),
+            (true, false, None, PaneProjection::default()),
+        );
+        assert!(snap.keyboard.is_down(0x57));
+        assert!(!snap.keyboard.is_down(0x41));
+        assert_eq!(snap.mouse.buttons, 4);
+        assert_eq!(snap.mouse.device_key, 20);
     }
 }
