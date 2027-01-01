@@ -187,10 +187,59 @@ fn should_disable_wine_fullscreen_hack(
     all(not(unix), not(test)),
     expect(dead_code, reason = "used only on Unix targets")
 )]
-fn patch_wine_user_reg_x11_grab(contents: &str) -> String {
+fn patch_wine_user_reg_x11_grab(contents: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+
     const SECTION: &str = r"Software\\Wine\\X11 Driver";
     const GRAB_FS: &str = r#""GrabFullscreen"="N""#;
     const GRAB_PTR: &str = r#""GrabPointer"="N""#;
+
+    // Fast-path pre-scan: avoid allocating a Vec<String> for every line in a 1-5 MB
+    // `user.reg` when `[Software\\Wine\\X11 Driver]` already disables both grabs.
+    {
+        let mut in_section = false;
+        let mut saw_fs_n = false;
+        let mut saw_ptr_n = false;
+        let mut needs_patch = false;
+        for line in contents.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix('[')
+                && let Some((sec, _)) = rest.split_once(']')
+            {
+                if in_section && !(saw_fs_n && saw_ptr_n) {
+                    needs_patch = true;
+                    break;
+                }
+                in_section = sec.eq_ignore_ascii_case(SECTION);
+                if in_section {
+                    saw_fs_n = false;
+                    saw_ptr_n = false;
+                }
+                continue;
+            }
+            if in_section && let Some((k, _)) = trimmed.split_once('=') {
+                let k_trim = k.trim();
+                if k_trim.eq_ignore_ascii_case(r#""GrabFullscreen""#) {
+                    if trimmed == GRAB_FS {
+                        saw_fs_n = true;
+                    } else {
+                        needs_patch = true;
+                        break;
+                    }
+                } else if k_trim.eq_ignore_ascii_case(r#""GrabPointer""#) {
+                    if trimmed == GRAB_PTR {
+                        saw_ptr_n = true;
+                    } else {
+                        needs_patch = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !needs_patch && saw_fs_n && saw_ptr_n {
+            return Cow::Borrowed(contents);
+        }
+    }
 
     let mut out: Vec<String> = Vec::new();
     let mut in_section = false;
@@ -262,7 +311,7 @@ fn patch_wine_user_reg_x11_grab(contents: &str) -> String {
     if !result.is_empty() {
         result.push('\n');
     }
-    result
+    Cow::Owned(result)
 }
 
 /// Returns `Some(runtime_dir)` when `PEERPARTY_RUNTIME_DIR` / `shared_frame_dir()` sits
