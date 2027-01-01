@@ -440,6 +440,18 @@ unsafe fn park_on_entry(pi: &PROCESS_INFORMATION, entry: u32) -> Result<(), Wow6
     }
 }
 
+/// Brief spin-yield window before falling back to sleeping in [`park`], avoiding
+/// Windows' default ~15.6 ms timer quantum during fast WOW64 loader/DLL transitions
+/// without burning CPU on slow antivirus scans.
+const PARK_SPIN_YIELD_WINDOW: Duration = Duration::from_micros(250);
+const PARK_POLL_INTERVAL: Duration = Duration::from_millis(1);
+
+/// Returns `None` during the initial spin-yield window (caller should `yield_now`) or
+/// `Some(interval)` once `elapsed` reaches [`PARK_SPIN_YIELD_WINDOW`].
+fn park_poll_step(elapsed: Duration) -> Option<Duration> {
+    (elapsed >= PARK_SPIN_YIELD_WINDOW).then_some(PARK_POLL_INTERVAL)
+}
+
 /// Resumes the main thread and suspends it again once it spins on the `jmp $` at `at`
 /// (and has set `flag`, when given).
 ///
@@ -459,7 +471,31 @@ unsafe fn park(
         }
         let mut last = 0u32;
         loop {
-            thread::sleep(Duration::from_millis(2));
+            match park_poll_step(started.elapsed()) {
+                None => thread::yield_now(),
+                Some(d) => thread::sleep(d),
+            }
+            // When the stub sets `flag` before spinning, check it remotely before calling
+            // `SuspendThread` so the game's main thread runs uninterrupted until parked.
+            if let Some(f) = flag
+                && !read_bytes::<1>(pi.hProcess, f).is_ok_and(|b| b.first() == Some(&1))
+            {
+                let mut code = 0u32;
+                if GetExitCodeProcess(pi.hProcess, &mut code) != 0 && code != STILL_ACTIVE as u32 {
+                    return Err(Wow64Error(format!(
+                        "the game had already ended with exit code {code} ({code:#010X}) {:.1} s after it started, without stopping where PeerParty waits for it (at {at:#x}; last seen at {last:#x})",
+                        started.elapsed().as_secs_f64()
+                    )));
+                }
+                if started.elapsed() > LOADER_TIMEOUT {
+                    let _ = SuspendThread(pi.hThread);
+                    return Err(Wow64Error(format!(
+                        "the game never reached its entry point within {} s (waited at {at:#x}; last seen at {last:#x})",
+                        LOADER_TIMEOUT.as_secs()
+                    )));
+                }
+                continue;
+            }
             if SuspendThread(pi.hThread) == u32::MAX {
                 // An ending thread can't be suspended (access denied): the thread ran
                 // past the stub, so the game started without the hook, and has quit.
@@ -510,10 +546,26 @@ unsafe fn park(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::{
-        LOAD_STUB_SPIN_OFFSET, build_load_library_stub, build_resume_tail, pe32_has_data_dir,
-        pe32_table_entry_rva,
+        LOAD_STUB_SPIN_OFFSET, PARK_POLL_INTERVAL, PARK_SPIN_YIELD_WINDOW, build_load_library_stub,
+        build_resume_tail, park_poll_step, pe32_has_data_dir, pe32_table_entry_rva,
     };
+
+    #[test]
+    fn park_poll_step_yields_briefly_then_sleeps() {
+        assert_eq!(park_poll_step(Duration::ZERO), None);
+        assert_eq!(park_poll_step(Duration::from_micros(249)), None);
+        assert_eq!(
+            park_poll_step(PARK_SPIN_YIELD_WINDOW),
+            Some(PARK_POLL_INTERVAL)
+        );
+        assert_eq!(
+            park_poll_step(Duration::from_millis(50)),
+            Some(PARK_POLL_INTERVAL)
+        );
+    }
 
     #[test]
     fn load_library_stub_and_resume_tail_encode_valid_x86_sequence() {
