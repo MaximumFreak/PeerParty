@@ -68,13 +68,17 @@ fn handle_in(inv: &mut Inventory, method: &str, path: &str, body: &Json) -> (u16
                 .chars()
                 .take(64)
                 .collect::<String>();
-            let id = inv
-                .session
-                .as_ref()
-                .map(|s| s.0.clone())
-                .unwrap_or_else(encoding::uuid);
-            inv.session = Some((id.clone(), platform.clone()));
-            ok(202, session_json(&id, &platform))
+            let (id, platform) = match &mut inv.session {
+                Some((id, existing_platform)) => {
+                    *existing_platform = platform;
+                    (id.as_str(), existing_platform.as_str())
+                }
+                slot @ None => {
+                    let (id, platform) = slot.insert((encoding::uuid(), platform));
+                    (id.as_str(), platform.as_str())
+                }
+            };
+            ok(202, session_json(id, platform))
         }
         ("GET", (Some("session"), None, false)) => match &inv.session {
             Some((id, platform)) => ok(200, session_json(id, platform)),
@@ -144,30 +148,22 @@ fn entitlement(body: &Json) -> (u16, String) {
                 .collect::<String>(),
         )
     };
-    match body
-        .get("platform_id")
-        .as_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "twitch" => {
-            return (
-                409,
-                error_body(true, "not_linked", "the platform account isn't linked"),
-            );
-        }
-        "amazon" => {
-            return (
-                409,
-                error_body(
-                    true,
-                    "missing_portal_information",
-                    "the platform account isn't linked",
-                ),
-            );
-        }
-        _ => {}
+    let platform_id = body.get("platform_id").as_str().unwrap_or_default();
+    if platform_id.eq_ignore_ascii_case("twitch") {
+        return (
+            409,
+            error_body(true, "not_linked", "the platform account isn't linked"),
+        );
+    }
+    if platform_id.eq_ignore_ascii_case("amazon") {
+        return (
+            409,
+            error_body(
+                true,
+                "missing_portal_information",
+                "the platform account isn't linked",
+            ),
+        );
     }
     ok(
         200,

@@ -304,9 +304,14 @@ fn respond_session(status: u16, id: &str, lobby: &Lobby) -> HttpResponse {
         text(&m, "branch"),
     );
     let mut view = render_session_body(lobby, 0);
-    let (change_number, etag, _) = super::super::state()
-        .mpsd
-        .record_view(id, &scid, &template, &name, &branch, &view);
+    let (change_number, etag, _) = super::super::state().mpsd.record_view(
+        id,
+        &scid,
+        &template,
+        &name,
+        &branch,
+        std::borrow::Cow::Borrowed(&view),
+    );
     set_field(&mut view, "changeNumber", Json::u64(change_number));
     HttpResponse::json(status, view.to_string()).with_header("ETag", format!("\"{etag}\""))
 }

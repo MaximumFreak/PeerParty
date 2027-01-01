@@ -16,6 +16,7 @@
 //! `multiplayer_serializers.cpp`).
 
 use peerparty_core::sync::traced::Mutex;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 
 use crate::https::server::{HttpResponse, Request};
@@ -115,7 +116,7 @@ impl MpsdState {
         template: &str,
         name: &str,
         branch: &str,
-        view: &Json,
+        view: Cow<'_, Json>,
     ) -> (u64, String, bool) {
         let mut t = super::lock_sdk(&self.track, "xboxlive.mpsd.track");
         match t.map.get_mut(id) {
@@ -123,7 +124,7 @@ impl MpsdState {
                 let changed = entry.last_view != *view;
                 if changed {
                     entry.change_number += 1;
-                    entry.last_view = view.clone();
+                    entry.last_view = view.into_owned();
                 }
                 let etag = format!("{}:{}", entry.branch, entry.change_number);
                 (entry.change_number, etag, changed)
@@ -142,7 +143,7 @@ impl MpsdState {
                         name: name.to_string(),
                         branch: branch.to_string(),
                         change_number,
-                        last_view: view.clone(),
+                        last_view: view.into_owned(),
                     },
                     MAX_TRACKED_SESSIONS,
                     true,
@@ -217,9 +218,10 @@ pub(crate) fn on_lobby_change(id: &str) {
     let name = text(&m, "name");
     let branch = text(&m, "branch");
     let view = render_session_body(&lobby, 0);
-    let (change_number, _, changed) = super::state()
-        .mpsd
-        .record_view(id, &scid, &template, &name, &branch, &view);
+    let (change_number, _, changed) =
+        super::state()
+            .mpsd
+            .record_view(id, &scid, &template, &name, &branch, Cow::Owned(view));
     if changed {
         super::rta::push_shoulder_tap(&scid, &template, &name, &branch, change_number);
     }
