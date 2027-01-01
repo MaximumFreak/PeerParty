@@ -775,10 +775,7 @@ fn drain_mailbox(
         }
     }
     st.drained_mailbox.clear();
-    if need_send_state && !send_server_state(writer, st) {
-        return false;
-    }
-    true
+    !need_send_state || send_server_state(writer, st)
 }
 
 fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> bool {
