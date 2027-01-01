@@ -1,10 +1,8 @@
 //! XInput export hooks and consolidated process-global hook state.
 //!
 //! ## Lock Discipline
-//! - `STATE.real_cache[0..4]` are independent leaf locks (`peerparty_base::sync::traced::Mutex`),
-//!   never nested with each other or with any other `hook_input` lock, and never held
-//!   across real XInput FFI calls (`real_xinput` releases the slot lock before invoking
-//!   the detour target and re-acquires it to store the result).
+//! - `STATE.real_cache[0..4]` are lock-free per-slot seqlocks (`real_cache::RealXInputCache`),
+//!   with zero mutex acquisitions on read hits or writes.
 //! - `STATE.own_hid_read`, `STATE.log_once`, and `XINPUT_STATE`
 //!   (in `state.rs`) are lock-free atomics on the per-frame XInput polling fast path.
 //! - `STATE.start` is a write-once `OnceLock<Instant>`.
@@ -12,8 +10,10 @@
 //!   (`xinput1_3.dll` / `xinput9_1_0.dll` -> `xinput1_4.dll`) from double-routing.
 
 mod exports;
+mod real_cache;
 mod route;
 
+use real_cache::RealXInputCache;
 pub(super) use route::{Route, pad_of_xinput, route_with};
 
 pub(super) use exports::*;
@@ -21,13 +21,6 @@ pub(super) use exports::*;
 use super::seat::*;
 use super::xinput_prime::prime_xinput14;
 use super::*;
-
-/// Short per-slot cache for `real_xinput` so 1000+ Hz WGI/DirectInput/GameInput polling
-/// threads across multiple split-screen copies don't hammer the XInput kernel driver.
-struct RealXInputCache {
-    at_us: u64,
-    state: Option<[u8; 16]>,
-}
 
 /// One-shot diagnostic log guards and change-detection tags for XInput hooks.
 struct XInputLogOnce {
@@ -61,7 +54,7 @@ impl XInputLogOnce {
 /// Consolidated process-global state for the XInput hook module (complementing the
 /// shared hot-path counters in `state::XINPUT_STATE`).
 struct XInputHookState {
-    real_cache: [Mutex<RealXInputCache>; 4],
+    real_cache: [RealXInputCache; 4],
     start: OnceLock<std::time::Instant>,
     /// This copy's own HID controllers (`hid_key`s), once the game reads them natively
     /// (direct HID, Raw Input, or DirectInput): XInput and Windows.Gaming.Input don't
@@ -73,15 +66,7 @@ struct XInputHookState {
 impl XInputHookState {
     const fn new() -> Self {
         Self {
-            real_cache: [const {
-                Mutex::new(
-                    "input.xinput.real_cache",
-                    RealXInputCache {
-                        at_us: 0,
-                        state: None,
-                    },
-                )
-            }; 4],
+            real_cache: [const { RealXInputCache::new() }; 4],
             start: OnceLock::new(),
             own_hid_read: [const { AtomicU64::new(0) };
                 peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE],
@@ -95,7 +80,7 @@ static STATE: XInputHookState = XInputHookState::new();
 pub(super) fn reset_xinput_shm_fallback() {
     GLOBALS.xinput.reset_shm_fallback();
     for cache in &STATE.real_cache {
-        super::lock_state(cache, "xinput::real_cache").at_us = 0;
+        cache.invalidate();
     }
 }
 
@@ -853,11 +838,10 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
         return None;
     }
     let cache_slot = STATE.real_cache.get(idx);
-    let now_us = if let Some(slot_mutex) = cache_slot {
+    let now_us = if let Some(cache) = cache_slot {
         let now = since_start_us();
-        let c = super::lock_state(slot_mutex, "xinput::real_cache");
-        if c.at_us != 0 && now.saturating_sub(c.at_us) < REAL_XINPUT_TTL_US {
-            return c.state;
+        if let Some(hit) = cache.read(now, REAL_XINPUT_TTL_US) {
+            return hit;
         }
         now
     } else {
@@ -878,10 +862,8 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     let res = (unsafe { h.call(slot, s.as_mut_ptr()) } == 0)
         .then(|| s.first_chunk::<16>().copied())
         .flatten();
-    if let Some(slot_mutex) = cache_slot {
-        let mut c = super::lock_state(slot_mutex, "xinput::real_cache");
-        c.at_us = now_us;
-        c.state = res;
+    if let Some(cache) = cache_slot {
+        cache.write(now_us, res);
     }
     res
 }
