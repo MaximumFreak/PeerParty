@@ -523,7 +523,14 @@ mod tests {
     #[test]
     fn skipped_rescan_matches_reference_fresh_and_pending_decisions() {
         // `(done, last_submitted, pub_ready, last, slots)`
-        let cases: &[(u64, u64, Option<u64>, Option<(usize, u64)>, &[(usize, u64)])] = &[
+        type RescanCase<'a> = (
+            u64,
+            u64,
+            Option<u64>,
+            Option<(usize, u64)>,
+            &'a [(usize, u64)],
+        );
+        let cases: &[RescanCase<'_>] = &[
             (10, 10, Some(10), Some((0, 10)), &[(0, 10), (1, 11)]),
             (10, 10, Some(11), Some((0, 10)), &[(0, 10)]),
             (10, 10, Some(11), Some((0, 10)), &[(0, 10), (1, 12)]),
