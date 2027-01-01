@@ -50,9 +50,11 @@ $hasManifestPath = $false
 $targetsCore = $false
 $excludesCore = $false
 $hasTestThreads = $false
+$testThreadsArgs = @()
 $explicitPkgs = [System.Collections.Generic.List[string]]::new()
 $excludedPkgs = [System.Collections.Generic.List[string]]::new()
 $restArgs = [System.Collections.Generic.List[string]]::new()
+$cargoPassthroughArgs = [System.Collections.Generic.List[string]]::new()
 for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
     $a = $CargoArgs[$i]
     if ($a -eq '--') {
@@ -61,6 +63,7 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
                 $hasTestThreads = $true
             }
             $restArgs.Add($CargoArgs[$j])
+            $cargoPassthroughArgs.Add($CargoArgs[$j])
         }
         break
     }
@@ -70,9 +73,11 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
     }
     elseif ($a -eq '-p' -or $a -eq '--package') {
         $hasTarget = $true
+        $cargoPassthroughArgs.Add($a)
         if ($i + 1 -lt $CargoArgs.Count) {
             $pkg = $CargoArgs[$i + 1]
             $explicitPkgs.Add($pkg)
+            $cargoPassthroughArgs.Add($pkg)
             if ($pkg -eq 'peerparty_core') { $targetsCore = $true }
             $i++
         }
@@ -83,14 +88,17 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
     }
     elseif ($a -like '-p=*' -or $a -like '--package=*') {
         $hasTarget = $true
+        $cargoPassthroughArgs.Add($a)
         $pkg = $a.Substring($a.IndexOf('=') + 1)
         $explicitPkgs.Add($pkg)
         if ($pkg -eq 'peerparty_core') { $targetsCore = $true }
     }
     elseif ($a -eq '--exclude') {
+        $cargoPassthroughArgs.Add($a)
         if ($i + 1 -lt $CargoArgs.Count) {
             $pkg = $CargoArgs[$i + 1]
             $excludedPkgs.Add($pkg)
+            $cargoPassthroughArgs.Add($pkg)
             if ($pkg -eq 'peerparty_core') { $excludesCore = $true }
             $i++
         }
@@ -100,33 +108,39 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
         }
     }
     elseif ($a -like '--exclude=*') {
+        $cargoPassthroughArgs.Add($a)
         $pkg = $a.Substring($a.IndexOf('=') + 1)
         $excludedPkgs.Add($pkg)
         if ($pkg -eq 'peerparty_core') { $excludesCore = $true }
     }
     elseif ($a -eq '--test-threads') {
         $hasTestThreads = $true
-        $restArgs.Add($a)
         if ($i + 1 -lt $CargoArgs.Count) {
-            $restArgs.Add($CargoArgs[$i + 1])
+            $testThreadsArgs = @('--test-threads', $CargoArgs[$i + 1])
             $i++
+        }
+        else {
+            $testThreadsArgs = @('--test-threads')
         }
     }
     elseif ($a -like '--test-threads=*') {
         $hasTestThreads = $true
-        $restArgs.Add($a)
+        $testThreadsArgs = @($a)
     }
     elseif ($a -eq '--workspace') {
         $hasTarget = $true
         $hasWorkspace = $true
         $targetsCore = $true
+        $cargoPassthroughArgs.Add($a)
     }
     elseif ($a -eq '--manifest-path') {
         $hasTarget = $true
         $hasManifestPath = $true
         $restArgs.Add($a)
+        $cargoPassthroughArgs.Add($a)
         if ($i + 1 -lt $CargoArgs.Count) {
             $restArgs.Add($CargoArgs[$i + 1])
+            $cargoPassthroughArgs.Add($CargoArgs[$i + 1])
             $i++
         }
     }
@@ -134,9 +148,11 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
         $hasTarget = $true
         $hasManifestPath = $true
         $restArgs.Add($a)
+        $cargoPassthroughArgs.Add($a)
     }
     else {
         $restArgs.Add($a)
+        $cargoPassthroughArgs.Add($a)
     }
 }
 
@@ -150,7 +166,7 @@ if (-not $hasTarget) {
     $hasWorkspace = $true
     $targetsCore = -not $excludesCore
 }
-if ($CargoArgs.Count -gt 0) { $argsList += $CargoArgs }
+if ($cargoPassthroughArgs.Count -gt 0) { $argsList += $cargoPassthroughArgs }
 
 $useNextest = (-not $NoNextest) -and [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
 
@@ -165,14 +181,14 @@ try {
         if ($targetsCore -and -not $hasManifestPath -and $hasWorkspace -and $explicitPkgs.Count -eq 0) {
             # Cap nextest concurrency for peerparty_core only so other packages run at full parallelism.
             # Tolerate exit code 4 (NO_TESTS_RUN) on one half when a user filter matches only the other half.
-            & cargo nextest run --profile ci @coreThreadArgs --locked -p peerparty_core @restArgs
+            & cargo nextest run --profile ci @coreThreadArgs @testThreadsArgs --locked -p peerparty_core @restArgs
             $coreRc = $LASTEXITCODE
             if ($coreRc -ne 0 -and $coreRc -ne 4) { exit $coreRc }
             $otherExcludeArgs = @()
             foreach ($ex in $excludedPkgs) {
                 $otherExcludeArgs += @('--exclude', $ex)
             }
-            & cargo nextest run --profile ci --locked --workspace --exclude peerparty_core @otherExcludeArgs @restArgs
+            & cargo nextest run --profile ci @testThreadsArgs --locked --workspace --exclude peerparty_core @otherExcludeArgs @restArgs
             $otherRc = $LASTEXITCODE
             if ($otherRc -ne 0 -and $otherRc -ne 4) { exit $otherRc }
             if ($coreRc -eq 4 -and $otherRc -eq 4) { exit 4 }
@@ -183,11 +199,11 @@ try {
             foreach ($pkg in $explicitPkgs) {
                 if ($pkg -ne 'peerparty_core') { $nonCoreArgs += @('-p', $pkg) }
             }
-            & cargo nextest run --profile ci @coreThreadArgs --locked -p peerparty_core @restArgs
+            & cargo nextest run --profile ci @coreThreadArgs @testThreadsArgs --locked -p peerparty_core @restArgs
             $coreRc = $LASTEXITCODE
             if ($nonCoreArgs.Count -gt 0) {
                 if ($coreRc -ne 0 -and $coreRc -ne 4) { exit $coreRc }
-                & cargo nextest run --profile ci --locked @nonCoreArgs @restArgs
+                & cargo nextest run --profile ci @testThreadsArgs --locked @nonCoreArgs @restArgs
                 $otherRc = $LASTEXITCODE
                 if ($otherRc -ne 0 -and $otherRc -ne 4) { exit $otherRc }
                 if ($coreRc -eq 4 -and $otherRc -eq 4) { exit 4 }
@@ -198,12 +214,31 @@ try {
         else {
             $nextestArgs = @('run', '--profile', 'ci')
             if ($targetsCore -and -not $hasTestThreads) { $nextestArgs += @('--test-threads', '6') }
+            elseif ($testThreadsArgs.Count -gt 0) { $nextestArgs += $testThreadsArgs }
             $nextestArgs += $argsList
             & cargo nextest @nextestArgs
         }
     }
     else {
-        & cargo test @argsList
+        if ($testThreadsArgs.Count -gt 0) {
+            $cargoTestArgs = [System.Collections.Generic.List[string]]::new()
+            $inserted = $false
+            foreach ($tok in $argsList) {
+                $cargoTestArgs.Add($tok)
+                if (-not $inserted -and $tok -eq '--') {
+                    foreach ($tt in $testThreadsArgs) { $cargoTestArgs.Add($tt) }
+                    $inserted = $true
+                }
+            }
+            if (-not $inserted) {
+                $cargoTestArgs.Add('--')
+                foreach ($tt in $testThreadsArgs) { $cargoTestArgs.Add($tt) }
+            }
+            & cargo test @cargoTestArgs
+        }
+        else {
+            & cargo test @argsList
+        }
     }
     exit $LASTEXITCODE
 }

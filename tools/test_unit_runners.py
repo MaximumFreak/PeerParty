@@ -249,6 +249,59 @@ class UnitRunnersTests(unittest.TestCase):
             self.assertEqual(rc, 2, f"expected exit 2 for dangling {flag}")
             self.assertEqual(calls, [], f"cargo should not run for dangling {flag}")
 
+    def test_unit_sh_test_threads_nextest_passes_directly(self) -> None:
+        rc, calls = self._run_unit_sh(["-p", "peerparty_core", "--test-threads", "4"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            calls,
+            ["nextest run --profile ci --test-threads 4 --locked -p peerparty_core"],
+        )
+
+        rc_eq, calls_eq = self._run_unit_sh(["-p", "peerparty_core", "--test-threads=3"])
+        self.assertEqual(rc_eq, 0)
+        self.assertEqual(
+            calls_eq,
+            ["nextest run --profile ci --test-threads=3 --locked -p peerparty_core"],
+        )
+
+    def test_unit_sh_test_threads_cargo_test_placed_after_double_dash(self) -> None:
+        rc, calls = self._run_unit_sh(
+            ["--no-nextest", "-p", "peerparty_base", "--test-threads", "4"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            calls,
+            ["test --locked -p peerparty_base -- --test-threads 4"],
+        )
+
+        rc_eq, calls_eq = self._run_unit_sh(
+            ["--no-nextest", "-p", "peerparty_base", "--test-threads=2", "--", "--nocapture"]
+        )
+        self.assertEqual(rc_eq, 0)
+        self.assertEqual(
+            calls_eq,
+            ["test --locked -p peerparty_base -- --test-threads=2 --nocapture"],
+        )
+
+        rc_after, calls_after = self._run_unit_sh(
+            ["--no-nextest", "-p", "peerparty_base", "--", "--test-threads", "5", "--nocapture"]
+        )
+        self.assertEqual(rc_after, 0)
+        self.assertEqual(
+            calls_after,
+            ["test --locked -p peerparty_base -- --test-threads 5 --nocapture"],
+        )
+
+        rc_absent, calls_absent = self._run_unit_sh(
+            ["-p", "peerparty_base", "--test-threads", "3"],
+            with_nextest=False,
+        )
+        self.assertEqual(rc_absent, 0)
+        self.assertEqual(
+            calls_absent,
+            ["test --locked -p peerparty_base -- --test-threads 3"],
+        )
+
     def test_unit_ps1_contract_parity(self) -> None:
         text = UNIT_PS1.read_text(encoding="utf-8")
         self.assertIn("$env:PEERPARTY_HOOKS = 'none'", text)
@@ -285,6 +338,25 @@ class UnitRunnersTests(unittest.TestCase):
             text, r"elseif\s*\(\$a -eq '--manifest-path'\)\s*\{"
         )
         self.assertIn("$i++", manifest_branch)
+        # Ensure wrapper-parsed --test-threads is isolated and placed after -- for cargo test.
+        self.assertIn("$testThreadsArgs = @()", text)
+        self.assertIn(
+            "$cargoPassthroughArgs = [System.Collections.Generic.List[string]]::new()",
+            text,
+        )
+        tt_branch = self._extract_ps_branch(text, r"elseif\s*\(\$a -eq '--test-threads'\)\s*\{")
+        self.assertIn("$testThreadsArgs = @('--test-threads', $CargoArgs[$i + 1])", tt_branch)
+        self.assertNotIn("$restArgs.Add", tt_branch)
+        self.assertNotIn("$cargoPassthroughArgs.Add", tt_branch)
+        tt_eq_branch = self._extract_ps_branch(
+            text, r"elseif\s*\(\$a -like '--test-threads=\*'\)\s*\{"
+        )
+        self.assertIn("$testThreadsArgs = @($a)", tt_eq_branch)
+        self.assertNotIn("$restArgs.Add", tt_eq_branch)
+        self.assertNotIn("$cargoPassthroughArgs.Add", tt_eq_branch)
+        self.assertIn("@coreThreadArgs @testThreadsArgs --locked -p peerparty_core @restArgs", text)
+        self.assertIn("if ($testThreadsArgs.Count -gt 0)", text)
+        self.assertIn("$cargoTestArgs.Add('--')", text)
 
 
 if __name__ == "__main__":
