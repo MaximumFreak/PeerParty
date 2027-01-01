@@ -116,3 +116,61 @@ fn multi_companion_env_assigns_unique_slots_and_labels() {
         "Alex"
     );
 }
+
+#[test]
+fn resolve_steam_app_id_prefers_quick_lookup_before_walk() {
+    let exe = Path::new("game.exe");
+    let mut quick_called = false;
+    let mut slow_called = false;
+    assert_eq!(
+        resolve_steam_app_id(
+            true,
+            exe,
+            None,
+            |_| {
+                quick_called = true;
+                Some("123".to_string())
+            },
+            |_, _| {
+                slow_called = true;
+                (Some("456".to_string()), true)
+            },
+        ),
+        (None, false)
+    );
+    assert!(!quick_called);
+    assert!(!slow_called);
+
+    // Quick lookup hit skips the directory walk.
+    let mut slow_hit = false;
+    assert_eq!(
+        resolve_steam_app_id(
+            false,
+            exe,
+            None,
+            |_| Some("480".to_string()),
+            |_, _| {
+                slow_hit = true;
+                (None, true)
+            },
+        ),
+        (Some("480".to_string()), false)
+    );
+    assert!(!slow_hit);
+
+    // Quick lookup miss falls back to the walk and preserves uses_steam.
+    assert_eq!(
+        resolve_steam_app_id(
+            false,
+            exe,
+            None,
+            |_| None,
+            |_, _| (Some("730".to_string()), true),
+        ),
+        (Some("730".to_string()), true)
+    );
+    assert_eq!(
+        resolve_steam_app_id(false, exe, None, |_| None, |_, _| (None, true)),
+        (None, true)
+    );
+}
