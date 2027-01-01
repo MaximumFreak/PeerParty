@@ -471,7 +471,7 @@ impl GameSaves {
         if slot == 0 {
             for d in discovered {
                 if let Discovered::SteamId(real) = d {
-                    v.push(layout::id_tokens(&peer.0, real));
+                    v.push(layout::id_tokens(&peer.0, *real));
                 }
             }
         }
