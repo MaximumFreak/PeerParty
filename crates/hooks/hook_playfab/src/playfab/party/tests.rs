@@ -789,10 +789,8 @@ fn receive_reuses_packet_buffer_and_inline_receiver_across_batch_move() {
     assert_eq!(msg.size, 2);
     assert_eq!(msg.buffer, expected_payload_ptr);
     // SAFETY: `msg.buffer` points to 2 bytes inside the owned `Change._bytes` buffer.
-    assert_eq!(
-        unsafe { std::slice::from_raw_parts(msg.buffer as *const u8, 2) },
-        [0xAB, 0xCD]
-    );
+    let got_payload = unsafe { std::slice::from_raw_parts(msg.buffer as *const u8, 2) };
+    assert_eq!(got_payload, [0xAB, 0xCD]);
     // SAFETY: `msg.receivers` points to the inline `usize` stored in `Change._data`.
     assert_eq!(unsafe { *(msg.receivers as *const usize) }, LOCAL);
     assert_eq!(batch.changes.first().map(|c| c._ptrs.len()), Some(0));
@@ -871,10 +869,8 @@ fn finish_processing_handles_stack_and_heap_batch_sizes() {
     // First 32 take the stack-buffer path; remaining 8 also take the stack-buffer path.
     let (first, rest) = ptrs.split_at(32);
     // SAFETY: `first` holds 32 readable `usize` entries.
-    assert_eq!(
-        unsafe { party_finish_processing(0, 32, first.as_ptr()) },
-        OK
-    );
+    let rc_first = unsafe { party_finish_processing(0, 32, first.as_ptr()) };
+    assert_eq!(rc_first, OK);
     assert_eq!(
         crate::playfab::common::lock_sdk(&STATE, "playfab.party.state").held(),
         before + 8
@@ -903,10 +899,8 @@ fn finish_processing_handles_stack_and_heap_batch_sizes() {
         .collect();
     drop(guard);
     // SAFETY: `ptrs2` holds 33 readable `usize` entries.
-    assert_eq!(
-        unsafe { party_finish_processing(0, 33, ptrs2.as_ptr()) },
-        OK
-    );
+    let rc_heap = unsafe { party_finish_processing(0, 33, ptrs2.as_ptr()) };
+    assert_eq!(rc_heap, OK);
     assert_eq!(
         crate::playfab::common::lock_sdk(&STATE, "playfab.party.state").held(),
         before
