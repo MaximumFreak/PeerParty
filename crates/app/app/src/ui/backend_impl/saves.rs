@@ -54,17 +54,18 @@ fn backup_dir_size(path: &Path) -> u64 {
     };
     let mut total = 0u64;
     for entry in rd.flatten() {
-        let entry_path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
+        let Ok(ft) = entry.file_type() else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if ft.is_symlink() {
             continue;
         }
-        if meta.is_file() {
-            total = total.saturating_add(meta.len());
-        } else if meta.is_dir() {
-            total = total.saturating_add(backup_dir_size(&entry_path));
+        if ft.is_file() {
+            if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+            }
+        } else if ft.is_dir() {
+            total = total.saturating_add(backup_dir_size(&entry.path()));
         }
     }
     total
@@ -199,4 +200,35 @@ pub(super) fn add_save_folder(
     game_saves_for(key, exe, game_dir)
         .add_discovered_folder(dir)
         .map_err(map_save_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_dir_size_sums_nested_files_and_skips_symlinks() {
+        let root = std::env::temp_dir().join(format!("pp-saves-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sub = root.join("nested");
+        assert!(std::fs::create_dir_all(&sub).is_ok());
+
+        let top_file = root.join("a.bin");
+        let nested_file = sub.join("b.bin");
+        assert!(std::fs::write(&top_file, b"12345").is_ok());
+        assert!(std::fs::write(&nested_file, b"abcdefg").is_ok());
+
+        #[cfg(unix)]
+        {
+            let link = root.join("loop-link");
+            let _ = std::os::unix::fs::symlink(&root, &link);
+            let file_link = root.join("a-link.bin");
+            let _ = std::os::unix::fs::symlink(&top_file, &file_link);
+        }
+
+        assert_eq!(backup_dir_size(&root), 12);
+        assert_eq!(backup_dir_size(&top_file), 5);
+        assert_eq!(backup_dir_size(&root.join("missing")), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
