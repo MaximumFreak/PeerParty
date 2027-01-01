@@ -204,6 +204,8 @@ class VerifyRunnerTests(unittest.TestCase):
                 return subprocess.CompletedProcess(
                     cmd, 0, stdout="/mnt/c/repo/PeerParty\n", stderr=""
                 )
+            if "sh" in cmd and "-c" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="python3.12\n", stderr="")
             return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}\n', stderr="")
 
         buf = io.StringIO()
@@ -214,21 +216,34 @@ class VerifyRunnerTests(unittest.TestCase):
             contextlib.redirect_stdout(buf),
         ):
             rc = verify.main(
-                ["--linux", "--changed", "--base", "main", "--skip-tests", "--fix", "--json"]
+                [
+                    "--linux",
+                    "--changed",
+                    "--base",
+                    "main",
+                    "--skip-tests",
+                    "--fix",
+                    "--step-timeout",
+                    "42.5",
+                    "--wsl-timeout",
+                    "120",
+                    "--json",
+                ]
             )
         self.assertEqual(rc, 0)
-        self.assertEqual(mock_run.call_count, 2)
+        self.assertEqual(mock_run.call_count, 3)
         wslpath_call = mock_run.call_args_list[0].args[0]
         self.assertEqual(
             wslpath_call[:5], [r"C:\Windows\System32\wsl.exe", "--", "wslpath", "-a", "-u"]
         )
-        dispatch_call = mock_run.call_args_list[1].args[0]
+        dispatch_call = mock_run.call_args_list[2].args[0]
+        self.assertEqual(mock_run.call_args_list[2].kwargs.get("timeout"), 120.0)
         self.assertEqual(
             dispatch_call,
             [
                 r"C:\Windows\System32\wsl.exe",
                 "--",
-                "python3",
+                "python3.12",
                 "/mnt/c/repo/PeerParty/tools/verify.py",
                 "--root",
                 "/mnt/c/repo/PeerParty",
@@ -237,6 +252,8 @@ class VerifyRunnerTests(unittest.TestCase):
                 "main",
                 "--skip-tests",
                 "--fix",
+                "--step-timeout",
+                "42.5",
                 "--json",
             ],
         )
@@ -528,6 +545,8 @@ class VerifyRunnerTests(unittest.TestCase):
         def fake_timeout(cmd, **kwargs):
             if "wslpath" in cmd:
                 return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            if "sh" in cmd and "-c" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="python3\n", stderr="")
             raise subprocess.TimeoutExpired(cmd, timeout=5)
 
         out_timeout = io.StringIO()
@@ -545,6 +564,8 @@ class VerifyRunnerTests(unittest.TestCase):
         def fake_crash(cmd, **kwargs):
             if "wslpath" in cmd:
                 return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            if "sh" in cmd and "-c" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="python3\n", stderr="")
             self.assertEqual(kwargs.get("encoding"), "utf-8")
             return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="python3: not found\n")
 
@@ -563,6 +584,8 @@ class VerifyRunnerTests(unittest.TestCase):
         def fake_non_dict_json(cmd, **kwargs):
             if "wslpath" in cmd:
                 return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            if "sh" in cmd and "-c" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="python3\n", stderr="")
             self.assertEqual(kwargs.get("encoding"), "utf-8")
             return subprocess.CompletedProcess(cmd, 0, stdout="[1, 2, 3]\n", stderr="")
 
@@ -577,6 +600,23 @@ class VerifyRunnerTests(unittest.TestCase):
         non_dict_data = json.loads(out_non_dict.getvalue())
         self.assertFalse(non_dict_data["ok"])
         self.assertIn("without valid JSON output", non_dict_data["error"])
+
+        def fake_old_python(cmd, **kwargs):
+            if "wslpath" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+        out_old_py = io.StringIO()
+        with (
+            mock.patch.object(verify.shutil, "which", return_value="wsl.exe"),
+            mock.patch.object(verify.subprocess, "run", side_effect=fake_old_python),
+            contextlib.redirect_stdout(out_old_py),
+        ):
+            rc = verify.dispatch_to_wsl(root, args, as_json=True)
+        self.assertEqual(rc, 1)
+        old_py_data = json.loads(out_old_py.getvalue())
+        self.assertFalse(old_py_data["ok"])
+        self.assertIn("Python 3.11+", old_py_data["error"])
 
     def test_detect_changed_files_reports_git_failures(self) -> None:
         root = pathlib.Path(__file__).resolve().parent.parent

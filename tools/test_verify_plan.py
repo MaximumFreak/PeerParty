@@ -206,6 +206,45 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertNotIn("VK_ICD_FILENAMES", by_name_absent["doctests"].env)
         self.assertNotIn("VK_ICD_FILENAMES", by_name_absent["vk-layer-probe"].env)
 
+    def test_linux_cargo_steps_apply_lld_when_available_and_preserve_rustflags(self) -> None:
+        with (
+            mock.patch.object(
+                vp.shutil,
+                "which",
+                side_effect=lambda name: "/usr/bin/ld.lld" if name == "ld.lld" else None,
+            ),
+            mock.patch.dict(vp.os.environ, {"RUSTFLAGS": "-C target-cpu=native"}, clear=False),
+        ):
+            _, steps, _ = vp.build_plan(
+                self.graph,
+                platform_name="linux",
+                changed_files=None,
+                run_all=True,
+                include_x86=False,
+                skip_tests=False,
+                has_nextest=True,
+                has_i686_target=False,
+                skip_deny=True,
+                skip_machete=True,
+                check_linters=False,
+                python_exe="python3",
+            )
+        by_name = {s.name: s for s in steps}
+        for name in (
+            "clippy-linux",
+            "doc-check",
+            "bin-check",
+            "tests-core",
+            "tests",
+            "doctests",
+            "vk-layer-build",
+        ):
+            self.assertEqual(
+                by_name[name].env.get("RUSTFLAGS"),
+                "-C target-cpu=native -C link-arg=-fuse-ld=lld",
+                name,
+            )
+
     def test_pyproject_toml_triggers_ruff_and_mypy(self) -> None:
         _, steps, warnings = vp.build_plan(
             self.graph,

@@ -483,15 +483,25 @@ def _append_linux_steps(
     pkgs = [*core_pkgs, *linux_pkgs]
     doc_crates_linux = linux_doc_crates(graph)
     msg_fmt = ("--message-format=json",) if as_json else ()
+    linux_cargo_env = dict(cargo_env)
+    if shutil.which("ld.lld"):
+        existing_rustflags = (
+            linux_cargo_env.get("RUSTFLAGS") or os.environ.get("RUSTFLAGS", "")
+        ).strip()
+        lld_flag = "-C link-arg=-fuse-ld=lld"
+        if lld_flag not in existing_rustflags:
+            linux_cargo_env["RUSTFLAGS"] = (
+                f"{existing_rustflags} {lld_flag}" if existing_rustflags else lld_flag
+            )
     if pkgs:
-        steps.append(_clippy_step("clippy-linux", pkgs, msg_fmt, cargo_env))
+        steps.append(_clippy_step("clippy-linux", pkgs, msg_fmt, linux_cargo_env))
         doc_pkgs = [p for p in pkgs if p in doc_crates_linux]
         if doc_pkgs:
             steps.append(
                 Step(
                     "doc-check",
                     ("cargo", "doc", "--locked", "--no-deps", *msg_fmt, *_pkg_args(doc_pkgs)),
-                    {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
+                    {**linux_cargo_env, "RUSTDOCFLAGS": "-D warnings"},
                 )
             )
     if "peerparty" in linux_pkgs:
@@ -513,7 +523,7 @@ def _append_linux_steps(
                     "-D",
                     "warnings",
                 ),
-                cargo_env,
+                linux_cargo_env,
             )
         )
     if core_pkgs:
@@ -522,18 +532,18 @@ def _append_linux_steps(
                 Step(
                     f"feature-check-no-default-{crate}",
                     ("cargo", "check", "--locked", "-p", crate, "--no-default-features", *msg_fmt),
-                    cargo_env,
+                    linux_cargo_env,
                 )
             )
             steps.append(
                 Step(
                     f"feature-check-all-{crate}",
                     ("cargo", "check", "--locked", "-p", crate, "--all-features", *msg_fmt),
-                    cargo_env,
+                    linux_cargo_env,
                 )
             )
     if not skip_tests and pkgs:
-        test_env = dict(cargo_env)
+        test_env = dict(linux_cargo_env)
         has_lvp_icd = pathlib.Path(_LINUX_LVP_ICD_PATH).is_file()
         if has_lvp_icd:
             test_env["VK_ICD_FILENAMES"] = _LINUX_LVP_ICD_PATH
@@ -551,14 +561,11 @@ def _append_linux_steps(
                 )
             )
         if "peerparty_vk_layer" in linux_pkgs:
-            vk_env = dict(cargo_env)
-            if shutil.which("ld.lld"):
-                vk_env["RUSTFLAGS"] = "-C link-arg=-fuse-ld=lld"
             steps.append(
                 Step(
                     "vk-layer-build",
                     ("cargo", "build", "--locked", "-p", "peerparty_vk_layer", *msg_fmt),
-                    vk_env,
+                    linux_cargo_env,
                 )
             )
             probe_env = {"VK_ICD_FILENAMES": _LINUX_LVP_ICD_PATH} if has_lvp_icd else {}

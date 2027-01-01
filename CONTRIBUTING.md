@@ -50,6 +50,8 @@ Flags (run `python3 tools/verify.py --help` for argparse details):
 - `--allow-network`: pass `--allow-network` to `tools/check_notices.py` so `cargo metadata` may fetch sparse-index metadata instead of running `--offline` (ignored with `--no-cargo`).
 - `--fix`: auto-format code and regenerate `docs/architecture-map.md` before checks.
 - `--keep-going`: run all remaining verification steps even after a failure.
+- `--step-timeout <seconds>`: override the per-step timeout for verification commands (positive float).
+- `--wsl-timeout <seconds>`: override the overall WSL dispatch timeout when running `--linux` from Windows (positive float).
 - `--dry-run`: preview the planned steps without running them.
 - `--json`: emit a machine-readable JSON summary for both `--dry-run` and real runs.
 - `--root <path>`: workspace root directory to inspect (default: repository root).
@@ -65,8 +67,9 @@ If you use `just`, common task-runner shortcuts wrap these commands:
 If your environment has a local **CodeGraph** index (`.codegraph/` outside cloud-synced folders), use it for cross-crate symbol lookup, caller/callee tracing, and blast-radius impact checks before broad grep/read loops. To check crate-level DAG acyclicity and inspect intra-crate module import cycles, run `python3 tools/workspace_graph.py cycles`.
 
 For faster unit tests without rebuilding embedded x64/x86 hook DLLs, run
-`tests\unit.ps1` on Windows or `tests/unit.sh` on Linux/Unix (or set `PEERPARTY_HOOKS=none`
-with `cargo test --workspace --locked`).
+`tests\unit.ps1` on Windows (pass `-NoNextest` to force `cargo test`) or
+`tests/unit.sh` on Linux/Unix (pass `--no-nextest` to force `cargo test`), or set
+`PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`.
 `cargo nextest` skips doctests; run `cargo test --doc --locked` (or `python3 tools/verify.py`)
 to check them.
 See [README.md](README.md#build-from-source) for Windows and Linux / SteamOS build

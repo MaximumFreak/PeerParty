@@ -853,6 +853,16 @@ class NewSdkTests(unittest.TestCase):
             self.assertFalse((root / "crates" / "hooks" / "hook_joint" / "Cargo.toml").exists())
             self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
 
+    def test_argv_requests_json_skips_option_values_and_stops_at_double_dash(self) -> None:
+        self.assertFalse(new_sdk._argv_requests_json(["--name", "demo", "--display", "--json"]))
+        self.assertFalse(new_sdk._argv_requests_json(["--name", "--json", "--display", "Demo"]))
+        self.assertFalse(new_sdk._argv_requests_json(["--root", "--json"]))
+        self.assertFalse(new_sdk._argv_requests_json(["--name", "demo", "--", "--json"]))
+        self.assertTrue(
+            new_sdk._argv_requests_json(["--name", "demo", "--display", "Demo", "--json"])
+        )
+        self.assertTrue(new_sdk._argv_requests_json(["--json", "--", "--display", "Demo"]))
+
 
 if __name__ == "__main__":
     unittest.main()

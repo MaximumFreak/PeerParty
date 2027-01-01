@@ -551,7 +551,7 @@ class VerifyRunnerDiagnosticsTests(unittest.TestCase):
         self.assertIn("fatal crash", str(err_entry["tail"]))
         self.assertIn("fatal crash", combined_out)
 
-    def test_execute_step_json_hygiene_ignores_stderr_warning(self) -> None:
+    def test_execute_step_json_hygiene_preserves_stderr_note_on_failure(self) -> None:
         from verify import runner as vr
 
         root = pathlib.Path(__file__).resolve().parent.parent
@@ -579,12 +579,51 @@ class VerifyRunnerDiagnosticsTests(unittest.TestCase):
         step = verify.Step("hygiene", (sys.executable, "-c", script))
         entry, _ = vr._execute_step(step, root=root, as_json=True, capture=True)
         self.assertFalse(entry["ok"])
-        self.assertEqual(entry["tail"], "")
+        self.assertEqual(entry["tail"], "warning: stray diagnostic")
         violations = entry.get("violations")
         self.assertIsInstance(violations, list)
         assert isinstance(violations, list)
         self.assertEqual(len(violations), 1)
         self.assertEqual(violations[0]["rule"], "doc-paths")
+
+    def test_execute_step_json_preserves_bounded_stderr_with_error_diag(self) -> None:
+        from verify import runner as vr
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        err_msg = json.dumps(
+            {
+                "reason": "compiler-message",
+                "message": {
+                    "level": "error",
+                    "code": {"code": "E0425"},
+                    "message": "cannot find value `x`",
+                    "spans": [
+                        {
+                            "file_name": "crates/core/base/src/lib.rs",
+                            "line_start": 10,
+                            "is_primary": True,
+                        }
+                    ],
+                },
+            }
+        )
+        long_stderr = "fatal linker error: " + ("x" * 1200)
+        script = (
+            "import sys; "
+            f"sys.stdout.write({err_msg!r} + '\\n'); "
+            f"sys.stderr.write({long_stderr!r} + '\\n'); "
+            "sys.exit(101)"
+        )
+        step = verify.Step("clippy-linux", (sys.executable, "-c", script, "--message-format=json"))
+        entry, _ = vr._execute_step(step, root=root, as_json=True, capture=True)
+        self.assertFalse(entry["ok"])
+        diagnostics = entry["diagnostics"]
+        assert isinstance(diagnostics, list)
+        self.assertEqual(len(diagnostics), 1)
+        tail = str(entry["tail"])
+        self.assertTrue(tail.startswith("fatal linker error: "))
+        self.assertTrue(tail.endswith("..."))
+        self.assertLessEqual(len(tail), 1003)
 
     def test_map_path_to_wsl_handles_timeout(self) -> None:
         from verify import runner as vr
@@ -616,7 +655,7 @@ class VerifyRunnerDiagnosticsTests(unittest.TestCase):
         step = verify.Step("tools-tests", (sys.executable, "-c", script))
         entry, _ = vr._execute_step(step, root=root, as_json=True, capture=True)
         self.assertFalse(entry["ok"])
-        self.assertEqual(entry["tail"], "")
+        self.assertIn("AssertionError: False is not true", str(entry["tail"]))
         diags = entry.get("diagnostics")
         self.assertIsInstance(diags, list)
         assert isinstance(diags, list)
@@ -645,7 +684,7 @@ class VerifyRunnerDiagnosticsTests(unittest.TestCase):
         )
         deny_entry, _ = vr._execute_step(deny_step, root=root, as_json=True, capture=True)
         self.assertFalse(deny_entry["ok"])
-        self.assertEqual(deny_entry["tail"], "")
+        self.assertIn("banned dependency", str(deny_entry["tail"]))
         deny_diags = deny_entry.get("diagnostics")
         self.assertIsInstance(deny_diags, list)
         assert isinstance(deny_diags, list)

@@ -766,9 +766,27 @@ def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> se
     return in_sync
 
 
+def _argv_requests_json(raw_argv: list[str]) -> bool:
+    """Detect `--json` before `--` while skipping values consumed by known options."""
+    value_flags = frozenset({"--name", "--display", "--root"})
+    skip_next = False
+    for tok in raw_argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok == "--":
+            return False
+        if tok in value_flags:
+            skip_next = True
+            continue
+        if tok == "--json":
+            return True
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = sys.argv[1:] if argv is None else argv
-    args = build_parser(as_json="--json" in raw_argv).parse_args(argv)
+    args = build_parser(as_json=_argv_requests_json(raw_argv)).parse_args(argv)
     warnings: list[str] = []
     backups: dict[pathlib.Path, bytes | None] = {}
     created_dirs: list[pathlib.Path] = []

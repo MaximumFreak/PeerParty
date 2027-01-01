@@ -416,6 +416,7 @@ class SchemaValidationTests(unittest.TestCase):
         self.assertIs(dry_run["skip_machete"], False)
         self.assertIs(dry_run["skip_tests"], False)
         self.assertIs(dry_run["no_linters"], False)
+        self.assertIs(dry_run["allow_network"], False)
         self.assertIs(dry_run["strict"], False)
         self.assertIs(dry_run["fix"], False)
         self.assertIs(dry_run["keep_going"], False)
@@ -429,6 +430,7 @@ class SchemaValidationTests(unittest.TestCase):
             "skip_machete",
             "skip_tests",
             "no_linters",
+            "allow_network",
             "strict",
             "fix",
             "keep_going",
@@ -445,6 +447,7 @@ class SchemaValidationTests(unittest.TestCase):
             "skip_machete",
             "skip_tests",
             "no_linters",
+            "allow_network",
             "strict",
             "fix",
             "keep_going",
