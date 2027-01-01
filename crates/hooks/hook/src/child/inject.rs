@@ -143,20 +143,13 @@ pub(super) fn pe_imports_dll(path: &std::path::Path, target: &str) -> bool {
     if f.read_exact(&mut sec_buf).is_err() {
         return false;
     }
-    let sections: Vec<(u32, u32, u32, u32)> = sec_buf
-        .as_chunks::<40>()
-        .0
-        .iter()
-        .map(|s| {
+    let sections = sec_buf.as_chunks::<40>().0;
+    let rva_to_off = |rva: u32| -> Option<u64> {
+        for s in sections {
             let vs = u32::from_le_bytes([s[8], s[9], s[10], s[11]]);
             let va = u32::from_le_bytes([s[12], s[13], s[14], s[15]]);
             let raw_size = u32::from_le_bytes([s[16], s[17], s[18], s[19]]);
             let raw_ptr = u32::from_le_bytes([s[20], s[21], s[22], s[23]]);
-            (va, vs, raw_ptr, raw_size)
-        })
-        .collect();
-    let rva_to_off = |rva: u32| -> Option<u64> {
-        for &(va, vs, raw_ptr, raw_size) in &sections {
             let span = vs.max(raw_size);
             if rva >= va && rva < va.saturating_add(span) {
                 let delta = rva - va;
@@ -242,7 +235,10 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), InjectE
         return attach_from_outside(pi);
     }
     let path = own_path().ok_or(InjectError::OwnPathUnknown)?;
-    let bytes: Vec<u8> = path.iter().flat_map(|u| u.to_le_bytes()).collect();
+    let mut bytes = Vec::with_capacity(path.len() * 2);
+    for u in &path {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
     // SAFETY: `pi.process` is a valid suspended child process handle with `PROCESS_VM_OPERATION` access.
     let remote = unsafe {
         VirtualAllocEx(
