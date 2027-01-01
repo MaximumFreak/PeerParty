@@ -164,13 +164,35 @@ pub fn lutris_name(file_stem: &str) -> String {
         .join(" ")
 }
 
-/// Every library's games, sent as they're found.
+fn collect_games(f: impl FnOnce(&dyn Fn(Game))) -> Vec<Game> {
+    let out = std::cell::RefCell::new(Vec::new());
+    f(&|g| out.borrow_mut().push(g));
+    out.into_inner()
+}
+
+/// Every library's games, scanned concurrently across stores and emitted in
+/// deterministic store order (Steam, Heroic, Lutris) so a slow store or
+/// removable `/run/media` mount never stalls the other scanners.
 pub fn scan_installed_games(send: &dyn Fn(Game)) {
-    if let Some(steam) = steam_dir() {
-        steam_games(&steam, &steam_libraries(&steam), send);
+    let (steam, heroic_games, lutris_games) = std::thread::scope(|s| {
+        let steam = s.spawn(|| {
+            collect_games(|emit| {
+                if let Some(steam) = steam_dir() {
+                    steam_games(&steam, &steam_libraries(&steam), emit);
+                }
+            })
+        });
+        let heroic_h = s.spawn(|| collect_games(heroic));
+        let lutris_h = s.spawn(|| collect_games(lutris));
+        (
+            steam.join().unwrap_or_default(),
+            heroic_h.join().unwrap_or_default(),
+            lutris_h.join().unwrap_or_default(),
+        )
+    });
+    for g in steam.into_iter().chain(heroic_games).chain(lutris_games) {
+        send(g);
     }
-    heroic(send);
-    lutris(send);
 }
 
 fn config_dirs() -> Vec<PathBuf> {
