@@ -128,7 +128,6 @@ pub(crate) fn sanitize_host_url(url: &str, lan_ip: Ipv4Addr) -> String {
     let bytes = url.as_bytes();
     let mut out = String::with_capacity(url.len());
     let mut pos = 0;
-    let mut changed = false;
     while pos < bytes.len() {
         let Some(rest_bytes) = bytes.get(pos..) else {
             break;
@@ -157,13 +156,12 @@ pub(crate) fn sanitize_host_url(url: &str, lan_ip: Ipv4Addr) -> String {
         {
             use std::fmt::Write;
             let _ = write!(out, "{lan_ip}");
-            changed = true;
         } else {
             out.push_str(addr_str);
         }
         pos = val_end;
     }
-    if changed { out } else { url.to_string() }
+    out
 }
 
 /// Whether `host` (with optional `:port`) is an Ubisoft multiplayer / Quazal / Storm host.
