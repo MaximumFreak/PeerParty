@@ -304,6 +304,27 @@ fn rewrite_reads_a_small_account_id_one_way_round_across_its_neighbour() {
 }
 
 #[test]
+fn rewrite_ignores_opposite_endian_min_account_inside_whole_steam_id() {
+    // MIN_ACCOUNT (0x100) big-endian is [0x00, 0x00, 0x01, 0x00], which also sits at
+    // bytes 2..6 of any little-endian SteamID with account < 0x10000 (such as SHARED).
+    let shown = (SHARED & !0xffff_ffff) | u64::from(MIN_ACCOUNT);
+    let alias = lan_steam_id(p(9));
+    let mut d = Vec::new();
+    d.extend_from_slice(&SHARED.to_le_bytes());
+    d.extend_from_slice(&shown.to_le_bytes());
+    let n = rewrite(&mut d, &[(shown, alias)], true);
+    assert_eq!(
+        n,
+        Swapped {
+            ids: 1,
+            accounts: 0
+        }
+    );
+    assert_eq!(d.get(0..8), Some(SHARED.to_le_bytes().as_slice()));
+    assert_eq!(d.get(8..16), Some(alias.to_le_bytes().as_slice()));
+}
+
+#[test]
 fn find_ids_names_encodings_and_offsets() {
     let mut d = vec![0xaa];
     d.extend_from_slice(&SHARED.to_be_bytes());
