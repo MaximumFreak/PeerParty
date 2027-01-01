@@ -1,6 +1,6 @@
 //! Packet dispatch, handshake handlers, and per-session tick driver over `SessionRegistry`.
 
-use super::registry::{SessionRegistry, SessionSlot};
+use super::registry::{AltHits, SessionRegistry, SessionSlot};
 use crate::inet::session::packet::*;
 use crate::inet::session::state_machine::*;
 use crate::inet::*;
@@ -374,43 +374,47 @@ fn handle_confirm_packet(
         }
     };
     let others = reg.snapshot();
-    if let (Some(_), Some(fp_str)) = (&sh.pubs, verified.fp.as_deref()) {
-        let mut same_key = 0usize;
-        for (_, other_slot) in &others {
-            if Arc::ptr_eq(other_slot, &slot) {
-                continue;
-            }
-            let o = other_slot.inner.lock();
-            if !o.removed && o.handshake.is_confirmed() && o.fp.as_deref() == Some(fp_str) {
-                same_key += 1;
-            }
-        }
-        if same_key >= PUBLIC_PER_KEY {
-            slot.inner.lock().removed = true;
-            slot.notify_all();
-            reg.remove_slot(key_addr, &slot);
-            acts.push(Act::Log(format!(
-                "{} is {fp_str} again: {PUBLIC_PER_KEY} sessions with that key already, refused",
-                redact::RedactedAddr::new(from)
-            )));
-            acts.push(Act::Ended(key_addr, false));
-            return;
-        }
-    }
+    let check_fp = if sh.pubs.is_some() {
+        verified.fp.as_deref()
+    } else {
+        None
+    };
+    let mut same_key = 0usize;
     let mut dup: Option<(SocketAddr, Arc<SessionSlot>, Duration)> = None;
     for (other_addr, other_slot) in &others {
-        if Arc::ptr_eq(other_slot, &slot) || *other_addr == from {
+        if Arc::ptr_eq(other_slot, &slot) {
             continue;
         }
-        let o = other_slot.inner.lock();
-        if !o.removed
-            && o.addr != from
-            && o.handshake.is_confirmed()
-            && o.info.as_ref().is_some_and(|i| i.id == verified.info.id)
-        {
-            dup = Some((o.addr, other_slot.clone(), now.duration_since(o.last_rx)));
+        let check_dup = dup.is_none() && *other_addr != from;
+        if check_fp.is_none() && !check_dup {
             break;
         }
+        let o = other_slot.inner.lock();
+        if o.removed || !o.handshake.is_confirmed() {
+            continue;
+        }
+        if let Some(fp_str) = check_fp
+            && o.fp.as_deref() == Some(fp_str)
+        {
+            same_key += 1;
+        }
+        if check_dup && o.addr != from && o.info.as_ref().is_some_and(|i| i.id == verified.info.id)
+        {
+            dup = Some((o.addr, other_slot.clone(), now.duration_since(o.last_rx)));
+        }
+    }
+    if let Some(fp_str) = check_fp
+        && same_key >= PUBLIC_PER_KEY
+    {
+        slot.inner.lock().removed = true;
+        slot.notify_all();
+        reg.remove_slot(key_addr, &slot);
+        acts.push(Act::Log(format!(
+            "{} is {fp_str} again: {PUBLIC_PER_KEY} sessions with that key already, refused",
+            redact::RedactedAddr::new(from)
+        )));
+        acts.push(Act::Ended(key_addr, false));
+        return;
     }
     if let Some((old, old_slot, quiet)) = dup {
         let at = redact::RedactedAddr::new(old);
@@ -518,18 +522,34 @@ fn handle_data_packet(
     } else if from.is_ipv6()
         && let Some(hits) = reg.alt_candidates(from)
     {
-        for (k, slot) in hits {
-            let pkt = DataInput {
-                from,
-                key: k,
-                c,
-                ad,
-                sealed,
-                now,
-                require_alt: true,
-            };
-            if try_handle_data_on_slot(reg, k, &slot, pkt, cx, acts) {
-                break;
+        match hits {
+            AltHits::One((k, slot)) => {
+                let pkt = DataInput {
+                    from,
+                    key: k,
+                    c,
+                    ad,
+                    sealed,
+                    now,
+                    require_alt: true,
+                };
+                try_handle_data_on_slot(reg, k, &slot, pkt, cx, acts);
+            }
+            AltHits::Many(hits) => {
+                for (k, slot) in hits {
+                    let pkt = DataInput {
+                        from,
+                        key: k,
+                        c,
+                        ad,
+                        sealed,
+                        now,
+                        require_alt: true,
+                    };
+                    if try_handle_data_on_slot(reg, k, &slot, pkt, cx, acts) {
+                        break;
+                    }
+                }
             }
         }
     }

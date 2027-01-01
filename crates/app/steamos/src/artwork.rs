@@ -34,10 +34,26 @@ fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Result<(), SteamosErro
     })
 }
 
+fn copy_file_atomic(src: &Path, dst: &Path) -> Result<(), SteamosError> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| SteamosError::io(parent, e))?;
+    }
+    let tmp = unique_tmp_path(dst);
+    if let Err(e) = fs::copy(src, &tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(SteamosError::io(dst, e));
+    }
+    fs::rename(&tmp, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        SteamosError::io(dst, e)
+    })
+}
+
 pub(crate) fn write_artwork(install_dir: &Path, icon_dir: &Path) -> Result<(), SteamosError> {
     let icon_px = icon_art::icon_rgba(256);
-    write_png(&install_dir.join("peerparty.png"), &icon_px, 256, 256)?;
-    write_png(&icon_dir.join("peerparty.png"), &icon_px, 256, 256)?;
+    let install_icon = install_dir.join("peerparty.png");
+    write_png(&install_icon, &icon_px, 256, 256)?;
+    copy_file_atomic(&install_icon, &icon_dir.join("peerparty.png"))?;
 
     let (cw, ch) = steamos_art::CAPSULE_SIZE;
     let capsule = steamos_art::render_capsule();
