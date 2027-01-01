@@ -235,8 +235,10 @@ impl LoopState {
         } else {
             let timeout_ms = if self.occluded.is_some() {
                 OCCLUDED_RETRY.as_millis() as u32
-            } else {
+            } else if self.panes.is_empty() {
                 windows_sys::Win32::System::Threading::INFINITE
+            } else {
+                250
             };
             let events = [frames, wake];
             // SAFETY: Both `frames` and `wake` are valid Win32 event handles owned for the loop lifetime.
