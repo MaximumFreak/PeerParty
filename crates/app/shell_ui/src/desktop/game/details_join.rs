@@ -8,7 +8,8 @@ use eframe::egui::{self, Color32};
 
 use super::widgets::{icon_badge, join_row};
 use crate::backend::{GameEntry as Game, GameSource as Source, SteamIdLook};
-use crate::desktop::{Action, App, SteamIdState, View, together};
+use crate::desktop::{Action, App, SteamIdState, together};
+use crate::types::ShellTab;
 use peerparty_rt::store::{self, GameOptions};
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
@@ -129,7 +130,7 @@ impl App {
         let trouble = fw.as_ref().is_some_and(|(v, _)| v.blocked());
         if compact && !trouble {
             if who_can_join_compact(ui, &prefs, &*self.backend) {
-                self.open_view(View::Players, false);
+                self.open_view(ShellTab::Players, false);
             }
             return;
         }
@@ -209,7 +210,7 @@ impl App {
             }
         });
         if open_together {
-            self.open_view(View::Players, false);
+            self.open_view(ShellTab::Players, false);
         }
     }
 }

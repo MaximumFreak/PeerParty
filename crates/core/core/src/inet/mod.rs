@@ -66,10 +66,25 @@ pub use probe::{Probe, probe};
 pub use relay::RelayServer;
 pub use stun::Nat;
 
-use bridge::*;
-use disc::*;
-use probe::*;
-use session::*;
+use bridge::{Bridge, PushError, peer_hello, start_bridge};
+#[cfg(test)]
+use bridge::{PipeHalf, PipeWriter};
+#[cfg(test)]
+use disc::{CAND_STALE, PUNCH_DHT_FOR, PUNCH_RETRY_FOR};
+use disc::{
+    Cand, Disc, MAX_CANDS, PUNCH_FOR, RelayState, disc_loop, kick_blocked, load_nodes, record_self,
+    resolve, save_nodes,
+};
+use probe::portmap_loop;
+use session::{
+    ADVERT_EVERY, Act, ActBuf, BridgeState, Ctx, HEAD, MAGIC, Mode, PROTO, PeerInfo, Session,
+    SessionSlot, T_CONFIRM, T_COOKIE, T_DATA, T_INIT, TxBatch, on_packet_into,
+    on_packet_relayed_into, tick_sessions_into, usable_v6,
+};
+#[cfg(any(test, feature = "test-util"))]
+use session::{CONFIRM_AD, COOKIE_LEN, F_ACK, F_ADDRS6, F_DGRAM, F_PING, F_PONG, F_SEG, head};
+#[cfg(test)]
+use session::{MAX_ALT, addrs6_frame, frames, on_packet};
 
 use crate::hello::HelloRewriter;
 use crate::id::PeerId;
