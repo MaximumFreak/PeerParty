@@ -173,8 +173,11 @@ pub(super) fn directed_broadcast(addr: [u8; 4], mask: [u8; 4]) -> Option<Ipv4Add
     Some(Ipv4Addr::from(u32::from(a) | !m))
 }
 
+/// Estimated formatted line length for one heard peer entry (`"<id> <ip> <port>\n"`).
+const HEARD_LINE_LEN: usize = 54;
+
 fn format_heard(heard: &[(PeerId, IpAddr, u16)]) -> String {
-    let mut text = String::with_capacity(heard.len() * 54);
+    let mut text = String::with_capacity(heard.len().saturating_mul(HEARD_LINE_LEN));
     for (id, ip, port) in heard {
         let _ = writeln!(text, "{} {ip} {port}", id.hex());
     }

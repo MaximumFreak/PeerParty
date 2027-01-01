@@ -576,7 +576,7 @@ impl Forwarder {
                 || sent.saturating_sub(t.acked.load(Ordering::Acquire)) >= WINDOW
             {
                 let mut f = t.flow.lock();
-                while f.state != FlowState::Closed && f.sent - f.acked >= WINDOW {
+                while f.state != FlowState::Closed && f.sent.saturating_sub(f.acked) >= WINDOW {
                     f = t.cv.wait_timeout(f, Duration::from_millis(500)).0;
                 }
                 if f.state == FlowState::Closed {

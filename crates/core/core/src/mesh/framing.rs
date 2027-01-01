@@ -36,8 +36,8 @@ pub(super) fn run_writer(
                 Err(_) => return true,
             },
         };
-        let first_wire = 4 + first.len();
-        if first_wire + 4 > WRITE_BATCH_MAX {
+        let first_wire = 4usize.saturating_add(first.len());
+        if first_wire.saturating_add(4) > WRITE_BATCH_MAX {
             let ok = write_frame(writer, &first).is_ok();
             queued.fetch_sub(first.len(), Ordering::Relaxed);
             if !ok {
@@ -61,7 +61,7 @@ pub(super) fn run_writer(
                 return ok;
             }
         };
-        if first_wire + 4 + next.len() > WRITE_BATCH_MAX {
+        if first_wire.saturating_add(4).saturating_add(next.len()) > WRITE_BATCH_MAX {
             let ok = write_frame(writer, &first).is_ok();
             queued.fetch_sub(first.len(), Ordering::Relaxed);
             if !ok {
@@ -74,14 +74,16 @@ pub(super) fn run_writer(
         batch.clear();
         push_frame(&mut batch, &first);
         push_frame(&mut batch, &next);
-        let mut batch_queued = first.len() + next.len();
+        let mut batch_queued = first.len().saturating_add(next.len());
         let mut disconnected = false;
         while batch.len() < WRITE_BATCH_MAX {
             match rx.try_recv() {
                 Ok(frame) => {
-                    if 4 + frame.len() <= WRITE_BATCH_MAX - batch.len() {
+                    if 4usize.saturating_add(frame.len())
+                        <= WRITE_BATCH_MAX.saturating_sub(batch.len())
+                    {
                         push_frame(&mut batch, &frame);
-                        batch_queued += frame.len();
+                        batch_queued = batch_queued.saturating_add(frame.len());
                     } else {
                         pending = Some(frame);
                         break;
