@@ -447,9 +447,11 @@ pub unsafe fn session_search_filtered(
             let entry = base.add(8 + idx * SEARCH_RESULT_SIZE);
             let sid = lobby_sid(lobby);
             let ip = peer_v4(lobby.owner);
+            let key = derive_session_key(sid);
             // XSESSION_INFO: +0 sessionID (8), +8 hostAddress XNADDR (36), +44 keyExchangeKey (16)
             std::ptr::copy_nonoverlapping(sid.to_le_bytes().as_ptr(), entry, 8);
             fill_xnaddr(entry.add(8), ip, peer_xuid(lobby.owner));
+            std::ptr::copy_nonoverlapping(key.as_ptr(), entry.add(44), 16);
             let filled = u32::try_from(lobby.members.len())
                 .unwrap_or(u32::MAX)
                 .min(lobby.max_members);
@@ -491,4 +493,33 @@ pub unsafe fn session_delete(session: usize, overlapped: *mut c_void) -> u32 {
     }
     // SAFETY: Caller guarantees `overlapped` is null or a valid 28-byte `XOVERLAPPED`.
     unsafe { complete_overlapped(overlapped, ERROR_SUCCESS, 0) }
+}
+
+/// Deterministically derives a non-zero 16-byte `keyExchangeKey` from a session ID.
+fn derive_session_key(sid: u64) -> [u8; 16] {
+    let lo = if sid == 0 { 1 } else { sid };
+    let hi = lo.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(17);
+    let mut key = [0u8; 16];
+    let (first, second) = key.split_at_mut(8);
+    first.copy_from_slice(&lo.to_le_bytes());
+    second.copy_from_slice(&hi.to_le_bytes());
+    key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::derive_session_key;
+
+    #[test]
+    fn derive_session_key_is_nonzero_and_deterministic() {
+        let zero_key = derive_session_key(0);
+        assert!(zero_key.iter().any(|&b| b != 0));
+        assert_eq!(zero_key, derive_session_key(0));
+
+        let sid = 0x8123_4567_89AB_CDEF;
+        let key = derive_session_key(sid);
+        assert!(key.iter().any(|&b| b != 0));
+        assert_eq!(key, derive_session_key(sid));
+        assert_ne!(key, zero_key);
+    }
 }
