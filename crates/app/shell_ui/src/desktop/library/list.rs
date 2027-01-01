@@ -370,7 +370,7 @@ impl App {
             theme::strong(11.0),
             Color32::WHITE,
         );
-        job.wrap = egui::text::TextWrapping::truncate_at_width((110.0 - 14.0).max(20.0));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((110.0_f32 - 14.0).max(20.0));
         let origin_gal = p.layout_job(job);
         let bw = (origin_gal.size().x + 14.0).min(110.0);
         let badge = self.resolve_status_badge(p, key, running, 110.0);
