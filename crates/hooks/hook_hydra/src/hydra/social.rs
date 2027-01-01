@@ -124,26 +124,25 @@ pub fn handle_social(method: &str, path: &str, body: &Json) -> (u16, Json) {
             .or_else(|| body.get_str("sent_to"))
             .or(path_target)
             .unwrap_or("")
-            .trim()
-            .to_string();
+            .trim();
         if !target.is_empty() {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.social");
             match method {
                 "POST" => {
                     if st.extra_friends.len() < MAX_FRIENDS {
-                        st.extra_friends.insert(target.clone());
+                        st.extra_friends.insert(target.to_string());
                     }
-                    st.outgoing_invites.remove(&target);
+                    st.outgoing_invites.remove(target);
                 }
                 "PUT" => {
-                    st.incoming_invites.remove(&target);
+                    st.incoming_invites.remove(target);
                     if st.extra_friends.len() < MAX_FRIENDS {
-                        st.extra_friends.insert(target.clone());
+                        st.extra_friends.insert(target.to_string());
                     }
                 }
                 "DELETE" => {
-                    st.incoming_invites.remove(&target);
-                    st.outgoing_invites.remove(&target);
+                    st.incoming_invites.remove(target);
+                    st.outgoing_invites.remove(target);
                 }
                 _ => {}
             }
