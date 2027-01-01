@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::conn::Conn;
 use super::sink::{ChanDataItem, Sink};
 use super::types::{
-    CAP_SEQ, DGRAM_MSG, DGRAM_PING, DGRAM_PONG, DGRAM_SEQ, SEQ_HEADER, caps_body, datagram,
+    CAP_SEQ, DGRAM_MSG, DGRAM_PING, DGRAM_PONG, DGRAM_SEQ, PING_MAX_DATAGRAM, SEQ_HEADER,
+    encode_ping_pong,
 };
 use crate::id::PeerId;
 pub(super) use crate::inet::dgram_wire::parse_datagram;
@@ -100,6 +101,30 @@ pub(super) fn handle_datagram_into<'a>(
     sink: &Arc<dyn Sink>,
     out: &mut Vec<ChanDataItem<'a>>,
 ) {
+    handle_datagram_with(
+        dgram,
+        conn,
+        data,
+        sink,
+        |conn, socket, channel, reliable, payload| {
+            out.push(ChanDataItem {
+                conn,
+                socket,
+                channel,
+                reliable,
+                data: payload,
+            });
+        },
+    );
+}
+
+fn handle_datagram_with<'a>(
+    dgram: IncomingDgram<'a>,
+    conn: &Arc<Conn>,
+    data: &UdpSocket,
+    sink: &Arc<dyn Sink>,
+    mut on_chan: impl FnMut(Arc<Conn>, &'a str, u8, bool, &'a [u8]),
+) {
     let IncomingDgram {
         kind,
         peer,
@@ -125,15 +150,15 @@ pub(super) fn handle_datagram_into<'a>(
             });
             // An older copy pings with an empty body and gets an empty pong
             // back, as it always did.
-            let pong = match echo {
-                Some(e) => caps_body(conn.epoch, Some(e)),
-                None => Vec::new(),
-            };
-            let pkt = datagram(DGRAM_PONG, conn.local, &pong);
-            if let Some(from) = from {
-                let _ = data.send_to(&pkt, from);
-            } else {
-                let _ = conn.send_dgram(&pkt);
+            let caps = echo.map(|e| (conn.epoch, Some(e)));
+            let mut pkt = [0u8; PING_MAX_DATAGRAM];
+            let len = encode_ping_pong(DGRAM_PONG, conn.local, caps, &mut pkt);
+            if let Some(bytes) = pkt.get(..len) {
+                if let Some(from) = from {
+                    let _ = data.send_to(bytes, from);
+                } else {
+                    let _ = conn.send_dgram(bytes);
+                }
             }
         }
         DGRAM_PONG => {
@@ -165,15 +190,10 @@ pub(super) fn handle_datagram_into<'a>(
             }
         }
         DGRAM_MSG => {
-            if let Some((socket, channel, reliable, data)) = crate::wire::decode_chan_data_ref(body)
+            if let Some((socket, channel, reliable, payload)) =
+                crate::wire::decode_chan_data_ref(body)
             {
-                out.push(ChanDataItem {
-                    conn: conn.clone(),
-                    socket,
-                    channel,
-                    reliable,
-                    data,
-                });
+                on_chan(conn.clone(), socket, channel, reliable, payload);
             }
         }
         DGRAM_SEQ => {
@@ -190,18 +210,108 @@ pub(super) fn handle_datagram_into<'a>(
                 }
                 return;
             }
-            if let Some((socket, channel, reliable, data)) = crate::wire::decode_chan_data_ref(body)
+            if let Some((socket, channel, reliable, payload)) =
+                crate::wire::decode_chan_data_ref(body)
             {
-                out.push(ChanDataItem {
-                    conn: conn.clone(),
-                    socket,
-                    channel,
-                    reliable,
-                    data,
-                });
+                on_chan(conn.clone(), socket, channel, reliable, payload);
             }
         }
         _ => {}
+    }
+}
+
+struct PendingChanData {
+    conn: Arc<Conn>,
+    src: Option<usize>,
+    sock_start: usize,
+    sock_end: usize,
+    data_start: usize,
+    data_end: usize,
+    channel: u8,
+    reliable: bool,
+}
+
+fn slice_range(base: &[u8], sub: &[u8]) -> Option<(usize, usize)> {
+    let start = (sub.as_ptr() as usize).checked_sub(base.as_ptr() as usize)?;
+    let end = start.checked_add(sub.len())?;
+    (end <= base.len()).then_some((start, end))
+}
+
+fn resolve_pending<'a>(
+    p: PendingChanData,
+    first: &'a [u8],
+    extra: &'a [Vec<u8>],
+) -> Option<ChanDataItem<'a>> {
+    let buf = match p.src {
+        None => first,
+        Some(i) => extra.get(i)?.as_slice(),
+    };
+    let socket = std::str::from_utf8(buf.get(p.sock_start..p.sock_end)?).ok()?;
+    let data = buf.get(p.data_start..p.data_end)?;
+    Some(ChanDataItem {
+        conn: p.conn,
+        socket,
+        channel: p.channel,
+        reliable: p.reliable,
+        data,
+    })
+}
+
+fn dispatch_pending(
+    sink: &Arc<dyn Sink>,
+    first: &[u8],
+    extra: &[Vec<u8>],
+    pending: &mut Vec<PendingChanData>,
+) {
+    let n = pending.len();
+    if n == 0 {
+        return;
+    }
+    let mut it = pending
+        .drain(..)
+        .filter_map(|p| resolve_pending(p, first, extra));
+    macro_rules! dispatch_exact {
+        ($v:ident) => {
+            if let Some($v) = it.next() {
+                sink.chan_data_batch(&[$v]);
+            }
+        };
+        ($($v:ident),+ $(,)?) => {
+            match ($({ let _ = stringify!($v); it.next() }),+) {
+                ($(Some($v)),+) => sink.chan_data_batch(&[$($v),+]),
+                ($($v),+) => {
+                    let fallback: Vec<ChanDataItem<'_>> =
+                        [$($v),+].into_iter().flatten().chain(it).collect();
+                    if !fallback.is_empty() {
+                        sink.chan_data_batch(&fallback);
+                    }
+                }
+            }
+        };
+    }
+    match n {
+        1 => dispatch_exact!(a),
+        2 => dispatch_exact!(a, b),
+        3 => dispatch_exact!(a, b, c),
+        4 => dispatch_exact!(a, b, c, d),
+        5 => dispatch_exact!(a, b, c, d, e),
+        6 => dispatch_exact!(a, b, c, d, e, f),
+        7 => dispatch_exact!(a, b, c, d, e, f, g),
+        8 => dispatch_exact!(a, b, c, d, e, f, g, h),
+        9 => dispatch_exact!(a, b, c, d, e, f, g, h, i),
+        10 => dispatch_exact!(a, b, c, d, e, f, g, h, i, j),
+        11 => dispatch_exact!(a, b, c, d, e, f, g, h, i, j, k),
+        12 => dispatch_exact!(a, b, c, d, e, f, g, h, i, j, k, l),
+        13 => dispatch_exact!(a, b, c, d, e, f, g, h, i, j, k, l, m),
+        14 => dispatch_exact!(a, b, c, d, e, f, g, h, i, j, k, l, m, p),
+        15 => dispatch_exact!(a, b, c, d, e, f, g, h, i, j, k, l, m, p, q),
+        16 => dispatch_exact!(a, b, c, d, e, f, g, h, i, j, k, l, m, p, q, r),
+        _ => {
+            let out: Vec<ChanDataItem<'_>> = it.collect();
+            if !out.is_empty() {
+                sink.chan_data_batch(&out);
+            }
+        }
     }
 }
 
@@ -209,6 +319,7 @@ pub(super) struct UdpRecvBuf {
     first: Vec<u8>,
     extra: Vec<Vec<u8>>,
     batch: Vec<(usize, usize, SocketAddr)>,
+    pending: Vec<PendingChanData>,
 }
 
 impl UdpRecvBuf {
@@ -217,19 +328,26 @@ impl UdpRecvBuf {
             first: vec![0u8; 65536],
             extra: (1..UDP_RECV_BATCH).map(|_| vec![0u8; 65536]).collect(),
             batch: Vec::with_capacity(UDP_RECV_BATCH - 1),
+            pending: Vec::with_capacity(UDP_RECV_BATCH),
         }
     }
 }
 
-fn process_udp_datagram<'a>(
+struct InboundUdp<'a> {
     bytes: &'a [u8],
+    src: Option<usize>,
     from: SocketAddr,
+}
+
+fn process_udp_datagram(
+    pkt: InboundUdp<'_>,
     data: &UdpSocket,
     sink: &Arc<dyn Sink>,
     foreign: &mut u64,
     last_conn: &mut Option<(PeerId, Arc<Conn>)>,
-    out: &mut Vec<ChanDataItem<'a>>,
+    pending: &mut Vec<PendingChanData>,
 ) {
+    let InboundUdp { bytes, src, from } = pkt;
     let Some((kind, peer, body)) = parse_datagram(bytes) else {
         return;
     };
@@ -262,7 +380,7 @@ fn process_udp_datagram<'a>(
         }
         return;
     }
-    handle_datagram_into(
+    handle_datagram_with(
         IncomingDgram {
             kind,
             peer,
@@ -273,7 +391,23 @@ fn process_udp_datagram<'a>(
         conn,
         data,
         sink,
-        out,
+        |conn, socket, channel, reliable, payload| {
+            if let (Some((sock_start, sock_end)), Some((data_start, data_end))) = (
+                slice_range(bytes, socket.as_bytes()),
+                slice_range(bytes, payload),
+            ) {
+                pending.push(PendingChanData {
+                    conn,
+                    src,
+                    sock_start,
+                    sock_end,
+                    data_start,
+                    data_end,
+                    channel,
+                    reliable,
+                });
+            }
+        },
     );
 }
 
@@ -295,10 +429,21 @@ pub(super) fn pump_udp_once(
     if !stop.load(Ordering::Relaxed) {
         crate::sys::recv_batch_nonblocking(data, &mut bufs.extra, 0, &mut bufs.batch);
     }
-    let mut out = Vec::with_capacity(1 + bufs.batch.len());
+    bufs.pending.clear();
     let mut last_conn: Option<(PeerId, Arc<Conn>)> = None;
     if let Some(first) = bufs.first.get(..n) {
-        process_udp_datagram(first, from, data, sink, foreign, &mut last_conn, &mut out);
+        process_udp_datagram(
+            InboundUdp {
+                bytes: first,
+                src: None,
+                from,
+            },
+            data,
+            sink,
+            foreign,
+            &mut last_conn,
+            &mut bufs.pending,
+        );
     }
     let mut read = 1;
     for &(idx, len, from) in &bufs.batch {
@@ -306,12 +451,21 @@ pub(super) fn pump_udp_once(
             break;
         }
         if let Some(pkt) = bufs.extra.get(idx).and_then(|b| b.get(..len)) {
-            process_udp_datagram(pkt, from, data, sink, foreign, &mut last_conn, &mut out);
+            process_udp_datagram(
+                InboundUdp {
+                    bytes: pkt,
+                    src: Some(idx),
+                    from,
+                },
+                data,
+                sink,
+                foreign,
+                &mut last_conn,
+                &mut bufs.pending,
+            );
         }
         read += 1;
     }
-    if !out.is_empty() {
-        sink.chan_data_batch(&out);
-    }
+    dispatch_pending(sink, &bufs.first, &bufs.extra, &mut bufs.pending);
     read
 }

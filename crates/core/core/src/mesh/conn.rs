@@ -7,8 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::types::{
-    DGRAM_PING, MAX_DATAGRAM, PeerSeq, TransportHandle, WireFrame, caps_body, datagram,
-    encode_unreliable_chan, set_seq,
+    DGRAM_PING, MAX_DATAGRAM, PING_MAX_DATAGRAM, PeerSeq, TransportHandle, WireFrame,
+    encode_ping_pong, encode_unreliable_chan, set_seq,
 };
 use crate::id::PeerId;
 use crate::wire::{MAX_FRAME, Msg};
@@ -305,8 +305,11 @@ impl Conn {
     }
 
     pub(super) fn ping(&self) {
-        let body = caps_body(self.epoch, None);
-        let _ = self.send_dgram(&datagram(DGRAM_PING, self.local, &body));
+        let mut pkt = [0u8; PING_MAX_DATAGRAM];
+        let len = encode_ping_pong(DGRAM_PING, self.local, Some((self.epoch, None)), &mut pkt);
+        if let Some(bytes) = pkt.get(..len) {
+            let _ = self.send_dgram(bytes);
+        }
     }
 
     pub fn close(&self) {
