@@ -7,19 +7,20 @@ use std::time::Instant;
 
 use peerparty_host::{self as host, SessionLaunch};
 use peerparty_protocol::env as penv;
-use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::System::Threading::PROCESS_INFORMATION;
+use windows_sys::Win32::Foundation::{HANDLE, WAIT_ABANDONED_0, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Threading::{PROCESS_INFORMATION, WaitForMultipleObjects};
 
 use super::env_spec::{
     Target, copy_spec, follow_all_env, is_fake_epic_launcher_stub, pane_env_defaults,
-    resolve_player_name, solo_inputs, unity_log_for,
+    resolve_player_name, solo_inputs,
 };
 use super::inject::{
     StartInjectedArgs, listen_for_close_with, pe_machine, quote, same_path, seed_compositor_hwnd,
-    start_injected, strip_verbatim, working_dir,
+    should_hide_xlive, start_injected_with, strip_verbatim, working_dir,
 };
 use super::session::{
-    SESSION_EXIT_WAIT_TIMEOUT, SessionCopy, is_unified_launch_canceled, session_exit,
+    SESSION_EXIT_WAIT_TIMEOUT, SessionCopy, is_unified_launch_canceled, remaining_wait_ms,
+    session_exit,
 };
 use crate::backend::windows::{cpu, tree, wrapper};
 use crate::launch::{self, ChildEnv, Exited, LaunchError, SplitScreen};
@@ -133,6 +134,16 @@ pub fn start_session(
     let dll = dll_res?;
     let mut prewarmed_input = Some(prewarmed);
 
+    let is_unity_game = count >= 2
+        && exe.file_stem().is_some_and(|stem| {
+            exe.parent().is_some_and(|parent| {
+                parent
+                    .join(format!("{}_Data", stem.to_string_lossy()))
+                    .is_dir()
+            })
+        });
+    let hide_xlive = x86 && should_hide_xlive(&exe, &cwd, &base_env);
+
     let ctx = SpawnCtx {
         exe: exe.clone(),
         args: t.args,
@@ -142,6 +153,8 @@ pub fn start_session(
         dll,
         x86,
         console,
+        is_unity_game,
+        hide_xlive,
         log_dir: log_dir.to_path_buf(),
         root: root.map(Path::to_path_buf),
         stamp,
@@ -221,12 +234,9 @@ pub fn start_session(
     // PeerParty's exit code is the first player's, unless another player's game crashed:
     // a session is as good as its worst copy.
     let copies: Vec<(u32, SessionCopy)> = std::mem::take(&mut *copies.borrow_mut());
-    let mut exits = Vec::with_capacity(copies.len());
     let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
-    for (player, c) in copies {
-        // SAFETY: Each `SessionCopy` owns its unique process/thread/watch handles and
-        // `wait_until` consumes and closes them exactly once.
-        let exited = unsafe { c.wait_until(log_dir, &exe, deadline) };
+    let mut exits = Vec::with_capacity(copies.len());
+    for (player, exited) in wait_all_copies(copies, log_dir, &exe, deadline) {
         if exited.0 != Some(0) {
             launch::shell_note(&format!(
                 "player {}'s game ended with {}",
@@ -239,6 +249,67 @@ pub fn start_session(
         exits.push(exited);
     }
     Ok(session_exit(exits))
+}
+
+/// Waits on all remaining copy `done` handles in parallel up to `deadline` (capped at
+/// `MAX_WAIT_OBJECTS = 64` per `WaitForMultipleObjects` call), returning exit results
+/// in original player order.
+fn wait_all_copies(
+    copies: Vec<(u32, SessionCopy)>,
+    log_dir: &Path,
+    exe: &Path,
+    deadline: Instant,
+) -> Vec<(u32, Exited)> {
+    const MAX_WAIT_OBJECTS: usize = 64;
+    let mut pending: Vec<(usize, u32, SessionCopy)> = copies
+        .into_iter()
+        .enumerate()
+        .map(|(i, (player, copy))| (i, player, copy))
+        .collect();
+    let mut done_results: Vec<(usize, u32, Exited)> = Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        let wait_ms = remaining_wait_ms(deadline, Instant::now());
+        if wait_ms == 0 {
+            break;
+        }
+        let batch_len = pending.len().min(MAX_WAIT_OBJECTS);
+        let handles: Vec<HANDLE> = pending
+            .iter()
+            .take(batch_len)
+            .map(|(_, _, c)| c.watch.as_ref().map_or(c.pi.hProcess, |w| w.0))
+            .collect();
+        // SAFETY: Every handle in `handles` is a valid owned process or watch event
+        // handle held inside `pending`, and `handles.len() <= MAX_WAIT_OBJECTS`.
+        let r =
+            unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, wait_ms) };
+        let count = handles.len() as u32;
+        let signaled = if (WAIT_OBJECT_0..WAIT_OBJECT_0 + count).contains(&r) {
+            Some((r - WAIT_OBJECT_0) as usize)
+        } else if (WAIT_ABANDONED_0..WAIT_ABANDONED_0 + count).contains(&r) {
+            Some((r - WAIT_ABANDONED_0) as usize)
+        } else {
+            None
+        };
+        let Some(pos) = signaled else {
+            break;
+        };
+        let (orig_idx, player, copy) = pending.remove(pos);
+        // SAFETY: Each `SessionCopy` owns its unique process/thread/watch handles and
+        // `wait_until` consumes and closes them exactly once.
+        let exited = unsafe { copy.wait_until(log_dir, exe, deadline) };
+        done_results.push((orig_idx, player, exited));
+    }
+    for (orig_idx, player, copy) in pending {
+        // SAFETY: Each `SessionCopy` owns its unique process/thread/watch handles and
+        // `wait_until` consumes and closes them exactly once.
+        let exited = unsafe { copy.wait_until(log_dir, exe, deadline) };
+        done_results.push((orig_idx, player, exited));
+    }
+    done_results.sort_by_key(|(orig_idx, _, _)| *orig_idx);
+    done_results
+        .into_iter()
+        .map(|(_, player, exited)| (player, exited))
+        .collect()
 }
 
 pub(super) fn compute_cpu_balance(
@@ -275,11 +346,7 @@ fn abort_started_copies(
     }
     let started: Vec<(u32, SessionCopy)> = std::mem::take(&mut *copies.borrow_mut());
     let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
-    for (_, c) in started {
-        // SAFETY: Each `SessionCopy` owns its unique process/thread/watch handles and
-        // `wait_until` consumes and closes them exactly once.
-        unsafe { c.wait_until(log_dir, exe, deadline) };
-    }
+    let _ = wait_all_copies(started, log_dir, exe, deadline);
 }
 
 /// Owned launch context so split-screen copies 2..N can be started on demand by
@@ -294,6 +361,10 @@ struct SpawnCtx {
     x86: bool,
     /// The game is a console program (`pe_machine`): each copy's console has no window.
     console: bool,
+    /// Unity `<exe>_Data` folder probed once per session (when `count >= 2`).
+    is_unity_game: bool,
+    /// Whether `xlive.dll` should be hidden for x86 copies, probed once per session.
+    hide_xlive: bool,
     log_dir: PathBuf,
     root: Option<PathBuf>,
     stamp: String,
@@ -543,14 +614,20 @@ impl SpawnCtx {
             line.push(" ");
             line.push(quote(a));
         }
-        if let Some(unity_log) = unity_log_for(
-            &self.exe,
-            &expanded_args,
-            &self.log_dir,
-            &self.stamp,
-            player + 1,
-            self.count,
-        ) {
+        if self.is_unity_game
+            && !expanded_args.iter().any(|a| {
+                a.to_string_lossy()
+                    .trim_start_matches('-')
+                    .eq_ignore_ascii_case("logFile")
+            })
+            && let Some(os_stem) = self.exe.file_stem()
+        {
+            let unity_log = self.log_dir.join(format!(
+                "{}-{}-player{}.unity.log",
+                os_stem.to_string_lossy(),
+                self.stamp,
+                player + 1
+            ));
             launch::shell_note(&format!(
                 "player {}'s Unity log is {}",
                 player + 1,
@@ -604,18 +681,21 @@ impl SpawnCtx {
         // target whose machine type matches `self.x86`; `tree` (if any) owns an open job
         // handle. Returned handles are transferred to `SessionCopy` and closed in `wait_until`.
         let res = unsafe {
-            start_injected(StartInjectedArgs {
-                exe: &self.exe,
-                cmdline: &line,
-                cwd: &self.cwd,
-                env: &env,
-                dll: &self.dll,
-                x86: self.x86,
-                no_console_window: self.console,
-                tree: tree.as_ref(),
-                cpu_sets: preferred_cpus,
-                opt_out_bg_throttling: true,
-            })
+            start_injected_with(
+                StartInjectedArgs {
+                    exe: &self.exe,
+                    cmdline: &line,
+                    cwd: &self.cwd,
+                    env: &env,
+                    dll: &self.dll,
+                    x86: self.x86,
+                    no_console_window: self.console,
+                    tree: tree.as_ref(),
+                    cpu_sets: preferred_cpus,
+                    opt_out_bg_throttling: true,
+                },
+                Some(self.hide_xlive),
+            )
         };
         let spawned = res.map(|(pi, loaded)| {
             launch::shell_note(&format!(

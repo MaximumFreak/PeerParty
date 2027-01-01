@@ -153,15 +153,20 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
             // Proton + Steam Linux Runtime + compatdata (or Heroic/Lutris) so SteamOS/Linux
             // GUI launches work out of the box without bare `wine`.
             let custom_wine = env.get(WINE_VAR).filter(|v| !v.is_empty());
+            let mut cached_steam_roots: Option<Vec<PathBuf>> = None;
             let out = if game == 0 && custom_wine.is_none() {
                 let home_dir = home.as_deref().unwrap_or_else(|| Path::new(""));
                 let steam_roots = crate::backend::linux::proton::default_steam_roots(home_dir);
-                if let Some(runner) = crate::backend::linux::proton::resolve_for_exe(
+                let resolved = crate::backend::linux::proton::resolve_for_exe(
                     &t.exe,
                     home_dir,
                     &data_dir,
                     &steam_roots,
-                ) {
+                );
+                if home.is_some() {
+                    cached_steam_roots = Some(steam_roots);
+                }
+                if let Some(runner) = resolved {
                     launch::shell_note(&format!("auto-resolved runner: {}", runner.label));
                     for (k, v) in runner.env {
                         if k == "STEAM_COMPAT_MOUNTS" {
@@ -230,11 +235,14 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                     .get("STEAM_COMPAT_CLIENT_INSTALL_PATH")
                     .is_none_or(|v| v.is_empty())
             {
-                home.as_deref().and_then(|h| {
-                    crate::backend::linux::proton::default_steam_roots(h)
-                        .into_iter()
-                        .next()
-                })
+                match cached_steam_roots {
+                    Some(roots) => roots.into_iter().next(),
+                    None => home.as_deref().and_then(|h| {
+                        crate::backend::linux::proton::default_steam_roots(h)
+                            .into_iter()
+                            .next()
+                    }),
+                }
             } else {
                 None
             };

@@ -327,7 +327,7 @@ pub(crate) fn reader(stream: impl Read, tx: SyncSender<HookMsg>) {
     }
 }
 
-fn write_line_vectored(out: &mut impl Write, line: &[u8]) -> io::Result<()> {
+fn write_line_vectored_unflushed(out: &mut impl Write, line: &[u8]) -> io::Result<()> {
     let mut written = 0usize;
     let total = line.len() + 1;
     while written < total {
@@ -351,6 +351,12 @@ fn write_line_vectored(out: &mut impl Write, line: &[u8]) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
+    Ok(())
+}
+
+#[cfg(test)]
+fn write_line_vectored(out: &mut impl Write, line: &[u8]) -> io::Result<()> {
+    write_line_vectored_unflushed(out, line)?;
     out.flush()
 }
 
@@ -369,24 +375,64 @@ fn take_pending_replace(
 
 fn writer(rx: Receiver<WriterCmd>, connected_id: Arc<AtomicU64>, pending_replace: PendingReplace) {
     let mut current: Option<(u64, Box<dyn Write + Send>)> = None;
-    for cmd in rx {
+    let mut pending: Option<WriterCmd> = None;
+    let clear_failed = |current: &mut Option<(u64, Box<dyn Write + Send>)>, failed_id: u64| {
+        *current = None;
+        let _ = connected_id.compare_exchange(failed_id, 0, Ordering::AcqRel, Ordering::Acquire);
+    };
+    loop {
+        let cmd = match pending.take() {
+            Some(c) => c,
+            None => match rx.recv() {
+                Ok(c) => c,
+                Err(_) => break,
+            },
+        };
         take_pending_replace(&pending_replace, &mut current);
-        match cmd {
-            WriterCmd::Replace => {}
-            WriterCmd::Send(msg) => {
-                if let Some((id, out)) = current.as_mut()
-                    && write_line_vectored(out, msg.as_bytes()).is_err()
-                {
-                    let failed_id = *id;
-                    current = None;
-                    let _ = connected_id.compare_exchange(
-                        failed_id,
-                        0,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    );
+        let WriterCmd::Send(msg) = cmd else {
+            continue;
+        };
+        let Some((id, out)) = current.as_mut() else {
+            continue;
+        };
+        let active_id = *id;
+        if write_line_vectored_unflushed(out, msg.as_bytes()).is_err() {
+            clear_failed(&mut current, active_id);
+            continue;
+        }
+        // Coalesce `out.flush()` across back-to-back queued Send commands while
+        // preserving 0 ms latency when idle.
+        let mut failed = false;
+        let mut replaced: Option<(u64, Box<dyn Write + Send>)> = None;
+        while let Ok(queued) = rx.try_recv() {
+            match queued {
+                WriterCmd::Replace => {
+                    pending = Some(WriterCmd::Replace);
+                    break;
+                }
+                WriterCmd::Send(more) => {
+                    if let Some(next) = pending_replace
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take()
+                    {
+                        replaced = Some(next);
+                        pending = Some(WriterCmd::Send(more));
+                        break;
+                    }
+                    if write_line_vectored_unflushed(out, more.as_bytes()).is_err() {
+                        failed = true;
+                        break;
+                    }
                 }
             }
+        }
+        let flush_failed = !failed && out.flush().is_err();
+        if failed || flush_failed {
+            clear_failed(&mut current, active_id);
+        }
+        if let Some(next) = replaced {
+            current = Some(next);
         }
     }
 }
