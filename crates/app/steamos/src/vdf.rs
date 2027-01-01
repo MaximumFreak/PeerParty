@@ -434,21 +434,13 @@ pub fn find_peerparty_shortcut_in_vdf(raw: &[u8]) -> Option<(u32, Option<u32>)> 
     None
 }
 
-/// Updates `AllowDesktopConfig` on an existing PeerParty entry in `shortcuts.vdf` without
-/// altering any other shortcut or field. Returns `Ok(Some((appid, bytes)))` when changed,
-/// `Ok(None)` if PeerParty is absent or already has the requested value.
-pub fn set_peerparty_allow_desktop_config(
-    raw: &[u8],
+fn update_peerparty_allow_desktop_in_root(
+    root: &mut [VdfEntry],
     allow: u32,
-) -> Result<Option<(u32, Vec<u8>)>, VdfError> {
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    let mut pos = 0;
-    let mut root = parse_vdf_map(raw, &mut pos, 0)?;
-    let mut found_appid: Option<u32> = None;
+) -> (Option<(u32, Option<u32>)>, bool) {
+    let mut found: Option<(u32, Option<u32>)> = None;
     let mut changed = false;
-    for entry in &mut root {
+    for entry in root {
         if entry.key.eq_ignore_ascii_case("shortcuts")
             && let VdfValue::Map(shortcuts) = &mut entry.value
         {
@@ -456,7 +448,7 @@ pub fn set_peerparty_allow_desktop_config(
                 if let VdfValue::Map(fields) = &mut s.value
                     && is_peerparty_shortcut(fields)
                 {
-                    let (id, _) = shortcut_appid_and_allow_desktop(fields);
+                    let (id, prev_allow) = shortcut_appid_and_allow_desktop(fields);
                     let mut saw_allow = false;
                     for f in fields.iter_mut() {
                         if f.key.eq_ignore_ascii_case("allowdesktopconfig") {
@@ -474,15 +466,31 @@ pub fn set_peerparty_allow_desktop_config(
                         });
                         changed = true;
                     }
-                    if found_appid.is_none() {
-                        found_appid = Some(id);
+                    if found.is_none() {
+                        found = Some((id, prev_allow));
                     }
                 }
             }
             break;
         }
     }
-    if changed && let Some(appid) = found_appid {
+    (found, changed)
+}
+
+/// Updates `AllowDesktopConfig` on an existing PeerParty entry in `shortcuts.vdf` without
+/// altering any other shortcut or field. Returns `Ok(Some((appid, bytes)))` when changed,
+/// `Ok(None)` if PeerParty is absent or already has the requested value.
+pub fn set_peerparty_allow_desktop_config(
+    raw: &[u8],
+    allow: u32,
+) -> Result<Option<(u32, Vec<u8>)>, VdfError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let mut pos = 0;
+    let mut root = parse_vdf_map(raw, &mut pos, 0)?;
+    let (found, changed) = update_peerparty_allow_desktop_in_root(&mut root, allow);
+    if changed && let Some((appid, _)) = found {
         let mut out = Vec::new();
         write_vdf_map(&root, &mut out);
         Ok(Some((appid, out)))
@@ -522,36 +530,45 @@ pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
         let Ok(raw) = fs::read(&vdf_path) else {
             continue;
         };
-        let Some((appid, allow_desktop)) = find_peerparty_shortcut_in_vdf(&raw) else {
+        if raw.is_empty() {
+            continue;
+        }
+        let mut pos = 0;
+        let mut root = match parse_vdf_map(&raw, &mut pos, 0) {
+            Ok(root) => root,
+            Err(e) => {
+                peerparty_rt::logging::shell_note(&format!(
+                    "steamos: failed parsing {} for AllowDesktopConfig update: {e}",
+                    vdf_path.display()
+                ));
+                continue;
+            }
+        };
+        let (Some((appid, allow_desktop)), changed) =
+            update_peerparty_allow_desktop_in_root(&mut root, 0)
+        else {
             continue;
         };
         if best_appid.is_none() {
             best_appid = Some(appid);
         }
-        match set_peerparty_allow_desktop_config(&raw, 0) {
-            Ok(Some((_, updated))) => {
-                let bak = cfg.join("shortcuts.vdf.peerparty.bak");
-                if !bak.exists() {
-                    let _ = fs::copy(&vdf_path, &bak);
-                }
-                let tmp = unique_tmp_path(&vdf_path);
-                if fs::write(&tmp, &updated).is_ok() && fs::rename(&tmp, &vdf_path).is_ok() {
-                    peerparty_rt::logging::shell_note(&format!(
-                        "steamos: updated {} AllowDesktopConfig={allow_desktop:?}->0 (appid={appid})",
-                        vdf_path.display()
-                    ));
-                } else {
-                    let _ = fs::remove_file(&tmp);
-                    peerparty_rt::logging::shell_note(&format!(
-                        "steamos: failed writing AllowDesktopConfig=0 to {}",
-                        vdf_path.display()
-                    ));
-                }
+        if changed {
+            let mut updated = Vec::new();
+            write_vdf_map(&root, &mut updated);
+            let bak = cfg.join("shortcuts.vdf.peerparty.bak");
+            if !bak.exists() {
+                let _ = fs::copy(&vdf_path, &bak);
             }
-            Ok(None) => {}
-            Err(e) => {
+            let tmp = unique_tmp_path(&vdf_path);
+            if fs::write(&tmp, &updated).is_ok() && fs::rename(&tmp, &vdf_path).is_ok() {
                 peerparty_rt::logging::shell_note(&format!(
-                    "steamos: failed parsing {} for AllowDesktopConfig update: {e}",
+                    "steamos: updated {} AllowDesktopConfig={allow_desktop:?}->0 (appid={appid})",
+                    vdf_path.display()
+                ));
+            } else {
+                let _ = fs::remove_file(&tmp);
+                peerparty_rt::logging::shell_note(&format!(
+                    "steamos: failed writing AllowDesktopConfig=0 to {}",
                     vdf_path.display()
                 ));
             }

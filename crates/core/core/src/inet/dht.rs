@@ -18,8 +18,8 @@ mod test_node;
 #[cfg(test)]
 mod tests;
 
-use bencode::bytes;
 pub use bencode::{B, compact, dict, is_dht, to_compact};
+use bencode::{encode_announce_peer_query, encode_get_peers_query};
 #[cfg(any(test, feature = "test-util"))]
 pub use test_node::TestNode;
 
@@ -346,28 +346,26 @@ impl Dht {
         });
     }
 
-    fn query(&mut self, to: SocketAddr, q: &str, args: Vec<(&str, B)>, lookup: u64, now: Instant) {
-        let t = self.txn();
-        let mut a = vec![("id", bytes(&self.id))];
-        a.extend(args);
-        let msg = dict(vec![
-            ("a", dict(a)),
-            ("q", bytes(q.as_bytes())),
-            ("ro", B::Int(1)),
-            ("t", bytes(&t)),
-            ("y", bytes(b"q")),
-        ]);
+    fn record_query(
+        &mut self,
+        to: SocketAddr,
+        t: [u8; 2],
+        payload: Vec<u8>,
+        lookup: u64,
+        announce: bool,
+        now: Instant,
+    ) {
         self.pending.insert(
             t,
             Pending {
                 to,
                 sent: now,
                 lookup,
-                announce: q == "announce_peer",
+                announce,
             },
         );
         self.note_pending_expire(now + QUERY_TIMEOUT * 2);
-        self.out.push((to, msg.to_vec()));
+        self.out.push((to, payload));
     }
 
     /// Sends what's due and finishes lookups; returns the ones that finished.
@@ -487,31 +485,19 @@ impl Dht {
             false
         });
         for (to, target, lookup) in sends {
-            self.query(
-                to,
-                "get_peers",
-                vec![("info_hash", bytes(&target))],
-                lookup,
-                now,
-            );
+            let t = self.txn();
+            let payload = encode_get_peers_query(&self.id, &target, &t);
+            self.record_query(to, t, payload, lookup, false, now);
         }
         for (to, target, port, token, lookup) in announces {
             let (implied, port) = match self.mapped_port {
                 Some(p) => (0, p),
                 None => (1, port),
             };
-            self.query(
-                to,
-                "announce_peer",
-                vec![
-                    ("implied_port", B::Int(implied)),
-                    ("info_hash", bytes(&target)),
-                    ("port", B::Int(port as i64)),
-                    ("token", B::Bytes(token)),
-                ],
-                lookup,
-                now,
-            );
+            let t = self.txn();
+            let payload =
+                encode_announce_peer_query(&self.id, implied, &target, i64::from(port), &token, &t);
+            self.record_query(to, t, payload, lookup, true, now);
         }
         done
     }
