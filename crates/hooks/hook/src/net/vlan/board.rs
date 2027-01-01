@@ -115,17 +115,7 @@ pub(super) fn prune_slot(s: &mut SlotEntry) -> bool {
         }
     }
     if !any {
-        *s = SlotEntry {
-            pids: [0; MAX_SLOT_PIDS],
-            peer_id: [0; 16],
-            virtual_ip: [0; 4],
-            backing_ip: [0; 4],
-            udp_ports: [0; MAX_PORTS],
-            tcp_ports: [0; MAX_PORTS],
-            loopback_udp_ports: [0; MAX_PORTS],
-            loopback_tcp_ports: [0; MAX_PORTS],
-            mcast: [McastEntry::default(); MAX_MCAST],
-        };
+        *s = SlotEntry::EMPTY;
     }
     any
 }
@@ -266,7 +256,7 @@ pub(super) fn board_port_op(st: &State, is_udp: bool, loopback: bool, port: u16,
         }
     });
     // Force next snapshot read to refresh.
-    st.snap.lock().0 = None;
+    st.snap.lock().updated_at = None;
 }
 
 pub(super) fn board_mcast_op(st: &State, group: Ipv4Addr, port: u16, add: bool) {
@@ -297,16 +287,82 @@ pub(super) fn board_mcast_op(st: &State, group: Ipv4Addr, port: u16, add: bool) 
             }
         }
     });
-    st.snap.lock().0 = None;
+    st.snap.lock().updated_at = None;
+}
+
+fn fill_ports(dst: &mut Vec<u16>, src: &[u16; MAX_PORTS]) {
+    dst.clear();
+    for &p in src {
+        if p != 0 {
+            dst.push(p);
+        }
+    }
+}
+
+fn fill_mcast(dst: &mut Vec<(Ipv4Addr, u16)>, src: &[McastEntry; MAX_MCAST]) {
+    dst.clear();
+    for e in src {
+        if e.port != 0 {
+            dst.push((Ipv4Addr::from(e.group), e.port));
+        }
+    }
+}
+
+fn rebuild_snapshot(out: &mut Vec<SlotSnap>, raw: &[SlotEntry; MAX_SLOTS]) {
+    let mut idx = 0usize;
+    for (i, s) in raw.iter().enumerate() {
+        let live = s.pids.iter().any(|&p| p != 0);
+        if !live || s.backing_ip == [0; 4] {
+            continue;
+        }
+        if let Some(dst) = out.get_mut(idx) {
+            dst.slot = i;
+            dst.peer_id = PeerId(s.peer_id);
+            dst.virtual_ip = Ipv4Addr::from(s.virtual_ip);
+            dst.backing_ip = Ipv4Addr::from(s.backing_ip);
+            fill_ports(&mut dst.udp_ports, &s.udp_ports);
+            fill_ports(&mut dst.tcp_ports, &s.tcp_ports);
+            fill_ports(&mut dst.loopback_udp_ports, &s.loopback_udp_ports);
+            fill_ports(&mut dst.loopback_tcp_ports, &s.loopback_tcp_ports);
+            fill_mcast(&mut dst.mcast, &s.mcast);
+        } else {
+            let mut entry = SlotSnap {
+                slot: i,
+                peer_id: PeerId(s.peer_id),
+                virtual_ip: Ipv4Addr::from(s.virtual_ip),
+                backing_ip: Ipv4Addr::from(s.backing_ip),
+                udp_ports: Vec::new(),
+                tcp_ports: Vec::new(),
+                loopback_udp_ports: Vec::new(),
+                loopback_tcp_ports: Vec::new(),
+                mcast: Vec::new(),
+            };
+            fill_ports(&mut entry.udp_ports, &s.udp_ports);
+            fill_ports(&mut entry.tcp_ports, &s.tcp_ports);
+            fill_ports(&mut entry.loopback_udp_ports, &s.loopback_udp_ports);
+            fill_ports(&mut entry.loopback_tcp_ports, &s.loopback_tcp_ports);
+            fill_mcast(&mut entry.mcast, &s.mcast);
+            out.push(entry);
+        }
+        idx += 1;
+    }
+    out.truncate(idx);
 }
 
 pub(super) fn with_snapshot<R>(st: &State, force: bool, f: impl FnOnce(&[SlotSnap]) -> R) -> R {
-    {
+    let now = Instant::now();
+    let do_prune = {
         let g = crate::sys::lock(&st.snap);
-        if !force && g.0.is_some_and(|t| t.elapsed() < SNAPSHOT_TTL) && !g.1.is_empty() {
-            return f(&g.1);
+        if !force
+            && g.updated_at
+                .is_some_and(|t| now.saturating_duration_since(t) < SNAPSHOT_TTL)
+            && !g.slots.is_empty()
+        {
+            return f(&g.slots);
         }
-    }
+        g.pruned_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= SNAPSHOT_PRUNE_TTL)
+    };
     let Some(b) = &st.board else {
         let single = [SlotSnap {
             slot: st.slot as usize,
@@ -321,47 +377,28 @@ pub(super) fn with_snapshot<R>(st: &State, force: bool, f: impl FnOnce(&[SlotSna
         }];
         return f(&single);
     };
-    let Some(fresh) = with_board(b, |shm| {
-        let mut out = Vec::new();
-        for (i, s) in shm.slots.iter_mut().enumerate() {
-            let live = s.pids.iter().any(|&p| p != 0) && (i == st.slot as usize || prune_slot(s));
-            if !live || s.backing_ip == [0; 4] {
-                continue;
+    let Some(raw) = with_board(b, |shm| {
+        if do_prune {
+            for (i, s) in shm.slots.iter_mut().enumerate() {
+                if i != st.slot as usize && s.pids.iter().any(|&p| p != 0) {
+                    prune_slot(s);
+                }
             }
-            out.push(SlotSnap {
-                slot: i,
-                peer_id: PeerId(s.peer_id),
-                virtual_ip: Ipv4Addr::from(s.virtual_ip),
-                backing_ip: Ipv4Addr::from(s.backing_ip),
-                udp_ports: s.udp_ports.iter().copied().filter(|&p| p != 0).collect(),
-                tcp_ports: s.tcp_ports.iter().copied().filter(|&p| p != 0).collect(),
-                loopback_udp_ports: s
-                    .loopback_udp_ports
-                    .iter()
-                    .copied()
-                    .filter(|&p| p != 0)
-                    .collect(),
-                loopback_tcp_ports: s
-                    .loopback_tcp_ports
-                    .iter()
-                    .copied()
-                    .filter(|&p| p != 0)
-                    .collect(),
-                mcast: s
-                    .mcast
-                    .iter()
-                    .filter(|e| e.port != 0)
-                    .map(|e| (Ipv4Addr::from(e.group), e.port))
-                    .collect(),
-            });
         }
-        out
+        shm.slots
     }) else {
         let g = crate::sys::lock(&st.snap);
-        return f(&g.1);
+        return f(&g.slots);
     };
     let mut g = crate::sys::lock(&st.snap);
-    g.0 = Some(Instant::now());
-    g.1 = fresh;
-    f(&g.1)
+    if !g.has_raw || g.raw_slots != raw {
+        rebuild_snapshot(&mut g.slots, &raw);
+        g.raw_slots = raw;
+        g.has_raw = true;
+    }
+    g.updated_at = Some(now);
+    if do_prune {
+        g.pruned_at = Some(now);
+    }
+    f(&g.slots)
 }
