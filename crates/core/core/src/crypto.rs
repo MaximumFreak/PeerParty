@@ -119,6 +119,7 @@ impl Keys {
     }
 
     /// Seals `plain` with a leading `prefix` byte in a single allocation.
+    #[cfg(test)]
     pub(crate) fn seal_with_prefix(
         &self,
         prefix: u8,

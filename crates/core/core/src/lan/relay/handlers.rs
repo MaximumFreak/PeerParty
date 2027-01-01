@@ -39,7 +39,7 @@ pub(in crate::lan) fn drain(inner: &Inner, s: &mut State) {
 /// Bytes for a relayed connection that ends here: the far end's answer to our offer, or
 /// sealed bytes of the connection. Anything else, or anything that doesn't open, ends
 /// it (the player in between can end it anyway; it can't make it say anything).
-fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
+fn arrived(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
     let (hop, far, stream) = key;
     let me = inner.me;
     let ok = if let Some(End {
@@ -79,7 +79,7 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
                 }
             }
             Crypt::Keyed { .. } => {
-                if data.first() == Some(&DATA) && data.len() >= 1 + 16 {
+                if data.first() == Some(&DATA) && data.len() > 16 {
                     enqueue_end(tx, queued, data)
                 } else {
                     false
