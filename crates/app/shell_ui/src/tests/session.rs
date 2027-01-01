@@ -604,7 +604,7 @@ fn idle_top_and_bottom_bars_render_cleanly_in_desktop_and_pad_modes() {
                 pad_style: peerparty_input::pad::Style::Xbox,
                 visible_count: 12,
                 scanning: false,
-                version_tag: "v1.0.0".into(),
+                version_tag: "v1.0.0",
                 focus: crate::IdleBottomBarFocus {
                     has_selected_game: true,
                     in_grid: true,
@@ -622,7 +622,7 @@ fn idle_top_and_bottom_bars_render_cleanly_in_desktop_and_pad_modes() {
                 pad_style: peerparty_input::pad::Style::PlayStation,
                 visible_count: 12,
                 scanning: false,
-                version_tag: "v1.0.0".into(),
+                version_tag: "v1.0.0",
                 focus: crate::IdleBottomBarFocus {
                     has_selected_game: true,
                     search_non_empty: true,

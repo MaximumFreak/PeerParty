@@ -129,7 +129,7 @@ pub struct IdleBottomBarState {
     /// Whether a library scan is currently running.
     pub scanning: bool,
     /// Formatted app version string.
-    pub version_tag: String,
+    pub version_tag: &'static str,
     /// Focus and selection flags.
     pub focus: IdleBottomBarFocus,
     /// Whether pressing Start can launch the selected game.
