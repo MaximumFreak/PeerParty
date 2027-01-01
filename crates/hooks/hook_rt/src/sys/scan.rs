@@ -282,7 +282,25 @@ mod tests {
         let p = Pattern::parse(&"CC ".repeat(8)).unwrap();
         assert!(matches!(find(base, &p), Found::Many(_) | Found::Nowhere));
         assert_eq!(find(0, &p), Found::Nowhere);
-        assert_eq!(find(0x1_0000, &p), Found::Nowhere, "unmapped address");
+        assert_eq!(find(0x1000, &p), Found::Nowhere, "below minimum base");
+        // Reserve (uncommitted, unreadable) memory >= 0x1_0000 so the test doesn't
+        // collide with a low-mapped module on 32-bit x86 Windows.
+        {
+            use windows_sys::Win32::System::Memory::{
+                MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc, VirtualFree,
+            };
+            // SAFETY: Reserving a standalone 64 KiB `PAGE_NOACCESS` region takes a null hint.
+            let unmapped =
+                unsafe { VirtualAlloc(std::ptr::null(), 0x1_0000, MEM_RESERVE, PAGE_NOACCESS) };
+            assert!(!unmapped.is_null(), "VirtualAlloc reserve failed");
+            assert_eq!(
+                find(unmapped as usize, &p),
+                Found::Nowhere,
+                "unmapped address"
+            );
+            // SAFETY: `unmapped` was just returned by `VirtualAlloc(..., MEM_RESERVE, ...)`.
+            unsafe { VirtualFree(unmapped, 0, MEM_RELEASE) };
+        }
         assert_eq!(find(base + 0x1000, &p), Found::Nowhere, "not a module base");
     }
 
