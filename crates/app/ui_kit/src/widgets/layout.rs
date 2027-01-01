@@ -215,16 +215,80 @@ pub fn page_title(ui: &mut Ui, title: &str, sub: &str) {
     ui.add_space(14.0);
 }
 
+const MAX_LAYOUT_GALLEY_CACHE: usize = 128;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LayoutGalleyKey {
+    text_hash: u64,
+    text_len: usize,
+    font_family: egui::FontFamily,
+    size_bits: u32,
+    max_w_bits: Option<u32>,
+    ppp_bits: u32,
+    lang: &'static str,
+    font_gen: u64,
+}
+
+fn hash_str(s: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn cached_layout_galley(
+    p: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    max_w: Option<f32>,
+) -> std::sync::Arc<egui::Galley> {
+    use std::collections::HashMap;
+    let key = LayoutGalleyKey {
+        text_hash: hash_str(text),
+        text_len: text.len(),
+        font_family: font.family.clone(),
+        size_bits: font.size.to_bits(),
+        max_w_bits: max_w.map(f32::to_bits),
+        ppp_bits: p.ctx().pixels_per_point().to_bits(),
+        lang: peerparty_rt::i18n::code(),
+        font_gen: theme::font_gen(),
+    };
+    let cache_id = egui::Id::unique("ui-kit-layout-galleys");
+    if let Some(gal) = p.ctx().data(|d| {
+        d.get_temp::<HashMap<LayoutGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
+            .and_then(|m| m.get(&key).cloned())
+    }) {
+        return gal;
+    }
+    let gal = if let Some(w) = max_w {
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(text.to_string(), font, Color32::PLACEHOLDER);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+        p.layout_job(job)
+    } else {
+        p.layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER)
+    };
+    let cached = std::sync::Arc::clone(&gal);
+    p.ctx().data_mut(|d| {
+        let mut map = d
+            .get_temp::<HashMap<LayoutGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
+            .unwrap_or_default();
+        if map.len() >= MAX_LAYOUT_GALLEY_CACHE {
+            map.clear();
+        }
+        map.insert(key, cached);
+        d.insert_temp(cache_id, map);
+    });
+    gal
+}
+
 /// A filter pill with an optional count.
 pub fn chip(ui: &mut Ui, label: &str, count: Option<usize>, selected: bool) -> Response {
     let enabled = ui.is_enabled();
-    let font = theme::strong(13.0);
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
+    let g = cached_layout_galley(ui.painter(), label, theme::strong(13.0), None);
     let cg = count.map(|n| {
-        ui.painter()
-            .layout_no_wrap(n.to_string(), theme::font(12.0), Color32::PLACEHOLDER)
+        let text = n.to_string();
+        cached_layout_galley(ui.painter(), &text, theme::font(12.0), None)
     });
     let w = g.size().x + 26.0 + cg.as_ref().map_or(0.0, |c| c.size().x + 8.0);
     let id = ui.make_persistent_id(("chip", label));
@@ -346,17 +410,12 @@ pub fn badge_capped(
     solid: bool,
     max_w: f32,
 ) -> Rect {
-    let g = if max_w.is_finite() {
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            text.to_string(),
-            theme::strong(11.0),
-            Color32::WHITE,
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width((max_w - 14.0).max(20.0));
-        p.layout_job(job)
-    } else {
-        p.layout_no_wrap(text.to_string(), theme::strong(11.0), Color32::WHITE)
-    };
+    let g = cached_layout_galley(
+        p,
+        text,
+        theme::strong(11.0),
+        max_w.is_finite().then(|| (max_w - 14.0).max(20.0)),
+    );
     let r = Rect::from_min_size(at, vec2((g.size().x + 14.0).min(max_w), 20.0));
     if solid {
         p.rect_filled(r, 10.0, Color32::from_black_alpha(170));
@@ -447,4 +506,46 @@ pub fn spinner(ui: &mut Ui, size: f32, color: Color32) -> Response {
         }
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn layout_galley_cache_hits_and_invalidates_on_width_and_ppp() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut first = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            let a = cached_layout_galley(p, "Steam", theme::strong(11.0), None);
+            let b = cached_layout_galley(p, "Steam", theme::strong(11.0), None);
+            assert!(Arc::ptr_eq(&a, &b));
+
+            let capped1 = cached_layout_galley(p, "Steam", theme::strong(11.0), Some(40.0));
+            let capped2 = cached_layout_galley(p, "Steam", theme::strong(11.0), Some(40.0));
+            assert!(Arc::ptr_eq(&capped1, &capped2));
+            assert!(!Arc::ptr_eq(&a, &capped1));
+
+            let other_font = cached_layout_galley(p, "Steam", egui::FontId::monospace(11.0), None);
+            assert!(!Arc::ptr_eq(&a, &other_font));
+
+            let _ = chip(ui, "All", Some(4), true);
+            let _ = badge_capped(ui.painter(), pos2(0.0, 0.0), "Steam", ACCENT, false, 64.0);
+            first = Some(a);
+        })
+        .textures_delta
+        .clear();
+
+        ctx.set_pixels_per_point(1.5);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let dpi = cached_layout_galley(ui.painter(), "Steam", theme::strong(11.0), None);
+            assert!(first.as_ref().is_some_and(|g| !Arc::ptr_eq(g, &dpi)));
+        })
+        .textures_delta
+        .clear();
+    }
 }
