@@ -15,9 +15,6 @@ peerparty_protocol = { path = "../../core/protocol" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
-
 [dev-dependencies]
 peerparty_base = { path = "../../core/base" }
 regex = { workspace = true }
