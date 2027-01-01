@@ -93,7 +93,11 @@ pub unsafe fn inject(
             .checked_add(lfanew)
             .and_then(|a| a.checked_add(4))
             .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
-        let opt_size = read_u16(h, coff + 16)?;
+        let opt_size = read_u16(
+            h,
+            coff.checked_add(16)
+                .ok_or_else(|| Wow64Error("PE header overflow".into()))?,
+        )?;
         if opt_size < 20 {
             return Err(Wow64Error("PE optional header too short".into()));
         }
@@ -112,8 +116,14 @@ pub unsafe fn inject(
         // the CLR header is the 15th (index 14). Check SizeOfOptionalHeader and
         // NumberOfRvaAndSizes so minimal PE32 binaries don't read section headers as CLR.
         let managed = if opt_size >= 96 && read_u16(h, opt)? == 0x10b {
-            let num_dirs = read_u32(h, opt + 92)?;
-            pe32_has_data_dir(opt_size, num_dirs, 14) && read_u32(h, opt + 96 + 14 * 8)? != 0
+            let num_dirs_addr = opt
+                .checked_add(92)
+                .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
+            let num_dirs = read_u32(h, num_dirs_addr)?;
+            let clr_addr = opt
+                .checked_add(96 + 14 * 8)
+                .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
+            pe32_has_data_dir(opt_size, num_dirs, 14) && read_u32(h, clr_addr)? != 0
         } else {
             false
         };
@@ -374,10 +384,16 @@ unsafe fn park_on_stub(
                 Err(Wow64Error(os_error("VirtualProtectEx(start stub write)")))
             } else {
                 let w = write_code(h, spin, &jump);
-                VirtualProtectEx(h, stub as *const c_void, 12, PAGE_EXECUTE_READ, &mut old);
-                w
+                if VirtualProtectEx(h, stub as *const c_void, 12, PAGE_EXECUTE_READ, &mut old) == 0
+                    && w.is_ok()
+                {
+                    Err(Wow64Error(os_error("VirtualProtectEx(start stub exec)")))
+                } else {
+                    w
+                }
             };
         parked?;
+        VirtualFreeEx(h, flag_ptr, 0, MEM_RELEASE);
         released
     }
 }
@@ -411,8 +427,13 @@ unsafe fn park_on_entry(pi: &PROCESS_INFORMATION, entry: u32) -> Result<(), Wow6
                 )))
             } else {
                 let w = write_code(h, entry, &saved);
-                VirtualProtectEx(h, entry as *const c_void, 2, old, &mut cur);
-                w
+                if VirtualProtectEx(h, entry as *const c_void, 2, old, &mut cur) == 0 && w.is_ok() {
+                    Err(Wow64Error(os_error(
+                        "VirtualProtectEx(entry point restore exec)",
+                    )))
+                } else {
+                    w
+                }
             };
         parked?;
         restored

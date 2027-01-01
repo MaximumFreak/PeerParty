@@ -602,15 +602,23 @@ fn names_folder_key(stem: &str, folder: &str) -> bool {
     stem.chars().all(|c| rest.any(|f| f == c))
 }
 
+/// Maximum directory entries inspected when scanning a game root for executables.
+const MAX_ENTRIES: usize = 20_000;
+
 /// Every .exe up to MAX_DEPTH folders down, skipping folders that can't hold the game.
 pub fn executables(folder: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![(folder.to_path_buf(), 0usize)];
+    let mut seen = 0usize;
     while let Some((dir, depth)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for e in entries.flatten() {
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                return out;
+            }
             let Ok(ft) = e.file_type() else { continue };
             let path = e.path();
             if ft.is_dir() {

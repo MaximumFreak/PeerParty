@@ -184,7 +184,7 @@ fn entries_under<'a>(
 /// Puts `file`'s keys under `under` (each replaced first when `replace`). The keys
 /// written.
 pub fn import(file: &Path, under: &str, replace: bool) -> Result<usize, SaveError> {
-    let Ok(text) = std::fs::read_to_string(file) else {
+    let Ok(text) = crate::read_to_string_bounded(file, crate::MAX_SCAN_FILE_BYTES) else {
         return Ok(0);
     };
     let all: serde_json::Value = serde_json::from_str(&text)
@@ -218,7 +218,7 @@ pub fn import(file: &Path, under: &str, replace: bool) -> Result<usize, SaveErro
 
 /// Lists the valid game registry key paths in `file` under `under`.
 pub fn imported_keys(file: &Path, under: &str) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(file) else {
+    let Ok(text) = crate::read_to_string_bounded(file, crate::MAX_SCAN_FILE_BYTES) else {
         return Vec::new();
     };
     let Ok(all) = serde_json::from_str::<serde_json::Value>(&text) else {

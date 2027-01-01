@@ -10,8 +10,8 @@
 //!   loaded, so instead the main thread starts on a `jmp $` of the launcher's own (its
 //!   start address changed, the game's image untouched). Once it spins there, every
 //!   static import is loaded; the 32-bit `LoadLibraryW` is looked up in the game's own
-//!   kernel32 and run on a remote thread (wow64.rs). Then the main thread jumps on to the
-//!   entry point.
+//!   kernel32 and run on the parked main thread via a W^X trampoline stub (wow64.rs).
+//!   Then the main thread jumps on to the entry point.
 
 #[cfg(test)]
 use std::env;
