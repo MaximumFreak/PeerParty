@@ -426,13 +426,10 @@ fn sync_overlays_shares_arc_egui_layers_without_deep_clone() {
     let shared = Shared {
         want: Mutex::new((0, Vec::new())),
         live: Mutex::new(Vec::new()),
-        overlay: Mutex::new((0, None)),
-        egui_overlay: Mutex::new(crate::x11::EguiOverlayState::default()),
-        egui_toast: Mutex::new(crate::x11::EguiOverlayState::default()),
+        overlay_stage: Mutex::new(crate::x11::OverlayStageState::default()),
+        toast_state: Mutex::new(crate::x11::ToastState::default()),
         supports_gpu_egui: AtomicBool::new(true),
         host_dmabuf_caps: Mutex::new(None),
-        toast: Mutex::new((0, None)),
-        stage: Mutex::new((0, None)),
         bounds: Mutex::new(MonitorBounds {
             x: 0,
             y: 0,
@@ -466,14 +463,14 @@ fn sync_overlays_shares_arc_egui_layers_without_deep_clone() {
         pixels_per_point: 1.0,
     });
     {
-        let mut eg = lock(&shared.egui_overlay);
-        eg.rev = 1;
-        eg.layer = Some(Arc::clone(&ov_arc));
+        let mut os = lock(&shared.overlay_stage);
+        os.egui_overlay.rev = 1;
+        os.egui_overlay.layer = Some(Arc::clone(&ov_arc));
     }
     {
-        let mut et = lock(&shared.egui_toast);
-        et.rev = 1;
-        et.layer = Some(Arc::clone(&toast_arc));
+        let mut ts = lock(&shared.toast_state);
+        ts.egui_toast.rev = 1;
+        ts.egui_toast.layer = Some(Arc::clone(&toast_arc));
     }
 
     let mut pl = PresentLoop::new();

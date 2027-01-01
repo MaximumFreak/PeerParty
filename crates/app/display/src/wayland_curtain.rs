@@ -326,6 +326,7 @@ mod imp {
         _shm_file: Option<File>,
         _pool: Option<wl_shm_pool::WlShmPool>,
         buffer: Option<wl_buffer::WlBuffer>,
+        buffer_failed: bool,
         pending_outputs: Vec<(u32, wl_output::WlOutput)>,
         curtains: HashMap<u32, OutputCurtain>,
         total_attached: usize,
@@ -337,12 +338,17 @@ mod imp {
             if self.buffer.is_some() {
                 return true;
             }
+            if self.buffer_failed {
+                return false;
+            }
             let Some(shm) = &self.shm else { return false };
             let pixels = render_curtain_xrgb_for(CURTAIN_W, CURTAIN_H, self.label);
             let Some(mut file) = create_shm_file() else {
+                self.buffer_failed = true;
                 return false;
             };
             if file.write_all(&pixels).is_err() || file.flush().is_err() {
+                self.buffer_failed = true;
                 return false;
             }
             let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, qh, ());
@@ -394,7 +400,7 @@ mod imp {
             toplevel.set_fullscreen(Some(&output));
             surface.commit();
 
-            self.curtains.insert(
+            if let Some(old) = self.curtains.insert(
                 global_name,
                 OutputCurtain {
                     output,
@@ -406,7 +412,9 @@ mod imp {
                     logical_size: (1280, 800),
                     committed: false,
                 },
-            );
+            ) {
+                old.destroy();
+            }
             self.total_attached += 1;
             peerparty_rt::logging::shell_note(&format!(
                 "curtain[{}]: attached output global={global_name} active={} t+{}ms",
@@ -758,6 +766,7 @@ mod imp {
             _shm_file: None,
             _pool: None,
             buffer: None,
+            buffer_failed: false,
             pending_outputs: Vec::new(),
             curtains: HashMap::new(),
             total_attached: 0,

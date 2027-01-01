@@ -106,6 +106,10 @@ pub(super) struct Want {
     pub(super) preview: bool,
 }
 
+/// Maximum queued `egui` texture deltas before dropping the oldest entry so a stalled
+/// render thread cannot grow memory unboundedly.
+pub(super) const MAX_PENDING_DELTAS: usize = 64;
+
 #[derive(Default)]
 pub(super) struct EguiOverlayState {
     pub(super) rev: u64,
@@ -113,16 +117,39 @@ pub(super) struct EguiOverlayState {
     pub(super) deltas: Vec<TexturesDelta>,
 }
 
+impl EguiOverlayState {
+    pub(super) fn push_delta(&mut self, delta: TexturesDelta) {
+        if delta.is_empty() {
+            return;
+        }
+        if self.deltas.len() >= MAX_PENDING_DELTAS {
+            let drop_count = self.deltas.len() - MAX_PENDING_DELTAS + 1;
+            self.deltas.drain(0..drop_count);
+        }
+        self.deltas.push(delta);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct OverlayStageState {
+    pub(super) overlay: (u64, Option<Arc<OverlayPixels>>),
+    pub(super) egui_overlay: EguiOverlayState,
+    pub(super) stage: StageState,
+}
+
+#[derive(Default)]
+pub(super) struct ToastState {
+    pub(super) toast: (u64, Option<Arc<OverlayPixels>>),
+    pub(super) egui_toast: EguiOverlayState,
+}
+
 pub(super) struct Shared {
     pub(super) want: Mutex<(u64, Vec<Want>)>,
     pub(super) live: Mutex<Vec<bool>>,
-    pub(super) overlay: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
-    pub(super) egui_overlay: Mutex<EguiOverlayState>,
-    pub(super) egui_toast: Mutex<EguiOverlayState>,
+    pub(super) overlay_stage: Mutex<OverlayStageState>,
+    pub(super) toast_state: Mutex<ToastState>,
     pub(super) supports_gpu_egui: AtomicBool,
     pub(super) host_dmabuf_caps: Mutex<Option<DmabufHostCaps>>,
-    pub(super) toast: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
-    pub(super) stage: Mutex<StageState>,
     pub(super) bounds: Mutex<MonitorBounds>,
     pub(super) pending_bounds: Mutex<Option<MonitorBounds>>,
     pub(super) pending_warp: Mutex<Option<(i32, i32)>>,
@@ -177,13 +204,10 @@ impl LinuxWindow {
             Arc::new(Shared {
                 want: Mutex::new((0, Vec::new())),
                 live: Mutex::new(Vec::new()),
-                overlay: Mutex::new((0, None)),
-                egui_overlay: Mutex::new(EguiOverlayState::default()),
-                egui_toast: Mutex::new(EguiOverlayState::default()),
+                overlay_stage: Mutex::new(OverlayStageState::default()),
+                toast_state: Mutex::new(ToastState::default()),
                 supports_gpu_egui: AtomicBool::new(false),
                 host_dmabuf_caps: Mutex::new(None),
-                toast: Mutex::new((0, None)),
-                stage: Mutex::new((0, None)),
                 bounds: Mutex::new(bounds),
                 pending_bounds: Mutex::new(None),
                 pending_warp: Mutex::new(None),
@@ -357,20 +381,18 @@ impl LinuxWindow {
     /// or Compact Overlay) and queues any associated texture deltas.
     pub fn set_overlay_ui(&self, layer: Option<EguiLayer>, delta: TexturesDelta) {
         let layer = layer.map(Arc::new);
-        if layer.is_some() {
-            let mut ov = lock(&self.shared.overlay);
-            if ov.1.is_some() {
-                ov.0 = ov.0.wrapping_add(1);
-                ov.1 = None;
-            }
-        }
+        let render_alive = self.shared.xid.load(Ordering::Acquire) != 0;
         let _prev = {
-            let mut eg = lock(&self.shared.egui_overlay);
-            if !delta.is_empty() {
-                eg.deltas.push(delta);
+            let mut os = lock(&self.shared.overlay_stage);
+            if layer.is_some() && os.overlay.1.is_some() {
+                os.overlay.0 = os.overlay.0.wrapping_add(1);
+                os.overlay.1 = None;
             }
-            eg.rev = eg.rev.wrapping_add(1);
-            std::mem::replace(&mut eg.layer, layer)
+            if render_alive {
+                os.egui_overlay.push_delta(delta);
+            }
+            os.egui_overlay.rev = os.egui_overlay.rev.wrapping_add(1);
+            std::mem::replace(&mut os.egui_overlay.layer, layer)
         };
         self.shared.wake();
     }
@@ -384,54 +406,49 @@ impl LinuxWindow {
         stage: Option<((u32, u32), [f32; 4])>,
     ) {
         let layer = layer.map(Arc::new);
-        {
-            let mut s = lock(&self.shared.stage);
-            if s.1 != stage {
-                s.0 = s.0.wrapping_add(1);
-                s.1 = stage;
-            }
-        }
-        if layer.is_some() {
-            let mut ov = lock(&self.shared.overlay);
-            if ov.1.is_some() {
-                ov.0 = ov.0.wrapping_add(1);
-                ov.1 = None;
-            }
-        }
+        let render_alive = self.shared.xid.load(Ordering::Acquire) != 0;
         let _prev = {
-            let mut eg = lock(&self.shared.egui_overlay);
-            if !delta.is_empty() {
-                eg.deltas.push(delta);
+            let mut os = lock(&self.shared.overlay_stage);
+            if os.stage.1 != stage {
+                os.stage.0 = os.stage.0.wrapping_add(1);
+                os.stage.1 = stage;
             }
-            eg.rev = eg.rev.wrapping_add(1);
-            std::mem::replace(&mut eg.layer, layer)
+            if layer.is_some() && os.overlay.1.is_some() {
+                os.overlay.0 = os.overlay.0.wrapping_add(1);
+                os.overlay.1 = None;
+            }
+            if render_alive {
+                os.egui_overlay.push_delta(delta);
+            }
+            os.egui_overlay.rev = os.egui_overlay.rev.wrapping_add(1);
+            std::mem::replace(&mut os.egui_overlay.layer, layer)
         };
         self.shared.wake();
     }
 
     /// Queues an `egui` texture delta without waking the render thread (offscreen warmup).
     pub fn queue_overlay_delta(&self, delta: TexturesDelta) {
-        if !delta.is_empty() {
-            lock(&self.shared.egui_overlay).deltas.push(delta);
+        if delta.is_empty() || self.shared.xid.load(Ordering::Acquire) == 0 {
+            return;
         }
+        lock(&self.shared.overlay_stage)
+            .egui_overlay
+            .push_delta(delta);
     }
 
     /// Clears both the native GPU `egui` overlay and any CPU pixel overlay fallback.
     pub fn clear_overlay_ui(&self) {
         let mut changed = false;
         {
-            let mut ov = lock(&self.shared.overlay);
-            if ov.1.is_some() {
-                ov.0 = ov.0.wrapping_add(1);
-                ov.1 = None;
+            let mut os = lock(&self.shared.overlay_stage);
+            if os.overlay.1.is_some() {
+                os.overlay.0 = os.overlay.0.wrapping_add(1);
+                os.overlay.1 = None;
                 changed = true;
             }
-        }
-        {
-            let mut eg = lock(&self.shared.egui_overlay);
-            if eg.layer.is_some() {
-                eg.rev = eg.rev.wrapping_add(1);
-                eg.layer = None;
+            if os.egui_overlay.layer.is_some() {
+                os.egui_overlay.rev = os.egui_overlay.rev.wrapping_add(1);
+                os.egui_overlay.layer = None;
                 changed = true;
             }
         }
@@ -443,17 +460,15 @@ impl LinuxWindow {
     /// Sets or clears the alpha-blended UI overlay (Layout Studio / Overlay) drawn on top
     /// of all panes on this window's Vulkan swap chain.
     pub fn set_overlay_pixels(&self, overlay: Option<Arc<OverlayPixels>>) {
-        if overlay.is_some() {
-            let mut eg = lock(&self.shared.egui_overlay);
-            if eg.layer.is_some() {
-                eg.rev = eg.rev.wrapping_add(1);
-                eg.layer = None;
+        {
+            let mut os = lock(&self.shared.overlay_stage);
+            if overlay.is_some() && os.egui_overlay.layer.is_some() {
+                os.egui_overlay.rev = os.egui_overlay.rev.wrapping_add(1);
+                os.egui_overlay.layer = None;
             }
+            os.overlay.0 = os.overlay.0.wrapping_add(1);
+            os.overlay.1 = overlay;
         }
-        let mut ov = lock(&self.shared.overlay);
-        ov.0 = ov.0.wrapping_add(1);
-        ov.1 = overlay;
-        drop(ov);
         self.shared.wake();
     }
 
@@ -472,11 +487,11 @@ impl LinuxWindow {
     /// Sets or clears the zoomed-out stage viewport transform for Layer 1 panes without
     /// resizing the running games.
     pub fn set_stage_transform(&self, stage: Option<((u32, u32), [f32; 4])>) {
-        let mut s = lock(&self.shared.stage);
-        if s.1 != stage {
-            s.0 = s.0.wrapping_add(1);
-            s.1 = stage;
-            drop(s);
+        let mut os = lock(&self.shared.overlay_stage);
+        if os.stage.1 != stage {
+            os.stage.0 = os.stage.0.wrapping_add(1);
+            os.stage.1 = stage;
+            drop(os);
             self.shared.wake();
         }
     }
@@ -489,23 +504,17 @@ impl LinuxWindow {
         stage: Option<((u32, u32), [f32; 4])>,
     ) {
         {
-            let mut s = lock(&self.shared.stage);
-            if s.1 != stage {
-                s.0 = s.0.wrapping_add(1);
-                s.1 = stage;
+            let mut os = lock(&self.shared.overlay_stage);
+            if os.stage.1 != stage {
+                os.stage.0 = os.stage.0.wrapping_add(1);
+                os.stage.1 = stage;
             }
-        }
-        if overlay.is_some() {
-            let mut eg = lock(&self.shared.egui_overlay);
-            if eg.layer.is_some() {
-                eg.rev = eg.rev.wrapping_add(1);
-                eg.layer = None;
+            if overlay.is_some() && os.egui_overlay.layer.is_some() {
+                os.egui_overlay.rev = os.egui_overlay.rev.wrapping_add(1);
+                os.egui_overlay.layer = None;
             }
-        }
-        {
-            let mut ov = lock(&self.shared.overlay);
-            ov.0 = ov.0.wrapping_add(1);
-            ov.1 = overlay;
+            os.overlay.0 = os.overlay.0.wrapping_add(1);
+            os.overlay.1 = overlay;
         }
         self.shared.wake();
     }
@@ -737,26 +746,23 @@ impl Drop for LinuxWindow {
 
 fn set_shared_toast_ui(shared: &Shared, layer: Option<EguiLayer>, delta: TexturesDelta) -> bool {
     let layer = layer.map(Arc::new);
-    let mut cleared_pixels = false;
-    {
-        let mut t = lock(&shared.toast);
-        if t.1.is_some() {
-            t.0 = t.0.wrapping_add(1);
-            t.1 = None;
-            cleared_pixels = true;
-        }
-    }
-    let mut changed = cleared_pixels;
+    let render_alive = shared.xid.load(Ordering::Acquire) != 0;
+    let mut changed = false;
     let _prev = {
-        let mut et = lock(&shared.egui_toast);
-        if !delta.is_empty() {
-            et.deltas.push(delta);
+        let mut ts = lock(&shared.toast_state);
+        if ts.toast.1.is_some() {
+            ts.toast.0 = ts.toast.0.wrapping_add(1);
+            ts.toast.1 = None;
             changed = true;
         }
-        if et.layer.is_some() || layer.is_some() {
-            et.rev = et.rev.wrapping_add(1);
+        if render_alive && !delta.is_empty() {
+            ts.egui_toast.push_delta(delta);
             changed = true;
-            std::mem::replace(&mut et.layer, layer)
+        }
+        if ts.egui_toast.layer.is_some() || layer.is_some() {
+            ts.egui_toast.rev = ts.egui_toast.rev.wrapping_add(1);
+            changed = true;
+            std::mem::replace(&mut ts.egui_toast.layer, layer)
         } else {
             None
         }
@@ -770,24 +776,22 @@ fn set_shared_toast_ui(shared: &Shared, layer: Option<EguiLayer>, delta: Texture
 fn set_shared_toast_pixels(shared: &Shared, toast: Option<Arc<OverlayPixels>>) -> bool {
     let mut cleared_egui = false;
     {
-        let mut et = lock(&shared.egui_toast);
-        if et.layer.is_some() {
-            et.rev = et.rev.wrapping_add(1);
-            et.layer = None;
+        let mut ts = lock(&shared.toast_state);
+        if ts.egui_toast.layer.is_some() {
+            ts.egui_toast.rev = ts.egui_toast.rev.wrapping_add(1);
+            ts.egui_toast.layer = None;
             cleared_egui = true;
         }
-    }
-    let mut t = lock(&shared.toast);
-    if t.1.is_none() && toast.is_none() {
-        drop(t);
-        if cleared_egui {
-            shared.wake();
+        if ts.toast.1.is_none() && toast.is_none() {
+            drop(ts);
+            if cleared_egui {
+                shared.wake();
+            }
+            return cleared_egui;
         }
-        return cleared_egui;
+        ts.toast.0 = ts.toast.0.wrapping_add(1);
+        ts.toast.1 = toast;
     }
-    t.0 = t.0.wrapping_add(1);
-    t.1 = toast;
-    drop(t);
     shared.wake();
     true
 }
