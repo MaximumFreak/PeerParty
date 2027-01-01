@@ -9,6 +9,7 @@
 )]
 
 pub mod fx;
+pub mod galley_cache;
 pub mod icons;
 pub mod input_stage;
 pub mod nav;

@@ -222,15 +222,25 @@ pub enum Kind {
     Danger,
 }
 
-/// A button: an optional icon, a label.
-pub fn button(ui: &mut Ui, icon: Option<Icon>, label: &str, kind: Kind) -> Response {
-    let galley = fit_label_galley(ui, label, f32::INFINITY, 14.0);
-    let icon_w = if icon.is_some() {
-        if label.is_empty() { 16.0 } else { 24.0 }
+fn button_total_width(text_w: f32, has_icon: bool, empty_label: bool) -> f32 {
+    let icon_w = if has_icon {
+        if empty_label { 16.0 } else { 24.0 }
     } else {
         0.0
     };
-    let w = galley.size().x + icon_w + if label.is_empty() { 18.0 } else { 30.0 };
+    text_w + icon_w + if empty_label { 18.0 } else { 30.0 }
+}
+
+/// Returns the layout width [`button`] allocates for `has_icon` and `label`.
+pub fn button_width(ui: &Ui, has_icon: bool, label: &str) -> f32 {
+    let galley = fit_label_galley(ui, label, f32::INFINITY, 14.0);
+    button_total_width(galley.size().x, has_icon, label.is_empty())
+}
+
+/// A button: an optional icon, a label.
+pub fn button(ui: &mut Ui, icon: Option<Icon>, label: &str, kind: Kind) -> Response {
+    let galley = fit_label_galley(ui, label, f32::INFINITY, 14.0);
+    let w = button_total_width(galley.size().x, icon.is_some(), label.is_empty());
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
     let resp = if ui.is_enabled() {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)

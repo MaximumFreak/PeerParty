@@ -557,15 +557,11 @@ impl ShellUi {
         }
 
         // Left side of header: P{n} pill + player name + status pill.
-        const PLAYER_TAGS: [&str; 8] = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"];
         let pname: std::borrow::Cow<'_, str> = stage.view.session.players.get(i).map_or_else(
             || std::borrow::Cow::Owned(t!("game.input_player", n = i + 1)),
             |pl| std::borrow::Cow::Borrowed(pl.name.as_str()),
         );
-        let p_tag: std::borrow::Cow<'static, str> = PLAYER_TAGS.get(i).copied().map_or_else(
-            || std::borrow::Cow::Owned(format!("P{}", i + 1)),
-            std::borrow::Cow::Borrowed,
-        );
+        let p_tag = theme::player_label(i);
         let p_gal = cached_no_wrap_galley(
             clip,
             egui::Id::unique(("stage-pane-ptag", i)),

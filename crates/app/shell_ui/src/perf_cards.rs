@@ -391,51 +391,14 @@ pub(super) fn draw_perf_hud_card(
     });
 }
 
-#[derive(Clone, Default)]
-struct MiniBadgeGalleyCache {
-    ppp_bits: u32,
-    entries: std::collections::HashMap<String, std::sync::Arc<egui::Galley>>,
-}
-
-const MINI_BADGE_CACHE_CAP: usize = 64;
-
-fn cached_mini_badge_galley(
-    ctx: &egui::Context,
-    painter: &egui::Painter,
-    text: &str,
-) -> std::sync::Arc<egui::Galley> {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
+fn cached_mini_badge_galley(painter: &egui::Painter, text: &str) -> std::sync::Arc<egui::Galley> {
     let id = egui::Id::unique("perf-mini-badge-galleys");
-    if let Some(hit) = ctx.data_mut(|d| {
-        let cache = d.get_temp_mut_or_insert_with(id, MiniBadgeGalleyCache::default);
-        if cache.ppp_bits != ppp_bits {
-            cache.ppp_bits = ppp_bits;
-            cache.entries.clear();
-        }
-        cache.entries.get(text).cloned()
-    }) {
-        return hit;
-    }
-    let gal = painter.layout_no_wrap(text.to_owned(), theme::strong(9.5), Color32::PLACEHOLDER);
-    ctx.data_mut(|d| {
-        let cache = d.get_temp_mut_or_insert_with(id, MiniBadgeGalleyCache::default);
-        if cache.ppp_bits != ppp_bits {
-            cache.ppp_bits = ppp_bits;
-            cache.entries.clear();
-        }
-        if cache.entries.len() >= MINI_BADGE_CACHE_CAP {
-            cache.entries.clear();
-        }
-        cache
-            .entries
-            .insert(text.to_owned(), std::sync::Arc::clone(&gal));
-    });
-    gal
+    peerparty_ui_kit::galley_cache::cached_no_wrap_map(painter, id, text, theme::strong(9.5))
 }
 
 /// Renders a crisp, compact inline status badge (e.g. `Live`, `Restart required`, `64°C`).
 pub(super) fn mini_badge(ui: &mut egui::Ui, text: &str, col: Color32) {
-    let gal = cached_mini_badge_galley(ui.ctx(), ui.painter(), text);
+    let gal = cached_mini_badge_galley(ui.painter(), text);
     let (r, _) = ui.allocate_exact_size(gal.size() + vec2(10.0, 5.0), egui::Sense::hover());
     let p = ui.painter();
     p.rect_filled(r, CornerRadius::same(5), col.gamma_multiply(0.16));
@@ -485,9 +448,9 @@ mod tests {
         let mut second = None;
         let mut other = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
-            first = Some(cached_mini_badge_galley(ui.ctx(), ui.painter(), "Live"));
-            second = Some(cached_mini_badge_galley(ui.ctx(), ui.painter(), "Live"));
-            other = Some(cached_mini_badge_galley(ui.ctx(), ui.painter(), "Restart"));
+            first = Some(cached_mini_badge_galley(ui.painter(), "Live"));
+            second = Some(cached_mini_badge_galley(ui.painter(), "Live"));
+            other = Some(cached_mini_badge_galley(ui.painter(), "Restart"));
         })
         .textures_delta
         .clear();
@@ -501,7 +464,7 @@ mod tests {
         ctx.set_pixels_per_point(2.0);
         let mut scaled = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
-            scaled = Some(cached_mini_badge_galley(ui.ctx(), ui.painter(), "Live"));
+            scaled = Some(cached_mini_badge_galley(ui.painter(), "Live"));
         })
         .textures_delta
         .clear();
@@ -509,6 +472,19 @@ mod tests {
             assert!(!std::sync::Arc::ptr_eq(a, s));
         } else {
             panic!("expected scaled galley to be produced");
+        }
+
+        theme::install_fonts(&ctx);
+        let mut refonted = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            refonted = Some(cached_mini_badge_galley(ui.painter(), "Live"));
+        })
+        .textures_delta
+        .clear();
+        if let (Some(s), Some(rf)) = (scaled.as_ref(), refonted.as_ref()) {
+            assert!(!std::sync::Arc::ptr_eq(s, rf));
+        } else {
+            panic!("expected refonted galley to be produced");
         }
     }
 }

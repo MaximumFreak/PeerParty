@@ -428,13 +428,9 @@ impl ShellUi {
             .studio
             .active_monitor
             .min(ctx.view.chrome.monitor_count - 1);
-        const MONITOR_LABELS: [&str; 8] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8"];
         for m in 0..ctx.view.chrome.monitor_count {
             let active_m = active_mon == m;
-            let lbl: std::borrow::Cow<'static, str> = MONITOR_LABELS.get(m).copied().map_or_else(
-                || std::borrow::Cow::Owned(format!("M{}", m + 1)),
-                std::borrow::Cow::Borrowed,
-            );
+            let lbl = theme::monitor_label(m);
             let text_col = if active_m { Color32::WHITE } else { TEXT2 };
             let gal = cached_pill_galley(
                 ui.ctx(),
@@ -638,50 +634,14 @@ impl ShellUi {
     }
 }
 
-struct CachedPillGalley {
-    ppp_bits: u32,
-    lang: &'static str,
-    text: String,
-    galley: std::sync::Arc<egui::Galley>,
-}
-
 fn cached_pill_galley(
-    ctx: &egui::Context,
+    _ctx: &egui::Context,
     painter: &egui::Painter,
     id: egui::Id,
     text: &str,
     font: egui::FontId,
 ) -> std::sync::Arc<egui::Galley> {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedPillGalley>>(id))
-        && hit.ppp_bits == ppp_bits
-        && hit.lang == lang
-        && hit.text == text
-    {
-        return std::sync::Arc::clone(&hit.galley);
-    }
-    let galley = painter.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            id,
-            std::sync::Arc::new(CachedPillGalley {
-                ppp_bits,
-                lang,
-                text: text.to_owned(),
-                galley: std::sync::Arc::clone(&galley),
-            }),
-        );
-    });
-    galley
-}
-
-struct CachedHintGalley {
-    ppp_bits: u32,
-    lang: &'static str,
-    max_hw_bits: u32,
-    hint: String,
-    galley: std::sync::Arc<egui::Galley>,
+    peerparty_ui_kit::galley_cache::cached_no_wrap(painter, id, text, font)
 }
 
 fn cached_overlay_hint_galley(
@@ -690,40 +650,27 @@ fn cached_overlay_hint_galley(
     hint_key: &str,
     max_hw: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let max_hw_bits = max_hw.to_bits();
     let id = egui::Id::unique("stage-overlay-hint-galley");
-    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedHintGalley>>(id))
-        && hit.ppp_bits == ppp_bits
-        && hit.lang == lang
-        && hit.max_hw_bits == max_hw_bits
-        && hit.hint == hint_key
-    {
-        return std::sync::Arc::clone(&hit.galley);
-    }
-    let hint_lbl = format!(
-        "{} · {}",
-        t!("toast.overlay_menu_title"),
-        t!("toast.overlay_menu_detail", keys = hint_key)
-    );
-    let mut hjob =
-        egui::text::LayoutJob::simple_singleline(hint_lbl, theme::font(11.5), Color32::PLACEHOLDER);
-    hjob.wrap = egui::text::TextWrapping::truncate_at_width(max_hw);
-    let galley = painter.layout_job(hjob);
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            id,
-            std::sync::Arc::new(CachedHintGalley {
-                ppp_bits,
-                lang,
-                max_hw_bits,
-                hint: hint_key.to_owned(),
-                galley: std::sync::Arc::clone(&galley),
-            }),
-        );
-    });
-    galley
+    peerparty_ui_kit::galley_cache::cached_single_galley(
+        ctx,
+        id,
+        max_hw.to_bits(),
+        hint_key,
+        || {
+            let hint_lbl = format!(
+                "{} · {}",
+                t!("toast.overlay_menu_title"),
+                t!("toast.overlay_menu_detail", keys = hint_key)
+            );
+            let mut hjob = egui::text::LayoutJob::simple_singleline(
+                hint_lbl,
+                theme::font(11.5),
+                Color32::PLACEHOLDER,
+            );
+            hjob.wrap = egui::text::TextWrapping::truncate_at_width(max_hw);
+            painter.layout_job(hjob)
+        },
+    )
 }
 
 fn paint_stage_outer_backdrop(
@@ -760,15 +707,6 @@ fn paint_stage_outer_backdrop(
     );
 }
 
-struct CachedPlaceholderGalley {
-    ppp_bits: u32,
-    lang: &'static str,
-    max_w_bits: u32,
-    font_px_bits: u32,
-    text: String,
-    galley: std::sync::Arc<egui::Galley>,
-}
-
 fn cached_placeholder_galley(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -776,48 +714,30 @@ fn cached_placeholder_galley(
     font_px: f32,
     max_w: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    let ppp_bits = ctx.pixels_per_point().to_bits();
-    let lang = peerparty_rt::i18n::code();
-    let max_w_bits = max_w.to_bits();
-    let font_px_bits = font_px.to_bits();
     let id = egui::Id::unique(("stage-placeholder-galley", text));
-    if let Some(hit) = ctx.data(|d| d.get_temp::<std::sync::Arc<CachedPlaceholderGalley>>(id))
-        && hit.ppp_bits == ppp_bits
-        && hit.lang == lang
-        && hit.max_w_bits == max_w_bits
-        && hit.font_px_bits == font_px_bits
-        && hit.text == text
-    {
-        return std::sync::Arc::clone(&hit.galley);
-    }
-    let mut gal = painter.layout_no_wrap(
-        text.to_owned(),
-        theme::strong(font_px),
-        Color32::PLACEHOLDER,
-    );
-    if gal.size().x > max_w {
-        let shrunk_px = (font_px * (max_w / gal.size().x.max(1.0))).clamp(9.0, 15.0);
-        gal = painter.layout(
-            text.to_owned(),
-            theme::strong(shrunk_px),
-            Color32::PLACEHOLDER,
-            max_w,
-        );
-    }
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            id,
-            std::sync::Arc::new(CachedPlaceholderGalley {
-                ppp_bits,
-                lang,
-                max_w_bits,
-                font_px_bits,
-                text: text.to_owned(),
-                galley: std::sync::Arc::clone(&gal),
-            }),
-        );
-    });
-    gal
+    peerparty_ui_kit::galley_cache::cached_single_galley(
+        ctx,
+        id,
+        (max_w.to_bits(), font_px.to_bits()),
+        text,
+        || {
+            let mut gal = painter.layout_no_wrap(
+                text.to_owned(),
+                theme::strong(font_px),
+                Color32::PLACEHOLDER,
+            );
+            if gal.size().x > max_w {
+                let shrunk_px = (font_px * (max_w / gal.size().x.max(1.0))).clamp(9.0, 15.0);
+                gal = painter.layout(
+                    text.to_owned(),
+                    theme::strong(shrunk_px),
+                    Color32::PLACEHOLDER,
+                    max_w,
+                );
+            }
+            gal
+        },
+    )
 }
 
 /// Paints a dark split-screen placeholder pane card inside `mapped` (shared between

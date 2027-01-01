@@ -416,7 +416,11 @@ impl App {
                         ui.set_width(scroll_w);
                         ui.set_max_width(scroll_w);
                         welcome_step_pills(ui, w.step, slide_pad, width);
-                        if !closing && w.again && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        if !closing
+                            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                            && !w.dismiss_join()
+                            && w.again
+                        {
                             request_close = Some(false);
                         }
                         ui.add_space(16.0);
@@ -495,4 +499,39 @@ impl App {
 #[cfg(test)]
 pub(super) fn card_id() -> egui::Id {
     egui::Id::unique("welcome-card")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dismiss_join_clears_inline_form_before_closing_modal() {
+        let prefs = Prefs::default();
+        let mut w = Welcome {
+            step: WelcomeStep::Done,
+            name: prefs.name.clone(),
+            language: prefs.language.clone(),
+            split: false,
+            player2: String::new(),
+            friends: true,
+            new_room: String::new(),
+            join: Some(JoinPrompt {
+                code: "ABCD".into(),
+                focus: false,
+            }),
+            joined: false,
+            public: false,
+            comms: WelcomeComms::default(),
+            again: true,
+            phase: ModalPhase::Open {
+                opened_at: Instant::now(),
+            },
+            step_anim_at: None,
+            step_slide_dir: 0.0,
+        };
+        assert!(w.dismiss_join());
+        assert!(w.join.is_none());
+        assert!(!w.dismiss_join());
+    }
 }

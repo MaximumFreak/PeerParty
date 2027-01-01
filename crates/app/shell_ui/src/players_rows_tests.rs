@@ -78,23 +78,35 @@ fn ip_copy_pill_caches_cap_and_ip_galleys() {
     .textures_delta
     .clear();
     type CapCache = (
-        u32,
-        &'static str,
         f32,
         std::sync::Arc<egui::Galley>,
         std::sync::Arc<egui::Galley>,
     );
-    let first_cap = ctx.data(|d| d.get_temp::<CapCache>(cap_id));
+    type EnvCapCache = peerparty_ui_kit::galley_cache::EnvCache<CapCache>;
+    let first_cap = ctx.data(|d| d.get_temp::<EnvCapCache>(cap_id));
     ctx.run_ui(egui::RawInput::default(), |ui| {
         let _ = ip_copy_pill(ui, Icon::Link, "127.0.0.1:7777", "tip", None);
     })
     .textures_delta
     .clear();
-    let second_cap = ctx.data(|d| d.get_temp::<CapCache>(cap_id));
+    let second_cap = ctx.data(|d| d.get_temp::<EnvCapCache>(cap_id));
     if let (Some(a), Some(b)) = (first_cap.as_ref(), second_cap.as_ref()) {
-        assert!(std::sync::Arc::ptr_eq(&a.3, &b.3));
-        assert!(std::sync::Arc::ptr_eq(&a.4, &b.4));
+        assert!(std::sync::Arc::ptr_eq(&a.value.1, &b.value.1));
+        assert!(std::sync::Arc::ptr_eq(&a.value.2, &b.value.2));
     } else {
         panic!("expected cached copy/copied cap galleys");
+    }
+
+    theme::install_fonts(&ctx);
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ip_copy_pill(ui, Icon::Link, "127.0.0.1:7777", "tip", None);
+    })
+    .textures_delta
+    .clear();
+    let refonted_cap = ctx.data(|d| d.get_temp::<EnvCapCache>(cap_id));
+    if let (Some(b), Some(rf)) = (second_cap.as_ref(), refonted_cap.as_ref()) {
+        assert!(!std::sync::Arc::ptr_eq(&b.value.1, &rf.value.1));
+    } else {
+        panic!("expected refonted copy cap galley");
     }
 }
