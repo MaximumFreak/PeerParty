@@ -179,26 +179,35 @@ pub(in crate::inet) fn frames(
                     .ok_or(FrameError::BadAddresses)?;
                 p = after_body;
                 if cx.sock6.is_some() {
-                    let new_alt: Vec<SocketAddr> = body
-                        .as_chunks::<18>()
-                        .0
-                        .iter()
-                        .map(|c| {
-                            let ip = [
-                                c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10],
-                                c[11], c[12], c[13], c[14], c[15],
-                            ];
-                            SocketAddr::from((
-                                Ipv6Addr::from(ip),
-                                u16::from_le_bytes([c[16], c[17]]),
-                            ))
-                        })
-                        .filter(|a| usable_v6(*a, cx.allow_private))
-                        .take(MAX_ALT)
-                        .collect();
-                    let alt_changed = new_alt != s.alt;
+                    let mut new_alt = [SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)); MAX_ALT];
+                    let mut n_alt = 0usize;
+                    for c in body.as_chunks::<18>().0 {
+                        let Some((ip_bytes, port_bytes)) = c.split_first_chunk::<16>() else {
+                            continue;
+                        };
+                        let Some(port_arr) = port_bytes.first_chunk::<2>() else {
+                            continue;
+                        };
+                        let addr = SocketAddr::from((
+                            Ipv6Addr::from(*ip_bytes),
+                            u16::from_le_bytes(*port_arr),
+                        ));
+                        if !usable_v6(addr, cx.allow_private) {
+                            continue;
+                        }
+                        if let Some(slot) = new_alt.get_mut(n_alt) {
+                            *slot = addr;
+                            n_alt += 1;
+                            if n_alt == MAX_ALT {
+                                break;
+                            }
+                        }
+                    }
+                    let cand = new_alt.get(..n_alt).unwrap_or(&[]);
+                    let alt_changed = cand != s.alt.as_slice();
                     if alt_changed {
-                        s.alt = new_alt;
+                        s.alt.clear();
+                        s.alt.extend_from_slice(cand);
                         s.alt_gen = s.alt_gen.wrapping_add(1);
                     }
                     if s.path != s.addr && !s.alt.contains(&s.path) {

@@ -405,7 +405,8 @@ pub struct RelayServer {
     by_room: HashMap<[u8; 16], HashSet<[u8; 16]>>,
     per_ip: HashMap<IpAddr, usize>,
     last_sweep: Instant,
-    reply_buf: Vec<u8>,
+    reply_bytes: Vec<u8>,
+    reply_pkts: Vec<(std::ops::Range<usize>, SocketAddr)>,
     batch_bufs: Vec<Vec<u8>>,
     batch: Vec<(usize, usize, SocketAddr)>,
     ctrl_limit: RateLimit,
@@ -429,7 +430,8 @@ impl RelayServer {
             by_room: HashMap::new(),
             per_ip: HashMap::new(),
             last_sweep: now,
-            reply_buf: vec![0u8; MAX_RELAY_PACKET],
+            reply_bytes: vec![0u8; MAX_RELAY_PACKET * RECV_BATCH],
+            reply_pkts: Vec::with_capacity(RECV_BATCH),
             batch_bufs: (0..RECV_BATCH.saturating_sub(1))
                 .map(|_| vec![0u8; 2048])
                 .collect(),
@@ -724,27 +726,49 @@ impl RelayServer {
         let Ok((n, from)) = self.sock.recv_from(buf) else {
             return;
         };
-        let mut reply_buf = std::mem::take(&mut self.reply_buf);
+        let mut reply_bytes = std::mem::take(&mut self.reply_bytes);
+        let mut reply_pkts = std::mem::take(&mut self.reply_pkts);
         let mut batch_bufs = std::mem::take(&mut self.batch_bufs);
         let mut batch = std::mem::take(&mut self.batch);
         batch.clear();
+        reply_pkts.clear();
         crate::sys::recv_batch_nonblocking(&self.sock, &mut batch_bufs, 0, &mut batch);
         let now = Instant::now();
+        let mut off = 0usize;
         if let Some(pkt) = buf.get(..n)
-            && let Some((to, len)) = self.handle_packet_into(from, pkt, now, &mut reply_buf)
-            && let Some(reply) = reply_buf.get(..len)
+            && let Some(out) = reply_bytes.get_mut(off..off + MAX_RELAY_PACKET)
+            && let Some((to, len)) = self.handle_packet_into(from, pkt, now, out)
         {
-            let _ = self.sock.send_to(reply, to);
+            reply_pkts.push((off..off + len, to));
+            off += len;
         }
         for &(idx, pkt_len, pkt_from) in &batch {
             if let Some(pkt) = batch_bufs.get(idx).and_then(|b| b.get(..pkt_len))
-                && let Some((to, len)) = self.handle_packet_into(pkt_from, pkt, now, &mut reply_buf)
-                && let Some(reply) = reply_buf.get(..len)
+                && let Some(out) = reply_bytes.get_mut(off..off + MAX_RELAY_PACKET)
+                && let Some((to, len)) = self.handle_packet_into(pkt_from, pkt, now, out)
             {
-                let _ = self.sock.send_to(reply, to);
+                reply_pkts.push((off..off + len, to));
+                off += len;
             }
         }
-        self.reply_buf = reply_buf;
+        if !reply_pkts.is_empty() {
+            let dummy = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+            let mut send_items: [(&[u8], SocketAddr); RECV_BATCH] = [(&[], dummy); RECV_BATCH];
+            for chunk in reply_pkts.chunks(RECV_BATCH) {
+                let mut count = 0usize;
+                for (dst_slot, (range, dst)) in send_items.iter_mut().zip(chunk.iter()) {
+                    if let Some(slice) = reply_bytes.get(range.clone()) {
+                        *dst_slot = (slice, *dst);
+                        count += 1;
+                    }
+                }
+                if let Some(slice) = send_items.get(..count) {
+                    crate::sys::send_batch(&self.sock, slice);
+                }
+            }
+        }
+        self.reply_bytes = reply_bytes;
+        self.reply_pkts = reply_pkts;
         self.batch_bufs = batch_bufs;
         self.batch = batch;
     }
