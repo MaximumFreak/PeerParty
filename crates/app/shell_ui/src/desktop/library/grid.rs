@@ -617,10 +617,11 @@ impl App {
     }
 }
 
-#[derive(Clone)]
-struct TitleGalleyCache {
+struct CardTitleGalleyCache {
     ppp: u32,
-    entries: std::collections::HashMap<String, (String, std::sync::Arc<egui::Galley>)>,
+    lang: &'static str,
+    name: String,
+    galley: std::sync::Arc<egui::Galley>,
 }
 
 fn cached_card_title_galley(
@@ -629,16 +630,12 @@ fn cached_card_title_galley(
     name: &str,
 ) -> std::sync::Arc<egui::Galley> {
     let ppp = p.ctx().pixels_per_point().to_bits();
-    let id = egui::Id::unique("grid-title-galley-cache");
+    let lang = peerparty_rt::i18n::code();
+    let id = egui::Id::unique(("grid-title", key));
     if let Some(hit) = p.ctx().data(|d| {
-        d.get_temp::<TitleGalleyCache>(id)
-            .filter(|c| c.ppp == ppp)
-            .and_then(|c| {
-                c.entries
-                    .get(key)
-                    .filter(|(cached_name, _)| cached_name == name)
-                    .map(|(_, gal)| std::sync::Arc::clone(gal))
-            })
+        d.get_temp::<std::sync::Arc<CardTitleGalleyCache>>(id)
+            .filter(|c| c.ppp == ppp && c.lang == lang && c.name == name)
+            .map(|c| std::sync::Arc::clone(&c.galley))
     }) {
         return hit;
     }
@@ -646,22 +643,14 @@ fn cached_card_title_galley(
         egui::text::LayoutJob::simple(name.to_owned(), theme::strong(14.0), TEXT, CARD_W - 24.0);
     job.wrap.max_rows = 2;
     let gal = p.layout_job(job);
+    let entry = std::sync::Arc::new(CardTitleGalleyCache {
+        ppp,
+        lang,
+        name: name.to_owned(),
+        galley: std::sync::Arc::clone(&gal),
+    });
     p.ctx().data_mut(|d| {
-        let mut cache = d
-            .get_temp::<TitleGalleyCache>(id)
-            .filter(|c| c.ppp == ppp)
-            .unwrap_or_else(|| TitleGalleyCache {
-                ppp,
-                entries: std::collections::HashMap::new(),
-            });
-        if cache.entries.len() >= 512 {
-            cache.entries.clear();
-        }
-        cache.entries.insert(
-            key.to_owned(),
-            (name.to_owned(), std::sync::Arc::clone(&gal)),
-        );
-        d.insert_temp(id, cache);
+        d.insert_temp(id, entry);
     });
     gal
 }
@@ -672,7 +661,6 @@ enum CachedStatusKind {
     Players(u8),
 }
 
-#[derive(Clone)]
 struct BadgeGalleyCache {
     ppp: u32,
     lang: &'static str,
@@ -692,7 +680,7 @@ fn cached_status_badge(
     let max_w_bits = max_w.to_bits();
     let id = egui::Id::unique("grid-status-badge-cache");
     let cache = if let Some(c) = p.ctx().data(|d| {
-        d.get_temp::<BadgeGalleyCache>(id)
+        d.get_temp::<std::sync::Arc<BadgeGalleyCache>>(id)
             .filter(|c| c.ppp == ppp && c.lang == lang && c.max_w_bits == max_w_bits)
     }) {
         c
@@ -724,30 +712,34 @@ fn cached_status_badge(
             })
             .collect();
 
-        let built = BadgeGalleyCache {
+        let built = std::sync::Arc::new(BadgeGalleyCache {
             ppp,
             lang,
             max_w_bits,
             live: (live_gal, live_w),
             anticheat: (ac_gal, ac_w),
             players,
-        };
+        });
         p.ctx().data_mut(|d| {
-            d.insert_temp(id, built.clone());
+            d.insert_temp(id, std::sync::Arc::clone(&built));
         });
         built
     };
     match kind {
-        CachedStatusKind::Live => cache.live,
-        CachedStatusKind::Anticheat => cache.anticheat,
+        CachedStatusKind::Live => (std::sync::Arc::clone(&cache.live.0), cache.live.1),
+        CachedStatusKind::Anticheat => {
+            (std::sync::Arc::clone(&cache.anticheat.0), cache.anticheat.1)
+        }
         CachedStatusKind::Players(n) => (n as usize)
             .checked_sub(1)
-            .and_then(|idx| cache.players.get(idx).cloned())
-            .unwrap_or(cache.live),
+            .and_then(|idx| cache.players.get(idx))
+            .map_or_else(
+                || (std::sync::Arc::clone(&cache.live.0), cache.live.1),
+                |(g, w)| (std::sync::Arc::clone(g), *w),
+            ),
     }
 }
 
-#[derive(Clone)]
 struct PadPillGalleyCache {
     ppp: u32,
     lang: &'static str,
@@ -762,10 +754,13 @@ fn cached_pad_pill_galleys(
     let lang = peerparty_rt::i18n::code();
     let id = egui::Id::unique("grid-pad-pill-galley-cache");
     if let Some(c) = p.ctx().data(|d| {
-        d.get_temp::<PadPillGalleyCache>(id)
+        d.get_temp::<std::sync::Arc<PadPillGalleyCache>>(id)
             .filter(|c| c.ppp == ppp && c.lang == lang)
     }) {
-        return (c.opt, c.play);
+        return (
+            std::sync::Arc::clone(&c.opt),
+            std::sync::Arc::clone(&c.play),
+        );
     }
     let opt = p.layout_no_wrap(
         t!("hint.options").into(),
@@ -780,12 +775,12 @@ fn cached_pad_pill_galleys(
     p.ctx().data_mut(|d| {
         d.insert_temp(
             id,
-            PadPillGalleyCache {
+            std::sync::Arc::new(PadPillGalleyCache {
                 ppp,
                 lang,
                 opt: std::sync::Arc::clone(&opt),
                 play: std::sync::Arc::clone(&play),
-            },
+            }),
         );
     });
     (opt, play)

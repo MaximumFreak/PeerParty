@@ -551,7 +551,13 @@ impl ShellUi {
             || std::borrow::Cow::Owned(format!("P{}", i + 1)),
             std::borrow::Cow::Borrowed,
         );
-        let p_gal = clip.layout_no_wrap(p_tag.into_owned(), theme::strong(11.5), Color32::WHITE);
+        let p_gal = cached_no_wrap_galley(
+            clip,
+            egui::Id::unique(("stage-pane-ptag", i)),
+            &p_tag,
+            theme::strong(11.5),
+            Color32::WHITE,
+        );
         let p_rect = Rect::from_min_size(
             pos2(card.left() + pane.pad_in, header_y),
             vec2(p_gal.size().x + 12.0, 20.0),
@@ -560,23 +566,31 @@ impl ShellUi {
         clip.galley(p_rect.center() - p_gal.size() * 0.5, p_gal, Color32::WHITE);
 
         let mut hx = p_rect.right() + 7.0;
+        let name_id = egui::Id::unique(("stage-pane-name", i));
         if watch_on || pane.is_auto {
             let (st_txt, st_col) = if watch_on {
                 (t!("input_stage.watch_only"), WARN)
             } else {
                 (t!("input_stage.preset_auto"), ACCENT_HI)
             };
-            let st_gal = clip.layout_no_wrap(st_txt.to_string(), theme::strong(10.0), st_col);
+            let st_gal = cached_no_wrap_galley(
+                clip,
+                egui::Id::unique(("stage-pane-status", i, watch_on)),
+                &st_txt,
+                theme::strong(10.0),
+                st_col,
+            );
             let st_w = st_gal.size().x + 10.0;
             if right_x - hx > st_w + 46.0 {
                 let name_max = (right_x - hx - st_w - 8.0).max(20.0);
-                let mut nj = egui::text::LayoutJob::simple_singleline(
-                    pname.into_owned(),
+                let ng = cached_truncated_galley(
+                    clip,
+                    name_id,
+                    &pname,
                     theme::strong(12.5),
                     TEXT,
+                    name_max,
                 );
-                nj.wrap = egui::text::TextWrapping::truncate_at_width(name_max);
-                let ng = clip.layout_job(nj);
                 let nw = ng.size().x.min(name_max);
                 clip.galley(pos2(hx, header_y + (20.0 - ng.size().y) * 0.5), ng, TEXT);
                 hx += nw + 6.0;
@@ -585,13 +599,14 @@ impl ShellUi {
                 clip.galley(st_r.center() - st_gal.size() * 0.5, st_gal, st_col);
             }
         } else if right_x > hx + 20.0 {
-            let mut nj = egui::text::LayoutJob::simple_singleline(
-                pname.into_owned(),
+            let ng = cached_truncated_galley(
+                clip,
+                name_id,
+                &pname,
                 theme::strong(12.5),
                 TEXT,
+                right_x - hx,
             );
-            nj.wrap = egui::text::TextWrapping::truncate_at_width(right_x - hx);
-            let ng = clip.layout_job(nj);
             clip.galley(pos2(hx, header_y + (20.0 - ng.size().y) * 0.5), ng, TEXT);
         }
 
@@ -822,4 +837,83 @@ impl ShellUi {
         }
         interactive_hit
     }
+}
+
+struct CachedTextGalley {
+    ppp_bits: u32,
+    lang: &'static str,
+    text: String,
+    max_width_bits: u32,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+fn cached_no_wrap_galley(
+    p: &egui::Painter,
+    id: egui::Id,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp_bits = p.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let max_width_bits = f32::INFINITY.to_bits();
+    if let Some(hit) = p.ctx().data(|d| {
+        d.get_temp::<std::sync::Arc<CachedTextGalley>>(id)
+            .filter(|c| {
+                c.ppp_bits == ppp_bits
+                    && c.lang == lang
+                    && c.max_width_bits == max_width_bits
+                    && c.text == text
+            })
+            .map(|c| std::sync::Arc::clone(&c.galley))
+    }) {
+        return hit;
+    }
+    let galley = p.layout_no_wrap(text.to_owned(), font, color);
+    let entry = std::sync::Arc::new(CachedTextGalley {
+        ppp_bits,
+        lang,
+        text: text.to_owned(),
+        max_width_bits,
+        galley: std::sync::Arc::clone(&galley),
+    });
+    p.ctx().data_mut(|d| d.insert_temp(id, entry));
+    galley
+}
+
+fn cached_truncated_galley(
+    p: &egui::Painter,
+    id: egui::Id,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp_bits = p.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let max_width_bits = max_width.to_bits();
+    if let Some(hit) = p.ctx().data(|d| {
+        d.get_temp::<std::sync::Arc<CachedTextGalley>>(id)
+            .filter(|c| {
+                c.ppp_bits == ppp_bits
+                    && c.lang == lang
+                    && c.max_width_bits == max_width_bits
+                    && c.text == text
+            })
+            .map(|c| std::sync::Arc::clone(&c.galley))
+    }) {
+        return hit;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+    let galley = p.layout_job(job);
+    let entry = std::sync::Arc::new(CachedTextGalley {
+        ppp_bits,
+        lang,
+        text: text.to_owned(),
+        max_width_bits,
+        galley: std::sync::Arc::clone(&galley),
+    });
+    p.ctx().data_mut(|d| d.insert_temp(id, entry));
+    galley
 }
