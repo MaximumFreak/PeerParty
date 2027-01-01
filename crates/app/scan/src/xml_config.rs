@@ -42,32 +42,33 @@ pub fn attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-/// Every start tag `<name ...` in `xml`, up to its `>`, skipping XML comments. The name
-/// ends at whitespace, `/` or `>` (configs break the line after it as often as they put a
-/// space), so `<Executable` isn't found in `<ExecutableList>`.
-pub fn tags<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+fn visit_tags<'a>(xml: &'a str, name: &str, mut on_tag: impl FnMut(&'a str) -> bool) {
     let open = format!("<{name}");
-    let mut found = Vec::new();
     let mut from = 0;
-    while from < xml.len() {
-        let rest = &xml[from..];
+    while let Some(rest) = xml.get(from..) {
+        if rest.is_empty() {
+            break;
+        }
         let next_tag = rest.find(&open).map(|i| from + i);
         let next_comment = rest.find("<!--").map(|i| from + i);
         match (next_tag, next_comment) {
             (Some(t), Some(c)) if c < t => {
-                let Some(close) = xml[c + 4..].find("-->") else {
+                let Some(close) = xml.get(c + 4..).and_then(|s| s.find("-->")) else {
                     break;
                 };
                 from = c + 4 + close + 3;
             }
             (Some(i), _) => {
                 from = i + open.len();
-                if !xml[from..].starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
+                let Some(tail) = xml.get(from..) else {
+                    break;
+                };
+                if !tail.starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
                     continue;
                 }
                 let mut end_rel = None;
                 let mut quote: Option<char> = None;
-                for (offset, ch) in xml[from..].char_indices() {
+                for (offset, ch) in tail.char_indices() {
                     if let Some(q) = quote {
                         if ch == q {
                             quote = None;
@@ -82,18 +83,38 @@ pub fn tags<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
                 let Some(end) = end_rel else {
                     break;
                 };
-                found.push(&xml[i..from + end]);
+                if let Some(found_tag) = xml.get(i..from + end)
+                    && !on_tag(found_tag)
+                {
+                    break;
+                }
                 from += end + 1;
             }
             (None, _) => break,
         }
     }
+}
+
+/// Every start tag `<name ...` in `xml`, up to its `>`, skipping XML comments. The name
+/// ends at whitespace, `/` or `>` (configs break the line after it as often as they put a
+/// space), so `<Executable` isn't found in `<ExecutableList>`.
+pub fn tags<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    let mut found = Vec::new();
+    visit_tags(xml, name, |t| {
+        found.push(t);
+        true
+    });
     found
 }
 
 /// Returns the first start tag `<name ...` in `xml`, skipping XML comments.
 pub fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-    tags(xml, name).into_iter().next()
+    let mut first = None;
+    visit_tags(xml, name, |t| {
+        first = Some(t);
+        false
+    });
+    first
 }
 
 /// Reads a UTF-8 (with or without BOM) or UTF-16LE/BE (with BOM) XML file.
@@ -115,12 +136,11 @@ pub fn read_xml(path: &Path) -> Option<String> {
         let units: Vec<u16> = chunks.iter().copied().map(decode).collect();
         return String::from_utf16(&units).ok();
     }
-    let text = String::from_utf8(bytes).ok()?;
-    Some(
-        text.strip_prefix('\u{feff}')
-            .map(str::to_string)
-            .unwrap_or(text),
-    )
+    let mut text = String::from_utf8(bytes).ok()?;
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
+    Some(text)
 }
 
 /// The MicrosoftGame.config in a package's folder, if it has one.
@@ -147,10 +167,14 @@ pub fn main_program(config: &str) -> Option<String> {
     let multiplayer = tag(config, "MultiplayerProtocol")
         .and_then(|t| attr(t, "Executable"))
         .map(|n| n.replace('/', "\\"));
-    multiplayer
-        .and_then(|m| programs.iter().find(|(n, _)| n.eq_ignore_ascii_case(&m)))
-        .or(programs.first())
-        .map(|(n, _)| n.clone())
+    let idx = multiplayer
+        .and_then(|m| {
+            programs
+                .iter()
+                .position(|(n, _)| n.eq_ignore_ascii_case(&m))
+        })
+        .unwrap_or(0);
+    programs.into_iter().nth(idx).map(|(n, _)| n)
 }
 
 #[cfg(test)]
