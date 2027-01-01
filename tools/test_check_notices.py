@@ -419,6 +419,43 @@ class CheckNoticesTests(unittest.TestCase):
             self.assertIn("leaf", errs[0])
             self.assertIn("alpha -> leaf", errs[0])
 
+    def test_lockfile_only_skips_cargo_metadata_completely(self) -> None:
+        import contextlib
+        import io
+        import json
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_repo(
+                root,
+                lock_toml='[[package]]\nname = "alpha"\nversion = "1.0.0"\n',
+                notices_md=(
+                    "## Rust crates linked into the program\n\n"
+                    "1 crates: linked builds\n\n"
+                    "- alpha 1.0.0 (MIT), https://example.com/alpha\n"
+                ),
+                root_toml='[workspace]\nmembers = ["crates/app"]\n',
+                member_toml=(
+                    '[package]\nname = "my_app"\nversion = "0.1.0"\n\n'
+                    '[dependencies]\nalpha = "1.0"\n'
+                ),
+            )
+            buf = io.StringIO()
+            err_buf = io.StringIO()
+            with (
+                mock.patch.object(cn, "_cargo_metadata_runtime_deps") as mock_md,
+                contextlib.redirect_stdout(buf),
+                contextlib.redirect_stderr(err_buf),
+            ):
+                rc = cn.main(["--root", str(root), "--json", "--lockfile-only"])
+            self.assertEqual(rc, 0)
+            mock_md.assert_not_called()
+            payload = json.loads(buf.getvalue())
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["resolution_mode"], "lockfile-bfs")
+            self.assertEqual(err_buf.getvalue(), "")
+
     def test_ignores_dev_only_transitive_dep(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

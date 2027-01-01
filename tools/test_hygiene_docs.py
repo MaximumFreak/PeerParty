@@ -628,6 +628,33 @@ class HygieneDocsTests(unittest.TestCase):
 
             self.assertEqual(check_agents_crate_count(root), [])
 
+    def test_check_agents_verify_flags(self) -> None:
+        from hygiene.agents_checks import check_agents_verify_flags
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tools" / "verify").mkdir(parents=True)
+            (root / "tools" / "verify" / "__init__.py").write_text(
+                'parser.add_argument("--all", action="store_true")\n'
+                'parser.add_argument("--dry-run", action="store_true")\n',
+                encoding="utf-8",
+            )
+            (root / "CONTRIBUTING.md").write_text(
+                "## Development & Verification\n\n"
+                "- `--all`: full workspace.\n"
+                "- `--stale`: removed flag.\n\n"
+                "## Next\n",
+                encoding="utf-8",
+            )
+            errs = check_agents_verify_flags(root)
+            self.assertEqual(
+                errs,
+                [
+                    "CONTRIBUTING.md: missing verify.py flag(s): --dry-run",
+                    "CONTRIBUTING.md: stale/unknown verify.py flag(s): --stale",
+                ],
+            )
+
     def test_iter_doc_commands_joins_multiline_fenced_continuations(self) -> None:
         from hygiene.agents_checks import _iter_doc_commands
 

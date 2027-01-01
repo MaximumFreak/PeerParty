@@ -691,9 +691,32 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         )
         sc_names = [s.name for s in steps_sc]
         self.assertIn("check-notices", sc_names)
+        notices_step = next(s for s in steps_sc if s.name == "check-notices")
+        self.assertEqual(notices_step.cmd, ("python3", "tools/check_notices.py", "--lockfile-only"))
         self.assertNotIn("cargo-deny", sc_names)
         self.assertNotIn("cargo-deny-fuzz", sc_names)
         self.assertNotIn("cargo-machete", sc_names)
+
+        _, steps_strict_cargo, _ = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["Cargo.toml"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            no_cargo=False,
+            strict=True,
+            as_json=True,
+            check_linters=False,
+            python_exe="python3",
+        )
+        strict_notices = next(s for s in steps_strict_cargo if s.name == "check-notices")
+        self.assertEqual(
+            strict_notices.cmd,
+            ("python3", "tools/check_notices.py", "--strict-metadata", "--json"),
+        )
 
         _, steps_docs, _ = vp.build_plan(
             self.graph,

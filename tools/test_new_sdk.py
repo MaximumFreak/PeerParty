@@ -603,6 +603,10 @@ class NewSdkTests(unittest.TestCase):
             self.assertEqual(wired, [])
             self.assertIn("WARN: --wire skipped crates/hooks/hook/src/lib.rs", err_buf.getvalue())
             self.assertIn("// new_sdk:hook-mod-end", err_buf.getvalue())
+            self.assertIn(
+                "WARN: --wire skipped Cargo.toml: anchor not found (target file missing)",
+                err_buf.getvalue(),
+            )
 
     def test_wire_finds_all_anchors_in_live_repo(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parent.parent

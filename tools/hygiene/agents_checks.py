@@ -130,11 +130,48 @@ def check_agents_crate_count(root: pathlib.Path) -> list[str]:
     return errors
 
 
+_VERIFY_ADD_ARG_RE = re.compile(r"\.add_argument\(\s*\"(--[a-z0-9-]+)\"")
+_VERIFY_DOC_FLAG_BULLET_RE = re.compile(r"^\s*-\s+`(--[a-z0-9-]+)(?:[\s`])")
+
+
+def check_agents_verify_flags(root: pathlib.Path) -> list[str]:
+    """Verify `verify.py` CLI flags documented in `CONTRIBUTING.md` match `tools/verify/__init__.py`."""
+    init_path = root / "tools" / "verify" / "__init__.py"
+    contrib_path = root / "CONTRIBUTING.md"
+    if not init_path.is_file() or not contrib_path.is_file():
+        return []
+    init_text = init_path.read_text(encoding="utf-8")
+    actual_flags = set(_VERIFY_ADD_ARG_RE.findall(init_text))
+    if not actual_flags:
+        return []
+    contrib_text = contrib_path.read_text(encoding="utf-8")
+    sec_m = re.search(
+        r"(?ms)^##\s+Development & Verification\s*\n(.*?)(?=^## |\Z)",
+        contrib_text,
+    )
+    if not sec_m:
+        return []
+    doc_flags: set[str] = set()
+    for line in sec_m.group(1).splitlines():
+        m = _VERIFY_DOC_FLAG_BULLET_RE.match(line)
+        if m:
+            doc_flags.add(m.group(1))
+    errors: list[str] = []
+    missing = sorted(actual_flags - doc_flags)
+    stale = sorted(doc_flags - actual_flags)
+    if missing:
+        errors.append(f"CONTRIBUTING.md: missing verify.py flag(s): {', '.join(missing)}")
+    if stale:
+        errors.append(f"CONTRIBUTING.md: stale/unknown verify.py flag(s): {', '.join(stale)}")
+    return errors
+
+
 def check_agents_guide_sync(root: pathlib.Path) -> list[str]:
     """Verify `docs/architecture-map.md` Local Guides, crate counts, and crate `AGENTS.md` flags."""
     errors = _base_check_agents_guide_sync(root)
     errors.extend(check_agents_clippy_flags(root))
     errors.extend(check_agents_nextest_profile(root))
     errors.extend(check_agents_crate_count(root))
+    errors.extend(check_agents_verify_flags(root))
     errors.extend(check_design_tier2c_count(root))
     return errors

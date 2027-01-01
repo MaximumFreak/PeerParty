@@ -36,18 +36,23 @@ def write_github_outputs(pairs: dict[str, str]) -> None:
 
 
 def fetch_pr_files(repo: str, pr_num: str) -> list[str] | None:
-    res = subprocess.run(
-        [
-            "gh",
-            "api",
-            "--paginate",
-            f"repos/{repo}/pulls/{pr_num}/files",
-            "--jq",
-            ".[] | {filename, previous_filename}",
-        ],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                f"repos/{repo}/pulls/{pr_num}/files",
+                "--jq",
+                ".[] | {filename, previous_filename}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        print("Timed out listing PR files after 60s; running full suite.", file=sys.stderr)
+        return None
     if res.returncode != 0 or not res.stdout.strip():
         print(
             f"Could not list PR files (rc={res.returncode}); running full suite.", file=sys.stderr

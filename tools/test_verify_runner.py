@@ -601,6 +601,43 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertTrue(any("ls-files" in w for w in warnings), warnings)
         self.assertEqual(len(strict_errors), 2)
 
+    def test_stdout_only_diag_step_preserves_stderr_without_breaking_json(self) -> None:
+        fake_json = json.dumps(
+            {
+                "ok": False,
+                "count": 1,
+                "resolution_mode": "lockfile-bfs",
+                "errors": ["THIRD-PARTY-NOTICES.md: crate 'alpha 1.0.0' missing"],
+            }
+        )
+        steps = [
+            verify.Step(
+                "check-notices",
+                (
+                    sys.executable,
+                    "-c",
+                    "import sys; "
+                    f"print({fake_json!r}); "
+                    "print('warning: cargo missing', file=sys.stderr); "
+                    "sys.exit(1)",
+                ),
+            )
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = verify.run_steps(
+                steps,
+                root=pathlib.Path(__file__).resolve().parent.parent,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+            )
+        self.assertEqual(rc, 1)
+        data = json.loads(buf.getvalue())
+        step = data["steps"][0]
+        self.assertEqual(len(step["diagnostics"]), 1)
+        self.assertIn("warning: cargo missing", step["tail"])
+
     def test_build_plan_returns_typed_plan_result_with_strict_errors(self) -> None:
         res = verify.build_plan(
             self.graph,

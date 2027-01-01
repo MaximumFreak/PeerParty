@@ -531,7 +531,7 @@ class VerifyRunnerDiagnosticsTests(unittest.TestCase):
         entry, _ = vr._execute_step(step, root=root, as_json=True, capture=True)
         self.assertFalse(entry["ok"])
         self.assertEqual(entry["rc"], 1)
-        self.assertEqual(entry["tail"], "")
+        self.assertEqual(entry["tail"], "warning: check_notices.py: fallback notice")
         diags = entry.get("diagnostics")
         self.assertIsInstance(diags, list)
         assert isinstance(diags, list)

@@ -256,8 +256,14 @@ def _execute_step(
             if parsed:
                 diagnostics = parsed
                 has_error_diag = err_check(diag_out) if err_check is not None else True
+        stderr_note = ""
+        if s.name in _STDOUT_ONLY_DIAG_STEPS and captured_stderr.strip():
+            stderr_lines = captured_stderr.strip().splitlines()[-10:]
+            stderr_note = "\n".join(stderr_lines)
+            if len(stderr_note) > 1000:
+                stderr_note = stderr_note[:1000] + "..."
         if res.returncode == 0 or violations is not None or has_error_diag:
-            tail = ""
+            tail = stderr_note
         else:
             tail = "\n".join(captured_out.splitlines()[-40:])
     else:

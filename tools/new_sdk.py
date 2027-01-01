@@ -559,6 +559,7 @@ def wire_workspace(
         for rel, transform in plan:
             path = root / rel
             if not path.is_file():
+                _warn_missing_anchor(rel, "target file missing")
                 continue
             orig = path.read_text(encoding="utf-8")
             updated = transform(orig)  # type: ignore[operator]

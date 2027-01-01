@@ -689,9 +689,9 @@ def build_plan(
 
     if run_supply_chain and no_cargo:
         notices_cmd = (
-            (python_exe, "tools/check_notices.py", "--json")
+            (python_exe, "tools/check_notices.py", "--lockfile-only", "--json")
             if as_json
-            else (python_exe, "tools/check_notices.py")
+            else (python_exe, "tools/check_notices.py", "--lockfile-only")
         )
         steps.append(Step("check-notices", notices_cmd))
 
@@ -779,12 +779,12 @@ def build_plan(
             ],
         )
     if run_supply_chain:
-        notices_cmd = (
-            (python_exe, "tools/check_notices.py", "--json")
-            if as_json
-            else (python_exe, "tools/check_notices.py")
-        )
-        steps.append(Step("check-notices", notices_cmd))
+        notices_args: list[str] = [python_exe, "tools/check_notices.py"]
+        if strict:
+            notices_args.append("--strict-metadata")
+        if as_json:
+            notices_args.append("--json")
+        steps.append(Step("check-notices", tuple(notices_args)))
 
     if run_machete and not skip_machete:
         _add_optional_tool(

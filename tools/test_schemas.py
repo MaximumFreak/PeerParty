@@ -743,6 +743,39 @@ class SchemaValidationTests(unittest.TestCase):
             ),
             [],
         )
+        # Validate real --strict-metadata failure output against the schema.
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Cargo.lock").write_text(
+                '[[package]]\nname = "alpha"\nversion = "1.0.0"\n', encoding="utf-8"
+            )
+            (root / "THIRD-PARTY-NOTICES.md").write_text(
+                "## Rust crates linked into the program\n\n"
+                "1 crates: linked builds\n\n"
+                "- alpha 1.0.0 (MIT), https://example.com/alpha\n",
+                encoding="utf-8",
+            )
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/app"]\n', encoding="utf-8"
+            )
+            (root / "crates" / "app").mkdir(parents=True)
+            (root / "crates" / "app" / "Cargo.toml").write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nalpha = "1.0"\n',
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with (
+                mock.patch.object(check_notices.shutil, "which", return_value=None),
+                contextlib.redirect_stdout(buf),
+            ):
+                rc = check_notices.main(["--root", str(root), "--json", "--strict-metadata"])
+            self.assertEqual(rc, 1)
+            strict_payload = json.loads(buf.getvalue())
+            self.assertEqual(validate_json_schema(strict_payload, schema), [])
+            self.assertIs(strict_payload["ok"], False)
+            self.assertEqual(strict_payload["resolution_mode"], "cargo-metadata-failed")
         self.assertTrue(
             validate_json_schema(
                 {

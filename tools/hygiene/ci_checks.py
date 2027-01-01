@@ -372,6 +372,42 @@ def _check_tool_versions_toml(
     return errors
 
 
+def check_typos_paths_parity(root: pathlib.Path) -> list[str]:
+    """Verify `_TYPOS_PATHS` in `tools/verify/plan.py` matches the paths passed to `typos` in `.github/workflows/ci.yml`."""
+    plan_path = root / "tools" / "verify" / "plan.py"
+    ci_path = root / ".github" / "workflows" / "ci.yml"
+    if not plan_path.is_file() or not ci_path.is_file():
+        return []
+    plan_text = plan_path.read_text(encoding="utf-8")
+    m_plan = re.search(r"_TYPOS_PATHS\s*=\s*\((.*?)\)", plan_text, re.S)
+    if not m_plan:
+        return ["tools/verify/plan.py: could not locate _TYPOS_PATHS tuple"]
+    plan_paths = re.findall(r'"([^"]+)"', m_plan.group(1))
+    ci_text = ci_path.read_text(encoding="utf-8")
+    m_ci = re.search(
+        r'start\s+"Typo check \(typos\)"\s+typos\s+(.*?)(?=\n\s*(?:fi|start\b|\n))',
+        ci_text,
+        re.S,
+    )
+    if not m_ci:
+        return [".github/workflows/ci.yml: could not locate `typos` invocation"]
+    raw_block = m_ci.group(1).replace("\\", " ")
+    ci_paths = [tok for tok in raw_block.split() if tok and not tok.startswith("-")]
+    if set(plan_paths) != set(ci_paths):
+        only_plan = sorted(set(plan_paths) - set(ci_paths))
+        only_ci = sorted(set(ci_paths) - set(plan_paths))
+        parts: list[str] = []
+        if only_plan:
+            parts.append(f"only in plan.py: {only_plan}")
+        if only_ci:
+            parts.append(f"only in ci.yml: {only_ci}")
+        return [
+            "tools/verify/plan.py: _TYPOS_PATHS drifts from .github/workflows/ci.yml "
+            f"({'; '.join(parts)})"
+        ]
+    return []
+
+
 def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     """Verify CI image tags, rust-version, cargo-nextest, and appimagetool parity."""
     toolchain = root / "rust-toolchain.toml"
@@ -631,6 +667,7 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
                     )
 
     errors.extend(_check_tool_versions_toml(root, df_text, scan_files))
+    errors.extend(check_typos_paths_parity(root))
     errors.extend(check_signing_steps(root))
     errors.extend(check_hook_cache_key_parity(root))
     errors.extend(check_action_sha_pinning(root))

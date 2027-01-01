@@ -10,7 +10,7 @@
     "count": { "type": "integer", "minimum": 0 },
     "resolution_mode": {
       "type": "string",
-      "enum": ["cargo-metadata", "lockfile-bfs"]
+      "enum": ["cargo-metadata", "cargo-metadata-failed", "lockfile-bfs"]
     },
     "errors": {
       "type": "array",
