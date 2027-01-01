@@ -2,11 +2,16 @@
 //! banner, press-to-detect binding row, connected-device dropdown picker, and Input Stage
 //! launch button.
 
+mod cache;
+
+use std::sync::Arc;
+
 use eframe::egui::{self, Color32, Rect, Sense, pos2, vec2};
 
 use crate::desktop::{App, input_stage};
 use peerparty_input::input_hub::{self, KbmDeviceInfo, KbmKind};
 use peerparty_input::pad::DeviceInfo;
+use peerparty_rt::launch_types::SlotInput;
 use peerparty_rt::store::GameOptions;
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
@@ -405,24 +410,30 @@ impl App {
             p.line_segment([cv + vec2(-3.5, -1.5), cv + vec2(0.0, 2.0)], st);
             p.line_segment([cv + vec2(0.0, 2.0), cv + vec2(3.5, -1.5)], st);
             right_x -= 12.0;
+            let (ppp_bits, cache_id) = (
+                ui.ctx().pixels_per_point().to_bits(),
+                id.with("picker-galleys"),
+            );
+            let cached = cache::load_picker_cache(ui.ctx(), cache_id);
+            let mut dirty = false;
+            let mut badge_gal = None;
             if !info.badge.is_empty() {
                 let bcol = if info.is_offline { theme::WARN } else { TEXT3 };
-                let bgal = p.layout_no_wrap(info.badge, theme::font(11.0), bcol);
+                let (bgal, missed) = cache::badge_galley(cached.as_ref(), p, ppp_bits, &info.badge);
+                dirty |= missed;
+                badge_gal = Some(Arc::clone(&bgal));
                 let bw = bgal.size().x + 10.0;
                 if right_x - bw > left_x + 48.0 {
                     let br = Rect::from_min_size(
                         pos2(right_x - bw, rect.center().y - 9.0),
                         vec2(bw, 18.0),
                     );
-                    p.rect_filled(
-                        br,
-                        5.0,
-                        if info.is_offline {
-                            theme::WARN.gamma_multiply(0.14)
-                        } else {
-                            Color32::from_white_alpha(10)
-                        },
-                    );
+                    let bfill = if info.is_offline {
+                        theme::WARN.gamma_multiply(0.14)
+                    } else {
+                        Color32::from_white_alpha(10)
+                    };
+                    p.rect_filled(br, 5.0, bfill);
                     p.galley(
                         pos2(br.left() + 5.0, br.center().y - bgal.size().y / 2.0),
                         bgal,
@@ -435,13 +446,23 @@ impl App {
                 pos2(left_x, rect.top()),
                 pos2(right_x.max(left_x + 12.0), rect.bottom()),
             );
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                info.label.clone(),
-                theme::font(13.0),
-                TEXT,
-            );
-            job.wrap = egui::text::TextWrapping::truncate_at_width(text_rect.width());
-            let g = p.layout_job(job);
+            let text_w = text_rect.width();
+            let (g, missed) =
+                cache::label_galley(cached.as_ref(), p, ppp_bits, text_w, &info.label);
+            if dirty || missed || cached.as_ref().is_none_or(|c| c.badge != info.badge) {
+                cache::store_picker_cache(
+                    ui.ctx(),
+                    cache_id,
+                    cache::PickerCacheEntry {
+                        ppp_bits,
+                        text_w_bits: text_w.to_bits(),
+                        label: &info.label,
+                        badge: &info.badge,
+                        badge_gal,
+                        label_gal: Arc::clone(&g),
+                    },
+                );
+            }
             let truncated = g.elided
                 || matches!(
                     info.parsed,
@@ -617,33 +638,24 @@ fn player_devices_hardware_pill(
 ) {
     ui.add_space(4.0);
     let any_act = snap.pads.iter().any(|d| d.active) || snap.kbm.iter().any(|d| d.active);
-    let mut parts: Vec<String> = Vec::new();
-    if !snap.pads.is_empty() {
-        parts.push(t!("game.input_count", n = snap.pads.len()));
-    }
-    if kb_count > 1 {
-        parts.push(t!("game.input_kb_count", n = kb_count));
-    }
-    if mouse_count > 1 {
-        parts.push(t!("game.input_mouse_count", n = mouse_count));
-    }
-    let (dot_col, pill_text) = if parts.is_empty() {
-        (TEXT3, t!("game.input_none_found").to_string())
+    let has_any = !snap.pads.is_empty() || kb_count > 1 || mouse_count > 1;
+    let dot_col = if !has_any {
+        TEXT3
+    } else if any_act {
+        theme::GOOD
     } else {
-        (
-            if any_act {
-                theme::GOOD
-            } else {
-                theme::GOOD.gamma_multiply(0.75)
-            },
-            parts.join(" · "),
-        )
+        theme::GOOD.gamma_multiply(0.75)
     };
-    let tcol = if parts.is_empty() { TEXT3 } else { TEXT2 };
+    let tcol = if has_any { TEXT2 } else { TEXT3 };
     let max_pill_w = ui.available_width();
-    let mut job = egui::text::LayoutJob::simple_singleline(pill_text, theme::font(11.0), tcol);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((max_pill_w - 22.0).max(40.0));
-    let galley = ui.painter().layout_job(job);
+    let galley = cache::hw_pill_galley(
+        ui.ctx(),
+        ui.painter(),
+        max_pill_w,
+        snap.pads.len(),
+        kb_count,
+        mouse_count,
+    );
     let pw = (galley.size().x + 22.0).min(max_pill_w);
     let (pr, presp) = ui.allocate_exact_size(vec2(pw, 20.0), Sense::hover());
     let p = ui.painter();
@@ -665,7 +677,7 @@ fn player_devices_hardware_pill(
         galley,
         tcol,
     );
-    if !parts.is_empty() && presp.hovered() {
+    if has_any && presp.hovered() {
         use std::fmt::Write as _;
         let mut tip = String::new();
         for d in snap.pads {
@@ -735,56 +747,54 @@ fn resolve_device_display(
     o: &GameOptions,
     snap: &DeviceSnapshot<'_>,
 ) -> DeviceDisplayInfo {
-    let parsed = peerparty_rt::launch_types::SlotInput::named(cur).unwrap_or_default();
+    let parsed = SlotInput::named(cur).unwrap_or_default();
     let (icon, dot, label, badge, is_offline) = match parsed {
-        peerparty_rt::launch_types::SlotInput::Auto => (
+        SlotInput::Auto => (
             Some(Icon::Bolt),
             None,
             t!("game.input_auto").to_string(),
             String::new(),
             false,
         ),
-        peerparty_rt::launch_types::SlotInput::KeyboardMouse => (
+        SlotInput::KeyboardMouse => (
             Some(Icon::Keyboard),
             None,
             t!("game.input_kbm").to_string(),
             String::new(),
             false,
         ),
-        peerparty_rt::launch_types::SlotInput::Controller => (
+        SlotInput::Controller => (
             Some(Icon::Gamepad),
             None,
             t!("game.input_any_pad").to_string(),
             String::new(),
             false,
         ),
-        peerparty_rt::launch_types::SlotInput::Device(_) => {
-            match snap.pads.iter().find(|d| d.id == cur) {
-                Some(dev) => {
-                    let col = if dev.active {
-                        theme::GOOD
-                    } else {
-                        theme::GOOD.gamma_multiply(0.75)
-                    };
-                    (None, Some(col), dev.label.clone(), dev.badge.clone(), false)
-                }
-                None => {
-                    let saved = o
-                        .split_input_names
-                        .get(cur)
-                        .cloned()
-                        .unwrap_or_else(|| cur.to_string());
-                    (
-                        None,
-                        Some(theme::WARN),
-                        saved,
-                        t!("game.input_offline").to_string(),
-                        true,
-                    )
-                }
+        SlotInput::Device(_) => match snap.pads.iter().find(|d| d.id == cur) {
+            Some(dev) => {
+                let col = if dev.active {
+                    theme::GOOD
+                } else {
+                    theme::GOOD.gamma_multiply(0.75)
+                };
+                (None, Some(col), dev.label.clone(), dev.badge.clone(), false)
             }
-        }
-        peerparty_rt::launch_types::SlotInput::Custom(ref prof) => {
+            None => {
+                let saved = o
+                    .split_input_names
+                    .get(cur)
+                    .cloned()
+                    .unwrap_or_else(|| cur.to_string());
+                (
+                    None,
+                    Some(theme::WARN),
+                    saved,
+                    t!("game.input_offline").to_string(),
+                    true,
+                )
+            }
+        },
+        SlotInput::Custom(ref prof) => {
             let chips = input_stage::profile_chips(prof, &o.split_input_names, snap.pads, snap.kbm);
             let icon = chips.first().map_or(Icon::Sliders, |c| c.0);
             let label = chips
