@@ -104,33 +104,52 @@ impl Fmp4Muxer {
 
     /// Feeds one H.264 Annex-B access unit. Returns `(optional_init_segment, optional_fragment)`.
     pub fn mux_access_unit(&mut self, annex_b: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        if annex_b.is_empty() {
+            return (None, None);
+        }
         let mut is_idr = false;
-        let mut sample_len: Option<usize> = Some(0);
-        let _ = for_each_annex_b_nal(annex_b, |nal| {
+        let mut sample_len: usize = 0;
+        let mut overflow = false;
+        let mut out = Vec::with_capacity(FRAG_HEADER_SIZE.saturating_add(annex_b.len()));
+        write_media_fragment_header(
+            &mut out,
+            self.seq_number,
+            self.decode_time,
+            self.sample_duration,
+            false,
+            0,
+        );
+        let flow = for_each_annex_b_nal(annex_b, |nal| {
             let Some(&first) = nal.first() else {
-                return std::ops::ControlFlow::<()>::Continue(());
+                return std::ops::ControlFlow::Continue(());
             };
             match first & 0x1F {
-                7 => {
-                    if self.sps.as_deref() != Some(nal) {
-                        self.sps = Some(nal.to_vec());
-                        self.init_sent = false;
+                7 if self.sps.as_deref() != Some(nal) => {
+                    self.sps = Some(nal.to_vec());
+                    self.init_sent = false;
+                }
+                8 if self.pps.as_deref() != Some(nal) => {
+                    self.pps = Some(nal.to_vec());
+                    self.init_sent = false;
+                }
+                t @ (1..=6) => {
+                    if t == 5 {
+                        is_idr = true;
                     }
-                }
-                8 => {
-                    if self.pps.as_deref() != Some(nal) {
-                        self.pps = Some(nal.to_vec());
-                        self.init_sent = false;
-                    }
-                }
-                5 => {
-                    is_idr = true;
-                    sample_len =
-                        sample_len.and_then(|len| len.checked_add(4)?.checked_add(nal.len()));
-                }
-                1..=4 | 6 => {
-                    sample_len =
-                        sample_len.and_then(|len| len.checked_add(4)?.checked_add(nal.len()));
+                    let Some(nal_len) = u32::try_from(nal.len()).ok() else {
+                        overflow = true;
+                        return std::ops::ControlFlow::Break(());
+                    };
+                    let Some(next_len) = sample_len
+                        .checked_add(4)
+                        .and_then(|len| len.checked_add(nal.len()))
+                    else {
+                        overflow = true;
+                        return std::ops::ControlFlow::Break(());
+                    };
+                    sample_len = next_len;
+                    out.extend_from_slice(&nal_len.to_be_bytes());
+                    out.extend_from_slice(nal);
                 }
                 _ => {}
             }
@@ -149,35 +168,10 @@ impl Fmp4Muxer {
         } else {
             None
         };
-        let Some(sample_len) = sample_len.filter(|&len| len > 0) else {
-            return (init_seg, None);
-        };
-        if !self.init_sent {
+        if overflow || flow.is_break() || sample_len == 0 || !self.init_sent {
             return (init_seg, None);
         }
-        let Some(mut out) = begin_media_fragment(
-            self.seq_number,
-            self.decode_time,
-            self.sample_duration,
-            is_idr,
-            sample_len,
-        ) else {
-            return (init_seg, None);
-        };
-        let write_flow = for_each_annex_b_nal(annex_b, |nal| {
-            let Some(&first) = nal.first() else {
-                return std::ops::ControlFlow::Continue(());
-            };
-            if matches!(first & 0x1F, 1..=6) {
-                let Some(nal_len) = u32::try_from(nal.len()).ok() else {
-                    return std::ops::ControlFlow::Break(());
-                };
-                out.extend_from_slice(&nal_len.to_be_bytes());
-                out.extend_from_slice(nal);
-            }
-            std::ops::ControlFlow::Continue(())
-        });
-        if write_flow.is_break() {
+        if !patch_media_fragment_header(&mut out, is_idr, sample_len) {
             return (init_seg, None);
         }
         self.seq_number = self.seq_number.wrapping_add(1);
@@ -346,23 +340,21 @@ fn build_init_segment(
 const MOOF_SIZE: u32 = 100;
 const FRAG_HEADER_SIZE: usize = MOOF_SIZE as usize + 8;
 
-/// Allocates a single-sample `moof+mdat` buffer and writes its 108-byte header.
+/// Writes the fixed 108-byte `moof+mdat` header into `out`.
 ///
 /// Layout (108-byte fixed header followed by AVCC length-prefixed NAL units):
 /// `moof(8) + mfhd(16) + traf(8 + tfhd(20) + tfdt(20) + trun(28)) + mdat_hdr(8)`.
-fn begin_media_fragment(
+fn write_media_fragment_header(
+    out: &mut Vec<u8>,
     seq_number: u32,
     decode_time: u64,
     sample_duration: u32,
     is_idr: bool,
-    sample_len: usize,
-) -> Option<Vec<u8>> {
-    let sample_len_u32 = u32::try_from(sample_len).ok()?;
-    let mdat_size = 8u32.checked_add(sample_len_u32)?;
-    let total_len = FRAG_HEADER_SIZE.checked_add(sample_len)?;
+    sample_len_u32: u32,
+) {
+    let mdat_size = 8u32.saturating_add(sample_len_u32);
     let first_flags: u32 = if is_idr { 0x0200_0000 } else { 0x0101_0000 };
 
-    let mut out = Vec::with_capacity(total_len);
     // moof (100 bytes)
     out.extend_from_slice(&MOOF_SIZE.to_be_bytes());
     out.extend_from_slice(b"moof");
@@ -396,7 +388,32 @@ fn begin_media_fragment(
     // mdat header (8 bytes)
     out.extend_from_slice(&mdat_size.to_be_bytes());
     out.extend_from_slice(b"mdat");
-    Some(out)
+}
+
+fn patch_media_fragment_header(out: &mut [u8], is_idr: bool, sample_len: usize) -> bool {
+    let Some(sample_len_u32) = u32::try_from(sample_len).ok() else {
+        return false;
+    };
+    let Some(mdat_size) = 8u32.checked_add(sample_len_u32) else {
+        return false;
+    };
+    let first_flags: u32 = if is_idr { 0x0200_0000 } else { 0x0101_0000 };
+    if let Some(dst) = out.get_mut(92..96) {
+        dst.copy_from_slice(&first_flags.to_be_bytes());
+    } else {
+        return false;
+    }
+    if let Some(dst) = out.get_mut(96..100) {
+        dst.copy_from_slice(&sample_len_u32.to_be_bytes());
+    } else {
+        return false;
+    }
+    if let Some(dst) = out.get_mut(100..104) {
+        dst.copy_from_slice(&mdat_size.to_be_bytes());
+    } else {
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -414,8 +431,18 @@ fn build_media_fragment_nals(
     for nal in vcl_nals {
         sample_len = sample_len.checked_add(4)?.checked_add(nal.len())?;
     }
-    let mut out =
-        begin_media_fragment(seq_number, decode_time, sample_duration, is_idr, sample_len)?;
+    let sample_len_u32 = u32::try_from(sample_len).ok()?;
+    let _ = 8u32.checked_add(sample_len_u32)?;
+    let total_len = FRAG_HEADER_SIZE.checked_add(sample_len)?;
+    let mut out = Vec::with_capacity(total_len);
+    write_media_fragment_header(
+        &mut out,
+        seq_number,
+        decode_time,
+        sample_duration,
+        is_idr,
+        sample_len_u32,
+    );
     // AVCC length-prefixed NAL payloads
     for nal in vcl_nals {
         let nal_len = u32::try_from(nal.len()).ok()?;
