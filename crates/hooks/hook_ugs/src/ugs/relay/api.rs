@@ -700,7 +700,7 @@ mod tests {
             },
             |pkts| {
                 calls += 1;
-                seen.extend(pkts.drain(..));
+                seen.append(pkts);
             },
         );
         assert_eq!(calls, 2);
