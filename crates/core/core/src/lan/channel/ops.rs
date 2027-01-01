@@ -117,11 +117,15 @@ impl Lan {
                     if chan.state == ChanState::Pending {
                         // Receiver already pre-accepted locally before the sender's first packet.
                         let key = (peer, socket.to_string());
+                        let before = s.inbox.next;
                         s.open_local_chan(&key);
                         if let Some(chan) = s.chans.get_mut(&key) {
                             chan.traffic.note_sent(data.len());
                         }
                         s.deliver_local(&key, channel, data.to_vec(), reliable);
+                        if s.inbox.waiting > 0 && s.inbox.next != before {
+                            self.inner.inbox_arrived.notify_all();
+                        }
                         return SendResult::Sent;
                     }
                     if chan.state != ChanState::Open {
@@ -156,6 +160,9 @@ impl Lan {
                         data: data.to_vec(),
                         ordered: reliable,
                     });
+                    if s.inbox.waiting > 0 {
+                        self.inner.inbox_arrived.notify_all();
+                    }
                     return SendResult::Sent;
                 }
                 None => {
@@ -325,7 +332,11 @@ impl Lan {
                 Some(ChanState::Open | ChanState::Pending) => {}
                 Some(ChanState::Requested) => {
                     let key = (peer, socket.to_string());
+                    let before = s.inbox.next;
                     s.open_local_chan(&key);
+                    if s.inbox.waiting > 0 && s.inbox.next != before {
+                        self.inner.inbox_arrived.notify_all();
+                    }
                 }
                 None => {
                     let key = (peer, socket.to_string());
@@ -445,9 +456,8 @@ impl Lan {
             if left.is_zero() {
                 return false;
             }
-            let arrived = s.inbox.arrived.clone();
             s.inbox.waiting += 1;
-            s = s.wait_timeout(&arrived, left);
+            s = s.wait_timeout(&self.inner.inbox_arrived, left);
             s.inbox.waiting -= 1;
         }
     }
