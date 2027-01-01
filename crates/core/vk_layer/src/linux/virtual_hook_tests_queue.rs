@@ -39,10 +39,16 @@ fn fast_queue_table_register_lookup_hit_miss_and_submit_hooks() {
     assert!(is_in_fast_queue_table(fake_q2 as usize));
     assert!(!is_in_fast_queue_table(fake_q_unreg as usize));
 
-    // Virtual swapchain flag propagates to fast slots.
+    // Virtual swapchain flag propagates to fast slots and queue families are cached.
     state.set_has_virtual_swapchain(true);
     let slot1 = fast_queue_slot(fake_q1 as usize).expect("q1 in fast table");
     assert!(slot1.is_active());
+    assert_eq!(slot1.queue_family(), Some(0));
+    assert_eq!(
+        fast_queue_slot(fake_q2 as usize)
+            .and_then(peerparty_vk_proto::vk_dispatch::FastQueueSlot::queue_family),
+        Some(1)
+    );
 
     // Temporarily remove device from DEVICES to prove queue_submit* hits the fast table
     // without touching DEVICES.

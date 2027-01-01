@@ -18,8 +18,9 @@ use crate::virtual_swapchain::{VIRTUAL_SWAPCHAIN_HANDLE_BASE, is_virtual_swapcha
 use crate::{is_layer_enabled, vk};
 
 use super::{
-    DeviceInner, DeviceState, InstanceData, SwapchainEntry, clear_fast_queues_for_device, devices,
-    dispatch_key, instances, load_device_proc, load_instance_proc,
+    DeviceInner, DeviceState, FAST_QUEUE_TABLE, InstanceData, SwapchainEntry,
+    clear_fast_queues_for_device, devices, dispatch_key, instances, load_device_proc,
+    load_instance_proc,
 };
 
 const EXT_EXTERNAL_MEMORY: &CStr = c"VK_KHR_external_memory";
@@ -742,6 +743,7 @@ fn record_queue(state: &DeviceState, q: vk::VkQueue, family: u32) {
         }
     }
     state.ensure_queue_lock(q);
+    FAST_QUEUE_TABLE.set_queue_family(q as usize, family);
 }
 
 ffi_fn! {

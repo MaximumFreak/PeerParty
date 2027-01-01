@@ -192,6 +192,16 @@ fn fast_queue_submit_table_inline_overflow_owner_cleanup_and_locking() {
     assert_eq!(s11.fn_submit2_ptr() as usize, 0xAA02);
     assert_eq!(s11.fn_submit2_khr_ptr() as usize, 0xAA03);
     assert!(!s11.is_active());
+    assert_eq!(s11.queue_family(), None);
+    table.set_queue_family(0x11, 2);
+    assert_eq!(s11.queue_family(), Some(2));
+    table.set_queue_family(0x12, 0);
+    assert_eq!(
+        table.fast_slot(0x12).and_then(FastQueueSlot::queue_family),
+        Some(0)
+    );
+    table.set_queue_family(0x13, 3);
+    table.set_queue_family(0x999, 4);
 
     table.set_owner_active(0xA, true);
     assert!(s11.is_active());
@@ -223,9 +233,13 @@ fn fast_queue_submit_table_inline_overflow_owner_cleanup_and_locking() {
     assert!(!table.is_in_fast_table(0x12));
     assert!(table.is_in_fast_table(0x21));
 
-    // Freed inline slot is immediately reusable.
+    // Freed inline slot is immediately reusable and does not retain stale queue_family.
     table.ensure(0x31, 0xC, false, FastQueueFns::default());
     assert!(table.is_in_fast_table(0x31));
+    assert_eq!(
+        table.fast_slot(0x31).and_then(FastQueueSlot::queue_family),
+        None
+    );
 
     // Zero sentinel never claims an inline slot.
     table.ensure(0, 0xC, false, FastQueueFns::default());
