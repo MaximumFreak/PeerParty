@@ -541,6 +541,17 @@ impl Book {
         self.dirty || self.last.is_none_or(|t| t.elapsed() >= REFRESH)
     }
 
+    /// Returns `true` if any peer or local clash requires payload SteamID rewriting.
+    /// When `false`, both `swaps_in` and `swaps_out` are guaranteed empty for every peer.
+    pub fn needs_payload_swap(&self) -> bool {
+        self.clashed
+            || !self.aliased.is_empty()
+            || self
+                .seen
+                .values()
+                .any(|s| s.shown != s.net || s.game != s.shown || !s.aware)
+    }
+
     /// Works the view out again from what the LAN players told us.
     pub fn refresh(&mut self, lan: &Lan) -> Changes {
         self.alias = lan_steam_id(lan.me());

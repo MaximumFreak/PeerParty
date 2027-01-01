@@ -201,7 +201,11 @@ pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
     let Some(lan) = lan() else { return n };
     let limit = (max - n) as usize;
     let mut pkts = Vec::new();
-    lan.receive_batch_where_channel(limit, |ch, sock| ch != CONTROL && sock == socket, &mut pkts);
+    lan.receive_batch_where_channel(
+        limit,
+        |ch, sock| ch != CONTROL && sock == socket.as_ref(),
+        &mut pkts,
+    );
     if pkts.is_empty() {
         return n;
     }
@@ -256,21 +260,23 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
     // Socket pairs and in-process loopback first: their messages never touch the LAN.
     {
         let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-        let handles: Vec<u32> = s
-            .conns
-            .iter()
-            .filter(|(h, c)| !c.local.is_empty() && pick(&s, **h))
-            .map(|(h, _)| *h)
-            .collect();
-        for h in handles {
-            if n >= max {
-                break;
+        if s.conns.values().any(|c| !c.local.is_empty()) {
+            let handles: Vec<u32> = s
+                .conns
+                .iter()
+                .filter(|(h, c)| !c.local.is_empty() && pick(&s, **h))
+                .map(|(h, _)| *h)
+                .collect();
+            for h in handles {
+                if n >= max {
+                    break;
+                }
+                let Some(c) = s.conns.get_mut(&h) else {
+                    continue;
+                };
+                // SAFETY: Checked non-null `out` and `max > 0`.
+                unsafe { drain_local_conn(c, h, out, &mut n, max) };
             }
-            let Some(c) = s.conns.get_mut(&h) else {
-                continue;
-            };
-            // SAFETY: Checked non-null `out` and `max > 0`.
-            unsafe { drain_local_conn(c, h, out, &mut n, max) };
         }
     }
     if n >= max {
@@ -281,14 +287,14 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
     // is passed over below, one opened meanwhile is read by the next call.
     enum TargetSockets {
         Empty,
-        One(String, u32),
-        Many(HashMap<String, u32>),
+        One(std::sync::Arc<str>, u32),
+        Many(HashMap<std::sync::Arc<str>, u32>),
     }
     impl TargetSockets {
         fn lookup(&self, sock: &str) -> Option<u32> {
             match self {
                 Self::Empty => None,
-                Self::One(s, h) => (s == sock).then_some(*h),
+                Self::One(s, h) => (s.as_ref() == sock).then_some(*h),
                 Self::Many(m) => m.get(sock).copied(),
             }
         }
@@ -443,7 +449,7 @@ pub(super) fn send(h: u32, data: &[u8], flags: i32, lane: u16) -> (i32, i64) {
 pub(super) fn session_conn_info(p: PeerId, state: i32) -> ConnInfo {
     let mut c = new_conn(
         Some(p),
-        MSG_SOCKET.into(),
+        std::sync::Arc::<str>::from(MSG_SOCKET),
         0,
         0,
         ip_addr(lan().and_then(|l| l.peer_ip(p)), 0),
@@ -490,9 +496,17 @@ vtable_group! {
             if out.is_null() || max <= 0 {
                 return 0;
             }
+            let mut pkts = Vec::new();
+            lan.receive_batch_where_channel(
+                max as usize,
+                |c, s| c == ch && s == MSG_SOCKET,
+                &mut pkts,
+            );
+            if pkts.is_empty() {
+                return 0;
+            }
             let mut n = 0;
-            while n < max {
-                let Some(mut p) = lan.receive_where(Some(ch), |s| s == MSG_SOCKET) else { break };
+            for mut p in pkts {
                 crate::steam::lan::ids_in(p.peer, &mut p.data);
                 let flags = if p.ordered { SEND_RELIABLE } else { 0 };
                 // SAFETY: Caller guarantees non-null `out` holds at least `max` pointers, and `n < max`.
