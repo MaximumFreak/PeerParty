@@ -262,22 +262,32 @@ crate::sys::ffi::ffi_fn! {
         if frame.samples.is_empty() {
             return OK;
         }
+        let (input_muted, output_state) = (c.input_muted, c.output.state);
+        let rooms: Vec<String> = if kind == StreamKind::Capture && !input_muted {
+            c.networks
+                .iter()
+                .filter_map(|n| s.networks.get(n))
+                .map(|n| room_of(&n.guid))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        drop(s);
         match kind {
             StreamKind::Capture => {
                 // Treated as microphone audio: sent to the rooms of the networks it's in,
                 // under the same permissions and mute.
-                if c.input_muted {
+                if input_muted {
                     return OK;
                 }
                 let Some(lan) = net::lan() else { return OK };
-                let rooms: Vec<String> = c.networks.iter().filter_map(|n| s.networks.get(n)).map(|n| room_of(&n.guid)).collect();
                 for room in rooms {
                     voice::send_audio(lan, &room, &frame);
                 }
                 trace("capture stream", || format!("{} samples at {} Hz", frame.samples.len(), frame.rate));
             }
             StreamKind::Render => {
-                if c.output.state == DEVICE_INITIALIZED {
+                if output_state == DEVICE_INITIALIZED {
                     voice::play_local(&frame, 1.0);
                 }
             }
