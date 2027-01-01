@@ -278,15 +278,24 @@ impl Forwarder {
                 .filter(|(_, _, p)| *p == Some(peer))
                 .count();
         let public_total = if is_public {
+            let mut is_pub_cache: HashMap<PeerId, bool> = HashMap::new();
+            let mut check_pub = |p: PeerId| -> bool {
+                if p == peer {
+                    return true;
+                }
+                *is_pub_cache
+                    .entry(p)
+                    .or_insert_with(|| self.lan.peer_trust(p).is_none_or(|t| t == Trust::Public))
+            };
             st.tcp
                 .keys()
                 .chain(st.connecting.iter())
-                .filter(|(p, _)| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
+                .filter(|(p, _)| check_pub(*p))
                 .count()
                 + st.tcp_dests
                     .values()
                     .filter_map(|(_, _, p)| *p)
-                    .filter(|p| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
+                    .filter(|p| check_pub(*p))
                     .count()
         } else {
             0
