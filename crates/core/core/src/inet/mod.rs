@@ -337,7 +337,7 @@ impl Inet {
                 .map(redact::own);
             if let Some(x) = &d.dht {
                 st.dht_replies = x.replies;
-                st.dht_nodes = x.good_nodes().len();
+                st.dht_nodes = x.good_node_count();
             }
             st.candidates = d.cands.len();
         }

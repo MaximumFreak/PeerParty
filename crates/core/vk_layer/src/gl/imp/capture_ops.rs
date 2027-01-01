@@ -57,25 +57,23 @@ unsafe fn ensure_client_and_context(
     Some((client, vk_alloc, vk_alloc_attempted, contexts))
 }
 
-/// Applies a single `SurfaceReject` message to a context entry's capture state.
-/// Returns `true` when the entry's active capture matched `reject_generation` and
-/// should be torn down (immediately on `current_ctx`, or deferred on sibling contexts).
+/// Applies a single `SurfaceReject` message to a context entry's capture state so the
+/// entry's active capture is scheduled for teardown (immediately on `current_ctx`, or
+/// deferred on sibling contexts).
 fn apply_surface_reject(
     cap_dims: (u32, u32),
     force_linear_req: bool,
     force_linear: &mut bool,
     failed_dims: &mut Option<(u32, u32)>,
     pending_linear_rebuild: &mut bool,
-) -> bool {
+) {
     if force_linear_req {
         *force_linear = true;
         *failed_dims = None;
-        *pending_linear_rebuild = true;
     } else {
         *failed_dims = Some(cap_dims);
-        *pending_linear_rebuild = true;
     }
-    true
+    *pending_linear_rebuild = true;
 }
 
 /// Drains non-blocking host replies (`Release`, `SurfaceReject`, `PaceRing`) and
@@ -117,17 +115,17 @@ unsafe fn drain_host_messages(
                 .as_ref()
                 .filter(|c| c.generation == rej.generation)
                 .map(|c| (c.width, c.height));
-            if let Some(cap_dims) = matched_dims
-                && apply_surface_reject(
+            if let Some(cap_dims) = matched_dims {
+                apply_surface_reject(
                     cap_dims,
                     rej.force_linear,
                     &mut ctx_entry.force_linear,
                     &mut ctx_entry.failed_dims,
                     &mut ctx_entry.pending_linear_rebuild,
-                )
-                && key == current_ctx
-            {
-                rejected_current = true;
+                );
+                if key == current_ctx {
+                    rejected_current = true;
+                }
             }
         }
     }
@@ -182,22 +180,17 @@ unsafe fn ensure_surface_capture<'a>(
             .is_none_or(|c| c.width != width || c.height != height);
     if need_rebuild {
         entry.pending_linear_rebuild = false;
+        if let Some(mut old) = entry.capture.take() {
+            let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
+            // SAFETY: Caller guarantees the owning GL context is current.
+            unsafe { old.destroy(&gl, alloc_guard.as_deref()) };
+        }
         if entry.failed_dims == Some(size) {
-            if let Some(mut old) = entry.capture.take() {
-                let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
-                // SAFETY: Caller guarantees the owning GL context is current.
-                unsafe { old.destroy(&gl, alloc_guard.as_deref()) };
-            }
             reset_swap_skip(entry, size);
             return Err(GlCaptureResult {
                 pace_ring: client.pace_ring(),
                 skip_real_swap: false,
             });
-        }
-        if let Some(mut old) = entry.capture.take() {
-            let alloc_guard = vk_alloc.as_deref().map(Mutex::lock);
-            // SAFETY: Caller guarantees the owning GL context is current.
-            unsafe { old.destroy(&gl, alloc_guard.as_deref()) };
         }
         let created = if let (Some((egl_dpy, egl_ctx)), Some(egl)) = (egl_ctx_info, egl_funcs())
             && !entry.force_linear
@@ -631,13 +624,13 @@ mod tests {
         let mut pending = false;
 
         // `force_linear: true` clears `failed_dims`, sets `force_linear`, and triggers rebuild.
-        assert!(apply_surface_reject(
+        apply_surface_reject(
             (1280, 720),
             true,
             &mut force_linear,
             &mut failed_dims,
             &mut pending,
-        ));
+        );
         assert!(force_linear);
         assert_eq!(failed_dims, None);
         assert!(pending);
@@ -647,13 +640,13 @@ mod tests {
         let mut force_linear_2 = false;
         let mut failed_dims_2 = None;
         let mut pending_2 = false;
-        assert!(apply_surface_reject(
+        apply_surface_reject(
             (1920, 1080),
             false,
             &mut force_linear_2,
             &mut failed_dims_2,
             &mut pending_2,
-        ));
+        );
         assert!(!force_linear_2);
         assert_eq!(failed_dims_2, Some((1920, 1080)));
         assert!(pending_2);
