@@ -499,10 +499,16 @@ impl CpuFrames {
                 let Some(need) = row.checked_mul(h) else {
                     return false;
                 };
-                if pitch < row {
+                if row == 0 || h == 0 || pitch < row {
                     return false;
                 }
+                let Ok(row_u32) = u32::try_from(row) else {
+                    return false;
+                };
                 let Some(slot) = r.pick() else { return false };
+                let Some(tex) = r.textures.get(slot) else {
+                    return false;
+                };
                 if scratch.len() != need {
                     scratch.resize(need, 0);
                 }
@@ -517,13 +523,10 @@ impl CpuFrames {
                         );
                     }
                 }
-                let Some(tex) = r.textures.get(slot) else {
-                    return false;
-                };
                 // SAFETY: `scratch` holds `h` rows of `row` bytes matching `tex`.
                 unsafe {
                     r.ctx
-                        .update_subresource(tex, 0, scratch.as_ptr().cast(), row as u32, 0);
+                        .update_subresource(tex, 0, scratch.as_ptr().cast(), row_u32, 0);
                 }
                 r.finish(slot);
                 true
