@@ -74,7 +74,7 @@ fn is_system_net_module(addr: usize) -> bool {
         crate::sys::lock_order::LockLevel::Net,
         "vlan.module_net_cache",
     );
-    if cache.len() < 128 {
+    if cache.len() < 128 && !cache.iter().any(|(b, _)| *b == base) {
         cache.push((base, is_net));
     }
     is_net

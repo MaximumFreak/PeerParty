@@ -58,9 +58,17 @@ pub(super) unsafe fn take_result(
 fn pop_injected(call: u64) -> Option<crate::steam::state::Pending> {
     let found = {
         let mut q = crate::sys::lock(&STATE.inject);
-        q.iter()
+        let item = q
+            .iter()
             .position(|p| p.call == call)
-            .and_then(|i| q.remove(i))
+            .and_then(|i| q.remove(i));
+        if item.is_some() {
+            STATE
+                .atomics
+                .inject_n
+                .store(q.len(), std::sync::atomic::Ordering::Release);
+        }
+        item
     }?;
     lock_sdk(&STATE.result_objs, "steam.result_objs").remove(&call);
     Some(found)

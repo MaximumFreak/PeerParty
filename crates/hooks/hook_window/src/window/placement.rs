@@ -110,6 +110,7 @@ pub(super) struct PlacementState {
     pub(super) pending_pane: traced::Mutex<Option<(PaneRect, bool)>>,
     pub(super) repositioning: AtomicBool,
     pub(super) move_tell: traced::Mutex<MoveTell>,
+    pub(super) has_move_owed: AtomicBool,
     pub(super) maximize_size_last: traced::Mutex<Option<Instant>>,
     told_move: AtomicUsize,
     told_kept: AtomicUsize,
@@ -128,6 +129,7 @@ impl PlacementState {
                     told: 0,
                 },
             ),
+            has_move_owed: AtomicBool::new(false),
             maximize_size_last: traced::Mutex::new("window.maximize_size_last", None),
             told_move: AtomicUsize::new(0),
             told_kept: AtomicUsize::new(0),
@@ -450,10 +452,14 @@ pub(super) fn tell_true_place(h: isize, asked: (i32, i32)) {
     if !crate::config::screen_on("windowed") {
         return;
     }
-    let due = move_tell_due(
-        &mut lock_ordered(&PLACEMENT.move_tell, LockLevel::Window, "window.move_tell"),
-        Instant::now(),
-    );
+    let due = {
+        let mut t = lock_ordered(&PLACEMENT.move_tell, LockLevel::Window, "window.move_tell");
+        let due = move_tell_due(&mut t, Instant::now());
+        if due {
+            PLACEMENT.has_move_owed.store(true, Ordering::Release);
+        }
+        due
+    };
     if !due {
         return;
     }

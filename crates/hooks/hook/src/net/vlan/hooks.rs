@@ -563,9 +563,9 @@ crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_gethostname(name: *mut u8, namelen: i32) -> i32 {
         let Some(real) = HOOKS.gethostname.get() else { return -1; };
-        if !caller_is_peerparty()
-            && let Some(st) = state()
+        if let Some(st) = state()
             && let Some(synth) = st.synthetic_hostname.as_deref()
+            && !caller_is_peerparty()
         {
             // SAFETY: Caller passed `name`/`namelen` from `gethostname`.
             return unsafe { write_synthetic_hostname_a(synth, name, namelen) };
@@ -579,9 +579,9 @@ crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_gethostnamew(name: *mut u16, namelen: i32) -> i32 {
         let Some(real) = HOOKS.gethostnamew.get() else { return -1; };
-        if !caller_is_peerparty()
-            && let Some(st) = state()
+        if let Some(st) = state()
             && let Some(synth) = st.synthetic_hostname.as_deref()
+            && !caller_is_peerparty()
         {
             // SAFETY: Caller passed `name`/`namelen` from `GetHostNameW`.
             return unsafe { write_synthetic_hostname_w(synth, name, namelen) };
