@@ -324,20 +324,60 @@ impl Closer {
         let until = std::time::Instant::now() + CLOSE_WAIT;
         let mut first_done = self.first.is_null();
         while let Some(rem) = until.checked_duration_since(std::time::Instant::now()) {
+            let wait_ms = rem.as_millis().min(u32::MAX as u128) as u32;
             if !first_done {
-                let slice_ms = rem.as_millis().min(200) as u32;
                 // SAFETY: `self.first` is a non-null owned process handle alive for `&self`.
-                let wait = unsafe { WaitForSingleObject(self.first, slice_ms) };
+                let wait = unsafe { WaitForSingleObject(self.first, wait_ms) };
                 if wait == WAIT_OBJECT_0 {
                     first_done = true;
                 } else {
                     continue;
                 }
             }
-            if !self.runs() {
+            let pids = if self.job.is_null() {
+                Vec::new()
+            } else {
+                members(self.job)
+            };
+            if pids.is_empty() {
                 return;
             }
-            std::thread::sleep(rem.min(Duration::from_millis(200)));
+            let mut handles = [std::ptr::null_mut(); 64];
+            let mut n_handles = 0usize;
+            for pid in pids {
+                let Some(slot) = handles.get_mut(n_handles) else {
+                    break;
+                };
+                // SAFETY: `OpenProcess` requests only `PROCESS_SYNCHRONIZE` and null is skipped.
+                let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+                if !h.is_null() {
+                    *slot = h;
+                    n_handles += 1;
+                }
+            }
+            if n_handles == 0 {
+                std::thread::sleep(rem.min(Duration::from_millis(50)));
+                continue;
+            }
+            let Some(rem_wait) = until.checked_duration_since(std::time::Instant::now()) else {
+                for h in handles.iter().take(n_handles).copied() {
+                    // SAFETY: Each handle was opened by `OpenProcess` above and is closed exactly once.
+                    unsafe { CloseHandle(h) };
+                }
+                break;
+            };
+            let wait_ms = rem_wait.as_millis().min(u32::MAX as u128) as u32;
+            // SAFETY: The first `n_handles` entries are live non-null `PROCESS_SYNCHRONIZE` handles
+            // closed immediately below, and `n_handles <= handles.len() == 64`.
+            let r =
+                unsafe { WaitForMultipleObjects(n_handles as u32, handles.as_ptr(), 0, wait_ms) };
+            for h in handles.iter().take(n_handles).copied() {
+                // SAFETY: Each handle was opened by `OpenProcess` above and is closed exactly once.
+                unsafe { CloseHandle(h) };
+            }
+            if r == WAIT_FAILED {
+                std::thread::sleep(rem_wait.min(Duration::from_millis(50)));
+            }
         }
         crate::launch::shell_note(&format!(
             "the game still ran {}s after being asked to close: ended",
@@ -356,19 +396,6 @@ impl Closer {
             members(self.job)
         };
         ask_windows_to_close(&pids, self.first, known)
-    }
-
-    /// Whether any program of the game still runs.
-    pub fn runs(&self) -> bool {
-        let left = if self.job.is_null() {
-            0
-        } else {
-            members(self.job).len()
-        };
-        left > 0
-            || (!self.first.is_null()
-                // SAFETY: `self.first` is a non-null owned process handle alive for `&self`.
-                && unsafe { WaitForSingleObject(self.first, 0) } != WAIT_OBJECT_0)
     }
 
     /// Ends every program of the game now, with exit code 1 (ended, not finished).

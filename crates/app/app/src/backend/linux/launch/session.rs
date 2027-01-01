@@ -752,7 +752,6 @@ pub fn start_session(
 ) -> Result<Exited, LaunchError> {
     launch::set_log_dir(log_dir);
     let count = split.instances.clamp(1, SplitScreen::MAX_INSTANCES);
-    let command = prepare_command(&t, &mut base_env);
 
     let monitor_info = host::MonitorBounds::all_info();
     let monitors = host::order_session_monitors(
@@ -837,8 +836,9 @@ pub fn start_session(
         None
     };
 
-    let (mut prewarmed_input, initial_audio_snap, vk_layer_dir, host_dmabuf_caps) =
+    let (command, mut prewarmed_input, initial_audio_snap, vk_layer_dir, host_dmabuf_caps) =
         std::thread::scope(|s| {
+            let cmd_h = s.spawn(|| prepare_command(&t, &mut base_env));
             let audio_h = audio_routing_any
                 .then(|| s.spawn(crate::backend::linux::audio_map::resolve_live_snapshot));
             let layer_h = use_dmabuf.then(|| {
@@ -851,6 +851,9 @@ pub fn start_session(
             });
             let caps_h = use_dmabuf.then(|| s.spawn(peerparty_gfx::vkblit::probe_host_dmabuf_caps));
             let prewarmed = (count > 1).then(|| host::PrewarmedInput::prepare(&all_inputs));
+            let cmd = cmd_h
+                .join()
+                .map_err(|_| LaunchError::Other("command preparation panicked".into()));
             let audio_snap = audio_h.and_then(|h| h.join().ok());
             let layer_dir = layer_h.and_then(|h| h.join().ok().flatten());
             let dmabuf_caps = if layer_dir.is_some() {
@@ -858,8 +861,9 @@ pub fn start_session(
             } else {
                 None
             };
-            (prewarmed, audio_snap, layer_dir, dmabuf_caps)
+            (cmd, prewarmed, audio_snap, layer_dir, dmabuf_caps)
         });
+    let command = command?;
 
     let ctx = Arc::new(SlotSpawnContext {
         command,
