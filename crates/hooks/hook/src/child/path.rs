@@ -113,8 +113,9 @@ pub(super) fn is_unreal_starter_dir(dir: &std::path::Path) -> bool {
                 files.flatten().any(|f| {
                     f.file_name()
                         .to_string_lossy()
-                        .to_ascii_lowercase()
-                        .ends_with("-shipping.exe")
+                        .as_bytes()
+                        .last_chunk::<13>()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(b"-shipping.exe"))
                 })
             })
         })
