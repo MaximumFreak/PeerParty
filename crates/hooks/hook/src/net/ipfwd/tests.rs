@@ -115,6 +115,41 @@ fn overlapped_receives_are_tracked_until_collected() {
     assert!(PENDING.completed(8, true).is_some());
 }
 
+#[test]
+fn routine_overflow_never_evicts_in_flight_routines() {
+    let _guard = scoped_ipfwd_test();
+    let with_routine = Pending {
+        socket: 5,
+        from: 0x2000,
+        cap: 16,
+        routine: Some(routine),
+        event: 0,
+    };
+    let plain = Pending {
+        socket: 5,
+        from: 0x1000,
+        cap: 16,
+        routine: None,
+        event: 0,
+    };
+    // Fill both tables to MAX_PENDING with routine-bearing entries.
+    for ov in 1..=MAX_PENDING {
+        PENDING.note_pending(ov, with_routine);
+        PENDING.insert_routine(ov, routine);
+    }
+    assert_eq!(PENDING.routines_len(), MAX_PENDING);
+    // Overflowing note_pending must keep every existing routine-bearing entry and routine.
+    PENDING.note_pending(MAX_PENDING + 1, plain);
+    assert!(!PENDING.contains(MAX_PENDING + 1));
+    assert!(PENDING.contains(1));
+    assert_eq!(PENDING.routines_len(), MAX_PENDING);
+    // Overflowing insert_routine must retain all existing routines and also store the new one.
+    PENDING.insert_routine(MAX_PENDING + 2, routine);
+    assert_eq!(PENDING.routines_len(), MAX_PENDING + 1);
+    assert!(PENDING.take_routine(1).is_some());
+    assert!(PENDING.take_routine(MAX_PENDING + 2).is_some());
+}
+
 /// A receive the game collects by waiting on its OVERLAPPED's event is taken once the
 /// wait says that event is set and the OVERLAPPED says it finished.
 #[test]

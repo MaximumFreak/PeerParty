@@ -169,9 +169,7 @@ fn desktop_window_rect_impl(cell: &DetourSlot<GetRectFn>, hwnd: isize, rect: *mu
         // SAFETY: `GetDesktopWindow` takes no arguments and returns the desktop HWND.
         let desktop =
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow() } as isize;
-        if hwnd == desktop
-            && let Some(r) = spoof_desktop_rect(hwnd, desktop, screen_for_caller())
-        {
+        if let Some(r) = spoof_desktop_rect(hwnd, desktop, screen_for_caller()) {
             // SAFETY: `rect` is non-null and initialized by a successful `Get*Rect` call.
             unsafe { *rect = r };
         }

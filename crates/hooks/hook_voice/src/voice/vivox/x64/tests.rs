@@ -513,18 +513,14 @@ fn queue_cap_drops_oldest_and_prune_taken_frees_expired() {
     }
     assert_eq!(s.queue.len(), MAX_QUEUE_LEN);
 
-    let now = Instant::now();
-    let expired = now
-        .checked_sub(FREE_AFTER + Duration::from_secs(1))
-        .unwrap_or(now);
+    let expired = Instant::now();
+    let now = expired + FREE_AFTER + Duration::from_secs(1);
     s.taken
         .push_back((expired, Out::event(evt::AUDIO_DEVICE_HOT_SWAP)));
     s.taken
         .push_back((now, Out::event(evt::AUDIO_DEVICE_HOT_SWAP)));
     s.prune_taken(now);
-    if expired != now {
-        assert_eq!(s.taken.len(), 1);
-    }
+    assert_eq!(s.taken.len(), 1);
 
     for o in s.queue.drain(..) {
         o.free();

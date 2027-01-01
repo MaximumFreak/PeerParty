@@ -158,16 +158,6 @@ pub fn is_wine() -> bool {
     info().is_wine()
 }
 
-/// Returns whether the process is running under Steam's Proton.
-pub fn is_proton() -> bool {
-    info().proton
-}
-
-/// Returns whether the process is running inside Gamescope.
-pub fn is_gamescope() -> bool {
-    info().gamescope
-}
-
 /// See `WineInfo::prefer_ingame_overlay`.
 pub fn prefer_ingame_overlay() -> bool {
     info().prefer_ingame_overlay()
@@ -212,8 +202,8 @@ pub fn to_json() -> Json {
         None => Json::Null,
         Some(v) => Json::obj(vec![
             ("version", Json::str(v)),
-            ("proton", Json::Bool(is_proton())),
-            ("gamescope", Json::Bool(is_gamescope())),
+            ("proton", Json::Bool(info().proton)),
+            ("gamescope", Json::Bool(info().gamescope)),
         ]),
     }
 }
@@ -332,7 +322,7 @@ mod tests {
         assert_eq!(is_wine(), version().is_some());
         assert_eq!(info().is_wine(), is_wine());
         if !is_wine() {
-            assert!(!is_proton() && !is_gamescope() && !prefer_ingame_overlay());
+            assert!(!info().proton && !info().gamescope && !prefer_ingame_overlay());
             assert_eq!(tag(), "");
             assert!(matches!(to_json(), Json::Null));
             // Paths are never rewritten on Windows.
