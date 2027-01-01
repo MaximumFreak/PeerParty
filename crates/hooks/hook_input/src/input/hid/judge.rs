@@ -206,14 +206,19 @@ pub(super) fn judge(h: usize) -> Read {
     if is_gone(h) {
         // Leaving split screen (PassThrough) or seat change making this handle our own
         // plugs it back in.
-        let topo = super::super::topology();
+        let topo_override = if matches!(pol, Policy::BlockAll) {
+            Some(super::super::topology())
+        } else {
+            None
+        };
+        let topo = topo_override.as_ref().unwrap_or(&pol);
         if matches!(topo, Policy::PassThrough) {
             let mut g = lock_state(&STATE.gone, "input.hid.gone");
             g.retain(|k| *k != h);
             STATE.gone_any.store(!g.is_empty(), Ordering::Release);
         } else {
             let own = match (topo, device_of(h)) {
-                (Policy::Virtual(snap), Some(d)) => device::is_own(&d, &snap).then_some(d),
+                (Policy::Virtual(snap), Some(d)) => device::is_own(&d, snap).then_some(d),
                 _ => None,
             };
             let Some(d) = own else {
