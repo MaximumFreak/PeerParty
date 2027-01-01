@@ -706,7 +706,7 @@ mod tests {
     fn pads_changed_quantized_detects_real_state_and_metadata_changes() {
         let base = mk_pad(1, "Pad A", State::default());
         assert!(pads_changed_quantized(
-            &[base.clone()],
+            std::slice::from_ref(&base),
             &[mk_pad(
                 1,
                 "Pad A",
@@ -717,7 +717,7 @@ mod tests {
             )]
         ));
         assert!(pads_changed_quantized(
-            &[base.clone()],
+            std::slice::from_ref(&base),
             &[mk_pad(
                 1,
                 "Pad A",
@@ -728,7 +728,7 @@ mod tests {
             )]
         ));
         assert!(pads_changed_quantized(
-            &[base.clone()],
+            std::slice::from_ref(&base),
             &[mk_pad(
                 1,
                 "Pad A",
@@ -739,11 +739,11 @@ mod tests {
             )]
         ));
         assert!(pads_changed_quantized(
-            &[base.clone()],
+            std::slice::from_ref(&base),
             &[mk_pad(1, "Pad B", State::default())]
         ));
         assert!(pads_changed_quantized(
-            &[base.clone()],
+            std::slice::from_ref(&base),
             &[base.clone(), mk_pad(2, "Pad B", State::default())]
         ));
         assert!(pads_changed_quantized(&[base], &[]));
