@@ -43,13 +43,23 @@ pub(super) fn connect_patched_by() -> Option<String> {
     };
     let Some(target) = target else {
         if crate::net::ipfwd::connect_prologue().is_some() {
-            let hex: Vec<String> = code.iter().map(|b| format!("{b:02x}")).collect();
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut hex = String::with_capacity(code.len().saturating_mul(3));
+            for (i, b) in code.iter().copied().enumerate() {
+                if i > 0 {
+                    hex.push(' ');
+                }
+                if let (Some(hi), Some(lo)) = (
+                    HEX.get((b >> 4) as usize).copied(),
+                    HEX.get((b & 0x0f) as usize).copied(),
+                ) {
+                    hex.push(hi as char);
+                    hex.push(lo as char);
+                }
+            }
             crate::log::gap(
                 "network",
-                &format!(
-                    "Winsock's connect prologue changed after PeerParty hooked it ({})",
-                    hex.join(" ")
-                ),
+                &format!("Winsock's connect prologue changed after PeerParty hooked it ({hex})"),
             );
             return Some("unknown patch".to_string());
         }

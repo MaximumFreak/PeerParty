@@ -8,7 +8,6 @@ pub use peerparty_protocol::json::*;
 /// Appends `s` as an RFC 8259 JSON-quoted string literal to `out`, escaping `"`, `\`,
 /// `\b`, `\f`, `\n`, `\r`, `\t`, and remaining control characters `< 0x20` as `\u00xx`.
 pub fn push_json_str(out: &mut String, s: &str) {
-    use std::fmt::Write;
     out.push('"');
     let mut start = 0;
     for (i, &b) in s.as_bytes().iter().enumerate() {
@@ -31,7 +30,12 @@ pub fn push_json_str(out: &mut String, s: &str) {
         if let Some(e) = esc {
             out.push_str(e);
         } else {
-            let _ = write!(out, "\\u{b:04x}");
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            out.push_str("\\u00");
+            out.push(if b < 0x10 { '0' } else { '1' });
+            if let Some(lo) = HEX.get((b & 0x0f) as usize).copied() {
+                out.push(lo as char);
+            }
         }
         start = i + 1;
     }

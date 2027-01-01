@@ -3,8 +3,6 @@
 
 use std::ptr;
 
-use peerparty_rt::os::windows::wide;
-
 /// Windows looks for a DLL beside the exe before it looks in System32, and peerparty.exe
 /// is run from wherever it was downloaded to: a file named like a system DLL, dropped
 /// into Downloads by any web page, would be loaded into it, and into the copy of it
@@ -37,8 +35,18 @@ pub fn attach_console() {
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
         SetStdHandle,
     };
+    const CONOUT: [u16; 8] = [
+        b'C' as u16,
+        b'O' as u16,
+        b'N' as u16,
+        b'O' as u16,
+        b'U' as u16,
+        b'T' as u16,
+        b'$' as u16,
+        0,
+    ];
     // SAFETY: All Win32 console/file calls receive valid constants or a live NUL-terminated
-    // UTF-16 string literal (`wide("CONOUT$")`), and `out` is only passed to `SetStdHandle`
+    // UTF-16 string literal (`CONOUT`), and `out` is only passed to `SetStdHandle`
     // after verifying it is not `INVALID_HANDLE_VALUE`.
     unsafe {
         let has = |which| {
@@ -50,7 +58,7 @@ pub fn attach_console() {
             return;
         }
         let out = CreateFileW(
-            wide("CONOUT$").as_ptr(),
+            CONOUT.as_ptr(),
             GENERIC_READ | GENERIC_WRITE,
             FILE_SHARE_WRITE,
             ptr::null(),

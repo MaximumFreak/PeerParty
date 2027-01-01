@@ -19,9 +19,9 @@ fn is_dll_name(name: &str) -> bool {
 /// Why `exe` won't be started, when it's anti-cheat's own starter or has an anti-cheat
 /// module (a .dll) in its folder.
 fn check_one(exe: &Path) -> Option<String> {
-    let name = exe.file_name()?.to_string_lossy().into_owned();
+    let name = exe.file_name()?.to_string_lossy();
     if is_anticheat_name(&name) {
-        return Some(name);
+        return Some(name.into_owned());
     }
     let dir = match exe.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -29,9 +29,10 @@ fn check_one(exe: &Path) -> Option<String> {
     };
     let entries = std::fs::read_dir(dir).ok()?;
     entries.flatten().find_map(|e| {
-        let n = e.file_name().to_string_lossy().into_owned();
+        let fname = e.file_name();
+        let n = fname.to_string_lossy();
         let module = is_dll_name(&n);
-        (module && is_anticheat_name(&n) && e.path().is_file()).then_some(n)
+        (module && is_anticheat_name(&n) && e.path().is_file()).then(|| n.into_owned())
     })
 }
 

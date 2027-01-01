@@ -22,17 +22,27 @@ pub(super) fn is_peer_xid(win: Window) -> bool {
 
 /// Returns true if `pid` matches `session_pids` directly or via up to 16 parent-process hops
 /// (handling Steam Linux Runtime / Proton / Wine launcher -> game process trees).
+#[cfg(test)]
 pub(super) fn pid_in_session_tree(
     pid: u32,
     session_pids: &[u32],
+    read_ppid: impl FnMut(u32) -> Option<u32>,
+) -> bool {
+    pid_in_session_tree_with_self(pid, 0, session_pids, read_ppid)
+}
+
+fn pid_in_session_tree_with_self(
+    pid: u32,
+    self_pid: u32,
+    session_pids: &[u32],
     mut read_ppid: impl FnMut(u32) -> Option<u32>,
 ) -> bool {
-    if pid == 0 || session_pids.is_empty() {
+    if pid == 0 || (self_pid == 0 && session_pids.is_empty()) {
         return false;
     }
     let mut cur = pid;
     for _ in 0..16 {
-        if session_pids.contains(&cur) {
+        if (self_pid != 0 && cur == self_pid) || session_pids.contains(&cur) {
             return true;
         }
         let Some(ppid) = read_ppid(cur) else {
@@ -54,11 +64,8 @@ pub(super) fn is_session_pid(pid: u32) -> bool {
     if pid == self_pid {
         return true;
     }
-    let mut pids = lock(&SESSION_PIDS).clone();
-    if !pids.contains(&self_pid) {
-        pids.push(self_pid);
-    }
-    pid_in_session_tree(pid, &pids, |p| {
+    let pids = lock(&SESSION_PIDS).clone();
+    pid_in_session_tree_with_self(pid, self_pid, &pids, |p| {
         std::fs::read_to_string(format!("/proc/{p}/stat"))
             .ok()
             .as_deref()
