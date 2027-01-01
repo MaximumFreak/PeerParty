@@ -208,6 +208,7 @@ pub(super) unsafe fn refresh_dequeued_mouse_move(msg: *mut Msg) {
     // SAFETY: Caller guarantees non-null msg is valid for read and write.
     let m = unsafe { &mut *msg };
     if m.message == WM_MOUSEMOVE_ID && m.hwnd != 0 {
+        let _err = LastErrorGuard::new();
         m.lparam = crate::input::on_forwarded_mouse_move(m.hwnd, m.lparam);
         LAST_DEQUEUED_MOVE.with(|c| c.set(Some((m.hwnd as usize, m.lparam))));
     } else {
@@ -228,7 +229,6 @@ fn peek_message_impl(
         unsafe { h.call(msg, hwnd, min, max, remove) }
     });
     if rc != 0 && (remove & PM_REMOVE) != 0 {
-        let _err = LastErrorGuard::new();
         // SAFETY: PeekMessage returned nonzero, so msg was populated by Win32.
         unsafe { refresh_dequeued_mouse_move(msg) };
     }
@@ -247,7 +247,6 @@ fn get_message_impl(
         unsafe { h.call(msg, hwnd, min, max) }
     });
     if rc > 0 {
-        let _err = LastErrorGuard::new();
         // SAFETY: GetMessage returned > 0, so msg was populated by Win32.
         unsafe { refresh_dequeued_mouse_move(msg) };
     }
