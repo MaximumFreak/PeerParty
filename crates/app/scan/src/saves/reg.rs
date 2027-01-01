@@ -74,11 +74,9 @@ pub fn export(paths: &[String], strip: &str, file: &Path) -> Result<usize, SaveE
         };
         let tree = dump(&key, 0, &mut count);
         let rel = p
-            .get(strip.len()..)
-            .filter(|_| {
-                p.to_ascii_lowercase()
-                    .starts_with(&strip.to_ascii_lowercase())
-            })
+            .get(..strip.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(strip))
+            .and_then(|_| p.get(strip.len()..))
             .unwrap_or("")
             .to_string();
         out.insert(rel, tree);
@@ -197,10 +195,11 @@ pub fn import(file: &Path, under: &str, replace: bool) -> Result<usize, SaveErro
     #[cfg(windows)]
     for (path, tree) in entries_under(&all, under) {
         // Only a game's own keys, never Windows' (a backup that names one is wrong).
+        const SAVES_PREFIX: &str = "software\\peerparty\\saves\\";
         if layout::game_registry_key(&path).is_none()
             && !path
-                .to_ascii_lowercase()
-                .starts_with("software\\peerparty\\saves\\")
+                .get(..SAVES_PREFIX.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(SAVES_PREFIX))
         {
             continue;
         }
