@@ -285,6 +285,10 @@ jobs:
           SECS: ${{ github.event_name == 'pull_request' && '10' || github.event.inputs.seconds_per_target || '60' }}
         run: |
           set -euo pipefail
+          if ! [[ "$SECS" =~ ^[1-9][0-9]{0,3}$ ]] || (( SECS > 3600 )); then
+            echo "::error::Invalid seconds_per_target '$SECS': must be an integer between 1 and 3600." >&2
+            exit 1
+          fi
           failed=()
           for target in ${SHARD_TARGETS}; do
             mkdir -p "fuzz/corpus/${target}"
