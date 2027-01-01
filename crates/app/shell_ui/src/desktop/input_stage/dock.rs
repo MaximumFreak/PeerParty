@@ -8,7 +8,6 @@ use peerparty_ui_kit::input_stage::{
 };
 
 use super::state::InputStage;
-use crate::desktop::widgets;
 use crate::input_widgets::{
     DeviceCardBody, device_card_tooltip, draw_device_section_header, kbm_section_meta,
     paint_device_card_body, player_color, stage_device_for_kbm, stage_device_for_pad,
@@ -20,6 +19,7 @@ use peerparty_rt::store::GameOptions;
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT_HI, TEXT, TEXT2, TEXT3};
+use peerparty_ui_kit::widgets;
 
 pub(super) struct HardwareDockArgs<'a> {
     pub dock_w: f32,

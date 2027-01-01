@@ -11,17 +11,6 @@ pub mod exports {
     };
 }
 
-pub mod crate_exports {
-    pub use peerparty_display::window;
-    pub use peerparty_gfx::gpu;
-    pub use peerparty_input::input;
-
-    pub use super::{
-        clear_persistent_shell, has_pending_split_switch, is_unified_shell_mode,
-        persistent_shell_hwnd, register_persistent_shell,
-    };
-}
-
 pub(crate) use input::{
     apply_input_capture, clear_input_capture_state, configure_session_audio, current_cursor_rel_to,
     dismiss_launch_curtain, finish_launching_handoff, gpu_wake_raw, is_steam_overlay_active,

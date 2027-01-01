@@ -8,10 +8,11 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, RichText, Sense, vec2};
 
-use super::{App, first_focus, fx};
+use super::{App, first_focus};
 use crate::backend::AppBackend;
 use peerparty_rt::store::Prefs;
 use peerparty_rt::t;
+use peerparty_ui_kit::fx;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, TEXT3};
 use peerparty_ui_kit::widgets::{self, Kind};

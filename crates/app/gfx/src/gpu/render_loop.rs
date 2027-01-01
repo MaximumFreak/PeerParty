@@ -17,8 +17,26 @@ use crate::frame_plan::{LateLatchAction, decide_late_latch, should_defer_pace};
 mod frame_sync;
 mod sync;
 
-pub(super) use frame_sync::*;
-pub(super) use sync::*;
+pub(super) use frame_sync::{
+    Pane, STALL_COOLDOWN_PRESENTS, any_fresh_with_expected, is_device_lost_hr, note_all,
+    note_waitable_timeout_gpu_waits, pack_size_override, reset_gpu, stop_reading_owned,
+    take_frames_with_mask, unpack_size_override,
+};
+#[cfg(test)]
+pub(super) use frame_sync::{
+    SHOWN_EVERY, Shown, any_fresh, content_completed, pipelined_fence_limit, take_frames,
+};
+use frame_sync::{
+    any_synced_visible_pane, clear_last_present_waited, client_size, signal_pace_all,
+    wait_for_events,
+};
+#[cfg(test)]
+pub(super) use sync::{ReleaseFenceOutcome, publish_release_fence};
+pub(super) use sync::{
+    SyncSharedUiArgs, set_failed, set_failed_with_uninit, set_live, sync_shared_ui,
+    sync_shared_want,
+};
+use sync::{open_pane_surfaces, signal_post_present};
 
 struct LoopState {
     hwnd: HWND,

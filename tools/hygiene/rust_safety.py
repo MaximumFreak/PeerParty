@@ -355,20 +355,38 @@ def check_test_env_mutations(
 
 
 GLOB_REEXPORTS_BASELINE_REL = "tools/glob_reexports_baseline.json"
-GLOB_REEXPORT_RE = re.compile(r"^\s*pub(?:\([^)]*\))?\s+use\s+.*::\*\s*;")
+_PUB_USE_START_RE = re.compile(r"^\s*pub(?:\([^)]*\))?\s+use\b")
+GLOB_REEXPORT_RE = re.compile(r"^\s*pub(?:\([^)]*\))?\s+use\b.*(?:(?:::|[{,])\s*\*)")
 
 
 def count_glob_reexports(path: pathlib.Path, *, rel: str | None = None) -> int:
-    """Count production `pub* use ...::*;` wildcard re-exports in a Rust source file."""
+    """Count production `pub* use ...*;` wildcard re-exports (single-line, multi-line, or braced)."""
     rel_posix = rel if rel is not None else path.as_posix()
     if is_test_file(path, rel_posix):
         return 0
-    if "::*" not in read_cached_text(path):
+    if "*" not in read_cached_text(path):
         return 0
     count = 0
+    buf_parts: list[str] | None = None
     for _line_no, _raw, code in iter_prod_lines(path):
-        if "::*" in code and GLOB_REEXPORT_RE.search(code):
-            count += 1
+        if buf_parts is not None:
+            buf_parts.append(code.strip())
+            if ";" in code:
+                joined = " ".join(buf_parts)
+                for stmt in joined.split(";"):
+                    s = stmt.strip()
+                    if s and "*" in s and GLOB_REEXPORT_RE.search(s):
+                        count += 1
+                buf_parts = None
+            continue
+        if _PUB_USE_START_RE.search(code):
+            if ";" in code:
+                for stmt in code.split(";"):
+                    s = stmt.strip()
+                    if s and "*" in s and GLOB_REEXPORT_RE.search(s):
+                        count += 1
+            else:
+                buf_parts = [code.strip()]
     return count
 
 

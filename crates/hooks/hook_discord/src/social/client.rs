@@ -72,11 +72,100 @@ mod messaging;
 mod social;
 mod voice;
 
-pub use lifecycle::*;
-pub use lobbies::*;
-pub use messaging::*;
-pub use social::*;
-pub use voice::*;
+pub use lifecycle::{
+    Discord_Client_AbortAuthorize, Discord_Client_AbortGetTokenFromDevice,
+    Discord_Client_AddLogCallback, Discord_Client_AddVoiceLogCallback, Discord_Client_Authorize,
+    Discord_Client_CloseAuthorizeDeviceScreen, Discord_Client_Connect,
+    Discord_Client_CreateAuthorizationCodeVerifier, Discord_Client_Disconnect, Discord_Client_Drop,
+    Discord_Client_ExchangeChildToken, Discord_Client_FetchCurrentUser,
+    Discord_Client_GetApplicationId, Discord_Client_GetCurrentUser,
+    Discord_Client_GetCurrentUserV2, Discord_Client_GetDiscordClientConnectedUser,
+    Discord_Client_GetProvisionalToken, Discord_Client_GetStatus, Discord_Client_GetToken,
+    Discord_Client_GetTokenFromDevice, Discord_Client_GetTokenFromDeviceProvisionalMerge,
+    Discord_Client_GetTokenFromProvisionalMerge, Discord_Client_Init, Discord_Client_InitWithBases,
+    Discord_Client_InitWithOptions, Discord_Client_IsAuthenticated,
+    Discord_Client_IsDiscordAppInstalled, Discord_Client_OpenAuthorizeDeviceScreen,
+    Discord_Client_OpenConnectedGamesSettingsInDiscord,
+    Discord_Client_ProvisionalUserMergeCompleted, Discord_Client_RefreshToken,
+    Discord_Client_RegisterAuthorizeRequestCallback, Discord_Client_RemoveAuthorizeRequestCallback,
+    Discord_Client_RevokeToken, Discord_Client_SetApplicationId,
+    Discord_Client_SetAuthorizeDeviceScreenClosedCallback, Discord_Client_SetGameWindowPid,
+    Discord_Client_SetHttpRequestTimeout, Discord_Client_SetLogDir,
+    Discord_Client_SetStatusChangedCallback, Discord_Client_SetThreadPriority,
+    Discord_Client_SetTokenExpirationCallback, Discord_Client_SetVoiceLogDir,
+    Discord_Client_UnmergeIntoProvisionalAccount,
+    Discord_Client_UpdateProvisionalAccountDisplayName, Discord_Client_UpdateToken,
+};
+pub use lobbies::{
+    Discord_Client_CreateOrJoinLobby, Discord_Client_CreateOrJoinLobbyWithMetadata,
+    Discord_Client_GetGuildChannels, Discord_Client_GetLobbyHandle, Discord_Client_GetLobbyIds,
+    Discord_Client_GetUserGuilds, Discord_Client_JoinLinkedLobbyGuild, Discord_Client_LeaveLobby,
+    Discord_Client_LinkChannelToLobby, Discord_Client_SetLobbyCreatedCallback,
+    Discord_Client_SetLobbyDeletedCallback, Discord_Client_SetLobbyMemberAddedCallback,
+    Discord_Client_SetLobbyMemberRemovedCallback, Discord_Client_SetLobbyMemberUpdatedCallback,
+    Discord_Client_SetLobbyUpdatedCallback, Discord_Client_UnlinkChannelFromLobby,
+};
+pub use messaging::{
+    Discord_Client_CanOpenMessageInDiscord, Discord_Client_DeleteUserMessage,
+    Discord_Client_EditUserMessage, Discord_Client_GetChannelHandle,
+    Discord_Client_GetLobbyMessagesWithLimit, Discord_Client_GetMessageHandle,
+    Discord_Client_GetUserMessageSummaries, Discord_Client_GetUserMessagesWithLimit,
+    Discord_Client_OpenMessageInDiscord, Discord_Client_SendLobbyMessage,
+    Discord_Client_SendLobbyMessageWithMetadata, Discord_Client_SendUserMessage,
+    Discord_Client_SendUserMessageWithMetadata, Discord_Client_SetMessageCreatedCallback,
+    Discord_Client_SetMessageDeletedCallback, Discord_Client_SetMessageUpdatedCallback,
+    Discord_Client_SetShowingChat,
+};
+pub use social::{
+    Discord_Client_AcceptActivityInvite, Discord_Client_AcceptDiscordFriendRequest,
+    Discord_Client_AcceptGameFriendRequest, Discord_Client_BlockUser,
+    Discord_Client_CancelDiscordFriendRequest, Discord_Client_CancelGameFriendRequest,
+    Discord_Client_ClearRichPresence, Discord_Client_GetRelationshipHandle,
+    Discord_Client_GetRelationships, Discord_Client_GetRelationshipsByGroup,
+    Discord_Client_GetUser, Discord_Client_RegisterLaunchCommand,
+    Discord_Client_RegisterLaunchSteamApplication, Discord_Client_RejectDiscordFriendRequest,
+    Discord_Client_RejectGameFriendRequest, Discord_Client_RemoveDiscordAndGameFriend,
+    Discord_Client_RemoveGameFriend, Discord_Client_SearchFriendsByUsername,
+    Discord_Client_SendActivityInvite, Discord_Client_SendActivityJoinRequest,
+    Discord_Client_SendActivityJoinRequestReply, Discord_Client_SendDiscordFriendRequest,
+    Discord_Client_SendDiscordFriendRequestById, Discord_Client_SendGameFriendRequest,
+    Discord_Client_SendGameFriendRequestById, Discord_Client_SetActivityInviteCreatedCallback,
+    Discord_Client_SetActivityInviteUpdatedCallback, Discord_Client_SetActivityJoinCallback,
+    Discord_Client_SetActivityJoinWithApplicationCallback, Discord_Client_SetOnlineStatus,
+    Discord_Client_SetRelationshipCreatedCallback, Discord_Client_SetRelationshipDeletedCallback,
+    Discord_Client_SetRelationshipGroupsUpdatedCallback, Discord_Client_SetUserUpdatedCallback,
+    Discord_Client_UnblockUser, Discord_Client_UpdateRichPresence,
+};
+pub use voice::{
+    Discord_Client_EndCall, Discord_Client_EndCalls, Discord_Client_GetCall,
+    Discord_Client_GetCalls, Discord_Client_GetCurrentInputDevice,
+    Discord_Client_GetCurrentOutputDevice, Discord_Client_GetDiscordClientGuildVoiceChannel,
+    Discord_Client_GetDiscordClientGuildVoiceChannels, Discord_Client_GetInputDevices,
+    Discord_Client_GetInputVolume, Discord_Client_GetOutputDevices, Discord_Client_GetOutputVolume,
+    Discord_Client_GetSelfDeafAll, Discord_Client_GetSelfMuteAll, Discord_Client_GetVoiceSettings,
+    Discord_Client_JoinDiscordClientGuildVoiceChannel,
+    Discord_Client_LeaveDiscordClientGuildVoiceChannel, Discord_Client_SetAecDump,
+    Discord_Client_SetAutomaticGainControl, Discord_Client_SetDeviceChangeCallback,
+    Discord_Client_SetDiscordClientGuildVoiceChannelErrorCallback,
+    Discord_Client_SetDiscordClientGuildVoiceMemberAddedCallback,
+    Discord_Client_SetDiscordClientGuildVoiceMemberRemovedCallback,
+    Discord_Client_SetDiscordClientGuildVoiceMemberUpdatedCallback,
+    Discord_Client_SetDiscordClientGuildVoiceSpeakingStartedCallback,
+    Discord_Client_SetDiscordClientGuildVoiceSpeakingStoppedCallback,
+    Discord_Client_SetDiscordClientVoiceChannelSelectedCallback,
+    Discord_Client_SetDiscordClientVoiceConnectionStatusChangedCallback,
+    Discord_Client_SetEchoCancellation, Discord_Client_SetEngineManagedAudioSession,
+    Discord_Client_SetInputDevice, Discord_Client_SetInputVolume,
+    Discord_Client_SetNoAudioInputCallback, Discord_Client_SetNoAudioInputThreshold,
+    Discord_Client_SetNoiseCancellation, Discord_Client_SetNoiseSuppression,
+    Discord_Client_SetOpusHardwareCoding, Discord_Client_SetOutputDevice,
+    Discord_Client_SetOutputVolume, Discord_Client_SetSelfDeafAll, Discord_Client_SetSelfMuteAll,
+    Discord_Client_SetSpeakerMode, Discord_Client_SetVoiceParticipantChangedCallback,
+    Discord_Client_SetVoiceSettingsUpdatedCallback, Discord_Client_ShowAudioRoutePicker,
+    Discord_Client_StartCall, Discord_Client_StartCallWithAudioCallbacks,
+    Discord_Client_SubscribeDiscordClientGuildVoiceChannel,
+    Discord_Client_UnsubscribeDiscordClientGuildVoiceChannel,
+};
 
 // ---- Helpers ----
 
@@ -901,90 +990,4 @@ fn handle_invite(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::AtomicU64;
-
-    static LAST_LOBBY_ID: AtomicU64 = AtomicU64::new(0);
-    static LAST_RESULT_ERR: AtomicU64 = AtomicU64::new(u64::MAX);
-
-    unsafe extern "C" fn capture_result_u64(
-        result: *mut Discord_ClientResult,
-        val: u64,
-        _ud: *mut c_void,
-    ) {
-        LAST_LOBBY_ID.store(val, Ordering::SeqCst);
-        let err = if result.is_null() {
-            u64::MAX
-        } else {
-            // SAFETY: `result` was constructed by `call_result_u64_cb`.
-            unsafe {
-                let ptr = (*result).opaque;
-                if ptr.is_null() {
-                    u64::MAX
-                } else {
-                    let data = Box::from_raw(ptr.cast::<ClientResultData>());
-                    data.error_type as u64
-                }
-            }
-        };
-        LAST_RESULT_ERR.store(err, Ordering::SeqCst);
-    }
-
-    #[test]
-    fn early_search_done_replays_on_register_pending_search() {
-        LAST_LOBBY_ID.store(0, Ordering::SeqCst);
-        LAST_RESULT_ERR.store(u64::MAX, Ordering::SeqCst);
-
-        let mut st = SocialState::new();
-        let search_id = 12345;
-        let lid = social_lobby_id("early-secret");
-        let mut evicted = Vec::new();
-
-        // Simulate free-threaded pump draining Event::SearchDone before register.
-        handle_search_done(&mut st, search_id, Vec::new(), &mut evicted);
-        assert!(st.early_search_results.contains_key(&search_id));
-
-        let op = PendingLobbyOp {
-            secret: "early-secret".into(),
-            lobby_id: lid,
-            lobby_metadata: BTreeMap::new(),
-            member_metadata: BTreeMap::new(),
-            callback: CallbackBox::new(Some(capture_result_u64), None, std::ptr::null_mut()),
-        };
-        register_pending_search(&mut st, search_id, op, &mut evicted);
-
-        assert!(!st.early_search_results.contains_key(&search_id));
-        assert!(!st.pending_lobby_searches.contains_key(&search_id));
-        assert!(st.lobbies.contains_key(&lid));
-        assert_eq!(st.queue.len(), 1);
-        for cb in std::mem::take(&mut st.queue) {
-            cb();
-        }
-        assert_eq!(LAST_LOBBY_ID.load(Ordering::SeqCst), lid);
-        assert_eq!(
-            LAST_RESULT_ERR.load(Ordering::SeqCst),
-            CLIENT_ERROR_NONE as u64
-        );
-    }
-
-    #[test]
-    fn early_search_done_buffer_is_bounded_fifo() {
-        let mut st = SocialState::new();
-        let mut evicted = Vec::new();
-        let total = super::super::state::MAX_SOCIAL_EARLY_SEARCH_RESULTS + 5;
-        for sid in 1..=(total as u64) {
-            handle_search_done(&mut st, sid, Vec::new(), &mut evicted);
-        }
-        assert_eq!(
-            st.early_search_results.len(),
-            super::super::state::MAX_SOCIAL_EARLY_SEARCH_RESULTS
-        );
-        assert_eq!(
-            st.order.early_search_results.len(),
-            super::super::state::MAX_SOCIAL_EARLY_SEARCH_RESULTS
-        );
-        assert!(!st.early_search_results.contains_key(&1));
-        assert!(st.early_search_results.contains_key(&(total as u64)));
-    }
-}
+mod tests;

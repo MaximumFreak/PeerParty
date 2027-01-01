@@ -2,8 +2,8 @@
 
 use eframe::egui::{self, Color32, Sense, pos2, vec2};
 
-use crate::desktop::widgets;
 use peerparty_ui_kit::theme::{self, TEXT};
+use peerparty_ui_kit::widgets;
 
 pub(super) fn mini_btn_width(ui: &egui::Ui, label: &str) -> f32 {
     ui.painter()

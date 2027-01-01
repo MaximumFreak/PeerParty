@@ -11,11 +11,10 @@ use crate::{
 };
 use eframe::egui::{self, Rect};
 
-use crate::desktop::{
-    CloseConfirm, DangerConfirm, DesktopState, nav, settings, shell_chrome, together, widgets,
-};
+use crate::desktop::{CloseConfirm, DangerConfirm, DesktopState, settings, together};
 use peerparty_input::pad;
 use peerparty_ui_kit::theme::{self, ACCENT};
+use peerparty_ui_kit::{nav, shell_chrome, widgets};
 
 impl DesktopState {
     pub(crate) fn select_game(&mut self, key: Option<String>) {

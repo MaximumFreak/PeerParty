@@ -4,13 +4,14 @@
 
 use eframe::egui::{self, Color32, Rect, Sense, pos2, vec2};
 
-use crate::desktop::{App, fx, input_stage, widgets};
+use crate::desktop::{App, input_stage};
 use peerparty_input::input_hub::{self, KbmDeviceInfo, KbmKind};
 use peerparty_input::pad::DeviceInfo;
 use peerparty_rt::store::GameOptions;
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2, TEXT3};
+use peerparty_ui_kit::{fx, widgets};
 
 struct DeviceSnapshot<'a> {
     pads: &'a [DeviceInfo],

@@ -75,12 +75,18 @@ fn slot_meta(slots: &[PaneSlot], i: usize) -> (PaneFit, u8, u8, VirtualAspect) {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use windows::*;
+pub(super) use windows::{
+    CachedPane, CompositorOutput, FrameHandle, PlatformState, activate_window, cursor_screen,
+    maintain_outputs, pane_projection, post_close, replace_pane_bitmap, terminate_process,
+};
 
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub(super) use unix::*;
+pub(super) use unix::{
+    CachedPane, CompositorOutput, FrameHandle, PlatformState, activate_window, cursor_screen,
+    maintain_outputs, pane_projection, post_close, terminate_process,
+};
 
 #[cfg(not(any(windows, unix)))]
 compile_error!("peerparty_host requires Windows or Unix");

@@ -41,7 +41,7 @@ pub fn init_platform() {
     {
         linux::display::init_x11_threads();
         peerparty_rt::shell_state::register_gamescope_steam_overlay_hook(
-            peerparty_host::x11::gamescope_steam_overlay_active,
+            peerparty_display::x11::gamescope_steam_overlay_active,
         );
         peerparty_display::wayland_outputs::register_rt_hooks();
     }

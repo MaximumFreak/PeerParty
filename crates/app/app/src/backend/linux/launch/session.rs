@@ -142,13 +142,13 @@ impl SlotSpawnContext {
         &self,
         slot: u32,
         env: &mut ChildEnv,
-    ) -> Option<Arc<host::dmabuf::DmabufReceiver>> {
+    ) -> Option<Arc<peerparty_gfx::dmabuf::DmabufReceiver>> {
         let Some(layer_dir) = &self.vk_layer_dir else {
             env.remove(penv::VK_LAYER);
             env.remove(penv::DMABUF_SOCK);
             return None;
         };
-        let Some(rx) = host::dmabuf::DmabufReceiver::create(
+        let Some(rx) = peerparty_gfx::dmabuf::DmabufReceiver::create(
             &crate::backend::linux::shared_frame_dir(),
             self.host_pid,
             slot,

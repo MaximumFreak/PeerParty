@@ -3,10 +3,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use peerparty_gfx::gpu;
 use peerparty_layout::LayoutStudio;
 use peerparty_shell_ui as shell_ui;
 
-use super::crate_exports;
 use crate::compositor::CompositorWindow;
 use crate::{SessionHost, perf};
 
@@ -208,7 +208,7 @@ pub(crate) fn frame_perf_hud(host: &mut SessionHost) {
     else {
         return;
     };
-    let mut updates: Vec<(usize, Option<Arc<crate_exports::gpu::PaneToast>>)> =
+    let mut updates: Vec<(usize, Option<Arc<gpu::PaneToast>>)> =
         Vec::with_capacity(host.instances.len());
     for (i, inst) in host.instances.iter().enumerate() {
         if inst.is_gone() || host.overlay.panes.get(i).is_some_and(|p| p.visible) {

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Key, Margin, Rect, pos2, vec2};
 
-use crate::desktop::{DesktopState, SnackTone, fx, input_stage, nav, widgets};
+use crate::desktop::{DesktopState, SnackTone, input_stage};
 #[cfg(not(windows))]
 use crate::desktop::{couch_physical_size, couch_target_ppp, couch_zoom_for_native};
 use crate::idle_types::IdleShortcutResult;
@@ -13,6 +13,7 @@ use peerparty_input::input_hub::KbmDeviceInfo;
 use peerparty_input::pad::{self, DeviceInfo};
 use peerparty_rt::t;
 use peerparty_ui_kit::theme::{self, ACCENT};
+use peerparty_ui_kit::{fx, nav, widgets};
 
 impl DesktopState {
     pub(crate) fn finish_raw_input_controller(

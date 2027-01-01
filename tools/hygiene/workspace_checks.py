@@ -553,8 +553,32 @@ def _ratchet_module_cycles(
         )
     for crate, sccs in sorted(actual.items()):
         allowed = baseline.get(crate, set())
+        allowed_sets = [(base_scc, frozenset(base_scc)) for base_scc in sorted(allowed)]
+        count_note = (
+            f" (count grew from {len(allowed)} to {len(sccs)})"
+            if allowed and len(sccs) > len(allowed)
+            else ""
+        )
+        max_allowed_size = max((len(s) for s in allowed), default=0)
         for scc in sorted(sccs - allowed):
-            errors.append(f"{crate}: new {label} {' <-> '.join(scc)} (not in {baseline_rel})")
+            scc_set = frozenset(scc)
+            grown_from = [base_scc for base_scc, base_set in allowed_sets if base_set < scc_set]
+            if grown_from:
+                base_scc = grown_from[0]
+                max_note = (
+                    f"; max SCC size {max_allowed_size} -> {len(scc)}"
+                    if allowed and len(scc) > max_allowed_size
+                    else ""
+                )
+                errors.append(
+                    f"{crate}: baselined {label} grew from {len(base_scc)} to {len(scc)} members "
+                    f"({' <-> '.join(scc)}; baseline {' <-> '.join(base_scc)} in {baseline_rel}"
+                    f"{max_note})"
+                )
+            else:
+                errors.append(
+                    f"{crate}: new {label} {' <-> '.join(scc)}{count_note} (not in {baseline_rel})"
+                )
     for crate, allowed in sorted(baseline.items()):
         found = actual.get(crate, set())
         for scc in sorted(allowed - found):

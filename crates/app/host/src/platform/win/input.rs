@@ -1,8 +1,8 @@
 //! Windows cursor, DPI scaling, launch handoff, input capture, and audio no-op hooks.
 
+use peerparty_input::input;
 use peerparty_input::input_hub::{self, InputBlock};
 
-use super::crate_exports;
 use crate::compositor::{CompositorWindow, MonitorBounds};
 use crate::{AudioState, SessionHost};
 
@@ -73,16 +73,16 @@ pub(crate) fn apply_input_capture(
     target_mon: Option<usize>,
     _focus_blocked_by_ui: bool,
 ) {
-    crate_exports::input::set_local_fallback_monitor(if ui_wants_capture && avoid_swallow {
+    input::set_local_fallback_monitor(if ui_wants_capture && avoid_swallow {
         target_mon
     } else {
         None
     });
-    crate_exports::input::capture(want_capture);
+    input::capture(want_capture);
 }
 
 pub(crate) fn clear_input_capture_state() {
-    crate_exports::input::set_local_fallback_monitor(None);
+    input::set_local_fallback_monitor(None);
 }
 
 pub(crate) fn gpu_wake_raw(compositor: Option<&CompositorWindow>, i: usize) -> usize {

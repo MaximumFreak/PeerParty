@@ -95,7 +95,7 @@ pub fn open_url(url: &str) {
 /// input whenever Steam's system UI (Steam menu, Quick Access `...` menu, OSK, or Steam
 /// Home) owns focus; on a regular desktop returns true.
 pub fn in_front() -> bool {
-    !peerparty_host::x11::gamescope_steam_overlay_active()
+    !peerparty_display::x11::gamescope_steam_overlay_active()
 }
 
 /// Only one launcher window runs per user: a second would keep its own copy of the

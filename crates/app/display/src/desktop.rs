@@ -23,7 +23,11 @@ pub struct Foreground {
 }
 
 #[cfg(windows)]
-pub use win::*;
+pub use win::{
+    DRAWS_OVER_GAMES, Ended, GameWindow, dialogs_for_pids, dpi_aware, exclusive_fullscreen,
+    foreground, frame_dir, has_ended, in_front, is_dialog, key_down, notify_input, wait,
+    window_alive,
+};
 
 #[cfg(windows)]
 mod win {
@@ -351,7 +355,10 @@ mod win {
 }
 
 #[cfg(unix)]
-pub use unix::*;
+pub use unix::{
+    DRAWS_OVER_GAMES, Ended, GameWindow, dpi_aware, exclusive_fullscreen, foreground, frame_dir,
+    has_ended, in_front, key_down, notify_ended, notify_input, wait, window_alive,
+};
 
 #[cfg(unix)]
 mod unix {

@@ -5,10 +5,9 @@ use eframe::egui;
 use peerparty_input::pad;
 use peerparty_rt::i18n;
 use peerparty_rt::store::{self, Settings};
+use peerparty_ui_kit::{shell_chrome, theme, widgets};
 
-use super::super::{
-    App, Category, CloseConfirm, DangerConfirm, Session, SnackTone, shell_chrome, theme, widgets,
-};
+use super::super::{App, Category, CloseConfirm, DangerConfirm, Session, SnackTone};
 use super::{game, noop_backend, run_test_frame};
 use crate::IdleShellUi;
 use crate::backend::{GameSource as Source, NoopAppBackend, PlatformBackend};
@@ -454,7 +453,7 @@ fn post_end_pass_focus_delta_detects_move_and_stays_silent_at_boundary() {
 
 #[test]
 fn bottom_hint_bar_fits_hold_confirm_across_verbose_locales_at_handheld_zoom() {
-    use super::super::icons::Glyph;
+    use peerparty_ui_kit::icons::Glyph;
 
     let right_ver = format!("PeerParty {}", NoopAppBackend.version_tag());
     for (idx, &(lang_code, _, _)) in i18n::LANGS.iter().enumerate() {

@@ -7,7 +7,7 @@ use peerparty_protocol::session::{InstanceId, InstanceSpec};
 fn unix_pane_projection_and_cursor_screen_map_multi_monitor_coordinates() {
     use peerparty_protocol::input_shm::{POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS};
 
-    let _guard = crate::unix::input::TEST_LOCK.lock();
+    let _guard = peerparty_display::unix::input::TEST_LOCK.lock();
     let m0 = MonitorBounds {
         x: 0,
         y: 0,
@@ -40,7 +40,7 @@ fn unix_pane_projection_and_cursor_screen_map_multi_monitor_coordinates() {
 
     // Desktop cursor on Monitor 1 at (1280 + 400, 300) maps to screen coords (1680, 300)
     // for Pane 1 (positioned at screen_pane(1) = (1280, 0)), matching Proton's GetWindowRect.
-    crate::unix::input::record_cursor_pos(1680, 300);
+    peerparty_display::unix::input::record_cursor_pos(1680, 300);
     assert_eq!(c.cursor_screen(1), Some((1680, 300)));
     // Out-of-bounds desktop cursor for Monitor 0 clamps cleanly to Monitor 0's right edge.
     assert_eq!(c.cursor_screen(0), Some((1279, 300)));
@@ -59,7 +59,7 @@ fn unix_pane_projection_and_cursor_screen_map_multi_monitor_coordinates() {
         }],
         2,
     );
-    crate::unix::input::record_cursor_pos(1200, 300);
+    peerparty_display::unix::input::record_cursor_pos(1200, 300);
     assert_eq!(split.cursor_screen(1), Some((1200, 300)));
     assert_eq!(split.cursor_screen(0), Some((959, 300)));
 
@@ -72,7 +72,7 @@ fn unix_pane_projection_and_cursor_screen_map_multi_monitor_coordinates() {
         dpi: 96,
     };
     let neg = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, left_m1], 2);
-    crate::unix::input::record_cursor_pos(-900, 200);
+    peerparty_display::unix::input::record_cursor_pos(-900, 200);
     assert_eq!(neg.cursor_screen(1), Some((-900, 200)));
 }
 

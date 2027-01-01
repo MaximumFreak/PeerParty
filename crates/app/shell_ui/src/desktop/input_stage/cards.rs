@@ -9,7 +9,6 @@ use peerparty_ui_kit::input_stage::{kbm_label, paint_truncated_text};
 
 use super::state::InputStage;
 use super::ui_helpers::{mini_btn, mini_btn_width};
-use crate::desktop::{fx, widgets};
 use peerparty_input::input_hub::{KbmDeviceInfo, KbmKind};
 use peerparty_input::pad::DeviceInfo;
 use peerparty_rt::launch_types::{
@@ -19,6 +18,7 @@ use peerparty_rt::store::GameOptions;
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
+use peerparty_ui_kit::{fx, widgets};
 
 pub(super) struct InstanceCardsArgs<'a> {
     pub cards_w: f32,
