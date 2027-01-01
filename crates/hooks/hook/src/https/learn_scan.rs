@@ -9,10 +9,19 @@ fn is_text_config_ext(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "json" | "ini" | "cfg" | "xml" | "yaml" | "yml" | "toml" | "env" | "properties" | "txt"
-    )
+    const EXTS: &[&str] = &[
+        "json",
+        "ini",
+        "cfg",
+        "xml",
+        "yaml",
+        "yml",
+        "toml",
+        "env",
+        "properties",
+        "txt",
+    ];
+    EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e))
 }
 
 fn collect_config_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -39,12 +48,18 @@ fn collect_config_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
                 out.push(path);
             }
         } else if ft.is_dir() && depth > 0 {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let os_name = entry.file_name();
+            let name = os_name.to_string_lossy();
+            let bytes = name.as_bytes();
             // Only descend into standard config/asset folders (skip huge runtime/save/cache trees).
-            if name == "config"
-                || name == "streamingassets"
-                || name.ends_with("_data")
-                || name.starts_with("data_")
+            if name.eq_ignore_ascii_case("config")
+                || name.eq_ignore_ascii_case("streamingassets")
+                || bytes
+                    .last_chunk::<5>()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(b"_data"))
+                || bytes
+                    .first_chunk::<5>()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(b"data_"))
             {
                 collect_config_files(&path, depth - 1, out);
             } else if depth >= 2 {

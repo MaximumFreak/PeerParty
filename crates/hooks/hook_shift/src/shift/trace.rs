@@ -70,7 +70,7 @@ fn is_sensitive_key(name: &str) -> bool {
 /// Summarises a request's headers: safe metadata headers keep their values; all other
 /// header names are listed without values so custom headers are still visible in logs.
 pub fn safe_headers(req: &Request) -> String {
-    let mut parts = Vec::new();
+    let mut parts = Vec::with_capacity(req.headers.len().min(32));
     for (k, v) in req.headers.iter().take(32) {
         let lower = k.to_ascii_lowercase();
         if lower == "host" || lower == "content-length" || lower == "connection" {
@@ -240,12 +240,11 @@ fn sanitize_inline(s: &str) -> String {
 /// Truncates `s` to at most `max_chars` Unicode scalar values, appending `...` if cut.
 pub fn truncate(s: &str, max_chars: usize) -> String {
     let mut chars = s.chars();
-    let kept: String = chars.by_ref().take(max_chars).collect();
+    let mut kept: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
-        format!("{kept}...")
-    } else {
-        kept
+        kept.push_str("...");
     }
+    kept
 }
 
 #[cfg(test)]
