@@ -863,6 +863,61 @@ class NewSdkTests(unittest.TestCase):
         )
         self.assertTrue(new_sdk._argv_requests_json(["--json", "--", "--display", "Demo"]))
 
+    def test_wire_no_linux_test_skips_graph_and_default_includes_reminder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._make_wiring_repo(root)
+            orig_graph = (root / "tools" / "workspace_graph" / "graph.py").read_text(
+                encoding="utf-8"
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "winonly",
+                        "--display",
+                        "Win Only SDK",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--no-linux-test",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertNotIn("tools/workspace_graph/graph.py", payload["wired_files"])
+            self.assertEqual(
+                (root / "tools" / "workspace_graph" / "graph.py").read_text(encoding="utf-8"),
+                orig_graph,
+            )
+            self.assertIn("--no-linux-test", payload["checklist"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._make_wiring_repo(root)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "linok",
+                        "--display",
+                        "Linux Ok SDK",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertIn("tools/workspace_graph/graph.py", payload["wired_files"])
+            self.assertIn("LINUX_HOOK_TEST_MEMBERS", payload["checklist"])
+            self.assertIn("remove it", payload["checklist"].lower())
+            self.assertIn("Windows-only", payload["checklist"])
+
 
 if __name__ == "__main__":
     unittest.main()

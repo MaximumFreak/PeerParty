@@ -490,6 +490,7 @@ def wire_workspace(
     display: str,
     *,
     dry_run: bool = False,
+    no_linux_test: bool = False,
     warnings: list[str] | None = None,
     backups: dict[pathlib.Path, bytes | None] | None = None,
     created_dirs: list[pathlib.Path] | None = None,
@@ -541,10 +542,17 @@ def wire_workspace(
                     "crates/core/protocol/src/catalog.rs",
                     lambda t: _insert_catalog_entries(t, valid_slug, label),
                 ),
+            ]
+        )
+        if not no_linux_test:
+            plan.append(
                 (
                     "tools/workspace_graph/graph.py",
                     lambda t: _insert_linux_hook_test_member(t, valid_slug),
-                ),
+                )
+            )
+        plan.extend(
+            [
                 ("docs/env-vars.md", lambda t: _insert_env_vars_doc(t, valid_slug, label)),
                 (
                     "AGENTS.md",
@@ -712,6 +720,14 @@ def build_parser(*, as_json: bool = False) -> argparse.ArgumentParser:
             "and print only the remaining domain-specific steps."
         ),
     )
+    parser.add_argument(
+        "--no-linux-test",
+        action="store_true",
+        help=(
+            "Skip adding hook_<slug> to LINUX_HOOK_TEST_MEMBERS in "
+            "tools/workspace_graph/graph.py (for Windows-only or unsafe crates)."
+        ),
+    )
     return parser
 
 
@@ -809,6 +825,7 @@ def main(argv: list[str] | None = None) -> int:
                 slug,
                 display,
                 dry_run=args.dry_run,
+                no_linux_test=args.no_linux_test,
                 warnings=warnings if args.as_json else None,
                 backups=backups,
                 created_dirs=created_dirs,
@@ -831,7 +848,9 @@ def main(argv: list[str] | None = None) -> int:
 
     in_sync = _docs_already_in_sync(root, slug, dry_run=args.dry_run) if args.wire else None
     checklist = (
-        format_remaining_checklist(slug, display, wired, in_sync=in_sync)
+        format_remaining_checklist(
+            slug, display, wired, in_sync=in_sync, no_linux_test=args.no_linux_test
+        )
         if args.wire
         else format_checklist(slug, display)
     )

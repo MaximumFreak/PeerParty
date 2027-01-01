@@ -24,8 +24,9 @@ requires **Python 3.11+** (stdlib `tomllib`). The `tools/workspace_graph.py` CI
 planners (`ci-plan`, `sanitizer-plan`, `miri-plan`) keep a minimal stdlib-only
 fallback for Python 3.10 runners (e.g., Ubuntu 22.04). To match CI type checking and linting locally, install the pinned `mypy` version
 (e.g., into `~/.local/share/mypy-venv`, which `tools/verify.py` detects automatically:
-`pip install --require-hashes -r .github/requirements-mypy.txt`) and `ruff`
-(`pip install --require-hashes -r .github/requirements-ruff.txt`).
+`pip install --require-hashes -r .github/requirements-mypy.txt`) and `ruff` on `PATH`
+(unlike `mypy`, `ruff` has no venv fallback:
+`pip install --require-hashes -r .github/requirements-ruff.txt`).
 
 Run the CI-parity verifier before opening a PR:
 
@@ -46,7 +47,7 @@ Flags (run `python3 tools/verify.py --help` for argparse details):
 - `--skip-machete`: skip the optional `cargo-machete` check.
 - `--no-linters`: skip optional linters (`actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`; enabled by default, including with `--no-cargo`).
 - `--skip-tests`: skip Rust test execution.
-- `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`) are missing.
+- `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`; `naga` is exempt to match CI) are missing.
 - `--allow-network`: pass `--allow-network` to `tools/check_notices.py` so `cargo metadata` may fetch sparse-index metadata instead of running `--offline` (ignored with `--no-cargo`).
 - `--fix`: auto-format code and regenerate `docs/architecture-map.md` before checks.
 - `--keep-going`: run all remaining verification steps even after a failure.

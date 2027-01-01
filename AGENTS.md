@@ -65,7 +65,7 @@ over broad grep/read loops when starting cold:
   `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `mypy`, `typos`) are missing, `--no-linters`
   to skip those optional linters (install pinned `mypy` locally with `pip install --require-hashes -r .github/requirements-mypy.txt`), `--allow-network`
   to let `check_notices.py` fetch sparse-index metadata (matching CI), or `--json` for structured step results. See
-  [CONTRIBUTING.md](CONTRIBUTING.md#development--verification) for the full 18-flag
+  [CONTRIBUTING.md](CONTRIBUTING.md#development--verification) for the full 20-flag
   reference.
 - On non-Cargo environments, run `python3 tools/verify.py --no-cargo` to run hygiene, `check-vendor-retour`, path-gated `tools-tests` and `check-notices --lockfile-only`, plus optional linters unless `--no-linters` is passed.
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.

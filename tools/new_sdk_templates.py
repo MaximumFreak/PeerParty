@@ -406,6 +406,7 @@ def format_remaining_checklist(
     wired: list[str],
     *,
     in_sync: set[str] | None = None,
+    no_linux_test: bool = False,
 ) -> str:
     pascal = to_pascal_case(slug)
     wired_set = set(wired)
@@ -444,7 +445,12 @@ def format_remaining_checklist(
             f"     - Add `### {display} (`crates/hooks/hook_{slug}/src/{slug}/`)` heading to the matching front-end family file (required by catalog-sync hygiene check)."
         ),
     ]
-    if "tools/workspace_graph/graph.py" not in done_docs:
+    if no_linux_test:
+        items.append(
+            "tools/workspace_graph/graph.py:\n"
+            f'     - Skipped adding "hook_{slug}" to `LINUX_HOOK_TEST_MEMBERS` (`--no-linux-test`).'
+        )
+    elif "tools/workspace_graph/graph.py" not in done_docs:
         items.append(
             "tools/workspace_graph/graph.py:\n"
             f'     - Add "hook_{slug}" to `LINUX_HOOK_TEST_MEMBERS` if the crate stays `#![forbid(unsafe_code)]` / Linux-testable.'
@@ -477,10 +483,18 @@ def format_remaining_checklist(
         f"     - cargo nextest run --profile ci --locked -p peerparty_hook_{slug}"
     )
     numbered = "".join(f"  {idx}. {body}\n" for idx, body in enumerate(items, 1))
+    linux_note = ""
+    if "tools/workspace_graph/graph.py" in wired_set:
+        linux_note = (
+            f'Note: `"hook_{slug}"` was added to `LINUX_HOOK_TEST_MEMBERS` in '
+            "`tools/workspace_graph/graph.py`; remove it if you add Windows-only or "
+            "unsafe dependencies.\n"
+        )
     note = (
         f"\nNote: `hygiene_check.py` (`catalog-sync`) and `cargo-machete` will fail until "
         f"the remaining manual steps (`crates/hooks/hook/src/{slug}.rs`, "
         "`crates/hooks/hook/src/hub/mod.rs`, `docs/design/front-ends/*.md`) are completed.\n"
+        + linux_note
     )
     return f"""{wired_note}{note}
 Remaining domain-specific steps for `peerparty_hook_{slug}` ({display}):

@@ -194,12 +194,31 @@ def _execute_step(
     except subprocess.TimeoutExpired as exc:
         dt = time.monotonic() - t0
         err_msg = f"step `{s.name}` timed out after {effective_timeout:g}s: `{_format_cmd(s.cmd)}`"
+
+        def _decode_partial(value: str | bytes | None) -> str:
+            if isinstance(value, bytes):
+                return value.decode("utf-8", errors="replace")
+            if isinstance(value, str):
+                return value
+            return ""
+
+        partial_stdout = _decode_partial(exc.stdout)
+        partial_stderr = _decode_partial(exc.stderr)
+        if partial_stdout and partial_stderr:
+            sep = "" if partial_stdout.endswith("\n") else "\n"
+            prior_text = f"{partial_stdout}{sep}{partial_stderr}"
+        else:
+            prior_text = partial_stdout or partial_stderr
+        tail_snippet = "\n".join(prior_text.splitlines()[-30:])
+        if len(tail_snippet) > 2000:
+            tail_snippet = "..." + tail_snippet[-1997:]
+        tail = f"{err_msg}\n{tail_snippet}" if tail_snippet else err_msg
         timeout_entry: dict[str, object] = {
             "name": s.name,
             "ok": False,
             "rc": 124,
             "duration_s": round(dt, 2),
-            "tail": err_msg,
+            "tail": tail,
             "diagnostics": [
                 {
                     "file": "",
@@ -211,14 +230,11 @@ def _execute_step(
                 }
             ],
         }
-        prior = exc.output
-        if isinstance(prior, bytes):
-            prior_text = prior.decode("utf-8", errors="replace")
-        elif isinstance(prior, str):
-            prior_text = prior
+        if prior_text:
+            sep = "" if prior_text.endswith("\n") else "\n"
+            combined = f"{prior_text}{sep}{err_msg}".strip()
         else:
-            prior_text = ""
-        combined = f"{prior_text}\n{err_msg}".strip() if prior_text else err_msg
+            combined = err_msg
         return timeout_entry, combined
     except OSError as exc:
         dt = time.monotonic() - t0

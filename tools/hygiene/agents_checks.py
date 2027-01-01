@@ -132,6 +132,7 @@ def check_agents_crate_count(root: pathlib.Path) -> list[str]:
 
 _VERIFY_ADD_ARG_RE = re.compile(r"\.add_argument\(\s*\"(--[a-z0-9-]+)\"")
 _VERIFY_DOC_FLAG_BULLET_RE = re.compile(r"^\s*-\s+`(--[a-z0-9-]+)(?:[\s`])")
+_AGENTS_VERIFY_FLAG_COUNT_RE = re.compile(r"\b(\d+)-flag\b", re.IGNORECASE)
 
 
 def check_agents_verify_flags(root: pathlib.Path) -> list[str]:
@@ -144,19 +145,36 @@ def check_agents_verify_flags(root: pathlib.Path) -> list[str]:
     actual_flags = set(_VERIFY_ADD_ARG_RE.findall(init_text))
     if not actual_flags:
         return []
+    errors: list[str] = []
+    agents_path = root / "AGENTS.md"
+    if agents_path.is_file():
+        expected = len(actual_flags)
+        in_fence = False
+        for ln, line in enumerate(agents_path.read_text(encoding="utf-8").splitlines(), 1):
+            if _FENCE_RE.match(line):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            for flag_m in _AGENTS_VERIFY_FLAG_COUNT_RE.finditer(line):
+                found = int(flag_m.group(1))
+                if found != expected:
+                    errors.append(
+                        f"AGENTS.md:{ln}: prose claims `{flag_m.group(0)}` "
+                        f"but tools/verify/__init__.py defines {expected} flags"
+                    )
     contrib_text = contrib_path.read_text(encoding="utf-8")
     sec_m = re.search(
         r"(?ms)^##\s+Development & Verification\s*\n(.*?)(?=^## |\Z)",
         contrib_text,
     )
     if not sec_m:
-        return []
+        return errors
     doc_flags: set[str] = set()
     for line in sec_m.group(1).splitlines():
         m = _VERIFY_DOC_FLAG_BULLET_RE.match(line)
         if m:
             doc_flags.add(m.group(1))
-    errors: list[str] = []
     missing = sorted(actual_flags - doc_flags)
     stale = sorted(doc_flags - actual_flags)
     if missing:

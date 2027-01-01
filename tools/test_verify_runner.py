@@ -705,6 +705,65 @@ class VerifyRunnerTests(unittest.TestCase):
         self.assertIs(steps, res.steps)
         self.assertIs(warnings, res.warnings)
 
+    def test_timeout_preserves_partial_stdout_and_stderr_in_tail(self) -> None:
+        step = verify.Step("tests", ("cargo", "nextest", "run"))
+        exc = subprocess.TimeoutExpired(
+            cmd=list(step.cmd),
+            timeout=10.0,
+            output=b"Running crate_alpha\nRunning crate_beta\n",
+            stderr=b"hung in test_stall\n",
+        )
+        buf = io.StringIO()
+        with (
+            mock.patch.object(verify.subprocess, "run", side_effect=exc),
+            contextlib.redirect_stdout(buf),
+        ):
+            rc = verify.run_steps(
+                [step],
+                root=pathlib.Path(__file__).resolve().parent.parent,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+                step_timeout=10.0,
+            )
+        self.assertEqual(rc, 124)
+        data = json.loads(buf.getvalue())
+        entry = data["steps"][0]
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["rc"], 124)
+        # Concise timeout message stays in diagnostics[0]["message"].
+        diag_msg = entry["diagnostics"][0]["message"]
+        self.assertIn("timed out after 10s", diag_msg)
+        self.assertNotIn("crate_beta", diag_msg)
+        # Partial stdout + stderr are preserved in tail.
+        self.assertIn("timed out after 10s", entry["tail"])
+        self.assertIn("Running crate_alpha", entry["tail"])
+        self.assertIn("Running crate_beta", entry["tail"])
+        self.assertIn("hung in test_stall", entry["tail"])
+
+    def test_timeout_tail_caps_lines_and_length_with_invalid_utf8(self) -> None:
+        step = verify.Step("clippy-linux", ("cargo", "clippy"))
+        many_lines = "".join(f"line {i:03d}: " + ("x" * 120) + "\n" for i in range(50))
+        raw_out = many_lines.encode("utf-8") + b"final_bad=\xff\xfe\n"
+        exc = subprocess.TimeoutExpired(
+            cmd=list(step.cmd), timeout=5.0, output=raw_out, stderr=None
+        )
+        with mock.patch.object(verify.subprocess, "run", side_effect=exc):
+            entry, combined = verify.runner._execute_step(
+                step,
+                root=pathlib.Path(__file__).resolve().parent.parent,
+                as_json=True,
+                capture=True,
+                timeout_s=5.0,
+            )
+        tail = str(entry["tail"])
+        self.assertIn("timed out after 5s", tail)
+        self.assertIn("final_bad=\ufffd\ufffd", tail)
+        self.assertIn("...", tail)
+        self.assertNotIn("line 000:", tail)
+        self.assertLessEqual(len(tail), 2200)
+        self.assertIn("final_bad=\ufffd\ufffd", combined)
+
 
 if __name__ == "__main__":
     unittest.main()
