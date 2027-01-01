@@ -311,8 +311,7 @@ crate::sys::ffi::ffi_fn! {
         }) else {
             return INVALID_PARAMETERS;
         };
-        let room = str_of(o.RoomName);
-        if with_key(&room, |k| voice::send_data(lan, k, data)) {
+        if with_room_cstr(o.RoomName, |k| voice::send_data(lan, k, data)) {
             SUCCESS
         } else {
             NOT_FOUND

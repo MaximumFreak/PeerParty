@@ -242,17 +242,38 @@ pub(crate) fn for_each_listener(
     socket: Option<&str>,
     mut notify: impl FnMut(usize, usize),
 ) -> bool {
-    let snapshot: Vec<(u64, usize, usize)> = crate::sys::lock(&STATE.listeners)
-        .iter()
-        .filter(|(_, l)| l.kind == kind)
-        .filter(|(_, l)| match (&l.socket, socket) {
-            (Some(want), Some(have)) => want == have,
-            _ => true,
-        })
-        .map(|(id, l)| (*id, l.func, l.client_data))
-        .collect();
+    let mut first: Option<(u64, usize, usize)> = None;
+    let mut rest: Vec<(u64, usize, usize)> = Vec::new();
+    {
+        let listeners = crate::sys::lock(&STATE.listeners);
+        for (id, l) in listeners.iter() {
+            if l.kind != kind {
+                continue;
+            }
+            let socket_ok = match (&l.socket, socket) {
+                (Some(want), Some(have)) => want == have,
+                _ => true,
+            };
+            if !socket_ok {
+                continue;
+            }
+            let item = (*id, l.func, l.client_data);
+            if first.is_none() {
+                first = Some(item);
+            } else {
+                rest.push(item);
+            }
+        }
+    }
+    let Some((id0, func0, cd0)) = first else {
+        return false;
+    };
     let mut called = false;
-    for (id, func, cd) in snapshot {
+    if listener_registered(id0) {
+        called = true;
+        notify(func0, cd0);
+    }
+    for (id, func, cd) in rest {
         if listener_registered(id) {
             called = true;
             notify(func, cd);

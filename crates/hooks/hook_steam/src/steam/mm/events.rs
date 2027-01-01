@@ -5,12 +5,12 @@ use std::time::Instant;
 use peerparty_core::{Event, JoinResult, Lobby, MemberStatus, PeerId};
 
 use super::{
-    CHAT_MAX, CHAT_SOCKET, DISCONNECTED, ENTER_DOESNT_EXIST, ENTER_ERROR, ENTER_FULL,
-    ENTER_NOT_ALLOWED, ENTER_SUCCESS, ENTERED, KEY_SERVER, KICKED, LEFT, LOBBY_CHAT_UPDATE,
-    LOBBY_GAME_CREATED, LOBBY_KICKED, LOBBY_MATCH_LIST, LobbyChatUpdateT, LobbyGameCreatedT,
-    LobbyKickedT, LobbyMatchListT, STATE, add_chat, core_id, data_update, enter_result,
-    finish_search, forget_lobby, lan, leave_other_regular, note_latest, parse_server, remember,
-    steam_lobby, text,
+    CHAT_BATCH_MAX, CHAT_MAX, CHAT_SOCKET, DISCONNECTED, ENTER_DOESNT_EXIST, ENTER_ERROR,
+    ENTER_FULL, ENTER_NOT_ALLOWED, ENTER_SUCCESS, ENTERED, KEY_SERVER, KICKED, LEFT,
+    LOBBY_CHAT_UPDATE, LOBBY_GAME_CREATED, LOBBY_KICKED, LOBBY_MATCH_LIST, LobbyChatUpdateT,
+    LobbyGameCreatedT, LobbyKickedT, LobbyMatchListT, STATE, add_chat, core_id, data_update,
+    enter_result, finish_search, forget_lobby, lan, leave_other_regular, note_latest, parse_server,
+    remember, steam_lobby, text,
 };
 use crate::log;
 use crate::steam::lan::{bytes, publish_presence, steam_id};
@@ -67,9 +67,13 @@ fn chat_update(lobby: u64, changed: u64, making_change: u64, state: u32) {
 /// members of lobbies we're in (lobbychat.rs).
 pub fn tick() {
     let Some(lan) = lan() else { return };
-    let mut fresh = Vec::new();
-    while let Some(mut p) = lan.receive_where(None, |s| s.starts_with(CHAT_SOCKET)) {
-        if let Ok(lobby) = p.socket[CHAT_SOCKET.len()..].parse::<u64>() {
+    let mut pkts = Vec::new();
+    lan.receive_batch_where_channel(CHAT_BATCH_MAX, |_, s| s.starts_with(CHAT_SOCKET), &mut pkts);
+    let mut fresh = Vec::with_capacity(pkts.len());
+    for mut p in pkts {
+        if let Some(tail) = p.socket.get(CHAT_SOCKET.len()..)
+            && let Ok(lobby) = tail.parse::<u64>()
+        {
             crate::steam::lan::ids_in(p.peer, &mut p.data);
             fresh.push((lobby, p.peer, p.data));
         }

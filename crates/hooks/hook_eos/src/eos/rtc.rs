@@ -132,6 +132,53 @@ fn with_key<R>(room: &str, f: impl FnOnce(&str) -> R) -> R {
     with_key_bytes(room.as_bytes(), f)
 }
 
+/// Runs `f` with the `"eos:{room}"` room key for a game-supplied C string pointer,
+/// avoiding a heap `String` allocation for readable rooms up to 60 valid UTF-8 bytes.
+fn with_room_cstr<R>(p: *const c_char, f: impl FnOnce(&str) -> R) -> R {
+    if p.is_null() {
+        return f("eos:");
+    }
+    let mut buf = [0u8; 64];
+    if let Some(prefix) = buf.get_mut(..4) {
+        prefix.copy_from_slice(b"eos:");
+    }
+    let mut cur = p as usize;
+    let mut len = 0usize;
+    if let Some(mut end) = crate::sys::win::readable_end(cur) {
+        while len < 60 {
+            if cur >= end {
+                let Some(next_end) = crate::sys::win::readable_end(cur) else {
+                    break;
+                };
+                end = next_end;
+                if cur >= end {
+                    break;
+                }
+            }
+            // SAFETY: `cur` lies strictly below `readable_end(cur)` in a committed readable region.
+            let b = unsafe { (cur as *const u8).read() };
+            if b == 0 {
+                if let Some(slice) = buf.get(..4 + len)
+                    && let Ok(k) = std::str::from_utf8(slice)
+                {
+                    return f(k);
+                }
+                break;
+            }
+            if let Some(dst) = buf.get_mut(4 + len) {
+                *dst = b;
+            }
+            len += 1;
+            let Some(next_cur) = cur.checked_add(1) else {
+                break;
+            };
+            cur = next_cur;
+        }
+    }
+    let room = str_of(p);
+    with_key(&room, f)
+}
+
 pub(crate) fn lobby_room(lobby: &str) -> String {
     format!("{lobby}{LOBBY_ROOM_SUFFIX}")
 }
@@ -575,9 +622,8 @@ crate::sys::ffi::ffi_fn! {
         }) else {
             return INVALID_PARAMETERS;
         };
-        let room = str_of(o.RoomName);
         let f = Frame { rate: b.SampleRate, channels: b.Channels, samples };
-        if with_key(&room, |k| voice::send_audio(lan, k, &f)) { SUCCESS } else { NOT_FOUND }
+        if with_room_cstr(o.RoomName, |k| voice::send_audio(lan, k, &f)) { SUCCESS } else { NOT_FOUND }
     }
 }
 
