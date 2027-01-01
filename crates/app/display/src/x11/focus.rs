@@ -324,14 +324,7 @@ pub(super) fn focus_belongs_to_peer(
         if parent == 0 || parent == root || parent == cur {
             break;
         }
-        if window_belongs_to_peer_or_session(
-            x,
-            dpy,
-            parent,
-            net_wm_pid,
-            self_pid,
-            &session_pids,
-        ) {
+        if window_belongs_to_peer_or_session(x, dpy, parent, net_wm_pid, self_pid, &session_pids) {
             return true;
         }
         cur = parent;
