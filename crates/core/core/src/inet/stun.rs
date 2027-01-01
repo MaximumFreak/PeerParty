@@ -160,8 +160,13 @@ impl Nat {
     /// When STUN servers report different ports on the same IPv4 address with a small
     /// step (`1..=64`), returns that port stride so hole punching can predict the next
     /// NAT mapping. Returns `None` for open/friendly NATs or large/unpredictable jumps.
-    pub fn stride(mapped: &[SocketAddr]) -> Option<i32> {
-        let mut iter = mapped.iter().filter(|a| a.is_ipv4());
+    pub fn stride(
+        mapped: impl IntoIterator<Item = impl std::borrow::Borrow<SocketAddr>>,
+    ) -> Option<i32> {
+        let mut iter = mapped
+            .into_iter()
+            .map(|a| *a.borrow())
+            .filter(SocketAddr::is_ipv4);
         let first = iter.next()?;
         for other in iter {
             if other.ip() == first.ip() && other.port() != first.port() {
@@ -266,10 +271,10 @@ mod tests {
         assert_eq!(Nat::classify(Some(a), &[a, b]), Nat::Symmetric);
         assert_eq!(Nat::classify(None, &[a]), Nat::Unknown);
         assert_eq!(Nat::classify(None, &[]), Nat::Unknown);
-        assert_eq!(Nat::stride(&[a, b]), Some(1));
-        assert_eq!(Nat::stride(&[b, a]), Some(-1));
-        assert_eq!(Nat::stride(&[a, a]), None);
-        assert_eq!(Nat::stride(&[a, c]), None);
+        assert_eq!(Nat::stride([a, b]), Some(1));
+        assert_eq!(Nat::stride([b, a]), Some(-1));
+        assert_eq!(Nat::stride([a, a]), None);
+        assert_eq!(Nat::stride([a, c]), None);
     }
 
     #[test]

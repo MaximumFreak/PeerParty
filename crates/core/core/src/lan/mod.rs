@@ -710,6 +710,7 @@ impl Lan {
         if s.events.is_empty() {
             return Vec::new();
         }
+        s.queued_member_updates.clear();
         s.events.drain(..).collect()
     }
 
