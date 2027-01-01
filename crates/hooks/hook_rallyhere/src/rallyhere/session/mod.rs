@@ -9,8 +9,8 @@
 //! `players`, which wins over the player's own. (No route lets a player change its own
 //! team, version or settings after joining: a PATCH is the leader's, so there is no later
 //! edit of a player's own to prefer. What a player gave when joining stays under what the
-//! leader set until the leader's entry goes: it is cleared when the player joins, leaves,
-//! drops or is removed, so a rejoin starts from the player's own.)
+//! leader set until the leader's entry goes: it is cleared when the player leaves,
+//! drops, is removed, or leadership moves, so a rejoin starts from the player's own.)
 //!
 //! Every member's copy renders the session JSON from its copy of the lobby alone, the
 //! same way (`render`), so all copies answer the same JSON and the same ETag for the same
