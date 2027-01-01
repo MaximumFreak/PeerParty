@@ -135,11 +135,10 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
         }
     } else if socket == INVITE_SOCK {
         // Re-notify on invite packet if the peer is known and referenced a lobby.
-        let text = String::from_utf8_lossy(data);
         if let Some(lan) = crate::net::lan_if_started()
             && lan.peers().iter().any(|(p, _)| *p == from)
-            && !text.is_empty()
         {
+            let text = String::from_utf8_lossy(data);
             notify_lobby_updated(lan, text.trim());
         }
     }

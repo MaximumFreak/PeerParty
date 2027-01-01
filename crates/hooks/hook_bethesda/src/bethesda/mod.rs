@@ -1,5 +1,6 @@
 //! Bethesda.net HTTP routing, body parsing, and auxiliary non-commerce handlers.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::https::{HttpResponse, Request};
@@ -52,9 +53,9 @@ fn handle_auxiliary(clean_path: &str) -> Option<(u16, Json)> {
             Some((
                 200,
                 Json::obj(vec![
-                    ("account_id", Json::str(&account_id)),
-                    ("buid", Json::str(&user_guid)),
-                    ("display_name", Json::str(&display_name)),
+                    ("account_id", Json::str(account_id)),
+                    ("buid", Json::str(user_guid)),
+                    ("display_name", Json::str(display_name)),
                     ("profiles", Json::Arr(Vec::new())),
                 ]),
             ))
@@ -127,7 +128,11 @@ fn dispatch(method: &str, path: &str, req: &Request, body: &Json) -> (u16, Json)
 
 /// Top-level HTTPS/HTTP request handler for Bethesda.net endpoints.
 pub fn handle(req: &Request) -> HttpResponse {
-    let method = req.method.to_ascii_uppercase();
+    let method = if req.method.bytes().any(|b| b.is_ascii_lowercase()) {
+        Cow::Owned(req.method.to_ascii_uppercase())
+    } else {
+        Cow::Borrowed(req.method.as_str())
+    };
     let host = req.header("host").unwrap_or("api.bethesda.net");
     let has_tok = sdk_config::read_access_token(req).is_some();
     let has_key = sdk_config::read_client_api_key(req).is_some();

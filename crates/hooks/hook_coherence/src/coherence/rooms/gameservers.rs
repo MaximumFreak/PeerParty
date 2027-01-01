@@ -80,11 +80,11 @@ fn gs_to_json(gs: &GameServerRecord) -> Json {
 /// Handles `/gameservers*` endpoints.
 pub fn handle_gameservers(method: &str, raw_path: &str, body: &str) -> (u16, String) {
     let clean = raw_path.split('?').next().unwrap_or(raw_path);
-    let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
+    let mut segs = clean.split('/').filter(|s| !s.is_empty());
     let parsed = Json::parse(body);
 
-    match (method, segs.as_slice()) {
-        ("GET", ["gameservers"]) => {
+    match (method, (segs.next(), segs.next(), segs.next(), segs.next())) {
+        ("GET", (Some("gameservers"), None, None, None)) => {
             let st = lock_ordered(gs_state(), LockLevel::SdkState, "coherence.gameservers");
             let list: Vec<Json> = st.gameservers.values().map(gs_to_json).collect();
             (
@@ -92,7 +92,7 @@ pub fn handle_gameservers(method: &str, raw_path: &str, body: &str) -> (u16, Str
                 Json::obj(vec![("gameservers", Json::Arr(list))]).to_string(),
             )
         }
-        ("POST", ["gameservers"]) | ("POST", ["gameservers", "match"]) => {
+        ("POST", (Some("gameservers"), None | Some("match"), None, None)) => {
             let (ip, port) = rs::rs_endpoint();
             let id = uuid();
             let region = parsed
@@ -114,16 +114,16 @@ pub fn handle_gameservers(method: &str, raw_path: &str, body: &str) -> (u16, Str
             st.insert_gameserver(id, rec.clone());
             (200, gs_to_json(&rec).to_string())
         }
-        ("GET", ["gameservers", id]) => {
+        ("GET", (Some("gameservers"), Some(id), None, None)) => {
             let st = lock_ordered(gs_state(), LockLevel::SdkState, "coherence.gameservers");
-            match st.gameservers.get(*id) {
+            match st.gameservers.get(id) {
                 Some(rec) => (200, gs_to_json(rec).to_string()),
                 None => (404, error_json("ERR_NOT_FOUND", "gameserver not found")),
             }
         }
-        ("PATCH" | "POST", ["gameservers", id, "status"]) => {
+        ("PATCH" | "POST", (Some("gameservers"), Some(id), Some("status"), None)) => {
             let mut st = lock_ordered(gs_state(), LockLevel::SdkState, "coherence.gameservers");
-            let Some(rec) = st.gameservers.get_mut(*id) else {
+            let Some(rec) = st.gameservers.get_mut(id) else {
                 return (404, error_json("ERR_NOT_FOUND", "gameserver not found"));
             };
             if let Some(status) = parsed.as_ref().and_then(|o| o.get_str("status")) {
@@ -131,7 +131,7 @@ pub fn handle_gameservers(method: &str, raw_path: &str, body: &str) -> (u16, Str
             }
             (200, gs_to_json(rec).to_string())
         }
-        ("DELETE", ["gameservers", id]) => {
+        ("DELETE", (Some("gameservers"), Some(id), None, None)) => {
             lock_ordered(gs_state(), LockLevel::SdkState, "coherence.gameservers")
                 .remove_gameserver(id);
             (200, "{}".to_string())

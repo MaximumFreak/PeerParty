@@ -106,13 +106,25 @@ pub(crate) fn tail_chars(s: &str, max_chars: usize) -> &str {
 
 /// Resolves a display name for a PeerParty-derived Hydra account ID.
 pub fn resolve_display_name(account_id: &str) -> String {
-    let (_, my_id, _, my_name) = local_identity();
-    if account_id == my_id {
-        return my_name;
+    let lan = crate::net::lan();
+    let me = lan.map_or(
+        PeerId([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+        |l| l.me(),
+    );
+    if account_id == account_id_of(me) {
+        return lan
+            .map(|l| l.name().to_string())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "Player{}",
+                    HookConfig::global().split.player_slot.unwrap_or(0) + 1
+                )
+            });
     }
     if let Some(peer) = peer_from_account_id(account_id)
-        && let Some(lan) = crate::net::lan()
-        && peer != lan.me()
+        && let Some(lan) = lan
+        && peer != me
         && let Some(name) = lan.peer_name(peer)
         && !name.trim().is_empty()
     {
