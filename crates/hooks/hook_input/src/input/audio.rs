@@ -20,7 +20,7 @@
 
 use peerparty_base::sync::traced::Mutex;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::{arm_detour as arm, device, lock_state, module, proc_addr, slot};
 use crate::log;
@@ -103,10 +103,12 @@ const MAX_FILTERED_COLLECTIONS: usize = 256;
 /// leaf mutexes; never hold both at the same time, and never hold either across COM or
 /// Win32 calls.
 struct AudioState {
-    /// Collections handed to the game with endpoints left out: the indices kept.
-    filtered: Mutex<Vec<(usize, Vec<u32>)>>,
+    /// Filtered collections: `(coll, kept_indices, store_seq)`.
+    filtered: Mutex<Vec<(usize, Vec<u32>, u64)>>,
     /// Lock-free mirror of `filtered.len()` for the `IUnknown::Release` fast path.
     filtered_count: AtomicUsize,
+    /// Monotonic store sequence updated under `filtered` before `filtered_count` is bumped.
+    store_seq: AtomicU64,
     /// Cached HID container IDs of other players' controllers.
     cache: Mutex<Cached>,
 }
@@ -116,31 +118,39 @@ impl AudioState {
         Self {
             filtered: Mutex::new("input.audio.filtered", Vec::new()),
             filtered_count: AtomicUsize::new(0),
+            store_seq: AtomicU64::new(0),
             cache: Mutex::new("input.audio.cache", None),
         }
     }
 }
 
-fn store_filtered_entry(list: &mut Vec<(usize, Vec<u32>)>, coll: usize, kept: Vec<u32>) -> bool {
-    if let Some((_, existing)) = list.iter_mut().find(|(c, _)| *c == coll) {
+fn store_filtered_entry(
+    list: &mut Vec<(usize, Vec<u32>, u64)>,
+    coll: usize,
+    kept: Vec<u32>,
+    seq: u64,
+) -> bool {
+    if let Some((_, existing, s)) = list.iter_mut().find(|(c, _, _)| *c == coll) {
         *existing = kept;
+        *s = seq;
         return false;
     }
     let evicted = list.len() >= MAX_FILTERED_COLLECTIONS;
     if evicted {
         list.remove(0);
     }
-    list.push((coll, kept));
+    list.push((coll, kept, seq));
     evicted
 }
 
-fn remove_filtered_entry(list: &mut Vec<(usize, Vec<u32>)>, coll: usize) {
-    list.retain(|(c, _)| *c != coll);
+fn remove_filtered_entry(list: &mut Vec<(usize, Vec<u32>, u64)>, coll: usize, max_seq: u64) {
+    list.retain(|(c, _, s)| *c != coll || *s > max_seq);
 }
 
 fn store_filtered(coll: usize, kept: Vec<u32>) {
     let mut f = lock_state(&STATE.filtered, "input.audio.filtered");
-    let evicted = store_filtered_entry(&mut f, coll, kept);
+    let seq = STATE.store_seq.fetch_add(1, Ordering::AcqRel) + 1;
+    let evicted = store_filtered_entry(&mut f, coll, kept, seq);
     STATE.filtered_count.store(f.len(), Ordering::Release);
     drop(f);
     if evicted {
@@ -152,10 +162,10 @@ fn store_filtered(coll: usize, kept: Vec<u32>) {
     }
 }
 
-fn remove_filtered(coll: usize) {
+fn remove_filtered(coll: usize, max_seq: u64) {
     let mut f = lock_state(&STATE.filtered, "input.audio.filtered");
     if !f.is_empty() {
-        remove_filtered_entry(&mut f, coll);
+        remove_filtered_entry(&mut f, coll, max_seq);
         STATE.filtered_count.store(f.len(), Ordering::Release);
     }
 }
@@ -632,7 +642,7 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: `out` is non-null and `EnumAudioEndpoints` succeeded.
         let coll = unsafe { *out };
-        remove_filtered(coll);
+        remove_filtered(coll, u64::MAX);
         if bypassed() {
             return hr;
         }
@@ -791,7 +801,7 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: `coll` is live with `n > 0` and `first` is a writable out-pointer.
             unsafe { item(coll, 0, &mut first) };
         }
-        remove_filtered(coll);
+        remove_filtered(coll, u64::MAX);
         // SAFETY: `coll` is a live `IMMDeviceCollection` returned by `enum_endpoints`.
         unsafe { release(coll) };
         if first == 0 {
@@ -841,10 +851,15 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn coll_release(coll: usize) -> u32 {
+        // Snapshot `store_seq` before the real `Release` can free `coll` (prevents ABA eviction).
+        let before_seq = (STATE.filtered_count.load(Ordering::Acquire) > 0)
+            .then(|| STATE.store_seq.load(Ordering::Acquire));
         // SAFETY: Forwards the caller's `IUnknown::Release` call to the real method.
         let rc = DETOURS.release.call_or(0, |h| unsafe { h.call(coll) });
-        if rc == 0 && STATE.filtered_count.load(Ordering::Acquire) > 0 {
-            remove_filtered(coll);
+        if rc == 0
+            && let Some(seq) = before_seq
+        {
+            remove_filtered(coll, seq);
         }
         rc
     }
@@ -857,7 +872,7 @@ crate::sys::ffi::ffi_fn! {
         if hr >= 0
             && !n.is_null()
             && !bypassed()
-            && let Some(k) = lock_state(&STATE.filtered, "input.audio.filtered").iter().find(|(c, _)| *c == coll).map(|(_, k)| k.len())
+            && let Some(k) = lock_state(&STATE.filtered, "input.audio.filtered").iter().find(|(c, _, _)| *c == coll).map(|(_, k, _)| k.len())
         {
             // SAFETY: Checked `n` is non-null; writes the filtered endpoint count.
             unsafe { *n = k as u32 };
@@ -873,7 +888,7 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: Forwards `Item` unfiltered when bypassed.
             return unsafe { real.call(coll, i, out) };
         }
-        let mapped = lock_state(&STATE.filtered, "input.audio.filtered").iter().find(|(c, _)| *c == coll).map(|(_, k)| k.get(i as usize).copied());
+        let mapped = lock_state(&STATE.filtered, "input.audio.filtered").iter().find(|(c, _, _)| *c == coll).map(|(_, k, _)| k.get(i as usize).copied());
         match mapped {
             // SAFETY: Collection is not filtered; forwards the original index.
             None => unsafe { real.call(coll, i, out) },
@@ -900,46 +915,29 @@ mod tests {
     #[test]
     fn filtered_collections_preserve_live_entries_and_remove_on_release() {
         let mut list = Vec::new();
-        // More than the old 32-entry cap are all retained without eviction.
         for i in 1..=48usize {
-            assert!(!store_filtered_entry(&mut list, i, vec![0, i as u32]));
+            assert!(!store_filtered_entry(&mut list, i, vec![0], i as u64));
         }
         assert_eq!(list.len(), 48);
-        assert!(list.iter().any(|(c, _)| *c == 1));
-        assert!(list.iter().any(|(c, _)| *c == 48));
-
-        // Re-storing the same pointer updates in place without duplicating.
-        assert!(!store_filtered_entry(&mut list, 1, vec![2, 3]));
+        assert!(list.iter().any(|(c, _, _)| *c == 1));
+        assert!(!store_filtered_entry(&mut list, 1, vec![2, 3], 49));
         assert_eq!(list.len(), 48);
-        assert_eq!(
-            list.iter()
-                .find(|(c, _)| *c == 1)
-                .map(|(_, k)| k.as_slice()),
-            Some(&[2, 3][..])
-        );
-
-        // Removing on Release frees the entry cleanly.
-        remove_filtered_entry(&mut list, 1);
+        assert_eq!(list[0].1, vec![2, 3]);
+        // Stale Release snapshot (48) keeps newer reused address (49); matching removes it.
+        remove_filtered_entry(&mut list, 1, 48);
+        assert!(list.iter().any(|(c, _, s)| *c == 1 && *s == 49));
+        remove_filtered_entry(&mut list, 1, 49);
         assert_eq!(list.len(), 47);
-        assert!(!list.iter().any(|(c, _)| *c == 1));
-
-        // Safety bound evicts oldest only past MAX_FILTERED_COLLECTIONS.
+        assert!(!list.iter().any(|(c, _, _)| *c == 1));
         let mut capped = Vec::new();
+        let top = MAX_FILTERED_COLLECTIONS + 1;
         for i in 0..MAX_FILTERED_COLLECTIONS {
-            assert!(!store_filtered_entry(&mut capped, i + 1, vec![0]));
+            assert!(!store_filtered_entry(&mut capped, i + 1, vec![0], i as u64));
         }
-        assert!(store_filtered_entry(
-            &mut capped,
-            MAX_FILTERED_COLLECTIONS + 1,
-            vec![0]
-        ));
+        assert!(store_filtered_entry(&mut capped, top, vec![0], top as u64));
         assert_eq!(capped.len(), MAX_FILTERED_COLLECTIONS);
-        assert!(!capped.iter().any(|(c, _)| *c == 1));
-        assert!(
-            capped
-                .iter()
-                .any(|(c, _)| *c == MAX_FILTERED_COLLECTIONS + 1)
-        );
+        assert!(!capped.iter().any(|(c, _, _)| *c == 1));
+        assert!(capped.iter().any(|(c, _, _)| *c == top));
     }
 
     #[test]
