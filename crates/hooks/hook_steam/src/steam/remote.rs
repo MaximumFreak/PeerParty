@@ -175,11 +175,7 @@ fn file_in(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn name_of(p: *const c_char) -> Option<String> {
-    if p.is_null() {
-        None
-    } else {
-        crate::sys::read::cstr(p as usize)
-    }
+    crate::sys::read::cstr(p as usize)
 }
 
 fn walk_files(
