@@ -1,5 +1,5 @@
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use peerparty_core::sync::Mutex;
 
@@ -133,6 +133,24 @@ fn load_cached_cursor(slot: &AtomicUsize, id: windows_sys::core::PCWSTR) -> HCUR
 /// this window (`CopyIcon`; 0: the arrow), and the `(handle, shape_gen)` it came from.
 pub(super) static GAME_CURSOR: AtomicUsize = AtomicUsize::new(0);
 static GAME_CURSOR_KEY: Mutex<(u64, u32)> = Mutex::new((0, 0));
+/// Monotonic epoch incremented whenever `GAME_CURSOR_KEY` changes so steady-state
+/// ticks with an unchanged cursor can skip locking `GAME_CURSOR_KEY`.
+static CURSOR_KEY_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Returns `true` when `(shape, shape_gen)` and `current_epoch` match a cached entry.
+pub(super) fn cursor_key_cache_hit(
+    cached: ((u64, u32), u64),
+    shape: u64,
+    shape_gen: u32,
+    current_epoch: u64,
+) -> bool {
+    cached.0 == (shape, shape_gen) && cached.1 == current_epoch
+}
+
+#[cfg(test)]
+pub(super) fn cursor_key_epoch() -> u64 {
+    CURSOR_KEY_EPOCH.load(Ordering::Acquire)
+}
 /// Active `borrowed` `HostWindow` count and the persistent `shell_win` HWND owning the UI thread.
 /// While `BORROWED_WINDOWS > 0`, any session-thread cursor replacement (including on secondary
 /// non-borrowed monitors) must defer `DestroyIcon` to the UI thread so it never UAFs the cursor.
@@ -288,19 +306,37 @@ fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) ->
 }
 
 /// Takes the game's cursor `(shape, shape_gen)` (`shape == 0`: none to take, the arrow
-/// then). Falls back to reconstructing a native `HCURSOR` from `cursor_bmp` whenever
-/// cross-process `CopyIcon` fails on custom cursors. Returns the replaced copy to destroy.
-pub(super) fn take_game_cursor(
+/// then), skipping `GAME_CURSOR_KEY` locking when `cache` matches the current epoch.
+/// Falls back to reconstructing a native `HCURSOR` from `cursor_bmp` whenever cross-process
+/// `CopyIcon` fails on custom cursors. Returns the replaced copy to destroy.
+pub(super) fn take_game_cursor_cached(
     shape: u64,
     shape_gen: u32,
     cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
+    cache: Option<&mut ((u64, u32), u64)>,
 ) -> Option<usize> {
-    {
+    if let Some(c) = cache.as_ref() {
+        let epoch = CURSOR_KEY_EPOCH.load(Ordering::Acquire);
+        if cursor_key_cache_hit(**c, shape, shape_gen, epoch) {
+            return None;
+        }
+    }
+    let next_epoch = {
         let mut key = GAME_CURSOR_KEY.lock();
         if *key == (shape, shape_gen) {
+            let epoch = CURSOR_KEY_EPOCH.load(Ordering::Acquire);
+            if let Some(c) = cache {
+                *c = ((shape, shape_gen), epoch);
+            }
             return None;
         }
         *key = (shape, shape_gen);
+        CURSOR_KEY_EPOCH
+            .fetch_add(1, Ordering::Release)
+            .wrapping_add(1)
+    };
+    if let Some(c) = cache {
+        *c = ((shape, shape_gen), next_epoch);
     }
     let mut copy = if shape == 0 {
         0
@@ -328,6 +364,14 @@ pub(super) fn take_game_cursor(
         }
     }
     Some(GAME_CURSOR.swap(copy, Ordering::AcqRel))
+}
+
+pub(super) fn take_game_cursor(
+    shape: u64,
+    shape_gen: u32,
+    cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
+) -> Option<usize> {
+    take_game_cursor_cached(shape, shape_gen, cursor_bmp, None)
 }
 
 pub(super) fn drop_game_cursor(old: usize) {
@@ -393,7 +437,9 @@ pub(super) fn defer_and_drain_test_access(old: usize, active: usize, destroy: im
 #[cfg(test)]
 pub(super) fn set_test_game_cursor(handle: usize, from: u64, shape_gen: u32) {
     GAME_CURSOR.store(handle, Ordering::Release);
-    *GAME_CURSOR_KEY.lock() = (from, shape_gen);
+    let mut key = GAME_CURSOR_KEY.lock();
+    *key = (from, shape_gen);
+    CURSOR_KEY_EPOCH.fetch_add(1, Ordering::Release);
 }
 
 fn mouse_idle() -> bool {
@@ -552,7 +598,10 @@ impl HostWindow {
             || d.focused_dest[3].swap(focus_dest.height as i32, Ordering::Relaxed)
                 != focus_dest.height as i32;
 
-        let replaced = take_game_cursor(shape, shape_gen, cursor_bmp);
+        let mut cursor_cache = (self.last_cursor_key, self.last_cursor_epoch);
+        let replaced =
+            take_game_cursor_cached(shape, shape_gen, cursor_bmp, Some(&mut cursor_cache));
+        (self.last_cursor_key, self.last_cursor_epoch) = cursor_cache;
         let confine_shown = confine
             .and_then(|i| self.shown.get(i)?.as_ref())
             .filter(|s| s.dest.width > 0 && s.dest.height > 0);

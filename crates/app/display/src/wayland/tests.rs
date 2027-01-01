@@ -403,3 +403,12 @@ fn cursor_visibility_action_requires_cursor_shape_dev_and_pointer() {
         (false, Some(false))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn needs_idle_elapsed_only_when_not_force_hidden_and_idle_hide_enabled() {
+    assert!(!dispatch::needs_idle_elapsed(false, false));
+    assert!(!dispatch::needs_idle_elapsed(true, false));
+    assert!(!dispatch::needs_idle_elapsed(true, true));
+    assert!(dispatch::needs_idle_elapsed(false, true));
+}

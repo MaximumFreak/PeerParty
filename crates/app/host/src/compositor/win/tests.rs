@@ -271,3 +271,71 @@ fn borrowed_window_defers_cursor_drop_on_reset_and_restores_direct_drop_after_un
     );
     assert_eq!(posted, 1);
 }
+
+#[test]
+fn cursor_key_epoch_advances_on_change_and_cache_skips_matching_ticks() {
+    let _guard = cursor_test_lock();
+    let e0 = cursor::cursor_key_epoch();
+    cursor::set_test_game_cursor(0x3001, 0xAAAA, 7);
+    let e1 = cursor::cursor_key_epoch();
+    assert!(
+        e1 > e0,
+        "set_test_game_cursor must advance CURSOR_KEY_EPOCH"
+    );
+
+    assert!(cursor::cursor_key_cache_hit(
+        ((0xAAAA, 7), e1),
+        0xAAAA,
+        7,
+        e1
+    ));
+    assert!(!cursor::cursor_key_cache_hit(
+        ((0xAAAA, 7), e1),
+        0xBBBB,
+        7,
+        e1
+    ));
+    assert!(!cursor::cursor_key_cache_hit(
+        ((0xAAAA, 7), e1),
+        0xAAAA,
+        8,
+        e1
+    ));
+    assert!(!cursor::cursor_key_cache_hit(
+        ((0xAAAA, 7), e0),
+        0xAAAA,
+        7,
+        e1
+    ));
+
+    let mut cache = ((0xAAAA, 7), e1);
+    assert_eq!(
+        cursor::take_game_cursor_cached(0xAAAA, 7, None, Some(&mut cache)),
+        None
+    );
+    assert_eq!(cache, ((0xAAAA, 7), e1));
+
+    // Resetting session pointer statics clears the key to (0, 0) and advances the epoch.
+    cursor::reset_session_pointer_statics_with(|_| {}, || {});
+    let e2 = cursor::cursor_key_epoch();
+    assert!(e2 > e1, "reset must advance CURSOR_KEY_EPOCH");
+    assert!(!cursor::cursor_key_cache_hit(cache, 0xAAAA, 7, e2));
+
+    // Calling cached take_game_cursor with (0, 0) refreshes the stale cache without replacing.
+    assert_eq!(
+        cursor::take_game_cursor_cached(0, 0, None, Some(&mut cache)),
+        None
+    );
+    assert_eq!(cache, ((0, 0), e2));
+    assert_eq!(cursor::cursor_key_epoch(), e2);
+}
+
+#[test]
+fn should_check_keep_behind_short_circuits_inactive_background_panes() {
+    assert!(!dwm::should_check_keep_behind(true, true, true));
+    assert!(!dwm::should_check_keep_behind(true, false, false));
+    assert!(!dwm::should_check_keep_behind(false, false, false));
+    assert!(dwm::should_check_keep_behind(false, true, false));
+    assert!(dwm::should_check_keep_behind(false, false, true));
+    assert!(dwm::should_check_keep_behind(false, true, true));
+}
