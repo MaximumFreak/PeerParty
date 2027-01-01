@@ -399,9 +399,8 @@ pub fn lobby_for(lobby: u64) -> Option<Lobby> {
         .into_iter()
         .find_map(|p| peer_lobby_from_presence(lan, p, Some(lobby)))
         .or_else(|| {
-            lan.peers()
+            lan.peer_ids()
                 .into_iter()
-                .map(|(p, _)| p)
                 .find_map(|p| peer_lobby_from_presence(lan, p, Some(lobby)))
         })?;
     let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
