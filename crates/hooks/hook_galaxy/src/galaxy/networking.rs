@@ -25,9 +25,19 @@ pub(super) fn networking() -> Vec<(&'static str, usize)> {
 pub(super) const P2P_HELD_PACKETS: usize = 65_536;
 pub(super) const P2P_HELD_BYTES: usize = 64 << 20;
 
+/// Maximum packets drained per `receive_batch_where_channel` call.
+const PACKET_BATCH_LIMIT: usize = 256;
+
 pub(super) fn queue_packet(st: &mut State, channel: u8, from: u64, data: Vec<u8>) -> usize {
     let len = data.len();
-    let dropped = hold_packet(&mut st.packets, &mut st.packet_bytes, channel, from, data);
+    let dropped = hold_packet(
+        &mut st.packets,
+        &mut st.packet_bytes,
+        &mut st.packet_count,
+        channel,
+        from,
+        data,
+    );
     if len <= P2P_HELD_BYTES {
         push_unannounced(&mut st.unannounced, channel, len as u32);
     }
@@ -37,18 +47,30 @@ pub(super) fn queue_packet(st: &mut State, channel: u8, from: u64, data: Vec<u8>
 /// Moves packets that have arrived into our per-channel queues, to be announced.
 pub(super) fn take_packets() {
     let Some(lan) = lan() else { return };
-    while let Some(p) = lan.receive_where(None, |s| s == P2P) {
-        let from = galaxy_id(p.peer);
-        let channel = p.channel;
+    let mut batch = Vec::new();
+    let mut resolved = Vec::new();
+    loop {
+        batch.clear();
+        if lan.receive_batch_where_channel(PACKET_BATCH_LIMIT, |_, s| s == P2P, &mut batch) == 0 {
+            break;
+        }
+        resolved.clear();
+        resolved.reserve(batch.len());
+        for p in batch.drain(..) {
+            let from = galaxy_id(p.peer);
+            resolved.push((p.channel, from, p.data));
+        }
         let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
-        let dropped = queue_packet(&mut st, channel, from, p.data);
-        if dropped > 0 {
-            crate::log_throttled!(2, |n| {
-                log!(
-                    "galaxy: {P2P_HELD_PACKETS} packets / {} MiB unread; channel {channel}'s oldest dropped (n={n})",
-                    P2P_HELD_BYTES >> 20
-                );
-            });
+        for (channel, from, data) in resolved.drain(..) {
+            let dropped = queue_packet(&mut st, channel, from, data);
+            if dropped > 0 {
+                crate::log_throttled!(2, |n| {
+                    log!(
+                        "galaxy: {P2P_HELD_PACKETS} packets / {} MiB unread; channel {channel}'s oldest dropped (n={n})",
+                        P2P_HELD_BYTES >> 20
+                    );
+                });
+            }
         }
     }
 }
@@ -68,6 +90,7 @@ pub(super) fn push_unannounced(unannounced: &mut VecDeque<(u8, u32)>, channel: u
 pub(super) fn hold_packet(
     packets: &mut HashMap<u8, VecDeque<(u64, Vec<u8>)>>,
     bytes: &mut usize,
+    count: &mut usize,
     channel: u8,
     from: u64,
     data: Vec<u8>,
@@ -76,9 +99,8 @@ pub(super) fn hold_packet(
     if len > P2P_HELD_BYTES {
         return 1;
     }
-    let mut held: usize = packets.values().map(VecDeque::len).sum();
     let mut dropped = 0;
-    while held + 1 > P2P_HELD_PACKETS || *bytes + len > P2P_HELD_BYTES {
+    while *count + 1 > P2P_HELD_PACKETS || *bytes + len > P2P_HELD_BYTES {
         let popped = if let Some(q) = packets.get_mut(&channel)
             && !q.is_empty()
         {
@@ -93,10 +115,11 @@ pub(super) fn hold_packet(
             break;
         };
         *bytes -= old.len();
-        held -= 1;
+        *count -= 1;
         dropped += 1;
     }
     *bytes += len;
+    *count += 1;
     packets.entry(channel).or_default().push_back((from, data));
     dropped
 }
@@ -153,11 +176,12 @@ pub(super) fn front(channel: u8, take: bool) -> Option<(u64, Vec<u8>)> {
     }
     let p = q.pop_front()?;
     st.packet_bytes -= p.1.len();
+    st.packet_count -= 1;
     Some(p)
 }
 
 pub(super) fn hand_out(
-    p: Option<(u64, Vec<u8>)>,
+    p: Option<(u64, &[u8])>,
     dest: *mut u8,
     cap: u32,
     size: *mut u32,
@@ -180,17 +204,42 @@ pub(super) fn hand_out(
     true
 }
 
+pub(super) fn peek_front_into(
+    st: &State,
+    channel: u8,
+    dest: *mut u8,
+    cap: u32,
+    size: *mut u32,
+    from: *mut u64,
+) -> bool {
+    let p = st
+        .packets
+        .get(&channel)
+        .and_then(VecDeque::front)
+        .map(|(who, data)| (*who, data.as_slice()));
+    hand_out(p, dest, cap, size, from)
+}
+
 vmethod! {
     fn peek_p2p(_this: usize, dest: *mut u8, cap: u32, size: *mut u32, from: *mut u64, channel: u8) -> bool {
         ours();
-        hand_out(front(channel, false), dest, cap, size, from)
+        take_packets();
+        let st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+        peek_front_into(&st, channel, dest, cap, size, from)
     }
 }
 
 vmethod! {
     fn read_p2p(_this: usize, dest: *mut u8, cap: u32, size: *mut u32, from: *mut u64, channel: u8) -> bool {
         ours();
-        hand_out(front(channel, true), dest, cap, size, from)
+        let p = front(channel, true);
+        hand_out(
+            p.as_ref().map(|(who, data)| (*who, data.as_slice())),
+            dest,
+            cap,
+            size,
+            from,
+        )
     }
 }
 
@@ -540,13 +589,18 @@ pub(super) fn pump() {
             on_event(&ev);
         }
         let mut fresh = Vec::new();
-        while let Some(p) = lan.receive_where(None, |s| s == CHAT) {
-            if let (Some(lobby_bytes), Some(payload)) = (
-                p.data.get(..8).and_then(|s| s.try_into().ok()),
-                p.data.get(8..),
-            ) {
-                let lobby = u64::from_le_bytes(lobby_bytes);
-                fresh.push((lobby, p.peer, payload.to_vec()));
+        let mut chat_batch = Vec::new();
+        while lan.receive_batch_where_channel(PACKET_BATCH_LIMIT, |_, s| s == CHAT, &mut chat_batch)
+            > 0
+        {
+            for p in chat_batch.drain(..) {
+                if let (Some(lobby_bytes), Some(payload)) = (
+                    p.data.get(..8).and_then(|s| s.try_into().ok()),
+                    p.data.get(8..),
+                ) {
+                    let lobby = u64::from_le_bytes(lobby_bytes);
+                    fresh.push((lobby, p.peer, payload.to_vec()));
+                }
             }
         }
         // Only from members of lobbies we're in (lobbychat.rs).

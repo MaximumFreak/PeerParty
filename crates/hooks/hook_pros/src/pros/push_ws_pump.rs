@@ -18,6 +18,8 @@ use super::{
 
 /// Background LAN pump interval.
 const PUMP_POLL: Duration = Duration::from_millis(20);
+/// Maximum packets drained per `receive_batch_where_channel` call.
+const PACKET_BATCH_LIMIT: usize = 256;
 
 /// Ensures the background `Front::Pros` LAN event/packet pump thread is running.
 pub fn ensure_pump() {
@@ -34,15 +36,28 @@ pub fn ensure_pump() {
 }
 
 fn pump_loop() {
+    let mut batch = Vec::new();
     loop {
         if let Some(lan) = crate::net::lan_if_started() {
             for ev in crate::net::take(Front::Pros) {
                 handle_lan_event(lan, ev);
             }
-            while let Some(pkt) = lan.receive_where(None, |s| {
-                s == SIG_SOCK || s == CHAT_SOCK || s == INVITE_SOCK
-            }) {
-                handle_lan_packet(pkt.peer, &pkt.socket, &pkt.data);
+            loop {
+                batch.clear();
+                if lan.receive_batch_where_channel(
+                    PACKET_BATCH_LIMIT,
+                    |_, s| s == SIG_SOCK || s == CHAT_SOCK || s == INVITE_SOCK,
+                    &mut batch,
+                ) == 0
+                {
+                    break;
+                }
+                let peer_ids = lan.peer_ids();
+                for pkt in batch.drain(..) {
+                    if peer_ids.contains(&pkt.peer) {
+                        handle_lan_packet(lan, pkt.peer, &pkt.socket, &pkt.data);
+                    }
+                }
             }
         }
         crate::net::wait_events(Front::Pros, PUMP_POLL);
@@ -109,17 +124,11 @@ fn notify_lobby_updated(lan: &Lan, lobby_id: &str) {
     }
 }
 
-fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
+fn handle_lan_packet(lan: &Lan, from: PeerId, socket: &str, data: &[u8]) {
     if data.is_empty() || data.len() > MAX_RELAY_PAYLOAD {
         return;
     }
     if socket == SIG_SOCK {
-        let Some(lan) = crate::net::lan_if_started() else {
-            return;
-        };
-        if !lan.peers().iter().any(|(p, _)| *p == from) {
-            return;
-        }
         // Overwrite field 3 (`user_id_from`) with the verified sender peer's PROS user ID
         // so a LAN peer cannot spoof another peer's identity.
         if let Some(verified) = ensure_signaling_sender(data, &peer_user_id(from))
@@ -128,18 +137,10 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
             broadcast_push(PUSH_MSG_SIGNALING, Some(&verified));
         }
     } else if socket == CHAT_SOCK {
-        if let Some(lan) = crate::net::lan_if_started()
-            && lan.peers().iter().any(|(p, _)| *p == from)
-        {
-            presence::ingest_lan_chat(from, data);
-        }
+        presence::ingest_lan_chat(from, data);
     } else if socket == INVITE_SOCK {
         // Re-notify on invite packet if the peer is known and referenced a lobby.
-        if let Some(lan) = crate::net::lan_if_started()
-            && lan.peers().iter().any(|(p, _)| *p == from)
-        {
-            let text = String::from_utf8_lossy(data);
-            notify_lobby_updated(lan, text.trim());
-        }
+        let text = String::from_utf8_lossy(data);
+        notify_lobby_updated(lan, text.trim());
     }
 }
