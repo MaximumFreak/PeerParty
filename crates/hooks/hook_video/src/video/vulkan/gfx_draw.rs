@@ -108,11 +108,99 @@ fn prepare_draw_wait(
     })
 }
 
+fn recover_failed_submit(dev: usize, family: u32, at: usize, fence: u64) {
+    // The fence was reset for this submit and nothing will signal it now: a signalled
+    // one takes its place, or every later use of this entry would wait a second on it.
+    // Acquire `fence_wait_lock` BEFORE `STATE.world` so no thread is waiting on `fence`
+    // or any ring fence in `vkWaitForFences` when we destroy/replace them.
+    let Some(wait_lock) = fence_wait_lock(dev) else {
+        return;
+    };
+    let _wait_guard = crate::sys::lock(&wait_lock);
+    let removed = {
+        let mut w = crate::sys::lock(&STATE.world);
+        if let Some(d) = w.devices.get_mut(&dev)
+            && let Some(fx) = d.funcs.as_ref()
+        {
+            let fence_info = Flagged {
+                s_type: 8,
+                next: 0,
+                flags: 1,
+                extra: 0,
+            };
+            let mut fresh = 0u64;
+            let replaced = if let Some((_, ring, _)) = d.pools.get_mut(&family)
+                && let Some(entry) = ring.get_mut(at)
+                && entry.1 == fence
+            {
+                // SAFETY: Submit failed so `fence` is not in flight on the GPU, and
+                // `_wait_guard` excludes concurrent `vkWaitForFences` callers.
+                unsafe { (fx.destroy_fence)(dev, fence, 0) };
+                entry.1 = 0;
+                // SAFETY: `dev`, `fence_info`, and `&mut fresh` are valid for `vkCreateFence`.
+                let r = unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fresh) };
+                if made(r, &mut fresh) {
+                    entry.1 = fresh;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+            if !replaced {
+                d.pools
+                    .remove(&family)
+                    .map(|(pool, ring, _)| (pool, ring, fx.wait_fences, fx.device_wait_idle))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some((pool, ring, wait_fences, device_wait_idle)) = removed {
+        let remaining: Vec<u64> = ring.iter().map(|r| r.1).filter(|&f| f != 0).collect();
+        if !remaining.is_empty() {
+            // SAFETY: All collected handles are live `VkFence`s belonging to `dev`,
+            // and `_wait_guard` excludes concurrent `vkWaitForFences` callers.
+            let r = unsafe {
+                wait_fences(
+                    dev,
+                    remaining.len() as u32,
+                    remaining.as_ptr(),
+                    1,
+                    1_000_000_000,
+                )
+            };
+            if r != 0 {
+                log!(
+                    "vulkan: overlay submit-failure ring fence wait did not finish ({r}); calling vkDeviceWaitIdle"
+                );
+                // SAFETY: `dev` is live and `STATE.world` is not held so submissions
+                // and presents cannot deadlock.
+                unsafe { device_wait_idle(dev) };
+            }
+        }
+        let w = crate::sys::lock(&STATE.world);
+        if let Some(fx) = w.devices.get(&dev).and_then(|d| d.funcs.as_ref()) {
+            destroy_ring(fx, dev, pool, ring);
+        }
+    }
+}
+
+const MAX_WAIT_SEMAPHORES: u32 = 256;
+
 /// Draws the overlay over the image `present` is about to show. Returns the semaphore
 /// the present must wait on instead of the game's, or None to present untouched.
 pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     let f = frame()?;
-    if info.swap_count == 0 || info.swaps.is_null() || info.indices.is_null() {
+    if info.swap_count == 0
+        || info.swaps.is_null()
+        || info.indices.is_null()
+        || (info.wait_count > 0 && info.waits.is_null())
+        || info.wait_count > MAX_WAIT_SEMAPHORES
+    {
         return None;
     }
     // Acquire the per-device `fence_wait_lock` BEFORE snapshotting fence handles so no
@@ -288,64 +376,7 @@ pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option
         unsafe { (submit_fn)(queue, 1, &submit, fence) }
     };
     if submit_res != 0 {
-        // The fence was reset for this submit and nothing will signal it now: a signalled
-        // one takes its place, or every later use of this entry would wait a second on it.
-        // Acquire `fence_wait_lock` BEFORE `STATE.world` so no thread is waiting on `fence`
-        // or any ring fence in `vkWaitForFences` when we destroy/replace them.
-        if let Some(wait_lock) = fence_wait_lock(dev) {
-            let _wait_guard = crate::sys::lock(&wait_lock);
-            let mut w = crate::sys::lock(&STATE.world);
-            if let Some(d) = w.devices.get_mut(&dev)
-                && let Some(fx) = d.funcs.as_ref()
-            {
-                let fence_info = Flagged {
-                    s_type: 8,
-                    next: 0,
-                    flags: 1,
-                    extra: 0,
-                };
-                let mut fresh = 0u64;
-                let replaced = if let Some((_, ring, _)) = d.pools.get_mut(&family)
-                    && let Some(entry) = ring.get_mut(at)
-                    && entry.1 == fence
-                {
-                    // SAFETY: Submit failed so `fence` is not in flight on the GPU, and
-                    // `_wait_guard` excludes concurrent `vkWaitForFences` callers.
-                    unsafe { (fx.destroy_fence)(dev, fence, 0) };
-                    entry.1 = 0;
-                    // SAFETY: `dev`, `fence_info`, and `&mut fresh` are valid for `vkCreateFence`.
-                    let r = unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fresh) };
-                    if made(r, &mut fresh) {
-                        entry.1 = fresh;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    true
-                };
-                if !replaced {
-                    // No fence: the ring goes, and is made again at the next frame.
-                    if let Some((pool, ring, _)) = d.pools.remove(&family) {
-                        let remaining: Vec<u64> =
-                            ring.iter().map(|r| r.1).filter(|&f| f != 0).collect();
-                        if !remaining.is_empty() {
-                            // SAFETY: All collected handles are live `VkFence`s belonging to `dev`.
-                            unsafe {
-                                (fx.wait_fences)(
-                                    dev,
-                                    remaining.len() as u32,
-                                    remaining.as_ptr(),
-                                    1,
-                                    1_000_000_000,
-                                )
-                            };
-                        }
-                        destroy_ring(fx, dev, pool, ring);
-                    }
-                }
-            }
-        }
+        recover_failed_submit(dev, family, at, fence);
         crate::log_throttled!(3, |n| log!(
             "video: the overlay's Vulkan commands couldn't be submitted (call {n}); the frame is shown without it"
         ));

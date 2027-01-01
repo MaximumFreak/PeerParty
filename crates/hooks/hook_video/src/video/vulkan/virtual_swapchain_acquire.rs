@@ -106,13 +106,14 @@ impl AcquireDriver for WinAcquireDriver {
     }
 
     fn wait_for_slot(&mut self, wait_ctx: Self::WaitCtx, deadline: Option<Instant>) -> bool {
-        let now = Instant::now();
+        const SEM_WAIT_SLICE_NS: u64 = 10_000_000;
         if !wait_ctx.allow_busy_fallback
             && let Some(target_val) = wait_ctx.wait_info.min_release_fence
             && wait_ctx.release_sem != 0
             && let Some(wait_fn) = wait_ctx.wait_semaphores
+            && let Some(wait_lock) = fence_wait_lock(self.dev)
         {
-            let rem_ns = capped_wait_timeout_ns(deadline, self.cap_deadline, now);
+            let mut rem_ns = capped_wait_timeout_ns(deadline, self.cap_deadline, Instant::now());
             if rem_ns > 0 {
                 self.reading_yields = 0;
                 let info = vkcapture::SemaphoreWaitInfo {
@@ -123,9 +124,33 @@ impl AcquireDriver for WinAcquireDriver {
                     semaphores: &wait_ctx.release_sem,
                     values: &target_val,
                 };
-                // SAFETY: `self.dev` and `info` are valid for the duration of `vkWaitSemaphores`.
-                let res = unsafe { wait_fn(self.dev, &info, rem_ns) };
-                if res == VK_SUCCESS || res == VK_TIMEOUT {
+                while rem_ns > 0 {
+                    let slice_ns = rem_ns.min(SEM_WAIT_SLICE_NS);
+                    // Acquire `fence_wait_lock` BEFORE `STATE.world` (matching `forget_swapchain`)
+                    // so `vsc.destroy` cannot destroy `release_sem` during `vkWaitSemaphores`.
+                    let _wait_guard = crate::sys::lock(&wait_lock);
+                    let still_live = {
+                        let w = crate::sys::lock(&STATE.world);
+                        w.virtual_swaps.get(&self.swapchain).is_some_and(|vsc| {
+                            !vsc.core.is_retired() && vsc.release_sem == wait_ctx.release_sem
+                        })
+                    };
+                    if !still_live {
+                        return true;
+                    }
+                    // SAFETY: `self.dev` and `info` are valid for `vkWaitSemaphores`, and
+                    // `_wait_guard` prevents concurrent destruction of `release_sem`.
+                    let res = unsafe { wait_fn(self.dev, &info, slice_ns) };
+                    drop(_wait_guard);
+                    if res == VK_SUCCESS {
+                        return true;
+                    }
+                    if res != VK_TIMEOUT {
+                        break;
+                    }
+                    rem_ns = capped_wait_timeout_ns(deadline, self.cap_deadline, Instant::now());
+                }
+                if rem_ns == 0 {
                     return true;
                 }
             }
