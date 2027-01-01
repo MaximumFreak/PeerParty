@@ -112,13 +112,13 @@ pub(in crate::linux) enum RealCheckout {
         generation: u32,
         meta: SwapchainMeta,
         force_linear: bool,
-        host_caps: Option<DmabufHostCaps>,
+        host_caps: Option<Arc<DmabufHostCaps>>,
         swap_img: Option<vk::VkImage>,
     },
     Present {
         cap: SwapchainCapture,
         swap_img: vk::VkImage,
-        host_caps: Option<DmabufHostCaps>,
+        host_caps: Option<Arc<DmabufHostCaps>>,
     },
 }
 
@@ -194,7 +194,7 @@ pub(in crate::linux) fn checkout_real_swapchain_locked(
         let host_caps = if cap.negotiated_with_caps() {
             None
         } else {
-            client_ref.host_caps().cloned()
+            client_ref.host_caps_arc()
         };
         return RealCheckout::Present {
             cap,
@@ -213,7 +213,7 @@ pub(in crate::linux) fn checkout_real_swapchain_locked(
         generation,
         meta: entry.meta.clone(),
         force_linear: entry.force_linear,
-        host_caps: client_ref.host_caps().cloned(),
+        host_caps: client_ref.host_caps_arc(),
         swap_img: entry.meta.images.get(img_idx).copied(),
     }
 }
@@ -262,7 +262,7 @@ unsafe fn execute_real_checkout(
                         local_mods: state.local_mods.as_ref(),
                         force_linear,
                     },
-                    host_caps.as_ref(),
+                    host_caps.as_deref(),
                 )
             };
             match prepared {
@@ -289,7 +289,7 @@ unsafe fn execute_real_checkout(
                                 let caps = if prep.capture.negotiated_with_caps() {
                                     None
                                 } else {
-                                    client.host_caps().cloned()
+                                    client.host_caps_arc()
                                 };
                                 next_present = Some((prep.capture, img, caps));
                             } else {
@@ -364,7 +364,7 @@ unsafe fn execute_real_checkout(
                 present_info,
                 local_mods: state.local_mods.as_ref(),
             },
-            host_caps.as_ref(),
+            host_caps.as_deref(),
             |submit_info, fence| {
                 let _qguard = submit_qlock.map(QueueLock::lock);
                 (funcs.queue_submit)(queue, 1, submit_info, fence)
