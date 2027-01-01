@@ -146,121 +146,117 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
     {
         return false;
     }
-    let lower = name.to_ascii_lowercase();
-    let (n, total) = match lower.as_str() {
-        "dxgi.dll" => {
-            let a0 = com::proc(module, c"CreateDXGIFactory");
-            let a1 = com::proc(module, c"CreateDXGIFactory1").filter(|&a| Some(a) != a0);
-            let a2 = com::proc(module, c"CreateDXGIFactory2")
-                .filter(|&a| Some(a) != a0 && Some(a) != a1);
-            let count = || {
-                usize::from(HOOKS.create_factory.get().is_some_and(|h| h.is_enabled()))
-                    + usize::from(HOOKS.create_factory1.get().is_some_and(|h| h.is_enabled()))
-                    + usize::from(HOOKS.create_factory2.get().is_some_and(|h| h.is_enabled()))
-            };
-            let before = count();
-            crate::sys::detour::batch(|| {
-                if let Some(a) = a0 {
-                    // SAFETY: `a` is the `CreateDXGIFactory` export matching `CreateFactory`.
-                    let _ = unsafe {
-                        HOOKS.create_factory.try_arm_at_batched(
-                            a,
-                            create_factory_hook as CreateFactory,
-                            "video",
-                            "CreateDXGIFactory",
-                            true,
-                        )
-                    };
-                }
-                if let Some(a) = a1 {
-                    // SAFETY: `a` is the `CreateDXGIFactory1` export matching `CreateFactory`.
-                    let _ = unsafe {
-                        HOOKS.create_factory1.try_arm_at_batched(
-                            a,
-                            create_factory1_hook as CreateFactory,
-                            "video",
-                            "CreateDXGIFactory1",
-                            true,
-                        )
-                    };
-                }
-                if let Some(a) = a2 {
-                    // SAFETY: `a` is the `CreateDXGIFactory2` export matching `CreateFactory2`.
-                    let _ = unsafe {
-                        HOOKS.create_factory2.try_arm_at_batched(
-                            a,
-                            create_factory2_hook as CreateFactory2,
-                            "video",
-                            "CreateDXGIFactory2",
-                            true,
-                        )
-                    };
-                }
-            });
-            (count().saturating_sub(before), 3)
-        }
-        "d3d11.dll" => {
-            let a0 = com::proc(module, c"D3D11CreateDevice");
-            let a1 = com::proc(module, c"D3D11CreateDeviceAndSwapChain").filter(|&a| Some(a) != a0);
-            let count = || {
-                usize::from(HOOKS.d3d11_create_dev.get().is_some_and(|h| h.is_enabled()))
-                    + usize::from(
-                        HOOKS
-                            .d3d11_create_dev_swap
-                            .get()
-                            .is_some_and(|h| h.is_enabled()),
+    let (n, total) = if name.eq_ignore_ascii_case("dxgi.dll") {
+        let a0 = com::proc(module, c"CreateDXGIFactory");
+        let a1 = com::proc(module, c"CreateDXGIFactory1").filter(|&a| Some(a) != a0);
+        let a2 =
+            com::proc(module, c"CreateDXGIFactory2").filter(|&a| Some(a) != a0 && Some(a) != a1);
+        let count = || {
+            usize::from(HOOKS.create_factory.get().is_some_and(|h| h.is_enabled()))
+                + usize::from(HOOKS.create_factory1.get().is_some_and(|h| h.is_enabled()))
+                + usize::from(HOOKS.create_factory2.get().is_some_and(|h| h.is_enabled()))
+        };
+        let before = count();
+        crate::sys::detour::batch(|| {
+            if let Some(a) = a0 {
+                // SAFETY: `a` is the `CreateDXGIFactory` export matching `CreateFactory`.
+                let _ = unsafe {
+                    HOOKS.create_factory.try_arm_at_batched(
+                        a,
+                        create_factory_hook as CreateFactory,
+                        "video",
+                        "CreateDXGIFactory",
+                        true,
                     )
-            };
-            let before = count();
-            crate::sys::detour::batch(|| {
-                if let Some(a) = a0 {
-                    // SAFETY: `a` is the `D3D11CreateDevice` export matching `CreateDevice11`.
-                    let _ = unsafe {
-                        HOOKS.d3d11_create_dev.try_arm_at_batched(
-                            a,
-                            d3d11_create_device_hook as CreateDevice11,
-                            "video",
-                            "D3D11CreateDevice",
-                            true,
-                        )
-                    };
-                }
-                if let Some(a) = a1 {
-                    // SAFETY: `a` is the `D3D11CreateDeviceAndSwapChain` export matching `CreateDeviceAndSwap11`.
-                    let _ = unsafe {
-                        HOOKS.d3d11_create_dev_swap.try_arm_at_batched(
-                            a,
-                            d3d11_create_device_and_swap_hook as CreateDeviceAndSwap11,
-                            "video",
-                            "D3D11CreateDeviceAndSwapChain",
-                            true,
-                        )
-                    };
-                }
-            });
-            (count().saturating_sub(before), 2)
-        }
-        "d3d12.dll" => {
-            let a0 = com::proc(module, c"D3D12CreateDevice");
-            let before = usize::from(HOOKS.d3d12_create_dev.get().is_some_and(|h| h.is_enabled()));
-            crate::sys::detour::batch(|| {
-                if let Some(a) = a0 {
-                    // SAFETY: `a` is the `D3D12CreateDevice` export matching `CreateDevice12`.
-                    let _ = unsafe {
-                        HOOKS.d3d12_create_dev.try_arm_at_batched(
-                            a,
-                            d3d12_create_device_hook as CreateDevice12,
-                            "video",
-                            "D3D12CreateDevice",
-                            true,
-                        )
-                    };
-                }
-            });
-            let after = usize::from(HOOKS.d3d12_create_dev.get().is_some_and(|h| h.is_enabled()));
-            (after.saturating_sub(before), 1)
-        }
-        _ => return HOOKS.has_early_redirect(),
+                };
+            }
+            if let Some(a) = a1 {
+                // SAFETY: `a` is the `CreateDXGIFactory1` export matching `CreateFactory`.
+                let _ = unsafe {
+                    HOOKS.create_factory1.try_arm_at_batched(
+                        a,
+                        create_factory1_hook as CreateFactory,
+                        "video",
+                        "CreateDXGIFactory1",
+                        true,
+                    )
+                };
+            }
+            if let Some(a) = a2 {
+                // SAFETY: `a` is the `CreateDXGIFactory2` export matching `CreateFactory2`.
+                let _ = unsafe {
+                    HOOKS.create_factory2.try_arm_at_batched(
+                        a,
+                        create_factory2_hook as CreateFactory2,
+                        "video",
+                        "CreateDXGIFactory2",
+                        true,
+                    )
+                };
+            }
+        });
+        (count().saturating_sub(before), 3)
+    } else if name.eq_ignore_ascii_case("d3d11.dll") {
+        let a0 = com::proc(module, c"D3D11CreateDevice");
+        let a1 = com::proc(module, c"D3D11CreateDeviceAndSwapChain").filter(|&a| Some(a) != a0);
+        let count = || {
+            usize::from(HOOKS.d3d11_create_dev.get().is_some_and(|h| h.is_enabled()))
+                + usize::from(
+                    HOOKS
+                        .d3d11_create_dev_swap
+                        .get()
+                        .is_some_and(|h| h.is_enabled()),
+                )
+        };
+        let before = count();
+        crate::sys::detour::batch(|| {
+            if let Some(a) = a0 {
+                // SAFETY: `a` is the `D3D11CreateDevice` export matching `CreateDevice11`.
+                let _ = unsafe {
+                    HOOKS.d3d11_create_dev.try_arm_at_batched(
+                        a,
+                        d3d11_create_device_hook as CreateDevice11,
+                        "video",
+                        "D3D11CreateDevice",
+                        true,
+                    )
+                };
+            }
+            if let Some(a) = a1 {
+                // SAFETY: `a` is the `D3D11CreateDeviceAndSwapChain` export matching `CreateDeviceAndSwap11`.
+                let _ = unsafe {
+                    HOOKS.d3d11_create_dev_swap.try_arm_at_batched(
+                        a,
+                        d3d11_create_device_and_swap_hook as CreateDeviceAndSwap11,
+                        "video",
+                        "D3D11CreateDeviceAndSwapChain",
+                        true,
+                    )
+                };
+            }
+        });
+        (count().saturating_sub(before), 2)
+    } else if name.eq_ignore_ascii_case("d3d12.dll") {
+        let a0 = com::proc(module, c"D3D12CreateDevice");
+        let before = usize::from(HOOKS.d3d12_create_dev.get().is_some_and(|h| h.is_enabled()));
+        crate::sys::detour::batch(|| {
+            if let Some(a) = a0 {
+                // SAFETY: `a` is the `D3D12CreateDevice` export matching `CreateDevice12`.
+                let _ = unsafe {
+                    HOOKS.d3d12_create_dev.try_arm_at_batched(
+                        a,
+                        d3d12_create_device_hook as CreateDevice12,
+                        "video",
+                        "D3D12CreateDevice",
+                        true,
+                    )
+                };
+            }
+        });
+        let after = usize::from(HOOKS.d3d12_create_dev.get().is_some_and(|h| h.is_enabled()));
+        (after.saturating_sub(before), 1)
+    } else {
+        return HOOKS.has_early_redirect();
     };
     if n > 0 {
         log!(

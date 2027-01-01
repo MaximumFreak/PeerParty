@@ -222,18 +222,22 @@ impl ConfigNumbers {
 /// Fusion 2.1, `ServerTickInterval`, `ClientSendInterval`, `ServerSendInterval`) and
 /// `PlayerCount`.
 pub(super) fn config_numbers(config: Option<&str>) -> ConfigNumbers {
-    let number = |within: &str, key: &str| -> Option<f64> {
-        let at = within.find(&format!("\"{key}\""))? + key.len() + 2;
-        let rest = within[at..].trim_start().strip_prefix(':')?.trim_start();
+    let number = |within: &str, quoted_key: &str| -> Option<f64> {
+        let at = within.find(quoted_key)? + quoted_key.len();
+        let rest = within
+            .get(at..)?
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start();
         let end = rest
             .find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == '-'))
             .unwrap_or(rest.len());
-        rest[..end].parse().ok()
+        rest.get(..end)?.parse().ok()
     };
     let c = config.unwrap_or("");
-    let selection = c.find("\"TickRateSelection\"").map(|at| {
-        let s = &c[at..];
-        &s[..s.find('}').unwrap_or(s.len())]
+    let selection = c.find("\"TickRateSelection\"").and_then(|at| {
+        let s = c.get(at..)?;
+        s.get(..s.find('}').unwrap_or(s.len()))
     });
     let index = |key: &str| {
         selection
@@ -248,22 +252,22 @@ pub(super) fn config_numbers(config: Option<&str>) -> ConfigNumbers {
             .map(|i| i as u32)
     };
     let tick_rate = selection
-        .and_then(|s| number(s, "Client"))
-        .or_else(|| number(c, "TickRate"))
+        .and_then(|s| number(s, "\"Client\""))
+        .or_else(|| number(c, "\"TickRate\""))
         .filter(|t| *t >= 1.0)
         .map_or(60, |t| (t as u32).min(1000));
-    let players = number(c, "PlayerCount")
-        .or_else(|| number(c, "DefaultPlayers"))
+    let players = number(c, "\"PlayerCount\"")
+        .or_else(|| number(c, "\"DefaultPlayers\""))
         .filter(|p| *p >= 1.0)
         .map_or(10, |p| p as usize);
     ConfigNumbers {
         tick_rate,
         players,
-        server_index: index("ServerIndex"),
-        client_send_index: index("ClientSendIndex"),
-        server_send_index: index("ServerSendIndex"),
-        server_tick_interval: interval("ServerTickInterval"),
-        client_send_interval: interval("ClientSendInterval"),
-        server_send_interval: interval("ServerSendInterval"),
+        server_index: index("\"ServerIndex\""),
+        client_send_index: index("\"ClientSendIndex\""),
+        server_send_index: index("\"ServerSendIndex\""),
+        server_tick_interval: interval("\"ServerTickInterval\""),
+        client_send_interval: interval("\"ClientSendInterval\""),
+        server_send_interval: interval("\"ServerSendInterval\""),
     }
 }

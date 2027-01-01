@@ -53,9 +53,11 @@ pub(crate) fn is_refused_clean_path(clean: &str) -> bool {
 /// Normalizes a request path for refusal checks and routing, stripping any query/fragment
 /// revealed by percent-decoding inside `normalize_refusal_path`.
 pub(crate) fn normalize_path(path: &str) -> (String, bool) {
-    let (norm, has_nul) = crate::util::http::normalize_refusal_path(path);
-    let clean = norm.split(['?', '#']).next().unwrap_or(&norm);
-    (clean.to_string(), has_nul)
+    let (mut norm, has_nul) = crate::util::http::normalize_refusal_path(path);
+    if let Some(i) = norm.find(['?', '#']) {
+        norm.truncate(i);
+    }
+    (norm, has_nul)
 }
 
 /// Returns `true` when a path touches entitlements, fulfillment, wallet, or DLC checks.
@@ -142,9 +144,10 @@ fn account_summary_json() -> Json {
 }
 
 fn login_response(req: &Request) -> (u16, Json) {
-    let has_token = read_access_token(req).is_some();
+    let incoming_token = read_access_token(req);
+    let has_token = incoming_token.is_some();
     let has_api_key = read_client_api_key(req).is_some();
-    let (access_token, refresh_token) = ensure_tokens(read_access_token(req));
+    let (access_token, refresh_token) = ensure_tokens(incoming_token);
     let (peer, account_id, user_guid, display_name) = local_identity();
     let handle = display_handle_of(peer);
     let expires_at = now_u64().saturating_add(TOKEN_TTL_SECS);
