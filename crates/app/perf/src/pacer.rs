@@ -104,7 +104,16 @@ impl AutoFairPacer {
         gpu_pct: Option<f32>,
         now: Instant,
     ) -> Option<AutoPaceChange> {
-        let live_count = copies.iter().filter(|c| !c.gone).count();
+        let mut live_count = 0usize;
+        let mut active_count = 0usize;
+        for c in copies {
+            if !c.gone {
+                live_count += 1;
+                if c.fps >= 5.0 {
+                    active_count += 1;
+                }
+            }
+        }
         if live_count < 2 {
             let had = self.active_cap.is_some();
             self.reset();
@@ -113,15 +122,16 @@ impl AutoFairPacer {
                 reason: "solo",
             });
         }
-        let active: Vec<&CopyPerf> = copies.iter().filter(|c| !c.gone && c.fps >= 5.0).collect();
         let Some(gpu) = gpu_pct else {
             self.pause();
             return None;
         };
-        if active.len() < 2 {
+        if active_count < 2 {
             self.pause_until_settled(now);
             return None;
         }
+        let mut active: Vec<&CopyPerf> = Vec::with_capacity(active_count);
+        active.extend(copies.iter().filter(|c| !c.gone && c.fps >= 5.0));
         match self.phase {
             PacerPhase::Settling { until } | PacerPhase::Cooldown { until } if now < until => {
                 return None;

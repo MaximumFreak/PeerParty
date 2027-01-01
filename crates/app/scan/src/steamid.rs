@@ -126,7 +126,7 @@ fn library(exe: &Path) -> Option<String> {
                 .and_then(Path::file_name)
                 .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
     })?;
-    let dir = install.file_name()?.to_string_lossy().to_string();
+    let dir = install.file_name()?.to_string_lossy();
     manifests(install.parent()?.parent()?)
         .iter()
         .find(|text| acf_value(text, "installdir").is_some_and(|d| d.eq_ignore_ascii_case(&dir)))
