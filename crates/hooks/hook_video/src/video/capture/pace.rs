@@ -32,17 +32,26 @@ fn wait_vblank(h: &RingHeader, state: &AtomicPaceState, pace: HANDLE) {
         // SAFETY: `pace` is a non-null event handle kept alive by the caller's `Arc<Link>`.
         unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(pace, timeout_ms) };
     } else {
-        // Wine/non-DMA-BUF fallback without a Windows pace event: wait in 1 ms high-res
-        // slices until the compositor increments `h.presents` or sync ends.
-        let deadline = mono_us().saturating_add(u64::from(timeout_ms) * 1_000);
+        // Wine/non-DMA-BUF fallback without a Windows pace event: spin-yield briefly before
+        // falling back to 1 ms sleeps so a fast `h.presents` increment avoids a 15.6 ms timer
+        // tick oversleep when no high-resolution waitable timer is available.
+        let start = mono_us();
+        let spin_until = start.saturating_add(250);
+        let deadline = start.saturating_add(u64::from(timeout_ms) * 1_000);
         while h.presents.load(Ordering::Acquire) == prev && h.sync_active() {
-            let rem = deadline.saturating_sub(mono_us());
+            let now_us = mono_us();
+            let rem = deadline.saturating_sub(now_us);
             if rem == 0 {
                 break;
             }
             let slice_us = rem.min(1_000);
             if !wait_until(std::ptr::null_mut(), slice_us) {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                if now_us < spin_until {
+                    std::hint::spin_loop();
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
             }
         }
     }

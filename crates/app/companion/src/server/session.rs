@@ -36,6 +36,18 @@ const ACTIVE_SOURCE_POLL_INTERVAL: Duration = Duration::from_millis(4);
 /// Periodic telemetry/status snapshot interval and max sleep for idle/no-source sessions.
 const STATUS_PUSH_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Scales the active-ready capture poll interval to a quarter of the target frame period
+/// (clamped to `1..=4 ms`) so high-Hz sessions avoid multi-millisecond wake jitter without
+/// adding idle wakeups when no source is attached.
+fn active_source_poll_interval(cur_hz: u32) -> Duration {
+    if cur_hz == 0 {
+        return ACTIVE_SOURCE_POLL_INTERVAL;
+    }
+    let quarter_period_us = 1_000_000u64 / (u64::from(cur_hz) * 4);
+    Duration::from_micros(quarter_period_us)
+        .clamp(Duration::from_millis(1), ACTIVE_SOURCE_POLL_INTERVAL)
+}
+
 /// Write-time threshold above which we proactively signal ABR send backpressure so bitrate
 /// steps down before TCP congestion ever hits the hard socket write timeout.
 const WRITE_BACKPRESSURE_THRESHOLD: Duration = Duration::from_millis(120);
@@ -378,7 +390,7 @@ pub(super) fn run_ws_session(
         let wait_dur = if st.cached_source.is_some() {
             let frame_wait = st.abr.next_frame_wait(now);
             let target = if frame_wait.is_zero() {
-                ACTIVE_SOURCE_POLL_INTERVAL
+                active_source_poll_interval(st.cur_hz)
             } else {
                 frame_wait
             };
