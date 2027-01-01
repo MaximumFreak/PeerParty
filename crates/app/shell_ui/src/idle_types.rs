@@ -3,6 +3,8 @@
 //! Extracted from `idle.rs` so `desktop::chrome` and other modules do not import back into
 //! `idle` (breaking the `app -> state -> desktop -> chrome -> idle -> app` cycle).
 
+use std::sync::Arc;
+
 use eframe::egui::{self, Color32, Rect};
 
 use crate::types::ShellTab;
@@ -32,13 +34,13 @@ pub struct IdleTopBarState {
     /// Number of connected controllers.
     pub pad_count: usize,
     /// Tooltip text listing connected controllers.
-    pub pad_tooltip: String,
+    pub pad_tooltip: Arc<str>,
     /// Short room connection status summary.
-    pub room_summary: String,
+    pub room_summary: Arc<str>,
     /// Optional status dot color for the room pill.
     pub room_dot: Option<Color32>,
     /// Formatted app version string.
-    pub version_tag: String,
+    pub version_tag: &'static str,
     /// Whether custom frameless window chrome is enabled.
     pub custom_chrome: bool,
     /// Whether the window is currently maximized.
@@ -127,7 +129,7 @@ pub struct IdleBottomBarState {
     /// Whether a library scan is currently running.
     pub scanning: bool,
     /// Formatted app version string.
-    pub version_tag: String,
+    pub version_tag: &'static str,
     /// Focus and selection flags.
     pub focus: IdleBottomBarFocus,
     /// Whether pressing Start can launch the selected game.

@@ -358,6 +358,39 @@ pub(crate) fn telemetry_text(fps: Option<f32>, frame_ms: Option<f32>) -> Option<
     }
 }
 
+pub(super) const PENDING_BADGES: [&str; 17] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+];
+
+type BrandGalleyCache = (bool, u32, u64, std::sync::Arc<egui::Galley>);
+
+pub(super) fn cached_brand_galley(
+    painter: &egui::Painter,
+    narrow: bool,
+) -> std::sync::Arc<egui::Galley> {
+    let ppp_bits = painter.ctx().pixels_per_point().to_bits();
+    let font_gen = peerparty_ui_kit::theme::font_gen();
+    let id = egui::Id::unique("overlay-brand-galley-cache");
+    if let Some(hit) = painter.ctx().data_mut(|d| {
+        d.get_temp_mut_or_insert_with::<Option<BrandGalleyCache>>(id, || None)
+            .as_ref()
+            .filter(|(n, p, fg, _)| *n == narrow && *p == ppp_bits && *fg == font_gen)
+            .map(|(_, _, _, g)| std::sync::Arc::clone(g))
+    }) {
+        return hit;
+    }
+    let gal = painter.layout_no_wrap(
+        "PeerParty".to_owned(),
+        peerparty_ui_kit::theme::strong(if narrow { 11.0 } else { 12.0 }),
+        Color32::PLACEHOLDER,
+    );
+    painter.ctx().data_mut(|d| {
+        *d.get_temp_mut_or_insert_with::<Option<BrandGalleyCache>>(id, || None) =
+            Some((narrow, ppp_bits, font_gen, std::sync::Arc::clone(&gal)));
+    });
+    gal
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -199,7 +199,7 @@ impl<S> ShellUi<S> {
         out: &mut IdleTopBarOutput,
     ) {
         ui.push_id("top-bar-idle-pills", |ui| {
-            let ver_pill = shell_chrome::prepare_status_pill(ui, &state.version_tag, false);
+            let ver_pill = shell_chrome::prepare_status_pill(ui, state.version_tag, false);
             let pad_pill = (state.pad_count > 0)
                 .then(|| shell_chrome::prepare_gamepad_pill(ui, state.pad_count, state.pad_mode));
             let room_pill = (!state.room_summary.is_empty())
@@ -217,7 +217,7 @@ impl<S> ShellUi<S> {
             if show_pad && let Some(pp) = pad_pill {
                 let gp = shell_chrome::gamepad_pill_prepared(ui, pp, state.pad_mode);
                 if !state.pad_tooltip.is_empty() {
-                    gp.on_hover_text(&state.pad_tooltip);
+                    gp.on_hover_text(state.pad_tooltip.as_ref());
                 }
             }
             if show_room && let Some(rp) = room_pill {

@@ -489,17 +489,22 @@ pub fn spinner(ui: &mut Ui, size: f32, color: Color32) -> Response {
         let head = t * 5.2;
         let sweep = std::f32::consts::TAU * 0.68;
         const SEGS: usize = 20;
-        let mut prev = c + vec2((head - sweep).cos(), (head - sweep).sin()) * r;
-        for k in 1..=SEGS {
+        let half_w = sw * 0.5;
+        let mut mesh = egui::Mesh::default();
+        for k in 0..=SEGS {
             let frac = k as f32 / SEGS as f32;
             let a = head - sweep * (1.0 - frac);
-            let cur = c + vec2(a.cos(), a.sin()) * r;
-            p.line_segment(
-                [prev, cur],
-                Stroke::new(sw, color.gamma_multiply(frac.powf(1.6))),
-            );
-            prev = cur;
+            let dir = vec2(a.cos(), a.sin());
+            let col = color.gamma_multiply(frac.powf(1.6));
+            mesh.colored_vertex(c + dir * (r - half_w), col);
+            mesh.colored_vertex(c + dir * (r + half_w), col);
+            if k > 0 {
+                let base = (k as u32 - 1) * 2;
+                mesh.add_triangle(base, base + 1, base + 2);
+                mesh.add_triangle(base + 1, base + 3, base + 2);
+            }
         }
+        p.add(egui::Shape::mesh(mesh));
         let tip = c + vec2(head.cos(), head.sin()) * r;
         fx::light(p, tip, Vec2::splat(sw * 3.0), color.gamma_multiply(0.45));
         p.circle_filled(tip, sw * 0.55, theme::mix(color, Color32::WHITE, 0.35));
