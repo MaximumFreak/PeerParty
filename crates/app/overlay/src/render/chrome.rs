@@ -479,18 +479,16 @@ impl Overlay {
         let close_g = painter.layout_no_wrap(close_txt, theme::font(12.0), DIM);
         let close_sz = close_g.size();
         let close_w = close_sz.x;
-        let hints_w: f32 = hints
-            .iter()
+        let mut hints_w = 0.0f32;
+        let laid_hints: Vec<(Glyph, f32, std::sync::Arc<egui::Galley>)> = hints
+            .into_iter()
             .map(|(g, lbl)| {
-                icons::glyph_width(*g)
-                    + 6.0
-                    + painter
-                        .layout_no_wrap((*lbl).to_string(), theme::font(12.5), DIM)
-                        .size()
-                        .x
-                    + 16.0
+                let gw = icons::glyph_width(g);
+                let galley = painter.layout_no_wrap(lbl.to_string(), theme::font(13.0), DIM);
+                hints_w += gw + 7.0 + galley.size().x + 18.0;
+                (g, gw, galley)
             })
-            .sum();
+            .collect();
         let show_close = hints_w + close_w + 12.0 <= inner.width();
         let footer_clip = Rect::from_min_max(
             Pos2::new(inner.left(), fy - 16.0),
@@ -503,13 +501,16 @@ impl Overlay {
                 fy + 16.0,
             ),
         );
-        icons::hints(
-            &painter.with_clip_rect(footer_clip),
-            Pos2::new(inner.left(), fy),
-            &hints,
-            ctx.style,
-            DIM,
-        );
+        let footer_p = painter.with_clip_rect(footer_clip);
+        let mut hx = inner.left();
+        for (g, gw, galley) in laid_hints {
+            let half_w = gw * 0.5;
+            icons::glyph(&footer_p, Pos2::new(hx + half_w, fy), g, ctx.style);
+            let tx = hx + half_w * 2.0 + 7.0;
+            let sz = galley.size();
+            footer_p.galley(Pos2::new(tx, fy - sz.y * 0.5), galley, DIM);
+            hx = tx + sz.x + 18.0;
+        }
         if show_close {
             painter.galley(
                 Pos2::new(inner.right() - close_sz.x, fy - close_sz.y / 2.0),

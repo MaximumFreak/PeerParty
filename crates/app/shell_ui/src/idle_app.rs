@@ -20,20 +20,20 @@ impl IdleShellUi {
     pub fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // Complete post-`end_pass` focus-delta haptics from the previous frame before this
         // frame's controller step can re-arm it.
-        let mut pad_mode = {
+        let (reset_pointer, mut pad_mode) = {
             let d = self.desktop_mut();
-            if std::mem::take(&mut d.nav.reset_idle_pointer) {
-                self.reset_idle_pointer();
-            }
-            let d = self.desktop_mut();
+            let reset = std::mem::take(&mut d.nav.reset_idle_pointer);
             if std::mem::take(&mut d.nav.nav_haptic_armed)
                 && d.settings.prefs.ui.haptics
                 && ctx.memory(|m| m.focused()) != d.nav.nav_prev_focus
             {
                 d.nav.pads.pulse(pad::Haptic::Tick);
             }
-            d.nav.pad_mode
+            (reset, d.nav.pad_mode)
         };
+        if reset_pointer {
+            self.reset_idle_pointer();
+        }
         // The pointer hides the focus ring; the keyboard and controller show it.
         self.process_idle_raw_events(raw, &mut pad_mode);
         self.desktop_mut()

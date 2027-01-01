@@ -75,11 +75,7 @@ pub fn mode_labels(sdk: &str) -> [&'static str; 3] {
 
 impl App {
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
-        let before = self.settings.prefs.clone();
-        let (folders_before, after_before) = (
-            self.settings.folders.clone(),
-            self.settings.after_launch.clone(),
-        );
+        let mut dirty = false;
         ui.add_space(24.0);
         widgets::page_title(ui, t!("settings.title"), t!("settings.sub"));
         let show_bumpers = self.nav.pad_mode && !self.shell.embedded_live_session;
@@ -165,15 +161,17 @@ impl App {
                             // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.
                             ui.set_max_width((ui.available_width() - 26.0).min(860.0));
                             match self.views.settings_tab {
-                                Tab::General => self.general(ui),
-                                Tab::Overlay => overlay(
-                                    ui,
-                                    &mut self.settings.prefs,
-                                    &mut self.nav.focus_first,
-                                    &mut self.nav.recording,
-                                ),
-                                Tab::Library => self.library_settings(ui),
-                                Tab::Advanced => self.advanced_settings(ui),
+                                Tab::General => dirty |= self.general(ui),
+                                Tab::Overlay => {
+                                    dirty |= overlay(
+                                        ui,
+                                        &mut self.settings.prefs,
+                                        &mut self.nav.focus_first,
+                                        &mut self.nav.recording,
+                                    );
+                                }
+                                Tab::Library => dirty |= self.library_settings(ui),
+                                Tab::Advanced => dirty |= self.advanced_settings(ui),
                                 Tab::Help => self.help_settings(ui),
                                 Tab::About => self.about(ui),
                             }
@@ -181,16 +179,14 @@ impl App {
                         });
                 });
         });
-        if self.settings.prefs != before
-            || self.settings.folders != folders_before
-            || self.settings.after_launch != after_before
-        {
+        if dirty {
             self.save_settings();
         }
     }
 
-    fn general(&mut self, ui: &mut egui::Ui) {
+    fn general(&mut self, ui: &mut egui::Ui) -> bool {
         let ctx = ui.ctx().clone();
+        let mut dirty = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             let p = &mut self.settings.prefs;
@@ -200,13 +196,28 @@ impl App {
                 t!("settings.language"),
                 t!("settings.language_sub"),
                 |ui| {
-                    let mut labels = vec![t!("settings.language_auto").to_string()];
-                    labels.extend(peerparty_rt::i18n::LANGS.iter().map(|l| l.1.to_string()));
+                    std::thread_local! {
+                        static LANG_LABELS: std::cell::RefCell<(&'static str, Vec<&'static str>)> =
+                            const { std::cell::RefCell::new(("", Vec::new())) };
+                    }
                     let mut i = peerparty_rt::i18n::LANGS
                         .iter()
                         .position(|l| l.0 == p.language)
                         .map_or(0, |i| i + 1);
-                    let r = widgets::stepper(ui, "lang", &labels, &mut i, 240.0);
+                    let cur_lang = peerparty_rt::i18n::code();
+                    let r = LANG_LABELS.with(|cell| {
+                        let mut cache = cell.borrow_mut();
+                        if cache.0 != cur_lang || cache.1.is_empty() {
+                            cache.0 = cur_lang;
+                            cache.1.clear();
+                            cache.1.reserve(1 + peerparty_rt::i18n::LANGS.len());
+                            cache.1.push(t!("settings.language_auto"));
+                            cache
+                                .1
+                                .extend(peerparty_rt::i18n::LANGS.iter().map(|l| l.1));
+                        }
+                        widgets::stepper(ui, "lang", &cache.1, &mut i, 240.0)
+                    });
                     first_focus(&r, focus);
                     if r.changed() {
                         p.language = if i == 0 {
@@ -220,6 +231,7 @@ impl App {
                         peerparty_rt::i18n::set(&p.language);
                         theme::install_fonts(&ctx);
                         ctx.request_repaint();
+                        dirty = true;
                     }
                 },
             );
@@ -233,6 +245,7 @@ impl App {
                     if widgets::switch(ui, &mut p.ui.effects).changed() {
                         theme::set_effects(p.ui.effects);
                         theme::apply(&ctx);
+                        dirty = true;
                     }
                 },
             );
@@ -248,6 +261,7 @@ impl App {
                         |ui| {
                             if widgets::switch(ui, &mut p.ui.haptics).changed() {
                                 changed = p.ui.haptics;
+                                dirty = true;
                             }
                         },
                     );
@@ -266,7 +280,7 @@ impl App {
                     t!("settings.audio_per_display"),
                     t!("settings.audio_per_display_sub"),
                     |ui| {
-                        widgets::switch(ui, &mut p.ui.audio_per_display);
+                        dirty |= widgets::switch(ui, &mut p.ui.audio_per_display).changed();
                     },
                 );
                 widgets::divider(ui);
@@ -285,8 +299,10 @@ impl App {
                             ("minimize", t!("settings.after_minimize")),
                             ("keep", t!("settings.after_keep")),
                         ],
-                    ) {
+                    ) && *after != v
+                    {
                         *after = v.to_string();
+                        dirty = true;
                     }
                 },
             );
@@ -295,6 +311,7 @@ impl App {
             ui.add_space(12.0);
             self.steamos_settings_card(ui);
         }
+        dirty
     }
 
     fn steamos_settings_card(&mut self, ui: &mut egui::Ui) {
@@ -353,10 +370,11 @@ impl App {
         }
     }
 
-    fn library_settings(&mut self, ui: &mut egui::Ui) {
+    fn library_settings(&mut self, ui: &mut egui::Ui) -> bool {
         let mut remove = None;
         let mut add = false;
         let mut rescan = false;
+        let mut dirty = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(
@@ -452,6 +470,7 @@ impl App {
         });
         if let Some(i) = remove {
             self.settings.folders.remove(i);
+            dirty = true;
             self.rescan();
         }
         if add {
@@ -465,13 +484,15 @@ impl App {
             self.lib.category = Category::Hidden;
             self.open_view(ShellTab::Library, false);
         }
+        dirty
     }
 
-    fn advanced_settings(&mut self, ui: &mut egui::Ui) {
+    fn advanced_settings(&mut self, ui: &mut egui::Ui) -> bool {
         let mut setup = false;
         let mut reset = false;
         let mut undo = false;
         let mut logs = false;
+        let mut dirty = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(
@@ -489,8 +510,7 @@ impl App {
                 let focus = &mut self.nav.focus_first;
                 widgets::setting(ui, sdk_name(sdk, label), "", |ui| {
                     let cur = p.modes.get(sdk).map_or(default, String::as_str);
-                    let labels: Vec<String> =
-                        mode_labels(sdk).iter().map(|s| s.to_string()).collect();
+                    let labels = mode_labels(sdk);
                     let mut i = mode_values().iter().position(|m| *m == cur).unwrap_or(0);
                     let r = widgets::stepper(ui, sdk, &labels, &mut i, 250.0);
                     if n == 0 {
@@ -500,9 +520,10 @@ impl App {
                         && let Some(&val) = mode_values().get(i)
                     {
                         if val == default {
-                            p.modes.remove(sdk);
+                            dirty |= p.modes.remove(sdk).is_some();
                         } else {
-                            p.modes.insert(sdk.to_string(), val.to_string());
+                            dirty |= p.modes.insert(sdk.to_string(), val.to_string()).as_deref()
+                                != Some(val);
                         }
                     }
                 });
@@ -522,7 +543,7 @@ impl App {
                 t!("settings.steam_saves"),
                 t!("settings.steam_saves_sub"),
                 |ui| {
-                    widgets::switch(ui, &mut p.steam_saves);
+                    dirty |= widgets::switch(ui, &mut p.steam_saves).changed();
                 },
             );
         });
@@ -612,11 +633,14 @@ impl App {
             reset_to_recommended(&mut self.settings.prefs);
             theme::set_effects(self.settings.prefs.ui.effects);
             self.say(t!("settings.reset_done"), true);
+            dirty = true;
         }
         if undo && let Some(before) = self.settings_sync.reset_undo.take() {
             undo_reset(&mut self.settings.prefs, &before);
             theme::set_effects(self.settings.prefs.ui.effects);
+            dirty = true;
         }
+        dirty
     }
 
     fn about(&mut self, ui: &mut egui::Ui) {
@@ -626,7 +650,7 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::hover());
-                super::brand_mark(ui.painter(), r);
+                peerparty_ui_kit::shared::brand_mark(ui.painter(), r);
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.label(

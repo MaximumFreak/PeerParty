@@ -278,9 +278,22 @@ pub fn recv_batch_nonblocking(
     base_idx: usize,
     out: &mut Vec<(usize, usize, SocketAddr)>,
 ) {
+    recv_batch_nonblocking_with_headroom(sock, bufs, base_idx, 0, out);
+}
+
+/// Drains up to `bufs.len()` immediately-available datagrams from `sock` starting at
+/// byte offset `head_pad` inside each buffer so callers can prepend headers in place.
+#[cfg(target_os = "linux")]
+pub fn recv_batch_nonblocking_with_headroom(
+    sock: &UdpSocket,
+    bufs: &mut [Vec<u8>],
+    base_idx: usize,
+    head_pad: usize,
+    out: &mut Vec<(usize, usize, SocketAddr)>,
+) {
     const MAX_BATCH: usize = 32;
     let cap = bufs.len().min(MAX_BATCH);
-    if cap == 0 {
+    if cap == 0 || bufs.iter().take(cap).any(|b| b.len() < head_pad) {
         return;
     }
     // SAFETY: `sockaddr_storage` is a plain C struct where zero is valid.
@@ -295,8 +308,11 @@ pub fn recv_batch_nonblocking(
         .zip(iovs.iter_mut().zip(msgs.iter_mut()))
         .take(cap)
     {
-        iov.iov_base = buf.as_mut_ptr().cast();
-        iov.iov_len = buf.len();
+        let Some(slice) = buf.get_mut(head_pad..) else {
+            return;
+        };
+        iov.iov_base = slice.as_mut_ptr().cast();
+        iov.iov_len = slice.len();
         msg.msg_hdr.msg_name = (addr as *mut libc::sockaddr_storage).cast();
         msg.msg_hdr.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
         msg.msg_hdr.msg_iov = iov;
@@ -322,7 +338,8 @@ pub fn recv_batch_nonblocking(
         .take((n as usize).min(cap))
         .enumerate()
     {
-        let len = (msg.msg_len as usize).min(buf.len());
+        let avail = buf.len().saturating_sub(head_pad);
+        let len = (msg.msg_len as usize).min(avail);
         if let Some(addr) = sockaddr_from_storage(addr, msg.msg_hdr.msg_namelen) {
             out.push((base_idx + i, len, addr));
         }
@@ -338,17 +355,33 @@ pub fn recv_batch_nonblocking(
     base_idx: usize,
     out: &mut Vec<(usize, usize, SocketAddr)>,
 ) {
+    recv_batch_nonblocking_with_headroom(sock, bufs, base_idx, 0, out);
+}
+
+/// Drains up to `bufs.len()` immediately-available datagrams from `sock` starting at
+/// byte offset `head_pad` inside each buffer so callers can prepend headers in place.
+#[cfg(not(target_os = "linux"))]
+pub fn recv_batch_nonblocking_with_headroom(
+    sock: &UdpSocket,
+    bufs: &mut [Vec<u8>],
+    base_idx: usize,
+    head_pad: usize,
+    out: &mut Vec<(usize, usize, SocketAddr)>,
+) {
     let fd = sock.as_raw_fd();
     for (i, buf) in bufs.iter_mut().enumerate() {
+        let Some(slice) = buf.get_mut(head_pad..) else {
+            break;
+        };
         // SAFETY: `sockaddr_storage` is a plain C struct where all-zero bytes are valid.
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let mut addrlen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-        // SAFETY: `buf` and `storage` are valid writable buffers for `recvfrom`.
+        // SAFETY: `slice` and `storage` are valid writable buffers for `recvfrom`.
         let n = unsafe {
             libc::recvfrom(
                 fd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
+                slice.as_mut_ptr().cast(),
+                slice.len(),
                 libc::MSG_DONTWAIT,
                 (&mut storage as *mut libc::sockaddr_storage).cast(),
                 &mut addrlen,
@@ -357,7 +390,7 @@ pub fn recv_batch_nonblocking(
         if n < 0 {
             break;
         }
-        let len = (n as usize).min(buf.len());
+        let len = (n as usize).min(slice.len());
         if let Some(addr) = sockaddr_from_storage(&storage, addrlen) {
             out.push((base_idx + i, len, addr));
         }

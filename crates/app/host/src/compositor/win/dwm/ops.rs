@@ -475,7 +475,8 @@ impl HostWindow {
             })
             .collect();
         gpu.set(panes);
-        let mut changed_updates: Vec<(usize, PaneRect, (u32, u32))> = Vec::new();
+        let mut changed_updates = std::mem::take(&mut self.changed_updates_scratch);
+        changed_updates.clear();
         for i in 0..self.shown.len() {
             let drawn = gpu.live(i);
             let allow = self.pane_allows_dwm(i);
@@ -487,12 +488,18 @@ impl HostWindow {
                 changed_updates.push((i, s.display_pane, s.src_size));
             }
         }
+        let panes_changed = !changed_updates.is_empty();
+        let was_dirty = self.panes_dirty;
+        let rev_changed = self.last_gpu_state_rev != gpu_rev;
         self.panes_dirty = false;
         self.last_gpu_state_rev = gpu_rev;
-        for (i, pane, src) in changed_updates {
+        for &(i, pane, src) in &changed_updates {
             self.update(i, pane, Some(src).filter(|s| s.0 > 0), true, true);
         }
-        self.sync_transparency();
+        self.changed_updates_scratch = changed_updates;
+        if panes_changed || was_dirty || rev_changed {
+            self.sync_transparency();
+        }
     }
 
     /// DirectComposition transparency is needed whenever a GDI pane label

@@ -325,6 +325,8 @@ unsafe extern "C" fn direct_flat_id(_this: usize) -> u64 {
 
 #[test]
 fn flat_ids_are_read_the_way_each_flat_api_returns_them() {
+    // Register the `steam::obj::flat_id` dispatcher that `pump::attach` / `obj::wrap` install at runtime.
+    crate::steam::abi::set_flat_id(flat_id);
     let old = old_flat_id as *const () as usize;
     let new = new_flat_id as *const () as usize;
     let direct = direct_flat_id as *const () as usize;

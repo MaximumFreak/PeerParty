@@ -168,11 +168,12 @@ pub(crate) fn parse_user_id(seg: &str) -> Option<u64> {
     super::api::parse_xuid(seg).or_else(|| seg.parse().ok())
 }
 
+pub(crate) fn json_xuid(j: &Json) -> Option<u64> {
+    j.as_str().and_then(parse_user_id).or_else(|| j.as_u64())
+}
+
 fn xuids_from_body(v: &Json) -> Vec<u64> {
-    v.as_arr()
-        .iter()
-        .filter_map(|x| x.as_str().and_then(parse_user_id).or_else(|| x.as_u64()))
-        .collect()
+    v.as_arr().iter().filter_map(json_xuid).collect()
 }
 
 fn lan_activity(title_id: u32, xuid: u64) -> Option<Activity> {

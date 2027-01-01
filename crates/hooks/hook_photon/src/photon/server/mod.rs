@@ -73,7 +73,6 @@ pub struct Config {
     pub tcp_ports: [u16; 3],
     /// The WebSocket ports listened on, per role (0 where none).
     pub ws_ports: [u16; 3],
-    /// The host part of server addresses handed to a client at `ip`.
     /// The address of this PC to give a client at this address (its other end).
     pub advertise: Box<dyn Fn(std::net::SocketAddr) -> String + Send>,
     /// The PeerParty player behind a client address (this PC's, a LAN player's, an

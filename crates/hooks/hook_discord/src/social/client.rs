@@ -325,7 +325,7 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
         let mut pending_meta_updates = Vec::new();
         let mut pending_evicted_lan = Vec::new();
         let mut pending_accept = Vec::new();
-        {
+        let pending_creates = {
             let mut st = lock_social(state, "discord.social.pump");
             for ev in events {
                 handle_lan_event(
@@ -337,7 +337,9 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
                 );
             }
             pending_evicted_lan.retain(|id| !st.lan_to_social_lobby.contains_key(id));
-        }
+            std::mem::take(&mut st.pending_lobby_creates)
+        };
+        super::state::drain_pending_lobby_creates(state, pending_creates, &mut pending_evicted_lan);
         if !pending_accept.is_empty()
             && let Some(ln) = lan()
         {

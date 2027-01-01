@@ -270,6 +270,22 @@ crate::sys::ffi::ffi_fn! {
 
 pub(super) static TICKS: AtomicUsize = AtomicUsize::new(0);
 
+fn finish_lobby_changes(s: &mut State) {
+    for h in s.lobby_changes.finish() {
+        if let Some(l) = s.lobbies.remove(&h) {
+            s.retired.push(l.view);
+        }
+        s.contexts.remove(&h);
+    }
+}
+
+fn finish_ticket_changes(s: &mut State) {
+    for h in s.ticket_changes.finish() {
+        s.tickets.remove(&h);
+        s.contexts.remove(&h);
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     /// # Safety
     ///
@@ -288,12 +304,7 @@ crate::sys::ffi::ffi_fn! {
             let kinds = s.lobby_changes.kinds();
             trace("lobby state changes", || format!("{kinds:?}"));
         } else {
-            for h in s.lobby_changes.finish() {
-                if let Some(l) = s.lobbies.remove(&h) {
-                    s.retired.push(l.view);
-                }
-                s.contexts.remove(&h);
-            }
+            finish_lobby_changes(&mut s);
         }
         // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
         unsafe {
@@ -316,10 +327,7 @@ crate::sys::ffi::ffi_fn! {
             let kinds = s.ticket_changes.kinds();
             trace("matchmaking state changes", || format!("{kinds:?}"));
         } else {
-            for h in s.ticket_changes.finish() {
-                s.tickets.remove(&h);
-                s.contexts.remove(&h);
-            }
+            finish_ticket_changes(&mut s);
         }
         // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
         unsafe {
@@ -334,20 +342,12 @@ pf_getter! {
     safe;
     pub(super) mp_finish_lobby(_0: usize, _1: u32, _2: usize) -> i32 => {
         let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
-        for h in s.lobby_changes.finish() {
-            if let Some(l) = s.lobbies.remove(&h) {
-                s.retired.push(l.view);
-            }
-            s.contexts.remove(&h);
-        }
+        finish_lobby_changes(&mut s);
         S_OK
     };
     pub(super) mp_finish_tickets(_0: usize, _1: u32, _2: usize) -> i32 => {
         let mut s = crate::playfab::common::lock_sdk(&STATE, "playfab.mp.state");
-        for h in s.ticket_changes.finish() {
-            s.tickets.remove(&h);
-            s.contexts.remove(&h);
-        }
+        finish_ticket_changes(&mut s);
         S_OK
     };
     pub(super) mp_destroy_ticket(_0: usize, ticket: usize) -> i32 => {

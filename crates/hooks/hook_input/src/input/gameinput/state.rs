@@ -6,8 +6,8 @@
 //! - `STATE` holds all mutable runtime state. Locks are ordered strictly as:
 //!   1. `device_relays` -> `DeviceRelay::{in_flight, announced}` -> `own` (leaf)
 //!   2. `seen_devices` -> `own` (leaf)
-//!   3. `own`, `held`, `relays`, and `probe.seq` are leaf locks (never acquire another
-//!      `GameInputState` lock while holding one).
+//!   3. `own`, `held`, `relays`, `pnp_keys`, and `probe.seq` are leaf locks (never acquire
+//!      another `GameInputState` lock while holding one).
 //! - `COM` `Release` calls and user callbacks are always invoked *outside* locks (`AddRef` may
 //!   be called under `held`, `seen_devices`, or `DeviceRelay::announced` to pin a reference
 //!   before dropping the lock).
@@ -15,6 +15,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::{Condvar, traced::Mutex};
 use peerparty_protocol::input_shm::InputSnapshot;
 
@@ -23,6 +24,9 @@ use super::abi::{
     Create, Current, Initialize, KEYBOARD, MOUSE, Next, Register, RegisterDevice, RegisterDeviceV4,
     RegisterV0, Rumble, StopCallback, Unregister, UnregisterV0, add_ref,
 };
+
+pub(super) const PREV_VTABLES_FAST: usize = 8;
+pub(super) const MAX_PNP_KEYS: usize = 32;
 
 /// Process-lifetime GameInput detour slots and discovered vtable metadata.
 pub(super) struct GameInputDetours {
@@ -40,6 +44,9 @@ pub(super) struct GameInputDetours {
     pub(super) unregister: Slots<Unregister, 8>,
     pub(super) rumble: Slots<Rumble, 2>,
     pub(super) rumble_tried: AtomicBool,
+    /// Lock-free fast-path cache of the first `PREV_VTABLES_FAST` entries in `prev_vtables`.
+    pub(super) prev_vtables_fast: [AtomicUsize; PREV_VTABLES_FAST],
+    pub(super) prev_vtables_overflow: AtomicBool,
     /// The vtables of the v0..v4 interfaces found (`GetPreviousReading` is at slot 6 there).
     pub(super) prev_vtables: Mutex<Vec<usize>>,
 }
@@ -61,6 +68,8 @@ impl GameInputDetours {
             unregister: Slots::new(),
             rumble: Slots::new(),
             rumble_tried: AtomicBool::new(false),
+            prev_vtables_fast: [const { AtomicUsize::new(0) }; PREV_VTABLES_FAST],
+            prev_vtables_overflow: AtomicBool::new(false),
             prev_vtables: Mutex::new("input.gameinput.prev_vtables", Vec::new()),
         }
     }
@@ -374,6 +383,48 @@ impl HeldReadings {
     }
 }
 
+/// Lock-free seqlock mirror of `OwnDevices::primary` (port 0) so steady-state polls avoid
+/// locking `STATE.own`. Odd `seq` while updating; `dev == 0` when unset.
+pub(super) struct OwnPrimaryCache {
+    seq: AtomicU32,
+    stamp: AtomicU64,
+    dev: AtomicUsize,
+}
+
+impl OwnPrimaryCache {
+    pub(super) const fn new() -> Self {
+        Self {
+            seq: AtomicU32::new(0),
+            stamp: AtomicU64::new(0),
+            dev: AtomicUsize::new(0),
+        }
+    }
+
+    pub(super) fn write(&self, stamp: u64, dev: usize) {
+        SeqLock::new(&self.seq).write(|| {
+            self.stamp.store(stamp, Ordering::Relaxed);
+            self.dev.store(dev, Ordering::Relaxed);
+        });
+    }
+
+    pub(super) fn clear(&self) {
+        self.write(0, 0);
+    }
+
+    /// Reads port 0 for `stamp` without locking. Returns `None` only on a concurrent torn
+    /// write (caller should fall back to locking `STATE.own`), `Some(None)` when unset or
+    /// for a different seat stamp, and `Some(Some(dev))` when matching `stamp`.
+    pub(super) fn read_clean(&self, stamp: u64) -> Option<Option<usize>> {
+        let (s, d) = SeqLock::new(&self.seq).read_once(false, |_| {
+            (
+                self.stamp.load(Ordering::Relaxed),
+                self.dev.load(Ordering::Relaxed),
+            )
+        })?;
+        Some((d != 0 && s == stamp).then_some(d))
+    }
+}
+
 /// Consolidated runtime state for GameInput readings, callbacks, device learning, and probe.
 pub(super) struct GameInputState {
     /// Readings held while blocked: (kind, device, reading, AddRef'd).
@@ -384,8 +435,13 @@ pub(super) struct GameInputState {
     pub(super) device_relays: Mutex<Vec<(usize, Arc<DeviceRelay>)>>,
     /// Connected controller devices seen in device callbacks.
     pub(super) seen_devices: Mutex<Vec<SeenDevice>>,
+    /// Lock-free mirror of `own.primary` (port 0).
+    pub(super) own_primary: OwnPrimaryCache,
     /// Learned controller identities for the current seat (port 0 and extra ports 1..8).
     pub(super) own: Mutex<OwnDevices>,
+    /// Bounded cache of `(dev_identity, pnp_key)` for KBM devices so high-rate readings
+    /// avoid redundant `QueryInterface`/`GetPnpPath` calls.
+    pub(super) pnp_keys: Mutex<Vec<(usize, Option<u64>)>>,
     /// Background device probe synchronization.
     pub(super) probe: ProbeWake,
     /// Overlay-visible reading reach counters.
@@ -399,7 +455,9 @@ impl GameInputState {
             relays: Mutex::new("input.gameinput.relays", Vec::new()),
             device_relays: Mutex::new("input.gameinput.device_relays", Vec::new()),
             seen_devices: Mutex::new("input.gameinput.seen_devices", Vec::new()),
+            own_primary: OwnPrimaryCache::new(),
             own: Mutex::new("input.gameinput.own", OwnDevices::new()),
+            pnp_keys: Mutex::new("input.gameinput.pnp_keys", Vec::new()),
             probe: ProbeWake::new(),
             reached: GameInputReached::new(),
         }
@@ -421,7 +479,9 @@ impl GameInputState {
             let mut own = crate::input::lock_state(&self.own, "input.gameinput.own");
             own.clear();
             own.extra_stamp = 0;
+            self.own_primary.clear();
         }
+        self.pnp_keys.lock().clear();
         let seen: Vec<SeenDevice> = self.seen_devices.lock().drain(..).collect();
         for s in seen {
             if s.device != 0 {

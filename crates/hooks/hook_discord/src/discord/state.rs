@@ -27,7 +27,11 @@ use super::abi::{
 use crate::net;
 
 mod lobby;
-pub use lobby::*;
+pub use lobby::{
+    LobbyMemberTransactionObj, LobbySearchQueryObj, LobbyTransactionObj, LocalLobby, MetaOp,
+    PendingJoin, PendingSearch, SearchFilter, SearchSort, lobby_matches_filters,
+    parse_activity_secret, sort_search_results,
+};
 
 /// LAN lobby namespace used by Discord Game SDK lobbies.
 pub const NS: &str = "discord.lobby";

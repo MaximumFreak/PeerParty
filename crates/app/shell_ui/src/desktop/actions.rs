@@ -11,7 +11,13 @@ mod launch;
 mod ops;
 pub(in crate::desktop) use ops::AnalyzeRunEndArgs;
 
-pub(super) use super::actions_helpers::*;
+#[cfg(test)]
+pub(super) use super::actions_helpers::{Plan, bat_arg, plan};
+#[cfg(all(test, windows))]
+pub(super) use super::actions_helpers::{bat_file, bat_text};
+pub(super) use super::actions_helpers::{
+    compat_worker, icon_worker, source_name, start_scan, why_text,
+};
 
 impl App {
     pub(super) fn rebuild(&mut self) {
@@ -153,9 +159,7 @@ impl App {
                     self.checks.firewall.forget();
                     self.say(msg, ok);
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    self.ctx.request_repaint_after(Duration::from_millis(300));
-                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(_) => self.checks.fixing = None,
             }
         }
@@ -172,9 +176,7 @@ impl App {
                         taken,
                     );
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    self.ctx.request_repaint_after(Duration::from_millis(100));
-                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(_) => self.checks.inviting = None,
             }
         }

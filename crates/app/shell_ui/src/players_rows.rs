@@ -806,17 +806,26 @@ pub(super) fn ip_copy_pill(
     let p = ui.painter();
     let lay = |s: &str, f| p.layout_no_wrap(s.into(), f, Color32::PLACEHOLDER);
     let ip_gal = lay(ip, egui::FontId::monospace(11.5));
-    let copy_gal = lay(t!("overlay.copy_ip"), theme::strong(11.5));
-    let copied_gal = lay(t!("overlay.copied"), theme::strong(11.5));
-    let cap_text_w = copy_gal.size().x.max(copied_gal.size().x);
+    let (copy_lbl, copied_lbl) = (t!("overlay.copy_ip"), t!("overlay.copied"));
+    let ppp = ui.ctx().pixels_per_point().to_bits();
+    let lang = peerparty_rt::i18n::code();
+    let cap_id = egui::Id::unique("ip-copy-cap-w");
+    let c = ui.ctx();
+    let cap_text_w = match c.data(|d| d.get_temp::<(u32, &'static str, f32)>(cap_id)) {
+        Some((b, l, w)) if b == ppp && l == lang => w,
+        _ => {
+            let f = theme::strong(11.5);
+            let a = lay(copy_lbl, f.clone()).size().x;
+            let w = a.max(lay(copied_lbl, f).size().x);
+            c.data_mut(|d| d.insert_temp(cap_id, (ppp, lang, w)));
+            w
+        }
+    };
 
     let icon_sz = 11.5;
     let left_w = 8.0 + icon_sz + 5.0 + ip_gal.size().x + 9.0;
-    let right_w = 8.0 + icon_sz + 5.0 + cap_text_w + 9.0;
-    let total_w = left_w + 1.0 + right_w;
-    let h = 26.0;
-
-    let (rect, resp) = ui.allocate_exact_size(vec2(total_w, h), Sense::click());
+    let total_w = left_w + 1.0 + 8.0 + icon_sz + 5.0 + cap_text_w + 9.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(total_w, 26.0), Sense::click());
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tooltip);
@@ -859,26 +868,27 @@ pub(super) fn ip_copy_pill(
         p.rect_filled(rect, r, theme::mix(SURFACE, BG, 0.32));
 
         // Elevated interactive cap on the right half for `Copy IP`.
-        let cap_rect = Rect::from_min_max(pos2(split_x, rect.top()), rect.max);
         let cap_base = theme::mix(CARD_HI, theme::CARD_HOVER, hot);
-        let cap_fill = theme::mix(cap_base, CARD, 0.35 * press);
         let cap_rad = CornerRadius {
             nw: 0,
             sw: 0,
             ne: r as u8,
             se: r as u8,
         };
-        p.rect_filled(cap_rect, cap_rad, cap_fill);
+        p.rect_filled(
+            Rect::from_min_max(pos2(split_x, rect.top()), rect.max),
+            cap_rad,
+            theme::mix(cap_base, CARD, 0.35 * press),
+        );
 
         // Specular top hairline + crisp vertical divider between IP and Copy cap.
         peerparty_ui_kit::fx::paint_top_hairline(p, rect, 4.0, (12.0 + 10.0 * hot) as u8);
-        let div_col = theme::mix(theme::line(), theme::line_strong(), hot);
         p.line_segment(
             [
                 pos2(split_x, rect.top() + 3.0),
                 pos2(split_x, rect.bottom() - 3.0),
             ],
-            Stroke::new(1.0, div_col),
+            Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)),
         );
 
         // Outer border gently picks up tint/accent on hover or `GOOD` right after copying.
@@ -895,35 +905,29 @@ pub(super) fn ip_copy_pill(
 
         // Left half: icon + monospace IP.
         let cy = rect.center().y;
-        let ic_col = theme::mix(tint.unwrap_or(TEXT3), tint.unwrap_or(ACCENT_HI), hot);
         icon.paint(
             p,
             pos2(rect.left() + 8.0 + icon_sz * 0.5, cy),
             icon_sz,
-            ic_col,
+            theme::mix(tint.unwrap_or(TEXT3), tint.unwrap_or(ACCENT_HI), hot),
         );
-        let ip_col = theme::mix(TEXT2, TEXT, 0.80 + 0.20 * hot);
-        p.galley(
-            pos2(
-                rect.left() + 8.0 + icon_sz + 5.0,
-                cy - ip_gal.size().y * 0.5,
-            ),
-            ip_gal,
-            ip_col,
+        let ip_pos = pos2(
+            rect.left() + 8.0 + icon_sz + 5.0,
+            cy - ip_gal.size().y * 0.5,
         );
+        p.galley(ip_pos, ip_gal, theme::mix(TEXT2, TEXT, 0.80 + 0.20 * hot));
 
         // Right half: copy/check icon + `Copy IP` label with subtle press travel.
         let press_y = 0.6 * press;
-        let copy_fg = if just_copied {
-            GOOD
+        let (copy_fg, copy_icon, copy_ic_col, active_lbl) = if just_copied {
+            (GOOD, Icon::Check, GOOD, copied_lbl)
         } else {
-            theme::mix(TEXT2, TEXT, hot.max(0.75))
-        };
-        let copy_icon = if just_copied { Icon::Check } else { Icon::Copy };
-        let copy_ic_col = if just_copied {
-            GOOD
-        } else {
-            theme::mix(TEXT3, tint.unwrap_or(ACCENT_HI), hot)
+            (
+                theme::mix(TEXT2, TEXT, hot.max(0.75)),
+                Icon::Copy,
+                theme::mix(TEXT3, tint.unwrap_or(ACCENT_HI), hot),
+                copy_lbl,
+            )
         };
         copy_icon.paint(
             p,
@@ -931,7 +935,8 @@ pub(super) fn ip_copy_pill(
             icon_sz,
             copy_ic_col,
         );
-        let active_gal = if just_copied { copied_gal } else { copy_gal };
+        let active_gal =
+            p.layout_no_wrap(active_lbl.into(), theme::strong(11.5), Color32::PLACEHOLDER);
         p.galley(
             pos2(
                 split_x + 1.0 + 8.0 + icon_sz + 5.0,

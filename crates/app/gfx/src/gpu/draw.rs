@@ -197,10 +197,10 @@ impl Renderer {
                 }
             }
             if p.draw.hud.is_some() && stage.is_none() {
-                self.draw_pane_hud(p, stage);
+                self.draw_pane_overlay_bitmap(p, stage, false);
             }
             if p.draw.toast.is_some() {
-                self.draw_pane_toast(p, stage);
+                self.draw_pane_overlay_bitmap(p, stage, true);
             }
         }
         // Layer 2: GPU `egui` overlay / Layout Studio / Input Stage (native HDR-aware).
@@ -295,17 +295,6 @@ impl Renderer {
         pane: &'a mut Pane,
     ) -> Option<&'a ComPtr<ID3D11ShaderResourceView>> {
         self.sync_pane_bitmap_tex(pane.draw.hud.as_ref(), &mut pane.hud_tex)
-    }
-
-    /// Draws a pane's top-left performance HUD bitmap inside its pane rect in Layer 1.
-    pub(super) fn draw_pane_hud(&mut self, pane: &mut Pane, stage: Option<StageTransform>) {
-        self.draw_pane_overlay_bitmap(pane, stage, false);
-    }
-
-    /// Draws a pane's corner toast inside its pane rect in Layer 1 (zoomed with `stage`
-    /// and clipped to the pane so it never overlaps Shell UI or neighbouring panes).
-    pub(super) fn draw_pane_toast(&mut self, pane: &mut Pane, stage: Option<StageTransform>) {
-        self.draw_pane_overlay_bitmap(pane, stage, true);
     }
 
     fn draw_pane_overlay_bitmap(

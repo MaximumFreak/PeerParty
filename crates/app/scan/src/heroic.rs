@@ -428,24 +428,50 @@ pub fn scan_heroic_dir(
         emit_installed(g, Source::Epic, Some(heroic_dir), home, seen, send);
     }
 
-    let gog_titles = store_cache_titles(&read_capped(
-        &heroic_dir.join("store_cache/gog_library.json"),
-    ));
-    for g in heroic_gog_installed(
-        &read_capped(&heroic_dir.join("gog_store/installed.json")),
-        &gog_titles,
-    ) {
-        emit_installed(g, Source::Gog, Some(heroic_dir), home, seen, send);
+    let gog_text = read_capped(&heroic_dir.join("gog_store/installed.json"));
+    if !gog_text.is_empty() {
+        let mut gog_games = heroic_gog_installed(&gog_text, &HashMap::new());
+        if gog_games.iter().any(|g| g.app_name.is_some()) {
+            let gog_titles = store_cache_titles(&read_capped(
+                &heroic_dir.join("store_cache/gog_library.json"),
+            ));
+            for g in &mut gog_games {
+                if let Some(title) = g
+                    .app_name
+                    .as_deref()
+                    .and_then(|id| gog_titles.get(id))
+                    .filter(|t| !t.is_empty())
+                {
+                    g.title.clone_from(title);
+                }
+            }
+        }
+        for g in gog_games {
+            emit_installed(g, Source::Gog, Some(heroic_dir), home, seen, send);
+        }
     }
 
-    let nile_titles = store_cache_titles(&read_capped(
-        &heroic_dir.join("store_cache/nile_library.json"),
-    ));
-    for g in heroic_nile_installed(
-        &read_capped(&heroic_dir.join("nile_config/nile/installed.json")),
-        &nile_titles,
-    ) {
-        emit_installed(g, Source::Folder, Some(heroic_dir), home, seen, send);
+    let nile_text = read_capped(&heroic_dir.join("nile_config/nile/installed.json"));
+    if !nile_text.is_empty() {
+        let mut nile_games = heroic_nile_installed(&nile_text, &HashMap::new());
+        if nile_games.iter().any(|g| g.app_name.is_some()) {
+            let nile_titles = store_cache_titles(&read_capped(
+                &heroic_dir.join("store_cache/nile_library.json"),
+            ));
+            for g in &mut nile_games {
+                if let Some(title) = g
+                    .app_name
+                    .as_deref()
+                    .and_then(|id| nile_titles.get(id))
+                    .filter(|t| !t.is_empty())
+                {
+                    g.title.clone_from(title);
+                }
+            }
+        }
+        for g in nile_games {
+            emit_installed(g, Source::Folder, Some(heroic_dir), home, seen, send);
+        }
     }
 
     for file in [

@@ -216,6 +216,9 @@ pub(in crate::window) fn real_foreground_is_ours() -> bool {
             windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize
         },
     };
+    if real != 0 && real as usize == STATE.primary_hwnd.load(Ordering::Relaxed) {
+        return true;
+    }
     is_our_window(real)
 }
 

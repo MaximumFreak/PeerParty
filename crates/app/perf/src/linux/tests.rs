@@ -33,7 +33,7 @@ fn enumerate_task_tids_reads_numeric_entries_and_falls_back_to_pid() {
     #[cfg(target_os = "linux")]
     {
         let self_pid = std::process::id();
-        let live_tids = enumerate_task_tids(self_pid);
+        let live_tids = super::live::enumerate_task_tids(self_pid);
         assert!(
             live_tids.contains(&self_pid),
             "live /proc/{self_pid}/task should include main thread TID"

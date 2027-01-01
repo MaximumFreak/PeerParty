@@ -1207,7 +1207,6 @@ dependencies = [
 name = "peerparty_scan"
 version = "2.0.0-beta.2"
 dependencies = [
- "libc",
  "peerparty_core",
  "peerparty_protocol",
  "peerparty_rt",

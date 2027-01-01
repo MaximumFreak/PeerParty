@@ -41,7 +41,7 @@ use crate::util::json::Json;
 
 /// Lifecycle phase of the hook-to-host IPC link.
 #[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum IpcPhase {
     Disconnected = 0,
     Connected = 1,
@@ -163,8 +163,16 @@ pub fn hand_over() {
 /// thread continues forwarding live LAN/internet peer state (`bridge: true`) to
 /// the host overlay.
 pub fn share_with_child() {
-    let prev = IpcPhase::from_u8(STATE.phase.swap(IpcPhase::Shared as u8, Ordering::AcqRel));
-    if prev == IpcPhase::Connected {
+    let res = STATE
+        .phase
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |p| {
+            let cur = IpcPhase::from_u8(p);
+            matches!(cur, IpcPhase::Disconnected | IpcPhase::Connected)
+                .then_some(IpcPhase::Shared as u8)
+        });
+    if let Ok(prev) = res
+        && IpcPhase::from_u8(prev) == IpcPhase::Connected
+    {
         log!(
             "ipc: sharing host with the game this bridge started; keeping network state updates live"
         );
@@ -174,9 +182,16 @@ pub fn share_with_child() {
 /// Whether this process has let the host go (or shared it) with a program it started.
 pub fn handed_over() -> bool {
     matches!(
-        phase(Ordering::Relaxed),
+        phase(Ordering::Acquire),
         IpcPhase::HandedOver | IpcPhase::Shared
     )
+}
+
+/// Whether this process has handed the host completely over to a child it started
+/// (`IpcPhase::HandedOver` only; false in `IpcPhase::Shared`, where this process keeps
+/// the LAN/ipfwd bridge alive).
+pub fn handed_over_exclusively() -> bool {
+    phase(Ordering::Acquire) == IpcPhase::HandedOver
 }
 
 /// Sends one message to the host (dropped when there's none or the queue is full).
@@ -389,9 +404,12 @@ fn serve(up: Up, down: impl Read) {
             return;
         }
         *out = Some(tx);
-        STATE
-            .phase
-            .store(IpcPhase::Connected as u8, Ordering::Release);
+        let _ = STATE.phase.compare_exchange(
+            IpcPhase::Disconnected as u8,
+            IpcPhase::Connected as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
     if let Err(e) = std::thread::Builder::new()
         .name("peerparty-ipc-out".into())
@@ -411,7 +429,7 @@ fn serve(up: Up, down: impl Read) {
     let mut line = Vec::new();
     while read_line_capped(&mut reader, &mut line, MAX_HOST_LINE) {
         if matches!(
-            phase(Ordering::Relaxed),
+            phase(Ordering::Acquire),
             IpcPhase::HandedOver | IpcPhase::Shared
         ) {
             return;
@@ -427,7 +445,7 @@ fn serve(up: Up, down: impl Read) {
         }
     }
     if matches!(
-        phase(Ordering::Relaxed),
+        phase(Ordering::Acquire),
         IpcPhase::HandedOver | IpcPhase::Shared
     ) {
         return;

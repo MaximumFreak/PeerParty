@@ -212,7 +212,7 @@ where
 }
 
 /// Handles outbound capture, viewport reporting, and inbound overlay blitting for `swap`.
-fn on_present(swap: usize, lower: bool) {
+fn on_present(swap: usize, lower: bool, cached_desc: Option<SwapChainDesc>) {
     let f = frame();
     let cap = capture::enabled();
     let dirty = STATE.viewport_dirty.swap(false, Ordering::AcqRel);
@@ -226,8 +226,12 @@ fn on_present(swap: usize, lower: bool) {
     let Some(swap_ref) = (unsafe { ComRef::<IDXGISwapChain>::from_raw(swap) }) else {
         return;
     };
-    let Ok(desc) = swap_ref.desc() else {
-        return;
+    let desc = match cached_desc {
+        Some(d) => d,
+        None => match swap_ref.desc() {
+            Ok(d) => d,
+            Err(_) => return,
+        },
     };
     if desc.width > 0 && desc.height > 0 {
         super::fullscreen::note_backbuffer_size(swap, desc.width, desc.height);
@@ -273,44 +277,69 @@ fn on_present(swap: usize, lower: bool) {
     // are never nested at `LockLevel::Video`.
     let space = color_space(swap, desc.format);
     let hdr10 = space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
-    // Query the device outside `STATE.states` so `GetDevice` and temporary COM `Release`
-    // never run while holding `LockLevel::Video` (AB-BA deadlock avoidance).
-    let cached_kind = {
-        let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
-        st.peek_mut(swap).map(|s| s.kind)
-    };
-    let held_device = query_device(&swap_ref, cached_kind);
+    // Fast path: when `swap` is tracked with a live `ID3DDestructionNotifier`, take its
+    // resources under a single `STATE.states` lock and skip per-frame `GetDevice` QI.
     let mut need_d3d12_install = false;
     let mut register_notifier = None;
-    let (kind, mut restore) = {
-        let mut evicted = Vec::new();
+    let (fast_hit, cached_kind) = {
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
-        let (s, unused_device) = state_for(
-            &mut st,
-            swap,
-            held_device,
-            desc.window,
-            &mut evicted,
-            &mut register_notifier,
-        );
-        s.in_present = s.in_present.saturating_add(1);
-        let guard = PresentRestoreGuard::new(
-            &STATE,
-            swap,
-            s.epoch,
-            s.resize_gen,
-            s.drawer.take(),
-            std::mem::take(&mut s.capture11),
-            std::mem::take(&mut s.capture12),
-        );
-        let kind = s.kind;
-        drop(st);
-        drop(unused_device);
-        if !evicted.is_empty() {
-            capture::clear_surface_for(&collect_generations(&evicted));
-            drop(evicted);
+        match st.get_mut(swap) {
+            Some(s) if s.notifier_registered => {
+                if desc.window != 0 {
+                    s.window = desc.window;
+                }
+                s.in_present = s.in_present.saturating_add(1);
+                let kind = s.kind;
+                let guard = PresentRestoreGuard::new(
+                    &STATE,
+                    swap,
+                    s.epoch,
+                    s.resize_gen,
+                    s.drawer.take(),
+                    std::mem::take(&mut s.capture11),
+                    std::mem::take(&mut s.capture12),
+                );
+                (Some((kind, guard)), None)
+            }
+            Some(s) => (None, Some(s.kind)),
+            None => (None, None),
         }
-        (kind, guard)
+    };
+    let (kind, mut restore) = match fast_hit {
+        Some(hit) => hit,
+        None => {
+            // Query the device outside `STATE.states` so `GetDevice` and temporary COM
+            // `Release` never run while holding `LockLevel::Video` (AB-BA deadlock avoidance).
+            let held_device = query_device(&swap_ref, cached_kind);
+            let mut evicted = Vec::new();
+            let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
+            let (s, unused_device) = state_for(
+                &mut st,
+                swap,
+                held_device,
+                desc.window,
+                &mut evicted,
+                &mut register_notifier,
+            );
+            s.in_present = s.in_present.saturating_add(1);
+            let guard = PresentRestoreGuard::new(
+                &STATE,
+                swap,
+                s.epoch,
+                s.resize_gen,
+                s.drawer.take(),
+                std::mem::take(&mut s.capture11),
+                std::mem::take(&mut s.capture12),
+            );
+            let kind = s.kind;
+            drop(st);
+            drop(unused_device);
+            if !evicted.is_empty() {
+                capture::clear_surface_for(&collect_generations(&evicted));
+                drop(evicted);
+            }
+            (kind, guard)
+        }
     };
     match kind {
         Kind::D3d11(dev) => {
@@ -363,8 +392,15 @@ fn on_present(swap: usize, lower: bool) {
         }
     }
     drop(restore);
-    if let Some(epoch) = register_notifier {
-        register_swap_destruction_notifier(&swap_ref, epoch);
+    if let Some(epoch) = register_notifier
+        && register_swap_destruction_notifier(&swap_ref, epoch)
+    {
+        let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
+        if let Some(s) = st.peek_mut(swap)
+            && s.epoch == epoch
+        {
+            s.notifier_registered = true;
+        }
     }
     if need_d3d12_install {
         d3d12::install();
@@ -424,7 +460,20 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
     let mut pace_active = false;
     let mut suppress_sync = false;
     if outer && flags & 1 == 0 {
-        let lower = super::lower_layer_presents(|| window_of(swap));
+        let mut cached_desc = None;
+        let lower = super::lower_layer_presents(|| {
+            // SAFETY: `swap` is a live `IDXGISwapChain` pointer during the active hook call.
+            let desc = unsafe { ComRef::<IDXGISwapChain>::from_raw(swap) }
+                .and_then(|swap_ref| swap_ref.desc().ok());
+            match desc {
+                Some(d) => {
+                    let window = d.window;
+                    cached_desc = Some(d);
+                    window
+                }
+                None => 0,
+            }
+        });
         if !lower {
             super::presented();
             pace_active = capture::pacing_wanted();
@@ -436,7 +485,7 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
             suppress_sync = true;
         }
 
-        let _ = std::panic::catch_unwind(|| on_present(swap, lower));
+        let _ = std::panic::catch_unwind(|| on_present(swap, lower, cached_desc));
     }
     let hr = {
         let _real_guard = super::enter_real_present();

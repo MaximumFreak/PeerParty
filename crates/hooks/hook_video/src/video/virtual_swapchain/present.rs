@@ -271,7 +271,7 @@ pub(super) fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
     };
     crate::video::presented();
 
-    let (should_pace, fallback_sleep, waitable_sem, pending_wait) = {
+    let (w, h, hwnd, api, report_vp, should_pace, fallback_sleep, waitable_sem, pending_wait) = {
         let mut inner = crate::sys::lock(&com.inner);
         let (w, h, hwnd) = (inner.desc.width, inner.desc.height, inner.hwnd);
         if w > 0 && h > 0 {
@@ -281,8 +281,7 @@ pub(super) fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
             }
         }
         let api = inner.backend.api_name();
-        crate::video::note_higher_layer_present(hwnd, api);
-        crate::video::report_viewport(w, h, hwnd, api);
+        let report_vp = inner.viewport_dirty;
         inner.ensure_reported();
 
         let cur = inner.current_slot;
@@ -384,15 +383,25 @@ pub(super) fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
             assign_slot(&mut inner, res.update_copy_slot, next);
         }
 
+        inner.viewport_dirty = false;
         let should_pace = capture::pacing_wanted();
         let fallback_sleep = compute_vsync_sleep(&mut inner, should_pace, sync_interval);
         (
+            w,
+            h,
+            hwnd,
+            api,
+            report_vp,
             should_pace,
             fallback_sleep,
             inner.waitable_sem,
             pending_wait,
         )
     };
+    crate::video::note_higher_layer_present(hwnd, api);
+    if report_vp {
+        crate::video::report_viewport(w, h, hwnd, api);
+    }
 
     if let Some((
         pub_slot,
@@ -581,6 +590,7 @@ pub(super) fn resize_impl(
         inner.source_size = (rw, rh);
         inner.current_slot = 0;
         inner.reported_epoch = 0;
+        inner.viewport_dirty = true;
         inner.ensure_reported_replacing(prev_gen);
         (rw, rh, inner.hwnd)
     };

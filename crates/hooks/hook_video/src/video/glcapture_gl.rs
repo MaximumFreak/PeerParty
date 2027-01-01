@@ -177,6 +177,7 @@ pub(super) struct BlitStateGuard<'a> {
     prev_draw_fbo: i32,
     prev_read_buf: i32,
     changed_read_buf: bool,
+    read_fbo_changed: bool,
     prev_scissor: bool,
     prev_srgb: bool,
 }
@@ -193,20 +194,18 @@ impl<'a> BlitStateGuard<'a> {
         unsafe {
             (f.get_integer)(READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
             (f.get_integer)(DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
-            if prev_read_fbo == 0 {
-                (f.get_integer)(READ_BUFFER, &mut prev_read_buf);
-            }
         }
         // SAFETY: Caller guarantees a compatible OpenGL context is current on this thread.
         let prev_scissor = unsafe { (f.is_enabled)(SCISSOR_TEST) } != 0;
         // SAFETY: Caller guarantees a compatible OpenGL context is current on this thread.
         let prev_srgb = unsafe { (f.is_enabled)(FRAMEBUFFER_SRGB) } != 0;
+        let read_fbo_changed = prev_read_fbo != 0;
         // SAFETY: Caller guarantees a compatible OpenGL context is current on this thread.
         unsafe {
-            if prev_read_fbo != 0 {
+            if read_fbo_changed {
                 (f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
-                (f.get_integer)(READ_BUFFER, &mut prev_read_buf);
             }
+            (f.get_integer)(READ_BUFFER, &mut prev_read_buf);
             if prev_scissor {
                 (f.disable)(SCISSOR_TEST);
             }
@@ -220,9 +219,14 @@ impl<'a> BlitStateGuard<'a> {
             prev_draw_fbo,
             prev_read_buf,
             changed_read_buf: false,
+            read_fbo_changed,
             prev_scissor,
             prev_srgb,
         }
+    }
+
+    pub(super) fn mark_read_fbo_changed(&mut self) {
+        self.read_fbo_changed = true;
     }
 
     /// # Safety
@@ -248,10 +252,16 @@ impl Drop for BlitStateGuard<'_> {
                 (self.f.enable)(SCISSOR_TEST);
             }
             if self.changed_read_buf && self.prev_read_buf >= 0 {
-                (self.f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
+                if self.read_fbo_changed {
+                    (self.f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
+                }
                 (self.f.read_buffer)(self.prev_read_buf as u32);
+                if self.prev_read_fbo != 0 {
+                    (self.f.bind_framebuffer)(READ_FRAMEBUFFER, self.prev_read_fbo.max(0) as u32);
+                }
+            } else if self.read_fbo_changed {
+                (self.f.bind_framebuffer)(READ_FRAMEBUFFER, self.prev_read_fbo.max(0) as u32);
             }
-            (self.f.bind_framebuffer)(READ_FRAMEBUFFER, self.prev_read_fbo.max(0) as u32);
             (self.f.bind_framebuffer)(DRAW_FRAMEBUFFER, self.prev_draw_fbo.max(0) as u32);
         }
     }

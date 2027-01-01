@@ -30,16 +30,16 @@ impl UdpAliasBuf {
     pub(super) fn new() -> Self {
         Self {
             frame: vec![0u8; 65536 + 4],
-            extra: (0..UDP_RECV_BATCH).map(|_| vec![0u8; 65536]).collect(),
+            extra: (0..UDP_RECV_BATCH).map(|_| vec![0u8; 65536 + 4]).collect(),
             batch: Vec::with_capacity(UDP_RECV_BATCH),
         }
     }
 }
 
 /// Drains up to `UDP_RECV_BATCH` immediately-available datagrams from a non-blocking
-/// alias socket, prepends `[remote_port, local_port]` in `bufs.frame`, and invokes
-/// `on_frame` for each datagram from our game's socket. Returns `true` if at least one
-/// datagram was forwarded.
+/// alias socket, prepends `[remote_port, local_port]` in place using 4-byte buffer
+/// headroom, and invokes `on_frame` for each datagram from our game's socket. Returns
+/// `true` if at least one datagram was forwarded.
 pub(super) fn drain_udp_alias(
     sock: &UdpSocket,
     target_ip: IpAddr,
@@ -49,17 +49,18 @@ pub(super) fn drain_udp_alias(
     mut on_frame: impl FnMut(&[u8]),
 ) -> bool {
     bufs.batch.clear();
-    crate::sys::recv_batch_nonblocking(sock, &mut bufs.extra, 0, &mut bufs.batch);
-    let rem_b = remote_port.to_be_bytes();
-    let loc_b = local_port.to_be_bytes();
-    if let Some(hdr) = bufs.frame.get_mut(..4) {
-        hdr.copy_from_slice(&[rem_b[0], rem_b[1], loc_b[0], loc_b[1]]);
-    } else {
-        return false;
-    }
+    crate::sys::recv_batch_nonblocking_with_headroom(sock, &mut bufs.extra, 0, 4, &mut bufs.batch);
+    let [r0, r1] = remote_port.to_be_bytes();
+    let [l0, l1] = local_port.to_be_bytes();
+    let hdr_bytes = [r0, r1, l0, l1];
     if bufs.batch.is_empty() {
         // Fallback single non-blocking read: receives 0-byte datagrams and clears pending
         // socket errors (e.g. ICMP port unreachable) that FIONREAD reports as 0 bytes.
+        if let Some(hdr) = bufs.frame.get_mut(..4) {
+            hdr.copy_from_slice(&hdr_bytes);
+        } else {
+            return false;
+        }
         let Some(body) = bufs.frame.get_mut(4..) else {
             return false;
         };
@@ -82,14 +83,14 @@ pub(super) fn drain_udp_alias(
         if from.port() != local_port || (ip != target_ip && !ip.is_loopback()) {
             continue;
         }
-        let Some(src) = bufs.extra.get(idx).and_then(|b| b.get(..len)) else {
+        let Some(buf) = bufs.extra.get_mut(idx) else {
             continue;
         };
-        let Some(dst) = bufs.frame.get_mut(4..4 + len) else {
+        let Some(hdr) = buf.get_mut(..4) else {
             continue;
         };
-        dst.copy_from_slice(src);
-        let Some(pkt) = bufs.frame.get(..len + 4) else {
+        hdr.copy_from_slice(&hdr_bytes);
+        let Some(pkt) = buf.get(..len + 4) else {
             continue;
         };
         forwarded = true;

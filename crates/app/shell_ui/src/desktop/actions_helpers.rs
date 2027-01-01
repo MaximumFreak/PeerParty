@@ -2,12 +2,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use eframe::egui::{self, Rect};
+use eframe::egui;
 
 use super::*;
 use crate::backend::{AppBackend, GameSource, ScanEvent as Found};
 use peerparty_rt::t;
-use peerparty_ui_kit::shared;
 
 pub(super) fn bat_text(s: &str) -> String {
     s.replace('%', "%%")
@@ -169,11 +168,6 @@ pub(crate) fn source_name(s: GameSource) -> &'static str {
     }
 }
 
-/// PeerParty's mark: delegates to the shared 3-node brand mark (`ui/shared.rs`).
-pub(crate) fn brand_mark(p: &egui::Painter, r: Rect) {
-    shared::brand_mark(p, r);
-}
-
 /// egui's file loader wants `file:///C:/...` on Windows, `file://server/share/...` for
 /// UNC paths, and `file:///path/...` on POSIX.
 pub(crate) fn file_uri(p: &Path) -> String {
@@ -247,12 +241,14 @@ pub(crate) fn icon_worker(
     std::thread::spawn(move || {
         for job in req_rx {
             let icon = backend.load_icon_rgba(&job.exe, job.png.as_deref(), 128);
-            let glow = job
+            let glow = match job
                 .picture
                 .as_deref()
                 .and_then(|p| backend.load_image_thumbnail(p, 24))
-                .or_else(|| icon.clone())
-                .and_then(|img| theme::glow_of(&img.rgba));
+            {
+                Some(img) => theme::glow_of(&img.rgba),
+                None => icon.as_ref().and_then(|img| theme::glow_of(&img.rgba)),
+            };
             if res_tx
                 .send(IconDone {
                     key: job.key,

@@ -136,17 +136,10 @@ impl IdleShellUi {
                 Arc::clone(&self.backend),
             )));
         }
-        match &mut self.desktop {
-            DesktopSlot::Owned(d) => d,
-            DesktopSlot::Shared(_) => {
-                panic!(
-                    "IdleShellUi::desktop_mut called while DesktopState is shared; expected owned"
-                )
-            }
-            DesktopSlot::Empty => {
-                panic!("IdleShellUi::desktop_mut failed to initialize empty DesktopState")
-            }
-        }
+        let DesktopSlot::Owned(d) = &mut self.desktop else {
+            panic!("IdleShellUi::desktop_mut called while DesktopState is shared; expected owned");
+        };
+        d
     }
 
     /// Temporarily takes ownership of the embedded [`DesktopState`], if owned.
@@ -362,20 +355,9 @@ impl<S> ShellUi<S> {
         crate::osk::can_open_osk_for(pad_mode, on_steamos)
     }
 
-    /// Unified SteamOS on-screen keyboard trigger with 600 ms debounce using an explicit
-    /// `on_steamos` flag (so callers owning `SteamOsState` stay in sync with `can_open_osk_for`).
-    /// Returns `true` when OSK mode is active so callers suppress `Key::Enter` unfocus.
-    pub fn trigger_osk_for_state(
-        osk_last_at: &mut Option<Instant>,
-        pad_mode: bool,
-        on_steamos: bool,
-    ) -> bool {
-        crate::osk::trigger_osk_for_state(osk_last_at, pad_mode, on_steamos)
-    }
-
     /// Triggers the SteamOS on-screen keyboard using this shell's internal debounce timer.
     pub fn trigger_osk_for(&mut self, pad_mode: bool, on_steamos: bool) -> bool {
-        Self::trigger_osk_for_state(&mut self.input.osk_last_at, pad_mode, on_steamos)
+        crate::osk::trigger_osk_for_state(&mut self.input.osk_last_at, pad_mode, on_steamos)
     }
 
     /// Unified SteamOS on-screen keyboard trigger with 600 ms debounce.

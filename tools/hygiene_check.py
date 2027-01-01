@@ -622,7 +622,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Rewrite tools/file_size_baseline.json, tools/fn_size_baseline.json, "
-            "and tools/unsafe_safety_baseline.json to exact current counts"
+            "tools/unsafe_safety_baseline.json, and tools/glob_reexports_baseline.json "
+            "to exact current counts"
         ),
     )
     args = parser.parse_args(argv)

@@ -505,11 +505,26 @@ fn virtual_kbm_async_key_state() {
         },
         ..Default::default()
     };
-    assert_eq!(virtual_async_key_state(0x57, &snap), i16::MIN);
-    assert_eq!(virtual_async_key_state(0x41, &snap), 0);
-    assert_eq!(virtual_async_key_state(0x01, &snap), i16::MIN);
-    assert_eq!(virtual_async_key_state(0x02, &snap), 0);
-    assert_eq!(virtual_async_key_state(0x06, &snap), i16::MIN);
+    assert_eq!(
+        kbm::virtual_kbm_key_state(0x57, &snap.keyboard, &snap.mouse),
+        i16::MIN
+    );
+    assert_eq!(
+        kbm::virtual_kbm_key_state(0x41, &snap.keyboard, &snap.mouse),
+        0
+    );
+    assert_eq!(
+        kbm::virtual_kbm_key_state(0x01, &snap.keyboard, &snap.mouse),
+        i16::MIN
+    );
+    assert_eq!(
+        kbm::virtual_kbm_key_state(0x02, &snap.keyboard, &snap.mouse),
+        0
+    );
+    assert_eq!(
+        kbm::virtual_kbm_key_state(0x06, &snap.keyboard, &snap.mouse),
+        i16::MIN
+    );
 }
 
 #[test]

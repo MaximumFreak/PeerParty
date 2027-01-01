@@ -174,6 +174,26 @@ crate::sys::ffi::ffi_fn! {
 pub(super) const PM_REMOVE: u32 = 0x0001;
 pub(super) const WM_MOUSEMOVE_ID: u32 = 0x0200;
 
+thread_local! {
+    /// Last `(hwnd, lparam)` refreshed by `refresh_dequeued_mouse_move` on this thread so
+    /// `focus_proc` skips a redundant second `on_forwarded_mouse_move` when the same
+    /// `WM_MOUSEMOVE` goes straight into `DispatchMessage`.
+    static LAST_DEQUEUED_MOVE: std::cell::Cell<Option<(usize, isize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Returns `true` if the exact same `(hwnd, lparam)` `WM_MOUSEMOVE` was just refreshed
+/// on dequeue on this thread, and always clears the cached entry.
+pub(super) fn take_dequeued_mouse_move(hwnd: usize, lparam: isize) -> bool {
+    LAST_DEQUEUED_MOVE.with(|c| c.take() == Some((hwnd, lparam)))
+}
+
+/// Clears any cached dequeued `WM_MOUSEMOVE` on this thread so a stale entry never
+/// suppresses a later `WM_MOUSEMOVE` with matching coordinates.
+pub(super) fn clear_dequeued_mouse_move() {
+    LAST_DEQUEUED_MOVE.with(|c| c.set(None));
+}
+
 /// When a split-screen game consumes `WM_MOUSEMOVE` directly in `PeekMessage` / `GetMessage`
 /// (bypassing `DispatchMessage` / `focus_proc`), acknowledge `CursorChannel` and refresh
 /// `lparam` from the live projected cursor so coalescing never stalls.
@@ -182,12 +202,16 @@ pub(super) const WM_MOUSEMOVE_ID: u32 = 0x0200;
 /// If non-null, `msg` must be valid for reads and writes of a `Msg`.
 pub(super) unsafe fn refresh_dequeued_mouse_move(msg: *mut Msg) {
     if !STATE.focus_spoof.load(Ordering::Relaxed) || msg.is_null() {
+        clear_dequeued_mouse_move();
         return;
     }
     // SAFETY: Caller guarantees non-null msg is valid for read and write.
     let m = unsafe { &mut *msg };
     if m.message == WM_MOUSEMOVE_ID && m.hwnd != 0 {
         m.lparam = crate::input::on_forwarded_mouse_move(m.hwnd, m.lparam);
+        LAST_DEQUEUED_MOVE.with(|c| c.set(Some((m.hwnd as usize, m.lparam))));
+    } else {
+        clear_dequeued_mouse_move();
     }
 }
 

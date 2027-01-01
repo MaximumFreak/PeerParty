@@ -167,6 +167,7 @@ fn udp_reactor_multiplexes_concurrent_aliases() {
 
     let mut received: HashSet<(u16, u16, u8, u8)> = HashSet::new();
     let mut batch = Vec::new();
+    let mut last_send = Instant::now();
     let _ = wait_until(Duration::from_secs(5), || {
         a.tick();
         b.tick();
@@ -180,6 +181,16 @@ fn udp_reactor_multiplexes_concurrent_aliases() {
             {
                 received.insert((dst, src, payload[0], payload[1]));
             }
+        }
+        if received.len() < 12 && last_send.elapsed() >= Duration::from_millis(250) {
+            for seq in 0..3u8 {
+                for (idx, (g, remote, local)) in games.iter().enumerate() {
+                    if !received.contains(&(*remote, *local, idx as u8, seq)) {
+                        g.send_to(&[idx as u8, seq], vias[idx]).unwrap();
+                    }
+                }
+            }
+            last_send = Instant::now();
         }
         received.len() >= 12
     });

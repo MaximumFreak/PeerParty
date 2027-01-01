@@ -41,11 +41,6 @@ struct WsState {
     clients: Vec<WsClient>,
 }
 
-/// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
-pub fn register_search_waiter(search_id: u64) -> crate::util::baas::SearchWaiter {
-    search::register_search_waiter(search_id)
-}
-
 fn state() -> &'static Mutex<WsState> {
     static STATE: OnceLock<Mutex<WsState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("colyseus.ws", WsState::default()))

@@ -2697,7 +2697,6 @@ dependencies = [
 name = "peerparty_scan"
 version = "2.0.0-beta.2"
 dependencies = [
- "libc",
  "peerparty_base",
  "peerparty_core",
  "peerparty_protocol",
@@ -2765,7 +2764,6 @@ dependencies = [
  "peerparty_base",
  "peerparty_input",
  "peerparty_rt",
- "regex",
 ]
 
 [[package]]

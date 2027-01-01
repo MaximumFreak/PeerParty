@@ -7,7 +7,7 @@ use super::super::fx;
 use super::super::icons::Icon;
 use super::super::nav::{self, NavFlags};
 use super::super::theme::{self, ACCENT, ACCENT_HI, CARD_HI, FIELD, TEXT, TEXT2, TEXT3, VIOLET};
-use super::{focused, mark_value_changed, nav_mode, pad_mode, ring, scroll_focused_into_view};
+use super::{mark_value_changed, nav_mode, pad_mode, ring, scroll_focused_into_view};
 
 /// Options side by side, one chosen. Each is its own focus stop. Returns whether the
 /// choice changed.
@@ -191,7 +191,7 @@ pub fn segmented_wide<T: PartialEq + Clone>(
         let hot = theme::anim(
             ui.ctx(),
             id.with(("hot", i)),
-            enabled && (resp.hovered() || focused(&resp)),
+            enabled && (resp.hovered() || super::is_focused(&resp)),
         );
         if enabled && hot > 0.0 && lit < 1.0 {
             p.rect_filled(
@@ -235,7 +235,7 @@ pub fn segmented_wide<T: PartialEq + Clone>(
 pub fn stepper(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
-    labels: &[String],
+    labels: &[impl AsRef<str>],
     index: &mut usize,
     width: f32,
 ) -> Response {
@@ -298,7 +298,7 @@ pub fn stepper(
     let hot = theme::anim(
         ui.ctx(),
         id.with("hot"),
-        enabled && (resp.hovered() || focused(&resp)),
+        enabled && (resp.hovered() || super::is_focused(&resp)),
     );
     let press = theme::anim(
         ui.ctx(),
@@ -341,15 +341,7 @@ pub fn stepper(
                 Color32::from_white_alpha((16.0 * r_hot) as u8),
             );
         }
-        let top_hi = Rect::from_min_size(
-            rect.min + vec2(9.0, 1.0),
-            vec2((rect.width() - 18.0).max(0.0), 1.0),
-        );
-        p.rect_filled(
-            top_hi,
-            0.5,
-            Color32::from_white_alpha((10.0 + 12.0 * hot) as u8),
-        );
+        fx::paint_top_hairline(p, rect, 9.0, (10.0 + 12.0 * hot) as u8);
     }
     p.rect_stroke(
         rect,
@@ -383,7 +375,7 @@ pub fn stepper(
         );
     };
     let y_off = 0.6 * press;
-    let nav_focused = focused(&resp);
+    let nav_focused = super::is_focused(&resp);
     let l_lit = if nav_focused { 1.0 } else { l_hot };
     let r_lit = if nav_focused { 1.0 } else { r_hot };
     arrow(
@@ -398,7 +390,7 @@ pub fn stepper(
         r_lit,
         nav_focused,
     );
-    let label = labels.get(*index).map(String::as_str).unwrap_or("");
+    let label = labels.get(*index).map(AsRef::as_ref).unwrap_or("");
     let text_col = if enabled { TEXT } else { TEXT3 };
     let text_rect = rect.shrink2(vec2(32.0, 0.0));
     let galley = p.layout(
@@ -432,7 +424,7 @@ pub fn stepper(
             vscroll().max_height(320.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (i, l) in labels.iter().enumerate() {
-                    let item = menu_item(ui, None, l, i == *index);
+                    let item = menu_item(ui, None, l.as_ref(), i == *index);
                     if focus_selected_on_open && i == *index {
                         item.request_focus();
                         item.scroll_to_me(Some(egui::Align::Center));
@@ -472,13 +464,12 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     let mut elided = false;
-    nav::register(ui, &resp);
     scroll_focused_into_view(ui, &resp);
     if ui.is_rect_visible(rect) {
         let hot = theme::anim(
             ui.ctx(),
             resp.id.with("hot"),
-            enabled && (resp.hovered() || focused(&resp)),
+            enabled && (resp.hovered() || super::is_focused(&resp)),
         );
         let sel = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
         let press = theme::anim(
@@ -490,11 +481,7 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -
         let r = 7.0;
         if sel > 0.01 {
             p.rect_filled(rect, r, ACCENT.gamma_multiply((0.18 + 0.08 * hot) * sel));
-            let top_hi = Rect::from_min_size(
-                rect.min + vec2(r, 1.0),
-                vec2((rect.width() - 2.0 * r).max(0.0), 1.0),
-            );
-            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * sel) as u8));
+            fx::paint_top_hairline(p, rect, r, (26.0 * sel) as u8);
             p.rect_stroke(
                 rect,
                 r,

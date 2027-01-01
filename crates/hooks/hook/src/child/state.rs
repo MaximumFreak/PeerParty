@@ -23,10 +23,16 @@ use super::types::{CreateInternal, is_helper_exe_name};
 ///   (`Relaxed`) are lock-free atomics.
 /// - Discovery caches (`enabled`, `is_helper`, `game_root`, `unreal_root`,
 ///   `package_roots`, `temp_roots`) are write-once `OnceLock`s, lock-free after init.
+struct PendingGrant {
+    pid: u32,
+    handle: usize,
+    share: bool,
+}
+
 pub(super) struct ChildState {
     pub(super) create: DetourSlot<CreateInternal>,
     /// The grant events made for followed children, by pid, until their claim is answered.
-    grants: Mutex<Vec<(u32, usize)>>,
+    grants: Mutex<Vec<PendingGrant>>,
     /// Whether a child's claim to be the game was granted (the first one only).
     granted: AtomicBool,
     /// Whether this process itself was started by a followed starter (`claim_later`).
@@ -59,21 +65,29 @@ impl ChildState {
         }
     }
 
-    pub(super) fn push_grant(&self, pid: u32, handle: usize) {
-        lock_ordered(&self.grants, LockLevel::SdkState, "child.grants").push((pid, handle));
+    pub(super) fn push_grant(&self, pid: u32, handle: usize, share: bool) {
+        lock_ordered(&self.grants, LockLevel::SdkState, "child.grants").push(PendingGrant {
+            pid,
+            handle,
+            share,
+        });
     }
 
     pub(super) fn remove_grant(&self, pid: u32) -> Option<usize> {
         let mut g = lock_ordered(&self.grants, LockLevel::SdkState, "child.grants");
-        g.iter().position(|(p, _)| *p == pid).map(|i| g.remove(i).1)
+        g.iter()
+            .position(|gr| gr.pid == pid)
+            .map(|i| g.remove(i).handle)
     }
 
     pub(super) fn retain_grants_without(&self, pid: u32) {
-        lock_ordered(&self.grants, LockLevel::SdkState, "child.grants").retain(|&(p, _)| p != pid);
+        lock_ordered(&self.grants, LockLevel::SdkState, "child.grants").retain(|gr| gr.pid != pid);
     }
 
     pub(super) fn has_pending_grants(&self) -> bool {
-        !lock_ordered(&self.grants, LockLevel::SdkState, "child.grants").is_empty()
+        lock_ordered(&self.grants, LockLevel::SdkState, "child.grants")
+            .iter()
+            .any(|gr| !gr.share)
     }
 
     /// Marks the overlay grant as claimed, returning `true` if another child already took it.

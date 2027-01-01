@@ -122,6 +122,58 @@ pub(super) unsafe fn arm_opt<T>(
     }
 }
 
+/// Arms the ANSI and UTF-16 `(Async, ResultSize, Result)` vtable method triads on `obj`,
+/// skipping any UTF-16 slot that aliases its ANSI counterpart.
+///
+/// # Safety
+///
+/// `obj` must be a valid COM-style object whose vtable contains all six slots with ABIs
+/// matching `A`, `S`, and `R`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pairs ANSI/UTF-16 async triplets (slots, detour slots, detours, labels) without an extra wrapper struct"
+)]
+pub(super) unsafe fn arm_async_aw<A, S, R>(
+    obj: usize,
+    slots_a: (usize, usize, usize),
+    slots_w: (usize, usize, usize),
+    detour_slots_a: (&DetourSlot<A>, &DetourSlot<S>, &DetourSlot<R>),
+    detour_slots_w: (&DetourSlot<A>, &DetourSlot<S>, &DetourSlot<R>),
+    detours_a: (A, S, R),
+    detours_w: (A, S, R),
+    labels: (&str, &str, &str, &str, &str, &str),
+) where
+    A: retour::Function + Copy + Send + Sync + 'static,
+    S: retour::Function + Copy + Send + Sync + 'static,
+    R: retour::Function + Copy + Send + Sync + 'static,
+{
+    // SAFETY: Caller guarantees `obj` implements the interface containing all six slots.
+    let (f_a, f_a_sz, f_a_res, f_w, f_w_sz, f_w_res) = unsafe {
+        (
+            method(obj, slots_a.0),
+            method(obj, slots_a.1),
+            method(obj, slots_a.2),
+            method(obj, slots_w.0),
+            method(obj, slots_w.1),
+            method(obj, slots_w.2),
+        )
+    };
+    if f_a.is_some() && f_a_sz.is_some() && f_a_res.is_some() {
+        // SAFETY: `method` verified every address lies inside `xgameruntime.dll`.
+        unsafe {
+            arm_opt(detour_slots_a.0, f_a, None, detours_a.0, labels.0);
+            arm_opt(detour_slots_a.1, f_a_sz, None, detours_a.1, labels.1);
+            arm_opt(detour_slots_a.2, f_a_res, None, detours_a.2, labels.2);
+        }
+    }
+    // SAFETY: `method` verified every address lies inside `xgameruntime.dll`.
+    unsafe {
+        arm_opt(detour_slots_w.0, f_w, f_a, detours_w.0, labels.3);
+        arm_opt(detour_slots_w.1, f_w_sz, f_a_sz, detours_w.1, labels.4);
+        arm_opt(detour_slots_w.2, f_w_res, f_a_res, detours_w.2, labels.5);
+    }
+}
+
 /// Hooks `IXNetworkingImpl` connectivity hint and per-URL security info queries so
 /// GDK titles reach PeerParty's local Xbox Live stand-in hosts even when the system
 /// runtime reports local-only connectivity or lacks NSAL data for those hosts.
@@ -166,52 +218,31 @@ pub(super) unsafe fn hook_networking(obj: usize) {
     }
     if !QUERY_SEC_A.is_armed() {
         // SAFETY: Caller guarantees `obj` implements `IXNetworkingImpl`.
-        let (f_a, f_a_sz, f_a_res, f_w, f_w_sz, f_w_res) = unsafe {
-            (
-                method(obj, SLOT_QUERY_SEC_A),
-                method(obj, SLOT_QUERY_SEC_A_SIZE),
-                method(obj, SLOT_QUERY_SEC_A_RESULT),
-                method(obj, SLOT_QUERY_SEC_W),
-                method(obj, SLOT_QUERY_SEC_W_SIZE),
-                method(obj, SLOT_QUERY_SEC_W_RESULT),
-            )
-        };
-        if f_a.is_some() && f_a_sz.is_some() && f_a_res.is_some() {
-            // SAFETY: `method` verified every address lies inside `xgameruntime.dll`.
-            unsafe {
-                arm_opt(&QUERY_SEC_A, f_a, None, query_sec_a, "QuerySecInfoA");
-                arm_opt(
-                    &QUERY_SEC_A_SIZE,
-                    f_a_sz,
-                    None,
-                    query_sec_a_size,
-                    "QuerySecInfoASize",
-                );
-                arm_opt(
-                    &QUERY_SEC_A_RESULT,
-                    f_a_res,
-                    None,
-                    query_sec_a_result,
-                    "QuerySecInfoAResult",
-                );
-            }
-        }
-        // SAFETY: `method` verified every address lies inside `xgameruntime.dll`.
         unsafe {
-            arm_opt(&QUERY_SEC_W, f_w, f_a, query_sec_w, "QuerySecInfoW");
-            arm_opt(
-                &QUERY_SEC_W_SIZE,
-                f_w_sz,
-                f_a_sz,
-                query_sec_w_size,
-                "QuerySecInfoWSize",
-            );
-            arm_opt(
-                &QUERY_SEC_W_RESULT,
-                f_w_res,
-                f_a_res,
-                query_sec_w_result,
-                "QuerySecInfoWResult",
+            arm_async_aw(
+                obj,
+                (
+                    SLOT_QUERY_SEC_A,
+                    SLOT_QUERY_SEC_A_SIZE,
+                    SLOT_QUERY_SEC_A_RESULT,
+                ),
+                (
+                    SLOT_QUERY_SEC_W,
+                    SLOT_QUERY_SEC_W_SIZE,
+                    SLOT_QUERY_SEC_W_RESULT,
+                ),
+                (&QUERY_SEC_A, &QUERY_SEC_A_SIZE, &QUERY_SEC_A_RESULT),
+                (&QUERY_SEC_W, &QUERY_SEC_W_SIZE, &QUERY_SEC_W_RESULT),
+                (query_sec_a, query_sec_a_size, query_sec_a_result),
+                (query_sec_w, query_sec_w_size, query_sec_w_result),
+                (
+                    "QuerySecInfoA",
+                    "QuerySecInfoASize",
+                    "QuerySecInfoAResult",
+                    "QuerySecInfoW",
+                    "QuerySecInfoWSize",
+                    "QuerySecInfoWResult",
+                ),
             );
         }
     }

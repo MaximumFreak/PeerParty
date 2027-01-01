@@ -53,32 +53,42 @@ pub(super) fn create_or_join_lobby_impl(
             callback: boxed,
         };
         let mut early_evicted_lan = Vec::new();
-        {
+        let pending_creates = {
             let mut st = lock_social(&state, "discord.social.lobby");
             register_pending_search(&mut st, search_id, op, &mut early_evicted_lan);
-        }
+            std::mem::take(&mut st.pending_lobby_creates)
+        };
+        super::super::state::drain_pending_lobby_creates(
+            &state,
+            pending_creates,
+            &mut early_evicted_lan,
+        );
         for evicted_id in early_evicted_lan {
             let _ = lan_ref.leave(&evicted_id);
         }
         return;
     }
-    let mut st = lock_social(&state, "discord.social.lobby");
-    // Offline / unit-test path: create locally immediately.
     let mut evicted_lan = Vec::new();
-    st.create_local_lobby(
-        secret_str,
-        lid,
-        lobby_metadata,
-        member_metadata,
-        &mut evicted_lan,
-    );
-    if let Some(created_cb) = st.on_lobby_created.clone()
-        && let Some(f) = created_cb.func
-    {
-        // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
-        st.push_cb(move || unsafe { f(lid, created_cb.user_data()) });
-    }
-    st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), lid));
+    let pending_creates = {
+        let mut st = lock_social(&state, "discord.social.lobby");
+        // Offline / unit-test path: create locally immediately.
+        st.create_local_lobby(
+            secret_str,
+            lid,
+            lobby_metadata,
+            member_metadata,
+            &mut evicted_lan,
+        );
+        if let Some(created_cb) = st.on_lobby_created.clone()
+            && let Some(f) = created_cb.func
+        {
+            // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
+            st.push_cb(move || unsafe { f(lid, created_cb.user_data()) });
+        }
+        st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), lid));
+        std::mem::take(&mut st.pending_lobby_creates)
+    };
+    super::super::state::drain_pending_lobby_creates(&state, pending_creates, &mut evicted_lan);
 }
 
 ffi_fn! {

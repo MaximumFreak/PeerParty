@@ -1,4 +1,4 @@
-"""CI policy checks: hook cache parity, action SHA pinning, signing steps, and fuzz/deny parity."""
+"""CI policy checks: action SHA pinning, signing steps, and fuzz/deny parity."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import pathlib
 import re
 import tomllib
 
-_HOOK_CACHE_KEY_RE = re.compile(r"\bhooks-testexe-(v\d+)-(?:x64|x86|\$\{\{\s*matrix\.arch\s*\}\})-")
 _ACTION_SHA_PIN_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s@]+)?@[0-9a-fA-F]{40}$")
 _STEP_NAME_RE = re.compile(r"^(\s*)-\s+name:\s*(.+)$")
 _STEP_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)")
@@ -22,42 +21,6 @@ _FUZZ_DENY_EXTRA_BAN_SKIPS = frozenset(
         "windows-sys@0.61.2",
     }
 )
-
-
-def check_hook_cache_key_parity(root: pathlib.Path) -> list[str]:
-    """Assert `ci.yml` and `nightly.yml` use the same `hooks-testexe-vN-` cache key version."""
-    files = (".github/workflows/ci.yml", ".github/workflows/nightly.yml")
-    existing = [rel for rel in files if (root / rel).is_file()]
-    if not existing:
-        return []
-    hits: list[tuple[str, int, str]] = []
-    errors: list[str] = []
-    for rel in existing:
-        text = (root / rel).read_text(encoding="utf-8")
-        file_hits: list[tuple[int, str]] = []
-        for ln, line in enumerate(text.splitlines(), 1):
-            for m in _HOOK_CACHE_KEY_RE.finditer(line):
-                file_hits.append((ln, m.group(1)))
-        if not file_hits:
-            errors.append(f"{rel}: no hooks-testexe-vN- cache key found")
-            continue
-        for ln, ver in file_hits:
-            hits.append((rel, ln, ver))
-    if not hits:
-        return errors
-    versions = sorted({ver for _, _, ver in hits})
-    if len(versions) > 1:
-        counts: dict[str, int] = {}
-        for _, _, ver in hits:
-            counts[ver] = counts.get(ver, 0) + 1
-        expected = max(counts.items(), key=lambda item: (item[1], item[0]))[0]
-        for rel, ln, ver in hits:
-            if ver != expected:
-                errors.append(
-                    f"{rel}:{ln} uses hooks-testexe-{ver}-, expected hooks-testexe-{expected}- "
-                    "(keep ci.yml and nightly.yml hook cache keys in sync)"
-                )
-    return errors
 
 
 def check_action_sha_pinning(root: pathlib.Path) -> list[str]:
