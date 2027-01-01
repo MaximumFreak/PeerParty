@@ -329,6 +329,11 @@
 
   // Decode adaptive dirty JPEG tiles into persistent canvas -> GPU CAS pass
   let tileBusy = false;
+  const tileJobs = [];
+  const tileXs = [];
+  const tileYs = [];
+  const tileWs = [];
+  const tileHs = [];
   async function handleTilePacket(u8, w, h) {
     if (tileBusy) { droppedInWindow++; return; }
     tileBusy = true;
@@ -341,7 +346,11 @@
       const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
       const count = dv.getUint16(0, true);
       let off = 2;
-      const jobs = [];
+      tileJobs.length = 0;
+      tileXs.length = 0;
+      tileYs.length = 0;
+      tileWs.length = 0;
+      tileHs.length = 0;
       for (let i = 0; i < count && off + 12 <= u8.byteLength; i++) {
         const tx = dv.getUint16(off, true);
         const ty = dv.getUint16(off + 2, true);
@@ -352,14 +361,22 @@
         if (off + len > u8.byteLength) break;
         const slice = u8.subarray(off, off + len);
         off += len;
-        jobs.push(createImageBitmap(new Blob([slice], { type: 'image/jpeg' })).then((bmp) => ({ tx, ty, tw, th, bmp })));
+        tileXs.push(tx);
+        tileYs.push(ty);
+        tileWs.push(tw);
+        tileHs.push(th);
+        tileJobs.push(createImageBitmap(new Blob([slice], { type: 'image/jpeg' })));
       }
-      const decoded = await Promise.all(jobs);
+      const decoded = await Promise.all(tileJobs);
       decUs = (performance.now() - tDec) * 1000;
       const tRen = performance.now();
-      for (const t of decoded) {
-        tileCtx.drawImage(t.bmp, t.tx, t.ty, t.tw, t.th);
-        t.bmp.close();
+      for (let i = 0; i < decoded.length; i++) {
+        const bmp = decoded[i];
+        try {
+          tileCtx.drawImage(bmp, tileXs[i], tileYs[i], tileWs[i], tileHs[i]);
+        } finally {
+          bmp.close();
+        }
       }
       renderer.draw(tileCanvas, w, h, sharpness, fitMode);
       renUs = (performance.now() - tRen) * 1000;
@@ -367,6 +384,7 @@
     } catch (_) {
       droppedInWindow++;
     } finally {
+      tileJobs.length = 0;
       tileBusy = false;
     }
   }
