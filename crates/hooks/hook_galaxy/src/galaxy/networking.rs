@@ -157,9 +157,43 @@ vmethod! {
     }
 }
 
+/// Drains arrived P2P packets and returns `galaxy.s` locked with them queued, avoiding
+/// separate lock/unlock cycles for `front_len`, `front`, and `peek_p2p`.
+fn take_packets_and_lock()
+-> crate::sys::lock_order::OrderedGuard<peerparty_core::sync::traced::MutexGuard<'static, State>> {
+    let Some(lan) = lan() else {
+        return crate::galaxy::lock_sdk(&S, "galaxy.s");
+    };
+    let mut batch = Vec::new();
+    let mut resolved = Vec::new();
+    loop {
+        batch.clear();
+        if lan.receive_batch_where_channel(PACKET_BATCH_LIMIT, |_, s| s == P2P, &mut batch) == 0 {
+            break;
+        }
+        resolved.reserve(batch.len());
+        for p in batch.drain(..) {
+            let from = galaxy_id(p.peer);
+            resolved.push((p.channel, from, p.data));
+        }
+    }
+    let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+    for (channel, from, data) in resolved.drain(..) {
+        let dropped = queue_packet(&mut st, channel, from, data);
+        if dropped > 0 {
+            crate::log_throttled!(2, |n| {
+                log!(
+                    "galaxy: {P2P_HELD_PACKETS} packets / {} MiB unread; channel {channel}'s oldest dropped (n={n})",
+                    P2P_HELD_BYTES >> 20
+                );
+            });
+        }
+    }
+    st
+}
+
 pub(super) fn front_len(channel: u8) -> Option<usize> {
-    take_packets();
-    let st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+    let st = take_packets_and_lock();
     st.packets
         .get(&channel)?
         .front()
@@ -167,8 +201,7 @@ pub(super) fn front_len(channel: u8) -> Option<usize> {
 }
 
 pub(super) fn front(channel: u8, take: bool) -> Option<(u64, Vec<u8>)> {
-    take_packets();
-    let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+    let mut st = take_packets_and_lock();
     let st = &mut *st;
     let q = st.packets.get_mut(&channel)?;
     if !take {
@@ -223,8 +256,7 @@ pub(super) fn peek_front_into(
 vmethod! {
     fn peek_p2p(_this: usize, dest: *mut u8, cap: u32, size: *mut u32, from: *mut u64, channel: u8) -> bool {
         ours();
-        take_packets();
-        let st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+        let st = take_packets_and_lock();
         peek_front_into(&st, channel, dest, cap, size, from)
     }
 }

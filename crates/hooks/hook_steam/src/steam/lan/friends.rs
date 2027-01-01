@@ -35,8 +35,8 @@ pub(super) fn real_friend_by_index(this: usize, index: i32, flags: i32) -> u64 {
     out
 }
 
-fn extra_friends_count(this: usize) -> usize {
-    let real = real_friends(this);
+fn extra_friends_count(this: usize, n: i32) -> usize {
+    let real = real_friends_with_count(this, n);
     lan_friends()
         .into_iter()
         .filter(|(p, _)| !real.contains(&steam_id(*p)))
@@ -58,15 +58,21 @@ type RealFriendsCache = (usize, Instant, Arc<[u64]>);
 /// a moment: games ask for the count every frame. Not HasFriend: some steam_api builds
 /// answer it yes for every SteamID, and one build's crashes on any call.
 pub(super) fn real_friends(this: usize) -> Arc<[u64]> {
-    static CACHE: Mutex<Option<RealFriendsCache>> = Mutex::new("steam.lan.friends.cache", None);
     let n = real_call!(
         "SteamAPI_ISteamFriends_GetFriendCount",
         fn(usize, i32) -> i32,
         0,
         this,
         FRIEND_FLAG_IMMEDIATE
-    )
-    .max(0);
+    );
+    real_friends_with_count(this, n)
+}
+
+/// Like [`real_friends`], reusing an already-fetched immediate friend count so
+/// `get_friend_count` does not call `GetFriendCount` twice.
+pub(super) fn real_friends_with_count(this: usize, n: i32) -> Arc<[u64]> {
+    static CACHE: Mutex<Option<RealFriendsCache>> = Mutex::new("steam.lan.friends.cache", None);
+    let n = n.max(0);
     {
         let cache = crate::steam::lock_sdk(&CACHE, "steam.lan.friends.cache");
         if let Some((at, when, ids)) = cache.as_ref()
@@ -97,7 +103,7 @@ crate::sys::ffi::ffi_fn! {
             flags
         );
         if flags & FRIEND_FLAG_IMMEDIATE != 0 {
-            real.max(0).saturating_add(i32::try_from(extra_friends_count(this)).unwrap_or(i32::MAX))
+            real.max(0).saturating_add(i32::try_from(extra_friends_count(this, real)).unwrap_or(i32::MAX))
         } else {
             real
         }
@@ -305,6 +311,11 @@ crate::sys::ffi::ffi_fn! {
                 let k = crate::sys::read::cstr(key as usize).unwrap_or_default();
                 let v = net::lan()
                     .and_then(|l| {
+                        if !k.starts_with(KEY_PREFIX)
+                            && let Some(exact) = l.presence_value(peer, &k)
+                        {
+                            return Some(ids_in_text(peer, exact));
+                        }
                         l.presence(peer)
                             .into_iter()
                             .find(|(x, _)| !x.starts_with(KEY_PREFIX) && x.eq_ignore_ascii_case(&k))

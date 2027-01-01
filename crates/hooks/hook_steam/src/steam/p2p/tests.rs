@@ -143,8 +143,8 @@ fn ext_inbox_demuxes_bounds_and_drops_cleanly() {
     assert_eq!(inbox.peek_len(true, 11_525_103), None);
 
     let got = inbox.take(false, 11_525_359).unwrap();
-    assert_eq!(got.peer, p2);
-    assert_eq!(got.data, b"bbbb");
+    assert_eq!(got.packet.peer, p2);
+    assert_eq!(got.payload(), b"bbbb");
     assert_eq!(inbox.peek_len(false, 11_525_359), None);
 
     // Direct channel numbers smuggled onto EXT_CHANNEL are rejected.

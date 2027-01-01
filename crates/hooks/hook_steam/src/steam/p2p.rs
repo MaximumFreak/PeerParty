@@ -464,18 +464,21 @@ fn p2p_read<const SERVER: bool>(
     remote: *mut u64,
     chan: i32,
 ) -> bool {
-    let Some(mut p) = lan().and_then(|l| take_packet(l, SERVER, chan)) else {
+    let Some((mut p, header_len)) = lan().and_then(|l| take_packet(l, SERVER, chan)) else {
         return false;
     };
-    crate::steam::lan::ids_in(p.peer, &mut p.data);
+    if let Some(payload) = p.data.get_mut(header_len..) {
+        crate::steam::lan::ids_in(p.peer, payload);
+    }
     let from = if SERVER { steam_id(p.peer) } else { sender(&p) };
     used(SERVER, from, chan);
     // A short buffer truncates; the packet is consumed either way.
-    let n = p.data.len().min(cap as usize);
+    let payload = p.data.get(header_len..).unwrap_or_default();
+    let n = payload.len().min(cap as usize);
     // SAFETY: caller supplies `dest` with `cap >= n` writable bytes, and nullable writable `size`/`remote`.
     unsafe {
         if n > 0 && !dest.is_null() {
-            std::ptr::copy_nonoverlapping(p.data.as_ptr(), dest, n);
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), dest, n);
         }
         if !size.is_null() {
             *size = n as u32;

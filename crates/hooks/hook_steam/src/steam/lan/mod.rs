@@ -55,15 +55,15 @@ fn init_book() -> Mutex<crate::steam::ids::Book> {
     Mutex::new("steam.lan.book", Default::default())
 }
 
-fn init_strings() -> Mutex<HashMap<String, Box<[u8]>>> {
-    Mutex::new("steam.lan.strings", HashMap::new())
+fn init_strings() -> RwLock<HashMap<String, Box<[u8]>>> {
+    RwLock::new(HashMap::new())
 }
 
 /// Consolidated runtime state for Steam LAN friends, presence, ID book, and C-string interning.
 ///
 /// # Lock ordering
 /// `my_presence` (`steam.lan.my_presence`), `book` (`steam.lan.book`), `strings`
-/// (`steam.lan.strings`), and top-level `REAL` (`RwLock`) are independent leaf locks;
+/// (`RwLock`), and top-level `REAL` (`RwLock`) are independent leaf locks;
 /// never hold more than one at a time, and never hold any of them across `lan.*` calls or
 /// Steam callback injection. `on`, `me`, and `own_checked` are lock-free atomics.
 pub(super) struct LanState {
@@ -71,7 +71,7 @@ pub(super) struct LanState {
     pub(super) my_presence: Mutex<BTreeMap<String, String>>,
     /// What each LAN player is shown as, and whether we clash (steamids.rs).
     pub(super) book: LazyLock<Mutex<crate::steam::ids::Book>>,
-    strings: LazyLock<Mutex<HashMap<String, Box<[u8]>>>>,
+    strings: LazyLock<RwLock<HashMap<String, Box<[u8]>>>>,
     /// Our SteamID once settled (0 until then).
     pub(super) me: AtomicU64,
     /// Whether `steamown` has been checked against `steam_api`'s SteamID after `me` settled.
@@ -369,8 +369,11 @@ pub fn c_str(s: &str) -> *const c_char {
     if s.is_empty() {
         return EMPTY_PADDED_CSTR.as_ptr();
     }
-    let mut m = crate::steam::lock_sdk(&STATE.strings, "steam.lan.strings");
-    // Most are asked for again and again: no new key then.
+    // Most are asked for again and again: read lock only on cache hit.
+    if let Some(c) = STATE.strings.read().get(s) {
+        return c.as_ptr().cast::<c_char>();
+    }
+    let mut m = STATE.strings.write();
     if let Some(c) = m.get(s) {
         return c.as_ptr().cast::<c_char>();
     }
