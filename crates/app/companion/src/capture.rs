@@ -464,7 +464,7 @@ impl FrameTap {
             };
             let rc = loop {
                 // SAFETY: `pfd` points to a single valid `pollfd` struct.
-                let rc = unsafe { libc::poll(&mut pfd, 1, 8) };
+                let rc = unsafe { libc::poll(&mut pfd, 1, 1) };
                 if rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                     continue;
                 }
@@ -887,9 +887,13 @@ mod win_d3d {
             // succeed so returning `None` never desynchronizes `hdr.release(...)` from
             // `hdr.stop_reading()`.
             let rel_val = if signal_release {
-                let completed = o.release.completed_value();
-                if completed != u64::MAX {
-                    self.release_val = self.release_val.max(completed);
+                // `ensure_opened` seeds `release_val` from `completed_value()` on open and
+                // generation switch; skip the redundant per-frame COM read once seeded.
+                if self.release_val == 0 {
+                    let completed = o.release.completed_value();
+                    if completed != u64::MAX {
+                        self.release_val = completed;
+                    }
                 }
                 self.release_val = self.release_val.wrapping_add(1);
                 self.ctx4.signal(&o.release, self.release_val);

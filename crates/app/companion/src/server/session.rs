@@ -397,13 +397,13 @@ pub(super) fn run_ws_session(
                 break;
             }
         }
-        if !pump_video_frame(&mut writer, &mut st) {
+        let mut now = Instant::now();
+        if !pump_video_frame(&mut writer, &mut st, &mut now) {
             break;
         }
         if st.enc.take_codec_changed() && !send_server_state(&mut writer, &st) {
             break;
         }
-        let now = Instant::now();
         if now.saturating_duration_since(st.last_status_push) >= STATUS_PUSH_INTERVAL {
             st.last_status_push = now;
             let tel = st.abr.telemetry();
@@ -778,9 +778,12 @@ fn drain_mailbox(
     !need_send_state || send_server_state(writer, st)
 }
 
-fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> bool {
-    let now = Instant::now();
-    if !st.abr.ready_for_frame(now) {
+fn pump_video_frame(
+    writer: &mut MaybeTlsWriter,
+    st: &mut SessionLoopState,
+    now: &mut Instant,
+) -> bool {
+    if !st.abr.ready_for_frame(*now) {
         return true;
     }
     let Some(src) = st.cached_source.as_ref() else {
@@ -807,7 +810,7 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
     );
     let enc_us = enc_t0.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
     let mut total_bytes = 0usize;
-    for (msg_type, flags, payload) in st.encode_packets.drain(..) {
+    for &(msg_type, flags, ref payload) in &st.encode_packets {
         if payload.is_empty() {
             continue;
         }
@@ -825,7 +828,7 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
             .saturating_add(hdr.len())
             .saturating_add(payload.len());
         let write_t0 = Instant::now();
-        if ws::write_frame_with_prefix(writer, ws::OP_BINARY, &hdr, &payload).is_err() {
+        if ws::write_frame_with_prefix(writer, ws::OP_BINARY, &hdr, payload).is_err() {
             // Never continue after a failed or timed-out `write_all`: a partial TLS record
             // or WebSocket frame would permanently desynchronize the wire stream.
             return false;
@@ -836,7 +839,8 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
     }
     if total_bytes > 0 {
         let _ = writer.flush();
-        st.abr.note_frame_sent(enc_us, total_bytes, Instant::now());
+        *now = Instant::now();
+        st.abr.note_frame_sent(enc_us, total_bytes, *now);
     }
     true
 }

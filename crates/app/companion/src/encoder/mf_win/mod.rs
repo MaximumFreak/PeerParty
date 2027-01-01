@@ -64,13 +64,17 @@ fn has_hw_mft(procs: &MfProcs, subtype: Guid) -> bool {
 
 /// Outcome of feeding one frame to [`MfHardwareEncoder::encode_rgba`].
 pub enum MfEncodeOutcome {
-    /// Hardware encoder emitted one or more Annex-B access units `(bytes, is_keyframe)`.
-    Frames(Vec<(Vec<u8>, bool)>),
+    /// Hardware encoder emitted one or more Annex-B access units in `out_frames`.
+    /// Call [`MfHardwareEncoder::take_out_frames`] to consume them.
+    Frames,
     /// Encoder accepted the frame (or is warming up) and needs more input before output.
     NeedMoreInput,
     /// Hardware MFT faulted; caller should fail open to another encoder.
     Fault,
 }
+
+const MAX_SPARE_BUFS: usize = 4;
+const MAX_SPARE_BUF_CAP: usize = 512 * 1024;
 
 /// Active Media Foundation hardware low-latency H.264 / HEVC video encoder.
 pub struct MfHardwareEncoder {
@@ -91,6 +95,8 @@ pub struct MfHardwareEncoder {
     fps: u32,
     frame_index: u64,
     nv12_scratch: Vec<u8>,
+    out_frames: Vec<(Vec<u8>, bool)>,
+    spare_bufs: Vec<Vec<u8>>,
 }
 
 // SAFETY: `MfHardwareEncoder` is exclusively owned and driven on the single Companion encoder thread.
@@ -250,7 +256,36 @@ impl MfHardwareEncoder {
             fps,
             frame_index: 0,
             nv12_scratch: vec![0u8; nv12_len],
+            out_frames: Vec::new(),
+            spare_bufs: Vec::new(),
         })
+    }
+
+    /// Takes the Annex-B access units emitted by the most recent [`Self::encode_rgba`] call.
+    pub fn take_out_frames(&mut self) -> Vec<(Vec<u8>, bool)> {
+        std::mem::take(&mut self.out_frames)
+    }
+
+    /// Restores the outer frame list container (clearing any leftover items and recycling their
+    /// backing buffers) so subsequent frames avoid reallocating the outer `Vec`.
+    pub fn restore_out_frames(&mut self, mut frames: Vec<(Vec<u8>, bool)>) {
+        for (buf, _) in frames.drain(..) {
+            self.recycle_frame_buf(buf);
+        }
+        self.out_frames = frames;
+    }
+
+    /// Returns a frame payload buffer to the small reusable pool to avoid 50-300 KB per-frame
+    /// heap allocations at 60-144 Hz. Oversized buffers (e.g. huge IDR keyframes) are dropped
+    /// back to the allocator rather than pinned indefinitely.
+    pub fn recycle_frame_buf(&mut self, mut buf: Vec<u8>) {
+        if buf.capacity() > 0
+            && buf.capacity() <= MAX_SPARE_BUF_CAP
+            && self.spare_bufs.len() < MAX_SPARE_BUFS
+        {
+            buf.clear();
+            self.spare_bufs.push(buf);
+        }
     }
 
     /// Returns the human-readable backend name.
@@ -371,28 +406,37 @@ impl MfHardwareEncoder {
             self.pending_force_idr = true;
         }
 
-        let mut out_frames: Vec<(Vec<u8>, bool)> = Vec::new();
+        let mut out_frames = std::mem::take(&mut self.out_frames);
+        for (buf, _) in out_frames.drain(..) {
+            self.recycle_frame_buf(buf);
+        }
         if self.is_async {
             if !self.pump_async_events(0) {
+                self.out_frames = out_frames;
                 return MfEncodeOutcome::Fault;
             }
             if !self.drain_async_outputs(&mut out_frames) {
+                self.out_frames = out_frames;
                 return MfEncodeOutcome::Fault;
             }
             if self.pending_need_input == 0 && out_frames.is_empty() {
                 if !self.pump_async_events(25) {
+                    self.out_frames = out_frames;
                     return MfEncodeOutcome::Fault;
                 }
                 if !self.drain_async_outputs(&mut out_frames) {
+                    self.out_frames = out_frames;
                     return MfEncodeOutcome::Fault;
                 }
             }
             if self.pending_need_input == 0 {
-                return if out_frames.is_empty() {
+                let outcome = if out_frames.is_empty() {
                     MfEncodeOutcome::NeedMoreInput
                 } else {
-                    MfEncodeOutcome::Frames(out_frames)
+                    MfEncodeOutcome::Frames
                 };
+                self.out_frames = out_frames;
+                return outcome;
             }
             self.pending_need_input -= 1;
         }
@@ -404,6 +448,7 @@ impl MfHardwareEncoder {
         rgba_to_nv12_bt709(pixels, stride, w, h, is_bgra, &mut self.nv12_scratch);
 
         let Some(sample) = create_nv12_sample(&self.procs, &self.nv12_scratch) else {
+            self.out_frames = out_frames;
             return MfEncodeOutcome::Fault;
         };
         let dur = 10_000_000i64 / i64::from(self.fps.max(1));
@@ -412,6 +457,7 @@ impl MfHardwareEncoder {
         sample_set_time(&sample, pts, dur);
 
         if !mft_process_input(&self.mft, 0, &sample) {
+            self.out_frames = out_frames;
             return MfEncodeOutcome::Fault;
         }
 
@@ -422,26 +468,32 @@ impl MfHardwareEncoder {
                 0
             };
             if !self.pump_async_events(wait_ms) {
+                self.out_frames = out_frames;
                 return MfEncodeOutcome::Fault;
             }
             if !self.drain_async_outputs(&mut out_frames) {
+                self.out_frames = out_frames;
                 return MfEncodeOutcome::Fault;
             }
         } else if !self.drain_sync_output(&mut out_frames) {
+            self.out_frames = out_frames;
             return MfEncodeOutcome::Fault;
         }
 
-        if out_frames.is_empty() {
+        let outcome = if out_frames.is_empty() {
             MfEncodeOutcome::NeedMoreInput
         } else {
-            MfEncodeOutcome::Frames(out_frames)
-        }
+            MfEncodeOutcome::Frames
+        };
+        self.out_frames = out_frames;
+        outcome
     }
 
     fn drain_async_outputs(&mut self, out: &mut Vec<(Vec<u8>, bool)>) -> bool {
-        let mut frame_buf = Vec::new();
+        let mut frame_buf = self.spare_bufs.pop().unwrap_or_default();
         while self.pending_have_output > 0 {
             self.pending_have_output -= 1;
+            frame_buf.clear();
             match mft_process_output(
                 &self.procs,
                 &self.mft,
@@ -451,25 +503,32 @@ impl MfHardwareEncoder {
             ) {
                 ProcessOutResult::Frame(is_key) => {
                     out.push((std::mem::take(&mut frame_buf), is_key));
+                    frame_buf = self.spare_bufs.pop().unwrap_or_default();
                 }
                 ProcessOutResult::NeedMoreInput => break,
                 ProcessOutResult::StreamChange => {
                     // On Async MFTs, renegotiate the output type and wait for the next
                     // `METransformHaveOutput` event rather than calling `ProcessOutput` again.
                     if !self.renegotiate_output_type() {
+                        self.recycle_frame_buf(frame_buf);
                         return false;
                     }
                     break;
                 }
-                ProcessOutResult::Fault => return false,
+                ProcessOutResult::Fault => {
+                    self.recycle_frame_buf(frame_buf);
+                    return false;
+                }
             }
         }
+        self.recycle_frame_buf(frame_buf);
         true
     }
 
     fn drain_sync_output(&mut self, out: &mut Vec<(Vec<u8>, bool)>) -> bool {
-        let mut frame_buf = Vec::new();
+        let mut frame_buf = self.spare_bufs.pop().unwrap_or_default();
         for _ in 0..2 {
+            frame_buf.clear();
             match mft_process_output(
                 &self.procs,
                 &self.mft,
@@ -481,15 +540,23 @@ impl MfHardwareEncoder {
                     out.push((frame_buf, is_key));
                     return true;
                 }
-                ProcessOutResult::NeedMoreInput => return true,
+                ProcessOutResult::NeedMoreInput => {
+                    self.recycle_frame_buf(frame_buf);
+                    return true;
+                }
                 ProcessOutResult::StreamChange => {
                     if !self.renegotiate_output_type() {
+                        self.recycle_frame_buf(frame_buf);
                         return false;
                     }
                 }
-                ProcessOutResult::Fault => return false,
+                ProcessOutResult::Fault => {
+                    self.recycle_frame_buf(frame_buf);
+                    return false;
+                }
             }
         }
+        self.recycle_frame_buf(frame_buf);
         true
     }
 
