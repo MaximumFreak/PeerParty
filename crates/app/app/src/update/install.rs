@@ -39,16 +39,22 @@ pub fn cancel() {
 /// Puts the downloaded `file` in place of the running binary and starts it. On success the
 /// window closes; on failure everything is as it was and [`Status`] says why.
 pub fn install(r: Release, file: PathBuf) -> bool {
+    if !matches!(status_snapshot(), Some(Status::Ready(..))) {
+        return false;
+    }
     if other_copies().is_some() {
-        set(Status::Failed(t!(
-            "update.install_failed",
-            why = t!("update.err_games")
-        )));
+        let mut guard = state().lock();
+        if matches!(*guard, Some(Status::Ready(..))) {
+            *guard = Some(Status::Failed(t!(
+                "update.install_failed",
+                why = t!("update.err_games")
+            )));
+        }
         return false;
     }
     {
         let mut guard = state().lock();
-        if matches!(*guard, Some(Status::Restarting)) {
+        if !matches!(*guard, Some(Status::Ready(..))) {
             return false;
         }
         *guard = Some(Status::Restarting);
@@ -60,6 +66,10 @@ pub fn install(r: Release, file: PathBuf) -> bool {
             false
         }
     }
+}
+
+fn status_snapshot() -> Option<Status> {
+    state().lock().clone()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -129,16 +139,19 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
             None => err,
         }));
     }
-    // Used up; left there, the next update's download would be saved as
-    // "peerparty (1).exe".
+    // Remove the temporary staging file once the new binary has started.
     let _ = std::fs::remove_file(file);
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
 pub(super) fn linux_install_target() -> Result<PathBuf, UpdateError> {
-    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(appimage));
+    if let Some(appimage) = std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        return Ok(appimage);
     }
     std::env::current_exe().map_err(|e| UpdateError(e.to_string()))
 }
@@ -177,6 +190,7 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
     let target = linux_install_target()?;
     let dir = target
         .parent()
+        .filter(|d| !d.as_os_str().is_empty())
         .ok_or_else(|| UpdateError("cannot resolve install directory".to_string()))?;
     let cant = |e: std::io::Error| {
         UpdateError(t!(
