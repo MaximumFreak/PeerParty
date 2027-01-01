@@ -403,8 +403,27 @@ and the two-copy SDK tests, which use SDK DLLs copied from games you have instal
 
 ### Linux / SteamOS
 
-On Linux with rustup and the system GUI/Vulkan development packages (the same commands
-CI runs in `.github/workflows/ci.yml` and `.github/workflows/release.yml`):
+On Linux with rustup and the system GUI/Vulkan development packages (matching
+`.github/ci/Dockerfile.linux`, which `.devcontainer/Dockerfile` extends):
+
+- **Debian / Ubuntu (`apt`)**:
+  ```sh
+  sudo apt-get install -y \
+    gcc gcc-multilib libc6-dev pkg-config lld \
+    libgl1-mesa-dev libgtk-3-dev libwayland-dev \
+    libx11-dev libxcursor-dev libxi-dev libxkbcommon-dev libxrandr-dev \
+    mesa-vulkan-drivers vulkan-tools xvfb
+  ```
+- **Arch / SteamOS (`pacman`)**:
+  ```sh
+  sudo pacman -S --needed \
+    base-devel gcc-libs lib32-gcc-libs pkgconf lld \
+    mesa gtk3 wayland \
+    libx11 libxcursor libxi libxkbcommon libxrandr \
+    vulkan-swrast vulkan-tools xorg-server-xvfb
+  ```
+
+Build (the same commands CI runs in `.github/workflows/ci.yml` and `.github/workflows/release.yml`):
 
 ```sh
 PEERPARTY_HOOKS=none cargo build --release --locked -p peerparty

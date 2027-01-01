@@ -525,10 +525,19 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertEqual(ndiags[0]["file"], "crates/core/base/src/foo.rs")
         self.assertEqual(ndiags[0]["line"], 42)
         self.assertIn("assertion failed: x == y", str(ndiags[0]["message"]))
-        self.assertEqual(ndiags[0]["suggestion"], "Re-run: cargo nextest run foo::bar")
+        self.assertEqual(
+            ndiags[0]["suggestion"],
+            "Re-run: PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked "
+            "-p peerparty_base foo::bar",
+        )
         self.assertEqual(ndiags[1]["code"], "timeout")
         self.assertEqual(ndiags[1]["file"], "")
         self.assertIsNone(ndiags[1]["line"])
+        self.assertEqual(
+            ndiags[1]["suggestion"],
+            "Re-run: PEERPARTY_HOOKS=none cargo nextest run --profile ci --locked "
+            "-p peerparty_core --test-threads 6 baz::qux",
+        )
 
         cargo_test_out = (
             "running 2 tests\n"
@@ -550,7 +559,10 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertEqual(cdiags[0]["file"], "crates/core/base/src/beta.rs")
         self.assertEqual(cdiags[0]["line"], 17)
         self.assertIn("boom detail", str(cdiags[0]["message"]))
-        self.assertEqual(cdiags[0]["suggestion"], "Re-run: cargo test -- beta::boom")
+        self.assertEqual(
+            cdiags[0]["suggestion"],
+            "Re-run: PEERPARTY_HOOKS=none cargo test --locked -- beta::boom",
+        )
 
         assert_eq_out = (
             "test eq::mismatch ... FAILED\n"

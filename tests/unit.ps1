@@ -76,6 +76,10 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
             if ($pkg -eq 'peerparty_core') { $targetsCore = $true }
             $i++
         }
+        else {
+            [Console]::Error.WriteLine("error: option '$a' requires a package name")
+            exit 2
+        }
     }
     elseif ($a -like '-p=*' -or $a -like '--package=*') {
         $hasTarget = $true
@@ -89,6 +93,10 @@ for ($i = 0; $i -lt $CargoArgs.Count; $i++) {
             $excludedPkgs.Add($pkg)
             if ($pkg -eq 'peerparty_core') { $excludesCore = $true }
             $i++
+        }
+        else {
+            [Console]::Error.WriteLine("error: option '$a' requires a package name")
+            exit 2
         }
     }
     elseif ($a -like '--exclude=*') {

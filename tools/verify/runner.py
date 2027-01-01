@@ -252,7 +252,15 @@ def _execute_step(
                     "line": None,
                     "code": "missing-executable" if is_missing else "exec-error",
                     "message": err_msg,
-                    "suggestion": "",
+                    "suggestion": (
+                        "Verify the executable is installed and available on PATH "
+                        "(or pass --no-linters / --skip-*)."
+                        if is_missing
+                        else (
+                            "Verify the executable has execute permissions and can run "
+                            "in this environment."
+                        )
+                    ),
                     "severity": "error",
                 }
             ],

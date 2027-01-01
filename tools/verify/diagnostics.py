@@ -277,6 +277,27 @@ def _has_error_diagnostic(stdout: str) -> bool:
     )
 
 
+def _format_test_rerun_suggestion(tool: str, test_name: str, binary: str = "") -> str:
+    """Format a copy-pasteable rerun command matching CI/wrapper defaults."""
+    pkg = binary.split("::", 1)[0].strip() if binary else ""
+    if tool == "nextest":
+        parts = ["PEERPARTY_HOOKS=none", "cargo", "nextest", "run", "--profile", "ci", "--locked"]
+        if pkg:
+            parts.extend(["-p", pkg])
+        if pkg == "peerparty_core":
+            parts.extend(["--test-threads", "6"])
+        parts.append(test_name)
+        return f"Re-run: {' '.join(parts)}"
+    parts = ["PEERPARTY_HOOKS=none", "cargo", "test", "--locked"]
+    if pkg:
+        parts.extend(["-p", pkg])
+    parts.append("--")
+    if pkg == "peerparty_core":
+        parts.extend(["--test-threads", "6"])
+    parts.append(test_name)
+    return f"Re-run: {' '.join(parts)}"
+
+
 def parse_test_diagnostics(
     stdout: str, root: pathlib.Path | None = None
 ) -> list[dict[str, object]]:
@@ -361,7 +382,7 @@ def parse_test_diagnostics(
                 details.get(full_key) or details.get(test_name) or ("", None, "")
             )
             message = f"{full_key}: {p_msg}" if p_msg else f"{status}: {full_key}"
-            suggestion = f"Re-run: cargo nextest run {test_name}"
+            suggestion = _format_test_rerun_suggestion("nextest", test_name, binary=binary)
             _dedup_append(
                 diags,
                 seen,
@@ -378,7 +399,7 @@ def parse_test_diagnostics(
             test_name = cm.group(1)
             p_file, p_line, p_msg = details.get(test_name) or ("", None, "")
             message = f"{test_name}: {p_msg}" if p_msg else f"FAILED: {test_name}"
-            suggestion = f"Re-run: cargo test -- {test_name}"
+            suggestion = _format_test_rerun_suggestion("cargo-test", test_name)
             _dedup_append(
                 diags,
                 seen,
