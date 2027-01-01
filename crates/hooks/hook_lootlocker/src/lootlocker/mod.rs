@@ -23,37 +23,26 @@ const MAX_HTTP_BODY: usize = 2 * 1024 * 1024;
 
 /// Wildcard SANs covering LootLocker Game API hosts plus any custom configured hosts.
 pub fn cert_names() -> Vec<&'static str> {
-    let mut names = vec![
-        "lootlocker.io",
-        "*.lootlocker.io",
-        "api.lootlocker.io",
-        "*.api.lootlocker.io",
-        "lootlocker.com",
-        "*.lootlocker.com",
-        "api.lootlocker.com",
-        "*.api.lootlocker.com",
-    ];
-    for host in config::custom_hosts() {
-        if !names.contains(&host.as_str()) {
-            names.push(host.as_str());
-        }
-    }
-    names
+    crate::util::baas::cert_names_with_custom(
+        &[
+            "lootlocker.io",
+            "*.lootlocker.io",
+            "api.lootlocker.io",
+            "*.api.lootlocker.io",
+            "lootlocker.com",
+            "*.lootlocker.com",
+            "api.lootlocker.com",
+            "*.api.lootlocker.com",
+        ],
+        config::custom_hosts(),
+    )
 }
 
 /// Whether the LootLocker stand-in should activate early for this game.
 pub fn wanted() -> bool {
-    if !crate::net::enabled()
-        || crate::net::skip("lootlocker")
-        || crate::config::modes::official("lootlocker")
-    {
-        return false;
-    }
-    match HookConfig::global().sdk.lootlocker {
-        Some(false) => false,
-        Some(true) => true,
-        None => !config::custom_hosts().is_empty() || config::sdk_detected(),
-    }
+    crate::util::baas::sdk_wanted("lootlocker", HookConfig::global().sdk.lootlocker, || {
+        !config::custom_hosts().is_empty() || config::sdk_detected()
+    })
 }
 
 /// Redirects LootLocker hosts to PeerParty's local loopback HTTPS server.

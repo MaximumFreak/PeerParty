@@ -26,33 +26,22 @@ const MAX_HTTP_BODY: usize = 1024 * 1024;
 
 /// Wildcard SANs covering Colyseus Cloud/Tunnel plus any configured custom hosts.
 pub fn cert_names() -> Vec<&'static str> {
-    let mut names = vec![
-        "colyseus.cloud",
-        "*.colyseus.cloud",
-        "colyseus.dev",
-        "*.colyseus.dev",
-    ];
-    for host in config::custom_hosts() {
-        if !names.contains(&host.as_str()) {
-            names.push(host.as_str());
-        }
-    }
-    names
+    crate::util::baas::cert_names_with_custom(
+        &[
+            "colyseus.cloud",
+            "*.colyseus.cloud",
+            "colyseus.dev",
+            "*.colyseus.dev",
+        ],
+        config::custom_hosts(),
+    )
 }
 
 /// Whether the Colyseus stand-in should activate early for this game.
 pub fn wanted() -> bool {
-    if !crate::net::enabled()
-        || crate::net::skip("colyseus")
-        || crate::config::modes::official("colyseus")
-    {
-        return false;
-    }
-    match HookConfig::global().sdk.colyseus {
-        Some(false) => false,
-        Some(true) => true,
-        None => !config::custom_hosts().is_empty() || config::sdk_detected(),
-    }
+    crate::util::baas::sdk_wanted("colyseus", HookConfig::global().sdk.colyseus, || {
+        !config::custom_hosts().is_empty() || config::sdk_detected()
+    })
 }
 
 /// Redirects Colyseus hosts to PeerParty's local loopback HTTPS/WSS server.
