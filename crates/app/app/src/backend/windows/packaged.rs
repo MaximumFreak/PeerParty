@@ -390,12 +390,12 @@ pub fn wait_for_game(pkg: &Package, helper: u32) -> Option<(HANDLE, u32)> {
     let started = Instant::now();
     let deadline = started + Duration::from_secs(120);
     let mut checked: HashSet<u32> = HashSet::new();
-    let mut live: HashSet<u32> = HashSet::new();
     while Instant::now() < deadline {
         if processes(&mut pids) {
-            live.clear();
-            live.extend(pids.iter().copied());
-            checked.retain(|pid| live.contains(pid));
+            if !checked.is_empty() {
+                pids.sort_unstable();
+                checked.retain(|pid| pids.binary_search(pid).is_ok());
+            }
             for &pid in &pids {
                 if checked.contains(&pid) {
                     continue;

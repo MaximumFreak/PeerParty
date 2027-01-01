@@ -125,26 +125,21 @@ pub fn start_session(
                 crate::hooks::extract(x86).map_err(|e| LaunchError::Other(e.to_string()))
             });
             let cpu_h = s.spawn(|| compute_cpu_balance(split.no_cpu_balance, count));
-            let unity_h = (count >= 2).then(|| {
-                s.spawn(|| {
-                    exe.file_stem().is_some_and(|stem| {
-                        exe.parent().is_some_and(|parent| {
-                            parent
-                                .join(format!("{}_Data", stem.to_string_lossy()))
-                                .is_dir()
-                        })
+            let is_unity_game = count >= 2
+                && exe.file_stem().is_some_and(|stem| {
+                    exe.parent().is_some_and(|parent| {
+                        parent
+                            .join(format!("{}_Data", stem.to_string_lossy()))
+                            .is_dir()
                     })
-                })
-            });
-            let xlive_h = x86.then(|| s.spawn(|| should_hide_xlive(&exe, &cwd, &base_env)));
+                });
+            let hide_xlive = x86 && should_hide_xlive(&exe, &cwd, &base_env);
             let prewarmed = host::PrewarmedInput::prepare(&all_inputs);
             let dll_res = match dll_h.join() {
                 Ok(res) => res,
                 Err(_) => Err(LaunchError::Other("hook extraction thread failed".into())),
             };
             let cpu_res = cpu_h.join().unwrap_or_default();
-            let is_unity_game = unity_h.is_some_and(|h| h.join().unwrap_or(false));
-            let hide_xlive = xlive_h.is_some_and(|h| h.join().unwrap_or(false));
             (dll_res, cpu_res, is_unity_game, hide_xlive, prewarmed)
         });
     let dll = dll_res?;

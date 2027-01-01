@@ -10,6 +10,7 @@
 //! woke up) and crash reporters aren't waited for.
 
 use peerparty_core::sync::Mutex;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -208,12 +209,19 @@ impl Tree {
         drop(fallback);
         let root = self.root.clone();
         let mut first_done = false;
+        let mut member_buf: Vec<usize> = Vec::new();
+        let mut member_pids: Vec<u32> = Vec::new();
+        let mut classified: HashMap<u32, (bool, PathBuf)> = HashMap::new();
+        let mut left: Vec<(u32, PathBuf, HANDLE)> = Vec::new();
         loop {
-            let left: Vec<(u32, PathBuf, HANDLE)> = self
-                .members()
-                .into_iter()
-                .filter_map(|p| self.waitable(p, root.as_deref()))
-                .collect();
+            members_into(self.job, &mut member_buf, &mut member_pids);
+            classified.retain(|pid, _| member_pids.contains(pid));
+            left.clear();
+            for &p in &member_pids {
+                if let Some(entry) = self.waitable_cached(p, root.as_deref(), &mut classified) {
+                    left.push(entry);
+                }
+            }
             if left.is_empty() {
                 break;
             }
@@ -270,17 +278,12 @@ impl Tree {
             } else if r == WAIT_FAILED {
                 std::thread::sleep(Duration::from_millis(500));
             }
-            for (_, _, h) in left {
-                // SAFETY: Each handle in `left` was opened by `waitable` and is closed once.
+            for (_, _, h) in left.drain(..) {
+                // SAFETY: Each handle in `left` was opened by `waitable_cached` and is closed once.
                 unsafe { CloseHandle(h) };
             }
         }
         ended
-    }
-
-    /// The ids of the job's running programs.
-    fn members(&self) -> Vec<u32> {
-        members(self.job)
     }
 
     /// What closes the whole game later (the window's Close all), with handles of its own:
@@ -496,47 +499,61 @@ fn ask_windows_to_close(pids: &[u32], first: HANDLE, known: u64) -> usize {
 
 /// The ids of a job's running programs.
 fn members(job: HANDLE) -> Vec<u32> {
+    let mut buf = Vec::new();
+    let mut out = Vec::new();
+    members_into(job, &mut buf, &mut out);
+    out
+}
+
+/// Fills `out` with the ids of a job's running programs, reusing `buf` across calls.
+fn members_into(job: HANDLE, buf: &mut Vec<usize>, out: &mut Vec<u32>) {
     use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, GetLastError};
     // JOBOBJECT_BASIC_PROCESS_ID_LIST: two u32 counts, then the ids (ULONG_PTRs).
     const INITIAL: usize = 1024;
     const MAX_CAP: usize = 65_536;
     let w = std::mem::size_of::<usize>();
-    let mut cap = INITIAL;
-    let buf = loop {
-        let mut buf = vec![0usize; 8 / w + cap];
-        // SAFETY: `buf` is writable for `buf.len() * w` bytes, matching `JobObjectBasicProcessIdList`.
+    let header_words = 8 / w;
+    out.clear();
+    let mut cap = buf.len().saturating_sub(header_words).max(INITIAL);
+    loop {
+        let needed = header_words + cap;
+        if buf.len() < needed {
+            buf.resize(needed, 0);
+        }
+        // SAFETY: `buf` is writable for `needed * w` bytes, matching `JobObjectBasicProcessIdList`.
         let ok = unsafe {
             QueryInformationJobObject(
                 job,
                 JobObjectBasicProcessIdList,
                 buf.as_mut_ptr().cast(),
-                (buf.len() * w) as u32,
+                (needed * w) as u32,
                 std::ptr::null_mut(),
             )
         };
         if ok != 0 {
-            break buf;
+            break;
         }
         // SAFETY: `GetLastError` reads the calling thread's last-error value.
         if unsafe { GetLastError() } == ERROR_MORE_DATA && cap < MAX_CAP {
             cap = (cap * 2).min(MAX_CAP);
             continue;
         }
-        return Vec::new();
-    };
-    // SAFETY: `buf` is initialized zeroed memory of length `buf.len() * w` bytes.
-    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), buf.len() * w) };
+        return;
+    }
+    let slice_len = header_words + cap;
+    // SAFETY: `buf` is initialized memory of at least `slice_len * w` bytes.
+    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), slice_len * w) };
     let listed = bytes
         .get(4..)
         .and_then(|s| s.first_chunk::<4>())
         .map_or(0, |&b| u32::from_le_bytes(b) as usize);
-    let start = 8 / w;
-    let end = start.saturating_add(listed.min(cap));
-    buf.get(start..end)
-        .unwrap_or(&[])
-        .iter()
-        .map(|&p| p as u32)
-        .collect()
+    let end = header_words.saturating_add(listed.min(cap));
+    out.extend(
+        buf.get(header_words..end)
+            .unwrap_or(&[])
+            .iter()
+            .map(|&p| p as u32),
+    );
 }
 
 /// Java runtimes (`javaw.exe`, `java.exe`) spawned by third-party launchers often live
@@ -570,7 +587,36 @@ fn is_waitable_exe(exe: &Path, root: Option<&str>, follow_all: bool) -> bool {
 impl Tree {
     /// A running program of the job worth waiting for: inside the game's folder (or
     /// anywhere when `PEERPARTY_FOLLOW=1`), and not a crash reporter or console host.
-    fn waitable(&self, pid: u32, root: Option<&str>) -> Option<(u32, PathBuf, HANDLE)> {
+    /// Caches per-PID classification in `classified` so `QueryFullProcessImageNameW` and
+    /// path normalization run only once per newly spawned PID.
+    fn waitable_cached(
+        &self,
+        pid: u32,
+        root: Option<&str>,
+        classified: &mut HashMap<u32, (bool, PathBuf)>,
+    ) -> Option<(u32, PathBuf, HANDLE)> {
+        if let Some((keep, exe)) = classified.get(&pid) {
+            if !*keep {
+                return None;
+            }
+            // SAFETY: `OpenProcess` requests `PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION`
+            // (needed by `exit_code`/`run_time`) and null is checked before `WaitForSingleObject`.
+            unsafe {
+                let h = OpenProcess(
+                    PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    pid,
+                );
+                if h.is_null() {
+                    return None;
+                }
+                if WaitForSingleObject(h, 0) == WAIT_OBJECT_0 {
+                    CloseHandle(h);
+                    return None;
+                }
+                return Some((pid, exe.clone(), h));
+            }
+        }
         // SAFETY: `h` is null-checked before calling `image`/`WaitForSingleObject`, and closed
         // if not returned to the caller.
         unsafe {
@@ -582,16 +628,17 @@ impl Tree {
             if h.is_null() {
                 return None;
             }
-            let exe = image(h);
-            let keep = exe
-                .as_ref()
-                .is_some_and(|e| is_waitable_exe(e, root, self.follow_all))
-                && WaitForSingleObject(h, 0) != WAIT_OBJECT_0;
-            if !keep {
+            let Some(exe) = image(h) else {
+                CloseHandle(h);
+                return None;
+            };
+            let keep = is_waitable_exe(&exe, root, self.follow_all);
+            classified.insert(pid, (keep, exe.clone()));
+            if !keep || WaitForSingleObject(h, 0) == WAIT_OBJECT_0 {
                 CloseHandle(h);
                 return None;
             }
-            Some((pid, exe?, h))
+            Some((pid, exe, h))
         }
     }
 }
