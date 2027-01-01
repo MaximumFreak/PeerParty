@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use egui::TexturesDelta;
+pub use egui::{TextureId, TexturesDelta};
 
 static NEXT_TEXTURE_CACHE_ID: AtomicU64 = AtomicU64::new(1);
 
