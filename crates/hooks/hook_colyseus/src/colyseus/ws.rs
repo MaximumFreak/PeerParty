@@ -80,6 +80,9 @@ fn broadcast_lan(room_id: &str, payload: &[u8]) {
     }
 }
 
+/// Maximum packets drained per `receive_batch_where_channel` call.
+const PACKET_BATCH_LIMIT: usize = 256;
+
 /// Starts the background `Front::Colyseus` LAN relay pump once.
 pub fn ensure_pump() {
     static STARTED: OnceLock<()> = OnceLock::new();
@@ -88,6 +91,7 @@ pub fn ensure_pump() {
         if let Err(err) = std::thread::Builder::new()
             .name("peerparty-colyseus-pump".into())
             .spawn(|| {
+                let mut batch = Vec::new();
                 loop {
                     for ev in crate::net::take(Front::Colyseus) {
                         match ev {
@@ -105,15 +109,28 @@ pub fn ensure_pump() {
                         }
                     }
                     if let Some(lan) = crate::net::lan_if_started() {
-                        while let Some(pkt) = lan.receive_where(None, |s| s == ROOM_SOCK) {
-                            if !lan.peers().iter().any(|(p, _)| *p == pkt.peer) {
-                                continue;
-                            }
-                            if let Some((room_id, frame)) = protocol::decode_lan_relay(&pkt.data)
-                                && frame.len() <= MAX_WS_FRAME
-                                && rooms::is_lan_peer_in_room(lan, room_id, pkt.peer)
+                        loop {
+                            batch.clear();
+                            if lan.receive_batch_where_channel(
+                                PACKET_BATCH_LIMIT,
+                                |_, s| s == ROOM_SOCK,
+                                &mut batch,
+                            ) == 0
                             {
-                                broadcast_local(room_id, None, frame);
+                                break;
+                            }
+                            let peer_ids = lan.peer_ids();
+                            for pkt in batch.drain(..) {
+                                if !peer_ids.contains(&pkt.peer) {
+                                    continue;
+                                }
+                                if let Some((room_id, frame)) =
+                                    protocol::decode_lan_relay(&pkt.data)
+                                    && frame.len() <= MAX_WS_FRAME
+                                    && rooms::is_lan_peer_in_room(lan, room_id, pkt.peer)
+                                {
+                                    broadcast_local(room_id, None, frame);
+                                }
                             }
                         }
                     }

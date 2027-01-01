@@ -6,39 +6,64 @@ use super::*;
 
 #[test]
 fn unread_packets_are_held_within_the_lans_limits() {
-    let (mut q, mut bytes) = (HashMap::new(), 0usize);
+    let (mut q, mut bytes, mut count) = (HashMap::new(), 0usize, 0usize);
     let big = P2P_HELD_BYTES / 4;
     for _ in 0..4 {
-        assert_eq!(hold_packet(&mut q, &mut bytes, 1, 7, vec![0; big]), 0);
+        assert_eq!(
+            hold_packet(&mut q, &mut bytes, &mut count, 1, 7, vec![0; big]),
+            0
+        );
     }
     assert_eq!(bytes, P2P_HELD_BYTES);
+    assert_eq!(count, 4);
     assert_eq!(
-        hold_packet(&mut q, &mut bytes, 1, 7, vec![1; 10]),
+        hold_packet(&mut q, &mut bytes, &mut count, 1, 7, vec![1; 10]),
         1,
         "the oldest goes"
     );
     assert_eq!(bytes, P2P_HELD_BYTES - big + 10);
-    assert_eq!(q[&1].len(), 4);
+    assert_eq!(count, 4);
+    assert_eq!(q.get(&1).map(VecDeque::len), Some(4));
     // Another channel's packet still gets in while that one is full of others'.
-    assert_eq!(hold_packet(&mut q, &mut bytes, 2, 7, vec![2; 10]), 0);
+    assert_eq!(
+        hold_packet(&mut q, &mut bytes, &mut count, 2, 7, vec![2; 10]),
+        0
+    );
+    assert_eq!(count, 5);
     // One that doesn't fit makes room from the other channels: the limit is for all.
-    assert!(hold_packet(&mut q, &mut bytes, 3, 7, vec![3; big]) >= 1);
+    assert!(hold_packet(&mut q, &mut bytes, &mut count, 3, 7, vec![3; big]) >= 1);
     assert!(bytes <= P2P_HELD_BYTES);
+    assert_eq!(count, q.values().map(VecDeque::len).sum::<usize>());
 }
 
 #[test]
 fn oversized_packet_is_dropped_without_evicting_existing_packets() {
-    let (mut q, mut bytes) = (HashMap::new(), 0usize);
-    assert_eq!(hold_packet(&mut q, &mut bytes, 1, 7, vec![1; 16]), 0);
-    assert_eq!(hold_packet(&mut q, &mut bytes, 2, 8, vec![2; 32]), 0);
-    assert_eq!(bytes, 48);
+    let (mut q, mut bytes, mut count) = (HashMap::new(), 0usize, 0usize);
     assert_eq!(
-        hold_packet(&mut q, &mut bytes, 3, 9, vec![3; P2P_HELD_BYTES + 1]),
+        hold_packet(&mut q, &mut bytes, &mut count, 1, 7, vec![1; 16]),
+        0
+    );
+    assert_eq!(
+        hold_packet(&mut q, &mut bytes, &mut count, 2, 8, vec![2; 32]),
+        0
+    );
+    assert_eq!(bytes, 48);
+    assert_eq!(count, 2);
+    assert_eq!(
+        hold_packet(
+            &mut q,
+            &mut bytes,
+            &mut count,
+            3,
+            9,
+            vec![3; P2P_HELD_BYTES + 1]
+        ),
         1
     );
     assert_eq!(bytes, 48);
-    assert_eq!(q[&1].len(), 1);
-    assert_eq!(q[&2].len(), 1);
+    assert_eq!(count, 2);
+    assert_eq!(q.get(&1).map(VecDeque::len), Some(1));
+    assert_eq!(q.get(&2).map(VecDeque::len), Some(1));
     assert!(!q.contains_key(&3));
 }
 
@@ -48,10 +73,12 @@ fn queue_packet_does_not_announce_oversized_dropped_packet() {
     assert_eq!(queue_packet(&mut st, 1, 7, vec![1; 16]), 0);
     assert_eq!(st.unannounced.len(), 1);
     assert_eq!(st.unannounced.back(), Some(&(1, 16)));
+    assert_eq!(st.packet_count, 1);
 
     assert_eq!(queue_packet(&mut st, 2, 8, vec![2; P2P_HELD_BYTES + 1]), 1);
     assert_eq!(st.unannounced.len(), 1);
     assert_eq!(st.unannounced.back(), Some(&(1, 16)));
+    assert_eq!(st.packet_count, 1);
     assert!(!st.packets.contains_key(&2));
 }
 
@@ -478,7 +505,7 @@ fn hand_out_copies_truncates_and_handles_null_pointers() {
     let mut size = 0u32;
     let mut from = 0u64;
     assert!(hand_out(
-        Some((99, b"hello".to_vec())),
+        Some((99, b"hello".as_slice())),
         buf.as_mut_ptr(),
         buf.len() as u32,
         &mut size,
@@ -486,12 +513,12 @@ fn hand_out_copies_truncates_and_handles_null_pointers() {
     ));
     assert_eq!(size, 5);
     assert_eq!(from, 99);
-    assert_eq!(&buf[..5], b"hello");
+    assert_eq!(buf.get(..5), Some(b"hello".as_slice()));
 
     // Truncates cleanly when destination capacity is smaller than packet.
     let mut small = [0u8; 3];
     assert!(hand_out(
-        Some((123, b"abcdef".to_vec())),
+        Some((123, b"abcdef".as_slice())),
         small.as_mut_ptr(),
         small.len() as u32,
         &mut size,
@@ -503,7 +530,7 @@ fn hand_out_copies_truncates_and_handles_null_pointers() {
 
     // Null output pointers do not panic.
     assert!(hand_out(
-        Some((7, b"ok".to_vec())),
+        Some((7, b"ok".as_slice())),
         std::ptr::null_mut(),
         0,
         std::ptr::null_mut(),
@@ -512,15 +539,57 @@ fn hand_out_copies_truncates_and_handles_null_pointers() {
 }
 
 #[test]
+fn peek_front_into_reads_without_popping_or_mutating_counts() {
+    let mut st = State::default();
+    assert_eq!(queue_packet(&mut st, 4, 42, b"alpha".to_vec()), 0);
+    assert_eq!(queue_packet(&mut st, 4, 43, b"beta".to_vec()), 0);
+    assert_eq!(st.packet_count, 2);
+    assert_eq!(st.packet_bytes, 9);
+
+    let mut buf = [0u8; 8];
+    let mut size = 0u32;
+    let mut from = 0u64;
+    assert!(peek_front_into(
+        &st,
+        4,
+        buf.as_mut_ptr(),
+        buf.len() as u32,
+        &mut size,
+        &mut from
+    ));
+    assert_eq!(size, 5);
+    assert_eq!(from, 42);
+    assert_eq!(buf.get(..5), Some(b"alpha".as_slice()));
+    assert_eq!(st.packet_count, 2);
+    assert_eq!(st.packet_bytes, 9);
+    assert!(!peek_front_into(
+        &st,
+        9,
+        buf.as_mut_ptr(),
+        buf.len() as u32,
+        &mut size,
+        &mut from
+    ));
+}
+
+#[test]
 fn hold_packet_enforces_packet_count_limit() {
-    let (mut q, mut bytes) = (HashMap::new(), 0usize);
+    let (mut q, mut bytes, mut count) = (HashMap::new(), 0usize, 0usize);
     for i in 0..P2P_HELD_PACKETS {
-        assert_eq!(hold_packet(&mut q, &mut bytes, 0, i as u64, vec![1]), 0);
+        assert_eq!(
+            hold_packet(&mut q, &mut bytes, &mut count, 0, i as u64, vec![1]),
+            0
+        );
     }
     assert_eq!(bytes, P2P_HELD_PACKETS);
+    assert_eq!(count, P2P_HELD_PACKETS);
     // One more packet on channel 0 evicts the oldest packet.
-    assert_eq!(hold_packet(&mut q, &mut bytes, 0, 9999, vec![2, 3]), 1);
-    assert_eq!(q[&0].len(), P2P_HELD_PACKETS);
+    assert_eq!(
+        hold_packet(&mut q, &mut bytes, &mut count, 0, 9999, vec![2, 3]),
+        1
+    );
+    assert_eq!(q.get(&0).map(VecDeque::len), Some(P2P_HELD_PACKETS));
+    assert_eq!(count, P2P_HELD_PACKETS);
     assert_eq!(bytes, P2P_HELD_PACKETS - 1 + 2);
 }
 

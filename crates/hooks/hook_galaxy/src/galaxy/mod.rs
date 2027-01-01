@@ -473,6 +473,7 @@ struct State {
     /// LAN's own inbox (`P2P_HELD_*`), as a game may never read a channel.
     packets: HashMap<u8, VecDeque<(u64, Vec<u8>)>>,
     packet_bytes: usize,
+    packet_count: usize,
     /// Packets taken from the LAN whose OnP2PPacketAvailable hasn't gone out yet:
     /// (channel, size). A read on one channel takes every channel's packets, and the
     /// others are still announced. Bounded like `packets` in case a game never calls
