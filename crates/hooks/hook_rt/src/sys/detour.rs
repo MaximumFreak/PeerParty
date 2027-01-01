@@ -12,7 +12,7 @@ use retour::GenericDetour;
 
 use crate::log;
 use crate::sys::hook::{hook_lock, try_frozen};
-use crate::sys::lock_order::assert_no_locks_held;
+use crate::sys::lock_order::{LockLevel, assert_no_locks_held, lock_ordered};
 use crate::sys::pe::Export;
 
 /// Write-once detour slot wrapping `OnceLock<GenericDetour<T>>` with non-panicking
@@ -537,14 +537,23 @@ static FAILED_TARGETS: peerparty_core::sync::traced::Mutex<Vec<usize>> =
     peerparty_core::sync::traced::Mutex::new("rt.detour.failed_targets", Vec::new());
 
 fn record_enable_failed(at: usize) {
-    let mut list = FAILED_TARGETS.lock();
+    let mut list = lock_ordered(
+        &FAILED_TARGETS,
+        LockLevel::FailedTargets,
+        "rt.detour.failed_targets",
+    );
     if !list.contains(&at) {
         list.push(at);
     }
 }
 
 fn is_enable_failed(at: usize) -> bool {
-    FAILED_TARGETS.lock().contains(&at)
+    lock_ordered(
+        &FAILED_TARGETS,
+        LockLevel::FailedTargets,
+        "rt.detour.failed_targets",
+    )
+    .contains(&at)
 }
 
 #[inline(never)]

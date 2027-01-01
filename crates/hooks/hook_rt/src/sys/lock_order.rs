@@ -37,6 +37,8 @@ pub enum LockLevel {
     SdkState = 7,
     /// Low-level networking, VLAN, IP-forwarding, and DNS leaf tables (`hook::net`).
     Net = 8,
+    /// Leaf registry of targets whose detour enable failed (`detour::FAILED_TARGETS`).
+    FailedTargets = 9,
 }
 
 impl LockLevel {
@@ -58,6 +60,7 @@ impl LockLevel {
             Self::Window => "Window",
             Self::SdkState => "SdkState",
             Self::Net => "Net",
+            Self::FailedTargets => "FailedTargets",
         }
     }
 }
@@ -325,19 +328,23 @@ mod tests {
         assert_eq!(LockLevel::SdkState.name(), "SdkState");
         assert_eq!(LockLevel::Net.rank(), 8);
         assert_eq!(LockLevel::Net.name(), "Net");
+        assert_eq!(LockLevel::FailedTargets.rank(), 9);
+        assert_eq!(LockLevel::FailedTargets.name(), "FailedTargets");
 
-        // Mirrors real nested paths: video -> window -> sdk -> net, and input -> window.
+        // Mirrors real nested paths: video -> window -> sdk -> net -> failed_targets, and input -> window.
         let _v = enter(LockLevel::Video, "video.dxgi.states");
         let _i = enter(LockLevel::Input, "input.seat.pads");
         let _w = enter(LockLevel::Window, "window.spec");
         let _s = enter(LockLevel::SdkState, "steam.registered");
         let _n = enter(LockLevel::Net, "vlan.dns_ips");
-        assert_eq!(held_depth(), 5);
+        let _f = enter(LockLevel::FailedTargets, "rt.detour.failed_targets");
+        assert_eq!(held_depth(), 6);
         assert!(is_held(LockLevel::Video));
         assert!(is_held(LockLevel::Input));
         assert!(is_held(LockLevel::Window));
         assert!(is_held(LockLevel::SdkState));
         assert!(is_held(LockLevel::Net));
+        assert!(is_held(LockLevel::FailedTargets));
     }
 
     #[test]
