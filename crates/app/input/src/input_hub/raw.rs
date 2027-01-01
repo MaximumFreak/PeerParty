@@ -468,13 +468,17 @@ pub(crate) mod raw_win {
             return;
         };
         let hwnd = applied.target.hwnd as HWND;
+        let mk = if applied.target.virtual_cursor && !hwnd.is_null() {
+            mouse_wparam(&applied.target)
+        } else {
+            0
+        };
         if applied.target.virtual_cursor && !hwnd.is_null() {
             let (cx, cy) = applied.pos;
             let lp = ((cx as u16 as u32) | ((cy as u16 as u32) << 16)) as LPARAM;
             for &ev in events {
                 match ev {
                     RawEvent::Buttons { down, up, .. } => {
-                        let mk = mouse_wparam(&applied.target);
                         for (bit, dmsg, umsg, xhi) in [
                             (MOUSE_LEFT, WM_LBUTTONDOWN, WM_LBUTTONUP, 0usize),
                             (MOUSE_RIGHT, WM_RBUTTONDOWN, WM_RBUTTONUP, 0usize),
@@ -513,7 +517,6 @@ pub(crate) mod raw_win {
             if !hwnd.is_null() {
                 let (cx, cy) = applied.pos;
                 let lp = ((cx as u16 as u32) | ((cy as u16 as u32) << 16)) as LPARAM;
-                let mk = mouse_wparam(&applied.target);
                 let post = if let Some(ch) = applied.target.mapping.cursor_channel() {
                     let seq = ch.record_move(mk as u32, cx, cy);
                     let in_flight =
