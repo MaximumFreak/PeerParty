@@ -166,12 +166,46 @@ fn gog(send: &dyn Fn(Game)) {
 
 // ---- Xbox app (Microsoft Store, GDK) ----
 
+fn read_xbox_package(pkg_dir: &Path) -> Option<Game> {
+    use crate::xml_config::{attr, main_program, read_config, tag};
+    let content = pkg_dir.join("Content");
+    let config = read_config(&content)?;
+    let name = pkg_dir.file_name()?.to_string_lossy().into_owned();
+    let Some(exe) = main_program(&config).map(|n| content.join(n)) else {
+        eprintln!(
+            "peerparty: library: Xbox app package {name} lists no program in its MicrosoftGame.config; left out"
+        );
+        return None;
+    };
+    if !exe.is_file() {
+        eprintln!(
+            "peerparty: library: Xbox app package {name}'s program {} isn't there (still installing?); left out",
+            exe.display()
+        );
+        return None;
+    }
+    let visuals = tag(&config, "ShellVisuals").unwrap_or_default();
+    let art = ["Square480x480Logo", "Square150x150Logo"]
+        .iter()
+        .find_map(|k| attr(visuals, k))
+        .map(|p| content.join(p))
+        .filter(|p| p.is_file());
+    Some(Game {
+        name,
+        exe,
+        dir: content,
+        source: Source::Xbox,
+        cover: None,
+        art,
+    })
+}
+
 /// Games the Xbox app installed: `<drive>:\XboxGames\<game>\Content`, each a package
 /// (appxmanifest.xml) whose MicrosoftGame.config names the game's programs (the main one
 /// is listed: packaged::main_program). They start through packaged.rs.
 fn xbox(send: &dyn Fn(Game)) {
-    use crate::xml_config::{attr, main_program, read_config, tag};
     let mask = peerparty_sys::win_shell::logical_drives();
+    let mut dirs = Vec::new();
     let mut root = String::with_capacity(16);
     for drive in b'C'..=b'Z' {
         if mask != 0 && mask & (1u32 << (drive - b'A')) == 0 {
@@ -183,39 +217,12 @@ fn xbox(send: &dyn Fn(Game)) {
         let Ok(entries) = fs::read_dir(root.as_str()) else {
             continue;
         };
-        for e in entries.flatten() {
-            let content = e.path().join("Content");
-            let Some(config) = read_config(&content) else {
-                continue;
-            };
-            let name = e.file_name().to_string_lossy().into_owned();
-            let Some(exe) = main_program(&config).map(|n| content.join(n)) else {
-                eprintln!(
-                    "peerparty: library: Xbox app package {name} lists no program in its MicrosoftGame.config; left out"
-                );
-                continue;
-            };
-            if !exe.is_file() {
-                eprintln!(
-                    "peerparty: library: Xbox app package {name}'s program {} isn't there (still installing?); left out",
-                    exe.display()
-                );
-                continue;
-            }
-            let visuals = tag(&config, "ShellVisuals").unwrap_or_default();
-            let art = ["Square480x480Logo", "Square150x150Logo"]
-                .iter()
-                .find_map(|k| attr(visuals, k))
-                .map(|p| content.join(p))
-                .filter(|p| p.is_file());
-            send(Game {
-                name,
-                exe,
-                dir: content,
-                source: Source::Xbox,
-                cover: None,
-                art,
-            });
-        }
+        let mut drive_dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        drive_dirs.sort();
+        dirs.extend(drive_dirs);
+    }
+    let games = crate::scan::par_filter_map(&dirs, |pkg_dir| read_xbox_package(pkg_dir));
+    for g in games {
+        send(g);
     }
 }

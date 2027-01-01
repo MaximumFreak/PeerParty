@@ -777,6 +777,17 @@ pub fn choose_with_shortcuts(
     ranked.into_iter().next().map(|c| c.path)
 }
 
+/// Whether two executable sizes are close enough to be copies of the same build.
+fn within_copy_window(a: u64, b: u64) -> bool {
+    a.abs_diff(b).saturating_mul(COPY_SHARE) < a.max(b)
+}
+
+/// Whether reading the 4 KB PE header can affect ranking (non-stub `x64` check or
+/// same-directory copy-comparison sibling within `COPY_SHARE`).
+fn needs_pe_build(size: u64, biggest: u64, has_copy_sibling: bool) -> bool {
+    size.saturating_mul(STUB_SHARE) >= biggest || has_copy_sibling
+}
+
 /// `choose`'s candidates, best first.
 fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) -> Vec<Candidate> {
     let folder_name = folder
@@ -790,14 +801,35 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         let Ok(rel) = exe.strip_prefix(folder) else {
             continue;
         };
-        let parts: Vec<String> = rel
-            .iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
-        let Some((file, dirs)) = parts.split_last() else {
+        let Some(file) = rel.file_name().map(|f| f.to_string_lossy()) else {
             continue;
         };
-        if dirs.len() > MAX_DEPTH || dirs.iter().any(|d| is_not_game_dir(d)) || is_main_not(file) {
+        if is_main_not(&file) {
+            continue;
+        }
+        let mut dir_depth = 0usize;
+        let mut excluded = false;
+        let mut compat = false;
+        if let Some(parent) = rel.parent() {
+            for comp in parent.components() {
+                if let std::path::Component::Normal(os) = comp {
+                    dir_depth += 1;
+                    if dir_depth > MAX_DEPTH {
+                        excluded = true;
+                        break;
+                    }
+                    let d = os.to_string_lossy();
+                    if is_not_game_dir(&d) {
+                        excluded = true;
+                        break;
+                    }
+                    if is_compat_dir(&d) {
+                        compat = true;
+                    }
+                }
+            }
+        }
+        if excluded {
             continue;
         }
         let Ok(meta) = fs::metadata(exe) else {
@@ -806,38 +838,32 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         if !meta.is_file() {
             continue;
         }
-        let compat = dirs.iter().any(|d| is_compat_dir(d));
-        surviving.push((exe, parts, meta, compat));
+        let sort_key = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+        surviving.push((exe, dir_depth + 1, sort_key, meta, compat));
     }
-    let read_build = surviving.len() > 1;
     let mut candidates = Vec::with_capacity(surviving.len());
-    for (exe, parts, meta, compat) in surviving {
+    for (exe, depth, sort_key, meta, compat) in surviving {
         let dir = exe.parent().unwrap_or(folder).to_path_buf();
         let stem = exe
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let b = if read_build {
-            build(exe, meta.len())
-        } else {
-            None
-        };
         let shortcut = shortcuts.is_some_and(|s| !s.is_empty() && s.contains(&norm_path(exe)));
         candidates.push(Candidate {
             path: exe.clone(),
             size: meta.len(),
             modified: meta.modified().ok(),
-            build: b,
+            build: None,
             shortcut,
             superseded: false,
             compat,
-            depth: parts.len(),
-            sort_key: parts.join("/").to_lowercase(),
+            depth,
+            sort_key,
             base: without_tags(&stem).to_lowercase(),
             tool: is_tool(&stem),
             bin: BinaryFlags {
-                x64: b.is_some_and(|b| b.machine == IMAGE_FILE_MACHINE_AMD64),
+                x64: false,
                 unity: dir.join(format!("{stem}_Data")).is_dir(),
                 old_renderer: has_old_renderer_tag(&stem),
                 named: names_folder_key(&stem, &folder_key),
@@ -860,13 +886,6 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         .zip(keep)
         .filter_map(|(c, k)| k.then_some(c))
         .collect();
-    let superseded: Vec<bool> = candidates
-        .iter()
-        .map(|c| candidates.iter().any(|o| changed_copy_of(o, c)))
-        .collect();
-    for (c, s) in candidates.iter_mut().zip(superseded) {
-        c.superseded = s;
-    }
     // A Unity game's program first (the importer drops the rest; they stay here, after
     // it, to be picked by hand).
     let unity = candidates.iter().any(|c| c.bin.unity);
@@ -876,6 +895,31 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         .map(|c| c.size)
         .max()
         .unwrap_or(0);
+    if candidates.len() > 1 {
+        let read_flags: Vec<bool> = candidates
+            .iter()
+            .map(|c| {
+                let has_copy_sibling = candidates.iter().any(|o| {
+                    o.path != c.path && o.dir == c.dir && within_copy_window(c.size, o.size)
+                });
+                needs_pe_build(c.size, biggest, has_copy_sibling)
+            })
+            .collect();
+        for (c, should_read) in candidates.iter_mut().zip(read_flags) {
+            if should_read {
+                let b = build(&c.path, c.size);
+                c.build = b;
+                c.bin.x64 = b.is_some_and(|b| b.machine == IMAGE_FILE_MACHINE_AMD64);
+            }
+        }
+    }
+    let superseded: Vec<bool> = candidates
+        .iter()
+        .map(|c| candidates.iter().any(|o| changed_copy_of(o, c)))
+        .collect();
+    for (c, s) in candidates.iter_mut().zip(superseded) {
+        c.superseded = s;
+    }
     for c in &mut candidates {
         let non_stub = c.size.saturating_mul(STUB_SHARE) >= biggest;
         c.bin.named &= non_stub;

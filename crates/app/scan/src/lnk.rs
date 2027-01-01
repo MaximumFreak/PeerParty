@@ -484,16 +484,29 @@ fn shortcut_roots() -> Vec<PathBuf> {
     out
 }
 
+#[cfg(any(windows, test))]
+fn resolve_shortcut_target(
+    lnk_path: &Path,
+    prefixes: &[String],
+) -> Option<(String, Option<String>)> {
+    let target = target_from_file(lnk_path)?;
+    let norm = norm_path(&target);
+    if !target_in_folders(&norm, prefixes) {
+        return None;
+    }
+    let canon = fs::canonicalize(&target).ok().map(|p| norm_path(&p));
+    Some((norm, canon))
+}
+
 #[cfg(windows)]
 fn collect_windows_shortcuts(folders: &[PathBuf]) -> HashSet<String> {
     let prefixes = folder_prefixes(folders);
     if prefixes.is_empty() {
         return HashSet::new();
     }
-    let mut targets = HashSet::new();
-    let mut seen_files = 0usize;
+    let mut lnk_paths = Vec::new();
     let mut stack: Vec<(PathBuf, usize)> = shortcut_roots().into_iter().map(|d| (d, 0)).collect();
-    while let Some((dir, depth)) = stack.pop() {
+    'walk: while let Some((dir, depth)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
@@ -511,21 +524,20 @@ fn collect_windows_shortcuts(folders: &[PathBuf]) -> HashSet<String> {
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
             {
-                seen_files += 1;
-                if seen_files > MAX_LNK_FILES {
-                    return targets;
-                }
-                if let Some(target) = target_from_file(&path) {
-                    let norm = norm_path(&target);
-                    if !target_in_folders(&norm, &prefixes) {
-                        continue;
-                    }
-                    targets.insert(norm);
-                    if let Ok(canon) = fs::canonicalize(&target) {
-                        targets.insert(norm_path(&canon));
-                    }
+                lnk_paths.push(path);
+                if lnk_paths.len() >= MAX_LNK_FILES {
+                    break 'walk;
                 }
             }
+        }
+    }
+    let resolved =
+        crate::scan::par_filter_map(&lnk_paths, |path| resolve_shortcut_target(path, &prefixes));
+    let mut targets = HashSet::with_capacity(resolved.len());
+    for (norm, canon) in resolved {
+        targets.insert(norm);
+        if let Some(c) = canon {
+            targets.insert(c);
         }
     }
     targets
@@ -769,5 +781,32 @@ mod tests {
             &norm_path(Path::new(r"Z:\Disconnected\Game.exe")),
             &prefixes
         ));
+    }
+
+    #[test]
+    fn resolves_shortcut_target_only_within_scanned_prefixes() {
+        let root = std::env::temp_dir().join(format!("peerparty-lnk-res-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let in_dir = root.join("games");
+        let out_dir = root.join("other");
+        let created = fs::create_dir_all(&in_dir).is_ok() && fs::create_dir_all(&out_dir).is_ok();
+        assert!(created);
+        let in_lnk = in_dir.join("Play.lnk");
+        let mut buf = header(HAS_RELATIVE_PATH | IS_UNICODE);
+        let rel = "Game.exe";
+        buf.extend_from_slice(&(rel.encode_utf16().count() as u16).to_le_bytes());
+        for c in rel.encode_utf16() {
+            buf.extend_from_slice(&c.to_le_bytes());
+        }
+        assert!(fs::write(&in_lnk, &buf).is_ok());
+        let in_prefixes = folder_prefixes(std::slice::from_ref(&in_dir));
+        let out_prefixes = folder_prefixes(std::slice::from_ref(&out_dir));
+        let got = resolve_shortcut_target(&in_lnk, &in_prefixes);
+        assert_eq!(
+            got.as_ref().map(|(norm, _)| norm.as_str()),
+            Some(norm_path(&in_dir.join("Game.exe")).as_str())
+        );
+        assert_eq!(resolve_shortcut_target(&in_lnk, &out_prefixes), None);
+        let _ = fs::remove_dir_all(&root);
     }
 }
