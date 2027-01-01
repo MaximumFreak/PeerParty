@@ -158,7 +158,7 @@ pub(in crate::gpu) fn any_fresh_with_expected(
                         has_fresh_completed,
                         pub_ready,
                     );
-                    if limit > done {
+                    if needs_pipelined_rescan(done, limit, has_fresh_completed, earliest_pending) {
                         let (newest_pipe, next_pending) =
                             ring.header().inspect_slots(generation, limit);
                         if newest_pipe.is_some_and(|f| o.last != Some(f)) {
@@ -429,4 +429,135 @@ pub(in crate::gpu) fn take_frames(
     let mut taken = Vec::with_capacity(panes.len());
     let (fresh, _) = take_frames_with_mask(r, panes, dirty, frames, &mut take, &mut taken);
     (fresh, take, taken)
+}
+
+/// Returns whether `any_fresh_with_expected` must re-scan ring slots at a
+/// pipelined fence `limit > done` instead of reusing the initial `done` scan.
+fn needs_pipelined_rescan(
+    done: u64,
+    limit: u64,
+    has_fresh_completed: bool,
+    earliest_pending: Option<u64>,
+) -> bool {
+    limit > done && !has_fresh_completed && earliest_pending.is_some_and(|pending| pending <= limit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eval_decision(
+        done: u64,
+        limit: u64,
+        last: Option<(usize, u64)>,
+        slots: &[(usize, u64)],
+    ) -> (bool, Option<u64>) {
+        let scan = |fence_limit: u64| {
+            let newest = slots
+                .iter()
+                .copied()
+                .filter(|&(_, f)| f <= fence_limit)
+                .max_by_key(|&(_, f)| f);
+            let earliest_pending = slots
+                .iter()
+                .copied()
+                .filter(|&(_, f)| f > fence_limit)
+                .map(|(_, f)| f)
+                .min();
+            (newest, earliest_pending)
+        };
+        let (newest_completed, earliest_pending) = scan(done);
+        let has_fresh_completed = newest_completed.is_some_and(|f| last != Some(f));
+        if needs_pipelined_rescan(done, limit, has_fresh_completed, earliest_pending) {
+            let (newest_pipe, next_pending) = scan(limit);
+            (newest_pipe.is_some_and(|f| last != Some(f)), next_pending)
+        } else {
+            (has_fresh_completed, earliest_pending)
+        }
+    }
+
+    fn eval_reference(
+        done: u64,
+        limit: u64,
+        last: Option<(usize, u64)>,
+        slots: &[(usize, u64)],
+    ) -> (bool, Option<u64>) {
+        let scan = |fence_limit: u64| {
+            let newest = slots
+                .iter()
+                .copied()
+                .filter(|&(_, f)| f <= fence_limit)
+                .max_by_key(|&(_, f)| f);
+            let earliest_pending = slots
+                .iter()
+                .copied()
+                .filter(|&(_, f)| f > fence_limit)
+                .map(|(_, f)| f)
+                .min();
+            (newest, earliest_pending)
+        };
+        let (newest_completed, earliest_pending) = scan(done);
+        let has_fresh_completed = newest_completed.is_some_and(|f| last != Some(f));
+        if limit > done {
+            let (newest_pipe, next_pending) = scan(limit);
+            (newest_pipe.is_some_and(|f| last != Some(f)), next_pending)
+        } else {
+            (has_fresh_completed, earliest_pending)
+        }
+    }
+
+    #[test]
+    fn needs_pipelined_rescan_skips_redundant_second_scan() {
+        // Not pipelined.
+        assert!(!needs_pipelined_rescan(10, 10, false, Some(11)));
+        // Already have a fresh completed frame.
+        assert!(!needs_pipelined_rescan(10, 11, true, Some(11)));
+        // No pending slots at all.
+        assert!(!needs_pipelined_rescan(10, 11, false, None));
+        // Earliest pending is already beyond `limit`.
+        assert!(!needs_pipelined_rescan(10, 11, false, Some(12)));
+        // Slot inside `(done, limit]` requires re-scan when not already fresh.
+        assert!(needs_pipelined_rescan(10, 11, false, Some(11)));
+    }
+
+    #[test]
+    fn skipped_rescan_matches_reference_fresh_and_pending_decisions() {
+        // `(done, last_submitted, pub_ready, last, slots)`
+        let cases: &[(u64, u64, Option<u64>, Option<(usize, u64)>, &[(usize, u64)])] = &[
+            (10, 10, Some(10), Some((0, 10)), &[(0, 10), (1, 11)]),
+            (10, 10, Some(11), Some((0, 10)), &[(0, 10)]),
+            (10, 10, Some(11), Some((0, 10)), &[(0, 10), (1, 12)]),
+            (
+                10,
+                10,
+                Some(11),
+                Some((0, 10)),
+                &[(0, 10), (1, 11), (2, 13)],
+            ),
+            (10, 10, Some(11), Some((0, 9)), &[(0, 10), (1, 11)]),
+            (10, 10, Some(11), None, &[(0, 10), (1, 12)]),
+            (10, 10, Some(11), None, &[(1, 11)]),
+            (0, 0, None, None, &[]),
+        ];
+        for &(done, last_submitted, pub_ready, last, slots) in cases {
+            let newest_completed = slots
+                .iter()
+                .copied()
+                .filter(|&(_, f)| f <= done)
+                .max_by_key(|&(_, f)| f);
+            let has_fresh_completed = newest_completed.is_some_and(|f| last != Some(f));
+            let limit = pipelined_fence_limit(
+                true,
+                done,
+                last_submitted,
+                0,
+                has_fresh_completed,
+                pub_ready,
+            );
+            assert_eq!(
+                eval_decision(done, limit, last, slots),
+                eval_reference(done, limit, last, slots),
+            );
+        }
+    }
 }

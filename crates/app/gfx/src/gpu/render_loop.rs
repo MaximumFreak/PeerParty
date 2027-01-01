@@ -354,6 +354,9 @@ impl LoopState {
         let Some(r) = self.gpu.as_mut() else {
             return false;
         };
+        if shared.display_changed.swap(false, Ordering::AcqRel) {
+            r.probe.notify_change();
+        }
         if r.check_display() {
             self.dirty = true;
         }
