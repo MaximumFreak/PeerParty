@@ -10,7 +10,7 @@ use super::state::take_panel_focus;
 use super::{PaneVisualState, ShellAction, ShellUi, TOAST_SHOW_SECS};
 use peerparty_rt::t;
 use peerparty_ui_kit::theme::{
-    self, ACCENT, ACCENT_HI, BG, CARD, CARD_HI, GOOD, R_MD, SURFACE, TEXT, TEXT2, TEXT3, WARN,
+    self, ACCENT, ACCENT_HI, BG, CARD, CARD_HI, GOOD, SURFACE, TEXT, TEXT2, TEXT3, WARN,
 };
 use peerparty_ui_kit::widgets;
 use peerparty_ui_kit::{icons::Icon, shell_chrome};
@@ -710,39 +710,7 @@ impl ShellUi {
     }
 }
 
-pub(super) fn draw_warn_card(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    color: Color32,
-    title: &str,
-    body: &str,
-    right: impl FnOnce(&mut egui::Ui),
-) {
-    let out = egui::Frame::new()
-        .fill(color.gamma_multiply(0.13))
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.55)))
-        .corner_radius(CornerRadius::same(R_MD))
-        .inner_margin(egui::Margin::same(10))
-        .show(ui, |ui| {
-            widgets::action_row(ui, right, |ui| {
-                let (ir, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
-                icon.paint(ui.painter(), ir.center(), 13.5, color);
-                ui.add(
-                    egui::Label::new(RichText::new(title).font(theme::strong(12.0)).color(color))
-                        .wrap(),
-                );
-            });
-            if !body.is_empty() {
-                ui.add_space(2.0);
-                ui.add(
-                    egui::Label::new(RichText::new(body).font(theme::font(11.0)).color(TEXT2))
-                        .wrap(),
-                );
-            }
-        });
-    let r = out.response.rect;
-    peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), r, R_MD as f32, 20);
-}
+pub(super) use super::players_types::draw_warn_card;
 
 fn internet_peer<'a>(
     game: &'a peerparty_rt::game_state::GameState,
@@ -803,22 +771,38 @@ pub(super) fn ip_copy_pill(
     tooltip: &str,
     tint: Option<Color32>,
 ) -> bool {
+    type CapCache = (
+        u32,
+        &'static str,
+        f32,
+        std::sync::Arc<egui::Galley>,
+        std::sync::Arc<egui::Galley>,
+    );
     let p = ui.painter();
     let lay = |s: &str, f| p.layout_no_wrap(s.into(), f, Color32::PLACEHOLDER);
-    let ip_gal = lay(ip, egui::FontId::monospace(11.5));
     let (copy_lbl, copied_lbl) = (t!("overlay.copy_ip"), t!("overlay.copied"));
     let ppp = ui.ctx().pixels_per_point().to_bits();
     let lang = peerparty_rt::i18n::code();
     let cap_id = egui::Id::unique("ip-copy-cap-w");
     let c = ui.ctx();
-    let cap_text_w = match c.data(|d| d.get_temp::<(u32, &'static str, f32)>(cap_id)) {
-        Some((b, l, w)) if b == ppp && l == lang => w,
+    let ip_id = ui.next_auto_id().with("ip-gal");
+    let ip_gal = match c.data(|d| d.get_temp::<(u32, String, std::sync::Arc<egui::Galley>)>(ip_id))
+    {
+        Some((b, s, g)) if b == ppp && s == ip => g,
+        _ => {
+            let g = lay(ip, egui::FontId::monospace(11.5));
+            c.data_mut(|d| d.insert_temp(ip_id, (ppp, ip.to_owned(), g.clone())));
+            g
+        }
+    };
+    let (cap_text_w, copy_gal, copied_gal) = match c.data(|d| d.get_temp::<CapCache>(cap_id)) {
+        Some((b, l, w, g1, g2)) if b == ppp && l == lang => (w, g1, g2),
         _ => {
             let f = theme::strong(11.5);
-            let a = lay(copy_lbl, f.clone()).size().x;
-            let w = a.max(lay(copied_lbl, f).size().x);
-            c.data_mut(|d| d.insert_temp(cap_id, (ppp, lang, w)));
-            w
+            let (g1, g2) = (lay(copy_lbl, f.clone()), lay(copied_lbl, f));
+            let w = g1.size().x.max(g2.size().x);
+            c.data_mut(|d| d.insert_temp(cap_id, (ppp, lang, w, g1.clone(), g2.clone())));
+            (w, g1, g2)
         }
     };
 
@@ -919,14 +903,14 @@ pub(super) fn ip_copy_pill(
 
         // Right half: copy/check icon + `Copy IP` label with subtle press travel.
         let press_y = 0.6 * press;
-        let (copy_fg, copy_icon, copy_ic_col, active_lbl) = if just_copied {
-            (GOOD, Icon::Check, GOOD, copied_lbl)
+        let (copy_fg, copy_icon, copy_ic_col, active_gal) = if just_copied {
+            (GOOD, Icon::Check, GOOD, copied_gal)
         } else {
             (
                 theme::mix(TEXT2, TEXT, hot.max(0.75)),
                 Icon::Copy,
                 theme::mix(TEXT3, tint.unwrap_or(ACCENT_HI), hot),
-                copy_lbl,
+                copy_gal,
             )
         };
         copy_icon.paint(
@@ -935,8 +919,6 @@ pub(super) fn ip_copy_pill(
             icon_sz,
             copy_ic_col,
         );
-        let active_gal =
-            p.layout_no_wrap(active_lbl.into(), theme::strong(11.5), Color32::PLACEHOLDER);
         p.galley(
             pos2(
                 split_x + 1.0 + 8.0 + icon_sz + 5.0,
