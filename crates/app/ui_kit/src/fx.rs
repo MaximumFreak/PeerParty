@@ -109,21 +109,34 @@ fn push_rounded_ring(mesh: &mut Mesh, rect: Rect, r: f32, color: Color32) {
     }
 }
 
+const GLOW_RINGS: usize = 7;
+
+static GLOW_FRACS: std::sync::LazyLock<[f32; GLOW_RINGS + 1]> =
+    std::sync::LazyLock::new(|| std::array::from_fn(|i| (i as f32 / GLOW_RINGS as f32).powf(1.6)));
+
+static GLOW_FALLOFF: std::sync::LazyLock<[f32; GLOW_RINGS + 1]> = std::sync::LazyLock::new(|| {
+    let base = 1.0 / 2.5;
+    std::array::from_fn(|i| {
+        if i == GLOW_RINGS {
+            0.0
+        } else {
+            let f = GLOW_FRACS.get(i).copied().unwrap_or(1.0);
+            0.62 * gauss(f, 0.35 * base) + 0.38 * gauss(f, 1.2 * base)
+        }
+    })
+});
+
 /// Builds the [`Shape`] for [`glow`].
 pub fn glow_shape(rect: Rect, r: f32, color: Color32, reach: f32) -> Shape {
     if !theme::effects() || reach <= 0.5 || color.a() == 0 {
         return Shape::Noop;
     }
-    let base = reach / 2.5;
-    let falloff = |d: f32| 0.62 * gauss(d, 0.35 * base) + 0.38 * gauss(d, 1.2 * base);
-    let rings = 7usize;
     const RING_LEN: u32 = 36;
     let mut mesh = Mesh::default();
-    mesh.vertices.reserve((rings + 1) * RING_LEN as usize);
-    mesh.indices.reserve(rings * RING_LEN as usize * 6);
-    for i in 0..=rings {
-        let d = reach * (i as f32 / rings as f32).powf(1.6);
-        let a = if i == rings { 0.0 } else { falloff(d) };
+    mesh.vertices.reserve((GLOW_RINGS + 1) * RING_LEN as usize);
+    mesh.indices.reserve(GLOW_RINGS * RING_LEN as usize * 6);
+    for (i, (&frac, &a)) in GLOW_FRACS.iter().zip(GLOW_FALLOFF.iter()).enumerate() {
+        let d = reach * frac;
         let cur_base = (i as u32) * RING_LEN;
         push_rounded_ring(&mut mesh, rect.expand(d), r + d, color.gamma_multiply(a));
         if i > 0 {

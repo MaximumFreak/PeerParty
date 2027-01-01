@@ -600,30 +600,36 @@ impl PrudpPacket {
         let Ok(payload_len) = u16::try_from(self.payload.len()) else {
             return Vec::new();
         };
-        let mut opts_vec = Vec::with_capacity(34);
+        let mut opts_buf = [0u8; 34];
+        let mut opts_len = 0usize;
+        let mut push_opt = |bytes: &[u8]| {
+            if let Some(dst) = opts_buf.get_mut(opts_len..opts_len + bytes.len()) {
+                dst.copy_from_slice(bytes);
+                opts_len += bytes.len();
+            }
+        };
         if let Some(sf) = self.supported_functions {
-            opts_vec.extend_from_slice(&[0, 4]);
-            opts_vec.extend_from_slice(&sf.to_le_bytes());
+            push_opt(&[0, 4]);
+            push_opt(&sf.to_le_bytes());
         }
         if !self.conn_sig.is_empty() {
             let len = self.conn_sig.len().min(16);
-            opts_vec.push(1);
-            opts_vec.push(len as u8);
+            push_opt(&[1, len as u8]);
             if let Some(prefix) = self.conn_sig.get(..len) {
-                opts_vec.extend_from_slice(prefix);
+                push_opt(prefix);
             }
         }
         if self.pkt_type == TYPE_DATA {
-            opts_vec.extend_from_slice(&[2, 1, self.fragment_id]);
+            push_opt(&[2, 1, self.fragment_id]);
         }
         if let Some(init_seq) = self.initial_seq_id {
-            opts_vec.extend_from_slice(&[3, 2]);
-            opts_vec.extend_from_slice(&init_seq.to_le_bytes());
+            push_opt(&[3, 2]);
+            push_opt(&init_seq.to_le_bytes());
         }
         if let Some(max_sub) = self.max_substream_id {
-            opts_vec.extend_from_slice(&[4, 1, max_sub]);
+            push_opt(&[4, 1, max_sub]);
         }
-        let opts = opts_vec.as_slice();
+        let opts = opts_buf.get(..opts_len).unwrap_or(&[]);
 
         let sig = if let Some(ak) = access_key {
             let Some(sig) = self.compute_v1_signature(opts, ak, session_key) else {

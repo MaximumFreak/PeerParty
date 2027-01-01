@@ -437,9 +437,25 @@ pub fn status_pill_width(ui: &egui::Ui, text: &str, has_dot: bool) -> f32 {
     prepare_status_pill(ui, text, has_dot).width
 }
 
+const SMALL_COUNT_STRS: [&str; 65] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+    "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32",
+    "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48",
+    "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64",
+];
+
+/// Formats a small badge or pill count without allocating for `0..=64`.
+pub fn format_small_count(n: usize) -> std::borrow::Cow<'static, str> {
+    if let Some(&s) = SMALL_COUNT_STRS.get(n) {
+        std::borrow::Cow::Borrowed(s)
+    } else {
+        std::borrow::Cow::Owned(n.to_string())
+    }
+}
+
 /// Shapes a [`gamepad_pill`] count once and returns its measured width alongside the galley.
 pub fn prepare_gamepad_pill(ui: &egui::Ui, count: usize, _pad_active: bool) -> PreparedPill {
-    let count_str = count.to_string();
+    let count_str = format_small_count(count);
     let gal = cached_tab_galley(ui, &count_str, 11.5);
     let width = (15.0 + gal.size().x + 18.0).ceil();
     PreparedPill {
