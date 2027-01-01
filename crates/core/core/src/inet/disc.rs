@@ -750,18 +750,18 @@ fn poll_dht(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
     if let Some(e) = x.external {
         record_self(&mut d.selves, e);
     }
-    let lan_ip = lan_ipv4();
+    let mut lan_ip = None;
     let this_hour = sh.cfg.room.topic(&sh.me.game, unix_now() / SLOT_SECS);
     for (topic, addr) in x.drain_found() {
         let ours = d.selves.iter().any(|s| s.ip() == addr.ip()) && !d.selves.contains(&addr);
-        let mut add = vec![addr];
-        if ours && let Some(ip) = lan_ip {
+        let mut add: [Option<SocketAddr>; 2] = [Some(addr), None];
+        if ours && let Some(ip) = *lan_ip.get_or_insert_with(lan_ipv4) {
             let alt = SocketAddr::new(ip.into(), addr.port());
             if alt.port() != sh.local_port {
-                add.push(alt);
+                add = [Some(addr), Some(alt)];
             }
         }
-        for a in add {
+        for a in add.into_iter().flatten() {
             if d.selves.contains(&a) {
                 continue;
             }
