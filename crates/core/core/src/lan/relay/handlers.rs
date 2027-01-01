@@ -323,12 +323,7 @@ fn carry(inner: &Inner, s: &mut State, from: PeerId, to: PeerId, stream: u64, da
         s.send_to(to, &Msg::RelayEnd { stream, from, to });
         return;
     }
-    p.post(&Msg::Relay {
-        stream,
-        from,
-        to,
-        data,
-    });
+    p.post_relay(stream, from, to, &data);
 }
 
 /// A peer left for good: the connections we carry for it end at the other end, and

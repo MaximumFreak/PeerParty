@@ -435,3 +435,39 @@ fn encode_numbered_chan_data_matches_msg_encode() {
         assert_eq!(Msg::decode(&fast), Some(expected));
     }
 }
+
+#[test]
+fn encode_numbered_relay_matches_msg_encode() {
+    let large = vec![0x5a; 32 * 1024];
+    for (n, stream, from, to, payload) in [
+        (1u64, 0u64, PeerId([1; 16]), PeerId([2; 16]), b"".as_slice()),
+        (
+            42,
+            7,
+            PeerId([0xaa; 16]),
+            PeerId([0xbb; 16]),
+            b"hello relay world".as_slice(),
+        ),
+        (
+            u64::MAX,
+            u64::MAX,
+            PeerId([0x10; 16]),
+            PeerId([0x20; 16]),
+            large.as_slice(),
+        ),
+    ] {
+        let mut fast = encode_numbered_relay_unnumbered(stream, &from, &to, payload);
+        stamp_numbered_frame(&mut fast, n);
+        let expected = Msg::Numbered {
+            n,
+            msg: Box::new(Msg::Relay {
+                stream,
+                from,
+                to,
+                data: payload.to_vec(),
+            }),
+        };
+        assert_eq!(fast, expected.encode());
+        assert_eq!(Msg::decode(&fast), Some(expected));
+    }
+}
