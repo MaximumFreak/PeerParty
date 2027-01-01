@@ -305,7 +305,7 @@ fn a_room_peer_moves_to_the_lan_without_leaving() {
         trust(Trust::Room),
     );
     let stand_in = b.peer_ip(a.me()).unwrap();
-    assert_eq!(stand_in, inet::redact::stand_in(&a.me().0));
+    assert_eq!(stand_in, peerparty_core::redact::stand_in(&a.me().0));
     lobby_shared(&a, &b, &mut eb);
     open_channel(&a, &mut ea, &b, &mut eb);
     let (mut ab, mut ba) = (Stream::new(), Stream::new());

@@ -56,9 +56,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering}
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-/// Crate-level since they serve more than the internet layer; kept here too under their
-/// old paths (`inet::crypto`, `inet::redact`).
-pub use crate::{crypto, redact};
 pub use bridge::{DirectControl, DirectTunnel, DirectWriter, PipeReader};
 pub use code::RoomCode;
 pub(crate) use probe::lan_ipv4;
@@ -88,6 +85,7 @@ use session::{MAX_ALT, addrs6_frame, frames, on_packet};
 
 use crate::hello::HelloRewriter;
 use crate::id::PeerId;
+use crate::{crypto, redact};
 pub use config::{Config, Host, PeerStatus, Status, Tunnel};
 use crypto::{Ephemeral, Keys, Replay};
 use dht::Dht;

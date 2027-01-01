@@ -156,7 +156,7 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
     // The address games are told for an internet peer is a stand-in (198.18.0.0/15),
     // never its internet address, and stays the same.
     let ip = b.peer_ip(a.me()).unwrap();
-    assert_eq!(ip, inet::redact::stand_in(&a.me().0));
+    assert_eq!(ip, peerparty_core::redact::stand_in(&a.me().0));
     assert!(
         matches!(ip, std::net::IpAddr::V4(v) if v.octets()[0] == 198 && (v.octets()[1] & 0xfe) == 18),
         "{ip}"

@@ -91,7 +91,7 @@ pub(super) fn own_lan_ip() -> Option<std::net::Ipv4Addr> {
                 !ip.is_loopback()
                     && !ip.is_unspecified()
                     && !ip.is_link_local()
-                    && peerparty_core::inet::redact::is_local(std::net::IpAddr::V4(*ip))
+                    && peerparty_core::redact::is_local(std::net::IpAddr::V4(*ip))
             })
         });
     *crate::sys::lock(&super::STATE.lan_ip_cache) = Some((now, picked));
@@ -288,7 +288,7 @@ fn build_peers_json(
                         peerparty_core::fwd::Forwarder::vlan_address_of(p).to_string()
                     } else {
                         l.peer_direct_ip(p)
-                            .filter(|ip| peerparty_core::inet::redact::is_local(*ip))
+                            .filter(|ip| peerparty_core::redact::is_local(*ip))
                             .map(|ip| ip.to_string())
                             .unwrap_or_default()
                     }

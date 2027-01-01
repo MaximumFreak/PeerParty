@@ -15,13 +15,17 @@ from .rust_ffi import (  # noqa: F401
     check_raw_com_refcount,
 )
 from .rust_safety import (  # noqa: F401
+    GLOB_REEXPORTS_BASELINE_REL,
+    GLOB_REEXPORT_RE,
     _CFG_ATTR_NOT_TEST_DENY_RE,
     _REQUIRED_NON_TEST_DENY_LINTS,
     _UNWRAP_AFTER_CALL_RE,
+    _collect_glob_reexports,
     _collect_undocumented_unsafe,
     _has_brittle_unwrap,
     _has_safety_comment,
     check_brittle_unwraps,
+    check_glob_reexports,
     check_indexing_slicing_policy,
     check_raw_detours,
     check_raw_env_literals,
@@ -29,7 +33,9 @@ from .rust_safety import (  # noqa: F401
     check_unsafe_policy,
     check_unsafe_safety,
     check_untraced_mutexes,
+    count_glob_reexports,
     count_undocumented_unsafe,
+    tighten_glob_reexports_baseline,
     tighten_unsafe_safety_baseline,
 )
 from .rust_sizes import (  # noqa: F401
@@ -48,11 +54,14 @@ from .rust_sizes import (  # noqa: F401
 )
 
 __all__ = [
+    "GLOB_REEXPORTS_BASELINE_REL",
+    "GLOB_REEXPORT_RE",
     "check_bare_ffi",
     "check_brittle_unwraps",
     "check_cross_crate_reaches",
     "check_file_sizes",
     "check_fn_sizes",
+    "check_glob_reexports",
     "check_indexing_slicing_policy",
     "check_last_error_guard",
     "check_raw_com_refcount",
@@ -62,10 +71,12 @@ __all__ = [
     "check_unsafe_policy",
     "check_unsafe_safety",
     "check_untraced_mutexes",
+    "count_glob_reexports",
     "count_undocumented_unsafe",
     "iter_fn_scopes",
     "scan_long_fns",
     "tighten_file_size_baseline",
     "tighten_fn_size_baseline",
+    "tighten_glob_reexports_baseline",
     "tighten_unsafe_safety_baseline",
 ]

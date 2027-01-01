@@ -71,7 +71,7 @@ impl Pipe {
     pub fn create() -> Option<Pipe> {
         let name = pipe_name(
             std::process::id(),
-            &peerparty_core::inet::crypto::random_array::<8>(),
+            &peerparty_core::crypto::random_array::<8>(),
         );
         let first = make_pair(&name, true)?;
         let endpoint = IpcEndpoint::WinPipe { name: name.clone() };
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn a_pipe_name_is_taken_once() {
-        let random = peerparty_core::inet::crypto::random_array::<8>;
+        let random = peerparty_core::crypto::random_array::<8>;
         let name = pipe_name(std::process::id(), &random());
         assert!(
             name.starts_with(r"\\.\pipe\peerparty-")

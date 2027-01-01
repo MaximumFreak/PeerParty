@@ -154,7 +154,7 @@ impl Pipe {
     /// run's random token.
     pub fn create_tcp() -> Option<Pipe> {
         let server = TcpIpcServer::bind(&token_from_bytes(
-            &peerparty_core::inet::crypto::random_array::<16>(),
+            &peerparty_core::crypto::random_array::<16>(),
         ))
         .ok()?;
         let addr = server.local_addr().ok()?;

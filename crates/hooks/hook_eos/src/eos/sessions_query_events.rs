@@ -266,9 +266,7 @@ pub(super) fn resolve_host_address(
     peer_vip: Option<std::net::Ipv4Addr>,
     game_addr: Option<std::net::IpAddr>,
 ) -> String {
-    if let Some(a) =
-        configured.filter(|a| !(remote && peerparty_core::inet::redact::has_address(a)))
-    {
+    if let Some(a) = configured.filter(|a| !(remote && peerparty_core::redact::has_address(a))) {
         return a;
     }
     match is_me {

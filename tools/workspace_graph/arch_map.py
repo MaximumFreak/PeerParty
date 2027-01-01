@@ -16,20 +16,19 @@ TIER1_HOOK_RT_MEMBERS = ("hook_rt",)
 TIER1_ISOLATED_MEMBERS = ("vk_layer",)
 TIER2A_CORE_MEMBERS = ("input", "sys", "gfx")
 TIER2A_UI_KIT_MEMBERS = ("ui_kit",)
-TIER2A_PLATFORM_MEMBERS = ("display", "scan", "steamos", "companion")
+TIER2A_PLATFORM_MEMBERS = ("display", "scan", "companion")
+TIER2A_STEAMOS_MEMBERS = ("steamos",)
 TIER2A_FEATURE_MEMBERS = ("layout", "perf", "overlay")
 TIER2A_SHELL_MEMBERS = ("shell_ui",)
 TIER2B_BASE_MEMBERS = ("hook_input", "hook_video")
 TIER2B_WINDOW_MEMBERS = ("hook_window",)
 TIER2B_TOP_MEMBERS = ("hook_voice", "hook_saves")
 TIER2B_MEMBERS = ("hook_input", "hook_video", "hook_window", "hook_voice", "hook_saves")
-TIER3_MEMBERS = ("host", "hook", "app")
+TIER3_LIB_MEMBERS = ("host",)
+TIER3_BIN_MEMBERS = ("hook", "app")
+TIER3_MEMBERS = (*TIER3_LIB_MEMBERS, *TIER3_BIN_MEMBERS)
 # Explicit allowlist for lateral dependencies between crates in the same sub-rank.
-ALLOWED_SAME_SUBRANK_EDGES: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("crates/app/steamos", "crates/app/display"),
-    }
-)
+ALLOWED_SAME_SUBRANK_EDGES: frozenset[tuple[str, str]] = frozenset()
 
 
 def _workspace_denies_undocumented_unsafe(root: pathlib.Path) -> bool:
@@ -112,15 +111,16 @@ def _tier1_subranks(graph: WorkspaceGraph, t1: list[str]) -> dict[str, tuple[int
 
 def _tier2a_subranks(graph: WorkspaceGraph, t2a: list[str]) -> dict[str, tuple[int, str]]:
     """Classify Tier 2a crates into ordered sub-ranks:
-    2a-core -> 2a-ui-kit -> 2a-platform -> 2a-feature -> 2a-shell."""
+    2a-core -> 2a-ui-kit -> 2a-platform -> 2a-steamos -> 2a-feature -> 2a-shell."""
     t2a_set = set(t2a)
     result: dict[str, tuple[int, str]] = {}
     for sub_rank, sub_label, names in (
         (0, "2a-core", TIER2A_CORE_MEMBERS),
         (1, "2a-ui-kit", TIER2A_UI_KIT_MEMBERS),
         (2, "2a-platform", TIER2A_PLATFORM_MEMBERS),
-        (3, "2a-feature", TIER2A_FEATURE_MEMBERS),
-        (4, "2a-shell", TIER2A_SHELL_MEMBERS),
+        (3, "2a-steamos", TIER2A_STEAMOS_MEMBERS),
+        (4, "2a-feature", TIER2A_FEATURE_MEMBERS),
+        (5, "2a-shell", TIER2A_SHELL_MEMBERS),
     ):
         for name in names:
             if (m := graph.find_member(name)) and m in t2a_set:
@@ -144,6 +144,21 @@ def _tier2b_subranks(graph: WorkspaceGraph, t2b: list[str]) -> dict[str, tuple[i
     return result
 
 
+def _tier3_subranks(graph: WorkspaceGraph, t3: list[str]) -> dict[str, tuple[int, str]]:
+    """Classify Tier 3 crates into ordered sub-ranks:
+    `host` (`3-lib`) <- `{hook, app}` (`3-bin`)."""
+    t3_set = set(t3)
+    result: dict[str, tuple[int, str]] = {}
+    for sub_rank, sub_label, names in (
+        (0, "3-lib", TIER3_LIB_MEMBERS),
+        (1, "3-bin", TIER3_BIN_MEMBERS),
+    ):
+        for name in names:
+            if (m := graph.find_member(name)) and m in t3_set:
+                result[m] = (sub_rank, sub_label)
+    return result
+
+
 def _check_edges_tier_direction(
     graph: WorkspaceGraph,
     edge_map: dict[str, frozenset[str]],
@@ -160,6 +175,7 @@ def _check_edges_tier_direction(
     t1_sub = _tier1_subranks(graph, t1)
     t2a_sub = _tier2a_subranks(graph, t2a)
     t2b_sub = _tier2b_subranks(graph, t2b)
+    t3_sub = _tier3_subranks(graph, t3)
     protocol = graph.find_member("protocol")
     base = graph.find_member("base")
     vk_proto = graph.find_member("vk_proto")
@@ -204,6 +220,9 @@ def _check_edges_tier_direction(
             continue
         if tier_label[m] == "2b" and m not in t2b_sub:
             errors.append(f"{m}: missing from Tier 2b sub-rank classification")
+            continue
+        if tier_label[m] == "3" and m not in t3_sub:
+            errors.append(f"{m}: missing from Tier 3 sub-rank classification")
             continue
         for dep in sorted(edge_map.get(m, ())):
             if dep not in tier_rank:
@@ -274,6 +293,24 @@ def _check_edges_tier_direction(
                         )
             elif tier_label[m] == "2c" and tier_label[dep] == "2c":
                 errors.append(f"{m} (tier 2c) {edge_label} sibling SDK stand-in {dep} (tier 2c)")
+            elif tier_label[m] == "3" and tier_label[dep] == "3":
+                if dep in t3_sub:
+                    src_rank, src_sub = t3_sub[m]
+                    dst_rank, dst_sub = t3_sub[dep]
+                    if dst_rank > src_rank:
+                        errors.append(
+                            f"{m} (tier {src_sub}) {edge_label} higher Tier 3 sub-rank"
+                            f" {dep} (tier {dst_sub})"
+                        )
+                    elif (
+                        dst_rank == src_rank
+                        and dep != m
+                        and (m, dep) not in ALLOWED_SAME_SUBRANK_EDGES
+                    ):
+                        errors.append(
+                            f"{m} (tier {src_sub}) {edge_label} lateral Tier 3"
+                            f" {dep} (tier {dst_sub})"
+                        )
     return errors
 
 

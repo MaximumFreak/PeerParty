@@ -48,6 +48,8 @@ from hygiene import (  # noqa: E402, F401
     FILE_SIZE_BASELINE_REL,
     FN_SIZE_BASELINE_REL,
     FN_START_RE,
+    GLOB_REEXPORTS_BASELINE_REL,
+    GLOB_REEXPORT_RE,
     HEADROOM_SLACK,
     INLINE_RAW_ADDR_FMT_RE,
     LOG_OR_NOTE_RE,
@@ -95,6 +97,7 @@ from hygiene import (  # noqa: E402, F401
     check_file_sizes,
     check_fn_sizes,
     check_fuzz_deny_parity,
+    check_glob_reexports,
     check_indexing_slicing_policy,
     check_ip_redaction,
     check_last_error_guard,
@@ -115,6 +118,7 @@ from hygiene import (  # noqa: E402, F401
     check_untraced_mutexes,
     check_workspace_lints,
     check_workspace_parity,
+    count_glob_reexports,
     count_undocumented_unsafe,
     file_cache,
     is_test_file,
@@ -124,6 +128,7 @@ from hygiene import (  # noqa: E402, F401
     scan_long_fns,
     tighten_file_size_baseline,
     tighten_fn_size_baseline,
+    tighten_glob_reexports_baseline,
     tighten_unsafe_safety_baseline,
 )
 
@@ -469,6 +474,12 @@ def check_repo(
                 "python3 tools/hygiene_check.py --tighten-baseline",
             )
             record(
+                "glob-reexports",
+                "Wildcard glob re-export ratchet violations",
+                check_glob_reexports(root, members),
+                "python3 tools/hygiene_check.py --tighten-baseline",
+            )
+            record(
                 "unsafe-policy",
                 "Unsafe-code policy violations",
                 check_unsafe_policy(root, members),
@@ -625,9 +636,11 @@ def main(argv: list[str] | None = None) -> int:
         size_count = tighten_file_size_baseline(root, members)
         safety_count = tighten_unsafe_safety_baseline(root, members)
         fn_count = tighten_fn_size_baseline(root, members)
+        glob_count = tighten_glob_reexports_baseline(root, members)
         print(f"Tightened {FILE_SIZE_BASELINE_REL} ({size_count} entries).")
         print(f"Tightened {UNSAFE_SAFETY_BASELINE_REL} ({safety_count} entries).")
         print(f"Tightened {FN_SIZE_BASELINE_REL} ({fn_count} entries).")
+        print(f"Tightened {GLOB_REEXPORTS_BASELINE_REL} ({glob_count} entries).")
         return 0
     violations = check_repo(root, as_json=args.as_json)
     return 1 if violations else 0

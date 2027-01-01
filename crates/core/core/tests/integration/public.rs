@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use peerparty_core::inet::{self, RoomCode, crypto, public, redact};
+use peerparty_core::inet::{self, RoomCode, public};
 use peerparty_core::*;
 
 /// What the engines of the tests that don't read their log say.

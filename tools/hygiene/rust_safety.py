@@ -352,3 +352,67 @@ def check_test_env_mutations(
                     f"(avoid process-global env mutation in parallel tests): {line.strip()}"
                 )
     return hits
+
+
+GLOB_REEXPORTS_BASELINE_REL = "tools/glob_reexports_baseline.json"
+GLOB_REEXPORT_RE = re.compile(r"^\s*pub(?:\([^)]*\))?\s+use\s+.*::\*\s*;")
+
+
+def count_glob_reexports(path: pathlib.Path, *, rel: str | None = None) -> int:
+    """Count production `pub* use ...::*;` wildcard re-exports in a Rust source file."""
+    rel_posix = rel if rel is not None else path.as_posix()
+    if is_test_file(path, rel_posix):
+        return 0
+    if "::*" not in read_cached_text(path):
+        return 0
+    count = 0
+    for _line_no, _raw, code in iter_prod_lines(path):
+        if "::*" in code and GLOB_REEXPORT_RE.search(code):
+            count += 1
+    return count
+
+
+def _collect_glob_reexports(root: pathlib.Path, members: list[str]) -> dict[str, int]:
+    return {
+        rel: count_glob_reexports(f, rel=rel)
+        for f, rel in _iter_member_rs_files(root, members, include_build=True)
+    }
+
+
+def check_glob_reexports(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    headroom_slack: int = 0,
+    baseline_path: pathlib.Path | None = None,
+    require_empty_baseline: bool = False,
+) -> list[str]:
+    """Ratchet production `pub* use ...::*;` wildcard re-exports against `glob_reexports_baseline.json`."""
+    actual = _collect_glob_reexports(root, members)
+    return _check_ratchet_baseline(
+        root,
+        GLOB_REEXPORTS_BASELINE_REL,
+        actual,
+        max_allowed=0,
+        headroom_slack=headroom_slack,
+        baseline_path=baseline_path,
+        require_empty_baseline=require_empty_baseline,
+        value_label="glob re-export(s)",
+        expected_map_desc="path -> max_glob_reexports",
+        stale_reason="file missing",
+    )
+
+
+def tighten_glob_reexports_baseline(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    baseline_path: pathlib.Path | None = None,
+) -> int:
+    """Rewrite `glob_reexports_baseline.json` with exact production glob re-export counts."""
+    tightened = {
+        rel: count for rel, count in _collect_glob_reexports(root, members).items() if count > 0
+    }
+    return _tighten_ratchet_baseline(
+        root, GLOB_REEXPORTS_BASELINE_REL, tightened, baseline_path=baseline_path
+    )

@@ -137,7 +137,7 @@ pub fn guid(id: &[u8; 16]) -> String {
 /// A random GUID-shaped id.
 pub fn uuid() -> String {
     let mut bytes = [0u8; 16];
-    peerparty_core::inet::crypto::random(&mut bytes);
+    peerparty_core::crypto::random(&mut bytes);
     guid(&bytes)
 }
 
@@ -193,7 +193,7 @@ pub fn random_text(len: usize, alphabet: &[u8]) -> String {
     }
     while out.len() < len {
         let mut bytes = [0u8; 16];
-        peerparty_core::inet::crypto::random(&mut bytes);
+        peerparty_core::crypto::random(&mut bytes);
         for b in bytes {
             if out.len() < len
                 && let Some(&ch) = alphabet.get(b as usize % alphabet.len())
