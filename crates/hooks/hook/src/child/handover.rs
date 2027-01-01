@@ -24,7 +24,7 @@ fn share_event(pid: u32) -> Vec<u16> {
 }
 
 /// Whether `pid` was spawned by a parent in `Follow::Share` mode.
-fn is_shared_follow(pid: u32) -> bool {
+pub(super) fn is_shared_follow(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::OpenEventW;
     const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -36,6 +36,17 @@ fn is_shared_follow(pid: u32) -> bool {
     // SAFETY: `h` is a valid open handle returned by `OpenEventW` and closed once.
     unsafe { CloseHandle(h) };
     true
+}
+
+/// Whether a process launching a child should proactively signal its own parent's
+/// `follow_event` so a `Follow::Share` wrapper transitions to `IpcPhase::Shared` before
+/// any grandchild can connect to the host IPC pipe.
+pub(super) fn should_signal_parent_on_child_handover(
+    child_share: bool,
+    this_is_shared_follow: bool,
+    share_overlay_env: bool,
+) -> bool {
+    !child_share && (this_is_shared_follow || share_overlay_env)
 }
 
 /// In the parent, before the child `pid` runs: the event it signals once it is the game
@@ -58,7 +69,7 @@ pub(super) fn make_follow_event(pid: u32, share: bool) -> Option<(usize, usize)>
         );
         return None;
     }
-    STATE.push_grant(pid, grant as usize);
+    STATE.push_grant(pid, grant as usize, share);
     // SAFETY: `follow_event(pid)` is a NUL-terminated UTF-16 string live for the call.
     let event = unsafe {
         windows_sys::Win32::System::Threading::CreateEventW(
@@ -209,6 +220,13 @@ pub(super) fn hand_over_when_claimed(
                         crate::ipc::share_with_child();
                     } else {
                         crate::ipc::hand_over();
+                        if should_signal_parent_on_child_handover(
+                            false,
+                            is_shared_follow(std::process::id()),
+                            crate::config::HookConfig::global().process.share_overlay,
+                        ) {
+                            signal_parent_handover();
+                        }
                     }
                     if let Some(g) = grant {
                         // SAFETY: `g` is a valid event handle removed from `STATE`.
@@ -483,6 +501,9 @@ pub fn claim_later() -> bool {
             let why = loop {
                 // A program this one started took the pipe first: nothing to claim.
                 if crate::ipc::handed_over() {
+                    if shared {
+                        signal_parent_handover();
+                    }
                     // SAFETY: `event` and `parent` are owned by this thread and closed once.
                     unsafe {
                         CloseHandle(event as _);

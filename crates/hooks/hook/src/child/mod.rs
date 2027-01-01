@@ -36,6 +36,8 @@ mod handover;
 mod hook;
 mod inject;
 mod path;
+#[cfg(test)]
+mod share_tests;
 mod state;
 #[cfg(test)]
 mod tests;
