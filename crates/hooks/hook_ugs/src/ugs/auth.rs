@@ -121,12 +121,8 @@ pub fn handle(method: &str, path: &str, body: &Json) -> (u16, String) {
             if p.starts_with("/v1/authentication/link")
                 || p.starts_with("/v1/authentication/unlink") =>
         {
-            let provider = body
-                .get("idProvider")
-                .as_str()
-                .unwrap_or("external")
-                .to_string();
-            let body = Json::obj(vec![("user", user(&my_player_id(), Some(&provider)))]);
+            let provider = body.get("idProvider").as_str().unwrap_or("external");
+            let body = Json::obj(vec![("user", user(&my_player_id(), Some(provider)))]);
             (200, body.to_string())
         }
         ("GET", p) if p.starts_with("/v1/users/") && p.ends_with("/notifications") => (
@@ -195,11 +191,8 @@ pub fn names(method: &str, path: &str, body: &Json) -> (u16, String) {
         "POST" | "PUT" => match body.get("name").as_str() {
             Some(n) if !n.trim().is_empty() => {
                 let base = sanitize_name_base(n, true);
-                let tag = name_of(player)
-                    .rsplit('#')
-                    .next()
-                    .unwrap_or("0000")
-                    .to_string();
+                let tag_src = name_of(player);
+                let tag = tag_src.rsplit('#').next().unwrap_or("0000");
                 format!("{}#{tag}", if base.is_empty() { "Player" } else { &base })
             }
             _ => name_of(player),
