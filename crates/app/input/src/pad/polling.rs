@@ -103,7 +103,11 @@ impl Pads {
                     self.hid_meta
                         .push((device_seat(h, &hid), hid_pin_key(h, &hid), hk));
                 }
-                self.rebuild_hid_indices();
+                Self::rebuild_hid_indices(
+                    &self.hid_meta,
+                    &mut self.hid_path_idx,
+                    &mut self.hid_serial_idx,
+                );
                 self.hid_meta_gen = gen_now;
                 self.hid_meta_sig = gen_now;
             }

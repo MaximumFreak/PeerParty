@@ -827,15 +827,19 @@ impl Pads {
         }
     }
 
-    /// Rebuilds O(1) path and non-zero serial indices parallel to `self.hid_meta`.
-    fn rebuild_hid_indices(&mut self) {
-        self.hid_path_idx.clear();
-        self.hid_serial_idx.clear();
-        for (idx, (seat, _, _)) in self.hid_meta.iter().enumerate() {
+    /// Rebuilds O(1) path and non-zero serial indices parallel to `hid_meta`.
+    fn rebuild_hid_indices(
+        hid_meta: &[(Seat, u64, u64)],
+        hid_path_idx: &mut HashMap<Arc<str>, usize>,
+        hid_serial_idx: &mut HashMap<u64, usize>,
+    ) {
+        hid_path_idx.clear();
+        hid_serial_idx.clear();
+        for (idx, (seat, _, _)) in hid_meta.iter().enumerate() {
             if let Seat::Device { path, serial } = seat {
-                self.hid_path_idx.entry(Arc::clone(path)).or_insert(idx);
+                hid_path_idx.entry(Arc::clone(path)).or_insert(idx);
                 if *serial != 0 {
-                    self.hid_serial_idx.entry(*serial).or_insert(idx);
+                    hid_serial_idx.entry(*serial).or_insert(idx);
                 }
             }
         }
@@ -893,7 +897,7 @@ fn hid_reading_locked(
 ) -> Option<Reading> {
     hid.iter()
         .enumerate()
-        .find(|(_, h)| h.alive.load(Ordering::Relaxed) && same_device_seat(h, hid, s))
+        .find(|(_, h)| h.alive.load(Ordering::Relaxed) && seats::same_device_seat(h, hid, s))
         .map(|(idx, h)| Reading {
             name: if with_names {
                 format!("HID {:04x}:{:04x}", h.vid, h.pid)
