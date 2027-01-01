@@ -423,8 +423,8 @@ fn a_search_looks_through_all() {
     app.rebuild();
     let names = |a: &App| {
         a.visible()
-            .into_iter()
-            .map(|i| a.lib.entries[i].name.clone())
+            .iter()
+            .map(|&i| a.lib.entries[i].name.clone())
             .collect::<Vec<_>>()
     };
     let tide = store::key_of(

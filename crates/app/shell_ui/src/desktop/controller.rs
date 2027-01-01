@@ -88,16 +88,36 @@ impl DesktopState {
         let (b, pressed) = self.nav.pad_gate.filter(front, held, now);
         let ry_gated = self.nav.pad_gate.filter_axis(front, ry, 0.25, now);
         let (trig_held, trig_pressed) = self.nav.pad_gate.filter_triggers(front, triggers, now);
+        let since_id = egui::Id::unique("overlay_hidden_since");
         if !front {
             self.nav.repeat.reset();
             self.nav.trig_repeat.reset();
             self.nav.close_hold.reset();
             if raw.focused && !session_owns_screen {
                 // Window still has OS focus while a system overlay (e.g. SteamOS menu)
-                // owns input; re-poll periodically so controller nav resumes once it closes.
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                // owns input; poll at 100 ms for the first 2 s, then back off to 400 ms
+                // so handhelds do not wake CPU/GPU 10x/s indefinitely behind the overlay.
+                let since = ctx.data_mut(|d| {
+                    if let Some(t) = d.get_temp::<Option<Instant>>(since_id).flatten() {
+                        t
+                    } else {
+                        d.insert_temp::<Option<Instant>>(since_id, Some(now));
+                        now
+                    }
+                });
+                let delay_ms = if now.saturating_duration_since(since) < Duration::from_secs(2) {
+                    100
+                } else {
+                    400
+                };
+                ctx.request_repaint_after(Duration::from_millis(delay_ms));
+            } else if ctx.data(|d| d.get_temp::<Option<Instant>>(since_id).flatten().is_some()) {
+                ctx.data_mut(|d| d.remove_temp::<Option<Instant>>(since_id));
             }
             return;
+        }
+        if ctx.data(|d| d.get_temp::<Option<Instant>>(since_id).flatten().is_some()) {
+            ctx.data_mut(|d| d.remove_temp::<Option<Instant>>(since_id));
         }
         self.controller_right_stick_scroll(ctx, ry_gated);
         self.controller_trigger_page_jump(ctx, triggers, trig_held, trig_pressed, now);

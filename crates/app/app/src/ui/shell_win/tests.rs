@@ -486,9 +486,9 @@ fn glide_easing_and_rect_lerp_clamp_to_minimum_dimensions() {
 }
 
 #[test]
-fn compute_idle_wait_ms_bounds_between_1ms_and_250ms() {
+fn compute_idle_wait_ms_bounds_between_1ms_and_250ms_and_infinite_on_none() {
     let now = Instant::now();
-    assert_eq!(compute_idle_wait_ms(None, now), 250);
+    assert_eq!(compute_idle_wait_ms(None, now), u32::MAX);
     assert_eq!(compute_idle_wait_ms(Some(now), now), 1);
     assert_eq!(
         compute_idle_wait_ms(Some(now + Duration::from_millis(42)), now),

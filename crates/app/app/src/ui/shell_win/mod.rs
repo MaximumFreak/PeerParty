@@ -219,11 +219,12 @@ pub(super) fn pump_win32_messages(state: &ShellState) {
 
 /// Computes the `MsgWaitForMultipleObjects` timeout in milliseconds for an idle launcher frame.
 pub(super) fn compute_idle_wait_ms(next_repaint: Option<Instant>, now: Instant) -> u32 {
-    let wait_ms = match next_repaint {
-        Some(t) => t.saturating_duration_since(now).as_millis().min(250) as u32,
-        None => 250,
-    };
-    wait_ms.max(1)
+    match next_repaint {
+        Some(t) => t.saturating_duration_since(now).as_millis().clamp(1, 250) as u32,
+        // `make_egui_context` posts `WM_APP_REPAINT` / `WM_NULL` for any cross-thread or
+        // delayed wakeup, so sleep indefinitely when no repaint timer is scheduled.
+        None => u32::MAX, // INFINITE
+    }
 }
 
 /// Registers the shell window class, creates and shows the persistent Win32 shell window.
