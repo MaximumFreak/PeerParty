@@ -57,17 +57,19 @@ impl GameSaves {
         } else {
             let dir = self.player_dir(slot);
             for part in ["fs", layout::STEAM_REMOTE] {
-                if dir.join(part).exists() {
+                let src = dir.join(part);
+                if src.exists() {
                     report.files += copy_tree(
-                        &dir.join(part),
+                        &src,
                         &into.join(part),
                         &mut budget,
                         &format!("player {}'s saves", slot + 1),
                     )?;
                 }
             }
-            if dir.join(layout::WHITEOUTS).exists() {
-                std::fs::copy(dir.join(layout::WHITEOUTS), into.join(layout::WHITEOUTS))
+            let whiteouts = dir.join(layout::WHITEOUTS);
+            if whiteouts.exists() {
+                std::fs::copy(&whiteouts, into.join(layout::WHITEOUTS))
                     .map_err(|e| io("copying", &dir, e))?;
             }
             report.keys += reg::export(
@@ -200,19 +202,23 @@ impl GameSaves {
             let dir = self.player_dir(slot);
             std::fs::create_dir_all(&dir).map_err(|e| io("making", &dir, e))?;
             for part in ["fs", layout::STEAM_REMOTE] {
-                remove_any(&dir.join(part)).map_err(|e| io("replacing", &dir.join(part), e))?;
-                if snap.join(part).exists() {
+                let dst = dir.join(part);
+                let src = snap.join(part);
+                remove_any(&dst).map_err(|e| io("replacing", &dst, e))?;
+                if src.exists() {
                     report.files += copy_tree(
-                        &snap.join(part),
-                        &dir.join(part),
+                        &src,
+                        &dst,
                         &mut budget,
                         &format!("player {}'s saves", slot + 1),
                     )?;
                 }
             }
-            let _ = std::fs::remove_file(dir.join(layout::WHITEOUTS));
-            if snap.join(layout::WHITEOUTS).exists() {
-                std::fs::copy(snap.join(layout::WHITEOUTS), dir.join(layout::WHITEOUTS))
+            let whiteouts_dst = dir.join(layout::WHITEOUTS);
+            let whiteouts_src = snap.join(layout::WHITEOUTS);
+            let _ = std::fs::remove_file(&whiteouts_dst);
+            if whiteouts_src.exists() {
+                std::fs::copy(&whiteouts_src, &whiteouts_dst)
                     .map_err(|e| io("copying", &dir, e))?;
             }
             let key = layout::registry_key(&self.id, slot);
@@ -244,7 +250,8 @@ impl GameSaves {
         } else {
             let dir = self.player_dir(slot);
             for part in ["fs", layout::STEAM_REMOTE, layout::WHITEOUTS] {
-                remove_any(&dir.join(part)).map_err(|e| io("removing", &dir.join(part), e))?;
+                let dst = dir.join(part);
+                remove_any(&dst).map_err(|e| io("removing", &dst, e))?;
             }
             reg::delete(&layout::registry_key(&self.id, slot));
         }

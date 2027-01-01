@@ -290,7 +290,11 @@ pub(super) fn copy_tree(
     budget: &mut u64,
     what: &str,
 ) -> Result<usize, SaveError> {
-    copy_tree_inner(from, to, budget, what, 0)
+    if is_staging_copy(from) {
+        return Ok(0);
+    }
+    let meta = std::fs::symlink_metadata(from).map_err(|e| io("reading", from, e))?;
+    copy_tree_inner(from, to, budget, what, 0, false, &meta)
 }
 
 fn copy_tree_inner(
@@ -299,12 +303,13 @@ fn copy_tree_inner(
     budget: &mut u64,
     what: &str,
     depth: usize,
+    parent_exists: bool,
+    meta: &std::fs::Metadata,
 ) -> Result<usize, SaveError> {
     if depth > MAX_SAVE_DEPTH || is_staging_copy(from) {
         return Ok(0);
     }
-    let meta = std::fs::symlink_metadata(from).map_err(|e| io("reading", from, e))?;
-    if meta.file_type().is_symlink() || is_junction_meta(&meta) {
+    if meta.file_type().is_symlink() || is_junction_meta(meta) {
         return Ok(0);
     }
     if meta.is_dir() {
@@ -314,7 +319,25 @@ fn copy_tree_inner(
             .map_err(|e| io("reading", from, e))?
             .flatten()
         {
-            n += copy_tree_inner(&e.path(), &to.join(e.file_name()), budget, what, depth + 1)?;
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let Ok(child_meta) = e.metadata() else {
+                continue;
+            };
+            if is_junction_meta(&child_meta) {
+                continue;
+            }
+            n += copy_tree_inner(
+                &e.path(),
+                &to.join(e.file_name()),
+                budget,
+                what,
+                depth + 1,
+                true,
+                &child_meta,
+            )?;
         }
         return Ok(n);
     }
@@ -325,7 +348,7 @@ fn copy_tree_inner(
         });
     }
     *budget -= meta.len();
-    if let Some(parent) = to.parent() {
+    if !parent_exists && let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(|e| io("making", parent, e))?;
     }
     std::fs::copy(from, to).map_err(|e| io("copying", from, e))?;
