@@ -63,9 +63,11 @@ const WGSL_EXT_CAS_SHADER = WGSL_CAS_SHADER
   .replace('var tex: texture_2d<f32>;', 'var tex: texture_external;')
   .replaceAll('textureSample(tex, samp,', 'textureSampleBaseClampToEdge(tex, samp,');
 
-function computeUvRect(srcW, srcH, dstW, dstH, fitMode) {
+function computeUvRect(srcW, srcH, dstW, dstH, fitMode, out) {
+  const dst = out || [0, 0, 1, 1];
   if (!srcW || !srcH || !dstW || !dstH || fitMode === 'stretch') {
-    return [0, 0, 1, 1];
+    dst[0] = 0; dst[1] = 0; dst[2] = 1; dst[3] = 1;
+    return dst;
   }
   const srcA = srcW / srcH;
   const dstA = dstW / dstH;
@@ -73,21 +75,23 @@ function computeUvRect(srcW, srcH, dstW, dstH, fitMode) {
     if (srcA > dstA) {
       const keep = dstA / srcA;
       const m = (1 - keep) * 0.5;
-      return [m, 0, 1 - m, 1];
+      dst[0] = m; dst[1] = 0; dst[2] = 1 - m; dst[3] = 1;
     } else {
       const keep = srcA / dstA;
       const m = (1 - keep) * 0.5;
-      return [0, m, 1, 1 - m];
+      dst[0] = 0; dst[1] = m; dst[2] = 1; dst[3] = 1 - m;
     }
+    return dst;
   }
   // Fit: pad UVs outside [0..1] so shader draws crisp letterbox/pillarbox black bars.
   if (srcA > dstA) {
     const pad = (srcA / dstA - 1) * 0.5;
-    return [0, -pad, 1, 1 + pad];
+    dst[0] = 0; dst[1] = -pad; dst[2] = 1; dst[3] = 1 + pad;
   } else {
     const pad = (dstA / srcA - 1) * 0.5;
-    return [-pad, 0, 1 + pad, 1];
+    dst[0] = -pad; dst[1] = 0; dst[2] = 1 + pad; dst[3] = 1;
   }
+  return dst;
 }
 
 class WebGpuCasRenderer {
@@ -99,6 +103,7 @@ class WebGpuCasRenderer {
     this.format = format;
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     this.ubo = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.params = new Float32Array(8);
     this.tex = null;
     this.texW = 0;
     this.texH = 0;
@@ -158,8 +163,12 @@ class WebGpuCasRenderer {
   }
 
   draw(source, srcW, srcH, sharpness, fitMode) {
-    const uv = computeUvRect(srcW, srcH, this.canvas.width, this.canvas.height, fitMode);
-    const params = new Float32Array([uv[0], uv[1], uv[2], uv[3], 1 / Math.max(1, srcW), 1 / Math.max(1, srcH), sharpness, 0]);
+    const params = this.params;
+    computeUvRect(srcW, srcH, this.canvas.width, this.canvas.height, fitMode, params);
+    params[4] = 1 / Math.max(1, srcW);
+    params[5] = 1 / Math.max(1, srcH);
+    params[6] = sharpness;
+    params[7] = 0;
     this.device.queue.writeBuffer(this.ubo, 0, params);
 
     let pipe = this.pipe2d;
@@ -280,6 +289,7 @@ class WebGl2CasRenderer {
     this.uUvRect = gl.getUniformLocation(prog, 'uUvRect');
     this.uTexel = gl.getUniformLocation(prog, 'uTexel');
     this.uSharp = gl.getUniformLocation(prog, 'uSharp');
+    this.uv = new Float32Array(4);
     this.tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -304,7 +314,7 @@ class WebGl2CasRenderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    const uv = computeUvRect(srcW, srcH, this.canvas.width, this.canvas.height, fitMode);
+    const uv = computeUvRect(srcW, srcH, this.canvas.width, this.canvas.height, fitMode, this.uv);
     gl.uniform4f(this.uUvRect, uv[0], uv[1], uv[2], uv[3]);
     gl.uniform2f(this.uTexel, 1 / Math.max(1, srcW), 1 / Math.max(1, srcH));
     gl.uniform1f(this.uSharp, sharpness);
