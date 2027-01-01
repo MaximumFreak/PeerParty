@@ -85,7 +85,11 @@ pub fn handle(req: &Request) -> HttpResponse {
         );
     }
 
-    let method = req.method.to_ascii_uppercase();
+    let method = if req.method.bytes().any(|b| b.is_ascii_lowercase()) {
+        std::borrow::Cow::Owned(req.method.to_ascii_uppercase())
+    } else {
+        std::borrow::Cow::Borrowed(req.method.as_str())
+    };
     let clean = req.path.split('?').next().unwrap_or(&req.path);
     let body = std::str::from_utf8(&req.body).unwrap_or("");
 

@@ -44,9 +44,10 @@ pub(super) fn serve(conn: TcpStream) {
             crate::log!("ubisoft agora lobby: a message it cannot read");
             break;
         };
-        let mut out = ((body.len() + 2) as u32).to_le_bytes().to_vec();
-        out.extend([0, kind]);
-        out.extend(body);
+        let mut out = Vec::with_capacity(6 + body.len());
+        out.extend_from_slice(&((body.len() + 2) as u32).to_le_bytes());
+        out.extend_from_slice(&[0, kind]);
+        out.extend_from_slice(&body);
         if (&conn).write_all(&out).is_err() {
             break;
         }
