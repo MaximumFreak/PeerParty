@@ -184,7 +184,21 @@ pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>)
     }
 }
 
+/// Diagnostic threshold for distinct `Note` callbacks retaining process-lifetime
+/// executable stub pages (`MAX_SLOTS * NOTE_STUB` = 16 KiB each). Real games register
+/// a small fixed set of static callbacks (typically 1–2); exceeding this likely indicates
+/// a caller passing dynamically generated or uncached callbacks.
+const NOTE_BLOCKS_WARN_THRESHOLD: usize = 64;
+
 /// Consolidated executable stub allocations for vtable forwarding and noting stubs.
+///
+/// Retention bound:
+/// - Executable pages in `forward_base` and `note_blocks` are intentionally retained for
+///   the lifetime of the process because live vtable slots may hold pointers into them
+///   across threads with no teardown point. Distinct `Note` callbacks are deduplicated by
+///   function pointer, so real processes normally allocate 1–2 `note_blocks` entries
+///   (`MAX_SLOTS * NOTE_STUB` bytes each); exceeding [`NOTE_BLOCKS_WARN_THRESHOLD`] emits a
+///   one-time diagnostic warning.
 ///
 /// Lock discipline:
 /// - `forward_base` is a write-once `OnceLock` populated on first stub request.
@@ -341,6 +355,16 @@ fn note_stubs(note: Note) -> Option<usize> {
         return None;
     }
     blocks.push((f, block));
+    static NOTE_BLOCKS_WARNED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if blocks.len() > NOTE_BLOCKS_WARN_THRESHOLD
+        && !NOTE_BLOCKS_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        eprintln!(
+            "peerparty hook_rt: note_blocks retained {} executable stub blocks (threshold {NOTE_BLOCKS_WARN_THRESHOLD})",
+            blocks.len()
+        );
+    }
     Some(block)
 }
 

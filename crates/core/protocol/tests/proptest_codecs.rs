@@ -51,8 +51,23 @@ fn arb_pane_slot() -> impl Strategy<Value = PaneSlot> {
         )
 }
 
+fn proptest_config() -> ProptestConfig {
+    #[cfg(miri)]
+    {
+        ProptestConfig {
+            cases: 16,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        }
+    }
+    #[cfg(not(miri))]
+    {
+        ProptestConfig::with_cases(256)
+    }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 16 } else { 256 }))]
+    #![proptest_config(proptest_config())]
 
     #[test]
     fn pane_rect_and_slot_round_trip(
