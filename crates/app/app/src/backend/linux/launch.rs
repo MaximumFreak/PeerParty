@@ -203,7 +203,7 @@ fn patch_wine_user_reg_x11_grab(contents: &str) -> String {
             return;
         }
         let trailing_blanks = out.iter().rev().take_while(|l| l.trim().is_empty()).count();
-        let insert_at = out.len() - trailing_blanks;
+        let insert_at = out.len().saturating_sub(trailing_blanks);
         let mut extra = Vec::new();
         if !saw_fs {
             extra.push(GRAB_FS.to_string());
@@ -225,6 +225,8 @@ fn patch_wine_user_reg_x11_grab(contents: &str) -> String {
             in_section = sec.eq_ignore_ascii_case(SECTION);
             if in_section {
                 found_section = true;
+                saw_grab_fs = false;
+                saw_grab_ptr = false;
             }
             out.push(line.to_string());
             continue;

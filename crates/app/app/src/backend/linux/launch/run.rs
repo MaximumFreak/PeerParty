@@ -316,8 +316,13 @@ pub fn start(
         // The overlay is off: the hook's messages are only read (and the connection
         // kept for `--invite`).
         Some(pipe) => {
+            const MAX_DRAIN_PER_TICK: usize = 1024;
             while !group.ended.load(Ordering::SeqCst) {
-                while pipe.rx.try_recv().is_ok() {}
+                for _ in 0..MAX_DRAIN_PER_TICK {
+                    if pipe.rx.try_recv().is_err() {
+                        break;
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
@@ -370,18 +375,37 @@ pub(super) fn disable_wine_x11_pointer_grab(prefix: &Path) {
     if !user_reg.is_file() {
         return;
     }
-    let Ok(orig) = std::fs::read_to_string(&user_reg) else {
-        return;
+    let orig = match std::fs::read_to_string(&user_reg) {
+        Ok(s) => s,
+        Err(e) => {
+            launch::shell_note(&format!(
+                "wine x11 grab: failed to read {}: {e}",
+                user_reg.display()
+            ));
+            return;
+        }
     };
     let patched = super::patch_wine_user_reg_x11_grab(&orig);
     if patched == orig {
         return;
     }
-    let _ = peerparty_rt::store::atomic_write(&user_reg, patched.as_bytes());
+    if let Err(e) = peerparty_rt::store::atomic_write(&user_reg, patched.as_bytes()) {
+        launch::shell_note(&format!(
+            "wine x11 grab: failed to write {}: {e}",
+            user_reg.display()
+        ));
+    }
 }
 
 pub(super) type Waiter =
     std::thread::JoinHandle<(std::io::Result<std::process::ExitStatus>, Duration)>;
+
+/// Parses process `starttime` (field 22 of `/proc/<pid>/stat`, 19th token after `)`).
+#[cfg(target_os = "linux")]
+fn parse_proc_starttime(stat: &str) -> Option<u64> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
 
 /// Sends `sig` to any live Linux descendant processes of `root_pid` discovered via `/proc`,
 /// catching children (such as `pressure-vessel` / `setsid` Wine helpers) that moved into a
@@ -393,6 +417,7 @@ pub(super) fn kill_descendants(root_pid: u32, sig: libc::c_int) {
         return;
     };
     let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    let mut start_times: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
     for entry in rd.flatten() {
         let Some(pid) = entry
             .file_name()
@@ -408,11 +433,27 @@ pub(super) fn kill_descendants(root_pid: u32, sig: libc::c_int) {
             && let Some(ppid) = peerparty_rt::os::linux::parse_proc_ppid(&stat)
         {
             children.entry(ppid).or_default().push(pid);
+            if let Some(starttime) = parse_proc_starttime(&stat) {
+                start_times.insert(pid, starttime);
+            }
         }
     }
     for k in peerparty_rt::os::linux::collect_descendants(root_pid, self_pid, &children) {
-        // SAFETY: `k` is a positive descendant PID (> 1, != `self_pid`) discovered under `/proc`.
-        unsafe { libc::kill(k as libc::pid_t, sig) };
+        let Ok(k_pid) = libc::pid_t::try_from(k) else {
+            continue;
+        };
+        let Some(&expected_start) = start_times.get(&k) else {
+            continue;
+        };
+        let Ok(cur_stat) = std::fs::read_to_string(format!("/proc/{k}/stat")) else {
+            continue;
+        };
+        if parse_proc_starttime(&cur_stat) != Some(expected_start) {
+            continue;
+        }
+        // SAFETY: `k_pid` is a positive descendant PID (> 1, != `self_pid`) fitting in
+        // `libc::pid_t` whose `/proc/<pid>/stat` starttime still matches the initial scan.
+        unsafe { libc::kill(k_pid, sig) };
     }
 }
 
@@ -449,13 +490,19 @@ impl ProcessGroup {
         if *reaped || self.ended.load(Ordering::SeqCst) {
             return false;
         }
+        let Ok(leader_pid) = libc::pid_t::try_from(self.pid) else {
+            return false;
+        };
+        if leader_pid <= 0 {
+            return false;
+        }
         // Collect and signal `/proc` descendants before signaling the group leader so
         // `pv-adverb` is not reparented away before the PPID walk completes.
         kill_descendants(self.pid, sig);
-        // SAFETY: `self.pid` is a child spawned in its own process group (`process_group(0)`)
-        // and `self.reap` is held, preventing `child.wait()` from reaping it and letting the
-        // kernel reuse the PID / PGID while `kill` runs.
-        unsafe { libc::kill(-(self.pid as libc::pid_t), sig) };
+        // SAFETY: `leader_pid` is a positive child PID spawned in its own process group
+        // (`process_group(0)`) and `self.reap` is held, preventing `child.wait()` from
+        // reaping it and letting the kernel reuse the PID / PGID while `kill` runs.
+        unsafe { libc::kill(-leader_pid, sig) };
         true
     }
 
@@ -494,8 +541,14 @@ fn wait_unreaped(pid: u32) {
         if rc == 0 {
             break;
         }
-        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            break;
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::ECHILD) => break,
+            _ => {
+                launch::shell_note(&format!("waitid({pid}) failed: {err}"));
+                break;
+            }
         }
     }
 }
