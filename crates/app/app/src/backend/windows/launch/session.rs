@@ -82,7 +82,7 @@ pub(super) struct SessionCopy {
         HANDLE,
         std::sync::Arc<peerparty_core::sync::Mutex<Option<tree::Ended>>>,
     )>,
-    pub(super) job_closer: Option<tree::Closer>,
+    pub(super) job_closer: Option<std::sync::Arc<tree::Closer>>,
 }
 
 impl SessionCopy {

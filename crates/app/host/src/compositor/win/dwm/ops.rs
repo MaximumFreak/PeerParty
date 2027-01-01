@@ -106,6 +106,103 @@ impl HostWindow {
         self.sync_transparency();
     }
 
+    /// Shared window adoption and re-containment path for `contain_only` and `show`.
+    /// Returns `None` when `args.source == 0`, `Some(true)` when newly adopted, or
+    /// `Some(false)` when an existing `Shown` slot was updated.
+    fn adopt_or_recontain(&mut self, args: &ShowPaneArgs, log_live_drawn: bool) -> Option<bool> {
+        let i = args.i;
+        if self.shown.len() <= i {
+            self.shown.resize_with(i + 1, || None);
+        }
+        if let Some(old) = self
+            .shown
+            .get_mut(i)
+            .and_then(|slot| slot.take_if(|s| s.source != args.source))
+            && old.thumbnail != 0
+            && let Some(dwm) = dwm()
+        {
+            // SAFETY: `old.thumbnail` is a registered non-zero DWM thumbnail handle owned by `self.shown[i]`.
+            unsafe { (dwm.unregister)(old.thumbnail) };
+        }
+        if args.source == 0 {
+            return None;
+        }
+        // SAFETY: `self.hwnd` is a live compositor window handle.
+        let minimized = unsafe { IsIconic(self.hwnd) } != 0;
+        if self.shown.get(i).is_some_and(Option::is_none) {
+            let src = args.source as HWND;
+            // SAFETY: `src` is non-zero; `GetWindowLongW` safely returns 0 on invalid handles.
+            let style = unsafe {
+                (
+                    GetWindowLongW(src, GWL_STYLE) as u32,
+                    GetWindowLongW(src, GWL_EXSTYLE) as u32,
+                )
+            };
+            if !contain_window(self.hwnd, src, args.layout_pane, args.bounds, minimized) {
+                self.notes.push((
+                    i,
+                    format!(
+                        "session: the game's window 0x{:x} isn't answering (busy or hung): put in its pane once it does",
+                        args.source
+                    ),
+                ));
+            }
+            let drawn = self.gpu.as_ref().is_some_and(|g| g.live(i));
+            if log_live_drawn && drawn {
+                self.notes.push((
+                    i,
+                    format!(
+                        "session: the game's window is now 0x{:x}; its pane keeps drawing the frames it hands over",
+                        args.source
+                    ),
+                ));
+            }
+            let dwm_allowed = self.pane_allows_dwm(i);
+            if let Some(slot) = self.shown.get_mut(i) {
+                *slot = Some(Shown {
+                    source: args.source,
+                    thumbnail: 0,
+                    layout_pane: args.layout_pane,
+                    bounds: args.bounds,
+                    display_pane: args.display_pane,
+                    dest: crate::compositor::HIDDEN,
+                    uv: FULL_UV,
+                    fit: args.fit,
+                    z: args.z,
+                    rotation: args.rotation,
+                    aspect: args.aspect,
+                    src_size: (0, 0),
+                    adopted_at: Instant::now(),
+                    grace_retried: false,
+                    drawn,
+                    dwm_allowed,
+                    style,
+                });
+            }
+            return Some(true);
+        }
+        if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) {
+            if log_live_drawn {
+                s.fit = args.fit;
+                s.z = args.z;
+                s.rotation = args.rotation;
+                s.aspect = args.aspect;
+            }
+            if s.layout_pane != args.layout_pane || s.bounds != args.bounds {
+                s.layout_pane = args.layout_pane;
+                s.bounds = args.bounds;
+                contain_window(
+                    self.hwnd,
+                    args.source as HWND,
+                    args.layout_pane,
+                    args.bounds,
+                    minimized,
+                );
+            }
+        }
+        Some(false)
+    }
+
     /// Adopts and contains game window `source` behind this monitor's compositor without
     /// modifying `self.display[i]` or registering a DWM thumbnail — used while this monitor
     /// is hosting a cross-monitor Live Stage preview (`previewing_other`) so panes moved
@@ -117,68 +214,20 @@ impl HostWindow {
         layout_pane: PaneRect,
         bounds: MonitorBounds,
     ) {
-        if self.shown.len() <= i {
-            self.shown.resize_with(i + 1, || None);
-        }
-        if let Some(old) = self
-            .shown
-            .get_mut(i)
-            .and_then(|slot| slot.take_if(|s| s.source != source))
-            && old.thumbnail != 0
-            && let Some(dwm) = dwm()
-        {
-            // SAFETY: `old.thumbnail` is a registered non-zero DWM thumbnail handle owned by `self.shown[i]`.
-            unsafe { (dwm.unregister)(old.thumbnail) };
-        }
-        if source == 0 {
-            return;
-        }
-        // SAFETY: `self.hwnd` is a live compositor window handle.
-        let minimized = unsafe { IsIconic(self.hwnd) } != 0;
-        if self.shown.get(i).is_some_and(Option::is_none) {
-            let src = source as HWND;
-            // SAFETY: `src` is non-zero; `GetWindowLongW` safely returns 0 on invalid handles.
-            let style = unsafe {
-                (
-                    GetWindowLongW(src, GWL_STYLE) as u32,
-                    GetWindowLongW(src, GWL_EXSTYLE) as u32,
-                )
-            };
-            if !contain_window(self.hwnd, src, layout_pane, bounds, minimized) {
-                self.notes.push((i, format!("session: the game's window 0x{source:x} isn't answering (busy or hung): put in its pane once it does")));
-            }
-            let drawn = self.gpu.as_ref().is_some_and(|g| g.live(i));
-            let dwm_allowed = self.pane_allows_dwm(i);
-            if let Some(slot) = self.shown.get_mut(i) {
-                *slot = Some(Shown {
-                    source,
-                    thumbnail: 0,
-                    layout_pane,
-                    bounds,
-                    display_pane: crate::compositor::HIDDEN,
-                    dest: crate::compositor::HIDDEN,
-                    uv: FULL_UV,
-                    fit: PaneFit::Fit,
-                    z: 0,
-                    rotation: 0,
-                    aspect: VirtualAspect::MatchPane,
-                    src_size: (0, 0),
-                    adopted_at: Instant::now(),
-                    grace_retried: false,
-                    drawn,
-                    dwm_allowed,
-                    style,
-                });
-            }
+        let args = ShowPaneArgs {
+            i,
+            source,
+            layout_pane,
+            display_pane: crate::compositor::HIDDEN,
+            fit: PaneFit::Fit,
+            z: 0,
+            rotation: 0,
+            aspect: VirtualAspect::MatchPane,
+            bounds,
+            viewport: None,
+        };
+        if self.adopt_or_recontain(&args, false) == Some(true) {
             self.panes_dirty = true;
-            return;
-        }
-        if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut)
-            && (s.layout_pane != layout_pane || s.bounds != bounds)
-        {
-            s.layout_pane = layout_pane;
-            s.bounds = bounds;
-            contain_window(self.hwnd, source as HWND, layout_pane, bounds, minimized);
         }
     }
 
@@ -222,21 +271,7 @@ impl HostWindow {
     /// Shows window `source` (0: none) in pane `i` of the client area; a display pane
     /// of no size hides its thumbnail.
     pub(in crate::compositor) fn show(&mut self, args: ShowPaneArgs) {
-        let ShowPaneArgs {
-            i,
-            source,
-            layout_pane,
-            display_pane,
-            fit,
-            z,
-            rotation,
-            aspect,
-            bounds,
-            viewport,
-        } = args;
-        if self.shown.len() <= i {
-            self.shown.resize_with(i + 1, || None);
-        }
+        let i = args.i;
         if self.display.len() <= i {
             self.display.resize(
                 i + 1,
@@ -250,77 +285,19 @@ impl HostWindow {
             );
         }
         if let Some(slot) = self.display.get_mut(i) {
-            *slot = (display_pane, fit, z, rotation, aspect);
+            *slot = (
+                args.display_pane,
+                args.fit,
+                args.z,
+                args.rotation,
+                args.aspect,
+            );
         }
         self.panes_dirty = true;
-        if let Some(old) = self
-            .shown
-            .get_mut(i)
-            .and_then(|slot| slot.take_if(|s| s.source != source))
-            && old.thumbnail != 0
-            && let Some(dwm) = dwm()
-        {
-            // SAFETY: `old.thumbnail` is a registered non-zero DWM thumbnail handle owned by `self.shown[i]`.
-            unsafe { (dwm.unregister)(old.thumbnail) };
-        }
-        if source == 0 {
+        let Some(adopted) = self.adopt_or_recontain(&args, true) else {
             return;
-        }
-        // SAFETY: `self.hwnd` is a live compositor window handle.
-        let minimized = unsafe { IsIconic(self.hwnd) } != 0;
-        if self.shown.get(i).is_some_and(Option::is_none) {
-            let src = source as HWND;
-            // SAFETY: `src` is non-zero; `GetWindowLongW` safely returns 0 on invalid handles.
-            let style = unsafe {
-                (
-                    GetWindowLongW(src, GWL_STYLE) as u32,
-                    GetWindowLongW(src, GWL_EXSTYLE) as u32,
-                )
-            };
-            if !contain_window(self.hwnd, src, layout_pane, bounds, minimized) {
-                self.notes.push((i, format!("session: the game's window 0x{source:x} isn't answering (busy or hung): put in its pane once it does")));
-            }
-            let drawn = self.gpu.as_ref().is_some_and(|g| g.live(i));
-            if drawn {
-                self.notes.push((i, format!("session: the game's window is now 0x{source:x}; its pane keeps drawing the frames it hands over")));
-            }
-            let dwm_allowed = self.pane_allows_dwm(i);
-            if let Some(slot) = self.shown.get_mut(i) {
-                *slot = Some(Shown {
-                    source,
-                    thumbnail: 0,
-                    layout_pane,
-                    bounds,
-                    display_pane,
-                    dest: crate::compositor::HIDDEN,
-                    uv: FULL_UV,
-                    fit,
-                    z,
-                    rotation,
-                    aspect,
-                    src_size: (0, 0),
-                    adopted_at: Instant::now(),
-                    grace_retried: false,
-                    drawn,
-                    dwm_allowed,
-                    style,
-                });
-            }
-            self.update(i, display_pane, viewport, true, true);
-            return;
-        }
-        if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) {
-            s.fit = fit;
-            s.z = z;
-            s.rotation = rotation;
-            s.aspect = aspect;
-            if s.layout_pane != layout_pane || s.bounds != bounds {
-                s.layout_pane = layout_pane;
-                s.bounds = bounds;
-                contain_window(self.hwnd, source as HWND, layout_pane, bounds, minimized);
-            }
-        }
-        self.update(i, display_pane, viewport, false, true);
+        };
+        self.update(i, args.display_pane, args.viewport, adopted, true);
     }
 
     /// Copy `i`'s textures and ring block (None: it has none, or ended).

@@ -190,6 +190,30 @@ pub(super) fn should_check_keep_behind(
     !src_is_null && (fg_matches_src || check_zorder)
 }
 
+fn clamp_window_origin(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    bounds: MonitorBounds,
+) -> (i32, i32) {
+    let actual_w = right.saturating_sub(left).max(0);
+    let actual_h = bottom.saturating_sub(top).max(0);
+    let bw = i32::try_from(bounds.width).unwrap_or(i32::MAX);
+    let bh = i32::try_from(bounds.height).unwrap_or(i32::MAX);
+    let max_x = bounds
+        .x
+        .saturating_add(bw)
+        .saturating_sub(actual_w)
+        .max(bounds.x);
+    let max_y = bounds
+        .y
+        .saturating_add(bh)
+        .saturating_sub(actual_h)
+        .max(bounds.y);
+    (left.clamp(bounds.x, max_x), top.clamp(bounds.y, max_y))
+}
+
 /// Keeps `src` strictly behind `compositor` and inside `bounds` (without fighting a
 /// game that refuses to shrink below its minimum size). Walks the Win32 Z-order via
 /// `is_above` only when `check_zorder` is true (foreground change, startup grace, or
@@ -233,20 +257,8 @@ pub(super) fn keep_behind(
     unsafe {
         let mut wr: RECT = std::mem::zeroed();
         let have_rect = GetWindowRect(src, &mut wr) != 0;
-        let actual_w = wr.right - wr.left;
-        let actual_h = wr.bottom - wr.top;
-        let max_x = bounds
-            .x
-            .saturating_add(bounds.width as i32)
-            .saturating_sub(actual_w)
-            .max(bounds.x);
-        let max_y = bounds
-            .y
-            .saturating_add(bounds.height as i32)
-            .saturating_sub(actual_h)
-            .max(bounds.y);
-        let clamped_x = wr.left.clamp(bounds.x, max_x);
-        let clamped_y = wr.top.clamp(bounds.y, max_y);
+        let (clamped_x, clamped_y) =
+            clamp_window_origin(wr.left, wr.top, wr.right, wr.bottom, bounds);
         let needs_move = have_rect && (clamped_x != wr.left || clamped_y != wr.top);
         let above = is_above(src, compositor);
         if above && (is_peer_compositor(fg as usize) || fg == src) {
@@ -305,4 +317,40 @@ pub(in crate::compositor) struct ShowPaneArgs {
     pub aspect: VirtualAspect,
     pub bounds: MonitorBounds,
     pub viewport: Option<(u32, u32)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_window_origin_handles_normal_inverted_and_overflow_bounds() {
+        let bounds = MonitorBounds {
+            x: 100,
+            y: 200,
+            width: 1920,
+            height: 1080,
+            dpi: 96,
+        };
+        assert_eq!(clamp_window_origin(150, 250, 950, 850, bounds), (150, 250));
+        assert_eq!(clamp_window_origin(0, 0, 800, 600, bounds), (100, 200));
+        assert_eq!(
+            clamp_window_origin(2000, 2000, 2800, 2600, bounds),
+            (1220, 680)
+        );
+        // Inverted rect (right < left) saturates size to 0 rather than panicking or expanding max.
+        assert_eq!(
+            clamp_window_origin(i32::MIN, i32::MAX, i32::MAX, i32::MIN, bounds),
+            (100, 1280)
+        );
+        // Oversized u32 monitor dimensions clamp cleanly via `i32::try_from`.
+        let huge = MonitorBounds {
+            x: 0,
+            y: 0,
+            width: u32::MAX,
+            height: u32::MAX,
+            dpi: 96,
+        };
+        assert_eq!(clamp_window_origin(50, 60, 450, 360, huge), (50, 60));
+    }
 }
