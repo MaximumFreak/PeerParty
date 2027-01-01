@@ -715,7 +715,7 @@ impl ShellUi {
                 OutputCommand::CopyText(s) if !s.is_empty() => {
                     #[cfg(windows)]
                     peerparty_sys::desktop_os::write_clipboard_text(hwnd, s);
-                    actions.push(ShellAction::CopyRoomCode(s.clone()));
+                    actions.push(ShellAction::CopyText(s.clone()));
                 }
                 OutputCommand::OpenUrl(u) => {
                     peerparty_sys::desktop_os::open_url(&u.url);

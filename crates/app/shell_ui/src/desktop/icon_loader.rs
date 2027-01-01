@@ -71,6 +71,12 @@ impl IconLoader {
         any
     }
 
+    /// Drops all cached icon textures and ambient glow colors.
+    pub(crate) fn clear(&mut self) {
+        self.icons.clear();
+        self.glows.clear();
+    }
+
     /// The colour a game's light takes: its picture's, else one from its name.
     pub(crate) fn glow_of(&self, g: &GameEntry, key: &str) -> Color32 {
         self.glows

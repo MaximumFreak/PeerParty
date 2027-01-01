@@ -525,8 +525,8 @@ pub enum ShellAction {
     ApplyPerfFix(PerfFix),
     /// Persist current performance settings as defaults.
     SavePerfDefaults,
-    /// Copy the room code string to the clipboard.
-    CopyRoomCode(String),
+    /// Copy text to the clipboard.
+    CopyText(String),
     /// Switch the stage preview to another monitor index.
     SwitchStageMonitor(usize),
     /// Start or stop the Companion Screen virtual display & streaming server.

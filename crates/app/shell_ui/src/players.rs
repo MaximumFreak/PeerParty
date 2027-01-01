@@ -384,7 +384,7 @@ impl ShellUi {
             }
 
             if let Some((ci, _, name, at)) = self.players_tab.blocked_undo.as_ref() {
-                if at.elapsed() < Duration::from_secs(30) {
+                if at.elapsed() < Duration::from_secs(crate::state::BLOCKED_UNDO_SECS) {
                     let ci = *ci;
                     let mut undo = false;
                     ui.push_id("players-blocked-undo", |ui| {

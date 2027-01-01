@@ -211,6 +211,9 @@ pub(crate) struct PerfTabState {
     pub(crate) notices: Option<PerfNoticesDrawer>,
 }
 
+/// Seconds a recently blocked player remains undoable in the Players tab banner.
+pub(crate) const BLOCKED_UNDO_SECS: u64 = 30;
+
 /// Selection, confirmation, and active-copy tracking for the Players tab.
 pub(crate) struct PlayersTabState {
     pub(crate) expanded_peer: Option<String>,

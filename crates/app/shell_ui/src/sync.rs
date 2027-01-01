@@ -9,18 +9,18 @@ use std::fmt;
 use std::sync::MutexGuard;
 
 /// A mutual exclusion primitive that never poisons.
-pub(crate) struct Mutex<T: ?Sized>(std::sync::Mutex<T>);
+pub struct Mutex<T: ?Sized>(std::sync::Mutex<T>);
 
 impl<T> Mutex<T> {
     /// Creates a new unlocked mutex containing `v`.
-    pub(crate) const fn new(v: T) -> Self {
+    pub const fn new(v: T) -> Self {
         Self(std::sync::Mutex::new(v))
     }
 }
 
 impl<T: ?Sized> Mutex<T> {
     /// Acquires the mutex, unwrapping any poisoned guard.
-    pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
+    pub fn lock(&self) -> MutexGuard<'_, T> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }

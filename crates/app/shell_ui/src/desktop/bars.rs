@@ -99,6 +99,7 @@ impl DesktopState {
         if self.views.current == ShellTab::Library && v != ShellTab::Library {
             // Free decoded library cover art whenever the Library tab isn't in view.
             self.ctx.forget_all_images();
+            self.clear_cached_textures();
         }
         self.views.current = v;
         self.nav.focus_first = focus && v != ShellTab::Library;

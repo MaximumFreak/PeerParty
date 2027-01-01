@@ -298,7 +298,7 @@ impl DesktopState {
         self.shell.embedded_live_session = false;
         self.modals.pending_switch_game = None;
         self.nav.focus_configure = false;
-        self.icons.icons.clear();
+        self.icons.clear();
     }
 
     /// Shows a brief status notification using the launcher snackbar.
@@ -384,7 +384,7 @@ impl DesktopState {
 
     /// Clears cached icon/artwork GPU textures.
     pub fn clear_cached_textures(&mut self) {
-        self.icons.icons.clear();
+        self.icons.clear();
     }
 
     /// Advances background polling for embedded mode and returns `true` if UI state changed.
