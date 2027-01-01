@@ -25,8 +25,24 @@ pub(super) fn draw_room_join_form(
     if std::mem::take(focus) {
         r.request_focus();
     }
-    let valid = backend.parse_room_code(code.trim()).is_some();
-    if !code.trim().is_empty() && !valid {
+    let trimmed = code.trim();
+    let cache_id = r.id.with("room-code-valid");
+    let valid = if trimmed.is_empty() {
+        false
+    } else if let Some((last, ok)) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(std::sync::Arc<str>, bool)>(cache_id))
+        && last.as_ref() == trimmed
+    {
+        ok
+    } else {
+        let ok = backend.parse_room_code(trimmed).is_some();
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(cache_id, (std::sync::Arc::<str>::from(trimmed), ok));
+        });
+        ok
+    };
+    if !trimmed.is_empty() && !valid {
         widgets::note(ui, Icon::Warning, warn_color, t!("together.join_invalid"));
     }
     let mut done = None;
