@@ -240,8 +240,56 @@ pub(super) fn presenting(
                 return overall_res;
             }
         } else {
-            let mut virtual_items: Vec<PresentBatchItem> = Vec::new();
-            let mut real_indices: Vec<usize> = Vec::new();
+            const INLINE_BATCH_CAP: usize = 8;
+            enum InlineBatch<T, const N: usize> {
+                Inline { buf: [T; N], len: usize },
+                Heap(Vec<T>),
+            }
+            impl<T: Copy, const N: usize> InlineBatch<T, N> {
+                fn new(default: T) -> Self {
+                    Self::Inline {
+                        buf: [default; N],
+                        len: 0,
+                    }
+                }
+                fn push(&mut self, value: T, overflow_cap: usize) {
+                    match self {
+                        Self::Inline { buf, len } => {
+                            if let Some(slot) = buf.get_mut(*len) {
+                                *slot = value;
+                                *len += 1;
+                            } else {
+                                let mut heap =
+                                    Vec::with_capacity(overflow_cap.max(N.saturating_add(1)));
+                                heap.extend_from_slice(buf);
+                                heap.push(value);
+                                *self = Self::Heap(heap);
+                            }
+                        }
+                        Self::Heap(heap) => heap.push(value),
+                    }
+                }
+                fn is_empty(&self) -> bool {
+                    match self {
+                        Self::Inline { len, .. } => *len == 0,
+                        Self::Heap(heap) => heap.is_empty(),
+                    }
+                }
+                fn as_slice(&self) -> &[T] {
+                    match self {
+                        Self::Inline { buf, len } => buf.get(..*len).unwrap_or_default(),
+                        Self::Heap(heap) => heap.as_slice(),
+                    }
+                }
+            }
+
+            let mut virtual_items =
+                InlineBatch::<PresentBatchItem, INLINE_BATCH_CAP>::new(PresentBatchItem {
+                    batch_index: 0,
+                    swapchain: 0,
+                    image_index: 0,
+                });
+            let mut real_indices = InlineBatch::<usize, INLINE_BATCH_CAP>::new(0);
             {
                 let w = crate::sys::lock(&STATE.world);
                 for idx in 0..count {
@@ -251,15 +299,20 @@ pub(super) fn presenting(
                     let img_idx = unsafe { *i.indices.add(idx) } as usize;
                     if w.virtual_swaps.contains_key(&sc) {
                         if virtual_items.is_empty() && idx > 0 {
-                            real_indices.extend(0..idx);
+                            for prev in 0..idx {
+                                real_indices.push(prev, count);
+                            }
                         }
-                        virtual_items.push(PresentBatchItem {
-                            batch_index: idx,
-                            swapchain: sc,
-                            image_index: img_idx,
-                        });
+                        virtual_items.push(
+                            PresentBatchItem {
+                                batch_index: idx,
+                                swapchain: sc,
+                                image_index: img_idx,
+                            },
+                            count,
+                        );
                     } else if !virtual_items.is_empty() {
-                        real_indices.push(idx);
+                        real_indices.push(idx, count);
                     }
                 }
             }
@@ -268,13 +321,13 @@ pub(super) fn presenting(
                     real,
                     queue,
                     info: i,
-                    real_indices: &real_indices,
+                    real_indices: real_indices.as_slice(),
                 };
                 // SAFETY: `i.swaps`, `i.indices`, `i.results`, and `i.waits` come from `VkPresentInfoKHR`.
                 let overall_res = unsafe {
                     drive_present_batch(
-                        &virtual_items,
-                        &real_indices,
+                        virtual_items.as_slice(),
+                        real_indices.as_slice(),
                         i.swaps,
                         i.indices,
                         i.results,

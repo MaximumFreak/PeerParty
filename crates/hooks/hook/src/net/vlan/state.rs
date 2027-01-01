@@ -246,7 +246,7 @@ pub(super) struct State {
     pub(super) synthetic_hostname: Option<String>,
     pub(super) real_ifaces: OnceLock<(Vec<Ipv4Addr>, Vec<Ipv4Addr>)>,
     pub(super) board: Option<BoardMapping>,
-    pub(super) snap: traced::Mutex<SnapCache>,
+    pub(super) snap: RwLock<SnapCache>,
 }
 
 // --- Per-socket tracking & companion external UDP state -------------------------------

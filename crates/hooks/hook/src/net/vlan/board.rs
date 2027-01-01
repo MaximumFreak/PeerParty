@@ -256,7 +256,7 @@ pub(super) fn board_port_op(st: &State, is_udp: bool, loopback: bool, port: u16,
         }
     });
     // Force next snapshot read to refresh.
-    st.snap.lock().updated_at = None;
+    st.snap.write().updated_at = None;
 }
 
 pub(super) fn board_mcast_op(st: &State, group: Ipv4Addr, port: u16, add: bool) {
@@ -287,7 +287,7 @@ pub(super) fn board_mcast_op(st: &State, group: Ipv4Addr, port: u16, add: bool) 
             }
         }
     });
-    st.snap.lock().updated_at = None;
+    st.snap.write().updated_at = None;
 }
 
 fn fill_ports(dst: &mut Vec<u16>, src: &[u16; MAX_PORTS]) {
@@ -352,7 +352,7 @@ fn rebuild_snapshot(out: &mut Vec<SlotSnap>, raw: &[SlotEntry; MAX_SLOTS]) {
 pub(super) fn with_snapshot<R>(st: &State, force: bool, f: impl FnOnce(&[SlotSnap]) -> R) -> R {
     let now = Instant::now();
     let do_prune = {
-        let g = crate::sys::lock(&st.snap);
+        let g = st.snap.read();
         if !force
             && g.updated_at
                 .is_some_and(|t| now.saturating_duration_since(t) < SNAPSHOT_TTL)
@@ -387,10 +387,17 @@ pub(super) fn with_snapshot<R>(st: &State, force: bool, f: impl FnOnce(&[SlotSna
         }
         shm.slots
     }) else {
-        let g = crate::sys::lock(&st.snap);
+        let g = st.snap.read();
         return f(&g.slots);
     };
-    let mut g = crate::sys::lock(&st.snap);
+    let mut g = st.snap.write();
+    if !force
+        && g.updated_at
+            .is_some_and(|t| now.saturating_duration_since(t) < SNAPSHOT_TTL)
+        && !g.slots.is_empty()
+    {
+        return f(&g.slots);
+    }
     if !g.has_raw || g.raw_slots != raw {
         rebuild_snapshot(&mut g.slots, &raw);
         g.raw_slots = raw;

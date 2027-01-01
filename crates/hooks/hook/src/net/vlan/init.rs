@@ -59,7 +59,7 @@ pub fn init() -> bool {
                 synthetic_hostname,
                 real_ifaces: OnceLock::new(),
                 board,
-                snap: traced::Mutex::new("vlan.snap", SnapCache::new()),
+                snap: RwLock::new(SnapCache::new()),
             };
             log!(
                 "vlan: slot {slot} virtual={virtual_ip}/12 mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} backing={backing_ip} loopback_base=127.{loopback_base}.0.0 (span {loopback_span})",
