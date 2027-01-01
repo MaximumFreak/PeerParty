@@ -45,6 +45,7 @@ pub(super) const SLOT_IMFATTRIBUTES_SET_UINT32: usize = 21;
 pub(super) const SLOT_IMFATTRIBUTES_SET_UINT64: usize = 22;
 pub(super) const SLOT_IMFATTRIBUTES_SET_GUID: usize = 24;
 pub(super) const SLOT_IMFACTIVATE_ACTIVATE_OBJECT: usize = 33;
+pub(super) const SLOT_IMFTRANSFORM_GET_INPUT_STREAM_INFO: usize = 6;
 pub(super) const SLOT_IMFTRANSFORM_GET_OUTPUT_STREAM_INFO: usize = 7;
 pub(super) const SLOT_IMFTRANSFORM_GET_ATTRIBUTES: usize = 8;
 pub(super) const SLOT_IMFTRANSFORM_GET_OUTPUT_AVAILABLE_TYPE: usize = 14;
@@ -677,41 +678,13 @@ pub(super) fn event_gen_get_event(ev_gen: &RawCom, flags: u32) -> Result<Option<
     if type_hr < 0 { Err(()) } else { Ok(Some(met)) }
 }
 
-pub(super) fn create_nv12_sample(procs: &MfProcs, nv12: &[u8]) -> Option<RawCom> {
+pub(super) fn alloc_sample_and_buffer(procs: &MfProcs, len: u32) -> Option<(RawCom, RawCom)> {
     let mut buf_raw: *mut c_void = ptr::null_mut();
     // SAFETY: `buf_raw` is a valid out-pointer.
-    if unsafe { (procs.create_memory_buffer)(nv12.len() as u32, &mut buf_raw) } < 0
-        || buf_raw.is_null()
-    {
+    if unsafe { (procs.create_memory_buffer)(len, &mut buf_raw) } < 0 || buf_raw.is_null() {
         return None;
     }
     let buf = RawCom(buf_raw);
-    type LockFn = unsafe extern "system" fn(*mut c_void, *mut *mut u8, *mut u32, *mut u32) -> i32;
-    type UnlockFn = unsafe extern "system" fn(*mut c_void) -> i32;
-    type SetLenFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
-    let mut dst: *mut u8 = ptr::null_mut();
-    let mut max_len = 0u32;
-    // SAFETY: Slot 3 of `IMFMediaBuffer` is `Lock`.
-    let hr = unsafe {
-        let f: LockFn =
-            std::mem::transmute::<usize, LockFn>(buf.vtable_slot(SLOT_IMFMEDIABUFFER_LOCK));
-        f(buf.as_ptr(), &mut dst, &mut max_len, ptr::null_mut())
-    };
-    if hr < 0 || dst.is_null() || (max_len as usize) < nv12.len() {
-        return None;
-    }
-    // SAFETY: `dst` is locked for at least `nv12.len()` bytes and non-overlapping with `nv12`.
-    unsafe {
-        ptr::copy_nonoverlapping(nv12.as_ptr(), dst, nv12.len());
-        let unlock: UnlockFn =
-            std::mem::transmute::<usize, UnlockFn>(buf.vtable_slot(SLOT_IMFMEDIABUFFER_UNLOCK));
-        let _ = unlock(buf.as_ptr());
-        let set_len: SetLenFn = std::mem::transmute::<usize, SetLenFn>(
-            buf.vtable_slot(SLOT_IMFMEDIABUFFER_SET_CURRENT_LENGTH),
-        );
-        let _ = set_len(buf.as_ptr(), nv12.len() as u32);
-    }
-
     let mut sample_raw: *mut c_void = ptr::null_mut();
     // SAFETY: `sample_raw` is a valid out-pointer.
     if unsafe { (procs.create_sample)(&mut sample_raw) } < 0 || sample_raw.is_null() {
@@ -725,7 +698,53 @@ pub(super) fn create_nv12_sample(procs: &MfProcs, nv12: &[u8]) -> Option<RawCom>
             std::mem::transmute::<usize, AddBufFn>(sample.vtable_slot(SLOT_IMFSAMPLE_ADD_BUFFER));
         f(sample.as_ptr(), buf.as_ptr())
     };
-    (ahr >= 0).then_some(sample)
+    (ahr >= 0).then_some((sample, buf))
+}
+
+pub(super) fn fill_nv12_buffer(
+    buf: &RawCom,
+    nv12_len: usize,
+    fill: impl FnOnce(&mut [u8]),
+) -> bool {
+    type LockFn = unsafe extern "system" fn(*mut c_void, *mut *mut u8, *mut u32, *mut u32) -> i32;
+    type UnlockFn = unsafe extern "system" fn(*mut c_void) -> i32;
+    type SetLenFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+    let Ok(len_u32) = u32::try_from(nv12_len) else {
+        return false;
+    };
+    let mut dst: *mut u8 = ptr::null_mut();
+    let mut max_len = 0u32;
+    // SAFETY: Slot 3 of `IMFMediaBuffer` is `Lock`.
+    let hr = unsafe {
+        let f: LockFn =
+            std::mem::transmute::<usize, LockFn>(buf.vtable_slot(SLOT_IMFMEDIABUFFER_LOCK));
+        f(buf.as_ptr(), &mut dst, &mut max_len, ptr::null_mut())
+    };
+    if hr < 0 || dst.is_null() || (max_len as usize) < nv12_len {
+        if hr >= 0 {
+            // SAFETY: Slot 4 of `IMFMediaBuffer` is `Unlock`, matching successful `Lock`.
+            unsafe {
+                let u: UnlockFn = std::mem::transmute::<usize, UnlockFn>(
+                    buf.vtable_slot(SLOT_IMFMEDIABUFFER_UNLOCK),
+                );
+                let _ = u(buf.as_ptr());
+            }
+        }
+        return false;
+    }
+    // SAFETY: `dst` is locked exclusively for at least `nv12_len` bytes.
+    fill(unsafe { std::slice::from_raw_parts_mut(dst, nv12_len) });
+    // SAFETY: Slots 4 and 6 of `IMFMediaBuffer` are `Unlock` and `SetCurrentLength`.
+    let len_hr = unsafe {
+        let u: UnlockFn =
+            std::mem::transmute::<usize, UnlockFn>(buf.vtable_slot(SLOT_IMFMEDIABUFFER_UNLOCK));
+        let _ = u(buf.as_ptr());
+        let set_len: SetLenFn = std::mem::transmute::<usize, SetLenFn>(
+            buf.vtable_slot(SLOT_IMFMEDIABUFFER_SET_CURRENT_LENGTH),
+        );
+        set_len(buf.as_ptr(), len_u32)
+    };
+    len_hr >= 0
 }
 
 pub(super) fn sample_set_time(sample: &RawCom, pts: i64, dur: i64) {
@@ -750,13 +769,41 @@ pub(super) enum ProcessOutResult {
     Fault,
 }
 
-pub(super) fn mft_process_output(
-    procs: &MfProcs,
-    mft: &RawCom,
-    codec: HwCodec,
-    out_sample_cache: &mut Option<(RawCom, RawCom, u32)>,
-    out_bytes: &mut Vec<u8>,
-) -> ProcessOutResult {
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OutputStreamInfo {
+    pub(super) mft_provides_samples: bool,
+    pub(super) min_buffer_size: u32,
+}
+
+pub(super) fn mft_input_does_not_addref(mft: &RawCom) -> bool {
+    #[repr(C)]
+    struct InputStreamInfo {
+        max_latency: i64,
+        flags: u32,
+        size: u32,
+        max_lookahead: u32,
+        alignment: u32,
+    }
+    type GetInfoFn = unsafe extern "system" fn(*mut c_void, u32, *mut InputStreamInfo) -> i32;
+    let mut info = InputStreamInfo {
+        max_latency: 0,
+        flags: 0,
+        size: 0,
+        max_lookahead: 0,
+        alignment: 0,
+    };
+    // SAFETY: Slot 6 of `IMFTransform` is `GetInputStreamInfo`.
+    let hr = unsafe {
+        let f: GetInfoFn = std::mem::transmute::<usize, GetInfoFn>(
+            mft.vtable_slot(SLOT_IMFTRANSFORM_GET_INPUT_STREAM_INFO),
+        );
+        f(mft.as_ptr(), 0, &mut info)
+    };
+    // MFT_INPUT_STREAM_DOES_NOT_ADDREF (0x100)
+    hr >= 0 && (info.flags & 0x100) != 0
+}
+
+pub(super) fn mft_get_output_stream_info(mft: &RawCom) -> Option<OutputStreamInfo> {
     #[repr(C)]
     struct StreamInfo {
         flags: u32,
@@ -770,14 +817,31 @@ pub(super) fn mft_process_output(
         alignment: 0,
     };
     // SAFETY: Slot 7 of `IMFTransform` is `GetOutputStreamInfo`.
-    let _ = unsafe {
+    let hr = unsafe {
         let f: GetInfoFn = std::mem::transmute::<usize, GetInfoFn>(
             mft.vtable_slot(SLOT_IMFTRANSFORM_GET_OUTPUT_STREAM_INFO),
         );
         f(mft.as_ptr(), 0, &mut info)
     };
+    if hr < 0 {
+        return None;
+    }
     // MFT_OUTPUT_STREAM_PROVIDES_SAMPLES (0x100) | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES (0x200)
-    let mft_provides = (info.flags & 0x300) != 0;
+    Some(OutputStreamInfo {
+        mft_provides_samples: (info.flags & 0x300) != 0,
+        min_buffer_size: info.size,
+    })
+}
+
+pub(super) fn mft_process_output(
+    procs: &MfProcs,
+    mft: &RawCom,
+    codec: HwCodec,
+    stream_info: OutputStreamInfo,
+    out_sample_cache: &mut Option<(RawCom, RawCom, u32)>,
+    out_bytes: &mut Vec<u8>,
+) -> ProcessOutResult {
+    let mft_provides = stream_info.mft_provides_samples;
     let mut out_buf = MftOutputDataBuffer {
         stream_id: 0,
         sample: ptr::null_mut(),
@@ -785,39 +849,14 @@ pub(super) fn mft_process_output(
         events: ptr::null_mut(),
     };
     if !mft_provides {
-        let alloc_len = info.size.max(512 * 1024);
+        let alloc_len = stream_info.min_buffer_size.max(512 * 1024);
         let can_reuse = matches!(out_sample_cache.as_ref(), Some((_, _, cap)) if *cap >= alloc_len);
         if !can_reuse {
             // Release any smaller cached COM sample/buffer before allocating the replacement.
             *out_sample_cache = None;
-            let mut mem_raw: *mut c_void = ptr::null_mut();
-            let mut samp_raw: *mut c_void = ptr::null_mut();
-            // SAFETY: Allocates an output memory buffer for the MFT to fill.
-            let mem_hr = unsafe { (procs.create_memory_buffer)(alloc_len, &mut mem_raw) };
-            // SAFETY: Allocates an output sample container for the MFT.
-            let samp_hr = unsafe { (procs.create_sample)(&mut samp_raw) };
-            if mem_hr < 0 || mem_raw.is_null() || samp_hr < 0 || samp_raw.is_null() {
-                if !mem_raw.is_null() {
-                    drop(RawCom(mem_raw));
-                }
-                if !samp_raw.is_null() {
-                    drop(RawCom(samp_raw));
-                }
+            let Some((samp, mem)) = alloc_sample_and_buffer(procs, alloc_len) else {
                 return ProcessOutResult::Fault;
-            }
-            let mem = RawCom(mem_raw);
-            let samp = RawCom(samp_raw);
-            type AddBufFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
-            // SAFETY: Slot 42 of `IMFSample` is `AddBuffer`.
-            let add_hr = unsafe {
-                let f: AddBufFn = std::mem::transmute::<usize, AddBufFn>(
-                    samp.vtable_slot(SLOT_IMFSAMPLE_ADD_BUFFER),
-                );
-                f(samp.as_ptr(), mem.as_ptr())
             };
-            if add_hr < 0 {
-                return ProcessOutResult::Fault;
-            }
             *out_sample_cache = Some((samp, mem, alloc_len));
         }
         let Some((samp, mem, _)) = out_sample_cache.as_ref() else {
