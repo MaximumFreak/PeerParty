@@ -18,6 +18,7 @@ fn mk_copy(i: usize, fps: f32, cpu_pct: f32, capture: CaptureKind) -> CopyPerf {
             0.0
         },
         pacing_jitter_ms: 0.4,
+        has_ring_perf: true,
         cpu_pct,
         gpu_pct: Some(35.0),
         vram_mib: Some(1800),

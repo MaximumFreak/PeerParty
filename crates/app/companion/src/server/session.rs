@@ -132,6 +132,12 @@ fn authenticate(
                         last_seen: now,
                     })
             };
+            if let Some(until) = entry.blocked_until
+                && now >= until
+            {
+                entry.count = 0;
+                entry.blocked_until = None;
+            }
             entry.last_seen = now;
             entry.count = entry.count.saturating_add(1);
             if entry.count >= 5 {
@@ -695,6 +701,10 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
     let Some(frame) = st.tap.grab_ref(src) else {
         return true;
     };
+    let (Ok(frame_w), Ok(frame_h)) = (u16::try_from(frame.width), u16::try_from(frame.height))
+    else {
+        return true;
+    };
     let cap_us = st.start_epoch.elapsed().as_micros() as u64;
     let dec = st.abr.next_decision();
     let enc_t0 = Instant::now();
@@ -705,8 +715,6 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
         dec.force_keyframe,
     );
     let enc_us = enc_t0.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
-    let frame_w = frame.width as u16;
-    let frame_h = frame.height as u16;
     let mut total_bytes = 0usize;
     for (msg_type, flags, payload) in packets {
         if payload.is_empty() {

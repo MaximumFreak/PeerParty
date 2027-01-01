@@ -135,6 +135,7 @@ fn unix_toast_hud_renderer_tessellates_hud_and_toasts_with_cached_textures() {
             fps_1pct_low: 57.5,
             frame_ms_p99: 17.4,
             pacing_jitter_ms: 0.3,
+            has_ring_perf: true,
             cpu_pct: 22.0,
             gpu_pct: Some(55.0),
             vram_mib: Some(2048),

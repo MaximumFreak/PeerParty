@@ -218,7 +218,7 @@ pub(in crate::pad) fn parse_known(vid: u16, pid: u16, report: &[u8]) -> Option<S
         // DualSense, DualSense Edge.
         (0x054c, 0x0ce6 | 0x0df2) => match id {
             // The full report: triggers right after the sticks.
-            0x01 if r.len() >= 10 && r.len() > 30 => playstation(r, 7, 4),
+            0x01 if r.len() > 30 => playstation(r, 7, 4),
             // Bluetooth's simple report is laid out as the DualShock 4's.
             0x01 => playstation(r, 4, 7),
             0x31 if r.len() > 11 => playstation(r.get(1..)?, 7, 4),

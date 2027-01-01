@@ -89,15 +89,15 @@ pub fn release_steam_companion(vpad_path: &str) {
     };
     if let Some((list, state, alive, s)) = update {
         if let Some(list) = list.upgrade() {
-            let mut guard = list.lock();
             let still_detached = DECK_BRIDGE
                 .lock()
                 .as_ref()
                 .is_some_and(|b| Arc::ptr_eq(&b.alive, &alive) && b.steam_vpad_path.is_none());
-            if still_detached
-                && let Some(deck) = guard.iter_mut().find(|h| Arc::ptr_eq(&h.alive, &alive))
-            {
-                deck.ff = None;
+            if still_detached {
+                let mut guard = list.lock();
+                if let Some(deck) = guard.iter_mut().find(|h| Arc::ptr_eq(&h.alive, &alive)) {
+                    deck.ff = None;
+                }
             }
         }
         crate::linux_pads::publish_state(&state, s);

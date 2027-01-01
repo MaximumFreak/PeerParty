@@ -69,7 +69,7 @@ fn tls13_full_handshake_and_split_appdata_roundtrip() {
     transcript.update(&ch);
 
     let mut ch_rec = Vec::new();
-    write_plaintext_record(REC_HANDSHAKE, &ch, &mut ch_rec);
+    write_plaintext_record(REC_HANDSHAKE, &ch, &mut ch_rec).expect("write CH record");
     client_sock.write_all(&ch_rec).expect("send CH");
     client_sock.flush().expect("flush CH");
 

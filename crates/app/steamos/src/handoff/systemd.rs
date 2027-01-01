@@ -288,16 +288,21 @@ pub fn session_switch_commands(
 /// Searches `$PATH` and standard SteamOS paths for an executable named `name`.
 #[cfg(unix)]
 pub(super) fn find_executable(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let is_exec = |p: &Path| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+    };
     for dir in ["/usr/bin", "/usr/local/bin", "/bin"] {
         let p = Path::new(dir).join(name);
-        if p.is_file() {
+        if is_exec(&p) {
             return Some(p);
         }
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             let p = dir.join(name);
-            if p.is_file() {
+            if is_exec(&p) {
                 return Some(p);
             }
         }

@@ -804,10 +804,13 @@ pub(super) fn mft_process_output(
         let samp = RawCom(samp_raw);
         type AddBufFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
         // SAFETY: Slot 42 of `IMFSample` is `AddBuffer`.
-        unsafe {
+        let add_hr = unsafe {
             let f: AddBufFn =
                 std::mem::transmute::<usize, AddBufFn>(samp.vtable_slot(SLOT_IMFSAMPLE_ADD_BUFFER));
-            let _ = f(samp.as_ptr(), mem.as_ptr());
+            f(samp.as_ptr(), mem.as_ptr())
+        };
+        if add_hr < 0 {
+            return ProcessOutResult::Fault;
         }
         out_buf.sample = samp.as_ptr();
         owned_sample = Some(samp);
@@ -826,6 +829,7 @@ pub(super) fn mft_process_output(
     if !out_buf.events.is_null() {
         drop(RawCom(out_buf.events));
     }
+    let mft_sample = (mft_provides && !out_buf.sample.is_null()).then_some(RawCom(out_buf.sample));
     if hr == MF_E_TRANSFORM_STREAM_CHANGE {
         return ProcessOutResult::StreamChange;
     }
@@ -836,7 +840,7 @@ pub(super) fn mft_process_output(
         return ProcessOutResult::Fault;
     }
     let sample = if mft_provides {
-        (!out_buf.sample.is_null()).then_some(RawCom(out_buf.sample))
+        mft_sample
     } else {
         owned_sample
     };

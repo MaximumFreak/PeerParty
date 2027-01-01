@@ -318,6 +318,9 @@ impl FrameTap {
     ) -> Option<(u32, u32)> {
         use std::os::fd::AsRawFd;
 
+        if !owns_pane {
+            return None;
+        }
         let set = dmabuf.surface()?;
         let s = &set.surface;
         let w = s.width as usize;

@@ -673,6 +673,7 @@ mod tests {
             fps_1pct_low: 54.2,
             frame_ms_p99: 18.4,
             pacing_jitter_ms: 0.4,
+            has_ring_perf: true,
             cpu_pct: 18.5,
             gpu_pct: Some(42.0),
             vram_mib: Some(2140),

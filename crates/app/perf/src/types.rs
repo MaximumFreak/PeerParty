@@ -215,6 +215,9 @@ pub struct CopyPerf {
     pub frame_ms_p99: f32,
     /// Mean absolute frame-time jitter in ms (RTSS pacing stability metric).
     pub pacing_jitter_ms: f32,
+    /// Whether `fps_1pct_low`/`pacing_jitter_ms` came from a hook-side `RingPerfSummary`
+    /// rather than host-side FPS history estimates.
+    pub has_ring_perf: bool,
     /// Per-copy CPU utilization percentage (`0..=100`).
     pub cpu_pct: f32,
     /// Per-player GPU engine utilization % (`None` when OS driver does not report per-process GPU time).

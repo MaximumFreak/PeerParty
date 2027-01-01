@@ -636,7 +636,7 @@ impl<S: Read + Write> TlsServerStream<S> {
 
         // Flush ServerHello + middlebox CCS + encrypted handshake flight in one buffer.
         let mut flight = Vec::with_capacity(sh_msg.len() + cert_msg.len() + 256);
-        write_plaintext_record(REC_HANDSHAKE, &sh_msg, &mut flight);
+        write_plaintext_record(REC_HANDSHAKE, &sh_msg, &mut flight)?;
         flight.extend_from_slice(&[REC_CHANGE_CIPHER_SPEC, 0x03, 0x03, 0x00, 0x01, 0x01]);
 
         let mut hs_plain =

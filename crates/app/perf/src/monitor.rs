@@ -306,6 +306,7 @@ impl PerfMonitor {
             fps_1pct_low,
             frame_ms_p99,
             pacing_jitter_ms,
+            has_ring_perf: ring_perf.is_some(),
             cpu_pct,
             gpu_pct,
             vram_mib,

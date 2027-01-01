@@ -42,8 +42,8 @@ pub fn parse_proc_meminfo(text: &str) -> (u32, u32) {
                 .unwrap_or(0);
         }
     }
-    let total = (total_kb / 1024) as u32;
-    let avail = (avail_kb / 1024) as u32;
+    let total = u32::try_from(total_kb / 1024).unwrap_or(u32::MAX);
+    let avail = u32::try_from(avail_kb / 1024).unwrap_or(u32::MAX);
     (total.saturating_sub(avail), total)
 }
 
