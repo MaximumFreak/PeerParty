@@ -27,19 +27,58 @@ pub(crate) fn frame_compositor_toasts_pre(host: &mut SessionHost, scale: f32, ti
         return;
     }
     let (hud_tick, perf_snap) = sample_unix_hud_snapshot(host, hud_active);
-    let Some((monitors, display_panes, pane_monitors, upscale)) =
-        host.compositor.as_ref().map(|c| {
-            let mons = c.monitors().to_vec();
-            let panes = c.display_panes();
-            let p_mons: Vec<usize> = (0..host.overlay.panes.len())
-                .map(|i| c.pane_monitor(i))
-                .collect();
-            (mons, panes, p_mons, c.upscale())
-        })
-    else {
-        return;
+    let mut mons_stack = [(0u32, 0u32); 8];
+    let mut mons_vec = Vec::new();
+    let mut panes_stack = [peerparty_protocol::session::PaneRect {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+    }; 8];
+    let mut panes_vec = Vec::new();
+    let mut pmons_stack = [0usize; 8];
+    let mut pmons_vec = Vec::new();
+    let (mon_dims, display_panes, pane_monitors, upscale) = {
+        let Some(c) = host.compositor.as_ref() else {
+            return;
+        };
+        let mon_src = c.monitors();
+        let mons: &[(u32, u32)] = if mon_src.len() <= mons_stack.len() {
+            for (slot, m) in mons_stack.iter_mut().zip(mon_src.iter()) {
+                *slot = (m.width, m.height);
+            }
+            mons_stack.get(..mon_src.len()).unwrap_or(&[])
+        } else {
+            mons_vec.clear();
+            mons_vec.extend(mon_src.iter().map(|m| (m.width, m.height)));
+            mons_vec.as_slice()
+        };
+        let panes_cow = c.display_panes_cow();
+        let panes: &[peerparty_protocol::session::PaneRect] =
+            if panes_cow.len() <= panes_stack.len() {
+                for (slot, &p) in panes_stack.iter_mut().zip(panes_cow.iter()) {
+                    *slot = p;
+                }
+                panes_stack.get(..panes_cow.len()).unwrap_or(&[])
+            } else {
+                panes_vec.clear();
+                panes_vec.extend_from_slice(&panes_cow);
+                panes_vec.as_slice()
+            };
+        let p_count = host.overlay.panes.len();
+        let pmons: &[usize] = if p_count <= pmons_stack.len() {
+            for (i, slot) in pmons_stack.iter_mut().take(p_count).enumerate() {
+                *slot = c.pane_monitor(i);
+            }
+            pmons_stack.get(..p_count).unwrap_or(&[])
+        } else {
+            pmons_vec.clear();
+            pmons_vec.extend((0..p_count).map(|i| c.pane_monitor(i)));
+            pmons_vec.as_slice()
+        };
+        (mons, panes, pmons, c.upscale())
     };
-    let mon_count = monitors.len();
+    let mon_count = mon_dims.len();
     let studio_mon = host.shell.studio.active.then(|| {
         host.shell
             .studio
@@ -52,7 +91,7 @@ pub(crate) fn frame_compositor_toasts_pre(host: &mut SessionHost, scale: f32, ti
         _ => 0,
     };
     let show_graph = host.prefs.ui.perf_hud_graph;
-    for (mon, mon_b) in monitors.iter().enumerate() {
+    for (mon, &(mon_w, mon_h)) in mon_dims.iter().enumerate() {
         let Some(use_gpu_egui) = host
             .compositor
             .as_ref()
@@ -62,7 +101,7 @@ pub(crate) fn frame_compositor_toasts_pre(host: &mut SessionHost, scale: f32, ti
             continue;
         };
         let owner = host.shell.monitor_overlay_owner.get(mon).copied().flatten();
-        let (mw, mh) = (mon_b.width as usize, mon_b.height as usize);
+        let (mw, mh) = (mon_w as usize, mon_h as usize);
         let allowed =
             unix_toast_hud::unix_monitor_allows_toast(mon, host.shell.monitor, studio_mon, owner)
                 && mw > 0
@@ -72,12 +111,12 @@ pub(crate) fn frame_compositor_toasts_pre(host: &mut SessionHost, scale: f32, ti
             mon,
             allowed,
             hud_active,
-            &pane_monitors,
-            &display_panes,
+            pane_monitors,
+            display_panes,
         );
         let key = unix_toast_hud::unix_monitor_toast_key_with_hud(
-            mon_b.width,
-            mon_b.height,
+            mon_w,
+            mon_h,
             scale,
             &active_panes,
             if hud_panes.is_empty() {
@@ -102,8 +141,8 @@ pub(crate) fn frame_compositor_toasts_pre(host: &mut SessionHost, scale: f32, ti
         }
         let args = UnixToastRenderArgs {
             mon,
-            mon_w: mon_b.width,
-            mon_h: mon_b.height,
+            mon_w,
+            mon_h,
             scale,
             time,
             hud_panes: &hud_panes,

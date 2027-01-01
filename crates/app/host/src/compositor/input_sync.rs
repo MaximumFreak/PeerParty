@@ -82,7 +82,7 @@ impl CompositorWindow {
     /// Keeps adopted game windows tucked behind their hosting compositor output, syncs
     /// minimize/restore across monitors, and refreshes aspect-fitted DWM thumbnails.
     pub fn maintain(&mut self, instances: &[InstanceConn], pending: &[u32]) {
-        let shown = self.display_panes();
+        let shown = self.display_panes_cow();
         let mut mons_buf = [0usize; 8];
         let mut mons_vec = Vec::new();
         let pane_mons = fill_pane_monitors(shown.len(), &mut mons_buf, &mut mons_vec, |i| {

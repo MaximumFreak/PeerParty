@@ -84,26 +84,14 @@ impl PerfState {
             .monitor_refresh_at
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
         if stale {
-            let infos = MonitorBounds::all_info();
-            let comp_mons = compositor.map_or(&[][..], CompositorWindow::monitors);
-            self.monitor_refresh_hz = if comp_mons.is_empty() {
-                infos.iter().map(|m| m.refresh_hz.max(30)).collect()
+            self.monitor_refresh_hz = if let Some(c) = compositor {
+                (0..c.monitors().len())
+                    .map(|idx| c.monitor_refresh_hz(idx))
+                    .collect()
             } else {
-                comp_mons
+                MonitorBounds::all_info()
                     .iter()
-                    .enumerate()
-                    .map(|(idx, cb)| {
-                        infos
-                            .iter()
-                            .find(|m| {
-                                m.bounds.x == cb.x
-                                    && m.bounds.y == cb.y
-                                    && m.bounds.width == cb.width
-                                    && m.bounds.height == cb.height
-                            })
-                            .or_else(|| infos.get(idx))
-                            .map_or(60, |m| m.refresh_hz.max(30))
-                    })
+                    .map(|m| m.refresh_hz.max(30))
                     .collect()
             };
             self.monitor_refresh_at = Some(Instant::now());

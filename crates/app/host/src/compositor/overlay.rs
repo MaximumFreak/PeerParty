@@ -66,9 +66,15 @@ impl CompositorWindow {
 
     /// What changed in each copy's pane since last asked (for the copies' logs).
     pub fn take_notes(&mut self) -> Vec<(usize, String)> {
+        if cfg!(unix) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for w in self.outputs.iter_mut().flatten() {
-            out.append(&mut w.take_notes());
+            let mut notes = w.take_notes();
+            if !notes.is_empty() {
+                out.append(&mut notes);
+            }
         }
         out
     }

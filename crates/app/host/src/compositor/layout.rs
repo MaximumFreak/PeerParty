@@ -201,6 +201,16 @@ impl CompositorWindow {
             .collect()
     }
 
+    /// Borrowing counterpart to [`Self::display_panes`] that avoids cloning `self.panes`
+    /// when not zoomed.
+    pub(crate) fn display_panes_cow(&self) -> std::borrow::Cow<'_, [PaneRect]> {
+        if !self.zoomed {
+            std::borrow::Cow::Borrowed(&self.panes)
+        } else {
+            std::borrow::Cow::Owned(self.display_panes())
+        }
+    }
+
     /// Single-pane equivalent of `display_panes().get(i).copied()` without allocating.
     pub(super) fn display_pane(&self, i: usize) -> Option<PaneRect> {
         if !self.zoomed {
@@ -241,7 +251,7 @@ impl CompositorWindow {
                 && i64::from(x) < i64::from(p.x) + i64::from(p.width)
                 && i64::from(y) < i64::from(p.y) + i64::from(p.height)
         };
-        let panes = self.display_panes();
+        let panes = self.display_panes_cow();
         (0..panes.len())
             .filter(|&i| self.pane_monitor(i) == monitor && panes.get(i).is_some_and(inside))
             .max_by_key(|&i| (self.slots.get(i).map_or(0, |s| s.z), i))

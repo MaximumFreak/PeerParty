@@ -529,7 +529,7 @@ impl SessionHost {
         spawned
     }
 
-    fn session_tick(&mut self) -> bool {
+    fn session_tick(&mut self, kbm_already_forwarded: bool) -> bool {
         if self.compositor.is_none() {
             return false;
         }
@@ -591,7 +591,12 @@ impl SessionHost {
             &self.lifecycle.stagger,
             &mut self.scratch.pending,
         );
-        let clicked = self.forward_queued_input();
+        let needs_forward = !kbm_already_forwarded
+            || had_stale
+            || actions.layout_cycled
+            || actions.focus.is_some()
+            || actions.keyed.is_some();
+        let clicked = needs_forward && self.forward_queued_input();
         *self.focus != prev_focus
             || actions.keyed.is_some()
             || actions.layout_cycled
@@ -789,7 +794,7 @@ impl SessionHost {
                 kbm_state = None;
             }
         }
-        if self.session_tick() {
+        if self.session_tick(kbm_state.is_some()) {
             front = self.in_front();
             kbm_state = None;
         }
