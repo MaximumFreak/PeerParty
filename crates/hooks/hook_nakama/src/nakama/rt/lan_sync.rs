@@ -421,6 +421,26 @@ pub(super) fn collect_matchmaker_candidates(
     candidates
 }
 
+pub(super) fn select_matchmaker_candidates(
+    me: PeerId,
+    ticket_lobby_id: &str,
+    ticket_query: &str,
+    min_count: usize,
+    max_count: usize,
+    found: &[Lobby],
+) -> Option<Vec<(PeerId, String)>> {
+    let mut candidates = collect_matchmaker_candidates(me, ticket_lobby_id, ticket_query, found);
+    if candidates.len() < min_count {
+        return None;
+    }
+    candidates.sort_by_key(|(p, _)| p.0);
+    candidates.truncate(max_count.max(min_count));
+    if !candidates.iter().any(|(p, _)| *p == me) {
+        return None;
+    }
+    Some(candidates)
+}
+
 pub(super) fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
     // Resolve local username before locking `sockets` so we never nest `nakama.profile`
     // (`LockLevel::SdkState`) inside `nakama.rt.sockets` (`LockLevel::SdkState`).
@@ -437,30 +457,34 @@ pub(super) fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
             let mut completed = Vec::new();
             for (idx, t) in sock.tickets.iter().enumerate() {
                 // Collect all peers searching with a compatible query (including ourselves).
-                let mut candidates =
-                    collect_matchmaker_candidates(lan.me(), &t.lobby_id, &t.query, found);
-                if candidates.len() >= t.min_count {
-                    candidates.sort_by_key(|(p, _)| p.0);
-                    candidates.truncate(t.max_count.max(t.min_count));
-                    let shared_match_id = candidates
-                        .first()
-                        .map(|(_, lid)| format!("{lid}.peerparty"))
-                        .unwrap_or_else(|| format!("{}.peerparty", uuid()));
-                    if candidates.first().is_some_and(|(p, _)| *p == lan.me())
-                        && !matches_to_create.contains(&shared_match_id)
-                    {
-                        matches_to_create.push(shared_match_id.clone());
-                    }
-                    let has_remote = candidates.iter().any(|(p, _)| *p != lan.me());
-                    pending_outbound.push((
-                        sock.tx.clone(),
-                        t.ticket.clone(),
-                        shared_match_id,
-                        candidates,
-                    ));
-                    mm_to_leave.push((has_remote, t.lobby_id.clone()));
-                    completed.push(idx);
+                let Some(candidates) = select_matchmaker_candidates(
+                    lan.me(),
+                    &t.lobby_id,
+                    &t.query,
+                    t.min_count,
+                    t.max_count,
+                    found,
+                ) else {
+                    continue;
+                };
+                let shared_match_id = candidates
+                    .first()
+                    .map(|(_, lid)| format!("{lid}.peerparty"))
+                    .unwrap_or_else(|| format!("{}.peerparty", uuid()));
+                if candidates.first().is_some_and(|(p, _)| *p == lan.me())
+                    && !matches_to_create.contains(&shared_match_id)
+                {
+                    matches_to_create.push(shared_match_id.clone());
                 }
+                let has_remote = candidates.iter().any(|(p, _)| *p != lan.me());
+                pending_outbound.push((
+                    sock.tx.clone(),
+                    t.ticket.clone(),
+                    shared_match_id,
+                    candidates,
+                ));
+                mm_to_leave.push((has_remote, t.lobby_id.clone()));
+                completed.push(idx);
             }
             for idx in completed.into_iter().rev() {
                 sock.tickets.remove(idx);

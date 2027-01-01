@@ -517,3 +517,56 @@ fn party_chat_checks_ws_party_id_and_joined_parties() {
     assert!(peer_in_any_party(&ids_both, |pid| pid == "ws-party-1"));
     assert!(!peer_in_any_party(&ids_both, |_| false));
 }
+
+#[test]
+fn select_matchmaking_peers_skips_when_local_peer_is_truncated_out() {
+    use super::super::MM_NS;
+    use super::pump::select_matchmaking_peers;
+    use peerparty_core::{Attr, PeerId, Value};
+
+    let make_mm_lobby = |owner: u8, tid: &str| {
+        let mut lobby = Lobby::new(MM_NS);
+        lobby.id = format!("mm-{tid}");
+        lobby.owner = PeerId([owner; 16]);
+        lobby.attrs = vec![
+            Attr {
+                key: "match_pool".into(),
+                value: Value::Str("ranked".into()),
+                public: true,
+            },
+            Attr {
+                key: "ticket_id".into(),
+                value: Value::Str(tid.into()),
+                public: true,
+            },
+        ];
+        lobby
+    };
+
+    let ticket = MatchTicket {
+        ticket_id: "self-t".into(),
+        match_pool: "ranked".into(),
+        namespace: "ns".into(),
+        lobby_id: "mm-self".into(),
+        created_at: String::new(),
+        min_players: 2,
+        max_players: 2,
+        attributes_json: "{}".into(),
+        matched_session_id: None,
+    };
+    let found = vec![
+        make_mm_lobby(1, "t1"),
+        make_mm_lobby(2, "t2"),
+        make_mm_lobby(3, "t3"),
+    ];
+
+    // Local peer with higher PeerId is truncated out of cap=2; must return None.
+    assert!(select_matchmaking_peers(PeerId([4; 16]), &ticket, &found).is_none());
+
+    // Local peer within lowest cap=2 peers still matches with sorted PeerIds.
+    let selected = select_matchmaking_peers(PeerId([2; 16]), &ticket, &found)
+        .expect("local peer within cap should match");
+    assert_eq!(selected.len(), 2);
+    assert_eq!(selected[0], (PeerId([1; 16]), "t1".to_string()));
+    assert_eq!(selected[1], (PeerId([2; 16]), "t2".to_string()));
+}
