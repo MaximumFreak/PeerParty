@@ -331,6 +331,9 @@ impl HostWindow {
             last_label_sig: u64::MAX,
             last_fg: 0,
             zorder_checked_at: None,
+            active_pids_scratch: Vec::new(),
+            alive_dialogs_scratch: Vec::new(),
+            last_clip: None,
         }
     }
 
@@ -387,6 +390,7 @@ impl HostWindow {
             slot.store(0, Ordering::Relaxed);
         }
         if self.confined.take().is_some() {
+            self.last_clip = None;
             // SAFETY: Passing null to `ClipCursor` releases any active cursor confinement.
             unsafe { ClipCursor(std::ptr::null()) };
         }

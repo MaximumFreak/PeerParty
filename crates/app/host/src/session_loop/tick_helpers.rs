@@ -255,8 +255,8 @@ impl SessionHost {
     /// Which copies' controllers are held at rest (`scratch.pads_held`). A copy alone in its
     /// session is told it keeps the focus, so it would go on reading them behind another
     /// window, another copy's session included; split screen's players do play on.
-    pub(super) fn fill_pads_held(&mut self) {
-        let away = self.shell.ui.single_copy() && !self.in_front();
+    pub(super) fn fill_pads_held(&mut self, front: bool) {
+        let away = self.shell.ui.single_copy() && !front;
         self.scratch.pads_held.clear();
         self.scratch.pads_held.extend(
             self.overlay
@@ -266,12 +266,12 @@ impl SessionHost {
         );
     }
 
-    pub(super) fn publish_tick_input(&mut self, front: bool) {
+    pub(super) fn publish_tick_input(&mut self, front: bool, kbm_synced: bool) {
         self.scratch.open.clear();
         for i in 0..self.overlay.panes.len() {
             self.scratch.open.push(self.pane_blocked_by_ui(i));
         }
-        self.fill_pads_held();
+        self.fill_pads_held(front);
         let focus = self.compositor.as_ref().map(|_| *self.focus).filter(|_| {
             front && !*self.input.routing.kbm_off && !self.pane_blocked_by_ui(*self.focus)
         });
@@ -284,16 +284,18 @@ impl SessionHost {
                 .and_then(|c| c.cursor_screen(*self.focus))
         };
         let focus_pane = self.focus_pane_projection(focus, front);
-        focus::fill_pane_compositor_hwnds(
-            &mut self.scratch.pane_hwnds,
-            self.compositor.as_ref(),
-            self.instances.len(),
-        );
-        self.sync_direct_routing(front);
-        let remote_ov = self
-            .companion
-            .remote_overlay(self.compositor.as_ref(), &self.instances);
-        self.input.hub.set_remote_overlay(remote_ov);
+        if !kbm_synced {
+            focus::fill_pane_compositor_hwnds(
+                &mut self.scratch.pane_hwnds,
+                self.compositor.as_ref(),
+                self.instances.len(),
+            );
+            self.sync_direct_routing(front);
+            let remote_ov = self
+                .companion
+                .remote_overlay(self.compositor.as_ref(), &self.instances);
+            self.input.hub.set_remote_overlay(remote_ov);
+        }
         self.input.hub.publish_session_profiles(
             &mut self.instances,
             &self.input.routing.profiles,

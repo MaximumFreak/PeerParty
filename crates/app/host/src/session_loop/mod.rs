@@ -281,8 +281,13 @@ impl SessionHost {
     /// The lightweight path between ticks when raw input from a moving mouse wakes the
     /// wait: forwards queued mouse/key messages and publishes each copy's KBM input block.
     pub(super) fn kbm_tick(&mut self) {
-        self.forward_queued_input();
-        let front = self.in_front();
+        let _ = self.kbm_tick_with_front(self.in_front());
+    }
+
+    fn kbm_tick_with_front(&mut self, mut front: bool) -> bool {
+        if self.forward_queued_input() {
+            front = self.in_front();
+        }
         let focus = self.compositor.as_ref().map(|_| *self.focus).filter(|_| {
             front && !*self.input.routing.kbm_off && !self.pane_blocked_by_ui(*self.focus)
         });
@@ -312,6 +317,7 @@ impl SessionHost {
         if let Some(c) = self.compositor.as_ref() {
             let _ = c.take_cursor_dirty();
         }
+        front
     }
 
     /// Fast controller-only publish path between full ticks when an event-driven HID/evdev
@@ -321,7 +327,7 @@ impl SessionHost {
         for i in 0..self.overlay.panes.len() {
             self.scratch.open.push(self.pane_blocked_by_ui(i));
         }
-        self.fill_pads_held();
+        self.fill_pads_held(self.in_front());
         let remote_ov = self
             .companion
             .remote_overlay(self.compositor.as_ref(), &self.instances);
@@ -381,7 +387,7 @@ impl SessionHost {
         false
     }
 
-    fn forward_queued_input(&mut self) {
+    fn forward_queued_input(&mut self) -> bool {
         let clicked = session_tick::forward_queued_input(
             *self.focus,
             self.overlay.any_open() || self.shell_active(),
@@ -392,20 +398,29 @@ impl SessionHost {
         );
         if let Some(pane) = clicked {
             self.apply_session_focus(Some(pane), None);
+            true
+        } else {
+            false
         }
     }
 
-    fn messages(&mut self) {
-        let mut msgs = Vec::new();
+    fn messages(&mut self) -> bool {
+        let mut msgs = std::mem::take(&mut self.scratch.msgs);
+        let mut any = false;
         for i in 0..self.instances.len() {
             msgs.clear();
             if let Some(p) = self.instances.get(i).and_then(|inst| inst.pipe()) {
                 msgs.extend(p.rx.try_iter());
             }
+            if !msgs.is_empty() {
+                any = true;
+            }
             for msg in msgs.drain(..) {
                 self.message(i, msg);
             }
         }
+        self.scratch.msgs = msgs;
+        any
     }
 
     fn reload_prefs(&mut self) {
@@ -489,7 +504,7 @@ impl SessionHost {
         }
     }
 
-    fn stagger_tick(&mut self) {
+    fn stagger_tick(&mut self) -> bool {
         let spawned = self.lifecycle.stagger.tick(stagger::StaggerTickCtx {
             instances: &mut self.instances,
             compositor: &mut self.compositor,
@@ -511,15 +526,16 @@ impl SessionHost {
                 .refresh_hints(&self.prefs, *self.focus, self.compositor.is_some());
             self.sync_audio_monitors();
         }
+        spawned
     }
 
-    fn session_tick(&mut self) {
+    fn session_tick(&mut self) -> bool {
         if self.compositor.is_none() {
-            return;
+            return false;
         }
         let shell_on = self.shell_active();
         if !self.reconcile_compositor_monitors() {
-            return;
+            return true;
         }
         if let Some(c) = self.compositor.as_mut()
             && !ClosePhase::advance(
@@ -529,7 +545,7 @@ impl SessionHost {
                 &mut self.instances,
             )
         {
-            return;
+            return true;
         }
         let actions = if let Some(c) = self.compositor.as_mut() {
             session_tick::poll_session_focus_and_hotkeys(
@@ -542,13 +558,15 @@ impl SessionHost {
                 &mut self.shell,
             )
         } else {
-            return;
+            return false;
         };
         if actions.layout_cycled {
             self.sync_audio_monitors();
         }
         self.lifecycle.panes_stale |= actions.panes_stale;
+        let prev_focus = *self.focus;
         self.apply_session_focus(actions.focus, actions.keyed);
+        let had_stale = self.lifecycle.panes_stale;
         self.sync_stale_panes();
         if actions.cycle_hud {
             let focus_idx = *self.focus;
@@ -573,7 +591,13 @@ impl SessionHost {
             &self.lifecycle.stagger,
             &mut self.scratch.pending,
         );
-        self.forward_queued_input();
+        let clicked = self.forward_queued_input();
+        *self.focus != prev_focus
+            || actions.keyed.is_some()
+            || actions.layout_cycled
+            || actions.toggle_studio
+            || had_stale
+            || clicked
     }
 
     fn reconcile_compositor_monitors(&mut self) -> bool {
@@ -727,20 +751,31 @@ impl SessionHost {
 
     pub(super) fn tick(&mut self) {
         input::heartbeat();
+        let mut front = self.in_front();
         // Forward queued mouse/key messages and publish KBM immediately before controller
         // polling and window maintenance so clicks and moves never stall behind a full tick.
+        let mut kbm_state: Option<(bool, usize, usize, bool, bool)> = None;
         if !self.overlay.under_steam_overlay
             && ((!self.overlay.any_open() && !self.shell_active())
                 || self.has_unblocked_kbm_instance())
         {
-            self.kbm_tick();
+            front = self.kbm_tick_with_front(front);
+            kbm_state = Some((
+                front,
+                *self.focus,
+                self.instances.len(),
+                self.overlay.any_open() || self.shell_active(),
+                *self.input.routing.kbm_off,
+            ));
         }
         // Poll controllers before handling hook messages: when the game opens the
         // overlay on a controller button press (its own Invite button), `show()` must
         // see that button already down in `pad_prev` so `gather()` doesn't fire Row 0
         // on the very first frame.
         self.poll_pads();
-        self.messages();
+        if self.messages() {
+            kbm_state = None;
+        }
         self.reload_prefs();
         focus::note_fronts(self.compositor.as_ref(), *self.focus, &mut self.instances);
         if let Some(i) = focus::front_copy(self.compositor.as_ref(), &self.instances)
@@ -751,17 +786,24 @@ impl SessionHost {
             // silently when a background copy opens a Win32 dialog or steals foreground.
             if self.compositor.is_none() && !focus::opened_in_front(&self.instances, i) {
                 self.set_focus(i);
+                kbm_state = None;
             }
         }
-        self.session_tick();
+        if self.session_tick() {
+            front = self.in_front();
+            kbm_state = None;
+        }
         if self
             .companion
             .tick(self.compositor.as_mut(), &self.instances)
         {
             self.lifecycle.panes_stale = true;
             self.shell.bump_external_view();
+            kbm_state = None;
         }
-        self.stagger_tick();
+        if self.stagger_tick() {
+            kbm_state = None;
+        }
         if self.audio.refresh.elapsed() >= Duration::from_secs(2) {
             self.audio.refresh = Instant::now();
             let audio = self.audio.get_mut();
@@ -775,7 +817,6 @@ impl SessionHost {
             }
         }
         self.firewall_tick();
-        let front = self.in_front();
         let focus_idx = *self.focus;
         if let Some(inst) = self.instances.get_mut(focus_idx) {
             session_ipc::track_focus(inst, front);
@@ -829,7 +870,15 @@ impl SessionHost {
             self.shell.ui.is_visible(),
             self.overlay.any_open(),
         );
-        self.publish_tick_input(front);
+        let kbm_synced = kbm_state
+            == Some((
+                front,
+                *self.focus,
+                self.instances.len(),
+                self.overlay.any_open() || self.shell_active(),
+                *self.input.routing.kbm_off,
+            ));
+        self.publish_tick_input(front, kbm_synced);
         self.update_pointer(front);
     }
 }

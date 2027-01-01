@@ -483,6 +483,11 @@ pub struct HostWindow {
     pub(super) last_fg: usize,
     /// Last time `maintain()` ran a periodic Z-order check (`is_above`) on game windows.
     pub(super) zorder_checked_at: Option<Instant>,
+    /// Reusable scratch buffers for `place_dialogs()` avoiding per-poll allocations.
+    pub(super) active_pids_scratch: Vec<u32>,
+    pub(super) alive_dialogs_scratch: Vec<(usize, usize)>,
+    /// Last applied `ClipCursor` screen rect and timestamp to skip redundant syscalls.
+    pub(super) last_clip: Option<(windows_sys::Win32::Foundation::RECT, Instant)>,
 }
 
 impl HostWindow {

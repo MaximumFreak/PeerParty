@@ -238,7 +238,7 @@ impl HostWindow {
             }
             let check_zorder =
                 fg_changed || periodic_z || s.adopted_at.elapsed() < Duration::from_secs(3);
-            keep_behind(self.hwnd, src, bounds, check_zorder);
+            keep_behind(self.hwnd, src, bounds, fg as HWND, check_zorder);
             let display_pane = s.display_pane;
             let vp = instances
                 .get(i)
@@ -402,7 +402,7 @@ impl HostWindow {
             return false;
         }
         self.dialogs_checked = Some(Instant::now());
-        let mut active_pids: Vec<u32> = Vec::with_capacity(instances.len());
+        self.active_pids_scratch.clear();
         for (i, inst) in instances.iter().enumerate() {
             if !inst.is_gone()
                 && inst.pid != 0
@@ -411,11 +411,11 @@ impl HostWindow {
                     .get(i)
                     .is_some_and(|d| d.0.width > 0 && d.0.height > 0)
             {
-                active_pids.push(inst.pid);
+                self.active_pids_scratch.push(inst.pid);
             }
         }
-        let all_dialogs = desktop::dialogs_for_pids(&active_pids);
-        let mut alive: Vec<(usize, usize)> = Vec::new();
+        let all_dialogs = desktop::dialogs_for_pids(&self.active_pids_scratch);
+        self.alive_dialogs_scratch.clear();
         for (i, inst) in instances.iter().enumerate() {
             if inst.is_gone() {
                 continue;
@@ -428,7 +428,7 @@ impl HostWindow {
                 continue;
             };
             for &(_, d) in all_dialogs.iter().filter(|(p, _)| *p == inst.pid) {
-                alive.push((i, d as usize));
+                self.alive_dialogs_scratch.push((i, d as usize));
                 // SAFETY: `RECT` is plain-old-data where all zeroes is a valid initial value.
                 let mut r: RECT = unsafe { std::mem::zeroed() };
                 // SAFETY: `d` is a dialog HWND returned by `dialogs_for_pids` and `&mut r` is valid.
@@ -503,9 +503,13 @@ impl HostWindow {
             } else {
                 self.hwnd as usize
             };
-            if let Some((target, next_pane)) =
-                dialog_closed_focus(&self.dialogs, &alive, fg as usize, fg_orphaned, focus_hwnd)
-            {
+            if let Some((target, next_pane)) = dialog_closed_focus(
+                &self.dialogs,
+                &self.alive_dialogs_scratch,
+                fg as usize,
+                fg_orphaned,
+                focus_hwnd,
+            ) {
                 restore_dialog_focus(target as HWND, fg, own_game);
                 restored_focus = true;
                 match next_pane {
@@ -514,7 +518,9 @@ impl HostWindow {
                 }
             }
         }
-        self.dialogs = alive.into_iter().map(|(_, h)| h).collect();
+        self.dialogs.clear();
+        self.dialogs
+            .extend(self.alive_dialogs_scratch.iter().map(|&(_, h)| h));
         restored_focus
     }
 
