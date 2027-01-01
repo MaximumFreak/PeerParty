@@ -80,8 +80,15 @@ pub unsafe fn inject(
         if Wow64GetThreadContext(pi.hThread, &mut ctx) == 0 {
             return Err(Wow64Error(os_error("Wow64GetThreadContext")));
         }
-        let base = read_u32(h, ctx.Ebx + 8)?;
-        let lfanew = read_u32(h, base + 0x3c)?;
+        let peb_image_base_addr = ctx
+            .Ebx
+            .checked_add(8)
+            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
+        let base = read_u32(h, peb_image_base_addr)?;
+        let lfanew_addr = base
+            .checked_add(0x3c)
+            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
+        let lfanew = read_u32(h, lfanew_addr)?;
         let coff = base
             .checked_add(lfanew)
             .and_then(|a| a.checked_add(4))
@@ -145,6 +152,7 @@ pub unsafe fn inject(
         let load_library = find_load_library(h)?;
         let path = write_remote(pi, &wide_bytes(dll.as_os_str())).map_err(|e| Wow64Error(e.0))?;
         let module = call_load_library_on_main_thread(pi, load_library, path as u32)?;
+        VirtualFreeEx(h, path as *mut c_void, 0, MEM_RELEASE);
         if module == 0 {
             return Err(Wow64Error(format!(
                 "the game could not load {}",
