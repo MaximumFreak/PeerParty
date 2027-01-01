@@ -414,6 +414,72 @@ pub fn paint_device_card_frame(p: &egui::Painter, rect: Rect, frame: DeviceCardF
     );
 }
 
+const MAX_STAGE_GALLEY_CACHE: usize = 128;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct StageGalleyKey {
+    text_hash: u64,
+    text_len: usize,
+    font_family: egui::FontFamily,
+    size_bits: u32,
+    max_w_bits: Option<u32>,
+    ppp_bits: u32,
+    lang: &'static str,
+    font_gen: u64,
+}
+
+fn hash_str(s: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn cached_stage_galley(
+    p: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    max_w: Option<f32>,
+) -> std::sync::Arc<egui::Galley> {
+    let key = StageGalleyKey {
+        text_hash: hash_str(text),
+        text_len: text.len(),
+        font_family: font.family.clone(),
+        size_bits: font.size.to_bits(),
+        max_w_bits: max_w.map(f32::to_bits),
+        ppp_bits: p.ctx().pixels_per_point().to_bits(),
+        lang: peerparty_rt::i18n::code(),
+        font_gen: theme::font_gen(),
+    };
+    let cache_id = egui::Id::unique("ui-kit-input-stage-galleys");
+    if let Some(gal) = p.ctx().data(|d| {
+        d.get_temp::<HashMap<StageGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
+            .and_then(|m| m.get(&key).cloned())
+    }) {
+        return gal;
+    }
+    let gal = if let Some(w) = max_w {
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(text.to_string(), font, Color32::PLACEHOLDER);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+        p.layout_job(job)
+    } else {
+        p.layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER)
+    };
+    let cached = std::sync::Arc::clone(&gal);
+    p.ctx().data_mut(|d| {
+        let mut map = d
+            .get_temp::<HashMap<StageGalleyKey, std::sync::Arc<egui::Galley>>>(cache_id)
+            .unwrap_or_default();
+        if map.len() >= MAX_STAGE_GALLEY_CACHE {
+            map.clear();
+        }
+        map.insert(key, cached);
+        d.insert_temp(cache_id, map);
+    });
+    gal
+}
+
 /// Paints the top-right owner badge (`P1`, `P1·2`, or `Free`) on a device card and returns its rect.
 pub fn paint_owner_badge(
     p: &egui::Painter,
@@ -438,7 +504,7 @@ pub fn paint_owner_badge(
         ),
         None => (t!("input_stage.free").to_string(), TEXT3),
     };
-    let ogal = p.layout_no_wrap(owner_text, theme::strong(10.5), owner_col);
+    let ogal = cached_stage_galley(p, &owner_text, theme::strong(10.5), None);
     let ow = ogal.size().x + 10.0;
     let orect = Rect::from_min_size(
         pos2(card_rect.right() - ow - 8.0, card_rect.top() + 7.0),
@@ -461,9 +527,7 @@ pub fn paint_truncated_text(
     font: egui::FontId,
     color: Color32,
 ) {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
-    let gal = p.layout_job(job);
+    let gal = cached_stage_galley(p, text, font, Some(rect.width()));
     p.with_clip_rect(rect).galley(
         pos2(rect.left(), rect.center().y - gal.size().y * 0.5),
         gal,
@@ -571,17 +635,9 @@ pub fn draw_drag_ghost_card(
     let (icon, label) = stage_device_icon_and_label(dev);
     let accent = badge.map_or(ACCENT_HI, |(_, c)| c);
     let text_col = TEXT.gamma_multiply(alpha);
-    let ngal = p.layout_no_wrap(label.to_string(), theme::strong(12.0), text_col);
-    let badge_gal = badge.map(|(txt, c)| {
-        (
-            p.layout_no_wrap(
-                txt.to_string(),
-                theme::strong(11.0),
-                Color32::WHITE.gamma_multiply(alpha),
-            ),
-            c,
-        )
-    });
+    let ngal = cached_stage_galley(p, label, theme::strong(12.0), None);
+    let badge_gal =
+        badge.map(|(txt, c)| (cached_stage_galley(p, txt, theme::strong(11.0), None), c));
     let badge_w = badge_gal.as_ref().map_or(0.0, |(g, _)| g.size().x + 18.0);
     let w = (36.0 + ngal.size().x.min(180.0) + badge_w + 14.0) * scale;
     let h = 34.0 * scale;
@@ -826,5 +882,68 @@ mod tests {
         let row0_y = ten.rects[0].1.min.y;
         let row1_y = ten.rects[5].1.min.y;
         assert!(row0_y < row1_y);
+    }
+
+    #[test]
+    fn stage_galley_cache_keys_font_width_and_ignores_alpha() {
+        use std::sync::Arc;
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut p_before = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            let a = cached_stage_galley(p, "P1", theme::strong(10.5), None);
+            let b = cached_stage_galley(p, "P1", theme::strong(10.5), None);
+            assert!(Arc::ptr_eq(&a, &b));
+
+            let other_size = cached_stage_galley(p, "P1", theme::strong(12.0), None);
+            assert!(!Arc::ptr_eq(&a, &other_size));
+
+            let other_fam = cached_stage_galley(p, "P1", egui::FontId::monospace(10.5), None);
+            assert!(!Arc::ptr_eq(&a, &other_fam));
+
+            let t1 = cached_stage_galley(p, "Long label", theme::strong(12.0), Some(60.0));
+            let t2 = cached_stage_galley(p, "Long label", theme::strong(12.0), Some(60.0));
+            let t_wide = cached_stage_galley(p, "Long label", theme::strong(12.0), Some(120.0));
+            assert!(Arc::ptr_eq(&t1, &t2));
+            assert!(!Arc::ptr_eq(&t1, &t_wide));
+
+            let dev = StageDevice::Keyboard {
+                key: 1,
+                label: "Desk KB".into(),
+            };
+            draw_drag_ghost_card(
+                p,
+                pos2(50.0, 50.0),
+                &dev,
+                Some(("P1", ACCENT_HI)),
+                false,
+                1.0,
+                0.5,
+            );
+            let g_half = cached_stage_galley(p, "Desk KB", theme::strong(12.0), None);
+            draw_drag_ghost_card(
+                p,
+                pos2(50.0, 50.0),
+                &dev,
+                Some(("P1", ACCENT_HI)),
+                false,
+                1.0,
+                1.0,
+            );
+            let g_full = cached_stage_galley(p, "Desk KB", theme::strong(12.0), None);
+            assert!(Arc::ptr_eq(&g_half, &g_full));
+            p_before = Some(g_full);
+        })
+        .textures_delta
+        .clear();
+
+        ctx.set_pixels_per_point(2.0);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let g_dpi = cached_stage_galley(ui.painter(), "Desk KB", theme::strong(12.0), None);
+            assert!(p_before.as_ref().is_some_and(|g| !Arc::ptr_eq(g, &g_dpi)));
+        })
+        .textures_delta
+        .clear();
     }
 }
