@@ -251,9 +251,9 @@ impl FrameTap {
                 self.release_active_ring();
                 self.active_ring = Some(Arc::clone(ring));
                 self.active_owns = true;
+                hdr.set_flag(FLAG_COMPOSITOR_LIVE, true);
+                hdr.set_flag(FLAG_HIDDEN, false);
             }
-            hdr.set_flag(FLAG_COMPOSITOR_LIVE, true);
-            hdr.set_flag(FLAG_HIDDEN, false);
         } else if self.active_owns {
             self.release_active_ring();
         }
