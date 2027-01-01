@@ -23,8 +23,16 @@ impl Exited {
 
 /// The `peerparty-why:` line for a reason.
 pub fn why_line(reason: &str, value: &str) -> String {
-    format!(
-        "peerparty-why: {reason}\t{}",
-        value.replace(['\t', '\r', '\n'], " ")
-    )
+    const PREFIX: &str = "peerparty-why: ";
+    let mut out = String::with_capacity(PREFIX.len() + reason.len() + 1 + value.len());
+    out.push_str(PREFIX);
+    out.push_str(reason);
+    out.push('\t');
+    for ch in value.chars() {
+        out.push(match ch {
+            '\t' | '\r' | '\n' => ' ',
+            other => other,
+        });
+    }
+    out
 }
