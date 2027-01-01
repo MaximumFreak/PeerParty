@@ -422,7 +422,7 @@ impl HostWindow {
                     || self
                         .display
                         .get(i)
-                        .is_none_or(|d| d.0.width <= 0 || d.0.height <= 0)
+                        .is_none_or(|d| d.0.width == 0 || d.0.height == 0)
                 {
                     return false;
                 }
