@@ -48,6 +48,9 @@ _NEXTEST_FAIL_RE = re.compile(
     r"^\s*(FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL|LEAK)\s+\[[^\]]+\]\s+(?:\([^)]+\)\s+)?(\S+)\s+(\S+)\s*$"
 )
 _CARGO_TEST_FAIL_RE = re.compile(r"^test\s+(\S+)\s+\.\.\.\s+FAILED\s*$")
+_CARGO_TEST_RUNNING_RE = re.compile(
+    r"^\s*Running\s+(?:unittests|tests|benches)\b.*?\([^)]*[\\/]([^\\/()]+?)-[0-9a-fA-F]{8,}(?:\.exe)?\)\s*$"
+)
 _CARGO_TEST_STDOUT_HDR_RE = re.compile(r"^----\s+(\S+)\s+stdout\s+----\s*$")
 _NEXTEST_SECTION_HDR_RE = re.compile(r"^---\s+(?:STDOUT|STDERR):\s+(\S+)\s+(\S+)\s+---\s*$")
 _RUST_PANIC_AT_RE = re.compile(
@@ -309,9 +312,16 @@ def parse_test_diagnostics(
     # Pass 1: extract panic location and detail per test from stdout/stderr sections.
     # Keyed by test name (or `binary test_name` for nextest).
     details: dict[str, tuple[str, int | None, str]] = {}
+    test_pkgs: dict[str, str] = {}
+    current_pkg = ""
     i = 0
     while i < len(lines):
         raw = lines[i]
+        rm = _CARGO_TEST_RUNNING_RE.match(raw)
+        if rm:
+            current_pkg = rm.group(1)
+            i += 1
+            continue
         key_name: str | None = None
         alt_name: str | None = None
         nh = _NEXTEST_SECTION_HDR_RE.match(raw)
@@ -321,6 +331,8 @@ def parse_test_diagnostics(
             key_name = f"{nh.group(1)} {nh.group(2)}"
         elif ch:
             key_name = ch.group(1)
+            if current_pkg:
+                test_pkgs.setdefault(key_name, current_pkg)
         if key_name is None:
             i += 1
             continue
@@ -371,7 +383,12 @@ def parse_test_diagnostics(
         i = j
 
     # Pass 2: emit one diagnostic per failing test summary line.
+    current_pkg = ""
     for raw in lines:
+        rm = _CARGO_TEST_RUNNING_RE.match(raw)
+        if rm:
+            current_pkg = rm.group(1)
+            continue
         nm = _NEXTEST_FAIL_RE.match(raw)
         if nm:
             status = nm.group(1)
@@ -398,8 +415,9 @@ def parse_test_diagnostics(
         if cm:
             test_name = cm.group(1)
             p_file, p_line, p_msg = details.get(test_name) or ("", None, "")
+            pkg = test_pkgs.get(test_name) or current_pkg
             message = f"{test_name}: {p_msg}" if p_msg else f"FAILED: {test_name}"
-            suggestion = _format_test_rerun_suggestion("cargo-test", test_name)
+            suggestion = _format_test_rerun_suggestion("cargo-test", test_name, binary=pkg)
             _dedup_append(
                 diags,
                 seen,

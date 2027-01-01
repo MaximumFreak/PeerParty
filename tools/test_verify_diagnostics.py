@@ -588,6 +588,63 @@ class LinterDiagnosticsTests(unittest.TestCase):
         self.assertIn("right: 2", msg)
         self.assertNotIn("RUST_BACKTRACE", msg)
 
+    def test_parse_test_diagnostics_cargo_test_tracks_active_crate(self) -> None:
+        cargo_out = (
+            "     Running unittests src/lib.rs (target/debug/deps/peerparty_core-0123456789abcdef)\n"
+            "\n"
+            "running 2 tests\n"
+            "test core::ok ... ok\n"
+            "test core::boom ... FAILED\n"
+            "\n"
+            "failures:\n"
+            "\n"
+            "---- core::boom stdout ----\n"
+            "thread 'core::boom' panicked at crates/core/core/src/core.rs:11:5:\n"
+            "core failure\n"
+            "\n"
+            "failures:\n"
+            "    core::boom\n"
+            "\n"
+            "     Running unittests src\\lib.rs (target\\debug\\deps\\peerparty_base-fedcba9876543210.exe)\n"
+            "\n"
+            "running 1 test\n"
+            "test base::fail ... FAILED\n"
+            "\n"
+            "failures:\n"
+            "\n"
+            "---- base::fail stdout ----\n"
+            "thread 'base::fail' panicked at crates/core/base/src/base.rs:22:3:\n"
+            "base failure\n"
+        )
+        diags = vd.parse_test_diagnostics(cargo_out)
+        self.assertEqual(len(diags), 2)
+        self.assertEqual(
+            diags[0]["suggestion"],
+            "Re-run: PEERPARTY_HOOKS=none cargo test --locked -p peerparty_core "
+            "-- --test-threads 6 core::boom",
+        )
+        self.assertEqual(diags[0]["file"], "crates/core/core/src/core.rs")
+        self.assertEqual(diags[0]["line"], 11)
+        self.assertEqual(
+            diags[1]["suggestion"],
+            "Re-run: PEERPARTY_HOOKS=none cargo test --locked -p peerparty_base -- base::fail",
+        )
+        self.assertEqual(diags[1]["file"], "crates/core/base/src/base.rs")
+        self.assertEqual(diags[1]["line"], 22)
+
+    def test_parse_test_diagnostics_cargo_test_tracks_tests_header_without_stdout(self) -> None:
+        cargo_out = (
+            "     Running tests/my_integ.rs (target/debug/deps/my_integ-abcdef0123456789)\n"
+            "running 1 test\n"
+            "test integ::crash ... FAILED\n"
+        )
+        diags = vd.parse_test_diagnostics(cargo_out)
+        self.assertEqual(len(diags), 1)
+        self.assertEqual(
+            diags[0]["suggestion"],
+            "Re-run: PEERPARTY_HOOKS=none cargo test --locked -p my_integ -- integ::crash",
+        )
+
     def test_run_steps_dispatches_test_diagnostics(self) -> None:
         root = pathlib.Path(__file__).resolve().parent.parent
         steps = [

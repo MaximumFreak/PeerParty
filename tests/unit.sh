@@ -45,6 +45,7 @@ has_manifest_path=0
 targets_core=0
 excludes_core=0
 has_test_threads=0
+test_threads_args=()
 explicit_pkgs=()
 excluded_pkgs=()
 rest_args=()
@@ -127,18 +128,16 @@ while [ "$i" -lt "$argc" ]; do
             ;;
         --test-threads)
             has_test_threads=1
-            rest_args+=("$a")
-            cargo_passthrough_args+=("$a")
             if [ $((i + 1)) -lt "$argc" ]; then
                 i=$((i + 1))
-                rest_args+=("${args[$i]}")
-                cargo_passthrough_args+=("${args[$i]}")
+                test_threads_args=(--test-threads "${args[$i]}")
+            else
+                test_threads_args=(--test-threads)
             fi
             ;;
         --test-threads=*)
             has_test_threads=1
-            rest_args+=("$a")
-            cargo_passthrough_args+=("$a")
+            test_threads_args=("$a")
             ;;
         --workspace)
             has_target=1
@@ -232,9 +231,24 @@ if [ "$no_nextest" -eq 1 ] || ! command -v cargo-nextest >/dev/null 2>&1; then
         for pkg in "${target_pkgs[@]}"; do
             cargo_args+=(-p "$pkg")
         done
-        cargo_args+=("${rest_args[@]}")
+        base_args=("${rest_args[@]}")
     else
-        cargo_args+=("${cargo_passthrough_args[@]}")
+        base_args=("${cargo_passthrough_args[@]}")
+    fi
+    if [ "${#test_threads_args[@]}" -gt 0 ]; then
+        inserted=0
+        for tok in "${base_args[@]}"; do
+            cargo_args+=("$tok")
+            if [ "$inserted" -eq 0 ] && [ "$tok" = "--" ]; then
+                cargo_args+=("${test_threads_args[@]}")
+                inserted=1
+            fi
+        done
+        if [ "$inserted" -eq 0 ]; then
+            cargo_args+=(-- "${test_threads_args[@]}")
+        fi
+    else
+        cargo_args+=("${base_args[@]}")
     fi
     exec cargo "${cargo_args[@]}"
 fi
@@ -246,7 +260,7 @@ fi
 
 if [ "$targets_core" -eq 1 ] && [ "$has_manifest_path" -eq 0 ] && [ "$has_workspace" -eq 1 ] && [ "${#explicit_pkgs[@]}" -eq 0 ]; then
     set +e
-    cargo nextest run --profile ci "${core_thread_args[@]}" --locked -p peerparty_core "${rest_args[@]}"
+    cargo nextest run --profile ci "${core_thread_args[@]}" "${test_threads_args[@]}" --locked -p peerparty_core "${rest_args[@]}"
     core_rc=$?
     set -e
     if [ "$core_rc" -ne 0 ] && [ "$core_rc" -ne 4 ]; then
@@ -257,7 +271,7 @@ if [ "$targets_core" -eq 1 ] && [ "$has_manifest_path" -eq 0 ] && [ "$has_worksp
         other_exclude_args+=(--exclude "$ex")
     done
     set +e
-    cargo nextest run --profile ci --locked --workspace --exclude peerparty_core "${other_exclude_args[@]}" "${rest_args[@]}"
+    cargo nextest run --profile ci "${test_threads_args[@]}" --locked --workspace --exclude peerparty_core "${other_exclude_args[@]}" "${rest_args[@]}"
     other_rc=$?
     set -e
     if [ "$other_rc" -ne 0 ] && [ "$other_rc" -ne 4 ]; then
@@ -277,7 +291,7 @@ if [ "$targets_core" -eq 1 ] && [ "$has_manifest_path" -eq 0 ] && [ "${#target_p
         fi
     done
     set +e
-    cargo nextest run --profile ci "${core_thread_args[@]}" --locked -p peerparty_core "${rest_args[@]}"
+    cargo nextest run --profile ci "${core_thread_args[@]}" "${test_threads_args[@]}" --locked -p peerparty_core "${rest_args[@]}"
     core_rc=$?
     set -e
     if [ "${#other_args[@]}" -gt 0 ]; then
@@ -285,7 +299,7 @@ if [ "$targets_core" -eq 1 ] && [ "$has_manifest_path" -eq 0 ] && [ "${#target_p
             exit "$core_rc"
         fi
         set +e
-        cargo nextest run --profile ci --locked "${other_args[@]}" "${rest_args[@]}"
+        cargo nextest run --profile ci "${test_threads_args[@]}" --locked "${other_args[@]}" "${rest_args[@]}"
         other_rc=$?
         set -e
         if [ "$other_rc" -ne 0 ] && [ "$other_rc" -ne 4 ]; then
@@ -302,6 +316,8 @@ fi
 nextest_args=(run --profile ci)
 if [ "$targets_core" -eq 1 ] && [ "$has_test_threads" -eq 0 ]; then
     nextest_args+=(--test-threads 6)
+elif [ "${#test_threads_args[@]}" -gt 0 ]; then
+    nextest_args+=("${test_threads_args[@]}")
 fi
 nextest_args+=(--locked)
 if [ "$has_target" -eq 0 ]; then
