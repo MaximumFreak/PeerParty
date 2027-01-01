@@ -734,6 +734,7 @@ pub(super) fn run(
         last_mouse_at: Instant::now(),
         last_ptr: None,
         last_raise: None,
+        session_pids_scratch: Vec::new(),
     };
     let mut event = [0 as c_long; 24];
 
