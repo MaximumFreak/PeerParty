@@ -32,7 +32,7 @@ mod welcome;
 mod welcome_steps;
 
 pub(crate) use actions_helpers::{file_uri, source_name};
-pub(crate) use icon_loader::{IconDone, IconJob, IconLoader, IconSlot};
+pub(crate) use icon_loader::{IconJob, IconLoader, IconSlot};
 pub(crate) use library::state::{LibraryState, rekey_moved};
 pub(crate) use session_mgr::{CloseConfirm, PendingStart, START_GUARD, SessionManager};
 pub(crate) use settings_sync::SettingsSync;

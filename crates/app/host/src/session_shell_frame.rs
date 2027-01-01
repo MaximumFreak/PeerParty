@@ -7,11 +7,9 @@ use peerparty_shell_ui as shell_ui;
 mod layout;
 mod view;
 
+pub(super) use layout::{build_studio_info, close_layout_studio, frame_studio, open_layout_studio};
 #[cfg(test)]
-pub(crate) use layout::match_named_layout_preset;
-pub(super) use layout::{
-    build_studio_info, close_layout_studio, frame_studio, open_layout_studio, save_custom_layout,
-};
+pub(crate) use session_actions::match_named_layout_preset;
 
 /// Runs one tick of the Unified Zoom-Out Top-Tab Shell (`Session` · `Layout` · `Inputs` ·
 /// `Performance` · `Play Together` · `Settings`) on Monitor 0's Layer 2 GPU swap chain.
@@ -222,7 +220,13 @@ pub(super) fn frame_shell_inner(
         host.shell
             .set_monitor_overlay_owner(shell_mon, Some(OverlayOwner::Shell));
     }
-    session_actions::apply_shell_actions(host, actions);
+    let fx = session_actions::apply_shell_actions(host, actions);
+    if let Some(reason) = fx.close_shell {
+        session_shell::finish_shell_close(host, reason);
+    }
+    if fx.close_studio {
+        close_layout_studio(host);
+    }
     if !host.shell.ui.is_visible() {
         session_shell::finish_shell_close(host, "zoom-in animation finished");
     }

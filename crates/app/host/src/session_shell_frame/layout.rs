@@ -3,9 +3,8 @@ use peerparty_protocol::ipc::HostMsg;
 use peerparty_shell_ui as shell_ui;
 
 use crate::{
-    AudioState, CompositorWindow, InputRoutingState, InstanceConn, InstanceInputMode,
-    KbmDeviceBinding, LayoutPreset, MonitorBounds, PaneSlot, PlayerInfo, SessionHost, StudioInfo,
-    session_actions, session_shell,
+    AudioState, InputRoutingState, InstanceConn, InstanceInputMode, KbmDeviceBinding,
+    MonitorBounds, PlayerInfo, SessionHost, StudioInfo, session_actions, session_shell,
 };
 
 /// Opens the live Layout Studio inside the Unified Zoom-Out Shell (`Layout` tab).
@@ -54,86 +53,6 @@ pub(crate) fn close_layout_studio(host: &mut SessionHost) {
     if let Some(cur) = host.cur() {
         cur.send(&HostMsg::Note {
             text: "session: Layout Studio closed".into(),
-        });
-    }
-}
-
-/// Matches `slots` against built-in layout presets (accounting for single-pane Companion
-/// enforcement so 4P+ `Across screens` still recognizes `"monitors"` instead of `"custom"`).
-pub(crate) fn match_named_layout_preset(
-    slots: &[PaneSlot],
-    monitors: usize,
-    companion_mon: Option<usize>,
-) -> Option<&'static str> {
-    let count = slots.len();
-    [
-        (
-            "monitors",
-            LayoutPreset::MultiMonitor,
-            monitors >= 2 && count >= 2,
-        ),
-        ("horizontal", LayoutPreset::Horizontal, true),
-        ("vertical", LayoutPreset::Vertical, true),
-        ("grid", LayoutPreset::Grid2x2, count >= 3),
-        ("top2", LayoutPreset::TopTwo, count == 3),
-        ("bottom2", LayoutPreset::BottomTwo, count == 3),
-    ]
-    .into_iter()
-    .find(|(_, p, ok)| {
-        if !*ok {
-            return false;
-        }
-        let mut expected = p.to_slots_for(count, monitors);
-        if let Some(cm) = companion_mon {
-            CompositorWindow::enforce_single_companion_pane(&mut expected, cm, monitors);
-        }
-        expected == slots
-    })
-    .map(|(name, _, _)| name)
-}
-
-/// Saves the chosen split-screen layout for this game in `ui.json` (using a clean
-/// preset name when it matches a built-in preset, else `"custom"` + `slots:...`).
-pub(crate) fn save_custom_layout(
-    slots: &[PaneSlot],
-    prefs_key: &str,
-    compositor: Option<&CompositorWindow>,
-    cur: &InstanceConn,
-) {
-    let monitors = compositor.map_or(1, |c| c.monitors().len());
-    let companion_mon = compositor.and_then(CompositorWindow::companion_monitor);
-    let named = match_named_layout_preset(slots, monitors, companion_mon).map(str::to_string);
-    let encoded = LayoutPreset::format_slots(slots);
-    let key = prefs_key.to_string();
-    let uses_companion =
-        companion_mon.is_some_and(|cm| slots.iter().any(|s| usize::from(s.monitor) == cm));
-    let mut skipped_transient = false;
-    peerparty_rt::store::Settings::update(|s| {
-        let o = s.games.entry(key).or_default();
-        // When Companion Screen was enabled only transiently mid-session (`split_companion == false`
-        // in `ui.json`), avoid overwriting the game's saved desktop layout with virtual Companion
-        // monitor assignments.
-        if uses_companion && !o.split_companion {
-            skipped_transient = true;
-            return;
-        }
-        match named.clone() {
-            Some(preset) => o.split_layout = preset,
-            None => {
-                o.split_custom_layout = encoded;
-                o.split_layout = "custom".into();
-            }
-        }
-    });
-    if skipped_transient {
-        cur.send(&HostMsg::Note {
-            text: "session: skipped saving transient Companion Screen layout to game options"
-                .into(),
-        });
-    } else {
-        let what = named.unwrap_or_else(|| "custom".into());
-        cur.send(&HostMsg::Note {
-            text: format!("session: saved {what} split-screen layout for this game"),
         });
     }
 }
@@ -216,8 +135,12 @@ pub(crate) fn frame_studio(host: &mut SessionHost) {
         );
         acts
     };
+    let mut close_studio = false;
     for action in actions {
-        session_actions::apply_studio_action(host, action);
+        close_studio |= session_actions::apply_studio_action(host, action);
+    }
+    if close_studio {
+        close_layout_studio(host);
     }
 }
 

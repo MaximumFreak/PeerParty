@@ -10,12 +10,35 @@ mod perf_actions;
 mod studio;
 
 pub(super) use studio::apply_studio_action;
+#[cfg(test)]
+pub(super) use studio::match_named_layout_preset;
 
-pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui::ShellAction>) {
+#[derive(Default)]
+pub(super) struct ShellActionEffects {
+    pub(super) close_shell: Option<&'static str>,
+    pub(super) close_studio: bool,
+}
+
+impl ShellActionEffects {
+    fn merge(&mut self, other: Self) {
+        if self.close_shell.is_none() {
+            self.close_shell = other.close_shell;
+        }
+        self.close_studio |= other.close_studio;
+    }
+}
+
+pub(super) fn apply_shell_actions(
+    host: &mut SessionHost,
+    actions: Vec<shell_ui::ShellAction>,
+) -> ShellActionEffects {
     use shell_ui::ShellAction;
+    let mut effects = ShellActionEffects::default();
     for act in actions {
         match act {
-            ShellAction::Studio(sa) => apply_studio_action(host, sa),
+            ShellAction::Studio(sa) => {
+                effects.close_studio |= apply_studio_action(host, sa);
+            }
             ShellAction::Resume => {
                 host.input.hub.stop_rumble();
             }
@@ -69,12 +92,16 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
                 host.overlay
                     .refresh_hints(&host.prefs, *host.focus, host.compositor.is_some());
             }
-            ShellAction::ToggleMute(i) => apply_studio_action(host, StudioAction::ToggleMute(i)),
+            ShellAction::ToggleMute(i) => {
+                effects.close_studio |= apply_studio_action(host, StudioAction::ToggleMute(i));
+            }
             #[cfg(unix)]
             ShellAction::SetAudioPerDisplay(on) => platform::set_audio_per_display(host, on),
             #[cfg(unix)]
             ShellAction::CyclePlayerAudioSink(i) => platform::cycle_player_audio_sink(host, i),
-            ShellAction::ToggleZoom(i) => apply_studio_action(host, StudioAction::ToggleZoom(i)),
+            ShellAction::ToggleZoom(i) => {
+                effects.close_studio |= apply_studio_action(host, StudioAction::ToggleZoom(i));
+            }
             ShellAction::AcceptInvite(ci, id) => {
                 let is_code = host
                     .instances
@@ -153,7 +180,7 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
                             peerparty_ui_kit::theme::WARN,
                         );
                     } else {
-                        session_shell::finish_shell_close(host, "Fix Firewall");
+                        effects.close_shell = Some("Fix Firewall");
                         host.firewall.watcher.fix(public);
                     }
                 }
@@ -205,7 +232,9 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
             | ShellAction::SetPerfHudGraph(_)
             | ShellAction::ApplyPerfPreset(_)
             | ShellAction::ApplyPerfFix(_)
-            | ShellAction::SavePerfDefaults => apply_perf_shell_action(host, act),
+            | ShellAction::SavePerfDefaults => {
+                effects.merge(apply_perf_shell_action(host, act));
+            }
             ShellAction::CopyText(text) => host.send_cur(&HostMsg::Copy { text }),
             ShellAction::SwitchStageMonitor(m) => {
                 let host_mon = host.shell.monitor.unwrap_or(0);
@@ -229,12 +258,17 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
             }
         }
     }
+    effects
 }
 
-fn apply_perf_shell_action(host: &mut SessionHost, act: shell_ui::ShellAction) {
+fn apply_perf_shell_action(
+    host: &mut SessionHost,
+    act: shell_ui::ShellAction,
+) -> ShellActionEffects {
+    let mut out = ShellActionEffects::default();
     let focus_idx = *host.focus;
     let Some(cur) = host.instances.get(focus_idx) else {
-        return;
+        return out;
     };
     let effects = host.perf.apply_shell_action(
         act,
@@ -250,7 +284,7 @@ fn apply_perf_shell_action(host: &mut SessionHost, act: shell_ui::ShellAction) {
         host.shell.studio.dirty = true;
     }
     if !effects.follow_up.is_empty() {
-        apply_shell_actions(host, effects.follow_up);
+        out.merge(apply_shell_actions(host, effects.follow_up));
     }
     if let Some((title, detail)) = effects.toast_other_monitors {
         host.overlay.toast_other_monitors(
@@ -265,4 +299,5 @@ fn apply_perf_shell_action(host: &mut SessionHost, act: shell_ui::ShellAction) {
     if let Some((msg, color)) = effects.shell_toast {
         host.shell.ui.show_toast(msg, color);
     }
+    out
 }

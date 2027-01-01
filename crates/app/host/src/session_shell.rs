@@ -9,7 +9,7 @@ pub(crate) use lifecycle::resolve_shell_open_monitors;
 pub(super) use lifecycle::{finish_shell_close, open_shell_launching, open_shell_on};
 pub(super) use pads::{shell_pad, studio_pad};
 pub(super) use session_shell_frame::{
-    close_layout_studio, frame_shell, frame_studio, open_layout_studio, save_custom_layout,
+    close_layout_studio, frame_shell, frame_studio, open_layout_studio,
 };
 
 /// Narrow borrows needed to compute the external shell state fingerprint.
