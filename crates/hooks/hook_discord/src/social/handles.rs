@@ -25,6 +25,11 @@ pub(crate) fn is_opaque_live(ptr: *mut c_void) -> bool {
     LIVE_OPAQUES.lock().contains_key(&(ptr as usize))
 }
 
+#[cfg(test)]
+pub(crate) fn live_opaque_count() -> usize {
+    LIVE_OPAQUES.lock().len()
+}
+
 /// Drops the boxed value stored in `slot` if it was allocated by [`box_opaque`]
 /// with type `T`, then clears `slot` to null.
 ///

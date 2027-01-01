@@ -10,6 +10,8 @@
 
 pub mod abi;
 mod client;
+#[cfg(test)]
+mod dispatch_tests;
 mod handles;
 mod state;
 #[cfg(test)]

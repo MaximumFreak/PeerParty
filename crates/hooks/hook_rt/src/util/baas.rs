@@ -595,6 +595,178 @@ impl SearchHub {
     }
 }
 
+/// Default maximum number of pending lobby keys per [`JoinHub`].
+pub const DEFAULT_MAX_PENDING_JOINS: usize = 64;
+/// Default maximum number of concurrent waiters per lobby key in a [`JoinHub`].
+pub const DEFAULT_MAX_WAITERS_PER_LOBBY: usize = 16;
+
+/// RAII guard for a pending `Event::JoinDone` waiter; removes the waiter on drop so
+/// timeouts or join errors never leak entries.
+pub struct JoinWaiter {
+    hub: &'static JoinHub,
+    lobby_id: String,
+    token: u64,
+    rx: Receiver<JoinResult>,
+}
+
+impl JoinWaiter {
+    /// Waits up to `timeout` for the matching `Event::JoinDone` result.
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<JoinResult, RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+
+    /// Unique registration token for this waiter within its [`JoinHub`].
+    pub fn token(&self) -> u64 {
+        self.token
+    }
+}
+
+impl Drop for JoinWaiter {
+    fn drop(&mut self) {
+        self.hub.remove_waiter(&self.lobby_id, self.token);
+    }
+}
+
+struct JoinHubInner {
+    waiters: HashMap<String, VecDeque<(u64, Sender<JoinResult>)>>,
+    order: VecDeque<String>,
+    next_token: u64,
+}
+
+/// Bounded registry of one-shot `Event::JoinDone` waiters keyed by lobby ID.
+pub struct JoinHub {
+    name: &'static str,
+    max_pending_joins: usize,
+    max_waiters_per_lobby: usize,
+    inner: Mutex<JoinHubInner>,
+}
+
+impl JoinHub {
+    /// Creates a new [`JoinHub`] using the default bounds.
+    pub fn new(name: &'static str) -> Self {
+        Self::with_limits(
+            name,
+            DEFAULT_MAX_PENDING_JOINS,
+            DEFAULT_MAX_WAITERS_PER_LOBBY,
+        )
+    }
+
+    /// Creates a new [`JoinHub`] with explicit lobby-key and per-lobby waiter limits.
+    pub fn with_limits(
+        name: &'static str,
+        max_pending_joins: usize,
+        max_waiters_per_lobby: usize,
+    ) -> Self {
+        Self {
+            name,
+            max_pending_joins,
+            max_waiters_per_lobby,
+            inner: Mutex::new(
+                name,
+                JoinHubInner {
+                    waiters: HashMap::new(),
+                    order: VecDeque::new(),
+                    next_token: 1,
+                },
+            ),
+        }
+    }
+
+    /// Registers a bounded one-shot waiter for `Event::JoinDone` on `lobby_id`.
+    pub fn register(&'static self, lobby_id: &str) -> JoinWaiter {
+        let (tx, rx) = mpsc::channel();
+        let token = {
+            let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
+            let token = st.next_token;
+            st.next_token = st.next_token.wrapping_add(1);
+            let list = if let Some(list) = st.waiters.get_mut(lobby_id) {
+                list
+            } else {
+                while st.waiters.len() >= self.max_pending_joins {
+                    let Some(oldest) = st.order.pop_front() else {
+                        break;
+                    };
+                    st.waiters.remove(&oldest);
+                }
+                let key = lobby_id.to_string();
+                st.order.push_back(key.clone());
+                st.waiters.entry(key).or_default()
+            };
+            if list.len() >= self.max_waiters_per_lobby {
+                list.pop_front();
+            }
+            list.push_back((token, tx));
+            token
+        };
+        JoinWaiter {
+            hub: self,
+            lobby_id: lobby_id.to_string(),
+            token,
+            rx,
+        }
+    }
+
+    /// Completes `lobby_id` by waking all queued waiters for that lobby.
+    pub fn complete(&self, lobby_id: &str, result: JoinResult) {
+        let waiters = {
+            let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
+            st.order.retain(|k| k != lobby_id);
+            st.waiters.remove(lobby_id)
+        };
+        if let Some(list) = waiters {
+            for (_, tx) in list {
+                let _ = tx.send(result);
+            }
+        }
+    }
+
+    fn remove_waiter(&self, lobby_id: &str, token: u64) {
+        let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
+        if let Some(list) = st.waiters.get_mut(lobby_id) {
+            list.retain(|(tok, _)| *tok != token);
+            if list.is_empty() {
+                st.waiters.remove(lobby_id);
+                st.order.retain(|k| k != lobby_id);
+            }
+        }
+    }
+
+    /// Whether any pending waiter is currently registered for `lobby_id`.
+    pub fn has_waiter(&self, lobby_id: &str) -> bool {
+        lock_ordered(&self.inner, LockLevel::SdkState, self.name)
+            .waiters
+            .contains_key(lobby_id)
+    }
+
+    /// Number of lobby keys currently tracked.
+    pub fn len(&self) -> usize {
+        lock_ordered(&self.inner, LockLevel::SdkState, self.name)
+            .waiters
+            .len()
+    }
+
+    /// Whether no lobby keys are currently tracked.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Number of queued waiters for `lobby_id`.
+    pub fn waiter_count(&self, lobby_id: &str) -> usize {
+        lock_ordered(&self.inner, LockLevel::SdkState, self.name)
+            .waiters
+            .get(lobby_id)
+            .map_or(0, VecDeque::len)
+    }
+
+    /// Snapshot of queued waiter tokens for `lobby_id` in FIFO order.
+    pub fn waiter_tokens(&self, lobby_id: &str) -> Vec<u64> {
+        lock_ordered(&self.inner, LockLevel::SdkState, self.name)
+            .waiters
+            .get(lobby_id)
+            .map_or_else(Vec::new, |q| q.iter().map(|(tok, _)| *tok).collect())
+    }
+}
+
 /// Waits on `(mutex, cv)` until `take` returns `Some(T)` or `deadline` passes.
 pub fn wait_until<S, T>(
     waits: &(Mutex<S>, Condvar),

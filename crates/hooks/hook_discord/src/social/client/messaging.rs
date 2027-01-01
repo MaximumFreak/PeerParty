@@ -398,15 +398,6 @@ fn collect_tail_messages(
         .unwrap_or_default()
 }
 
-struct ScopedResult(Discord_ClientResult);
-impl Drop for ScopedResult {
-    fn drop(&mut self) {
-        // SAFETY: `self.0.opaque` was allocated via `box_opaque::<ClientResultData>` and borrowed
-        // only for the duration of the synchronous C callback.
-        unsafe { drop_opaque::<ClientResultData>(&mut self.0.opaque) };
-    }
-}
-
 struct ScopedMessages(Vec<Discord_MessageHandle>);
 impl Drop for ScopedMessages {
     fn drop(&mut self) {
@@ -436,36 +427,26 @@ pub(super) fn deliver_messages_cb(
     free: Discord_FreeFn,
     ud: *mut c_void,
 ) {
-    let boxed = CallbackBox::new(cb, free, ud);
-    let run = move || {
-        if let Some(f) = boxed.func {
-            let mut res = ScopedResult(Discord_ClientResult {
-                opaque: box_opaque(ClientResultData::ok()),
-            });
-            let mut handles = ScopedMessages(
-                msgs.into_iter()
-                    .map(|m| Discord_MessageHandle {
-                        opaque: box_opaque(m),
-                    })
-                    .collect(),
-            );
-            let span = Discord_MessageHandleSpan {
-                ptr: if handles.0.is_empty() {
-                    std::ptr::null_mut()
-                } else {
-                    handles.0.as_mut_ptr()
-                },
-                size: handles.0.len(),
-            };
-            // SAFETY: `f` is the caller-supplied C callback; `handles` and `res` stay alive for the call.
-            unsafe { f(&mut res.0, span, boxed.user_data()) };
-        }
-    };
-    if let Some(state) = client_state(client) {
-        lock_social(&state, "discord.social.msgs").push_cb(run);
-    } else {
-        run();
-    }
+    dispatch_cb(client, "discord.social.msgs", cb, free, ud, move |f, ud| {
+        let mut res = ScopedResult::new(ClientResultData::ok());
+        let mut handles = ScopedMessages(
+            msgs.into_iter()
+                .map(|m| Discord_MessageHandle {
+                    opaque: box_opaque(m),
+                })
+                .collect(),
+        );
+        let span = Discord_MessageHandleSpan {
+            ptr: if handles.0.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                handles.0.as_mut_ptr()
+            },
+            size: handles.0.len(),
+        };
+        // SAFETY: `f` is the caller-supplied C callback; `handles` and `res` stay alive for the call.
+        unsafe { f(&mut res.0, span, ud) };
+    });
 }
 
 ffi_fn! {
@@ -531,12 +512,14 @@ ffi_fn! {
                     .collect()
             })
             .unwrap_or_default();
-        let boxed = CallbackBox::new(cb, free, ud);
-        let run = move || {
-            if let Some(f) = boxed.func {
-                let mut res = ScopedResult(Discord_ClientResult {
-                    opaque: box_opaque(ClientResultData::ok()),
-                });
+        dispatch_cb(
+            client,
+            "discord.social.summaries",
+            cb,
+            free,
+            ud,
+            move |f, ud| {
+                let mut res = ScopedResult::new(ClientResultData::ok());
                 let mut handles = ScopedSummaries(
                     summaries
                         .into_iter()
@@ -554,14 +537,9 @@ ffi_fn! {
                     size: handles.0.len(),
                 };
                 // SAFETY: `f` is the caller-supplied C callback; `handles` and `res` stay alive for the call.
-                unsafe { f(&mut res.0, span, boxed.user_data()) };
-            }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.summaries").push_cb(run);
-        } else {
-            run();
-        }
+                unsafe { f(&mut res.0, span, ud) };
+            },
+        );
     }
 }
 

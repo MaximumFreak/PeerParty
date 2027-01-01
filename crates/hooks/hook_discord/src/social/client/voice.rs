@@ -202,21 +202,15 @@ pub(super) fn deliver_default_device(
     free: Discord_FreeFn,
     ud: *mut c_void,
 ) {
-    let boxed = CallbackBox::new(cb, free, ud);
-    let run = move || {
-        if let Some(f) = boxed.func {
-            let dev = Discord_AudioDevice {
-                opaque: box_opaque(AudioDeviceData::default_device()),
-            };
-            // SAFETY: `f` is the caller-supplied C callback expecting a valid `Discord_AudioDevice*`.
-            unsafe { f(&dev, boxed.user_data()) };
-        }
-    };
-    if let Some(state) = client_state(client) {
-        lock_social(&state, "discord.social.audio").push_cb(run);
-    } else {
-        run();
-    }
+    dispatch_cb(client, "discord.social.audio", cb, free, ud, |f, ud| {
+        let dev = ScopedHandle::new(
+            AudioDeviceData::default_device(),
+            |opaque| Discord_AudioDevice { opaque },
+            |h| &mut h.opaque,
+        );
+        // SAFETY: `f` is the caller-supplied C callback expecting a valid `Discord_AudioDevice*`.
+        unsafe { f(&dev.handle, ud) };
+    });
 }
 
 pub(super) fn deliver_default_devices(
@@ -225,25 +219,19 @@ pub(super) fn deliver_default_devices(
     free: Discord_FreeFn,
     ud: *mut c_void,
 ) {
-    let boxed = CallbackBox::new(cb, free, ud);
-    let run = move || {
-        if let Some(f) = boxed.func {
-            let mut dev = [Discord_AudioDevice {
-                opaque: box_opaque(AudioDeviceData::default_device()),
-            }];
-            let span = Discord_AudioDeviceSpan {
-                ptr: dev.as_mut_ptr(),
-                size: 1,
-            };
-            // SAFETY: `f` is the caller-supplied C callback; `dev` lives for the duration of the call.
-            unsafe { f(span, boxed.user_data()) };
-        }
-    };
-    if let Some(state) = client_state(client) {
-        lock_social(&state, "discord.social.audio").push_cb(run);
-    } else {
-        run();
-    }
+    dispatch_cb(client, "discord.social.audio", cb, free, ud, |f, ud| {
+        let mut dev = ScopedHandle::new(
+            AudioDeviceData::default_device(),
+            |opaque| Discord_AudioDevice { opaque },
+            |h| &mut h.opaque,
+        );
+        let span = Discord_AudioDeviceSpan {
+            ptr: &mut dev.handle,
+            size: 1,
+        };
+        // SAFETY: `f` is the caller-supplied C callback; `dev` lives for the duration of the call.
+        unsafe { f(span, ud) };
+    });
 }
 
 ffi_fn! {
@@ -400,24 +388,16 @@ ffi_fn! {
         let settings = client_state(client)
             .map(|s| lock_social(&s, "discord.social.audio").voice_settings.clone())
             .unwrap_or_default();
-        let boxed = CallbackBox::new(cb, free, ud);
-        let run = move || {
-            if let Some(f) = boxed.func {
-                let mut res = Discord_ClientResult {
-                    opaque: box_opaque(ClientResultData::ok()),
-                };
-                let mut vs = Discord_VoiceSettings {
-                    opaque: box_opaque(settings),
-                };
-                // SAFETY: `f` is the caller-supplied C callback expecting valid result and settings pointers.
-                unsafe { f(&mut res, &mut vs, boxed.user_data()) };
-            }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.audio").push_cb(run);
-        } else {
-            run();
-        }
+        dispatch_cb(client, "discord.social.audio", cb, free, ud, move |f, ud| {
+            let mut res = ScopedResult::new(ClientResultData::ok());
+            let mut vs = ScopedHandle::new(
+                settings,
+                |opaque| Discord_VoiceSettings { opaque },
+                |h| &mut h.opaque,
+            );
+            // SAFETY: `f` is the caller-supplied C callback expecting valid result and settings pointers.
+            unsafe { f(&mut res.0, &mut vs.handle, ud) };
+        });
     }
 }
 
@@ -546,28 +526,20 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        let run = move || {
-            if let Some(f) = boxed.func {
-                let mut res = Discord_ClientResult {
-                    opaque: box_opaque(ClientResultData::err(
-                        ERROR_TYPE_NETWORK_ERROR,
-                        HTTP_STATUS_NOT_FOUND,
-                        "offline",
-                    )),
-                };
-                let mut snap = Discord_DiscordClientGuildVoiceSnapshot {
-                    opaque: box_opaque(GuildVoiceSnapshotData::default()),
-                };
-                // SAFETY: `f` is the caller-supplied C callback expecting valid result and snapshot pointers.
-                unsafe { f(&mut res, &mut snap, boxed.user_data()) };
-            }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.gvoice").push_cb(run);
-        } else {
-            run();
-        }
+        dispatch_cb(client, "discord.social.gvoice", cb, free, ud, |f, ud| {
+            let mut res = ScopedResult::new(ClientResultData::err(
+                ERROR_TYPE_NETWORK_ERROR,
+                HTTP_STATUS_NOT_FOUND,
+                "offline",
+            ));
+            let mut snap = ScopedHandle::new(
+                GuildVoiceSnapshotData::default(),
+                |opaque| Discord_DiscordClientGuildVoiceSnapshot { opaque },
+                |h| &mut h.opaque,
+            );
+            // SAFETY: `f` is the caller-supplied C callback expecting valid result and snapshot pointers.
+            unsafe { f(&mut res.0, &mut snap.handle, ud) };
+        });
     }
 }
 
@@ -579,21 +551,11 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        let run = move || {
-            if let Some(f) = boxed.func {
-                let mut res = Discord_ClientResult {
-                    opaque: box_opaque(ClientResultData::ok()),
-                };
-                // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
-                unsafe { f(&mut res, Discord_GuildChannelSpan::default(), boxed.user_data()) };
-            }
-        };
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.gvoice").push_cb(run);
-        } else {
-            run();
-        }
+        dispatch_cb(client, "discord.social.gvoice", cb, free, ud, |f, ud| {
+            let mut res = ScopedResult::new(ClientResultData::ok());
+            // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
+            unsafe { f(&mut res.0, Discord_GuildChannelSpan::default(), ud) };
+        });
     }
 }
 

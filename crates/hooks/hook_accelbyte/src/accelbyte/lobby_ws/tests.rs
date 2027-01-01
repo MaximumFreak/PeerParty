@@ -52,13 +52,9 @@ fn waiters_clean_up_on_drop_and_deliver_early_search_results() {
     let lobby_id = "waiter-drop-test-lobby";
     {
         let _w = register_join_waiter(lobby_id);
-        let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-        assert!(st.join_waiters.contains_key(lobby_id));
+        assert!(joins().has_waiter(lobby_id));
     }
-    {
-        let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-        assert!(!st.join_waiters.contains_key(lobby_id));
-    }
+    assert!(!joins().has_waiter(lobby_id));
 
     let sid = 987_654_321u64;
     {
@@ -391,66 +387,42 @@ fn pending_mm_leaves_gate_handles_empty_unexpired_boundary_partial_and_out_of_or
 
 #[test]
 fn register_join_waiter_same_lobby_evicts_oldest_waiter() {
+    use crate::util::baas::DEFAULT_MAX_WAITERS_PER_LOBBY;
     let _lock = TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-        st.join_waiters.clear();
-        st.join_waiter_order.clear();
-    }
-    let mut guards = Vec::with_capacity(MAX_WAITERS_PER_LOBBY + 1);
-    for _ in 0..=MAX_WAITERS_PER_LOBBY {
+    let mut guards = Vec::with_capacity(DEFAULT_MAX_WAITERS_PER_LOBBY + 1);
+    for _ in 0..=DEFAULT_MAX_WAITERS_PER_LOBBY {
         guards.push(register_join_waiter("ab-same-lobby"));
     }
-    let first_token = guards[0].token;
-    let second_token = guards[1].token;
-    let last_token = guards[MAX_WAITERS_PER_LOBBY].token;
-    {
-        let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-        let list = st.join_waiters.get("ab-same-lobby");
-        assert_eq!(list.map(|q| q.len()), Some(MAX_WAITERS_PER_LOBBY));
-        if let Some(q) = list {
-            assert!(!q.iter().any(|(tok, _)| *tok == first_token));
-            assert_eq!(q.front().map(|(tok, _)| *tok), Some(second_token));
-            assert_eq!(q.back().map(|(tok, _)| *tok), Some(last_token));
-        }
-    }
+    let first_token = guards[0].token();
+    let second_token = guards[1].token();
+    let last_token = guards[DEFAULT_MAX_WAITERS_PER_LOBBY].token();
+    let tokens = joins().waiter_tokens("ab-same-lobby");
+    assert_eq!(tokens.len(), DEFAULT_MAX_WAITERS_PER_LOBBY);
+    assert!(!tokens.contains(&first_token));
+    assert_eq!(tokens.first().copied(), Some(second_token));
+    assert_eq!(tokens.last().copied(), Some(last_token));
     drop(guards);
-    let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-    assert!(st.join_waiters.is_empty());
-    assert!(st.join_waiter_order.is_empty());
+    assert!(joins().is_empty());
 }
 
 #[test]
 fn register_join_waiter_evicts_oldest_lobby_fifo() {
+    use crate::util::baas::DEFAULT_MAX_PENDING_JOINS;
     let _lock = TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-        st.join_waiters.clear();
-        st.join_waiter_order.clear();
-    }
-    let mut guards = Vec::with_capacity(MAX_PENDING_JOINS + 1);
-    for i in 0..=MAX_PENDING_JOINS {
+    let mut guards = Vec::with_capacity(DEFAULT_MAX_PENDING_JOINS + 1);
+    for i in 0..=DEFAULT_MAX_PENDING_JOINS {
         guards.push(register_join_waiter(&format!("fifo-lobby-{i}")));
     }
-    {
-        let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-        assert_eq!(st.join_waiters.len(), MAX_PENDING_JOINS);
-        assert_eq!(st.join_waiter_order.len(), MAX_PENDING_JOINS);
-        assert!(!st.join_waiters.contains_key("fifo-lobby-0"));
-        assert!(st.join_waiters.contains_key("fifo-lobby-1"));
-        assert!(
-            st.join_waiters
-                .contains_key(&format!("fifo-lobby-{MAX_PENDING_JOINS}"))
-        );
-    }
+    assert_eq!(joins().len(), DEFAULT_MAX_PENDING_JOINS);
+    assert!(!joins().has_waiter("fifo-lobby-0"));
+    assert!(joins().has_waiter("fifo-lobby-1"));
+    assert!(joins().has_waiter(&format!("fifo-lobby-{DEFAULT_MAX_PENDING_JOINS}")));
     drop(guards);
-    let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-    assert!(st.join_waiters.is_empty());
-    assert!(st.join_waiter_order.is_empty());
+    assert!(joins().is_empty());
 }
 
 #[test]
