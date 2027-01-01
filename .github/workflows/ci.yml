@@ -1048,7 +1048,7 @@ jobs:
         run: |
           set -euo pipefail
           if command -v ld.lld >/dev/null 2>&1; then
-            export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+            export RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
           fi
           CORE_ARGS=()
           for pkg in $CORE_PKGS; do
@@ -1094,7 +1094,7 @@ jobs:
         run: |
           set -euo pipefail
           if command -v ld.lld >/dev/null 2>&1; then
-            export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+            export RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
           fi
           CORE_CRATES="$(python3 - << 'EOF'
           import sys
@@ -1169,7 +1169,7 @@ jobs:
         run: |
           set -euo pipefail
           if command -v ld.lld >/dev/null 2>&1; then
-            export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+            export RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
           fi
           HOOK_ARGS=()
           for pkg in $LINUX_HOOK_PKGS; do
@@ -1270,7 +1270,7 @@ jobs:
           PEERPARTY_HOOKS: none
           PEERPARTY_LOOPBACK: "1"
           PEERPARTY_NO_BUILD_SHA: "1"
-          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+          RUSTFLAGS: "-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
           LINUX_APP_PKGS: ${{ needs.changes.outputs.linux_app_pkgs }}
         run: |
           set -euo pipefail
@@ -1320,7 +1320,7 @@ jobs:
         if: contains(needs.changes.outputs.linux_app_pkgs, 'peerparty_vk_layer') && needs.changes.outputs.linux_full_build != 'true'
         shell: bash
         env:
-          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+          RUSTFLAGS: "-C link-arg=-fuse-ld=lld -C link-arg=-Wl,-z,relro,-z,now"
         run: |
           set -euo pipefail
           cargo build --locked -p peerparty_vk_layer

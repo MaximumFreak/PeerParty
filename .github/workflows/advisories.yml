@@ -1,0 +1,47 @@
+name: Security Advisories
+
+on:
+  schedule:
+    # Weekly cargo-deny advisory scan (Mondays 06:00 UTC) for root and fuzz workspaces.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: advisories-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  advisories:
+    name: cargo-deny Advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Linux Rust toolchain
+        uses: ./.github/actions/setup-rust-linux
+        with:
+          set-minimal-profile: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
+
+      - name: Install cargo-deny
+        uses: ./.github/actions/install-cached-tool
+        with:
+          tool: cargo-deny@0.22.3
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
+
+      - name: Check root workspace advisories
+        shell: bash
+        run: cargo-deny --log-level warn --manifest-path ./Cargo.toml --locked check advisories
+
+      - name: Check fuzz workspace advisories
+        shell: bash
+        run: cargo-deny --log-level warn --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml --locked check advisories
