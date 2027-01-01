@@ -29,37 +29,40 @@ const MAX_CACHE_ENTRIES: usize = 256;
 #[derive(Default)]
 struct CacheState {
     entries: HashMap<Arc<str>, Entry>,
-    order: VecDeque<Arc<str>>,
+    last_used: HashMap<Arc<str>, u64>,
+    access_tick: u64,
 }
 
 impl CacheState {
-    fn evict_one(&mut self, shared: &Shared) -> bool {
-        let limit = self.order.len();
-        for _ in 0..limit {
-            let Some(key) = self.order.pop_front() else {
-                return false;
-            };
-            match self.entries.get(&key) {
-                None => continue,
-                Some(Entry::Pending) => {
-                    self.order.push_back(key);
-                }
-                Some(_) => {
-                    if let Some(removed) = self.entries.remove(&key) {
-                        shared.account_removed(&removed);
-                        return true;
-                    }
-                }
-            }
+    fn touch(&mut self, uri: &str) {
+        self.access_tick = self.access_tick.wrapping_add(1);
+        let tick = self.access_tick;
+        if let Some(used) = self.last_used.get_mut(uri) {
+            *used = tick;
         }
-        false
     }
 
-    fn compact_if_bloated(&mut self) {
-        if self.order.len() > MAX_CACHE_ENTRIES * 2 {
-            let entries = &self.entries;
-            self.order.retain(|k| entries.contains_key(k));
+    fn record_insert(&mut self, key: Arc<str>) {
+        self.access_tick = self.access_tick.wrapping_add(1);
+        self.last_used.insert(key, self.access_tick);
+    }
+
+    fn evict_one(&mut self, shared: &Shared) -> bool {
+        let victim = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| !matches!(entry, Entry::Pending))
+            .min_by_key(|(key, _)| self.last_used.get(*key).copied().unwrap_or(0))
+            .map(|(key, _)| Arc::clone(key));
+        let Some(key) = victim else {
+            return false;
+        };
+        self.last_used.remove(&key);
+        if let Some(removed) = self.entries.remove(&key) {
+            shared.account_removed(&removed);
+            return true;
         }
+        false
     }
 }
 
@@ -293,7 +296,11 @@ impl ImageLoader for FileImages {
         let mut cache = self.shared.cache.lock();
         if let Some(slot) = cache.entries.get(uri) {
             return match slot {
-                Entry::Ready(img) => Ok(ImagePoll::Ready { image: img.clone() }),
+                Entry::Ready(img) => {
+                    let img = img.clone();
+                    cache.touch(uri);
+                    Ok(ImagePoll::Ready { image: img })
+                }
                 Entry::Failed(e) => Err(LoadError::Loading(e.clone())),
                 Entry::Pending => Ok(ImagePoll::Pending { size: None }),
             };
@@ -311,11 +318,10 @@ impl ImageLoader for FileImages {
             return Ok(ImagePoll::Pending { size: None });
         }
         let key: Arc<str> = Arc::from(uri);
-        cache.compact_if_bloated();
         if let Some(prev) = cache.entries.insert(Arc::clone(&key), Entry::Pending) {
             self.shared.account_removed(&prev);
         }
-        cache.order.push_back(Arc::clone(&key));
+        cache.record_insert(Arc::clone(&key));
         self.shared.pending_count.fetch_add(1, Ordering::Relaxed);
         q.jobs.push_back((key, ctx.clone()));
         self.shared
@@ -329,7 +335,9 @@ impl ImageLoader for FileImages {
     }
 
     fn forget(&self, uri: &str) {
-        if let Some(removed) = self.shared.cache.lock().entries.remove(uri) {
+        let mut cache = self.shared.cache.lock();
+        cache.last_used.remove(uri);
+        if let Some(removed) = cache.entries.remove(uri) {
             self.shared.account_removed(&removed);
         }
     }
@@ -337,7 +345,8 @@ impl ImageLoader for FileImages {
     fn forget_all(&self) {
         let mut cache = self.shared.cache.lock();
         cache.entries.clear();
-        cache.order.clear();
+        cache.last_used.clear();
+        cache.access_tick = 0;
         self.shared.ready_bytes.store(0, Ordering::Relaxed);
         self.shared.pending_count.store(0, Ordering::Relaxed);
     }
@@ -500,12 +509,12 @@ mod tests {
             loader.shared.account_inserted(&pending);
             let a: Arc<str> = Arc::from("file:///a.png");
             cache.entries.insert(Arc::clone(&a), pending);
-            cache.order.push_back(a);
+            cache.record_insert(a);
             let pending2 = Entry::Pending;
             loader.shared.account_inserted(&pending2);
             let b: Arc<str> = Arc::from("file:///b.png");
             cache.entries.insert(Arc::clone(&b), pending2);
-            cache.order.push_back(b);
+            cache.record_insert(b);
         }
         assert!(loader.has_pending());
         assert_eq!(loader.byte_size(), 0);
@@ -536,7 +545,7 @@ mod tests {
             loader.shared.account_inserted(&ready);
             let c: Arc<str> = Arc::from("file:///c.png");
             cache.entries.insert(Arc::clone(&c), ready);
-            cache.order.push_back(c);
+            cache.record_insert(c);
         }
         assert_eq!(loader.byte_size(), img_bytes);
         loader.forget_all();
@@ -556,7 +565,7 @@ mod tests {
                 loader.shared.account_inserted(&entry);
                 let key: Arc<str> = Arc::from(format!("file:///warm-{i}.png"));
                 cache.entries.insert(Arc::clone(&key), entry);
-                cache.order.push_back(key);
+                cache.record_insert(key);
             }
         }
         loader

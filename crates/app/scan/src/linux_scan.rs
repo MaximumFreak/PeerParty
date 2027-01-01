@@ -261,7 +261,7 @@ fn heroic_games_folder(root: &Path, seen: &mut heroic::Seen, send: &dyn Fn(Game)
     dirs.sort();
     let candidates = crate::scan::par_filter_map(&dirs, |dir| {
         let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
-        if seen.has_dir_or_child(&canon) {
+        if seen.has_canon_dir_or_child(&canon) {
             return None;
         }
         let exe = crate::mainexe::find(dir)?;

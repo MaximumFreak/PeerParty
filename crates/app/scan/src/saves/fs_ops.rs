@@ -232,29 +232,53 @@ pub(super) fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
 
 /// Files, bytes and the newest file's time under `p` (looking at no more than 50,000).
 pub(super) fn tree_stats(p: &Path) -> (usize, u64, Option<SystemTime>) {
-    fn walk(p: &Path, acc: &mut (usize, u64, Option<SystemTime>), seen: &mut usize) {
-        if is_staging_copy(p) {
-            return;
-        }
-        let Ok(meta) = std::fs::symlink_metadata(p) else {
-            return;
-        };
-        *seen += 1;
-        if *seen > 50_000 || meta.file_type().is_symlink() || is_junction_meta(&meta) {
-            return;
-        }
-        if meta.is_dir() {
-            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-                walk(&e.path(), acc, seen);
+    fn walk_dir(dir: &Path, acc: &mut (usize, u64, Option<SystemTime>), seen: &mut usize) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            if is_staging_copy(&path) {
+                continue;
             }
-        } else {
-            acc.0 += 1;
-            acc.1 += meta.len();
-            acc.2 = acc.2.max(meta.modified().ok());
+            let Ok(ft) = e.file_type() else {
+                continue;
+            };
+            *seen += 1;
+            if *seen > 50_000 || ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                #[cfg(windows)]
+                if e.metadata().is_ok_and(|m| is_junction_meta(&m)) {
+                    continue;
+                }
+                walk_dir(&path, acc, seen);
+            } else if let Ok(meta) = e.metadata() {
+                if is_junction_meta(&meta) {
+                    continue;
+                }
+                acc.0 += 1;
+                acc.1 += meta.len();
+                acc.2 = acc.2.max(meta.modified().ok());
+            }
         }
     }
     let mut acc = (0, 0, None);
-    walk(p, &mut acc, &mut 0);
+    if is_staging_copy(p) {
+        return acc;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(p) else {
+        return acc;
+    };
+    let mut seen = 1usize;
+    if meta.file_type().is_symlink() || is_junction_meta(&meta) {
+        return acc;
+    }
+    if meta.is_dir() {
+        walk_dir(p, &mut acc, &mut seen);
+    } else {
+        acc.0 += 1;
+        acc.1 += meta.len();
+        acc.2 = acc.2.max(meta.modified().ok());
+    }
     acc
 }
 

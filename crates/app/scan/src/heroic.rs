@@ -54,12 +54,19 @@ impl Seen {
         }
     }
 
+    /// Returns `true` if the already-canonicalized path `canon` or any subdirectory
+    /// beneath it was already recorded, without calling `fs::canonicalize()`.
+    pub fn has_canon_dir_or_child(&self, canon: &Path) -> bool {
+        !self.dirs.is_empty()
+            && (self.dir_set.contains(canon) || self.dirs.iter().any(|d| d.starts_with(canon)))
+    }
+
     /// Returns `true` if `dir` or any subdirectory beneath it was already recorded.
     pub fn has_dir_or_child(&self, dir: &Path) -> bool {
         if self.dirs.is_empty() {
             return false;
         }
-        if self.dir_set.contains(dir) || self.dirs.iter().any(|d| d.starts_with(dir)) {
+        if self.has_canon_dir_or_child(dir) {
             return true;
         }
         let Ok(real) = fs::canonicalize(dir) else {
@@ -68,7 +75,7 @@ impl Seen {
         if real == dir {
             return false;
         }
-        self.dir_set.contains(&real) || self.dirs.iter().any(|d| d.starts_with(&real))
+        self.has_canon_dir_or_child(&real)
     }
 }
 
