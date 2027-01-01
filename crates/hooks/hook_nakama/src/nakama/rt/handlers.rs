@@ -702,10 +702,10 @@ fn handle_channel_envelope(
             }
         }
         let self_p = presence_json(lan.me(), &local_username(), session_id, None);
-        let peers = lan.peers();
+        let peers = lan.peer_ids();
         let mut presences = Vec::with_capacity(1 + peers.len());
         presences.push(self_p.clone());
-        for (peer, _) in peers {
+        for peer in peers {
             presences.push(peer_presence(lan, peer));
         }
         return Some(Some(reply_with(
@@ -741,7 +741,7 @@ fn handle_channel_envelope(
         let sender_name = local_username();
         if content.len() <= MAX_RELAY_PAYLOAD {
             let pkt = encode_chat_packet(channel_id, &message_id, content);
-            for (peer, _) in lan.peers() {
+            for peer in lan.peer_ids() {
                 let _ = lan.send(peer, CHAT_SOCK, 0, &pkt, peerparty_core::SendOpts::RELIABLE);
             }
             let local_msg = Json::obj(vec![

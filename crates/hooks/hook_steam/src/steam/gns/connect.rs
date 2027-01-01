@@ -306,14 +306,10 @@ pub(in crate::steam) fn find_ip_listener(
 ) -> Option<PeerId> {
     let lan = lan()?;
     let listening: Vec<Listener> = lan
-        .peers()
+        .peer_ids()
         .into_iter()
-        .filter_map(|(p, _)| {
-            let presence = lan.presence(p);
-            let ports = presence
-                .iter()
-                .find(|(k, _)| k == KEY_IP_PORTS)
-                .map(|(_, v)| v.as_str())?;
+        .filter_map(|p| {
+            let ports = lan.presence_value(p, KEY_IP_PORTS)?;
             let mut exact = false;
             let mut wildcard = false;
             for entry in ports.split(',') {

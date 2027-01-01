@@ -176,10 +176,9 @@ vtable_group! {
 /// From ProcessData: chat messages LAN players sent us.
 pub fn pump() {
     let Some(lan) = lan() else { return };
-    for _ in 0..MAX_CHAT_PUMP {
-        let Some(p) = lan.receive_where(None, |s| s == IM) else {
-            break;
-        };
+    let mut batch = Vec::new();
+    lan.receive_batch_where_channel(MAX_CHAT_PUMP, |_, s| s == IM, &mut batch);
+    for p in batch.drain(..) {
         let Some(room_bytes) = p.data.get(..8).and_then(|s| s.try_into().ok()) else {
             continue;
         };
