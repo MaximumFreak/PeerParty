@@ -251,6 +251,13 @@ impl EguiTextureCache {
 
     /// Applies incoming `egui::TexturesDelta` updates and frees into the CPU mirror.
     pub fn apply_delta(&mut self, mut delta: egui::TexturesDelta) {
+        self.apply_delta_ref(&delta);
+        delta.clear();
+    }
+
+    /// Applies a borrowed `egui::TexturesDelta` into the CPU mirror without requiring
+    /// callers that subsequently forward or append `delta` to deep-clone it first.
+    pub fn apply_delta_ref(&mut self, delta: &egui::TexturesDelta) {
         for (id, deltas) in &delta.set {
             for img_delta in deltas {
                 let (w, h, src) = image_delta_rgba(&img_delta.image);
@@ -326,7 +333,6 @@ impl EguiTextureCache {
                 self.rev = self.rev.wrapping_add(1).max(1);
             }
         }
-        delta.clear();
     }
 
     /// Looks up a mirrored texture by its `egui::TextureId`.

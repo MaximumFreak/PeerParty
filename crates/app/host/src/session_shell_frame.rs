@@ -150,7 +150,7 @@ pub(super) fn frame_shell_inner(
             && let Some((_layer, delta)) = frame
             && let Some(c) = host.compositor.as_mut()
         {
-            host.shell.tex_cache.apply_delta(delta.clone());
+            host.shell.tex_cache.apply_delta_ref(&delta);
             c.queue_overlay_delta(shell_mon, delta);
             host.shell.last_gpu_mon = Some(shell_mon);
             host.shell
@@ -176,7 +176,7 @@ pub(super) fn frame_shell_inner(
             } else {
                 eframe::egui::TexturesDelta::default()
             };
-            host.shell.tex_cache.apply_delta(delta.clone());
+            host.shell.tex_cache.apply_delta_ref(&delta);
             out_delta.append(delta);
             host.shell.last_gpu_mon = Some(shell_mon);
             host.shell
