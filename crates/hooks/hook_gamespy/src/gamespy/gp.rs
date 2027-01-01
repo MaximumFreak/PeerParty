@@ -565,18 +565,20 @@ impl GpcmSession {
         let Some(lan) = crate::net::lan_if_started() else {
             return;
         };
-        for (peer_id, _) in lan.peers() {
-            if profile_id_from_peer(peer_id) == to_pid {
-                let _ = lan.send(
-                    peer_id,
-                    super::BUDDY_SOCK,
-                    0,
-                    body.as_bytes(),
-                    peerparty_core::SendOpts::RELIABLE,
-                );
-                break;
-            }
-        }
+        let Some(peer_id) = lan
+            .peer_ids()
+            .into_iter()
+            .find(|&peer_id| profile_id_from_peer(peer_id) == to_pid)
+        else {
+            return;
+        };
+        let _ = lan.send(
+            peer_id,
+            super::BUDDY_SOCK,
+            0,
+            body.as_bytes(),
+            peerparty_core::SendOpts::RELIABLE,
+        );
     }
 }
 

@@ -157,3 +157,31 @@ fn deliver_buddy_message_drains_once_after_login_and_is_bounded() {
     }
     assert!(store().lock().buddy_inbox.len() <= MAX_BUDDY_INBOX);
 }
+
+#[test]
+fn peer_id_lookup_matches_profile_id_without_names() {
+    let mut b1 = [0u8; 16];
+    let mut b2 = [0u8; 16];
+    if let Some(prefix) = b1.get_mut(..4) {
+        prefix.copy_from_slice(&0x0011_2233u32.to_le_bytes());
+    }
+    if let Some(prefix) = b2.get_mut(..4) {
+        prefix.copy_from_slice(&0x0044_5566u32.to_le_bytes());
+    }
+    let p1 = PeerId(b1);
+    let p2 = PeerId(b2);
+    let peers = [p1, p2];
+    let target = profile_id_from_peer(p2);
+    assert_eq!(
+        peers
+            .into_iter()
+            .find(|&peer_id| profile_id_from_peer(peer_id) == target),
+        Some(p2)
+    );
+    assert_eq!(
+        peers
+            .into_iter()
+            .find(|&peer_id| profile_id_from_peer(peer_id) == 999_999_999),
+        None
+    );
+}
