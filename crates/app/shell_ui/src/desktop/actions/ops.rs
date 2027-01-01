@@ -97,9 +97,6 @@ impl App {
             }
         }
         self.diag.pending = waiting;
-        if !self.diag.pending.is_empty() {
-            self.ctx.request_repaint_after(Duration::from_millis(120));
-        }
     }
 
     /// Asks Windows (as administrator) to let `exe` through the firewall, off this

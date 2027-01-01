@@ -196,13 +196,28 @@ impl App {
                 t!("settings.language"),
                 t!("settings.language_sub"),
                 |ui| {
-                    let mut labels = vec![t!("settings.language_auto").to_string()];
-                    labels.extend(peerparty_rt::i18n::LANGS.iter().map(|l| l.1.to_string()));
+                    std::thread_local! {
+                        static LANG_LABELS: std::cell::RefCell<(&'static str, Vec<&'static str>)> =
+                            const { std::cell::RefCell::new(("", Vec::new())) };
+                    }
                     let mut i = peerparty_rt::i18n::LANGS
                         .iter()
                         .position(|l| l.0 == p.language)
                         .map_or(0, |i| i + 1);
-                    let r = widgets::stepper(ui, "lang", &labels, &mut i, 240.0);
+                    let cur_lang = peerparty_rt::i18n::code();
+                    let r = LANG_LABELS.with(|cell| {
+                        let mut cache = cell.borrow_mut();
+                        if cache.0 != cur_lang || cache.1.is_empty() {
+                            cache.0 = cur_lang;
+                            cache.1.clear();
+                            cache.1.reserve(1 + peerparty_rt::i18n::LANGS.len());
+                            cache.1.push(t!("settings.language_auto"));
+                            cache
+                                .1
+                                .extend(peerparty_rt::i18n::LANGS.iter().map(|l| l.1));
+                        }
+                        widgets::stepper(ui, "lang", &cache.1, &mut i, 240.0)
+                    });
                     first_focus(&r, focus);
                     if r.changed() {
                         p.language = if i == 0 {
@@ -495,8 +510,7 @@ impl App {
                 let focus = &mut self.nav.focus_first;
                 widgets::setting(ui, sdk_name(sdk, label), "", |ui| {
                     let cur = p.modes.get(sdk).map_or(default, String::as_str);
-                    let labels: Vec<String> =
-                        mode_labels(sdk).iter().map(|s| s.to_string()).collect();
+                    let labels = mode_labels(sdk);
                     let mut i = mode_values().iter().position(|m| *m == cur).unwrap_or(0);
                     let r = widgets::stepper(ui, sdk, &labels, &mut i, 250.0);
                     if n == 0 {

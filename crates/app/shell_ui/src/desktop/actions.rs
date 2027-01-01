@@ -153,9 +153,7 @@ impl App {
                     self.checks.firewall.forget();
                     self.say(msg, ok);
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    self.ctx.request_repaint_after(Duration::from_millis(300));
-                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(_) => self.checks.fixing = None,
             }
         }
@@ -172,9 +170,7 @@ impl App {
                         taken,
                     );
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    self.ctx.request_repaint_after(Duration::from_millis(100));
-                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(_) => self.checks.inviting = None,
             }
         }

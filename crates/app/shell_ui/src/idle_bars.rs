@@ -199,32 +199,32 @@ impl<S> ShellUi<S> {
         out: &mut IdleTopBarOutput,
     ) {
         ui.push_id("top-bar-idle-pills", |ui| {
-            let ver_w = shell_chrome::status_pill_width(ui, &state.version_tag, false);
-            let pad_w = (state.pad_count > 0)
-                .then(|| shell_chrome::gamepad_pill_width(ui, state.pad_count));
-            let room_w = (!state.room_summary.is_empty())
-                .then(|| shell_chrome::status_pill_width(ui, &state.room_summary, true));
+            let ver_pill = shell_chrome::prepare_status_pill(ui, &state.version_tag, false);
+            let pad_pill = (state.pad_count > 0)
+                .then(|| shell_chrome::prepare_gamepad_pill(ui, state.pad_count, state.pad_mode));
+            let room_pill = (!state.room_summary.is_empty())
+                .then(|| shell_chrome::prepare_status_pill(ui, &state.room_summary, true));
             let (show_ver, show_pad, show_room) = shell_chrome::fit_idle_top_bar_pills(
                 ui.available_width(),
-                ver_w,
-                pad_w,
-                room_w,
+                ver_pill.width(),
+                pad_pill.as_ref().map(shell_chrome::PreparedPill::width),
+                room_pill.as_ref().map(shell_chrome::PreparedPill::width),
                 ui.spacing().item_spacing.x,
             );
             if show_ver {
-                shell_chrome::status_pill(ui, &state.version_tag, None, false);
+                shell_chrome::status_pill_prepared(ui, ver_pill, None, false);
             }
-            if show_pad {
-                let gp = shell_chrome::gamepad_pill(ui, state.pad_count, state.pad_mode);
+            if show_pad && let Some(pp) = pad_pill {
+                let gp = shell_chrome::gamepad_pill_prepared(ui, pp, state.pad_mode);
                 if !state.pad_tooltip.is_empty() {
                     gp.on_hover_text(&state.pad_tooltip);
                 }
             }
-            if show_room {
+            if show_room && let Some(rp) = room_pill {
                 ui.push_id("top-bar-room-pill", |ui| {
-                    let pill_r = shell_chrome::status_pill(
+                    let pill_r = shell_chrome::status_pill_prepared(
                         ui,
-                        &state.room_summary,
+                        rp,
                         state.room_dot.or(Some(ACCENT)),
                         true,
                     );
