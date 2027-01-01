@@ -61,6 +61,24 @@ impl<T> CaptureSlot<T> {
             None
         }
     }
+
+    pub(super) fn clear_for_release(
+        &mut self,
+        wildcard: bool,
+        other_in_use: bool,
+        matches: impl FnOnce(&T) -> bool,
+    ) -> Option<T> {
+        if wildcard {
+            return self.clear_active_gen();
+        }
+        let removed = self.clear_active_gen_if(matches);
+        if removed.is_none() && self.active.is_none() && other_in_use {
+            // An in-flight capture took `active` out; bump `seq` so it drops
+            // its resources instead of re-inserting them before Reset.
+            let _ = self.clear_active_gen();
+        }
+        removed
+    }
 }
 
 #[cfg(test)]
@@ -87,6 +105,26 @@ mod tests {
 
         assert_eq!(slot.clear_active_gen_if(|&dev| dev == 0x1000), Some(0x1000));
         assert_eq!(slot.active, None);
+        assert_eq!(slot.seq, seq_before.wrapping_add(1));
+        assert!(!slot.is_failed(key));
+    }
+
+    #[test]
+    fn clear_for_release_bumps_seq_when_in_flight_capture_is_taken() {
+        let mut slot: CaptureSlot<usize> = CaptureSlot::new();
+        let key = CaptureKey {
+            device: 0x1000,
+            size: (640, 480),
+            pixels: false,
+            epoch: 1,
+        };
+        slot.mark_failed(key);
+        let seq_before = slot.seq;
+
+        assert_eq!(
+            slot.clear_for_release(false, true, |&dev| dev == 0x1000),
+            None
+        );
         assert_eq!(slot.seq, seq_before.wrapping_add(1));
         assert!(!slot.is_failed(key));
     }
