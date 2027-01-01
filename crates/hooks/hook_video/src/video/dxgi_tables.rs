@@ -204,6 +204,9 @@ impl<S> DxgiState<S> {
     }
 
     pub(super) fn take_pending_evicts(&self) -> Vec<(usize, u64)> {
+        if !self.has_pending_evicts.load(Ordering::Acquire) {
+            return Vec::new();
+        }
         if !self.has_pending_evicts.swap(false, Ordering::AcqRel) {
             return Vec::new();
         }
@@ -225,6 +228,9 @@ impl<S> DxgiState<S> {
     }
 
     pub(super) fn take_pending_cs_evicts(&self) -> Vec<(usize, u64)> {
+        if !self.has_pending_cs_evicts.load(Ordering::Acquire) {
+            return Vec::new();
+        }
         if !self.has_pending_cs_evicts.swap(false, Ordering::AcqRel) {
             return Vec::new();
         }

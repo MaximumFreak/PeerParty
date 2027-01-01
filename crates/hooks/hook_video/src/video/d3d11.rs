@@ -496,12 +496,28 @@ impl Renderer {
     }
 
     /// Draws `f` over render target `rtv` (`w` x `h` pixels), leaving the game's state.
+    ///
+    /// Queries `ID3D11RenderTargetView::GetDesc` for the target format so non-cached callers
+    /// (such as D3D12) can never observe a stale format on a recycled pointer.
     pub(super) fn draw_rtv(
         &mut self,
         rtv: &ComPtr<ID3D11RenderTargetView>,
         w: u32,
         h: u32,
         f: &Frame,
+    ) {
+        self.draw_rtv_with_format(rtv, w, h, f, None);
+    }
+
+    /// Draws `f` over render target `rtv` (`w` x `h` pixels), skipping `rtv.desc()` when the
+    /// caller already knows the exact `known_format` of `rtv`.
+    pub(super) fn draw_rtv_with_format(
+        &mut self,
+        rtv: &ComPtr<ID3D11RenderTargetView>,
+        w: u32,
+        h: u32,
+        f: &Frame,
+        known_format: Option<u32>,
     ) {
         if !self.ensure_texture(f.w, f.h) {
             return;
@@ -510,8 +526,8 @@ impl Renderer {
         if self.seq.is_none() {
             return;
         }
-        // ID3D11RenderTargetView::GetDesc: the view's format says how to write to it.
-        let target = target_of(rtv.desc().format, self.hdr10);
+        let format = known_format.unwrap_or_else(|| rtv.desc().format);
+        let target = target_of(format, self.hdr10);
         if !self.ensure_pixel_shader(target) {
             return;
         }

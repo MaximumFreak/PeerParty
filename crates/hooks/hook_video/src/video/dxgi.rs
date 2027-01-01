@@ -361,7 +361,12 @@ fn on_present(swap: usize, lower: bool, cached_desc: Option<SwapChainDesc>) {
                 }
                 // After the overlay: the session shows the frame as the window would.
                 if cap {
-                    restore.cap11.capture(dev, tex.as_raw(), space);
+                    restore.cap11.capture_with_hint(
+                        dev,
+                        tex.as_raw(),
+                        space,
+                        Some((desc.width, desc.height, desc.format, desc.sample_count)),
+                    );
                 }
             }
         }
@@ -485,7 +490,13 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
     let outer = guard.is_outer();
     let mut pace_active = false;
     let mut suppress_sync = false;
+    let frame_link = if outer && flags & 1 == 0 {
+        capture::FrameLink::current()
+    } else {
+        capture::FrameLink::default()
+    };
     if outer && flags & 1 == 0 {
+        let _link_guard = frame_link.enter();
         let mut cached_desc = None;
         let lower = super::lower_layer_presents(|| {
             // SAFETY: `swap` is a live `IDXGISwapChain` pointer during the active hook call.
@@ -502,9 +513,9 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
         });
         if !lower {
             super::presented();
-            pace_active = capture::pacing_wanted();
+            pace_active = frame_link.pacing_wanted();
             suppress_sync = pace_active;
-        } else if capture::pace_active() {
+        } else if frame_link.pace_active() {
             // Vulkan (`vulkan.rs`) calls `capture::pace()` itself; clear DXGI's sync
             // interval so DXVK/VKD3D doesn't double-VSync on an occluded XWayland window
             // while PeerParty's frame pacer is already capping this copy.
@@ -533,7 +544,7 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
             });
         }
         if pace_active {
-            capture::pace();
+            capture::pace_with_link(&frame_link);
         }
     }
     not_occluded(hr)

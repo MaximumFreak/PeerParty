@@ -1,12 +1,97 @@
 //! Shared-memory ring block, frame event, and optional pace event mapping (`Link`) plus
 //! lock-protected queries against the active `RingHeader`.
 
+use std::cell::RefCell;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, RingHeader};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
 use super::state::{Link, STATE, enabled, pixels, wide};
+
+/// Frame-scoped handle to the active [`Link`], acquired once per `Present` / `SwapBuffers`
+/// to avoid repeated `STATE.link` mutex acquisitions across `pacing_wanted`, `pick_ready`,
+/// `compositor_live`, and `pace`.
+#[derive(Clone, Default)]
+pub struct FrameLink(Option<Arc<Link>>);
+
+thread_local! {
+    static ACTIVE_FRAME_LINK: RefCell<Option<FrameLink>> = const { RefCell::new(None) };
+}
+
+/// Restores any previous thread-local [`FrameLink`] when dropped.
+pub struct FrameLinkGuard(Option<FrameLink>);
+
+impl Drop for FrameLinkGuard {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        ACTIVE_FRAME_LINK.with(|slot| {
+            *slot.borrow_mut() = prev;
+        });
+    }
+}
+
+impl FrameLink {
+    /// Captures the active [`Link`] once under `STATE.link` (skips locking when capture
+    /// is disabled).
+    pub fn current() -> Self {
+        if !enabled() {
+            return Self(None);
+        }
+        let link = crate::sys::lock(&STATE.link).link.clone();
+        Self(link)
+    }
+
+    /// Installs this `FrameLink` as the active thread-local link until the returned guard
+    /// drops, so nested `pacing_wanted` / `compositor_live` / `pick_ready` / `pace` calls
+    /// reuse the same `Arc<Link>` without re-locking `STATE.link`.
+    pub fn enter(&self) -> FrameLinkGuard {
+        let prev = ACTIVE_FRAME_LINK.with(|slot| slot.borrow_mut().replace(self.clone()));
+        FrameLinkGuard(prev)
+    }
+
+    pub(super) fn as_arc(&self) -> Option<&Arc<Link>> {
+        self.0.as_ref()
+    }
+
+    pub(super) fn with_ring<T>(&self, f: impl FnOnce(&RingHeader) -> T) -> Option<T> {
+        let link = self.0.as_ref()?;
+        // SAFETY: `self.0` holds an `Arc<Link>` so `link.view` stays mapped for `BLOCK_SIZE` bytes.
+        let h =
+            unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }?;
+        Some(f(h))
+    }
+
+    /// Whether either compositor-locked sync or any other frame pacing is active.
+    pub fn pacing_wanted(&self) -> bool {
+        let Some(link) = self.0.as_ref() else {
+            return false;
+        };
+        // SAFETY: `self.0` holds an `Arc<Link>` so `link.view` stays mapped for `BLOCK_SIZE` bytes.
+        unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
+            .is_some_and(|h| (!link.pace.is_null() && h.sync_active()) || h.pace_active())
+    }
+
+    /// Whether any form of frame pacing is active.
+    pub fn pace_active(&self) -> bool {
+        self.with_ring(RingHeader::pace_active).unwrap_or(false)
+    }
+
+    /// Whether the Windows GPU compositor is currently presenting this copy's shared textures.
+    pub fn compositor_live(&self) -> bool {
+        if pixels() {
+            return false;
+        }
+        self.with_ring(|h| (h.flags.load(Ordering::Acquire) & FLAG_COMPOSITOR_LIVE) != 0)
+            .unwrap_or(false)
+    }
+}
+
+/// Returns a cloned [`FrameLink`] from the active thread-local scope if one is entered.
+pub(super) fn active_frame_link() -> Option<FrameLink> {
+    ACTIVE_FRAME_LINK.with(|slot| slot.borrow().clone())
+}
 
 /// The ring's mapping: a named one (a plain name or `ShmBacking::WinMapping`), or one of
 /// the file `ShmBacking::FileMmap` names (a Linux path under Wine).
@@ -109,6 +194,9 @@ pub(super) fn open_link(ring: &str, event: Option<&str>, pace: Option<&str>) -> 
 
 /// Runs `f` on the ring block, if the session gave one.
 pub(super) fn with_ring<T>(f: impl FnOnce(&RingHeader) -> T) -> Option<T> {
+    if let Some(fl) = active_frame_link() {
+        return fl.with_ring(f);
+    }
     let guard = crate::sys::lock(&STATE.link);
     let link = guard.link.as_ref()?;
     // SAFETY: `link.view` stays mapped for the duration of `guard`.
@@ -141,7 +229,13 @@ pub fn sync_active() -> bool {
 /// Whether any form of frame pacing is active (compositor sync, hidden-pane throttle, or
 /// an explicit split-screen FPS cap).
 pub fn pace_active() -> bool {
-    enabled() && with_ring(RingHeader::pace_active).unwrap_or(false)
+    if !enabled() {
+        return false;
+    }
+    if let Some(fl) = active_frame_link() {
+        return fl.pace_active();
+    }
+    with_ring(RingHeader::pace_active).unwrap_or(false)
 }
 
 /// Whether either compositor-locked sync or any other frame pacing is active, checked
@@ -149,6 +243,9 @@ pub fn pace_active() -> bool {
 pub fn pacing_wanted() -> bool {
     if !enabled() {
         return false;
+    }
+    if let Some(fl) = active_frame_link() {
+        return fl.pacing_wanted();
     }
     let guard = crate::sys::lock(&STATE.link);
     let Some(link) = guard.link.as_ref() else {
@@ -172,6 +269,9 @@ pub fn dmabuf_active() -> bool {
 pub fn compositor_live() -> bool {
     if !enabled() || pixels() {
         return false;
+    }
+    if let Some(fl) = active_frame_link() {
+        return fl.compositor_live();
     }
     with_ring(|h| (h.flags.load(Ordering::Acquire) & FLAG_COMPOSITOR_LIVE) != 0).unwrap_or(false)
 }
