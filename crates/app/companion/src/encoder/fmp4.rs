@@ -104,15 +104,28 @@ impl Fmp4Muxer {
 
     /// Feeds one H.264 Annex-B access unit. Returns `(optional_init_segment, optional_fragment)`.
     pub fn mux_access_unit(&mut self, annex_b: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        let mut out = Vec::new();
+        let (init_seg, ok) = self.mux_access_unit_into(annex_b, &mut out);
+        (init_seg, ok.then_some(out))
+    }
+
+    /// Feeds one H.264 Annex-B access unit, writing the `moof+mdat` fragment into `out` so
+    /// callers can reuse the allocation across frames. Returns `(optional_init_segment, ok)`.
+    pub fn mux_access_unit_into(
+        &mut self,
+        annex_b: &[u8],
+        out: &mut Vec<u8>,
+    ) -> (Option<Vec<u8>>, bool) {
+        out.clear();
         if annex_b.is_empty() {
-            return (None, None);
+            return (None, false);
         }
         let mut is_idr = false;
         let mut sample_len: usize = 0;
         let mut overflow = false;
-        let mut out = Vec::with_capacity(FRAG_HEADER_SIZE.saturating_add(annex_b.len()));
+        out.reserve(FRAG_HEADER_SIZE.saturating_add(annex_b.len()));
         write_media_fragment_header(
-            &mut out,
+            out,
             self.seq_number,
             self.decode_time,
             self.sample_duration,
@@ -169,16 +182,18 @@ impl Fmp4Muxer {
             None
         };
         if overflow || flow.is_break() || sample_len == 0 || !self.init_sent {
-            return (init_seg, None);
+            out.clear();
+            return (init_seg, false);
         }
-        if !patch_media_fragment_header(&mut out, is_idr, sample_len) {
-            return (init_seg, None);
+        if !patch_media_fragment_header(out, is_idr, sample_len) {
+            out.clear();
+            return (init_seg, false);
         }
         self.seq_number = self.seq_number.wrapping_add(1);
         self.decode_time = self
             .decode_time
             .saturating_add(u64::from(self.sample_duration));
-        (init_seg, Some(out))
+        (init_seg, true)
     }
 }
 
@@ -700,5 +715,44 @@ mod tests {
         // No VCL NALs -> returns None for fragment.
         let (_, frag_empty) = mux.mux_access_unit(&[0, 0, 0, 1, 0x09, 0xF0]);
         assert!(frag_empty.is_none());
+    }
+
+    #[test]
+    fn mux_access_unit_into_matches_wrapper_and_reuses_capacity() {
+        let mut idr_au = Vec::new();
+        idr_au.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x42, 0xE0, 0x28, 0xDA]);
+        idr_au.extend_from_slice(&[0, 0, 1, 0x68, 0xCE, 0x3C, 0x80]);
+        idr_au.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x01, 0x02]);
+        let p_au = [
+            0, 0, 1, 0x41, 0x9A, 0x24, 0x6C, 0, 0, 0, 1, 0x41, 0x9B, 0x11,
+        ];
+
+        let mut mux_ref = Fmp4Muxer::new(1280, 720, 60);
+        let mut mux_reuse = Fmp4Muxer::new(1280, 720, 60);
+        let mut out = Vec::with_capacity(4096);
+        let initial_cap = out.capacity();
+        let initial_ptr = out.as_ptr();
+
+        let (init_ref, frag_ref) = mux_ref.mux_access_unit(&idr_au);
+        let (init_got, has_idr) = mux_reuse.mux_access_unit_into(&idr_au, &mut out);
+        assert!(has_idr);
+        assert_eq!(init_got, init_ref);
+        assert_eq!(Some(out.as_slice()), frag_ref.as_deref());
+        assert_eq!(out.capacity(), initial_cap);
+        assert_eq!(out.as_ptr(), initial_ptr);
+
+        let (init_p_ref, frag_p_ref) = mux_ref.mux_access_unit(&p_au);
+        let (init_p_got, has_p) = mux_reuse.mux_access_unit_into(&p_au, &mut out);
+        assert!(has_p);
+        assert_eq!(init_p_got, init_p_ref);
+        assert_eq!(Some(out.as_slice()), frag_p_ref.as_deref());
+        assert_eq!(out.capacity(), initial_cap);
+        assert_eq!(out.as_ptr(), initial_ptr);
+
+        // Non-VCL AU clears `out` while retaining capacity.
+        let (_, has_empty) = mux_reuse.mux_access_unit_into(&[0, 0, 0, 1, 0x09, 0xF0], &mut out);
+        assert!(!has_empty);
+        assert!(out.is_empty());
+        assert_eq!(out.capacity(), initial_cap);
     }
 }
