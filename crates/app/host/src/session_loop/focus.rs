@@ -210,28 +210,6 @@ pub(in super::super) fn fill_pane_styles(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fill_pane_styles_reuses_scratch_capacity() {
-        let mut hub = InputHub::new();
-        let routing = InputRoutingState::default();
-        let mut buf = Vec::with_capacity(8);
-        let cap = buf.capacity();
-        fill_pane_styles(&mut buf, &mut hub, &routing, 1, 3, false);
-        assert_eq!(buf.len(), 3);
-        assert_eq!(buf.capacity(), cap);
-        let first = buf.first().copied();
-        assert!(buf.iter().all(|&s| Some(s) == first));
-
-        fill_pane_styles(&mut buf, &mut hub, &routing, 2, 2, true);
-        assert_eq!(buf.len(), 2);
-        assert_eq!(buf.capacity(), cap);
-    }
-}
-
 /// Returns which monitor currently hosts an active UI overlay for capture-scoping purposes.
 pub(in super::super) fn active_ui_monitor(
     shell: &ShellState,
@@ -284,4 +262,26 @@ pub(in super::super) fn update_capture(
         target_mon,
         focus_blocked,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_pane_styles_reuses_scratch_capacity() {
+        let mut hub = InputHub::new();
+        let routing = InputRoutingState::default();
+        let mut buf = Vec::with_capacity(8);
+        let cap = buf.capacity();
+        fill_pane_styles(&mut buf, &mut hub, &routing, 1, 3, false);
+        assert_eq!(buf.len(), 3);
+        assert_eq!(buf.capacity(), cap);
+        let first = buf.first().copied();
+        assert!(buf.iter().all(|&s| Some(s) == first));
+
+        fill_pane_styles(&mut buf, &mut hub, &routing, 2, 2, true);
+        assert_eq!(buf.len(), 2);
+        assert_eq!(buf.capacity(), cap);
+    }
 }
