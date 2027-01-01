@@ -1,5 +1,5 @@
-//! Console-grade spatial focus navigation shared by the launcher (`ui/`) and the
-//! in-game Zoom-Out Shell (`host/shell_ui/`).
+//! Console-grade spatial focus navigation shared by the launcher and the
+//! in-game Zoom-Out Shell (`peerparty_shell_ui`).
 //!
 //! Replaces egui's erratic global arrow-key distance heuristic with:
 //! - **Row-first vertical navigation** with sticky cross-axis anchor memory so moving

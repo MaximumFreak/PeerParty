@@ -112,14 +112,13 @@ pub(super) fn steam_id_missing(look: &SteamIdLook, exe: &Path) -> bool {
 }
 
 pub(super) fn load_image_thumbnail(path: &Path, size: u32) -> Option<RgbaImageData> {
-    image::open(path).ok().map(|img| {
-        let img = img.thumbnail(size, size).to_rgba8();
-        RgbaImageData {
+    crate::ui::covers::load_bounded_thumbnail(path, size)
+        .ok()
+        .map(|img| RgbaImageData {
             w: img.width(),
             h: img.height(),
             rgba: img.into_raw(),
-        }
-    })
+        })
 }
 
 pub(super) fn load_icon_rgba(exe: &Path, png: Option<&Path>, size: usize) -> Option<RgbaImageData> {

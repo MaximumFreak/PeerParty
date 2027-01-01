@@ -1,6 +1,7 @@
 //! Native Win32 + Direct3D 11 Unified GPU Shell for PeerParty on Windows.
 //!
-//! Renders PeerParty's unified `App` directly through `host::gpu::Gpu` + `gpu_egui::D3d11Egui`
+//! Renders PeerParty's unified `IdleShellUi` directly through `peerparty_host::gpu::Gpu` +
+//! `peerparty_gfx::gpu_egui::D3d11Egui`
 //! (System32 D3D11/DXGI/D3DCompiler — zero OpenGL/WGL/eframe windowing overhead, native SDR
 //! and HDR scRGB support, 0% idle GPU/CPU usage). Split-screen launches run in-process with
 //! immediate cover-art RAM eviction (`ctx.forget_all_images()`) and seamless return to the
